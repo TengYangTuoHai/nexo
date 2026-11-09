@@ -1,0 +1,8 @@
+{
+  "name": "Nexo",
+  "id": "dev.nexo.nsh",
+  "version": "1.0.0",
+  "build": 1,
+  "rust": ".",
+  "appearance": "dark"
+}
