@@ -99,6 +99,25 @@ pickers; Nexo's report state and take no press, and a row it cannot fill is left
 rather than faked. Its visibility is one app-wide flag, not T3 Code's per-thread map:
 the card shows the thread on screen, so there is nothing per-thread to remember.
 
+### Thread details: rows waiting on data
+
+The card shows only rows Nexo can back, and takes no press on them. T3 Code's card
+(`apps/web/src/components/chat/ThreadDetailsPanel.tsx`) has more; each row below is
+blocked on data Nexo does not collect yet, not on layout — `DetailsRow` already takes an
+icon, a label and a trailing value, and would take a chevron and a press once there is
+something behind them.
+
+| T3 Code's row | The data Nexo lacks | Where it would come from |
+| --- | --- | --- |
+| Run context: the machine name | the host name | nsh has no hostname API; a `host()` command in `src/lib.rs` (`uname` / `$HOSTNAME`), or a field on `Workspace::probe` |
+| Open in editor | which editors exist, and a way to launch one | a native open call in `src/lib.rs`; the editor list belongs in `src/workspace.ts` decisions, not the card |
+| Project scripts | a script store and a runner | a project-level script list plus a subprocess with output events, the way `create_worktree` reports `worktree_setup` |
+| Branch picker (chevron) | a checkout / switch operation | `Workspace::branches` already lists names; switching needs a new Rust command and the same progress events as worktree setup |
+| Git actions (commit, push, publish) | write git operations and their progress | new `src/lib.rs` commands; they must report progress as events rather than block, like `create_worktree` does |
+| Changes `+N −M` | diff counts against the branch's base | a `changes(directory)` on `Workspace` (`git diff --numstat <base>`); it needs a cache with explicit invalidation (turn end, window focus), not a call in the render path |
+| Usage limits, Context window | token usage per turn | Pi's RPC exposes none to nexo today (`get_state` carries the model only); the session file each thread already names (`sessionFile`) carries usage per assistant message, so a lazy read of it would do |
+| Servers, Automations, Lineage, Side chats | no Nexo subsystem at all | out of scope until those features exist |
+
 ## Composer
 
 The composer mirrors T3 Code's (`apps/web/src/components/chat/ChatComposer.tsx`), with
@@ -190,4 +209,6 @@ render it). For workspaces: recreating a checkout that vanished from disk (T3 Co
 `recreateMissingWorktree`), submodules, project setup scripts, and a model-chosen branch
 name — nexo slugs the prompt instead. Of the header's three panel controls, the
 terminal drawer and the right panel have no Nexo feature behind them yet, so they
-render disabled.
+render disabled. The thread details card is the same story in miniature: the rows it
+shows are complete for the data Nexo has, and the ones it leaves out are listed under
+*Thread details: rows waiting on data*.
