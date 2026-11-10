@@ -4,5 +4,11 @@
   "version": "1.0.0",
   "build": 1,
   "rust": ".",
-  "appearance": "dark"
+  "appearance": "dark",
+  "capabilities": {
+    "network": {
+      "hosts": ["127.0.0.1"]
+    },
+    "clipboard": true
+  }
 }

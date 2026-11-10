@@ -565,6 +565,53 @@ GUI 一行未改，因此没有新截图。
 
 **验收：** 用可注入的 client/transport 做确定性 UI 测试，不要求 `nsh test` 的 headless VM 直接连真实网络。保留 composer、queue、model、workspace、timeline 的用户行为断言；覆盖延迟响应时切 thread、重复点击、重连后仍在运行、未知命令结果。fake transport 外，还保留 T5 的真实协议测试，避免两端 fake 自洽。bootstrap 调用接入 T7。
 
+#### T6a 结果（连接层竖切，已做）
+
+先不删旧路径，只把“nsh 能不能真的连上 daemon”这一层跑通。新增 `src/daemonClient.ts`（连接、
+hello/welcome、请求配对与 30 s 超时、订阅、cursor 跟踪、断线重连、resync 处理）、
+`Bootstrap.ticket()`（native 用 token 换一次性票据，token 不过界）、`daemon-client.test.tsx`
+（7 个真 socket 测试，`NEXO_STATE_DIR` 不含 `nexo-t6` 时整块 skip），`nsh.json` 加 `capabilities`。
+
+**capabilities 的写法要记牢**：一旦声明 `capabilities`，没列的就没了（`access.rs`：“Everything is
+denied unless listed”）。app 用 `Clipboard`，所以必须同时写 `"clipboard": true`；`network.hosts`
+写 `127.0.0.1`，`port` 省略即任意端口，动态端口不用改。
+
+**`daemonClient` 不知道 thread 是什么**：它只管连接状态（订阅、cursor、重连），把事件交给调用方。
+这是 UI 测试能用 fake transport 的前提，也是 T6b 把投影接上去的位置。写帧走一条 promise 链串行，
+否则一个 subscribe 可能超过它前面那个请求。
+
+**实测结论（T6b 可以直接依赖）**：
+
+1. nsh 的 `websocket.connect` 连得上本机 daemon；握手、文本帧、`closeCode`/`closeReason` 都正常。
+2. 一次性票据在 nsh 侧的表现正确：第二次握手被拒，`connect` reject 带错误信息，不会挂住。
+3. 订阅模型端到端成立：同一连接上 `threads.create` 的结果作为 live 事件到达，不需要重新订阅。
+4. `threads.archive` 的 `UNSUPPORTED_CAPABILITY` 与 message 原样到达 TS 侧（§8 那条约定成立）。
+5. **nsh 的读背压不丢事件**：一个故意不读的客户端，恢复读之后拿到了全部 40 个 `threadUpsert`，
+   之后同一条 socket 仍能 ping/pong。daemon 侧的队列溢出（`resyncRequired`）由 T5 的 Rust 测试覆盖。
+6. **热重载会重挂 `App()`**：旧连接的 `cleanup` 正常发出 close 1000（daemon 日志
+   `client closed 1000 the window closed`），新实例重连并重新订阅。**只改 mtime 不改内容不会重挂**
+   （nsh 推了新 bundle，VM 没换），所以“reload 后连接如何”取决于改动是否落到 bundle。
+7. **GUI 被 kill**：daemon 存活，下一个客户端连上同一个实例（pid 不变）。被 kill 时没有 close 帧，
+   daemon 靠 EOF/keepalive 结束那条 session，正常结束不记日志。
+
+**发现的隐患（T7 前要处理，不在 T6 范围）**：
+
+- **删掉状态目录会让单实例保证失效**。flock 锁的是 inode：目录被删后新 daemon 打开新文件、拿到
+  新锁，旧 daemon 仍持着已删除 inode 的锁继续跑。实测留下 6 个同时活着的 daemon（同一个
+  `--state-dir`、PPID 1），而它们写的是同一个 `store.db`。用户“删 `~/.nexo` 重来”就会踩到。
+  建议：daemon 周期性 `stat` 锁路径并与自己 fd 的 inode 比对，不一致就退出或停止接新连接。
+
+**自己踩的坑（记下来免得再犯）**：`open()` 里先 `await welcome` 再起读循环是死锁——welcome 帧要
+靠读循环送达。第一次跑时 5 个用例全挂在 `the JS function was not called (JS stopped)`，就是这个。
+
+**验证**：`cargo test --workspace` 239 全绿；clippy 0 warning；wasm 边界不变；`nsh check` 通过；
+`nsh test` 130：102 通过 / 19 失败（需要 `--target` 的截图测试，与之前一致）/ 9 跳过（新增 7 条
+无环境时 skip）；带环境跑 `daemon-client.test.tsx` 7/7；真 macOS 宿主跑过：连接、订阅、热重载重连、
+GUI 被 kill 后 daemon 存活并被下一个客户端复用。
+
+**没做**：UI 状态仍来自旧的 GUI fold，`daemonClient` 的事件没接到任何 signal（App.tsx 里那段接线是
+`NEXO_DAEMON_SPIKE=1` 下的诊断，只为观察 reload/exit），旧 Pi 路径一行未删。
+
 ### T7 — 真实发布链路与性能验收
 
 **依赖：** T0、T6。

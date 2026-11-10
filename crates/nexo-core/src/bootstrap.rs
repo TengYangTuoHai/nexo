@@ -27,6 +27,8 @@ use std::time::{Duration, Instant};
 
 /// The daemon's readiness route, answered before it accepts any protocol call.
 pub const READINESS_PATH: &str = "/.well-known/nexo/environment";
+/// Where a WebSocket ticket is bought.
+pub const TICKET_PATH: &str = "/api/auth/websocket-ticket";
 const READINESS_TIMEOUT_MS: u64 = 5_000;
 const SPAWN_LOCK_TIMEOUT_MS: u64 = 3_000;
 
@@ -78,6 +80,52 @@ impl Bootstrap {
         };
         log(&state, &format!("probe {}", compact(&outcome)));
         outcome
+    }
+
+    /// Trades the state directory's token for a single-use WebSocket ticket.
+    ///
+    /// The long-lived token stays on this side of the boundary: what the script
+    /// is handed is valid once and for seconds, so a mistake in the UI layer is
+    /// not a leaked credential. The daemon refuses a WebSocket handshake that
+    /// carries a token as a header, because a browser cannot send one there.
+    pub fn ticket(&mut self) -> Value {
+        let state = match bootstrap_state_dir() {
+            Ok(state) => state,
+            Err(error) => return error_payload("BAD_STATE_DIR", &error),
+        };
+        let descriptor = match read_descriptor(&state) {
+            Some(descriptor) => descriptor,
+            None => {
+                return error_payload("NOT_RUNNING", "no daemon is announcing itself in the state directory");
+            }
+        };
+        let endpoint_text = descriptor
+            .get("endpoint")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let endpoint = match endpoint_text.parse::<std::net::SocketAddr>() {
+            Ok(endpoint) => endpoint,
+            Err(_) => return error_payload("BAD_DESCRIPTOR", &format!("bad endpoint {endpoint_text:?}")),
+        };
+        let token = match std::fs::read_to_string(state.join("token")) {
+            Ok(token) => token.trim().to_owned(),
+            Err(_) => return error_payload("NO_TOKEN", "the state directory has no token to trade"),
+        };
+        match post_for_json(endpoint, &token, TICKET_PATH) {
+            Ok(body) => json!({
+                "ok": true,
+                "endpoint": endpoint_text,
+                "ticket": body.get("ticket"),
+                "expiresInSeconds": body.get("expiresInSeconds"),
+                "stateDir": state,
+            }),
+            Err(error) => {
+                let outcome = error_payload("TICKET_FAILED", &error);
+                log(&state, &format!("ticket {}", compact(&outcome)));
+                outcome
+            }
+        }
     }
 
     /// Makes sure one local daemon is running and returns its connection
@@ -275,6 +323,47 @@ fn live_daemon(state: &Path) -> Option<Value> {
         "pid": descriptor.get("pid"),
         "readiness": readiness,
     }))
+}
+
+/// Posts an empty body and reads one JSON answer back.
+///
+/// Bounded twice over: the request cannot sit on a socket longer than the read
+/// timeout, and the answer is read up to a fixed size. A daemon that has stopped
+/// answering is a failed call, not a hung UI thread.
+fn post_for_json(endpoint: std::net::SocketAddr, token: &str, path: &str) -> Result<Value, String> {
+    let mut stream = std::net::TcpStream::connect_timeout(&endpoint, Duration::from_millis(800))
+        .map_err(|error| format!("connect {endpoint}: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_millis(2_000)))
+        .map_err(|error| format!("read timeout: {error}"))?;
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nhost: {endpoint}\r\nauthorization: Bearer {token}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|error| format!("write: {error}"))?;
+    stream.flush().map_err(|error| format!("flush: {error}"))?;
+
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while buffer.len() < 8 * 1024 {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+            Err(error) => return Err(format!("read: {error}")),
+        }
+    }
+    let response = String::from_utf8_lossy(&buffer).into_owned();
+    let status = response.lines().next().unwrap_or_default().to_owned();
+    if !status.starts_with("HTTP/1.1 200") {
+        let body = response.split_once("\r\n\r\n").map_or("", |parts| parts.1);
+        return Err(format!("{status}: {body}"));
+    }
+    let body = response
+        .split_once("\r\n\r\n")
+        .map(|parts| parts.1)
+        .ok_or_else(|| "a response without a body".to_owned())?;
+    serde_json::from_str(body).map_err(|error| format!("a body that is not JSON: {error}"))
 }
 
 fn read_descriptor(state: &Path) -> Option<Value> {

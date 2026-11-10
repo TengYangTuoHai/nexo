@@ -298,6 +298,14 @@ impl Bootstrap {
             .unwrap_or_else(|_| "{}".to_owned())
     }
 
+    /// Trades the running daemon's token for a single-use WebSocket ticket, as
+    /// JSON: `{ ok, endpoint, ticket, expiresInSeconds }`. The token itself never
+    /// reaches the script side.
+    pub fn ticket(&mut self) -> String {
+        serde_json::to_string(&nexo_core::bootstrap::Bootstrap::new().ticket())
+            .unwrap_or_else(|_| "{}".to_owned())
+    }
+
     /// Asks the running daemon to stop. Spike cleanup only: the shipped design
     /// stops the daemon from a CLI, not from the GUI.
     pub fn stop(&mut self) -> String {
@@ -465,6 +473,10 @@ impl Bootstrap {
 
     pub fn ensure(&mut self) -> String {
         "The daemon is only available in the desktop host.".to_owned()
+    }
+
+    pub fn ticket(&mut self) -> String {
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
     }
 
     pub fn stop(&mut self) -> String {
