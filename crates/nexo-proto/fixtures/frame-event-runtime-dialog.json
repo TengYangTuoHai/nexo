@@ -1,0 +1,37 @@
+{
+  "event": {
+    "atMs": 1700000008000,
+    "body": {
+      "kind": "runtimeUpsert",
+      "runtime": {
+        "dialog": {
+          "askedAtMs": 1700000008000,
+          "id": "8f14e45f-2f6c-4b1a-9d2e-6c1a0b7d3e55",
+          "kind": "select",
+          "message": null,
+          "options": [
+            "Allow",
+            "Block"
+          ],
+          "placeholder": null,
+          "prefill": null,
+          "timeoutMs": 10000,
+          "title": "Allow dangerous command?"
+        },
+        "epoch": "4211-1700000000000",
+        "id": "rt-3",
+        "lastError": null,
+        "startedAtMs": 1700000000000,
+        "state": "waiting",
+        "threadId": "t-1",
+        "throughSeq": 12
+      }
+    },
+    "commandId": null,
+    "epoch": "4211-1700000000000",
+    "epochSeq": 7,
+    "seq": 32,
+    "threadId": "t-1"
+  },
+  "kind": "event"
+}

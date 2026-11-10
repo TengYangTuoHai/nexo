@@ -21,6 +21,7 @@ pub enum Method {
     PiFollowUp,
     PiQueueSteer,
     PiClearQueue,
+    PiAnswerDialog,
     PiAbort,
     PiNewSession,
     PiSwitchSession,
@@ -51,12 +52,13 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 32] = [
+pub const METHODS: [Method; 33] = [
     Method::PiSend,
     Method::PiSteer,
     Method::PiFollowUp,
     Method::PiQueueSteer,
     Method::PiClearQueue,
+    Method::PiAnswerDialog,
     Method::PiAbort,
     Method::PiNewSession,
     Method::PiSwitchSession,
@@ -95,6 +97,7 @@ impl Method {
             Method::PiFollowUp => "pi.followUp",
             Method::PiQueueSteer => "pi.queueSteer",
             Method::PiClearQueue => "pi.clearQueue",
+            Method::PiAnswerDialog => "pi.answerDialog",
             Method::PiAbort => "pi.abort",
             Method::PiNewSession => "pi.newSession",
             Method::PiSwitchSession => "pi.switchSession",

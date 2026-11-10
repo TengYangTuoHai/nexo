@@ -199,6 +199,20 @@ impl RuntimeHandle {
         self.request(record, REQUEST_TIMEOUT)
     }
 
+    /// Writes one record and waits for nothing. This is for what Pi itself does
+    /// not answer: an `extension_ui_response` is matched by id inside Pi, not
+    /// answered on the stream, so waiting for a reply would hang until the
+    /// timeout and then report a result that was never in doubt.
+    ///
+    /// It deliberately does not take the dispatch lock. That lock exists to keep
+    /// *multi-step* command sequences in a known order; one record reaches Pi's
+    /// stdin whole under the bridge's own write lock, and a dialog answer is not
+    /// part of any sequence.
+    pub fn write(&self, record: Value) -> Result<(), RuntimeError> {
+        self.inner.bridge.write(record)?;
+        Ok(())
+    }
+
     /// Stops this runtime's process. Idempotent.
     pub fn stop(&self) {
         self.inner.bridge.close();

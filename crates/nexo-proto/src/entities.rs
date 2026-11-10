@@ -259,10 +259,74 @@ pub struct Runtime {
     /// What went wrong, when the runtime refused to start or died. A client shows
     /// this instead of a spinner that never ends.
     pub last_error: Option<String>,
+    /// What Pi is blocked on right now, `null` when it is waiting on nothing. Part
+    /// of the runtime rather than its own entity because it cannot outlive the
+    /// process that asked: a restarted runtime has no question to answer, and a
+    /// separate row would be a second thing to clear.
+    pub dialog: Option<Dialog>,
     /// The highest event sequence this runtime reflects. A snapshot carries a
     /// runtime, and a client reconciling a snapshot has to know which position its
     /// runtime row was read at.
     pub through_seq: Seq,
+}
+
+/// A question Pi asked a person, and is blocked until someone answers. The
+/// fields are Pi's own (`docs/rpc-extension-ui.md`), kept per method because a
+/// client draws each kind differently: a `select` needs its options, an `editor`
+/// its prefill. `pi.answerDialog` names this dialog by `id`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Dialog {
+    /// Pi's request id. An answer has to carry it, and an answer naming an id the
+    /// runtime no longer holds is refused rather than forwarded.
+    pub id: String,
+    pub kind: DialogKind,
+    /// What the question is called. Every dialog kind has one except a bare
+    /// `select`, which Pi allows to omit.
+    pub title: Option<String>,
+    /// The body of a `confirm`.
+    pub message: Option<String>,
+    /// A hint shown in the empty field of an `input`.
+    pub placeholder: Option<String>,
+    /// The starting text of an `editor`.
+    pub prefill: Option<String>,
+    /// The choices a `select` offers, empty for every other kind.
+    pub options: Vec<String>,
+    /// Pi's own deadline in milliseconds. The agent resolves the dialog itself
+    /// when it passes, so a client does not have to race it — it is here so the
+    /// UI can say "Pi will decide on its own in a moment".
+    #[ts(type = "number | null")]
+    pub timeout_ms: Option<i64>,
+    #[ts(type = "number")]
+    pub asked_at_ms: i64,
+}
+
+impl Dialog {
+    /// Whether Pi's own deadline for this question has passed.
+    ///
+    /// Pi starts its timer when it creates the request; this daemon only learns
+    /// of it when the record arrives, so `asked_at_ms` is later than Pi's start
+    /// and a deadline judged here is never reached before Pi's own. A question
+    /// past that point has already resolved on Pi's side, so an answer for it is
+    /// refused rather than written into a process that would ignore it.
+    #[must_use]
+    pub fn is_expired(&self, now_ms: i64) -> bool {
+        match self.timeout_ms {
+            Some(timeout) => now_ms >= self.asked_at_ms.saturating_add(timeout),
+            None => false,
+        }
+    }
+}
+
+/// The four dialog methods Pi blocks on. The fire-and-forget extension UI
+/// methods (`notify`, `setStatus`, …) are not dialogs and are not carried here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum DialogKind {
+    Select,
+    Confirm,
+    Input,
+    Editor,
 }
 
 /// Where that Pi process is. `gone` is a state, not an absence: after the daemon

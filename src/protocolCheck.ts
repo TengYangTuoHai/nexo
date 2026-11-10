@@ -18,6 +18,8 @@ import type {
   ClientFrame,
   CommandReceipt,
   ContentBlock,
+  Dialog,
+  DialogKind,
   Error as ProtocolErrorBody,
   ErrorCode,
   EventBody,
@@ -69,6 +71,7 @@ export const METHODS: readonly Method[] = [
   "pi.followUp",
   "pi.queueSteer",
   "pi.clearQueue",
+  "pi.answerDialog",
   "pi.abort",
   "pi.newSession",
   "pi.switchSession",
@@ -248,6 +251,7 @@ const THREAD_STATUSES = [
 ] as const;
 
 const RUNTIME_STATES = ["absent", "starting", "running", "waiting", "stopping", "gone"] as const;
+const DIALOG_KINDS = ["select", "confirm", "input", "editor"] as const;
 const MESSAGE_ROLES = ["user", "assistant"] as const;
 const CALL_STATES = ["running", "done", "failed"] as const;
 const SETUP_PHASES = ["running", "done", "failed"] as const;
@@ -345,6 +349,7 @@ export function checkThreadShell(value: unknown, path = "value"): ThreadShell {
 
 export function checkRuntime(value: unknown, path = "value"): Runtime {
   const object = record(value, path);
+  const dialog = field(object, "dialog", path);
   return {
     id: requiredString(object, "id", path),
     threadId: requiredString(object, "threadId", path),
@@ -352,7 +357,26 @@ export function checkRuntime(value: unknown, path = "value"): Runtime {
     epoch: optionalString(object, "epoch", path),
     startedAtMs: optionalNumber(object, "startedAtMs", path),
     lastError: optionalString(object, "lastError", path),
+    dialog: dialog === null ? null : checkDialog(dialog, `${path}.dialog`),
     throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+  };
+}
+
+/** A question Pi is blocked on. Every kind carries the keys; the ones that do
+ * not apply to a kind are `null` rather than absent, which is what lets a client
+ * draw all four from one row. */
+export function checkDialog(value: unknown, path = "value"): Dialog {
+  const object = record(value, path);
+  return {
+    id: requiredString(object, "id", path),
+    kind: enumValue(field(object, "kind", path), DIALOG_KINDS, `${path}.kind`),
+    title: optionalString(object, "title", path),
+    message: optionalString(object, "message", path),
+    placeholder: optionalString(object, "placeholder", path),
+    prefill: optionalString(object, "prefill", path),
+    options: list(field(object, "options", path), `${path}.options`, string),
+    timeoutMs: optionalNumber(object, "timeoutMs", path),
+    askedAtMs: number(object, "askedAtMs", path),
   };
 }
 

@@ -7,9 +7,9 @@
 //! reset the file; and paging walks the indexes rather than sorting the table.
 
 use nexo_proto::entities::{
-    Call, CallState, IdCounters, LatestMessage, Message, MessageContent, MessageRole, Model, PromptIntent,
-    Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState, SetupPhase, SetupStage,
-    SetupStageStatus, ThreadShell, ThreadStatus, WorktreeSetup,
+    Call, CallState, Dialog, DialogKind, IdCounters, LatestMessage, Message, MessageContent,
+    MessageRole, Model, PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState,
+    SetupPhase, SetupStage, SetupStageStatus, ThreadShell, ThreadStatus, WorktreeSetup,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::pages::PageRequest;
@@ -598,15 +598,16 @@ fn a_snapshot_names_one_position_for_everything_in_it() {
                     },
                 },
                 EventBody::RuntimeUpsert {
-                    runtime: Runtime {
+                    runtime: Box::new(Runtime {
                         id: "t-1-rt".to_owned(),
                         thread_id: THREAD.to_owned(),
                         state: RuntimeState::Running,
                         epoch: Some("epoch-1".to_owned()),
                         started_at_ms: Some(START + 1),
                         last_error: None,
+                        dialog: None,
                         through_seq: Seq::ZERO,
-                    },
+                    }),
                 },
             ],
         ))
@@ -896,19 +897,66 @@ fn running_thread(store: &Store, status: RunStatus) {
                     }),
                 },
                 EventBody::RuntimeUpsert {
-                    runtime: Runtime {
+                    runtime: Box::new(Runtime {
                         id: "t-1-rt".to_owned(),
                         thread_id: THREAD.to_owned(),
                         state: RuntimeState::Running,
                         epoch: Some("epoch-1".to_owned()),
                         started_at_ms: Some(START),
                         last_error: None,
+                        dialog: None,
                         through_seq: Seq::ZERO,
-                    },
+                    }),
                 },
             ],
         ))
         .expect("append");
+}
+
+#[test]
+fn a_question_does_not_outlive_the_process_that_asked_it() {
+    let dir = TempDir::new("recover-dialog");
+    let store = dir.open();
+    open_thread(&store, START);
+    running_thread(&store, RunStatus::Running);
+    store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![EventBody::RuntimeUpsert {
+                runtime: Box::new(Runtime {
+                    id: "t-1-rt".to_owned(),
+                    thread_id: THREAD.to_owned(),
+                    state: RuntimeState::Waiting,
+                    epoch: Some("epoch-1".to_owned()),
+                    started_at_ms: Some(START),
+                    last_error: None,
+                    dialog: Some(Dialog {
+                        id: "dlg-1".to_owned(),
+                        kind: DialogKind::Confirm,
+                        title: Some("Allow dangerous command?".to_owned()),
+                        message: None,
+                        placeholder: None,
+                        prefill: None,
+                        options: Vec::new(),
+                        timeout_ms: None,
+                        asked_at_ms: START,
+                    }),
+                    through_seq: Seq::ZERO,
+                }),
+            }],
+        ))
+        .expect("append the question");
+    drop(store);
+
+    // The process that asked died with the daemon, so the question has to go with
+    // it: a client that reads this row must not be offered an answer box that
+    // nothing will ever read.
+    let store = dir.open();
+    store.recover(START + 100).expect("recover");
+    let runtime = store.runtime(THREAD).expect("read").expect("runtime");
+    assert_eq!(runtime.state, RuntimeState::Gone);
+    assert!(runtime.dialog.is_none(), "a dead process cannot be waiting");
 }
 
 #[test]
@@ -1053,6 +1101,94 @@ fn a_queue_round_trips_and_an_empty_one_is_still_an_answer() {
     let queue = store.queue(THREAD).expect("queue").expect("still a queue");
     assert!(queue.steering.is_empty() && queue.follow_up.is_empty());
     assert_eq!(queue.through_seq.get(), 3);
+}
+
+/* ----------------------------------------------------------------- dialogs ---- */
+
+/// A question lives inside the runtime row, so the store's job is only to carry
+/// it: a client that reconnects mid-question reads the same words Pi asked, and
+/// answering replaces the row rather than touching a table of its own.
+fn asked_from(store: &Store) -> Dialog {
+    let runtime = store.runtime(THREAD).expect("store").expect("a runtime");
+    assert_eq!(runtime.state, RuntimeState::Waiting);
+    runtime.dialog.expect("the question survived the row")
+}
+
+#[test]
+fn a_dialog_round_trips_with_the_runtime_that_asked_it() {
+    let dir = TempDir::new("dialog");
+    let store = dir.open();
+    open_thread(&store, START);
+
+    store
+        .append(Append::new(
+            THREAD,
+            START,
+            vec![EventBody::RuntimeUpsert {
+                runtime: Box::new(Runtime {
+                    id: "t-1-rt".to_owned(),
+                    thread_id: THREAD.to_owned(),
+                    state: RuntimeState::Waiting,
+                    epoch: Some("epoch-1".to_owned()),
+                    started_at_ms: Some(START),
+                    last_error: None,
+                    dialog: Some(Dialog {
+                        id: "dlg-1".to_owned(),
+                        kind: DialogKind::Select,
+                        title: Some("Allow dangerous command?".to_owned()),
+                        message: None,
+                        placeholder: None,
+                        prefill: None,
+                        options: vec!["Allow".to_owned(), "Block".to_owned()],
+                        timeout_ms: Some(10_000),
+                        asked_at_ms: START,
+                    }),
+                    through_seq: Seq::ZERO,
+                }),
+            }],
+        ))
+        .expect("append the question");
+
+    let dialog = asked_from(&store);
+    assert_eq!(dialog.id, "dlg-1");
+    assert_eq!(dialog.kind, DialogKind::Select);
+    assert_eq!(dialog.title.as_deref(), Some("Allow dangerous command?"));
+    assert_eq!(dialog.options, vec!["Allow".to_owned(), "Block".to_owned()]);
+    assert_eq!(dialog.timeout_ms, Some(10_000));
+    assert_eq!(dialog.asked_at_ms, START);
+
+    // A reopened store reads the same question, which is what a snapshot for a
+    // client that reconnects mid-question is built from.
+    drop(store);
+    let store = dir.open();
+    let dialog = asked_from(&store);
+    assert_eq!(dialog.id, "dlg-1");
+    assert_eq!(dialog.message, None);
+    assert_eq!(dialog.prefill, None);
+
+    // Answering is the same row with the question gone.
+    store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![EventBody::RuntimeUpsert {
+                runtime: Box::new(Runtime {
+                    id: "t-1-rt".to_owned(),
+                    thread_id: THREAD.to_owned(),
+                    state: RuntimeState::Running,
+                    epoch: Some("epoch-1".to_owned()),
+                    started_at_ms: Some(START),
+                    last_error: None,
+                    dialog: None,
+                    through_seq: Seq::ZERO,
+                }),
+            }],
+        ))
+        .expect("append the answer");
+    let runtime = store.runtime(THREAD).expect("store").expect("a runtime");
+    assert_eq!(runtime.state, RuntimeState::Running);
+    assert!(runtime.dialog.is_none(), "the question outlived the answer");
+    assert_eq!(runtime.through_seq.get(), 3);
 }
 
 /// A setup is one row per thread, replaced at every stage change, so a client
@@ -1372,6 +1508,7 @@ fn one_source_record_may_speak_about_several_entities() {
         epoch: Some("9001-1".to_owned()),
         started_at_ms: Some(START),
         last_error: None,
+        dialog: None,
         through_seq: Seq::ZERO,
     };
     let run = Run {
@@ -1394,7 +1531,7 @@ fn one_source_record_may_speak_about_several_entities() {
                         thread: Box::new(shell(START + 1)),
                     },
                     EventBody::RuntimeUpsert {
-                        runtime: runtime.clone(),
+                        runtime: Box::new(runtime.clone()),
                     },
                 ],
             )
@@ -1411,7 +1548,9 @@ fn one_source_record_may_speak_about_several_entities() {
             Append::new(
                 THREAD,
                 START + 2,
-                vec![EventBody::RuntimeUpsert { runtime }],
+                vec![EventBody::RuntimeUpsert {
+                    runtime: Box::new(runtime),
+                }],
             )
             .from_pi("9001-1", 3),
         )

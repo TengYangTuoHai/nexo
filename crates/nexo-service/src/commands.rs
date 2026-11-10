@@ -8,7 +8,7 @@
 
 use crate::error::ServiceError;
 use crate::Service;
-use nexo_proto::entities::PromptIntent;
+use nexo_proto::entities::{DialogKind, PromptIntent};
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::error::{Error, ErrorCode, Retry};
 use nexo_proto::events::EventBody;
@@ -108,6 +108,7 @@ impl Service {
                 self.ask_pi(&thread_id, json!({ "type": "clear_queue" }))?;
                 Ok(json!({ "threadId": thread_id }))
             }
+            Method::PiAnswerDialog => self.pi_answer_dialog(request),
             Method::PiAbort => {
                 let thread_id = thread_of(&request.payload)?;
                 let answer = self.ask_pi(&thread_id, json!({ "type": "abort" }))?;
@@ -600,6 +601,93 @@ impl Service {
         Ok(answer)
     }
 
+    /// Answers the question a thread's Pi process is blocked on.
+    ///
+    /// The order is the safety property: check that the daemon is holding exactly
+    /// the question the client names, write the answer to Pi, and only then record
+    /// that nobody is waiting. Writing first means a client is never told a
+    /// question was answered when the process that asked it has gone.
+    ///
+    /// The answer's *shape* is the daemon's decision, not the client's: the
+    /// projection knows whether Pi asked a `confirm` or a `select`, so a client
+    /// cannot send a `value` where Pi wanted `confirmed` and have Pi ignore it.
+    /// An `extension_ui_response` is matched by id inside Pi and never answered on
+    /// the stream, so this is a write, not a request — waiting for a reply would
+    /// time out and report an outcome that is not in doubt.
+    fn pi_answer_dialog(&self, request: &Request) -> Result<Value, ServiceError> {
+        let thread_id = thread_of(&request.payload)?;
+        let dialog_id = str_field(&request.payload, "dialogId")?;
+        let cancelled = boolean_field(&request.payload, "cancelled").unwrap_or(false);
+
+        let (kind, expired) = {
+            let projector = self.projector_lock();
+            let state = projector
+                .thread(&thread_id)
+                .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+            let Some(dialog) = state.runtime.dialog.as_ref() else {
+                return Err(ServiceError::NotFound(
+                    "that thread is not waiting on a question".to_owned(),
+                ));
+            };
+            if dialog.id != dialog_id {
+                return Err(ServiceError::Refused(Error::new(
+                    ErrorCode::Conflict,
+                    "that question has already been answered or replaced".to_owned(),
+                    Retry::Never,
+                )));
+            }
+            (dialog.kind, dialog.is_expired(self.now()))
+        };
+        if expired {
+            // Pi resolves an expired dialog itself, so the process is already
+            // moving again and an answer now would be a write nobody is waiting
+            // for. The projection learns this from Pi's own record.
+            return Err(ServiceError::Refused(Error::new(
+                ErrorCode::Conflict,
+                "Pi answered that question on its own when its timeout passed".to_owned(),
+                Retry::Never,
+            )));
+        }
+
+        let answer = match kind {
+            DialogKind::Confirm => json!({
+                "type": "extension_ui_response",
+                "id": dialog_id,
+                "confirmed": !cancelled && boolean_field(&request.payload, "confirmed").unwrap_or(false),
+            }),
+            DialogKind::Select | DialogKind::Input | DialogKind::Editor => {
+                if cancelled {
+                    json!({"type": "extension_ui_response", "id": dialog_id, "cancelled": true})
+                } else {
+                    // An empty answer is still an answer: Pi's `input` resolves to
+                    // the text typed, and typing nothing is a thing a person does.
+                    let value = payload_string(&request.payload, "value").ok_or_else(|| {
+                        ServiceError::BadRequest(
+                            "the request carries no value to answer with".to_owned(),
+                        )
+                    })?;
+                    json!({"type": "extension_ui_response", "id": dialog_id, "value": value})
+                }
+            }
+        };
+
+        self.runtime(&thread_id)?.write(answer)?;
+
+        let at_ms = self.now();
+        let bodies = self
+            .projector_lock()
+            .answer_dialog(&thread_id, &dialog_id, at_ms)
+            .ok_or_else(|| {
+                ServiceError::Refused(Error::new(
+                    ErrorCode::Conflict,
+                    "that question was answered while this request was in flight".to_owned(),
+                    Retry::Never,
+                ))
+            })?;
+        self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+        Ok(json!({ "threadId": thread_id, "dialogId": dialog_id }))
+    }
+
     /// Writes what the projector produced, tagged with the command that caused it.
     fn append_local(
         &self,
@@ -663,6 +751,17 @@ fn str_field(payload: &Value, key: &str) -> Result<String, ServiceError> {
         .filter(|value| !value.trim().is_empty())
         .map(str::to_owned)
         .ok_or_else(|| ServiceError::BadRequest(format!("the request carries no {key}")))
+}
+
+/// A string that may legitimately be empty, unlike [`str_field`]. Answering an
+/// `input` with nothing is an answer, not a malformed request.
+fn payload_string(payload: &Value, key: &str) -> Option<String> {
+    payload.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// A flag that may be left out, meaning false.
+fn boolean_field(payload: &Value, key: &str) -> Option<bool> {
+    payload.get(key).and_then(Value::as_bool)
 }
 
 fn page_request(payload: &Value) -> PageRequest {

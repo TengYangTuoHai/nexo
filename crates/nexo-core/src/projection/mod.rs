@@ -24,9 +24,9 @@
 pub mod raw;
 
 use nexo_proto::entities::{
-    Call, CallState, ContentBlock, IdCounters, LatestMessage, Message, MessageContent, MessageRole,
-    Model, PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState, ThreadShell,
-    ThreadStatus,
+    Call, CallState, ContentBlock, Dialog, DialogKind, IdCounters, LatestMessage, Message,
+    MessageContent, MessageRole, Model, PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime,
+    RuntimeState, ThreadShell, ThreadStatus,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::seq::Seq;
@@ -48,9 +48,17 @@ pub const PREVIEW_CHARS: usize = 200;
 /// kept short rather than exhaustive.
 pub const PENDING_PROMPTS_MAX: usize = 32;
 
-/// The Pi requests that block until the client answers. Everything else Pi sends
-/// over the extension channel is a notification.
-const DIALOG_METHODS: [&str; 4] = ["select", "confirm", "input", "editor"];
+/// The Pi requests that block until a person answers, as the protocol names them.
+/// Everything else Pi sends over the extension channel is a notification.
+fn dialog_kind(method: &str) -> Option<DialogKind> {
+    match method {
+        "select" => Some(DialogKind::Select),
+        "confirm" => Some(DialogKind::Confirm),
+        "input" => Some(DialogKind::Input),
+        "editor" => Some(DialogKind::Editor),
+        _ => None,
+    }
+}
 
 /// A prompt this client sent and Pi has not echoed back yet. The echo is the same
 /// message Pi would show any client, so the transcript must not record it twice;
@@ -60,15 +68,6 @@ const DIALOG_METHODS: [&str; 4] = ["select", "confirm", "input", "editor"];
 pub struct PendingPrompt {
     pub text: String,
     pub intent: Option<PromptIntent>,
-}
-
-/// A request Pi is blocked on. The daemon holds it so the answer can be routed
-/// back; answering is T4's, and the protocol field for it comes with that.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PendingDialog {
-    pub id: String,
-    pub kind: String,
-    pub created_at_ms: i64,
 }
 
 /// The turn in progress: the assistant message being written, the calls that have
@@ -95,7 +94,6 @@ pub struct ThreadState {
     pub runtime: Runtime,
     pub live: LiveTurn,
     pub pending_prompts: Vec<PendingPrompt>,
-    pub pending_dialog: Option<PendingDialog>,
     /// How many rows this thread has, including the ones the window dropped. The
     /// store keeps the whole history; the projection keeps a window, and the row
     /// still has to report the true count.
@@ -144,11 +142,11 @@ impl ThreadState {
                 epoch: None,
                 started_at_ms: None,
                 last_error: None,
+                dialog: None,
                 through_seq: Seq::ZERO,
             },
             live: LiveTurn::default(),
             pending_prompts: Vec::new(),
-            pending_dialog: None,
             messages_total: 0,
             next_message: 0,
             next_run: 0,
@@ -210,11 +208,11 @@ impl Projector {
                     epoch: None,
                     started_at_ms: None,
                     last_error: None,
+                    dialog: None,
                     through_seq: nexo_proto::seq::Seq::ZERO,
                 },
                 live: LiveTurn::default(),
                 pending_prompts: Vec::new(),
-                pending_dialog: None,
                 messages_total: counters.next_message,
                 next_message: counters.next_message,
                 next_run: counters.next_run,
@@ -398,6 +396,29 @@ impl Projector {
         vec![thread_upsert(state)]
     }
 
+    /// Records that a dialog was answered, and returns what to publish.
+    ///
+    /// `None` means there is nothing to answer: the thread is unknown, or it is
+    /// not blocked on a question, or the question it is blocked on is a different
+    /// one. The last case matters — Pi matches an answer by id, so forwarding an
+    /// answer for a dialog that has gone would be a write whose effect nobody can
+    /// say. The caller refuses instead.
+    ///
+    /// The write to Pi happens before this is called: the daemon should not claim
+    /// a question is answered until the answer has actually reached the process.
+    pub fn answer_dialog(
+        &mut self,
+        thread_id: &str,
+        dialog_id: &str,
+        at_ms: i64,
+    ) -> Option<Vec<EventBody>> {
+        let state = self.threads.get_mut(thread_id)?;
+        if state.runtime.dialog.as_ref().is_none_or(|dialog| dialog.id != dialog_id) {
+            return None;
+        }
+        Some(end_dialog_wait(state, at_ms))
+    }
+
     /// Marks every run that was going when the daemon stopped as interrupted. A
     /// run cannot outlive the process that ran it, and the daemon must not pretend
     /// it can still tell how it ended.
@@ -425,6 +446,10 @@ impl Projector {
             state.shell.status = ThreadStatus::Interrupted;
             state.runtime.state = RuntimeState::Gone;
             state.runtime.last_error = Some("the daemon restarted; the Pi process did not survive it".to_owned());
+            // A question belongs to the process that asked it. Nothing is waiting
+            // for an answer any more, and a client that sent one would have it
+            // refused.
+            state.runtime.dialog = None;
             touch(state, at_ms);
             events.push(EventBody::Interrupted {
                 runtime_id: state.runtime.id.clone(),
@@ -433,7 +458,7 @@ impl Projector {
             });
             events.push(thread_upsert(state));
             events.push(EventBody::RuntimeUpsert {
-                runtime: state.runtime.clone(),
+                runtime: Box::new(state.runtime.clone()),
             });
             out.push((thread_id, events));
         }
@@ -455,7 +480,7 @@ fn run_upsert(state: &ThreadState) -> Option<EventBody> {
 
 fn runtime_upsert(state: &ThreadState) -> EventBody {
     EventBody::RuntimeUpsert {
-        runtime: state.runtime.clone(),
+        runtime: Box::new(state.runtime.clone()),
     }
 }
 
@@ -1219,7 +1244,7 @@ fn apply_process_exit(state: &mut ThreadState, record: &Value, at_ms: i64) -> Ve
     let mut events = Vec::new();
     finalize_draft(state, at_ms, &mut events);
     state.live = LiveTurn::default();
-    state.pending_dialog = None;
+    state.runtime.dialog = None;
     let run_id = state.shell.run.as_ref().map(|run| run.id.clone());
     if let Some(run) = state.shell.run.as_mut() {
         run.status = RunStatus::Interrupted;
@@ -1256,17 +1281,32 @@ fn apply_bridge_error(state: &mut ThreadState, record: &Value) -> Vec<EventBody>
 
 fn apply_ui_request(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
     let method = record.get("method").and_then(Value::as_str).unwrap_or("");
-    if !DIALOG_METHODS.contains(&method) {
+    let Some(kind) = dialog_kind(method) else {
         return Vec::new();
-    }
-    state.pending_dialog = Some(PendingDialog {
+    };
+    // Pi's own words, kept whole: a client has to draw the question without
+    // asking again, and an answer is only valid for the id Pi is waiting on.
+    state.runtime.dialog = Some(Dialog {
         id: record
             .get("id")
             .and_then(Value::as_str)
             .unwrap_or("dialog")
             .to_owned(),
-        kind: method.to_owned(),
-        created_at_ms: at_ms,
+        kind,
+        title: record.get("title").and_then(Value::as_str).map(str::to_owned),
+        message: record.get("message").and_then(Value::as_str).map(str::to_owned),
+        placeholder: record
+            .get("placeholder")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        prefill: record.get("prefill").and_then(Value::as_str).map(str::to_owned),
+        options: record
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|options| options.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default(),
+        timeout_ms: record.get("timeout").and_then(Value::as_i64),
+        asked_at_ms: at_ms,
     });
     {
         let run = run_for(state, at_ms);
@@ -1282,11 +1322,14 @@ fn apply_ui_request(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<
     events
 }
 
-fn apply_ui_response(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
-    if state.pending_dialog.is_none() {
-        return Vec::new();
-    }
-    state.pending_dialog = None;
+/// Clears the question a runtime is blocked on and un-pauses what it was holding.
+///
+/// Two routes reach this: Pi's own `extension_ui_response` on the record stream
+/// (its `timeout` resolving the dialog on Pi's side counts too), and this daemon
+/// sending an answer that Pi accepted. Both mean nobody is blocked any more, and
+/// there is one rule for what that does to the run, so it lives here once.
+fn end_dialog_wait(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
+    state.runtime.dialog = None;
     let was_waiting = state
         .shell
         .run
@@ -1305,6 +1348,15 @@ fn apply_ui_response(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
     events.push(thread_upsert(state));
     events.push(runtime_upsert(state));
     events
+}
+
+/// Pi's own answer arrived — from this daemon, or from Pi resolving the dialog on
+/// its side when its `timeout` passed.
+fn apply_ui_response(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
+    if state.runtime.dialog.is_none() {
+        return Vec::new();
+    }
+    end_dialog_wait(state, at_ms)
 }
 
 /// Ends the assistant row that was being written, if anything was said. Pi's

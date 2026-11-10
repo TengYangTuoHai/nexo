@@ -1,4 +1,5 @@
 {
+  "dialog": null,
   "epoch": "3120-1699999900000",
   "id": "rt-2",
   "lastError": "the daemon restarted; the Pi process did not survive it",

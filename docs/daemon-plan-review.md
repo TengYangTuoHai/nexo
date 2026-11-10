@@ -645,8 +645,9 @@ GUI 被 kill 后 daemon 存活并被下一个客户端复用。
 - **resync 必须重新订阅**：daemon 发完 `resyncRequired` 就把订阅摘掉（`session.rs`
   `tell_resync` 后 `hub.remove`），客户端只清 cursor 的话 `subscribe()` 的 promise 永不 resolve。
   现在清 cursor 后重发 subscribe，连续两次被拒才失败（`MAX_RESYNC_ATTEMPTS`），避免 store 有问题时无限自旋。
-- `pendingRuntimeRequest` 在投影里恒为 `null`：protocol 没有"Pi 在等这个窗口回答"这一行，
-  最接近的是 run `waiting`（见上）。真正的应答路径是缺口，见下。
+- `pendingRuntimeRequest` 在 T6b 当时恒为 `null`：protocol 还没有"Pi 在等这个窗口回答"这一行，
+  最接近的是 run `waiting`（见上）。缺口 3 补上 `Runtime.dialog` 之后，投影从 runtime 行填它
+  （见下面"三个缺口已补齐"），线程行本身仍不存这个问题——它属于进程，不属于线程。
 
 **测试**：`daemon-projection.test.tsx` 12 条（不连网，手工造协议实体；两处直接用 Rust 生成的
 fixtures，避免两端 fake 自洽）——快照填侧栏、thread 快照带 transcript、shell 快照不清 transcript、
@@ -662,27 +663,97 @@ model-ui 3、queue-ui 1、topbar-ui 5，全是需要 `--target` 的截图用例�
 带一次性状态目录（`mktemp -d /tmp/nexo-t6-XXXX` + `NEXO_HELPER_PATH`）重跑 T6a 的 7 条真 socket
 用例仍 7/7，连接层改动没有破坏真协议；测后用 `nexo-daemon stop` 收尾，`pgrep` 只剩 0 个。
 
-**App.tsx 的读路径切换：未做，卡在三个协议缺口**（按 AGENTS.md 的停止条件，先说清楚再动手）：
+**App.tsx 的读路径切换：未做；当时卡住的三个协议缺口已全部补齐**（按 AGENTS.md 的停止条件，先说清楚再动手）：
 
 1. **没有 `threads.pin`**。`Method` 表里没有 pin，`ThreadShell.pinnedAtMs` 只能由投影自己写。
    切到 daemon 投影后，GUI 本地改 `pinnedAt` 会在下一个 `threadUpsert` 被覆盖——同一条规则两处
    各存一份，正是"权威状态放两个地方"。要么加 `threads.pin` 方法（proto + service + 前端），
    要么明确 pin 是本机每窗口的显示偏好并换个字段存。
+   → **已补**（`e496512`）：`threads.pin` 走 `Projector::toggle_pin`，权威在 daemon，同一个方法调
+   两次是取消。顺带把 `settle`/`unsettle`/`pin` 对不存在线程的"答 ok 但什么都没发生"改成 `NotFound`。
 2. **没有"回答 Pi 的提问"的方法**。daemon 的投影已经存了 `PendingDialog` 并把 run 置成
    `waiting`，但 31 个方法里没有 `pi.answerDialog` 之类，GUI 无法把答案送回去。现在 GUI 直连 Pi
    时也只是显示"这个客户端还不能回答"（`App.tsx` 的 `extension_ui_request` 分支），所以不是回归，
    但删掉旧 Pi 路径之前必须补，否则"等人"的线程永远解不开。
+   → **已补**（见下）。
 3. **worktree setup 进度没有协议事件**。`workspace.createWorktree` 在 daemon 里
    `wait_for_setup(120 s)` 同步等完才回，`worktree_setup` 的整份快照不会流到客户端。GUI 现在靠
    `workspace.poll()` 的 stage 快照渲染进度条（`workspace.test.tsx` 那几条断言），切过去就没有进度、
    只有一个最长 120 s 的请求。需要一条 setup 进度的事件（或让该方法先回执、进度走订阅）。
+   → **已补**（`df76880`）：`WorktreeSetup` 成为协议实体，每次 stage 变化整份替换，thread 订阅的
+   snapshot 直接带上它，中途订阅也能补齐看过的 stage。
 
 顺带两处要对齐：`projectId` 现在 GUI 写 `"nexo"`、daemon 缺省 `"default"`，切换时要统一；
 `threads.archive` 的 `UNSUPPORTED_CAPABILITY` 要显示成"功能还没实现"（§8 那条），这条是纯 UI 文案。
 
-**建议的下一步**：先补 1、2、3 三个方法/事件（proto → service → daemon → TS 解码 → fixtures），
-再一次性把 App.tsx 的读路径切到投影、删掉 60 ms poll 与旧 fold。反过来做会先制造双实现开关，
-而 T7 明确要求最后不能留。
+#### 缺口 3 结果（回答 Pi 的提问，已做）
+
+**为什么 dialog 挂在 runtime 行上，而不是一张自己的表**：这个问题不能比问它的进程活得更久。
+runtime 重启后没有待答的问题；单独一行就变成"第二件要清的东西"，而清漏一次就会留下一个
+客户端能看见、但没有任何进程会读的答题框。所以 `Runtime.dialog: Dialog | null`，
+`schema` v2 → v3 只加一列 `runtimes.dialog_json`。
+
+**协议**：`Dialog { id, kind, title, message, placeholder, prefill, options, timeoutMs, askedAtMs }`，
+`kind` 是 Pi 会阻塞的四种（select / confirm / input / editor）；`notify`/`setStatus` 那些不是提问，
+不进协议。字段按 kind 保留，因为客户端画四种各不同：select 要 options，editor 要 prefill。
+`timeoutMs` 是 Pi 自己的 deadline——到点 Pi 自己 resolve，所以 UI 可以写"Pi 马上就要自己决定了"，
+而不必跟它抢。`Method` 表加 `PiAnswerDialog`（32 → 33）。
+
+**service 的判定顺序**（`pi_answer_dialog`）：先读投影拿 `(kind, expired)`，再写 Pi。
+- 没有 dialog → `NOT_FOUND`"这个线程没在等人回答"；
+- `dialogId` 对不上 → `CONFLICT`"这个问题已经被回答或替换了"。**这一步不能省**：Pi 按 id 匹配
+  answer，转发一个过期 id 的效果没人说得清，而 daemon 还会答"ok"；
+- 已过 Pi 的 deadline → `CONFLICT`"Pi 已经自己决定了"，不往一个不再等的进程里写。
+按 kind 组 `extension_ui_response`（confirm 用 `confirmed`，其余用 `value`，空串是合法答案；
+取消用 `cancelled: true`），**先 `RuntimeHandle::write` 再改投影**：写失败就没有"已回答"这回事。
+`write` 故意不等 reply——`extension_ui_response` 在 Pi 内部按 id 匹配，不会在 stream 上回答，
+等它必然超时。
+
+**投影**：删掉 `PendingDialog` 与 `ThreadState.pending_dialog`，改用 `state.runtime.dialog`，
+`apply_ui_request` 保留 Pi 的原话（title/message/placeholder/prefill/options/timeout）。
+`end_dialog_wait` 是共享的收尾：Pi 自己在 stream 上给出 answer、或客户端答了，都走同一条
+（清 dialog、`waiting` → `running`）。`recover()` 与 `apply_process_exit()` 也清 dialog。
+**store 的 `recover()` 同样要清**：进程随 daemon 一起死了，行上留着问题就是给客户端一个
+没人会读的答题框（新增一条测试盯这个）。
+
+**TS 侧**：`checkDialog` / `checkRuntime` 的 `dialog`；`METHODS` 到 33；新增 fixtures
+`runtime-waiting-dialog`、`frame-event-runtime-dialog`（后者是"daemon 真会发的帧"直接进 UI 测试），
+以及 invalid 的 `runtime-dialog-unknown-kind`（客户端不会画的 kind 要拒，不能猜）。
+`ThreadShell.pendingRuntimeRequest` 从 `{id, kind, createdAt}` 放宽成 `PendingRuntimeRequest`
+（带 title/message/placeholder/prefill/options/expiresAt），否则客户端画不出问题本身。
+投影里 `Row.runtime` 存 runtime 行，`shellOf` 把线程行 + runtime 行合成侧栏行——
+**问题只有一个来源**（runtime 行），线程行上的那个字段恒为 `null`，不会出现两份状态。
+旧的 GUI fold（`threads.ts`）也从 `extension_ui_request` 原样读这些字段：Pi 的 confirm 把正文放在
+`message`，而 `message` 在 stream 别处是 transcript 行，所以 dialog 字段走 raw 事件读，不塞进
+`PiEvent` 的类型里。
+
+**性能**：`Runtime` 因为带 `Dialog` 变成 304 B，`EventBody::RuntimeUpsert` 于是成了最大变体，
+`ServerFrame::Event` 408 B。按仓库既有做法（`ThreadUpsert`、`Snapshot` 早就装箱）把 runtime 装箱：
+实测 `EventBody` 408 → 200 B、`ServerFrame` 408 → 304 B。runtime 事件本来就少（一次提问一条），
+一次分配换掉每个事件 200 B 的拷贝。
+
+**测试**：`cargo test --workspace` 255 全绿（+7）——projection 两条（dialog 保住 Pi 的原话、
+只清它当前持有的那个问题）、store 三条（dialog 随 runtime 行 round-trip 且 reopen 后还在、
+daemon 重启后问题不留在行上、schema v2 → v3 升级保住旧 runtime 行）、service 两条端到端
+（fake Pi 发 `.dialog` 标记 → 提问进 store 且线程读作 waiting → `pi.answerDialog` 写回 →
+Pi 真收到带 id 的 answer → 问题清掉、run 跑完；过期 id 被拒且**什么都没写**）。
+testkit 的 fake Pi 现在会阻塞在提问上，并把收到的 `extension_ui_response` 单独记到 `.answers.log`
+（它不是一次"被要求做的事"，而且关键情形是"什么都没写"）。
+TS 侧 `daemon-projection.test.tsx` +4（runtime 事件让线程读作"等你"、答案清掉后回到 working、
+thread snapshot 带上重连错过的问题、真 fixture 解成真问题），`protocol.test.tsx` 覆盖新 fixture
+与新 invalid 值。
+
+**验证**：`cargo test --workspace` 255 全绿；`cargo clippy --workspace --all-targets` 0 warning；
+`cargo check -p nexo-nsh -p nexo-core -p nexo-proto --target wasm32-unknown-unknown` 通过；
+`nsh check` 通过；`nsh test` 155：127 通过 / 19 失败 / 9 跳过，19 个失败仍是需要 `--target` 的
+截图用例（composer-ui 2、message-ui 8、model-ui 3、queue-ui 1、topbar-ui 5），与 T6a/T6b 同一批基线。
+**未跑**：真 Pi 的端到端（需要模型与网络），所以"真 Pi 的 `extension_ui_request` 字段名与
+`docs/rpc.md` 一致"这一条只有文档与 fake Pi 作依据；GUI 界面未改，无新截图。
+
+**建议的下一步**：三个缺口都补齐了，剩下的是 T6c——一次性把 App.tsx 的读路径切到投影
+（约 40 处 `pi.*`、60 ms 的 `pi.poll()` / `workspace.poll()`、`pi.start()/shutdown()`），
+删掉旧 fold 与旧 Pi 路径，并把 `App.tsx` 的 `extension_ui_request` 分支从"这个客户端还不能回答"
+换成真的答题框（`pi.answerDialog`）。反过来做会先制造双实现开关，而 T7 明确要求最后不能留。
 
 ### T7 — 真实发布链路与性能验收
 

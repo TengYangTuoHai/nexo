@@ -74,6 +74,25 @@ export type ThreadModel = {
   name: string;
 };
 
+/** The question Pi is blocked on, in the shape the UI draws it.
+ *
+ * `kind` is one of `isExtensionDialog`'s four; the rest of the fields are Pi's
+ * own words, and which ones matter depends on the kind — a `select` needs its
+ * `options`, an `editor` its `prefill`. `expiresAt` is Pi's own deadline: when it
+ * passes, Pi resolves the dialog itself, so the UI says so instead of waiting on
+ * an answer that can no longer be given. */
+export type PendingRuntimeRequest = {
+  id: string;
+  kind: string;
+  title: string | null;
+  message: string | null;
+  placeholder: string | null;
+  prefill: string | null;
+  options: string[];
+  expiresAt: string | null;
+  createdAt: string;
+};
+
 /** One sidebar row: everything the list needs, nothing the detail needs. */
 export type ThreadShell = {
   id: string;
@@ -100,7 +119,7 @@ export type ThreadShell = {
   latestRunCompletedAt: string | null;
   /** When the last run left the active set; only feeds the working-exit grace. */
   runEndedAt: string | null;
-  pendingRuntimeRequest: { id: string; kind: string; createdAt: string } | null;
+  pendingRuntimeRequest: PendingRuntimeRequest | null;
   latestVisibleMessage: { role: string; text: string; updatedAt: string } | null;
   latestUserAuthoredMessageAt: string | null;
   itemCount: number;
@@ -553,6 +572,37 @@ export function isExtensionDialog(event: { method?: string }): boolean {
   return DIALOG_METHODS.has(event.method ?? "");
 }
 
+/** One `extension_ui_request` into the question the UI draws.
+ *
+ * The dialog's own fields are read off the raw event, not the typed one: Pi puts
+ * a `confirm`'s body in `message`, which elsewhere in the stream is a transcript
+ * row, so no single declared shape covers both.
+ *
+ * Pi's `timeout` is its own deadline in ms, counted from when it sent the request;
+ * the GUI's clock is what it has, so the expiry is measured from when this event
+ * was recorded. That is never earlier than Pi's own deadline, so the UI never says
+ * "Pi decided on its own" before it has. */
+function pendingFromEvent(raw: Record<string, unknown>, seq: number, at: string): PendingRuntimeRequest {
+  const text = (key: string): string | null => {
+    const value = raw[key];
+    return typeof value === "string" ? value : null;
+  };
+  const timeout = typeof raw.timeout === "number" && Number.isFinite(raw.timeout) ? raw.timeout : null;
+  return {
+    id: String(raw.id ?? seq),
+    kind: text("method") ?? "dialog",
+    title: text("title"),
+    message: text("message"),
+    placeholder: text("placeholder"),
+    prefill: text("prefill"),
+    options: Array.isArray(raw.options)
+      ? raw.options.filter((option): option is string => typeof option === "string")
+      : [],
+    expiresAt: timeout === null ? null : new Date(Date.now() + timeout).toISOString(),
+    createdAt: at,
+  };
+}
+
 /** A message's text. Pi sends `content` as blocks, but a plain string too
  * (`docs/json.md`: `{"role":"user","content":"Review this repository"}`), so
  * reading it as an array alone throws and drops the whole event batch. */
@@ -777,7 +827,7 @@ export function applyEvent(seq: number, raw: Record<string, unknown>): void {
       ...shell,
       status: "waiting",
       activityRunStatus: "waiting",
-      pendingRuntimeRequest: { id: String(event.id ?? seq), kind: event.method ?? "dialog", createdAt: at },
+      pendingRuntimeRequest: pendingFromEvent(raw, seq, at),
     }));
     return;
   }

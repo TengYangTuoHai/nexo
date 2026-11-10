@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -102,6 +102,13 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
         // queries a stage on its own — the whole snapshot is the unit.
         2 => connection
             .execute_batch(SCHEMA_V2)
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // A dialog is part of the runtime row, not its own table: it cannot
+        // outlive the process that asked, and a client that reconnects mid-question
+        // has to be told what Pi is waiting for. One nullable column, because the
+        // whole question is read or replaced as a unit.
+        3 => connection
+            .execute_batch(SCHEMA_V3)
             .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(
             "no migration is defined for schema {other}"
@@ -299,6 +306,11 @@ CREATE TABLE worktree_setups (
 ) WITHOUT ROWID;
 "#;
 
+/// Schema 3: what Pi is blocked on, carried with the runtime that asked.
+const SCHEMA_V3: &str = r#"
+ALTER TABLE runtimes ADD COLUMN dialog_json TEXT;
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,6 +368,45 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM worktree_setups", [], |row| row.get(0))
             .expect("the setup table exists");
         assert_eq!(setups, 0);
+    }
+
+    #[test]
+    fn a_v2_store_gains_the_dialog_column_and_keeps_its_runtimes() {
+        // The v2 to v3 step a real user takes: a store that already has runtime
+        // rows gains the column, and the rows keep what they held. A question
+        // cannot survive a restart anyway, so an old row simply reads as asking
+        // nothing.
+        let connection = memory();
+        connection.execute_batch(SCHEMA_V1).expect("v1");
+        connection.execute_batch(SCHEMA_V2).expect("v2");
+        set_version(&connection, 2).expect("v2 stamped");
+        connection
+            .execute(
+                "INSERT INTO threads(id, project_id, title, status, created_at_ms, updated_at_ms, \
+                 through_seq) VALUES('t-1', 'nexo', 'keep me', 'idle', 1, 1, 1)",
+                [],
+            )
+            .expect("seed a thread");
+        connection
+            .execute(
+                "INSERT INTO runtimes(id, thread_id, state, through_seq) \
+                 VALUES('rt-1', 't-1', 'running', 1)",
+                [],
+            )
+            .expect("seed a runtime");
+
+        migrate(&connection).expect("v2 to v3");
+        assert_eq!(current_version(&connection).expect("version"), SCHEMA_VERSION);
+
+        let state: String = connection
+            .query_row(
+                "SELECT state || '|' || COALESCE(dialog_json, 'nothing') FROM runtimes \
+                 WHERE id = 'rt-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the runtime is still there");
+        assert_eq!(state, "running|nothing");
     }
 
     #[test]

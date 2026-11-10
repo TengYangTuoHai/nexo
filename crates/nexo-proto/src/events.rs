@@ -54,7 +54,10 @@ pub enum EventBody {
     /// A run's status moved.
     RunUpsert { run: Run },
     /// The Pi process serving a thread appeared, changed state, or went away.
-    RuntimeUpsert { runtime: Runtime },
+    /// Boxed for the same reason a thread row is: the question Pi is blocked on
+    /// made this the largest payload an event carries, and an event is moved
+    /// through the queue, the coalescer and every subscriber.
+    RuntimeUpsert { runtime: Box<Runtime> },
     /// A transcript row, added or changed — including a streaming assistant row,
     /// which is re-sent whole each time it grows.
     MessageUpsert { message: Message },

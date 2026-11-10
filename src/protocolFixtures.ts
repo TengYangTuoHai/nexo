@@ -184,6 +184,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "throughSeq": 9
       },
       "runtime": {
+        "dialog": null,
         "epoch": "4211-1700000000000",
         "id": "rt-1",
         "lastError": null,
@@ -444,6 +445,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
           "body": {
             "kind": "runtimeUpsert",
             "runtime": {
+              "dialog": null,
               "epoch": "4211-1700000000000",
               "id": "rt-1",
               "lastError": null,
@@ -711,6 +713,43 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     },
     "kind": "event"
   },
+  "frame-event-runtime-dialog": {
+    "event": {
+      "atMs": 1700000008000,
+      "body": {
+        "kind": "runtimeUpsert",
+        "runtime": {
+          "dialog": {
+            "askedAtMs": 1700000008000,
+            "id": "8f14e45f-2f6c-4b1a-9d2e-6c1a0b7d3e55",
+            "kind": "select",
+            "message": null,
+            "options": [
+              "Allow",
+              "Block"
+            ],
+            "placeholder": null,
+            "prefill": null,
+            "timeoutMs": 10000,
+            "title": "Allow dangerous command?"
+          },
+          "epoch": "4211-1700000000000",
+          "id": "rt-3",
+          "lastError": null,
+          "startedAtMs": 1700000000000,
+          "state": "waiting",
+          "threadId": "t-1",
+          "throughSeq": 12
+        }
+      },
+      "commandId": null,
+      "epoch": "4211-1700000000000",
+      "epochSeq": 7,
+      "seq": 32,
+      "threadId": "t-1"
+    },
+    "kind": "event"
+  },
   "message-string-content": {
     "atMs": 1700000000000,
     "content": "List the files in this folder, then stop.",
@@ -839,6 +878,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "throughSeq": 14
   },
   "runtime-running": {
+    "dialog": null,
     "epoch": "4211-1700000000000",
     "id": "rt-1",
     "lastError": null,
@@ -847,7 +887,31 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "threadId": "t-1",
     "throughSeq": 10
   },
+  "runtime-waiting-dialog": {
+    "dialog": {
+      "askedAtMs": 1700000008000,
+      "id": "8f14e45f-2f6c-4b1a-9d2e-6c1a0b7d3e55",
+      "kind": "select",
+      "message": null,
+      "options": [
+        "Allow",
+        "Block"
+      ],
+      "placeholder": null,
+      "prefill": null,
+      "timeoutMs": 10000,
+      "title": "Allow dangerous command?"
+    },
+    "epoch": "4211-1700000000000",
+    "id": "rt-3",
+    "lastError": null,
+    "startedAtMs": 1700000000000,
+    "state": "waiting",
+    "threadId": "t-1",
+    "throughSeq": 12
+  },
   "runtime-gone": {
+    "dialog": null,
     "epoch": "3120-1699999900000",
     "id": "rt-2",
     "lastError": "the daemon restarted; the Pi process did not survive it",
@@ -1270,6 +1334,27 @@ export const PROTOCOL_BAD_FIXTURES: Record<string, unknown> = {
     "threadId": "t-1",
     "throughSeq": 1
   },
+  // a question kind this client has no way to draw
+  "runtime-dialog-unknown-kind": {
+    "dialog": {
+      "askedAtMs": 0,
+      "id": "dlg-1",
+      "kind": "telepathy",
+      "message": null,
+      "options": [],
+      "placeholder": null,
+      "prefill": null,
+      "timeoutMs": null,
+      "title": null
+    },
+    "epoch": null,
+    "id": "rt-1",
+    "lastError": null,
+    "startedAtMs": null,
+    "state": "waiting",
+    "threadId": "t-1",
+    "throughSeq": 1
+  },
 };
 
 /** The method table, as the wire spells it. */
@@ -1279,6 +1364,7 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "pi.followUp",
   "pi.queueSteer",
   "pi.clearQueue",
+  "pi.answerDialog",
   "pi.abort",
   "pi.newSession",
   "pi.switchSession",

@@ -26,9 +26,11 @@ import {
 } from "./src/daemonProjection";
 import type {
   Call,
+  Dialog,
   EventBody,
   Message,
   Run,
+  Runtime,
   Snapshot,
   ThreadEvent,
   ThreadShell,
@@ -111,6 +113,35 @@ function callRow(overrides: Partial<Call> = {}): Call {
 
 function event(body: EventBody, seq = 1, threadId = "t-1"): ThreadEvent {
   return { seq, epoch: null, epochSeq: null, threadId, atMs: T0, commandId: null, body };
+}
+
+function dialogRow(overrides: Partial<Dialog> = {}): Dialog {
+  return {
+    id: "dlg-1",
+    kind: "confirm",
+    title: "Allow this?",
+    message: "Pi wants to write outside the checkout.",
+    placeholder: null,
+    prefill: null,
+    options: [],
+    timeoutMs: 10_000,
+    askedAtMs: T0 + 500,
+    ...overrides,
+  };
+}
+
+function runtimeRow(overrides: Partial<Runtime> = {}): Runtime {
+  return {
+    id: "rt-1",
+    threadId: "t-1",
+    state: "running",
+    epoch: "4211-1700000000000",
+    startedAtMs: T0,
+    lastError: null,
+    dialog: null,
+    throughSeq: 3,
+    ...overrides,
+  };
 }
 
 function transcriptPage(threadId: string, messages: Message[], calls: Call[] = []): TranscriptPage {
@@ -478,5 +509,89 @@ describe("the projection carries a worktree setup", () => {
     expect(setup.sequence).toBe(3);
     expect(setup.stages.map((stage) => stage.id)).toEqual(["fetch", "checkout", "agent"]);
     expect(setup.stages[0].detail).toBe("fatal: couldn't find remote ref main");
+  });
+});
+
+describe("a question Pi asked reaches the sidebar row", () => {
+  test("a runtime event with a dialog makes the thread read as waiting on a person", () => {
+    clearProjection();
+    applyEvent(event({ kind: "threadUpsert", thread: threadRow({ status: "running", run: runRow() }) }));
+    expect(projectedShell("t-1")!.pendingRuntimeRequest).toBeNull();
+    expect(projectedWorking(Date.now()).map((shell) => shell.id)).toEqual(["t-1"]);
+
+    applyEvent(
+      event(
+        {
+          kind: "runtimeUpsert",
+          runtime: runtimeRow({
+            state: "waiting",
+            dialog: dialogRow({ kind: "select", title: "Allow dangerous command?", options: ["Allow", "Block"] }),
+          }),
+        },
+        2,
+      ),
+    );
+
+    const waiting = projectedShell("t-1")!;
+    const pending = waiting.pendingRuntimeRequest!;
+    expect(pending.id).toBe("dlg-1");
+    expect(pending.kind).toBe("select");
+    expect(pending.title).toBe("Allow dangerous command?");
+    expect(pending.options).toEqual(["Allow", "Block"]);
+    expect(pending.createdAt).toBe(new Date(T0 + 500).toISOString());
+    // The run is still going, so a spinner would be a lie about who is holding it.
+    expect(projectedWorking(Date.now())).toEqual([]);
+  });
+
+  test("the answer clears the question and the thread is working again", () => {
+    clearProjection();
+    applyEvent(event({ kind: "threadUpsert", thread: threadRow({ status: "waiting", run: runRow({ status: "waiting" }) }) }));
+    applyEvent(event({ kind: "runtimeUpsert", runtime: runtimeRow({ state: "waiting", dialog: dialogRow() }) }, 1));
+    expect(projectedShell("t-1")!.pendingRuntimeRequest).not.toBeNull();
+    expect(projectedWorking(Date.now())).toEqual([]);
+
+    // The same row, question gone: Pi resolved it, or another client answered it.
+    applyEvent(event({ kind: "runtimeUpsert", runtime: runtimeRow({ state: "running", dialog: null }) }, 2));
+    expect(projectedShell("t-1")!.pendingRuntimeRequest).toBeNull();
+
+    // The run resumes on its own event, and only then is the thread working again.
+    applyEvent(event({ kind: "threadUpsert", thread: threadRow({ status: "running", run: runRow() }) }, 3));
+    expect(projectedWorking(Date.now()).map((shell) => shell.id)).toEqual(["t-1"]);
+  });
+
+  test("a thread snapshot carries the question a reconnect missed", () => {
+    clearProjection();
+    applySnapshot({
+      ...threadSnapshot(threadRow({ status: "waiting", run: runRow({ status: "waiting" }) }), transcriptPage("t-1", [])),
+      runtime: runtimeRow({ state: "waiting", dialog: dialogRow({ kind: "confirm", message: "Delete the branch?" }) }),
+    });
+
+    const pending = projectedShell("t-1")!.pendingRuntimeRequest!;
+    expect(pending.kind).toBe("confirm");
+    expect(pending.message).toBe("Delete the branch?");
+    // Pi's own deadline, so the UI can say it will decide on its own.
+    expect(pending.expiresAt).toBe(new Date(T0 + 500 + 10_000).toISOString());
+
+    // A snapshot of the same thread with no question is an answer: the question
+    // died with the process that asked it.
+    applySnapshot({
+      ...threadSnapshot(threadRow({ status: "waiting" }), transcriptPage("t-1", [])),
+      runtime: runtimeRow({ state: "gone", dialog: null }),
+    });
+    expect(projectedShell("t-1")!.pendingRuntimeRequest).toBeNull();
+  });
+
+  test("the fixture the daemon actually sends decodes into a question", () => {
+    clearProjection();
+    const frame = checkServerFrame(PROTOCOL_FIXTURES["frame-event-runtime-dialog"]);
+    expect(frame.kind).toBe("event");
+    if (frame.kind !== "event") return;
+    applyEvent(frame.event);
+    const pending = projectedShell("t-1")!.pendingRuntimeRequest!;
+    expect(pending.id).toBe("8f14e45f-2f6c-4b1a-9d2e-6c1a0b7d3e55");
+    expect(pending.kind).toBe("select");
+    expect(pending.title).toBe("Allow dangerous command?");
+    expect(pending.options).toEqual(["Allow", "Block"]);
+    expect(pending.expiresAt).toBe(new Date(T0 + 8_000 + 10_000).toISOString());
   });
 });

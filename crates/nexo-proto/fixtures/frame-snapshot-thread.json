@@ -18,6 +18,7 @@
       "throughSeq": 9
     },
     "runtime": {
+      "dialog": null,
       "epoch": "4211-1700000000000",
       "id": "rt-1",
       "lastError": null,

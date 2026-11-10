@@ -7,7 +7,7 @@
 
 use nexo_core::env::{Environment, EnvironmentConfig};
 use nexo_core::runtime::RuntimeManager;
-use nexo_core::testkit::{Scratch, asked_in, fake_pi};
+use nexo_core::testkit::{Scratch, answers_in, asked_in, fake_pi};
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::error::Retry;
 use nexo_proto::methods::Method;
@@ -772,4 +772,109 @@ fn a_method_this_build_does_not_carry_out_says_so_in_words_a_user_can_read() {
 
     // Refusing is not an action: nothing was recorded to retry.
     assert_eq!(harness.asked().len(), 0);
+}
+
+/* ---------------------------------------------------------------- dialogs ---- */
+
+/// The question Pi is blocked on, as the store holds it — which is what a client
+/// that reconnects mid-question reads.
+fn dialog_of(store: &Store, thread_id: &str) -> Option<nexo_proto::entities::Dialog> {
+    store
+        .runtime(thread_id)
+        .expect("store")
+        .and_then(|runtime| runtime.dialog)
+}
+
+#[test]
+fn answering_a_dialog_reaches_pi_and_releases_the_turn() {
+    let mut harness = Harness::new("dialog-answer");
+    harness.touch(".dialog");
+    let thread_id = harness.open_thread("Run the dangerous command");
+
+    let sent = harness.request(
+        "cmd-send",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "rm -rf the cache" }),
+    );
+    assert!(sent.ok, "{sent:?}");
+
+    // Pi asked, and the daemon holds the question with Pi's own words.
+    let asked = harness.wait_for(|| dialog_of(&harness.store, &thread_id).is_some());
+    assert!(asked, "the question never reached the store");
+    let dialog = dialog_of(&harness.store, &thread_id).expect("a question");
+    assert_eq!(dialog.id, "dlg-1");
+    assert_eq!(dialog.kind, nexo_proto::entities::DialogKind::Select);
+    assert_eq!(dialog.options, vec!["Allow".to_owned(), "Block".to_owned()]);
+    let runtime = harness.store.runtime(&thread_id).expect("store").expect("a runtime");
+    assert_eq!(runtime.state, nexo_proto::entities::RuntimeState::Waiting);
+    assert_eq!(
+        harness
+            .store
+            .thread(&thread_id)
+            .expect("store")
+            .expect("a thread")
+            .status,
+        nexo_proto::entities::ThreadStatus::Waiting,
+        "the thread reads as waiting on a person, not as working"
+    );
+
+    let answered = harness.request(
+        "cmd-answer",
+        Method::PiAnswerDialog,
+        json!({ "threadId": thread_id, "dialogId": "dlg-1", "value": "Allow" }),
+    );
+    assert!(answered.ok, "{answered:?}");
+
+    // The answer reached the process that asked, in the shape that question wants.
+    let written = harness.wait_for(|| !answers_in(&harness.workspace).is_empty());
+    assert!(written, "Pi was never given the answer");
+    let written = answers_in(&harness.workspace);
+    assert_eq!(written.len(), 1);
+    assert!(written[0].contains("\"id\":\"dlg-1\""), "{written:?}");
+    assert!(written[0].contains("\"value\":\"Allow\""), "{written:?}");
+
+    // And the thread moves on: the question is gone, the turn resumes.
+    let resumed = harness.wait_for(|| dialog_of(&harness.store, &thread_id).is_none());
+    assert!(resumed, "the question was still held after it was answered");
+    let resumed = harness.wait_for(|| harness.texts(&thread_id).len() >= 2);
+    assert!(resumed, "the turn Pi was holding never finished");
+    assert_eq!(
+        harness
+            .store
+            .thread(&thread_id)
+            .expect("store")
+            .expect("a thread")
+            .status,
+        nexo_proto::entities::ThreadStatus::Completed
+    );
+}
+
+#[test]
+fn an_answer_for_a_question_that_is_not_being_asked_writes_nothing() {
+    let mut harness = Harness::new("dialog-stale");
+    harness.touch(".dialog");
+    let thread_id = harness.open_thread("Run the dangerous command");
+    let sent = harness.request(
+        "cmd-send",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "rm -rf the cache" }),
+    );
+    assert!(sent.ok, "{sent:?}");
+    assert!(harness.wait_for(|| dialog_of(&harness.store, &thread_id).is_some()));
+
+    // A stale id: the client is holding an older copy of the question. Pi matches
+    // an answer by id, so forwarding this would be a write whose effect nobody can
+    // name — and the daemon would then claim the question was answered.
+    let stale = harness.request(
+        "cmd-stale",
+        Method::PiAnswerDialog,
+        json!({ "threadId": thread_id, "dialogId": "dlg-old", "value": "Allow" }),
+    );
+    assert!(!stale.ok, "{stale:?}");
+    assert_eq!(
+        stale.error.expect("an error").code,
+        nexo_proto::error::ErrorCode::Conflict
+    );
+    assert!(answers_in(&harness.workspace).is_empty(), "a stale answer was written");
+    assert!(dialog_of(&harness.store, &thread_id).is_some(), "the question was dropped");
 }

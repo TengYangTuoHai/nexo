@@ -64,14 +64,17 @@ fn parse(dir: &Path, name: &str) {
         | "frame-event-interrupted"
         | "frame-event-bridge-error"
         | "frame-event-queue-empty"
-        | "frame-event-worktree-setup" => check::<ServerFrame>(value),
+        | "frame-event-worktree-setup"
+        | "frame-event-runtime-dialog" => check::<ServerFrame>(value),
         "frame-version-unsupported" => check::<ServerFrame>(value),
         "message-string-content" | "message-array-content" | "message-tool-result" => {
             check::<entities::Message>(value)
         }
         "call-running" | "call-result" | "call-failed" => check::<entities::Call>(value),
         "queue-two-rows" | "queue-empty" => check::<entities::Queue>(value),
-        "runtime-running" | "runtime-gone" => check::<entities::Runtime>(value),
+        "runtime-running" | "runtime-gone" | "runtime-waiting-dialog" => {
+            check::<entities::Runtime>(value)
+        }
         "worktree-setup-running" => check::<entities::WorktreeSetup>(value),
         "thread-shell" | "thread-shell-worktree" => check::<entities::ThreadShell>(value),
         "transcript-page" | "transcript-page-empty" | "transcript-page-truncated" => {
@@ -183,6 +186,9 @@ fn every_invalid_fixture_is_refused() {
             "unknown-error-code" => serde_json::from_value::<Error>(value).is_err(),
             "message-without-content" => {
                 serde_json::from_value::<entities::Message>(value).is_err()
+            }
+            "runtime-dialog-unknown-kind" => {
+                serde_json::from_value::<entities::Runtime>(value).is_err()
             }
             other => panic!("no type is mapped for the invalid fixture {other}"),
         };

@@ -186,6 +186,8 @@ pub fn typescript_types() -> String {
         decl::<entities::ThreadShell>(),
         decl::<entities::RuntimeState>(),
         decl::<entities::Runtime>(),
+        decl::<entities::Dialog>(),
+        decl::<entities::DialogKind>(),
         decl::<entities::MessageRole>(),
         decl::<entities::ContentBlock>(),
         decl::<entities::MessageContent>(),

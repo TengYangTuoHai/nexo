@@ -82,6 +82,17 @@ pub fn asked_in(workspace: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The `extension_ui_response` records that reached the fake Pi, by id, in order.
+/// Separate from [`asked_in`] because an answer is not something Pi was asked to
+/// do — and because the case that matters is a refusal that wrote **nothing**.
+pub fn answers_in(workspace: &Path) -> Vec<String> {
+    std::fs::read_to_string(workspace.join(".answers.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The session file the fake Pi reports for a checkout.
 pub fn session_file_in(workspace: &Path) -> String {
     workspace.join("session.jsonl").to_string_lossy().into_owned()
@@ -111,6 +122,7 @@ pub fn child_pid_in(workspace: &Path) -> Option<u32> {
 /// | `spawn` | starts a child of its own, for process-tree cleanup |
 /// | `saturate` | writes thousands of unsolicited records |
 /// | `fail` | answers with `success: false` |
+/// | `dialog` | asks a question and holds the turn until one is answered |
 ///
 /// A file in the working directory changes what the normal commands do: `.refuse`
 /// makes every answer a failure, `.slow_prompt` makes a prompt take two seconds,
@@ -218,6 +230,21 @@ while IFS= read -r line; do
             # agent settles.
             printf '{"type":"queue_update","steering":[],"followUp":[]}\n'
             printf '{"type":"agent_start"}\n'
+            if [ -f .dialog ]; then
+                # A question a person has to answer. Pi blocks here: the turn does
+                # not continue until an `extension_ui_response` carrying this id
+                # comes back on stdin, which is exactly the shape the daemon has
+                # to get right — a write, not a request, and matched by id.
+                printf '{"type":"extension_ui_request","id":"dlg-1","method":"select","title":"Allow dangerous command?","options":["Allow","Block"]}\n'
+                while IFS= read -r reply; do
+                    case "$reply" in
+                        *extension_ui_response*)
+                            printf '%s\n' "$reply" >> .answers.log
+                            break
+                            ;;
+                    esac
+                done
+            fi
             printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hello"}}\n'
             printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]}}\n'
             printf '{"type":"agent_settled"}\n'

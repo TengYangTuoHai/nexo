@@ -23,6 +23,7 @@ import {
   checkReceipt,
   checkRequest,
   checkResponse,
+  checkRuntime,
   checkServerFrame,
   checkSubscribe,
   checkThreadEvent,
@@ -60,6 +61,7 @@ const decoders: Record<string, (value: unknown) => unknown> = {
   "frame-event-bridge-error": checkServerFrame,
   "frame-event-queue-empty": checkServerFrame,
   "frame-event-worktree-setup": checkServerFrame,
+  "frame-event-runtime-dialog": checkServerFrame,
   "message-string-content": checkMessage,
   "message-array-content": checkMessage,
   "message-tool-result": checkMessage,
@@ -71,6 +73,8 @@ const decoders: Record<string, (value: unknown) => unknown> = {
   "worktree-setup-running": checkWorktreeSetup,
   "runtime-running": (value) => checkServerFrame({ kind: "event", event: { ...asEvent(value) } }),
   "runtime-gone": (value) => checkServerFrame({ kind: "event", event: { ...asEvent(value) } }),
+  "runtime-waiting-dialog": (value) =>
+    checkServerFrame({ kind: "event", event: { ...asEvent(value) } }),
   "thread-shell": (value) => checkThreadPage({ items: [value], nextCursor: null, throughSeq: 12, truncated: false, total: 1 }),
   "thread-shell-worktree": (value) => checkThreadPage({ items: [value], nextCursor: null, throughSeq: 4, truncated: false, total: 1 }),
   "transcript-page": checkTranscriptPage,
@@ -123,7 +127,7 @@ describe("the shared fixture batch", () => {
 
   test("the method table is the one the Rust side generated", () => {
     expect([...METHODS]).toEqual(PROTOCOL_METHOD_NAMES);
-    expect(METHODS.length).toBe(32);
+    expect(METHODS.length).toBe(33);
   });
 });
 
@@ -260,6 +264,7 @@ describe("what the decoder refuses", () => {
       "missing-required-field": checkResponse,
       "unknown-error-code": checkErrorBody,
       "message-without-content": checkMessage,
+      "runtime-dialog-unknown-kind": checkRuntime,
     };
     for (const [name, value] of Object.entries(PROTOCOL_BAD_FIXTURES)) {
       const decoder = decodersForBad[name];

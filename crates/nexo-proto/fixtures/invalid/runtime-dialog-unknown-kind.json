@@ -1,0 +1,20 @@
+{
+  "dialog": {
+    "askedAtMs": 0,
+    "id": "dlg-1",
+    "kind": "telepathy",
+    "message": null,
+    "options": [],
+    "placeholder": null,
+    "prefill": null,
+    "timeoutMs": null,
+    "title": null
+  },
+  "epoch": null,
+  "id": "rt-1",
+  "lastError": null,
+  "startedAtMs": null,
+  "state": "waiting",
+  "threadId": "t-1",
+  "throughSeq": 1
+}

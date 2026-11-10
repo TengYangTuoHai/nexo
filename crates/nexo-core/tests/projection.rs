@@ -8,7 +8,9 @@
 //! state behind.
 
 use nexo_core::projection::{MESSAGES_PER_THREAD, Projector, raw};
-use nexo_proto::entities::{CallState, MessageContent, PromptIntent, RuntimeState, ThreadStatus};
+use nexo_proto::entities::{
+    CallState, DialogKind, MessageContent, PromptIntent, RuntimeState, ThreadStatus,
+};
 use nexo_proto::events::EventBody;
 use serde_json::{Value, json};
 
@@ -491,7 +493,7 @@ fn a_dialog_blocks_the_run_until_it_is_answered() {
     let state = projector.thread(T1).expect("thread");
     assert_eq!(state.shell.status, ThreadStatus::Waiting);
     assert_eq!(state.runtime.state, RuntimeState::Waiting);
-    assert_eq!(state.pending_dialog.as_ref().expect("a dialog").id, "d-1");
+    assert_eq!(state.runtime.dialog.as_ref().expect("a dialog").id, "d-1");
 
     // A notification on the extension channel is not a dialog and does not block.
     fold(
@@ -503,8 +505,90 @@ fn a_dialog_blocks_the_run_until_it_is_answered() {
 
     fold(&mut projector, &mut clock, json!({"type": "extension_ui_response"}));
     let state = projector.thread(T1).expect("thread");
-    assert!(state.pending_dialog.is_none());
+    assert!(state.runtime.dialog.is_none());
     assert_eq!(state.shell.status, ThreadStatus::Running);
+}
+
+/// The question travels whole. A client that reconnects mid-question has to be
+/// able to draw it — the options of a `select`, the prefill of an `editor` —
+/// without asking Pi again, and Pi cannot be asked again: it is blocked.
+#[test]
+fn a_dialog_keeps_the_words_pi_asked_it_in() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "extension_ui_request",
+            "id": "d-9",
+            "method": "select",
+            "title": "Allow dangerous command?",
+            "options": ["Allow", "Block"],
+            "timeout": 10_000
+        }),
+    );
+
+    // The dialog is published as part of the runtime row, so a subscriber learns
+    // of the question from the entity it already reads.
+    assert!(
+        events
+            .iter()
+            .any(|body| matches!(body, EventBody::RuntimeUpsert { runtime }
+                if runtime.dialog.as_ref().is_some_and(|dialog| dialog.id == "d-9"))),
+        "the question was not published: {events:?}"
+    );
+
+    let dialog = projector.thread(T1).expect("thread").runtime.dialog.clone().expect("a dialog");
+    assert_eq!(dialog.kind, DialogKind::Select);
+    assert_eq!(dialog.title.as_deref(), Some("Allow dangerous command?"));
+    assert_eq!(dialog.options, vec!["Allow".to_owned(), "Block".to_owned()]);
+    assert_eq!(dialog.timeout_ms, Some(10_000));
+    assert!(dialog.message.is_none() && dialog.prefill.is_none());
+    // Pi's own deadline, judged from when the daemon heard about it: never
+    // earlier than Pi's, so an answer is never refused too soon.
+    assert!(!dialog.is_expired(dialog.asked_at_ms + 9_000));
+    assert!(dialog.is_expired(dialog.asked_at_ms + 10_000));
+}
+
+/// Answering is a two-sided transaction: the daemon only says a question is
+/// answered once the process that asked it has the answer. So the projection
+/// refuses an answer for a question it is not holding, and the caller writes
+/// nothing to Pi in that case.
+#[test]
+fn an_answer_only_clears_the_question_the_runtime_is_holding() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "extension_ui_request", "method": "input", "id": "d-1", "title": "Enter a value"}),
+    );
+
+    // A stale id — the client's copy of an older question — is refused, not
+    // forwarded: Pi matches by id and would ignore it.
+    assert!(projector.answer_dialog(T1, "d-0", 1).is_none());
+    assert!(projector.thread(T1).expect("thread").runtime.dialog.is_some());
+
+    let events = projector.answer_dialog(T1, "d-1", 1).expect("the question it is holding");
+    assert!(events.iter().any(|body| matches!(
+        body,
+        EventBody::RuntimeUpsert { runtime } if runtime.dialog.is_none()
+    )));
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.shell.status, ThreadStatus::Running);
+    assert_eq!(
+        state.shell.run.as_ref().expect("a run").status,
+        nexo_proto::entities::RunStatus::Running,
+        "the turn it was holding resumes"
+    );
+
+    // A second answer for the same id has nothing to answer.
+    assert!(projector.answer_dialog(T1, "d-1", 2).is_none());
+    // And a thread nobody knows has nothing to answer either.
+    assert!(projector.answer_dialog("t-404", "d-1", 2).is_none());
 }
 
 /* ------------------------------------------------------------- mirrors ---- */

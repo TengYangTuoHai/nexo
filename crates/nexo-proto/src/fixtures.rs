@@ -126,7 +126,33 @@ pub fn runtime_running() -> Runtime {
         epoch: Some("4211-1700000000000".to_owned()),
         started_at_ms: Some(AT),
         last_error: None,
+        dialog: None,
         through_seq: seq(10),
+    }
+}
+
+/// A runtime blocked on a question a person has to answer: Pi asked, and the
+/// turn cannot continue until something carrying this id comes back.
+pub fn runtime_waiting_dialog() -> Runtime {
+    Runtime {
+        id: "rt-3".to_owned(),
+        thread_id: "t-1".to_owned(),
+        state: RuntimeState::Waiting,
+        epoch: Some("4211-1700000000000".to_owned()),
+        started_at_ms: Some(AT),
+        last_error: None,
+        dialog: Some(Dialog {
+            id: "8f14e45f-2f6c-4b1a-9d2e-6c1a0b7d3e55".to_owned(),
+            kind: DialogKind::Select,
+            title: Some("Allow dangerous command?".to_owned()),
+            message: None,
+            placeholder: None,
+            prefill: None,
+            options: vec!["Allow".to_owned(), "Block".to_owned()],
+            timeout_ms: Some(10_000),
+            asked_at_ms: AT + 8_000,
+        }),
+        through_seq: seq(12),
     }
 }
 
@@ -139,6 +165,7 @@ pub fn runtime_gone() -> Runtime {
         epoch: Some("3120-1699999900000".to_owned()),
         started_at_ms: Some(AT - 90_000),
         last_error: Some("the daemon restarted; the Pi process did not survive it".to_owned()),
+        dialog: None,
         through_seq: seq(20),
     }
 }
@@ -373,7 +400,7 @@ pub fn event_runtime_upsert() -> ThreadEvent {
     event(
         10,
         EventBody::RuntimeUpsert {
-            runtime: runtime_running(),
+            runtime: Box::new(runtime_running()),
         },
     )
 }
@@ -454,6 +481,24 @@ pub fn event_worktree_setup() -> ThreadEvent {
         command_id: None,
         body: EventBody::WorktreeSetup {
             setup: worktree_setup_running(),
+        },
+    }
+}
+
+/// The event that carries a question Pi is blocked on. A client that was not
+/// connected when Pi asked can still draw it, because the row keeps Pi's own
+/// words and its own deadline.
+pub fn event_runtime_dialog() -> ThreadEvent {
+    ThreadEvent {
+        seq: seq(32),
+        epoch: Some("4211-1700000000000".to_owned()),
+        epoch_seq: Some(seq(7)),
+        thread_id: "t-1".to_owned(),
+        at_ms: AT + 8_000,
+        // Pi asked this itself; no user command caused it.
+        command_id: None,
+        body: EventBody::RuntimeUpsert {
+            runtime: Box::new(runtime_waiting_dialog()),
         },
     }
 }
@@ -757,6 +802,12 @@ pub fn valid() -> Vec<(&'static str, Value)> {
                 event: event_worktree_setup(),
             }),
         ),
+        (
+            "frame-event-runtime-dialog",
+            named(&ServerFrame::Event {
+                event: event_runtime_dialog(),
+            }),
+        ),
         ("message-string-content", named(&message_user_plain())),
         ("message-array-content", named(&message_assistant_blocks())),
         ("message-tool-result", named(&message_tool_result())),
@@ -766,6 +817,7 @@ pub fn valid() -> Vec<(&'static str, Value)> {
         ("queue-two-rows", named(&queue_two_rows())),
         ("queue-empty", named(&queue_empty())),
         ("runtime-running", named(&runtime_running())),
+        ("runtime-waiting-dialog", named(&runtime_waiting_dialog())),
         ("runtime-gone", named(&runtime_gone())),
         ("thread-shell", named(&thread_shell())),
         ("thread-shell-worktree", named(&thread_shell_worktree())),
@@ -825,6 +877,20 @@ pub fn invalid() -> Vec<(&'static str, &'static str, Value)> {
             json!({
                 "id": "m-1", "threadId": "t-1", "runId": null, "role": "user",
                 "thinking": [], "atMs": null, "intent": null, "stopReason": null,
+                "throughSeq": 1,
+            }),
+        ),
+        (
+            "runtime-dialog-unknown-kind",
+            "a question kind this client has no way to draw",
+            json!({
+                "id": "rt-1", "threadId": "t-1", "state": "waiting", "epoch": null,
+                "startedAtMs": null, "lastError": null,
+                "dialog": {
+                    "id": "dlg-1", "kind": "telepathy", "title": null, "message": null,
+                    "placeholder": null, "prefill": null, "options": [], "timeoutMs": null,
+                    "askedAtMs": 0,
+                },
                 "throughSeq": 1,
             }),
         ),

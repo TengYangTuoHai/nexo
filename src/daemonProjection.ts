@@ -19,14 +19,22 @@
 import { signal } from "nsh";
 import type {
   Call,
+  Dialog,
   Message,
   PromptIntent as ProtocolPromptIntent,
+  Runtime,
   Snapshot,
   ThreadEvent,
   ThreadShell as ProtocolThreadShell,
   WorktreeSetup,
 } from "./protocol";
-import type { ChatMessage, ThreadModel, ThreadShell, ToolCallRow } from "./threads";
+import type {
+  ChatMessage,
+  PendingRuntimeRequest,
+  ThreadModel,
+  ThreadShell,
+  ToolCallRow,
+} from "./threads";
 import type { SetupSnapshot } from "./workspace";
 import { setupSnapshotFromProtocol } from "./workspace";
 import {
@@ -42,6 +50,10 @@ import {
 /** One thread's row and transcript, as the UI wants them. */
 type Row = {
   shell: ThreadShell;
+  /** The runtime row for this thread, `null` when the daemon has none. The
+   * question Pi is blocked on lives here, not on the thread row, because it
+   * cannot outlive the process that asked it. */
+  runtime: Runtime | null;
   messages: ChatMessage[];
   /** Calls whose message has not arrived yet. A call is its own entity, so it can
    * legitimately reach the client first; dropping it would lose a tool call from
@@ -54,6 +66,39 @@ type Row = {
 
 const rows = new Map<string, Row>();
 const order: string[] = [];
+
+/** A question Pi asked, in the shape the UI draws. `timeoutMs` is Pi's own
+ * deadline measured from when the daemon saw the request, so the expiry this
+ * derives is never earlier than Pi's — past it, Pi has already decided. */
+function pendingFromDialog(dialog: Dialog | null | undefined): PendingRuntimeRequest | null {
+  if (!dialog) return null;
+  return {
+    id: dialog.id,
+    kind: dialog.kind,
+    title: dialog.title,
+    message: dialog.message,
+    placeholder: dialog.placeholder,
+    prefill: dialog.prefill,
+    options: dialog.options,
+    expiresAt:
+      dialog.timeoutMs === null
+        ? null
+        : iso(dialog.askedAtMs + dialog.timeoutMs) ?? null,
+    createdAt: iso(dialog.askedAtMs) ?? requiredIso(dialog.askedAtMs),
+  };
+}
+
+/** The thread row and the runtime row as one sidebar row.
+ *
+ * `row.shell.pendingRuntimeRequest` is always `null` — `shellFromProtocol` and
+ * `emptyShell` leave it there, because a thread row has no opinion about what its
+ * process is waiting on. Putting the two together happens here, so the question
+ * has one source (the runtime row) rather than a copy that can outlive it. */
+function shellOf(row: Row): ThreadShell {
+  const dialog = row.runtime?.dialog;
+  if (dialog === null || dialog === undefined) return row.shell;
+  return { ...row.shell, pendingRuntimeRequest: pendingFromDialog(dialog) };
+}
 
 /** Bumped on every change so `computed` selectors re-run. The map itself is not a
  * signal: a UI that re-read a whole transcript on each keystroke would pay for a
@@ -117,9 +162,8 @@ export function shellFromProtocol(row: ProtocolThreadShell): ThreadShell {
     latestRunStartedAt: run === null ? null : iso(run.startedAtMs),
     latestRunCompletedAt: run === null ? null : iso(run.completedAtMs),
     runEndedAt: iso(ended),
-    // The protocol has no row for "Pi is waiting on a dialog this window has not
-    // answered"; a run in `waiting` is the closest it says. Filled by the command
-    // path in T6c, not guessed at here.
+    // A thread row has no opinion about what its process is waiting on: the
+    // question belongs to the runtime row. `shellOf` puts the two together.
     pendingRuntimeRequest: null,
     latestVisibleMessage:
       row.latestMessage === null
@@ -198,7 +242,13 @@ export function messageFromProtocol(message: Message, carried: ToolCallRow[] = [
 function rowFor(threadId: string): Row {
   let row = rows.get(threadId);
   if (!row) {
-    row = { shell: emptyShell(threadId), messages: [], waitingCalls: new Map(), setup: null };
+    row = {
+      shell: emptyShell(threadId),
+      runtime: null,
+      messages: [],
+      waitingCalls: new Map(),
+      setup: null,
+    };
     rows.set(threadId, row);
     order.push(threadId);
   }
@@ -284,6 +334,9 @@ export function applySnapshot(snapshot: Snapshot): void {
     const shell = snapshot.threads.items.find((entry) => entry.id === id);
     const row = rowFor(id);
     if (shell) row.shell = shellFromProtocol(shell);
+    // The runtime row is part of a thread scope's answer, and so is the question
+    // it may be holding: `null` means the process is waiting on nothing.
+    row.runtime = snapshot.runtime;
     // A thread snapshot answers the setup question too: `null` is "this thread
     // has never made a checkout", not "no opinion".
     row.setup = snapshot.setup;
@@ -359,12 +412,17 @@ export function applyEvent(event: ThreadEvent): void {
       break;
     }
     case "runtimeUpsert":
+      // The question Pi is blocked on travels with the runtime row, and a
+      // sidebar row has to be able to say "waiting on you" rather than showing a
+      // spinner. The rest of what a runtime says is T6c's own signal.
+      rowFor(body.runtime.threadId).runtime = body.runtime;
+      break;
     case "queueReplace":
     case "interrupted":
     case "bridgeError":
-      // Read by the parts of the UI that show a runtime's state and a queue, not
-      // by a sidebar row. T6c wires those to their own signals; a sidebar row must
-      // not pretend to carry what the protocol keeps separate.
+      // Read by the parts of the UI that show a queue, not by a sidebar row. T6c
+      // wires those to their own signals; a sidebar row must not pretend to carry
+      // what the protocol keeps separate.
       break;
     case "worktreeSetup":
       // A whole snapshot, never a stage delta, so the newest one is the answer.
@@ -394,7 +452,8 @@ export function projectedThreadIds(): string[] {
 
 export function projectedShell(id: string): ThreadShell | null {
   revision();
-  return rows.get(id)?.shell ?? null;
+  const row = rows.get(id);
+  return row === undefined ? null : shellOf(row);
 }
 
 export function projectedMessages(id: string): ChatMessage[] {
@@ -431,7 +490,7 @@ export function projectedPinned(): ThreadShell[] {
 
 function projectedRows(): ThreadShell[] {
   revision();
-  return order.map((id) => rows.get(id)!.shell);
+  return order.map((id) => shellOf(rows.get(id)!));
 }
 
 export { isSettled, isThreadWorking, lastActivityMs };

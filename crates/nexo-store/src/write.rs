@@ -348,7 +348,12 @@ impl crate::Store {
                     runtime.state = nexo_proto::entities::RuntimeState::Gone;
                     runtime.last_error =
                         Some("the daemon restarted; the Pi process did not survive it".to_owned());
-                    bodies.push(EventBody::RuntimeUpsert { runtime });
+                    // The question died with the process that asked it. Leaving it
+                    // on the row would offer a client a dialog nothing can answer.
+                    runtime.dialog = None;
+                    bodies.push(EventBody::RuntimeUpsert {
+                        runtime: Box::new(runtime),
+                    });
                 }
                 published.extend(append_batch(&transaction, &Append::new(thread_id, at_ms, bodies))?.events);
             }

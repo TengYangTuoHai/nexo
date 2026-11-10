@@ -25,7 +25,8 @@ pub const MESSAGE_COLUMNS: &str = "id, thread_id, run_id, role, content_json, th
      at_ms, intent, stop_reason, through_seq";
 pub const CALL_COLUMNS: &str = "id, thread_id, message_id, name, arguments_json, state, output, \
      started_at_ms, ended_at_ms, through_seq";
-pub const RUNTIME_COLUMNS: &str = "id, thread_id, state, epoch, started_at_ms, last_error, through_seq";
+pub const RUNTIME_COLUMNS: &str =
+    "id, thread_id, state, epoch, started_at_ms, last_error, dialog_json, through_seq";
 pub const RUN_COLUMNS: &str = "id, thread_id, status, requested_at_ms, started_at_ms, \
      completed_at_ms, outcome_unknown";
 pub const SETUP_COLUMNS: &str = "thread_id, sequence, phase, started_at_ms, ended_at_ms, branch, \
@@ -260,11 +261,13 @@ pub fn read_run(row: &Row) -> Result<Run, StoreError> {
 
 pub fn write_runtime(connection: &Connection, runtime: &Runtime) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO runtimes(id, thread_id, state, epoch, started_at_ms, last_error, through_seq) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7) \
+        "INSERT INTO runtimes(id, thread_id, state, epoch, started_at_ms, last_error, dialog_json, \
+         through_seq) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8) \
          ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, state=excluded.state, \
              epoch=excluded.epoch, started_at_ms=excluded.started_at_ms, \
-             last_error=excluded.last_error, through_seq=excluded.through_seq",
+             last_error=excluded.last_error, dialog_json=excluded.dialog_json, \
+             through_seq=excluded.through_seq",
         params![
             runtime.id,
             runtime.thread_id,
@@ -272,6 +275,13 @@ pub fn write_runtime(connection: &Connection, runtime: &Runtime) -> Result<(), S
             runtime.epoch,
             runtime.started_at_ms,
             runtime.last_error,
+            // The question as a unit: nothing queries one field of it on its own,
+            // and a dialog is either being asked or it is not.
+            runtime
+                .dialog
+                .as_ref()
+                .map(to_json)
+                .transpose()?,
             seq_to_i64(runtime.through_seq),
         ],
     )?;
@@ -286,7 +296,11 @@ pub fn read_runtime(row: &Row) -> Result<Runtime, StoreError> {
         epoch: row.get(3)?,
         started_at_ms: row.get(4)?,
         last_error: row.get(5)?,
-        through_seq: seq_from_row(row, 6)?,
+        dialog: row
+            .get::<_, Option<String>>(6)?
+            .map(|text| from_json(Some(text), "runtime dialog"))
+            .transpose()?,
+        through_seq: seq_from_row(row, 7)?,
     })
 }
 

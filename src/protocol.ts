@@ -154,12 +154,61 @@ export type Runtime = {
    */
   lastError: string | null,
   /**
+   * What Pi is blocked on right now, `null` when it is waiting on nothing. Part
+   * of the runtime rather than its own entity because it cannot outlive the
+   * process that asked: a restarted runtime has no question to answer, and a
+   * separate row would be a second thing to clear.
+   */
+  dialog: Dialog | null,
+  /**
    * The highest event sequence this runtime reflects. A snapshot carries a
    * runtime, and a client reconciling a snapshot has to know which position its
    * runtime row was read at.
    */
   throughSeq: Seq,
 };
+
+export type Dialog = {
+  /**
+   * Pi's request id. An answer has to carry it, and an answer naming an id the
+   * runtime no longer holds is refused rather than forwarded.
+   */
+  id: string,
+  kind: DialogKind,
+  /**
+   * What the question is called. Every dialog kind has one except a bare
+   * `select`, which Pi allows to omit.
+   */
+  title: string | null,
+  /**
+   * The body of a `confirm`.
+   */
+  message: string | null,
+  /**
+   * A hint shown in the empty field of an `input`.
+   */
+  placeholder: string | null,
+  /**
+   * The starting text of an `editor`.
+   */
+  prefill: string | null,
+  /**
+   * The choices a `select` offers, empty for every other kind.
+   */
+  options: Array<string>,
+  /**
+   * Pi's own deadline in milliseconds. The agent resolves the dialog itself
+   * when it passes, so a client does not have to race it — it is here so the
+   * UI can say "Pi will decide on its own in a moment".
+   */
+  timeoutMs: number | null,
+  askedAtMs: number,
+};
+
+export type DialogKind = "select"
+  | "confirm"
+  | "input"
+  | "editor";
 
 export type MessageRole = "user"
   | "assistant";
@@ -649,6 +698,7 @@ export type Method =
   | "pi.followUp"
   | "pi.queueSteer"
   | "pi.clearQueue"
+  | "pi.answerDialog"
   | "pi.abort"
   | "pi.newSession"
   | "pi.switchSession"
