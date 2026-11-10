@@ -25,12 +25,22 @@ pub fn now_ms() -> f64 {
         .unwrap_or(0.0)
 }
 
+// Everything below is native-only: the crate is empty on the web target, where the
+// app keeps its placeholder classes instead.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bootstrap;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod bridge;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod env;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod events;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pi;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod runtime;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod testkit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod projection;
 #[cfg(not(target_arch = "wasm32"))]

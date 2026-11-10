@@ -66,8 +66,10 @@ Nexo 现有的 `epoch` / `seq` / snapshot / cursor 模型就是 T3 的 `EventSto
 ```
 crates/
   nexo-proto/     协议类型：命令、事件、投影快照、错误；无 IO
-  nexo-core/      pi bridge、store、projection、sink、env、git/worktree（lib，不含 HTTP）
-  nexo-daemon/    可执行：axum 路由 + WS 方法表 + 订阅调度
+  nexo-core/      pi bridge、projection、runtime manager、env、git/worktree（lib，不含 HTTP、不含 SQL）
+  nexo-store/     SQLite：事件日志、实体投影、命令回执（native-only）
+  nexo-service/   用例层：把 store + projector + runtimes 组合成方法表（daemon 调它）
+  nexo-daemon/    可执行：HTTP 发现 + WS 方法表 + 订阅调度
 src/
   daemonClient.ts 连接、重连退避、请求/响应配对、事件流 → 信号
   lib.rs          只保留 DaemonClient 的 nsh class 绑定（或整层删除，改走 nsh/websocket）
@@ -75,6 +77,10 @@ App.tsx           只改连接段（现 1267–1310）
 ```
 
 `nexo-core` 不依赖 nsh-core，daemon 与 app 都能用同一份实现。
+
+> T4 之后实际落成的边界：store 独立成 `nexo-store`（core 不依赖它），命令/回执/派发的用例层
+> 独立成 `nexo-service`（依赖 core + store + proto）。T5 的 daemon 只需要依赖 `nexo-service`。
+> 计划里写的 `nexo-core::sink`（合并与直播预算）还没做——它属于 T5 的每订阅连接预算。
 
 ## 5. 协议
 

@@ -119,6 +119,18 @@ pub enum PromptIntent {
     PromotedQueuedToSteer,
 }
 
+/// Where a thread's minted ids have got to.
+///
+/// The projector mints ids from these counters so that replaying the same records
+/// mints the same ids. They are not sent to a client: they exist so a daemon that
+/// restarts can go on minting ids that do not collide with rows it already has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdCounters {
+    pub next_message: u64,
+    pub next_run: u64,
+}
+
 /// One sidebar row: what the list needs, nothing the transcript needs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

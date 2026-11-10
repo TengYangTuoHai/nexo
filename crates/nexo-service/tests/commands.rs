@@ -1,0 +1,694 @@
+//! The command service: receipts, runtimes and the fold, working together.
+//!
+//! These are T4's acceptance tests. They run against the fake Pi in
+//! `nexo_core::testkit`, so every process behaviour — a late answer, a refused
+//! steer, a queue that changes under a rewrite — is produced on cue, and no test
+//! needs a model or the network.
+
+use nexo_core::env::{Environment, EnvironmentConfig};
+use nexo_core::runtime::RuntimeManager;
+use nexo_core::testkit::{Scratch, asked_in, fake_pi};
+use nexo_proto::envelope::{Request, Response};
+use nexo_proto::error::Retry;
+use nexo_proto::methods::Method;
+use nexo_proto::pages::PageRequest;
+use nexo_service::Service;
+use nexo_store::{Store, StoreOptions};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+const START: i64 = 1_700_000_000_000;
+
+struct Harness {
+    scratch: Scratch,
+    store: Arc<Store>,
+    service: Arc<Service>,
+    folder: Option<JoinHandle<()>>,
+    workspace: PathBuf,
+    thread_id: Option<String>,
+}
+
+impl Harness {
+    fn new(tag: &str) -> Harness {
+        Harness::build(tag, None)
+    }
+
+    fn build(tag: &str, request_timeout: Option<std::time::Duration>) -> Harness {
+        let scratch = Scratch::new(tag);
+        let workspace = scratch.path().join("checkout");
+        std::fs::create_dir_all(&workspace).expect("checkout directory");
+        let store = Arc::new(
+            Store::open(&StoreOptions {
+                state_dir: scratch.path(),
+                daemon_version: "test",
+            })
+            .expect("open the store"),
+        );
+        let environment = Environment::detect(EnvironmentConfig {
+            pi_binary: Some(fake_pi(&scratch).to_string_lossy().into_owned()),
+            extra_path: Vec::new(),
+        });
+        let manager = RuntimeManager::new(environment, 8);
+        let clock = Arc::new(AtomicI64::new(START));
+        let mut service = Service::new(Arc::clone(&store), manager).with_clock(Arc::new(move || {
+            clock.fetch_add(1, Ordering::SeqCst)
+        }));
+        if let Some(timeout) = request_timeout {
+            service = service.with_request_timeout(timeout);
+        }
+        Harness {
+            scratch,
+            store,
+            service: Arc::new(service),
+            folder: None,
+            workspace,
+            thread_id: None,
+        }
+    }
+
+    fn request(&self, command_id: &str, method: Method, payload: Value) -> Response {
+        self.service.execute(&Request {
+            command_id: command_id.to_owned(),
+            method,
+            payload,
+        })
+    }
+
+    /// Creates a thread and gives it a runtime, with a fold thread reading it —
+    /// the shape the daemon will run per live thread.
+    fn open_thread(&mut self, title: &str) -> String {
+        let created = self.request(
+            "cmd-create",
+            Method::ThreadsCreate,
+            json!({ "title": title, "workspace": self.workspace }),
+        );
+        assert!(created.ok, "{created:?}");
+        let thread_id = created.data.as_ref().expect("data")["threadId"]
+            .as_str()
+            .expect("a thread id")
+            .to_owned();
+        self.thread_id = Some(thread_id.clone());
+        self.start_folder(&thread_id);
+        thread_id
+    }
+
+    fn start_folder(&mut self, thread_id: &str) {
+        let Some(records) = self.service.take_records(thread_id) else {
+            return;
+        };
+        let service = Arc::clone(&self.service);
+        let thread_id = thread_id.to_owned();
+        self.folder = Some(
+            std::thread::Builder::new()
+                .name(format!("test-fold-{thread_id}"))
+                .spawn(move || service.fold(&thread_id, &records))
+                .expect("a fold thread"),
+        );
+    }
+
+    fn transcript(&self, thread_id: &str) -> Vec<Value> {
+        let page = self
+            .store
+            .transcript_page(
+                thread_id,
+                PageRequest {
+                    cursor: None,
+                    limit: None,
+                    max_bytes: None,
+                },
+            )
+            .expect("a page");
+        serde_json::to_value(&page.messages)
+            .expect("messages are JSON")
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn texts(&self, thread_id: &str) -> Vec<String> {
+        self.transcript(thread_id)
+            .iter()
+            .map(|message| {
+                let content = &message["content"];
+                // `MessageContent` is untagged: one plain string, or a list of
+                // blocks.
+                if let Some(text) = content.as_str() {
+                    return text.to_owned();
+                }
+                content
+                    .as_array()
+                    .map(|blocks| {
+                        blocks
+                            .iter()
+                            .filter_map(|block| block["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("")
+                    })
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    fn asked(&self) -> Vec<String> {
+        asked_in(&self.workspace)
+    }
+
+    /// Waits for the fold thread to catch up, rather than sleeping a fixed time.
+    fn wait_for(&self, mut check: impl FnMut() -> bool) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    }
+
+    fn touch(&self, name: &str) {
+        std::fs::write(self.workspace.join(name), "").expect("marker");
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        // The fold loop ends when its runtime's stream ends, so the runtime goes
+        // first; joining before that would wait for a thread that is still
+        // following a live process.
+        if let Some(thread_id) = self.thread_id.take() {
+            self.service.close_runtime(&thread_id);
+        }
+        if let Some(folder) = self.folder.take() {
+            let _ = folder.join();
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ prompts ---- */
+
+#[test]
+fn a_prompt_records_the_users_own_words_and_pis_reply_arrives() {
+    let mut harness = Harness::new("send");
+    let thread_id = harness.open_thread("List the files");
+
+    let answer = harness.request(
+        "cmd-send",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "what is in here?" }),
+    );
+    assert!(answer.ok, "{answer:?}");
+
+    // The user's own message is there without waiting for Pi.
+    assert_eq!(
+        harness.texts(&thread_id),
+        vec!["what is in here?".to_owned()]
+    );
+
+    // Pi's reply arrives through the fold, not through the command's answer.
+    let settled = harness.wait_for(|| harness.texts(&thread_id).len() >= 2);
+    assert!(settled, "Pi's reply never reached the transcript");
+    assert_eq!(harness.texts(&thread_id)[1], "hello");
+}
+
+#[test]
+fn a_thread_with_no_runtime_is_refused_before_anything_is_recorded() {
+    let harness = Harness::new("noruntime");
+    // No workspace in the payload, so the thread is created without a runtime.
+    let created = harness.request(
+        "cmd-create",
+        Method::ThreadsCreate,
+        json!({ "title": "No process" }),
+    );
+    let thread_id = created.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+
+    let answer = harness.request(
+        "cmd-send",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "hello" }),
+    );
+    assert!(!answer.ok, "{answer:?}");
+    assert_eq!(
+        answer.error.expect("an error").code,
+        nexo_proto::error::ErrorCode::RuntimeGone
+    );
+    // Nothing was written: a prompt the daemon never sent should not appear as if
+    // it had been.
+    assert!(harness.transcript(&thread_id).is_empty());
+}
+
+#[test]
+fn a_thread_created_with_a_prompt_confirms_the_session_first() {
+    let harness = Harness::new("createprompt");
+    let answer = harness.request(
+        "cmd-create",
+        Method::ThreadsCreate,
+        json!({
+            "title": "Start working",
+            "workspace": harness.workspace,
+            "prompt": "fix the flaky test",
+        }),
+    );
+    assert!(answer.ok, "{answer:?}");
+
+    // The order is the point: state confirmed, then the prompt. A prompt sent
+    // before the session is known goes to whatever session Pi had open.
+    assert_eq!(
+        harness.asked(),
+        vec!["get_state".to_owned(), "prompt".to_owned()]
+    );
+}
+
+/* ----------------------------------------------------------------- receipts ---- */
+
+#[test]
+fn a_command_id_is_only_run_once() {
+    let mut harness = Harness::new("once");
+    let thread_id = harness.open_thread("Send once");
+    let payload = json!({ "threadId": thread_id, "text": "ship it" });
+
+    let first = harness.request("cmd-a", Method::PiSend, payload.clone());
+    assert!(first.ok, "{first:?}");
+    let second = harness.request("cmd-a", Method::PiSend, payload);
+    assert_eq!(second, first, "a retry gets the stored answer");
+
+    // Pi was asked once. This is the whole point of the receipt.
+    let prompts = harness.asked().iter().filter(|asked| *asked == "prompt").count();
+    assert_eq!(prompts, 1, "{:?}", harness.asked());
+}
+
+#[test]
+fn the_same_command_id_with_different_words_is_refused() {
+    let mut harness = Harness::new("conflict");
+    let thread_id = harness.open_thread("Reuse");
+
+    harness.request(
+        "cmd-a",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "first" }),
+    );
+    let second = harness.request(
+        "cmd-a",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "second" }),
+    );
+    assert!(!second.ok, "{second:?}");
+    let error = second.error.expect("an error");
+    assert_eq!(error.code, nexo_proto::error::ErrorCode::Conflict);
+    assert!(error.message.contains("different content"), "{}", error.message);
+    assert_eq!(
+        harness.asked().iter().filter(|asked| *asked == "prompt").count(),
+        1
+    );
+}
+
+#[test]
+fn a_command_still_running_is_not_run_again() {
+    let mut harness = Harness::new("inflight");
+    let thread_id = harness.open_thread("Slow");
+    harness.touch(".slow_prompt");
+    let payload = json!({ "threadId": thread_id, "text": "take your time" });
+
+    let running = std::thread::scope(|scope| {
+        let borrowed = &harness;
+        let payload_for_thread = payload.clone();
+        let first = scope.spawn(move || borrowed.request("cmd-slow", Method::PiSend, payload_for_thread));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let again = harness.request("cmd-slow", Method::PiSend, payload);
+        assert!(!again.ok, "{again:?}");
+        let error = again.error.expect("an error");
+        assert_eq!(error.code, nexo_proto::error::ErrorCode::Conflict);
+        assert!(
+            error.message.contains("still running"),
+            "{}",
+            error.message
+        );
+        first.join().expect("the first finished")
+    });
+    assert!(running.ok, "{running:?}");
+}
+
+#[test]
+fn a_prompt_pi_never_answers_leaves_an_unknown_receipt() {
+    // A short timeout makes the unknown outcome observable in a test; the rule is
+    // the same at the production timeout.
+    let mut harness = Harness::build("timeout", Some(std::time::Duration::from_millis(300)));
+    let thread_id = harness.open_thread("No answer");
+    harness.touch(".slow_prompt");
+    let payload = json!({ "threadId": thread_id, "text": "did this reach pi?" });
+
+    let answer = harness.request("cmd-maybe", Method::PiSend, payload.clone());
+    assert!(!answer.ok, "{answer:?}");
+    let error = answer.error.expect("an error");
+    assert_eq!(error.code, nexo_proto::error::ErrorCode::Timeout);
+    assert!(
+        error.message.contains("cannot say whether"),
+        "{}",
+        error.message
+    );
+
+    // The receipt says unknown, not failed: the prompt may well have landed.
+    let receipt = harness
+        .store
+        .receipt("cmd-maybe")
+        .expect("a receipt")
+        .expect("the receipt is kept");
+    assert_eq!(receipt.state, nexo_proto::receipt::ReceiptState::Unknown);
+
+    // A repeat under the same id is refused, and told to use a new one.
+    let again = harness.request("cmd-maybe", Method::PiSend, payload);
+    let error = again.error.expect("an error");
+    assert_eq!(error.code, nexo_proto::error::ErrorCode::Conflict);
+    assert_eq!(error.retry, Retry::NewCommand);
+}
+
+#[test]
+fn a_query_leaves_no_receipt() {
+    let harness = Harness::new("query");
+    let answer = harness.request("cmd-ping", Method::EnvironmentPing, json!({}));
+    assert!(answer.ok, "{answer:?}");
+    assert!(
+        harness.store.receipt("cmd-ping").expect("store").is_none(),
+        "a read has no side effect to remember"
+    );
+}
+
+/* ------------------------------------------------------------------- queues ---- */
+
+#[test]
+fn a_queue_rewrite_re_sends_everything_in_order() {
+    let mut harness = Harness::new("queue");
+    let thread_id = harness.open_thread("Queue");
+
+    // Two follow-ups, queued in order.
+    harness.request(
+        "cmd-f1",
+        Method::PiFollowUp,
+        json!({ "threadId": thread_id, "text": "first queued" }),
+    );
+    harness.request(
+        "cmd-f2",
+        Method::PiFollowUp,
+        json!({ "threadId": thread_id, "text": "second queued" }),
+    );
+    let queued = harness.wait_for(|| {
+        harness.queue_of(&thread_id)["followUp"]
+            .as_array()
+            .is_some_and(|items| items.len() == 2)
+    });
+    assert!(queued, "the queue never appeared in the projection");
+
+    // Promote the second one to steering.
+    let item_id = format!("{thread_id}-qf1");
+    let answer = harness.request(
+        "cmd-promote",
+        Method::PiQueueSteer,
+        json!({ "threadId": thread_id, "itemId": item_id }),
+    );
+    assert!(answer.ok, "{answer:?}");
+
+    // Clear, then the promoted prompt as steering, then the rest in order.
+    let asked = harness.asked();
+    let from_clear = asked.iter().rposition(|asked| asked == "clear_queue").expect("a clear");
+    assert_eq!(
+        &asked[from_clear..],
+        &[
+            "clear_queue".to_owned(),
+            "steer".to_owned(),
+            "follow_up".to_owned()
+        ]
+    );
+    assert_eq!(answer.data.expect("data")["resent"], json!(2));
+
+    // The queue the fold ends up with is Pi's, not the one the client asked for.
+    let settled = harness.wait_for(|| {
+        let queue = harness.queue_of(&thread_id);
+        queue["steering"].as_array().is_some_and(|items| items.len() == 1)
+            && queue["followUp"].as_array().is_some_and(|items| items.len() == 1)
+    });
+    assert!(settled, "the rewritten queue never reached the projection");
+    let queue = harness.queue_of(&thread_id);
+    assert_eq!(queue["steering"][0]["text"], json!("second queued"));
+    assert_eq!(queue["followUp"][0]["text"], json!("first queued"));
+}
+
+#[test]
+fn a_queue_rewrite_that_fails_part_way_reports_what_pi_actually_holds() {
+    let mut harness = Harness::new("queuefail");
+    let thread_id = harness.open_thread("Queue failure");
+
+    harness.request(
+        "cmd-f1",
+        Method::PiFollowUp,
+        json!({ "threadId": thread_id, "text": "queued one" }),
+    );
+    harness.request(
+        "cmd-f2",
+        Method::PiFollowUp,
+        json!({ "threadId": thread_id, "text": "queued two" }),
+    );
+    harness.wait_for(|| {
+        harness.queue_of(&thread_id)["followUp"]
+            .as_array()
+            .is_some_and(|items| items.len() == 2)
+    });
+    harness.touch(".fail_steer");
+
+    let answer = harness.request(
+        "cmd-promote",
+        Method::PiQueueSteer,
+        json!({ "threadId": thread_id, "itemId": format!("{thread_id}-qf0") }),
+    );
+    assert!(!answer.ok, "{answer:?}");
+    let error = answer.error.expect("an error");
+    let details = error.details.expect("details");
+    // The clear succeeded and the promoted prompt failed, so nothing was re-sent.
+    assert_eq!(details["resent"], json!(0));
+    assert_eq!(details["failed"], json!("queued one"));
+    assert!(
+        details["resend"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("do not resend"),
+        "{details}"
+    );
+    // The queue reported is the one Pi has, which after a clear is empty — not the
+    // queue the client asked for.
+    assert_eq!(details["queue"]["followUp"], json!([]));
+}
+
+impl Harness {
+    fn queue_of(&self, thread_id: &str) -> Value {
+        self.store
+            .queue(thread_id)
+            .expect("a queue")
+            .map(|queue| json!({ "steering": queue.steering, "followUp": queue.follow_up }))
+            .unwrap_or_else(|| json!({ "steering": [], "followUp": [] }))
+    }
+}
+
+/* ----------------------------------------------------------------- threads ---- */
+
+#[test]
+fn a_rename_reaches_the_session_when_there_is_one() {
+    let mut harness = Harness::new("rename");
+    let thread_id = harness.open_thread("Before");
+
+    let answer = harness.request(
+        "cmd-rename",
+        Method::ThreadsRename,
+        json!({ "threadId": thread_id, "title": "After" }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(answer.data.expect("data")["piNotified"], json!(true));
+    assert!(harness.asked().contains(&"set_session_name".to_owned()));
+
+    let shell = harness.store.thread(&thread_id).expect("store").expect("a thread");
+    assert_eq!(shell.title, "After");
+}
+
+#[test]
+fn a_rename_without_a_runtime_still_stands() {
+    let harness = Harness::new("rename2");
+    let created = harness.request(
+        "cmd-create",
+        Method::ThreadsCreate,
+        json!({ "title": "Before" }),
+    );
+    let thread_id = created.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+
+    let answer = harness.request(
+        "cmd-rename",
+        Method::ThreadsRename,
+        json!({ "threadId": thread_id, "title": "After" }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(answer.data.expect("data")["piNotified"], json!(false));
+    let shell = harness.store.thread(&thread_id).expect("store").expect("a thread");
+    assert_eq!(shell.title, "After");
+}
+
+#[test]
+fn a_restarted_daemon_keeps_minting_ids_that_do_not_collide() {
+    let mut harness = Harness::new("restart");
+    let thread_id = harness.open_thread("Continue");
+    harness.request(
+        "cmd-send",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "first" }),
+    );
+    harness.wait_for(|| harness.texts(&thread_id).len() >= 2);
+    let before = harness.transcript(&thread_id);
+    let ids_before: Vec<String> = before
+        .iter()
+        .map(|message| message["id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+
+    // Close the process, drop the service, and bring it back over the same store.
+    harness.service.close_runtime(&thread_id);
+    if let Some(folder) = harness.folder.take() {
+        let _ = folder.join();
+    }
+    let store = Arc::clone(&harness.store);
+    let mut reopened = Harness::reattach(harness.scratch.path(), store);
+    reopened.service.hydrate().expect("hydrate");
+    reopened.service.recover().expect("recover");
+    // The thread is reopened the way a client would: the stored row carries the
+    // session to resume.
+    let shell = reopened
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("a thread");
+    reopened
+        .service
+        .open_runtime(
+            &thread_id,
+            &reopened.workspace,
+            shell.session_file.as_deref(),
+        )
+        .expect("restart the runtime");
+    reopened.thread_id = Some(thread_id.clone());
+    reopened.start_folder(&thread_id);
+
+    let answer = reopened.request(
+        "cmd-send-2",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "second" }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let settled = reopened.wait_for(|| reopened.transcript(&thread_id).len() > before.len());
+    assert!(settled, "the restarted daemon lost the new message");
+
+    let ids_after: Vec<String> = reopened
+        .transcript(&thread_id)
+        .iter()
+        .map(|message| message["id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    // Every id from before is still there, and the new ones are different.
+    for id in &ids_before {
+        assert!(ids_after.contains(id), "{id} disappeared");
+    }
+    let new_ids: Vec<&String> = ids_after.iter().filter(|id| !ids_before.contains(id)).collect();
+    assert!(!new_ids.is_empty(), "nothing new was written");
+    let mut unique = new_ids.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), new_ids.len(), "an id was minted twice");
+}
+
+impl Harness {
+    /// A second service over the same store, as a restarted daemon would be.
+    fn reattach(scratch: &Path, store: Arc<Store>) -> Harness {
+        let environment = Environment::detect(EnvironmentConfig {
+            pi_binary: Some(
+                scratch
+                    .join("pi")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            extra_path: Vec::new(),
+        });
+        Harness {
+            scratch: Scratch::reattach(scratch),
+            store: Arc::clone(&store),
+            service: Arc::new(Service::new(store, RuntimeManager::new(environment, 8))),
+            folder: None,
+            workspace: scratch.join("checkout"),
+            thread_id: None,
+        }
+    }
+}
+
+/* --------------------------------------------------------------- worktrees ---- */
+
+#[test]
+fn a_worktree_is_prepared_recorded_and_only_then_sent_to() {
+    let harness = Harness::new("worktree");
+    let repo = harness.scratch.path().join("repo");
+    std::fs::create_dir_all(&repo).expect("repo");
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .expect("git");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("README.md"), "hello").expect("file");
+    git(&["add", "."]);
+    git(&["-c", "user.email=nexo@example.com", "-c", "user.name=nexo", "commit", "-qm", "start"]);
+
+    let created = harness.request(
+        "cmd-create",
+        Method::ThreadsCreate,
+        json!({ "title": "In a worktree" }),
+    );
+    let thread_id = created.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+
+    let answer = harness.request(
+        "cmd-worktree",
+        Method::WorkspaceCreateWorktree,
+        json!({
+            "threadId": thread_id,
+            "workspace": repo,
+            "branch": "feature/separate",
+            "baseRef": "main",
+            "prompt": "work somewhere else",
+        }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let worktree = answer.data.expect("data")["worktreePath"]
+        .as_str()
+        .expect("a path")
+        .to_owned();
+    assert!(Path::new(&worktree).is_dir(), "the checkout was not made");
+
+    // The prompt ran in the new checkout, not the original one.
+    let asked = asked_in(Path::new(&worktree));
+    assert_eq!(asked, vec!["get_state".to_owned(), "prompt".to_owned()]);
+    assert!(
+        !repo.join(".requests.log").exists(),
+        "the original checkout was asked anyway"
+    );
+
+    // And the thread row points at the new checkout.
+    let shell = harness
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("a thread");
+    assert_eq!(shell.worktree_path.as_deref(), Some(worktree.as_str()));
+    assert_eq!(shell.branch.as_deref(), Some("feature/separate"));
+}

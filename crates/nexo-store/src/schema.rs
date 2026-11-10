@@ -153,7 +153,12 @@ CREATE TABLE threads (
     settled_at_ms INTEGER,
     unsettled_at_ms INTEGER,
     pinned_at_ms INTEGER,
-    through_seq INTEGER NOT NULL
+    through_seq INTEGER NOT NULL,
+    -- How far the projector has got minting this thread's ids. Not part of the
+    -- thread a client sees; it is what lets a restarted daemon keep minting ids
+    -- that do not collide with rows it already has.
+    next_message INTEGER NOT NULL DEFAULT 0,
+    next_run INTEGER NOT NULL DEFAULT 0
 );
 -- The order the sidebar pages in: pinned first, then most recently touched. The
 -- index is on the same expression the query orders by, which is what lets a page
@@ -234,7 +239,18 @@ CREATE TABLE events (
 -- The same Pi record, read twice, must not become two events. The key is the
 -- process generation and Pi's counter inside it: a runtime id alone would be
 -- wrong, because a thread's next Pi process restarts that counter from one.
-CREATE UNIQUE INDEX events_source ON events(epoch, epoch_seq) WHERE epoch_seq IS NOT NULL;
+--
+-- The claim is its own table, not an index on `events`: one Pi record can speak
+-- about several entities — `agent_start` alone produces a run, a thread and a
+-- runtime row — so several events legitimately carry the same source pair.
+CREATE TABLE source_records (
+    epoch TEXT NOT NULL,
+    epoch_seq INTEGER NOT NULL,
+    seq INTEGER NOT NULL REFERENCES events(seq) ON DELETE CASCADE,
+    PRIMARY KEY (epoch, epoch_seq)
+) WITHOUT ROWID;
+-- Traceability the other way: which events came from which process generation.
+CREATE INDEX events_source ON events(epoch, epoch_seq) WHERE epoch_seq IS NOT NULL;
 CREATE INDEX events_thread ON events(thread_id, seq);
 
 CREATE TABLE event_entities (

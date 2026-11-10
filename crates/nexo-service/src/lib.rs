@@ -1,0 +1,254 @@
+//! What the daemon does when a client asks for something.
+//!
+//! This is the layer that owns the use cases: it holds the store, the projector
+//! and the runtimes, and it is the only place allowed to touch all three. The GUI
+//! used to hold these rules in `App.tsx` and `src/threads.ts`; when the daemon
+//! path is wired up (T6) those become a mirror of what is decided here.
+//!
+//! Two rules shape everything below:
+//!
+//! * **The receipt is written before the action.** SQLite and Pi's stdin are not
+//!   one transaction, so the daemon records what it is about to do, then does it.
+//!   A crash in between leaves a receipt that says "unknown" rather than a silent
+//!   repeat.
+//! * **Pi is the source of truth for what it did.** A command's effect on the
+//!   transcript arrives through the fold of Pi's own records, not by this layer
+//!   guessing what Pi will do.
+
+mod commands;
+pub mod error;
+
+use nexo_core::bridge::{Record, REQUEST_TIMEOUT};
+use nexo_core::projection::Projector;
+use nexo_core::runtime::{RuntimeHandle, RuntimeError, RuntimeManager, RuntimeSpec};
+use nexo_proto::entities::IdCounters;
+use nexo_proto::envelope::{Request, Response};
+use nexo_store::{Append, Store, StoreOptions};
+use std::path::Path;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub use commands::QueueRewrite;
+pub use error::ServiceError;
+
+/// How the service tells time. Injectable so a test can make a sequence of
+/// actions happen at known instants rather than racing a clock.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// The daemon's use cases.
+pub struct Service {
+    store: Arc<Store>,
+    projector: Mutex<Projector>,
+    runtimes: Mutex<RuntimeManager>,
+    workspace: Mutex<nexo_core::workspace::WorkspaceService>,
+    clock: Clock,
+    /// How long a command waits for Pi before the outcome is called unknown.
+    request_timeout: Duration,
+}
+
+impl Service {
+    /// Opens a service over a store and a runtime manager.
+    pub fn new(store: Arc<Store>, runtimes: RuntimeManager) -> Service {
+        Service {
+            store,
+            projector: Mutex::new(Projector::new()),
+            runtimes: Mutex::new(runtimes),
+            workspace: Mutex::new(nexo_core::workspace::WorkspaceService::new()),
+            clock: Arc::new(|| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as i64
+            }),
+            request_timeout: REQUEST_TIMEOUT,
+        }
+    }
+
+    /// Replaces the clock, for tests.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Service {
+        self.clock = clock;
+        self
+    }
+
+    /// Replaces how long a command waits for Pi. A daemon that waits longer is not
+    /// more patient, it just takes longer to admit it does not know.
+    #[must_use]
+    pub fn with_request_timeout(mut self, timeout: Duration) -> Service {
+        self.request_timeout = timeout;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn request_timeout(&self) -> Duration {
+        self.request_timeout
+    }
+
+    #[must_use]
+    pub fn store(&self) -> &Arc<Store> {
+        &self.store
+    }
+
+    /// The store's own description of itself, for `environment.info`.
+    pub fn store_options<'a>(state_dir: &'a Path) -> StoreOptions<'a> {
+        StoreOptions {
+            state_dir,
+            daemon_version: env!("CARGO_PKG_VERSION"),
+        }
+    }
+
+    fn now(&self) -> i64 {
+        (self.clock)()
+    }
+
+    /* ------------------------------------------------------------- loading ---- */
+
+    /// Loads every thread the store has into the projector, with the id counters
+    /// each one left off at.
+    ///
+    /// Without this a restarted daemon would fold Pi's records into a projector
+    /// that has never heard of the thread, and every record would be dropped as
+    /// belonging to an unknown thread.
+    pub fn hydrate(&self) -> Result<usize, ServiceError> {
+        let shells = self.store.threads()?;
+        let mut projector = self.projector.lock().expect("projector lock");
+        for shell in &shells {
+            let counters = self
+                .store
+                .thread_counters(&shell.id)
+                .unwrap_or(IdCounters {
+                    next_message: 0,
+                    next_run: 0,
+                });
+            projector.hydrate(shell.clone(), counters);
+        }
+        Ok(shells.len())
+    }
+
+    /// Marks runs that outlived the daemon as interrupted, in both the store and
+    /// the projector, and returns how many threads were affected.
+    pub fn recover(&self) -> Result<usize, ServiceError> {
+        let at_ms = self.now();
+        let interrupted = self.store.recover(at_ms)?;
+        let mut projector = self.projector.lock().expect("projector lock");
+        for (thread_id, bodies) in projector.recover(at_ms) {
+            if bodies.is_empty() {
+                continue;
+            }
+            let counters = projector.counters(&thread_id);
+            let mut append = Append::new(thread_id.clone(), at_ms, bodies);
+            if let Some(counters) = counters {
+                append = append.with_counters(counters);
+            }
+            self.store.append(append)?;
+        }
+        Ok(interrupted.len())
+    }
+
+    /* ------------------------------------------------------------ runtimes ---- */
+
+    /// Starts a runtime for a thread if it does not already have one. The record
+    /// stream is folded on the caller's thread, through [`Service::fold`].
+    pub fn open_runtime(
+        &self,
+        thread_id: &str,
+        workspace: &Path,
+        resume_session: Option<&str>,
+    ) -> Result<bool, ServiceError> {
+        let spec = RuntimeSpec {
+            thread_id: thread_id.to_owned(),
+            workspace: workspace.to_path_buf(),
+            resume_session: resume_session.map(str::to_owned),
+        };
+        let outcome = self
+            .runtimes
+            .lock()
+            .expect("runtimes lock")
+            .ensure(&spec)
+            .map_err(ServiceError::Runtime)?;
+        Ok(matches!(
+            outcome,
+            nexo_core::runtime::StartOutcome::Started { .. }
+        ))
+    }
+
+    /// Takes the record stream of a thread's runtime, for a fold loop.
+    pub fn take_records(&self, thread_id: &str) -> Option<Receiver<Record>> {
+        self.runtimes
+            .lock()
+            .expect("runtimes lock")
+            .take_records(thread_id)
+    }
+
+    pub fn close_runtime(&self, thread_id: &str) {
+        self.runtimes
+            .lock()
+            .expect("runtimes lock")
+            .retire(thread_id);
+    }
+
+    /// The live runtime for a thread, or a refusal that says why there is none.
+    fn runtime(&self, thread_id: &str) -> Result<RuntimeHandle, ServiceError> {
+        self.runtimes
+            .lock()
+            .expect("runtimes lock")
+            .handle(thread_id)
+            .filter(|handle| handle.is_alive())
+            .ok_or(ServiceError::Runtime(RuntimeError::NotStarted))
+    }
+
+    /* --------------------------------------------------------------- folds ---- */
+
+    /// Folds one Pi record: the projector turns it into entity updates, the store
+    /// commits them, and only then are subscribers told (which is T5's job).
+    pub fn ingest(&self, thread_id: &str, record: &Record) -> Result<(), ServiceError> {
+        let at_ms = self.now();
+        let bodies = {
+            let mut projector = self.projector.lock().expect("projector lock");
+            projector.apply(thread_id, &record.value, at_ms)
+        };
+        if bodies.is_empty() {
+            return Ok(());
+        }
+        let counters = self
+            .projector
+            .lock()
+            .expect("projector lock")
+            .counters(thread_id);
+        let mut append = Append::new(thread_id, at_ms, bodies).from_pi(&record.epoch, record.epoch_seq);
+        if let Some(counters) = counters {
+            append = append.with_counters(counters);
+        }
+        self.store.append(append)?;
+        Ok(())
+    }
+
+    /// Reads records until the runtime's stream ends, folding each one. Runs on a
+    /// thread the caller owns: one per live runtime.
+    pub fn fold(&self, thread_id: &str, records: &Receiver<Record>) {
+        while let Ok(record) = records.recv() {
+            if let Err(error) = self.ingest(thread_id, &record) {
+                // A record that cannot be committed is a store problem, not a
+                // reason to stop following a thread: say so and keep going.
+                eprintln!("folding {thread_id}: {error}");
+            }
+        }
+    }
+
+    /* ------------------------------------------------------------- commands ---- */
+
+    /// Runs one request, with the receipt rules applied around it.
+    pub fn execute(&self, request: &Request) -> Response {
+        self.commands_execute(request)
+    }
+
+    pub(crate) fn projector_lock(&self) -> std::sync::MutexGuard<'_, Projector> {
+        self.projector.lock().expect("projector lock")
+    }
+
+    pub(crate) fn workspace_lock(&self) -> std::sync::MutexGuard<'_, nexo_core::workspace::WorkspaceService> {
+        self.workspace.lock().expect("workspace lock")
+    }
+}

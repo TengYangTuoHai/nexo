@@ -8,7 +8,7 @@
 use crate::error::StoreError;
 use crate::rows;
 use crate::rows::StoredReceipt;
-use nexo_proto::entities::{Runtime, ThreadShell, ThreadStatus};
+use nexo_proto::entities::{IdCounters, Runtime, ThreadShell, ThreadStatus};
 use nexo_proto::events::{EntityKey, EventBody, ThreadEvent};
 use nexo_proto::receipt::{CommandReceipt, ReceiptState, Replay};
 use nexo_proto::seq::Seq;
@@ -42,6 +42,10 @@ pub struct Append {
     pub command_id: Option<String>,
     pub source: Option<Source>,
     pub bodies: Vec<EventBody>,
+    /// The projector's id counters for this thread, carried along so a restarted
+    /// daemon mints ids that do not collide with rows already in the store. The
+    /// store never invents them and never lowers them.
+    pub counters: Option<IdCounters>,
 }
 
 impl Append {
@@ -52,6 +56,7 @@ impl Append {
             command_id: None,
             source: None,
             bodies,
+            counters: None,
         }
     }
 
@@ -69,6 +74,13 @@ impl Append {
             epoch: epoch.into(),
             epoch_seq,
         });
+        self
+    }
+
+    /// Carries the projector's counters for this thread.
+    #[must_use]
+    pub fn with_counters(mut self, counters: IdCounters) -> Self {
+        self.counters = Some(counters);
         self
     }
 }
@@ -198,6 +210,71 @@ impl crate::Store {
         })
     }
 
+    /// Records that an action's outcome could not be established — Pi did not
+    /// answer, or its process died mid-request.
+    ///
+    /// This is not the same as a failure. A failed receipt says the action did not
+    /// happen; an unknown one says nobody knows, which is why a client must not
+    /// resend the same id. Leaving the receipt `dispatched` instead would be worse:
+    /// a client would be told to wait for something that will never answer.
+    pub fn mark_command_unknown(
+        &self,
+        command_id: &str,
+        reason: &str,
+        at_ms: i64,
+    ) -> Result<CommandReceipt, StoreError> {
+        let command_id = command_id.to_owned();
+        let reason = reason.to_owned();
+        self.worker.call(move |connection| {
+            let transaction = connection.unchecked_transaction()?;
+            let existing = rows::read_receipt(&transaction, &command_id)?
+                .ok_or_else(|| StoreError::Corrupt(format!("no receipt for {command_id}")))?;
+            if matches!(existing.state.as_str(), "completed" | "failed") {
+                return Err(StoreError::Corrupt(format!(
+                    "command {command_id} already had an outcome"
+                )));
+            }
+            let response = nexo_proto::envelope::Response::failed(
+                &command_id,
+                nexo_proto::error::Error::new(
+                    nexo_proto::error::ErrorCode::Timeout,
+                    format!("the daemon cannot say whether this reached Pi: {reason}"),
+                    nexo_proto::error::Retry::Never,
+                ),
+            );
+            transaction.execute(
+                "UPDATE command_receipts SET state = ?1, response_json = ?2, updated_at_ms = ?3 \
+                 WHERE command_id = ?4",
+                params![
+                    tag_state(ReceiptState::Unknown)?,
+                    serde_json::to_string(&response)?,
+                    at_ms,
+                    command_id,
+                ],
+            )?;
+            let updated = rows::read_receipt(&transaction, &command_id)?
+                .ok_or_else(|| StoreError::Corrupt(format!("no receipt for {command_id}")))?;
+            transaction.commit()?;
+            to_receipt(&updated)
+        })
+    }
+
+    /// How far the projector has got minting one thread's ids.
+    pub fn thread_counters(&self, thread_id: &str) -> Result<IdCounters, StoreError> {
+        let thread_id = thread_id.to_owned();
+        self.worker.call(move |connection| {
+            let (next_message, next_run) = connection.query_row(
+                "SELECT next_message, next_run FROM threads WHERE id = ?1",
+                [&thread_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?;
+            Ok(IdCounters {
+                next_message: next_message.max(0) as u64,
+                next_run: next_run.max(0) as u64,
+            })
+        })
+    }
+
     /// What the daemon remembers about an action.
     pub fn receipt(&self, command_id: &str) -> Result<Option<CommandReceipt>, StoreError> {
         let command_id = command_id.to_owned();
@@ -289,7 +366,7 @@ fn append_batch(transaction: &Transaction, append: &Append) -> Result<Appended, 
     if let Some(source) = &append.source {
         let seen: Option<i64> = transaction
             .query_row(
-                "SELECT seq FROM events WHERE epoch = ?1 AND epoch_seq = ?2",
+                "SELECT seq FROM source_records WHERE epoch = ?1 AND epoch_seq = ?2",
                 params![source.epoch, i64::try_from(source.epoch_seq).unwrap_or(i64::MAX)],
                 |row| row.get(0),
             )
@@ -305,6 +382,7 @@ fn append_batch(transaction: &Transaction, append: &Append) -> Result<Appended, 
     }
 
     let mut seq = next_seq(transaction)?;
+    let first_seq = seq;
     let mut events = Vec::with_capacity(append.bodies.len());
     for body in &append.bodies {
         let mut body = body.clone();
@@ -355,6 +433,34 @@ fn append_batch(transaction: &Transaction, append: &Append) -> Result<Appended, 
             .next()
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
     }
+
+    if let Some(source) = &append.source {
+        // One row per Pi record, however many events it produced. This is the
+        // deduplication key, so it is written in the same transaction as the
+        // events it stands for.
+        transaction.execute(
+            "INSERT INTO source_records(epoch, epoch_seq, seq) VALUES(?1,?2,?3)",
+            params![
+                source.epoch,
+                i64::try_from(source.epoch_seq).unwrap_or(i64::MAX),
+                first_seq.get() as i64,
+            ],
+        )?;
+    }
+
+    if let Some(counters) = append.counters {
+        // Monotonic on purpose: a caller that somehow reports a lower value must
+        // not send the counters backwards and cause an id to be minted twice.
+        transaction.execute(
+            "UPDATE threads SET next_message = MAX(next_message, ?1),                     next_run = MAX(next_run, ?2) WHERE id = ?3",
+            params![
+                i64::try_from(counters.next_message).unwrap_or(i64::MAX),
+                i64::try_from(counters.next_run).unwrap_or(i64::MAX),
+                append.thread_id,
+            ],
+        )?;
+    }
+
     Ok(Appended {
         events,
         duplicate: false,

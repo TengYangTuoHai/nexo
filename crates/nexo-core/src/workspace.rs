@@ -14,6 +14,7 @@ use crate::now_ms;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 use std::thread;
 
 /// A workspace service, storing managed checkouts where nexo keeps them.
@@ -252,6 +253,43 @@ impl WorkspaceService {
     /// Takes every pending workspace event.
     pub fn poll(&mut self) -> Vec<Value> {
         events::drain(&self.events)
+    }
+
+    /// Waits for one thread's worktree setup to reach a terminal phase, and
+    /// returns the checkout it produced.
+    ///
+    /// A daemon cannot start a runtime in a directory that may not exist yet, so
+    /// the caller needs the outcome rather than a stream to watch. Events for
+    /// other threads are dropped here; the daemon owns its own service instance,
+    /// so nothing else is reading the same queue.
+    pub fn wait_for_setup(&mut self, thread_id: &str, timeout: Duration) -> Result<String, String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            for event in self.poll() {
+                if event["type"] != "worktree_setup" || event["threadId"] != thread_id {
+                    continue;
+                }
+                match event["phase"].as_str().unwrap_or("") {
+                    "done" => {
+                        return event["worktreePath"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .ok_or_else(|| "the worktree finished without a path".to_owned());
+                    }
+                    "failed" => {
+                        return Err(event["error"]
+                            .as_str()
+                            .unwrap_or("the worktree could not be created")
+                            .to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err("the worktree did not finish in time".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 

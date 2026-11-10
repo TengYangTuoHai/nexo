@@ -24,8 +24,8 @@
 pub mod raw;
 
 use nexo_proto::entities::{
-    Call, CallState, ContentBlock, LatestMessage, Message, MessageContent, MessageRole, Model,
-    PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState, ThreadShell,
+    Call, CallState, ContentBlock, IdCounters, LatestMessage, Message, MessageContent, MessageRole,
+    Model, PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState, ThreadShell,
     ThreadStatus,
 };
 use nexo_proto::events::EventBody;
@@ -184,6 +184,56 @@ impl Projector {
     }
 
     /// Threads in the order they were opened.
+    /// Loads a thread the store already has, so a restarted daemon folds into the
+    /// rows it wrote before rather than minting ids that collide with them.
+    ///
+    /// The counters are the part that matters: ids come from them, and a thread
+    /// reloaded with counters at zero would mint `{thread}-m1` again.
+    pub fn hydrate(&mut self, shell: ThreadShell, counters: IdCounters) {
+        let thread_id = shell.id.clone();
+        self.threads.insert(
+            thread_id.clone(),
+            ThreadState {
+                shell,
+                messages: Vec::new(),
+                calls: Vec::new(),
+                queue: Queue {
+                    thread_id: thread_id.clone(),
+                    steering: Vec::new(),
+                    follow_up: Vec::new(),
+                    through_seq: nexo_proto::seq::Seq::ZERO,
+                },
+                runtime: Runtime {
+                    id: format!("{thread_id}-rt"),
+                    thread_id: thread_id.clone(),
+                    state: RuntimeState::Absent,
+                    epoch: None,
+                    started_at_ms: None,
+                    last_error: None,
+                    through_seq: nexo_proto::seq::Seq::ZERO,
+                },
+                live: LiveTurn::default(),
+                pending_prompts: Vec::new(),
+                pending_dialog: None,
+                messages_total: counters.next_message,
+                next_message: counters.next_message,
+                next_run: counters.next_run,
+                next_call: 0,
+            },
+        );
+    }
+
+    /// How far this thread's minted ids have got, for a caller that persists them.
+    #[must_use]
+    pub fn counters(&self, thread_id: &str) -> Option<IdCounters> {
+        self.threads
+            .get(thread_id)
+            .map(|state| IdCounters {
+                next_message: state.next_message,
+                next_run: state.next_run,
+            })
+    }
+
     pub fn ids(&self) -> &[String] {
         &self.order
     }

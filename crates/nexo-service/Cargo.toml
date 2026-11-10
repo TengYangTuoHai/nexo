@@ -1,0 +1,12 @@
+[package]
+name = "nexo-service"
+version = "0.1.0"
+edition = "2021"
+description = "The daemon's use cases: commands, receipts, runtimes and the fold"
+
+[dependencies]
+nexo-core = { path = "../nexo-core" }
+nexo-proto = { path = "../nexo-proto" }
+nexo-store = { path = "../nexo-store" }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }

@@ -1,0 +1,596 @@
+//! One Pi RPC process, read and written by the daemon.
+//!
+//! This is the bridge the daemon owns — as distinct from [`crate::pi`], which is
+//! the bridge the GUI window owns and kills when the window goes. The difference
+//! is not cosmetic: this one has to survive the client that started it, so it
+//! correlates requests by id instead of leaving a window to remember which
+//! response it was waiting for, and it cleans up its own process tree.
+//!
+//! Four properties the tests pin down:
+//!
+//! * **Requests are matched by id.** Pi answers in whatever order it likes, and a
+//!   late answer for a request nobody is waiting for is dropped rather than
+//!   delivered to whoever happens to be waiting next.
+//! * **Every read is bounded.** A line is assembled chunk by chunk and refused
+//!   past a limit; stderr keeps a capped tail. Reading a whole line before
+//!   checking its length is not a bound.
+//! * **A saturated stream fails loudly.** When the ingest side cannot keep up, the
+//!   runtime is marked failed and reported. Dropping records silently — what the
+//!   old 2 000-event queue did — leaves a transcript that looks complete.
+//! * **Closing takes the process tree with it** and resolves every waiting caller,
+//!   so no thread is left holding a request that can never be answered.
+
+use serde_json::Value;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
+/// The largest RPC record this bridge will parse. Pi's own records are small; the
+/// limit exists so a runaway or corrupted stream cannot make the daemon allocate.
+pub const MAX_RECORD_BYTES: usize = 8 * 1024 * 1024;
+/// How much of Pi's stderr is kept for diagnostics. A tool that floods stderr must
+/// not push the daemon's memory, and the tail is the useful part.
+pub const STDERR_TAIL_BYTES: usize = 16 * 1024;
+/// How many records may sit unread before the runtime is declared failing.
+pub const MAX_BUFFERED_RECORDS: usize = 4_000;
+
+/// Why a bridge call could not be carried out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BridgeError {
+    /// The process could not be started.
+    Spawn(String),
+    /// The bridge is closed, or its process went away.
+    Gone(String),
+    /// Pi did not answer in time. The request may still be running; the caller is
+    /// told this is not proof either way.
+    Timeout(String),
+    /// The record could not be written.
+    Write(String),
+    /// The stream of records was not consumed, so the runtime was stopped rather
+    /// than let records pile up or vanish.
+    Saturated,
+}
+
+impl std::fmt::Display for BridgeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BridgeError::Spawn(reason) => write!(f, "Pi could not be started: {reason}"),
+            BridgeError::Gone(reason) => write!(f, "Pi is no longer running: {reason}"),
+            BridgeError::Timeout(id) => write!(
+                f,
+                "Pi did not answer request {id} in time; whether it ran is not known"
+            ),
+            BridgeError::Write(reason) => write!(f, "Pi's input could not be written: {reason}"),
+            BridgeError::Saturated => {
+                write!(f, "Pi's event stream was not consumed quickly enough")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BridgeError {}
+
+/// How to start one Pi process.
+#[derive(Debug, Clone)]
+pub struct BridgeConfig {
+    /// The program to exec, already resolved. Passed as one argument, never
+    /// through a shell, so a path with spaces stays one path.
+    pub program: PathBuf,
+    /// The PATH handed to the child. The daemon's own environment is never
+    /// mutated.
+    pub path: String,
+    /// The directory Pi runs in: the project or worktree of one thread.
+    pub cwd: PathBuf,
+    pub args: Vec<String>,
+    /// Anything else the child needs in its environment.
+    pub extra_env: Vec<(String, String)>,
+}
+
+/// One record read from Pi, stamped with the position it holds in this process
+/// generation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Record {
+    pub epoch: String,
+    pub epoch_seq: u64,
+    pub value: Value,
+}
+
+/// One Pi process, and the threads that read and write it.
+pub struct Bridge {
+    generation: u64,
+    epoch: String,
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    stdin: Mutex<Option<ChildStdin>>,
+    child: Mutex<Option<Child>>,
+    /// RPC id → the caller waiting for that answer.
+    waiting: Mutex<HashMap<String, SyncSender<Value>>>,
+    /// Where records go. Bounded, on purpose.
+    sink: SyncSender<Record>,
+    /// Set when the process exits, the stream saturates, or the bridge is closed.
+    closed: Mutex<Option<String>>,
+    stderr_tail: Mutex<Vec<u8>>,
+    readers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    next_request: std::sync::atomic::AtomicU64,
+}
+
+impl Bridge {
+    /// Starts Pi and the threads that read it. The receiver carries every record
+    /// Pi sends, in order, stamped with the epoch and a per-generation sequence.
+    pub fn start(
+        config: &BridgeConfig,
+        generation: u64,
+    ) -> Result<(Bridge, Receiver<Record>), BridgeError> {
+        if !config.cwd.is_dir() {
+            return Err(BridgeError::Spawn(format!(
+                "the workspace directory {} does not exist",
+                config.cwd.display()
+            )));
+        }
+
+        let mut command = Command::new(&config.program);
+        command
+            .args(&config.args)
+            .current_dir(&config.cwd)
+            // The PATH is a value we pass, not a change we make to our own
+            // environment: several threads start children at once.
+            .env("PATH", &config.path)
+            .env("PWD", &config.cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (key, value) in &config.extra_env {
+            command.env(key, value);
+        }
+        // A new process group, so stopping a runtime can take the whole tree —
+        // Pi's own children included — rather than only the process we spawned.
+        #[cfg(unix)]
+        command.process_group(0);
+
+        let mut child = command
+            .spawn()
+            .map_err(|error| BridgeError::Spawn(error.to_string()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| BridgeError::Spawn("Pi's input was not piped".to_owned()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| BridgeError::Spawn("Pi's output was not piped".to_owned()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| BridgeError::Spawn("Pi's stderr was not piped".to_owned()))?;
+
+        let (sink, records) = sync_channel(MAX_BUFFERED_RECORDS);
+        let started_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        let epoch = format!("{}-{started_at}", child.id());
+
+        let bridge = Bridge {
+            generation,
+            epoch: epoch.clone(),
+            inner: Arc::new(Inner {
+                stdin: Mutex::new(Some(stdin)),
+                child: Mutex::new(Some(child)),
+                waiting: Mutex::new(HashMap::new()),
+                sink,
+                closed: Mutex::new(None),
+                stderr_tail: Mutex::new(Vec::new()),
+                readers: Mutex::new(Vec::new()),
+                next_request: std::sync::atomic::AtomicU64::new(1),
+            }),
+        };
+
+        let reader = std::thread::Builder::new()
+            .name(format!("nexo-pi-stdout-{generation}"))
+            .spawn({
+                let inner = Arc::clone(&bridge.inner);
+                move || read_stdout(inner, stdout, epoch)
+            })
+            .map_err(|error| BridgeError::Spawn(error.to_string()))?;
+        let stderr_reader = std::thread::Builder::new()
+            .name(format!("nexo-pi-stderr-{generation}"))
+            .spawn({
+                let inner = Arc::clone(&bridge.inner);
+                move || drain_stderr(inner, stderr)
+            })
+            .map_err(|error| BridgeError::Spawn(error.to_string()))?;
+        bridge
+            .inner
+            .readers
+            .lock()
+            .expect("readers lock")
+            .extend([reader, stderr_reader]);
+
+        Ok((bridge, records))
+    }
+
+    /// Which runtime this bridge belongs to. A retired runtime's late exit is
+    /// identified by this and cannot disturb the one that replaced it.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The process generation, stamped on every record read.
+    #[must_use]
+    pub fn epoch(&self) -> &str {
+        &self.epoch
+    }
+
+    #[must_use]
+    pub fn is_alive(&self) -> bool {
+        self.inner.closed.lock().expect("closed lock").is_none()
+    }
+
+    /// Why the bridge stopped, if it did.
+    pub fn closed_reason(&self) -> Option<String> {
+        self.inner.closed.lock().expect("closed lock").clone()
+    }
+
+    /// The last bytes Pi wrote to stderr, for a diagnostic that says more than
+    /// "it exited".
+    pub fn stderr_tail(&self) -> String {
+        let tail = self.inner.stderr_tail.lock().expect("stderr lock");
+        String::from_utf8_lossy(&tail).into_owned()
+    }
+
+    /// Writes one record. The id is added when the record does not carry one, and
+    /// returned so the caller can wait for its answer.
+    pub fn write(&self, mut record: Value) -> Result<String, BridgeError> {
+        if let Some(reason) = self.closed_reason() {
+            return Err(BridgeError::Gone(reason));
+        }
+        let id = match record.get("id").and_then(Value::as_str) {
+            Some(id) => id.to_owned(),
+            None => {
+                let id = format!(
+                    "nexo-{}-{}",
+                    self.generation,
+                    self.inner
+                        .next_request
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                );
+                record["id"] = Value::String(id.clone());
+                id
+            }
+        };
+
+        let line = format!("{}\n", serde_json::to_string(&record).expect("serialise"));
+        let mut guard = self.inner.stdin.lock().map_err(|_| BridgeError::Gone("the input lock was poisoned".to_owned()))?;
+        let stdin = guard
+            .as_mut()
+            .ok_or_else(|| BridgeError::Gone("Pi's input is closed".to_owned()))?;
+        stdin
+            .write_all(line.as_bytes())
+            .and_then(|()| stdin.flush())
+            .map_err(|error| {
+                // A write that fails means the process is gone; say so, and wake
+                // anyone waiting.
+                self.inner.fail("Pi's input closed");
+                BridgeError::Write(error.to_string())
+            })?;
+        Ok(id)
+    }
+
+    /// Registers a waiter for an id *before* the record is written, so an answer
+    /// that comes back immediately cannot arrive before anyone was listening.
+    pub fn request(&self, record: Value, timeout: Duration) -> Result<Value, BridgeError> {
+        let (reply, answer) = sync_channel(1);
+        let record_id = record
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                format!(
+                    "nexo-{}-{}",
+                    self.generation,
+                    self.inner
+                        .next_request
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                )
+            });
+        let mut record = record;
+        record["id"] = Value::String(record_id.clone());
+
+        self.inner
+            .waiting
+            .lock()
+            .expect("waiting lock")
+            .insert(record_id.clone(), reply);
+        // Registering first, then writing: a response cannot slip through the gap.
+        let written = self.write(record);
+        if let Err(error) = written {
+            self.inner.waiting.lock().expect("waiting lock").remove(&record_id);
+            return Err(error);
+        }
+
+        match answer.recv_timeout(timeout) {
+            Ok(value) => Ok(value),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // The request is no longer tracked. If an answer arrives later it
+                // is dropped: the caller has been told the outcome is unknown, and
+                // a late answer must not be mistaken for a fresh one.
+                self.inner.waiting.lock().expect("waiting lock").remove(&record_id);
+                Err(BridgeError::Timeout(record_id))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err(BridgeError::Gone(self.closed_reason().unwrap_or_else(|| "Pi went away".to_owned())))
+            }
+        }
+    }
+
+    /// Stops the process and everything waiting on it. Safe to call twice.
+    pub fn close(&self) {
+        self.inner.fail("the runtime was stopped");
+        self.inner.shutdown_process();
+    }
+
+    /// Waits for the reader threads to finish, so a retired runtime leaves no
+    /// thread behind holding its pipes.
+    pub fn join(&self) {
+        let readers = {
+            let mut guard = self.inner.readers.lock().expect("readers lock");
+            std::mem::take(&mut *guard)
+        };
+        for reader in readers {
+            let _ = reader.join();
+        }
+    }
+}
+
+impl std::fmt::Debug for Bridge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Bridge")
+            .field("generation", &self.generation)
+            .field("epoch", &self.epoch)
+            .field("alive", &self.is_alive())
+            .finish()
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.inner.fail("the runtime was dropped");
+        self.inner.shutdown_process();
+    }
+}
+
+impl Inner {
+    /// Marks the bridge finished and wakes every waiter. The senders are dropped,
+    /// so each waiting caller sees a disconnection rather than hanging.
+    fn fail(&self, reason: &str) {
+        let mut closed = self.closed.lock().expect("closed lock");
+        if closed.is_none() {
+            *closed = Some(reason.to_owned());
+        }
+        drop(closed);
+        let waiting = std::mem::take(&mut *self.waiting.lock().expect("waiting lock"));
+        for (_id, sender) in waiting {
+            drop(sender);
+        }
+    }
+
+    fn shutdown_process(&self) {
+        // Close the input first: Pi exits on stdin EOF, which is the polite path.
+        if let Some(mut stdin) = self.stdin.lock().expect("stdin lock").take() {
+            let _ = stdin.flush();
+            drop(stdin);
+        }
+        let mut guard = self.child.lock().expect("child lock");
+        if let Some(mut child) = guard.take() {
+            #[cfg(unix)]
+            kill_group(child.id());
+            let _ = child.wait();
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ reading ---- */
+
+/// Reads Pi's output one record at a time, assembling each line from chunks so an
+/// over-long record is noticed while it arrives rather than after it is buffered.
+fn read_stdout(inner: Arc<Inner>, mut stdout: std::process::ChildStdout, epoch: String) {
+    let mut buffer = [0_u8; 8 * 1024];
+    let mut line: Vec<u8> = Vec::new();
+    let mut seq: u64 = 0;
+    let mut oversize = false;
+
+    loop {
+        let read = match stdout.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => read,
+        };
+        let mut consumed = 0usize;
+        while consumed < read {
+            let chunk = &buffer[consumed..read];
+            let newline = chunk.iter().position(|byte| *byte == b'\n');
+            let end = match newline {
+                Some(position) => position,
+                None => chunk.len(),
+            };
+            line.extend_from_slice(&chunk[..end]);
+            consumed += end + if newline.is_some() { 1 } else { 0 };
+
+            if newline.is_none() {
+                if line.len() > MAX_RECORD_BYTES {
+                    skip_oversize(&mut line, &epoch, &inner, &mut oversize, &mut seq);
+                }
+                continue;
+            }
+
+            if line.len() > MAX_RECORD_BYTES {
+                skip_oversize(&mut line, &epoch, &inner, &mut oversize, &mut seq);
+                continue;
+            }
+            let text = String::from_utf8_lossy(&line).into_owned();
+            line.clear();
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            seq += 1;
+            let value = match serde_json::from_str::<Value>(trimmed) {
+                Ok(value) => value,
+                // A record that is not JSON is reported, not fatal: one bad line
+                // must not end a thread's transcript.
+                Err(error) => serde_json::json!({
+                    "type": "bridge_error",
+                    "error": format!("Pi wrote a record that is not JSON: {error}"),
+                    "line": trimmed.chars().take(200).collect::<String>(),
+                }),
+            };
+            deliver(&inner, Record { epoch: epoch.clone(), epoch_seq: seq, value });
+        }
+    }
+
+    // The output closed. Report the exit, then wake everyone still waiting.
+    let reason = inner.closed_reason_or("Pi closed its output");
+    deliver(
+        &inner,
+        Record {
+            epoch: epoch.clone(),
+            epoch_seq: seq + 1,
+            value: serde_json::json!({
+                "type": "process_exit",
+                "epoch": epoch,
+                "reason": reason,
+            }),
+        },
+    );
+    inner.fail(&reason);
+}
+
+fn skip_oversize(
+    line: &mut Vec<u8>,
+    epoch: &str,
+    inner: &Arc<Inner>,
+    oversize: &mut bool,
+    seq: &mut u64,
+) {
+    if *oversize {
+        line.clear();
+        return;
+    }
+    *oversize = true;
+    line.clear();
+    *seq += 1;
+    deliver(
+        inner,
+        Record {
+            epoch: epoch.to_owned(),
+            epoch_seq: *seq,
+            value: serde_json::json!({
+                "type": "bridge_error",
+                "error": format!("Pi wrote a record larger than {MAX_RECORD_BYTES} bytes; it was skipped"),
+            }),
+        },
+    );
+}
+
+/// Hands one record to the ingest side, or declares the runtime failing when that
+/// side cannot keep up. Silently dropping a record is the one thing not allowed:
+/// the transcript would look complete and not be.
+fn deliver(inner: &Arc<Inner>, record: Record) {
+    // A response for a waiting caller is delivered directly; it still goes to the
+    // stream, because the transcript records what Pi said.
+    if let Some(id) = record
+        .value
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|_| record.value.get("type").and_then(Value::as_str) == Some("response"))
+        && let Some(sender) = inner.waiting.lock().expect("waiting lock").remove(id)
+    {
+        let _ = sender.send(record.value.clone());
+    }
+
+    match inner.sink.try_send(record) {
+        Ok(()) => {}
+        Err(TrySendError::Full(record)) => {
+            let _ = inner.sink.try_send(Record {
+                epoch: record.epoch.clone(),
+                epoch_seq: record.epoch_seq,
+                value: serde_json::json!({
+                    "type": "bridge_error",
+                    "error": "the event stream was not consumed; the runtime is being stopped",
+                    "saturated": true,
+                }),
+            });
+            inner.fail("Pi's event stream was not consumed");
+            inner.shutdown_process();
+        }
+        // Nobody is listening: the runtime is finished.
+        Err(TrySendError::Disconnected(_)) => inner.fail("the event stream was closed"),
+    }
+}
+
+impl Inner {
+    fn closed_reason_or(&self, fallback: &str) -> String {
+        self.closed
+            .lock()
+            .expect("closed lock")
+            .clone()
+            .unwrap_or_else(|| fallback.to_owned())
+    }
+}
+
+/// Keeps the last [`STDERR_TAIL_BYTES`] of Pi's stderr.
+fn drain_stderr(inner: Arc<Inner>, mut stderr: std::process::ChildStderr) {
+    let mut buffer = [0_u8; 8 * 1024];
+    while let Ok(read) = stderr.read(&mut buffer) {
+        if read == 0 {
+            break;
+        }
+        let mut tail = inner.stderr_tail.lock().expect("stderr lock");
+        tail.extend_from_slice(&buffer[..read]);
+        if tail.len() > STDERR_TAIL_BYTES {
+            let excess = tail.len() - STDERR_TAIL_BYTES;
+            tail.drain(0..excess);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn kill_group(pid: u32) {
+    unsafe {
+        // The negative pid signals the group Pi was started in, which takes Pi's
+        // own children with it.
+        libc::kill(-(pid as i32), libc::SIGTERM);
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_group(_pid: u32) {}
+
+/* ------------------------------------------------------------------- timing ---- */
+
+/// How long a caller waits for Pi to answer one request.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A clock the tests can drive; production code uses the real one.
+pub struct Deadline(pub Instant);
+
+impl Deadline {
+    #[must_use]
+    pub fn after(duration: Duration) -> Deadline {
+        Deadline(Instant::now() + duration)
+    }
+
+    #[must_use]
+    pub fn remaining(&self) -> Duration {
+        self.0.saturating_duration_since(Instant::now())
+    }
+}

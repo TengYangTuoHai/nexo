@@ -700,6 +700,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "nexo-proto",
+ "serde",
  "serde_json",
 ]
 
@@ -719,6 +720,17 @@ dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
+]
+
+[[package]]
+name = "nexo-service"
+version = "0.1.0"
+dependencies = [
+ "nexo-core",
+ "nexo-proto",
+ "nexo-store",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

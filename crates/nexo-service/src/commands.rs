@@ -1,0 +1,693 @@
+//! The method table, carried out.
+//!
+//! Every action goes through the same shape: claim the receipt, do the work,
+//! record the outcome. What differs is the work, and for a few methods the order
+//! of that work is the whole point — a queue rewrite that clears before it knows
+//! it can re-send loses the user's prompts, and a prompt sent before a session is
+//! confirmed goes to the wrong session.
+
+use crate::error::ServiceError;
+use crate::Service;
+use nexo_proto::entities::PromptIntent;
+use nexo_proto::envelope::{Request, Response};
+use nexo_proto::error::{Error, ErrorCode, Retry};
+use nexo_proto::events::EventBody;
+use nexo_proto::methods::Method;
+use nexo_proto::pages::PageRequest;
+use nexo_proto::receipt::Replay;
+use nexo_store::Claim;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// How a queue rewrite ended. Returned as details so a client can show what is
+/// actually queued rather than what it asked for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueueRewrite {
+    pub resent: usize,
+    pub failed: Option<String>,
+}
+
+impl Service {
+    /// Runs one request, applying the receipt rules around it.
+    pub(crate) fn commands_execute(&self, request: &Request) -> Response {
+        if !request.method.is_action() {
+            return match self.query(request) {
+                Ok(data) => Response::ok(&request.command_id, data),
+                Err(error) => Response::failed(&request.command_id, error.into_error()),
+            };
+        }
+
+        let at_ms = self.now();
+        let thread_id = thread_id_of(&request.payload);
+        match self.store.claim_command(
+            &request.command_id,
+            request.method.as_str(),
+            thread_id.as_deref(),
+            &request.payload,
+            at_ms,
+        ) {
+            Ok(Claim::Claimed(_)) => {}
+            Ok(Claim::Seen(replay)) => return replay_response(&request.command_id, replay),
+            Err(error) => {
+                return Response::failed(
+                    &request.command_id,
+                    ServiceError::Store(error).into_error(),
+                );
+            }
+        }
+
+        // The receipt exists now, so whatever happens next is at least recorded as
+        // having been attempted.
+        let outcome = self.action(request);
+        let unknown = matches!(&outcome, Err(error) if error.outcome_unknown());
+        let response = match &outcome {
+            Ok(data) => Response::ok(&request.command_id, data.clone()),
+            Err(error) => Response::failed(&request.command_id, error.into_error()),
+        };
+
+        let at_ms = self.now();
+        let persisted = if unknown {
+            self.store
+                .mark_command_unknown(&request.command_id, "Pi did not answer", at_ms)
+                .map(|_| ())
+        } else {
+            self.store
+                .finish_command(&request.command_id, &response, at_ms)
+                .map(|_| ())
+        };
+        if let Err(error) = persisted {
+            // The action's outcome is already known to the caller; losing the
+            // receipt is not a reason to withhold it. It does mean a retry of the
+            // same id may run the action again, which is why this is said loudly.
+            eprintln!(
+                "command {} has no stored outcome: {error}",
+                request.command_id
+            );
+        }
+        response
+    }
+
+    /* -------------------------------------------------------------- actions ---- */
+
+    fn action(&self, request: &Request) -> Result<Value, ServiceError> {
+        match request.method {
+            Method::PiSend => self.pi_send(request),
+            Method::PiSteer => self.pi_send_kind(request, "steer", PromptIntent::Steer),
+            Method::PiFollowUp => {
+                self.pi_send_kind(request, "follow_up", PromptIntent::QueuedTurn)
+            }
+            Method::PiQueueSteer => self.pi_queue_steer(request),
+            Method::PiClearQueue => {
+                let thread_id = thread_of(&request.payload)?;
+                self.ask_pi(&thread_id, json!({ "type": "clear_queue" }))?;
+                Ok(json!({ "threadId": thread_id }))
+            }
+            Method::PiAbort => {
+                let thread_id = thread_of(&request.payload)?;
+                let answer = self.ask_pi(&thread_id, json!({ "type": "abort" }))?;
+                Ok(json!({
+                    "threadId": thread_id,
+                    "aborted": answer.get("aborted").cloned().unwrap_or(json!(false)),
+                }))
+            }
+            Method::PiNewSession => {
+                let thread_id = thread_of(&request.payload)?;
+                let answer = self.ask_pi(&thread_id, json!({ "type": "new_session" }))?;
+                Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
+            }
+            Method::PiSwitchSession => {
+                let thread_id = thread_of(&request.payload)?;
+                let path = str_field(&request.payload, "sessionPath")?;
+                let answer = self.ask_pi(
+                    &thread_id,
+                    json!({ "type": "switch_session", "sessionPath": path }),
+                )?;
+                Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
+            }
+            Method::PiSetSessionName => {
+                let thread_id = thread_of(&request.payload)?;
+                let name = str_field(&request.payload, "name")?;
+                self.ask_pi(&thread_id, json!({ "type": "set_session_name", "name": name }))?;
+                Ok(json!({ "threadId": thread_id }))
+            }
+            Method::PiSetModel => {
+                let thread_id = thread_of(&request.payload)?;
+                let provider = str_field(&request.payload, "provider")?;
+                let model_id = str_field(&request.payload, "modelId")?;
+                self.ask_pi(
+                    &thread_id,
+                    json!({ "type": "set_model", "provider": provider, "modelId": model_id }),
+                )?;
+                // Pi owns what a session runs with, and the thinking levels belong
+                // to the model, so both are re-read rather than assumed.
+                self.ask_pi(&thread_id, json!({ "type": "get_state" }))?;
+                Ok(json!({ "threadId": thread_id }))
+            }
+            Method::PiSetThinkingLevel => {
+                let thread_id = thread_of(&request.payload)?;
+                let level = str_field(&request.payload, "level")?;
+                self.ask_pi(
+                    &thread_id,
+                    json!({ "type": "set_thinking_level", "level": level }),
+                )?;
+                Ok(json!({ "threadId": thread_id }))
+            }
+            Method::PiRefreshState => {
+                let thread_id = thread_of(&request.payload)?;
+                self.ask_pi(&thread_id, json!({ "type": "get_state" }))?;
+                Ok(json!({ "threadId": thread_id }))
+            }
+            Method::ThreadsCreate => self.threads_create(request),
+            Method::ThreadsRename => self.threads_rename(request),
+            Method::ThreadsSettle => self.threads_local(request, LocalChange::Settle),
+            Method::ThreadsUnsettle => self.threads_local(request, LocalChange::Unsettle),
+            Method::ThreadsArchive => Err(ServiceError::Unsupported(
+                "threads.archive is in the method table but no thread row can hold an archived \
+                 state yet; the protocol needs a field for it before this build can carry it out"
+                    .to_owned(),
+            )),
+            Method::WorkspaceCreateWorktree => self.workspace_create_worktree(request),
+            Method::WorkspaceRemoveWorktree => self.workspace_remove_worktree(request),
+            Method::SubscribeShell | Method::SubscribeThread | Method::SubscribeCancel => Err(
+                ServiceError::Unsupported(
+                    "a subscription is set up as a frame on the socket, not as a request".to_owned(),
+                ),
+            ),
+            other => Err(ServiceError::Unsupported(format!(
+                "{} is not carried out by this build",
+                other.as_str()
+            ))),
+        }
+    }
+
+    /// Sends a prompt, and the user's own copy of it, in that order.
+    ///
+    /// The local copy is appended first so the transcript does not wait on Pi, and
+    /// Pi's echo of the same words is suppressed by the projector's pending-prompt
+    /// list rather than by a client-side guess.
+    fn pi_send(&self, request: &Request) -> Result<Value, ServiceError> {
+        self.pi_send_kind(request, "prompt", PromptIntent::TurnStart)
+    }
+
+    fn pi_send_kind(
+        self: &Service,
+        request: &Request,
+        kind: &str,
+        intent: PromptIntent,
+    ) -> Result<Value, ServiceError> {
+        let thread_id = thread_of(&request.payload)?;
+        let text = str_field(&request.payload, "text")?;
+        if text.trim().is_empty() {
+            return Err(ServiceError::BadRequest(
+                "there is nothing to send; enter a message first".to_owned(),
+            ));
+        }
+        let handle = self.runtime(&thread_id)?;
+
+        let at_ms = self.now();
+        let bodies = {
+            let mut projector = self.projector_lock();
+            projector.record_prompt(&thread_id, &text, Some(intent), at_ms)
+        };
+        self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+
+        let answer = handle.request(json!({ "type": kind, "message": text }), self.request_timeout())?;
+        if answer.get("success").and_then(Value::as_bool) != Some(true) {
+            return Err(ServiceError::Pi(pi_text(&answer)));
+        }
+        Ok(json!({
+            "threadId": thread_id,
+            "disposition": answer.get("data").and_then(|data| data.get("disposition")),
+        }))
+    }
+
+    /// Promotes a queued prompt to steering by rewriting Pi's queue.
+    ///
+    /// The order is the safety property: clear only after the new list is known,
+    /// re-send in order, and if a re-send fails, stop and report the queue Pi
+    /// actually has. Blindly re-sending after a failure would duplicate a prompt
+    /// that may already have landed.
+    fn pi_queue_steer(&self, request: &Request) -> Result<Value, ServiceError> {
+        let thread_id = thread_of(&request.payload)?;
+        let item_id = str_field(&request.payload, "itemId")?;
+
+        let (promoted, rest) = {
+            let projector = self.projector_lock();
+            let state = projector
+                .thread(&thread_id)
+                .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+            let steering = state.queue.steering.clone();
+            let follow_up = state.queue.follow_up.clone();
+            let promoted = steering
+                .iter()
+                .chain(follow_up.iter())
+                .find(|item| item.id == item_id)
+                .cloned()
+                .ok_or_else(|| {
+                    ServiceError::BadRequest(format!(
+                        "{item_id} is no longer in that thread's queue; it may have already run"
+                    ))
+                })?;
+            let rest: Vec<String> = steering
+                .iter()
+                .chain(follow_up.iter())
+                .filter(|item| item.id != item_id)
+                .map(|item| item.text.clone())
+                .collect();
+            (promoted, rest)
+        };
+
+        self.ask_pi(&thread_id, json!({ "type": "clear_queue" }))?;
+
+        let mut resent = 0usize;
+        if let Err(error) = self.ask_pi(
+            &thread_id,
+            json!({ "type": "steer", "message": promoted.text }),
+        ) {
+            return Err(self.rewrite_failed(&thread_id, resent, Some(promoted.text), error));
+        }
+        resent += 1;
+
+        for text in rest {
+            if let Err(error) = self.ask_pi(&thread_id, json!({ "type": "follow_up", "message": text }))
+            {
+                return Err(self.rewrite_failed(&thread_id, resent, Some(text), error));
+            }
+            resent += 1;
+        }
+
+        Ok(json!({
+            "threadId": thread_id,
+            "queue": self.queue_value(&thread_id),
+            "resent": resent,
+        }))
+    }
+
+    /// Turns a half-finished rewrite into an error that carries the real queue.
+    fn rewrite_failed(
+        &self,
+        thread_id: &str,
+        resent: usize,
+        failed: Option<String>,
+        error: ServiceError,
+    ) -> ServiceError {
+        let queue = self.queue_value(thread_id);
+        let mut error_body = error.into_error();
+        error_body.details = Some(json!({
+            "resent": resent,
+            "failed": failed,
+            "queue": queue,
+            "resend": "do not resend automatically; the queue shown is what Pi holds",
+        }));
+        ServiceError::Refused(error_body)
+    }
+
+    fn threads_create(&self, request: &Request) -> Result<Value, ServiceError> {
+        let title = str_field(&request.payload, "title")?;
+        let project_id = request
+            .payload
+            .get("projectId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or("default")
+            .to_owned();
+        let workspace = request
+            .payload
+            .get("workspace")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(PathBuf::from);
+
+        let thread_id = format!("t{}", uuid::Uuid::new_v4());
+        let at_ms = self.now();
+        let opened = {
+            let mut projector = self.projector_lock();
+            projector.open(&thread_id, &project_id, &title, at_ms)
+        };
+        let Some(body) = opened else {
+            return Err(ServiceError::BadRequest(
+                "a thread needs a title".to_owned(),
+            ));
+        };
+        self.append_local(&thread_id, at_ms, &request.command_id, vec![body])?;
+
+        // A thread is only useful once it has a process. The order matters: the
+        // row exists before the runtime starts, so records arriving from Pi land
+        // on a thread the projector already knows.
+        if let Some(workspace) = workspace {
+            let resume = request
+                .payload
+                .get("sessionFile")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            self.open_runtime(&thread_id, &workspace, resume.as_deref())?;
+        }
+
+        // A thread created with a first prompt sends it only after the runtime is
+        // up and its session confirmed, which `open_runtime` has just done.
+        if let Some(text) = request
+            .payload
+            .get("prompt")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+        {
+            let handle = self.runtime(&thread_id)?;
+            let at_ms = self.now();
+            let bodies = {
+                let mut projector = self.projector_lock();
+                projector.record_prompt(&thread_id, text, Some(PromptIntent::TurnStart), at_ms)
+            };
+            self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+            let answer = handle.request(json!({ "type": "prompt", "message": text }), self.request_timeout())?;
+            if answer.get("success").and_then(Value::as_bool) != Some(true) {
+                return Err(ServiceError::Pi(pi_text(&answer)));
+            }
+        }
+
+        let shell = self.store.thread(&thread_id)?;
+        Ok(json!({
+            "threadId": thread_id,
+            "thread": shell.map(serde_json::to_value).transpose().expect("a shell is JSON"),
+        }))
+    }
+
+    fn threads_rename(&self, request: &Request) -> Result<Value, ServiceError> {
+        let thread_id = thread_of(&request.payload)?;
+        let title = str_field(&request.payload, "title")?;
+        if title.trim().is_empty() {
+            return Err(ServiceError::BadRequest(
+                "a thread needs a title".to_owned(),
+            ));
+        }
+        let at_ms = self.now();
+        let bodies = {
+            let mut projector = self.projector_lock();
+            projector.rename(&thread_id, &title, at_ms)
+        };
+        self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+
+        // Pi names its own session, so the title survives a session reload. A
+        // thread with no live process simply has nothing to tell, which is not a
+        // reason to refuse the rename the user asked for.
+        let notified = match self.runtime(&thread_id) {
+            Ok(handle) => handle
+                .request(
+                    json!({ "type": "set_session_name", "name": &title }),
+                    self.request_timeout(),
+                )
+                .map(|answer| answer.get("success").and_then(Value::as_bool) == Some(true))
+                .unwrap_or(false),
+            Err(_) => false,
+        };
+        Ok(json!({ "threadId": thread_id, "piNotified": notified }))
+    }
+
+    fn threads_local(
+        &self,
+        request: &Request,
+        change: LocalChange,
+    ) -> Result<Value, ServiceError> {
+        let thread_id = thread_of(&request.payload)?;
+        let at_ms = self.now();
+        let bodies = {
+            let mut projector = self.projector_lock();
+            match change {
+                LocalChange::Settle => projector.settle(&thread_id, at_ms),
+                LocalChange::Unsettle => projector.unsettle(&thread_id, at_ms),
+            }
+        };
+        self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+        Ok(json!({ "threadId": thread_id }))
+    }
+
+    fn workspace_create_worktree(&self, request: &Request) -> Result<Value, ServiceError> {
+        let thread_id = thread_of(&request.payload)?;
+        let repo = str_field(&request.payload, "workspace")?;
+        let branch = str_field(&request.payload, "branch")?;
+        let base_ref = request
+            .payload
+            .get("baseRef")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+
+        let worktree_path = {
+            let mut workspace = self.workspace_lock();
+            workspace
+                .create_worktree(&repo, base_ref, &branch, false, &thread_id)
+                .map_err(ServiceError::BadRequest)?;
+            // The checkout has to exist before anything runs in it, so the setup
+            // is waited for rather than watched from the side.
+            workspace
+                .wait_for_setup(&thread_id, Duration::from_secs(120))
+                .map_err(ServiceError::BadRequest)?
+        };
+
+        // Record the checkout before the runtime starts, so a crash between the
+        // two leaves a thread that points at the worktree rather than one that
+        // silently runs in the original checkout.
+        let at_ms = self.now();
+        let bodies = {
+            let mut projector = self.projector_lock();
+            projector.set_workspace(
+                &thread_id,
+                Some(branch.clone()),
+                Some(worktree_path.clone()),
+                at_ms,
+            )
+        };
+        self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+
+        let shell = self.store.thread(&thread_id)?.ok_or_else(|| {
+            ServiceError::NotFound(format!("no thread {thread_id}"))
+        })?;
+        self.open_runtime(
+            &thread_id,
+            std::path::Path::new(&worktree_path),
+            shell.session_file.as_deref(),
+        )?;
+
+        // The prompt that made the user want a separate checkout is sent last: a
+        // worktree with no runtime would have nowhere to send it.
+        if let Some(text) = request
+            .payload
+            .get("prompt")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+        {
+            let handle = self.runtime(&thread_id)?;
+            let at_ms = self.now();
+            let bodies = {
+                let mut projector = self.projector_lock();
+                projector.record_prompt(&thread_id, text, Some(PromptIntent::TurnStart), at_ms)
+            };
+            self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+            let answer = handle.request(json!({ "type": "prompt", "message": text }), self.request_timeout())?;
+            if answer.get("success").and_then(Value::as_bool) != Some(true) {
+                return Err(ServiceError::Pi(pi_text(&answer)));
+            }
+        }
+
+        Ok(json!({ "threadId": thread_id, "worktreePath": worktree_path }))
+    }
+
+    fn workspace_remove_worktree(&self, request: &Request) -> Result<Value, ServiceError> {
+        let thread_id = thread_of(&request.payload)?;
+        let repo = str_field(&request.payload, "workspace")?;
+        let path = str_field(&request.payload, "path")?;
+
+        // The runtime goes first: removing a checkout under a running Pi leaves a
+        // process whose working directory no longer exists.
+        self.close_runtime(&thread_id);
+        {
+            let mut workspace = self.workspace_lock();
+            workspace
+                .remove_worktree(&repo, &path)
+                .map_err(ServiceError::BadRequest)?;
+        }
+        Ok(json!({ "threadId": thread_id }))
+    }
+
+    /* ------------------------------------------------------------- queries ---- */
+
+    fn query(&self, request: &Request) -> Result<Value, ServiceError> {
+        match request.method {
+            Method::ThreadsList => {
+                let page = self.store.thread_page(page_request(&request.payload))?;
+                Ok(serde_json::to_value(page).expect("a page is JSON"))
+            }
+            Method::ThreadsMessages => {
+                let thread_id = thread_of(&request.payload)?;
+                let page =
+                    self.store
+                        .transcript_page(&thread_id, page_request(&request.payload))?;
+                Ok(serde_json::to_value(page).expect("a page is JSON"))
+            }
+            Method::PiGetMessages => {
+                let thread_id = thread_of(&request.payload)?;
+                let answer = self.ask_pi(&thread_id, json!({ "type": "get_messages" }))?;
+                Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
+            }
+            Method::PiAvailableModels => {
+                let thread_id = thread_of(&request.payload)?;
+                let answer = self.ask_pi(&thread_id, json!({ "type": "get_available_models" }))?;
+                Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
+            }
+            Method::PiAvailableThinkingLevels => {
+                let thread_id = thread_of(&request.payload)?;
+                let answer = self.ask_pi(
+                    &thread_id,
+                    json!({ "type": "get_available_thinking_levels" }),
+                )?;
+                Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
+            }
+            Method::WorkspaceProbe => {
+                let directory = str_field(&request.payload, "workspace")?;
+                let mut workspace = self.workspace_lock();
+                Ok(workspace.probe(&directory))
+            }
+            Method::WorkspaceBranches => {
+                let directory = str_field(&request.payload, "workspace")?;
+                let mut workspace = self.workspace_lock();
+                Ok(json!({ "branches": workspace.branches(&directory) }))
+            }
+            Method::EnvironmentInfo => {
+                let info = self.store.info()?;
+                Ok(serde_json::to_value(info).expect("store info is JSON"))
+            }
+            Method::EnvironmentPing => Ok(json!({ "atMs": self.now() })),
+            other => Err(ServiceError::Unsupported(format!(
+                "{} is not carried out by this build",
+                other.as_str()
+            ))),
+        }
+    }
+
+    /* -------------------------------------------------------------- shared ---- */
+
+    /// Asks a live runtime one question and checks the answer.
+    fn ask_pi(&self, thread_id: &str, record: Value) -> Result<Value, ServiceError> {
+        let handle = self.runtime(thread_id)?;
+        let answer = handle.request(record, self.request_timeout())?;
+        if answer.get("success").and_then(Value::as_bool) != Some(true) {
+            return Err(ServiceError::Pi(pi_text(&answer)));
+        }
+        Ok(answer)
+    }
+
+    /// Writes what the projector produced, tagged with the command that caused it.
+    fn append_local(
+        &self,
+        thread_id: &str,
+        at_ms: i64,
+        command_id: &str,
+        bodies: Vec<EventBody>,
+    ) -> Result<(), ServiceError> {
+        if bodies.is_empty() {
+            return Ok(());
+        }
+        let counters = self.projector_lock().counters(thread_id);
+        let mut append = nexo_store::Append::new(thread_id, at_ms, bodies).commanded(command_id);
+        if let Some(counters) = counters {
+            append = append.with_counters(counters);
+        }
+        self.store.append(append)?;
+        Ok(())
+    }
+
+    /// The queue as the projector currently mirrors it.
+    fn queue_value(&self, thread_id: &str) -> Value {
+        self.projector_lock()
+            .thread(thread_id)
+            .map(|state| {
+                json!({
+                    "steering": state.queue.steering.iter().map(|item| &item.text).collect::<Vec<_>>(),
+                    "followUp": state.queue.follow_up.iter().map(|item| &item.text).collect::<Vec<_>>(),
+                })
+            })
+            .unwrap_or_else(|| json!({ "steering": [], "followUp": [] }))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LocalChange {
+    Settle,
+    Unsettle,
+}
+
+/* ------------------------------------------------------------------ helpers ---- */
+
+fn thread_id_of(payload: &Value) -> Option<String> {
+    payload
+        .get("threadId")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn thread_of(payload: &Value) -> Result<String, ServiceError> {
+    thread_id_of(payload)
+        .ok_or_else(|| ServiceError::BadRequest("the request names no thread".to_owned()))
+}
+
+fn str_field(payload: &Value, key: &str) -> Result<String, ServiceError> {
+    payload
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| ServiceError::BadRequest(format!("the request carries no {key}")))
+}
+
+fn page_request(payload: &Value) -> PageRequest {
+    PageRequest {
+        cursor: payload.get("cursor").and_then(Value::as_str).map(str::to_owned),
+        limit: payload.get("limit").and_then(Value::as_u64).and_then(|value| u32::try_from(value).ok()),
+        max_bytes: payload
+            .get("maxBytes")
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok()),
+    }
+}
+
+fn pi_text(answer: &Value) -> String {
+    answer
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("Pi refused the request")
+        .to_owned()
+}
+
+/// What a repeated command id is answered with.
+fn replay_response(command_id: &str, replay: Replay) -> Response {
+    match replay {
+        Replay::Replay(stored) => stored,
+        Replay::Conflict => Response::failed(
+            command_id,
+            Error::new(
+                ErrorCode::Conflict,
+                "that command id was already used for different content",
+                Retry::Never,
+            ),
+        ),
+        Replay::InFlight => Response::failed(
+            command_id,
+            Error::new(
+                ErrorCode::Conflict,
+                "the daemon is still running that command; wait for its answer rather than \
+                 sending it again",
+                Retry::Never,
+            ),
+        ),
+        Replay::OutcomeUnknown => Response::failed(
+            command_id,
+            Error::new(
+                ErrorCode::Conflict,
+                "the daemon cannot say whether the earlier attempt reached Pi; re-read the \
+                 thread and send a new command id",
+                Retry::NewCommand,
+            ),
+        ),
+    }
+}

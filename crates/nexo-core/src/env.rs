@@ -1,0 +1,676 @@
+//! Where Pi is, and what environment it is started with.
+//!
+//! The GUI inherits whatever terminal started it; a daemon started by a double
+//! click inherits almost nothing. So the daemon resolves the binary and the PATH
+//! itself, and passes both to the child explicitly rather than relying on its own
+//! process state. Three rules come from that:
+//!
+//! * **A stated path that does not work is an error, not a hint.** Falling back to
+//!   a different Pi than the one the user named means two GUIs running two
+//!   different builds and nobody noticing.
+//! * **The PATH is a snapshot handed to the child.** A multi-threaded daemon must
+//!   not mutate its own environment, and a child must not see a PATH that changed
+//!   halfway through starting it.
+//! * **A found `pi` is not enough.** `pi` is usually a `#!/usr/bin/env node`
+//!   script: the PATH that finds Pi must also find the interpreter it runs under,
+//!   and "Pi is missing" and "Node is missing" are different answers a user can
+//!   act on.
+
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
+/// How long a login shell is allowed to take to report its PATH.
+pub const SHELL_PROBE_TIMEOUT: Duration = Duration::from_millis(3_000);
+/// How much of a shell's output is read. A profile that prints a banner must not
+/// be able to make the daemon allocate without bound.
+pub const SHELL_PROBE_MAX_BYTES: usize = 64 * 1024;
+/// How long a failed lookup is remembered. Long enough to stop a retry storm,
+/// short enough that installing Pi is noticed without a restart.
+pub const FAILURE_RETRY_AFTER: Duration = Duration::from_secs(15);
+
+/// What the daemon knows about how to start Pi.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvironmentConfig {
+    /// The user's own choice, from settings. Wins over everything else when set.
+    pub pi_binary: Option<String>,
+    /// Extra directories to search, e.g. a version manager's bin.
+    pub extra_path: Vec<String>,
+}
+
+/// Why Pi could not be started, in terms a user can act on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchError {
+    /// A path was named and it is not an executable file.
+    ConfiguredPathUnusable(String),
+    /// Nothing named Pi was found in the PATH the daemon would pass to the child.
+    PiNotFound(String),
+    /// Pi was found, but the interpreter its shebang asks for is not reachable.
+    InterpreterMissing { pi: String, interpreter: String },
+    /// The configured value is empty or whitespace, which is a settings bug rather
+    /// than a missing program.
+    ConfiguredPathEmpty,
+}
+
+impl std::fmt::Display for LaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LaunchError::ConfiguredPathUnusable(path) => write!(
+                f,
+                "the Pi program you set ({path}) is not an executable file; fix the setting rather than letting another Pi be used"
+            ),
+            LaunchError::PiNotFound(path) => {
+                write!(f, "no pi program was found on the PATH the daemon has ({path})")
+            }
+            LaunchError::InterpreterMissing { pi, interpreter } => write!(
+                f,
+                "{pi} runs under `{interpreter}`, which is not on the PATH the daemon has"
+            ),
+            LaunchError::ConfiguredPathEmpty => {
+                write!(f, "the Pi program setting is empty; set a path or clear it to use the one on your PATH")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LaunchError {}
+
+/// What to exec, and with what PATH. Both are decided together, because a Pi that
+/// is found but cannot run is not a usable answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PiLaunch {
+    pub program: PathBuf,
+    pub path: String,
+    /// Where the PATH came from, so a diagnostic can say whether the shell probe
+    /// worked or the daemon's own environment was used.
+    pub path_source: PathSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PathSource {
+    /// The daemon's own environment, plus any configured additions.
+    Inherited,
+    /// A login shell was asked, and answered.
+    LoginShell,
+}
+
+/// The PATH the daemon will hand to a child, and the cached shell probe behind it.
+#[derive(Debug, Clone)]
+pub struct PathSnapshot {
+    pub path: String,
+    pub source: PathSource,
+    /// When a probe last failed. The next attempt after this long tries again
+    /// rather than staying on the inherited PATH forever.
+    pub failed_at: Option<Instant>,
+}
+
+/// The environment used to start Pi, resolved once per spawn.
+#[derive(Debug, Clone)]
+pub struct Environment {
+    config: EnvironmentConfig,
+    path: PathSnapshot,
+}
+
+impl Environment {
+    /// Builds an environment from the daemon's own process state. Nothing here
+    /// mutates the process: the resolved PATH is a value.
+    pub fn detect(config: EnvironmentConfig) -> Environment {
+        let inherited = std::env::var("PATH").unwrap_or_default();
+        let path = merge_path(&inherited, &config.extra_path);
+        Environment {
+            config,
+            path: PathSnapshot {
+                path,
+                source: PathSource::Inherited,
+                failed_at: None,
+            },
+        }
+    }
+
+    /// The PATH that will be passed to children.
+    pub fn path(&self) -> &str {
+        &self.path.path
+    }
+
+    /// Where that PATH came from.
+    pub fn path_source(&self) -> PathSource {
+        self.path.source
+    }
+
+    /// Asks a login shell for its PATH and uses it if it answers in time.
+    ///
+    /// A probe that fails, times out, or prints something without the marker
+    /// leaves the inherited PATH in place: a broken profile must not cost the
+    /// user the environment they already have.
+    pub fn refresh_from_shell(&mut self, shell: &Path) -> Result<(), String> {
+        match probe_shell_path(shell) {
+            Some(probed) => {
+                self.path = PathSnapshot {
+                    path: merge_path(&probed, &self.config.extra_path),
+                    source: PathSource::LoginShell,
+                    failed_at: None,
+                };
+                Ok(())
+            }
+            None => {
+                self.path.failed_at = Some(Instant::now());
+                Err(format!(
+                    "asking {} for its PATH did not work; continuing with the inherited PATH",
+                    shell.display()
+                ))
+            }
+        }
+    }
+
+    /// Whether a previous probe failed and enough time has passed to try again.
+    #[must_use]
+    pub fn should_retry_probe(&self) -> bool {
+        match self.path.failed_at {
+            None => true,
+            Some(failed_at) => failed_at.elapsed() >= FAILURE_RETRY_AFTER,
+        }
+    }
+
+    /// Finds the Pi program to exec, following the fixed priority: the user's
+    /// setting, then an inherited `PI_BINARY`, then `pi` on the PATH.
+    pub fn resolve_pi(&self) -> Result<PiLaunch, LaunchError> {
+        let path = self.path.path.clone();
+
+        if let Some(configured) = self.config.pi_binary.as_deref() {
+            let trimmed = configured.trim();
+            if trimmed.is_empty() {
+                return Err(LaunchError::ConfiguredPathEmpty);
+            }
+            let candidate = Path::new(trimmed);
+            if !is_executable(candidate) {
+                return Err(LaunchError::ConfiguredPathUnusable(trimmed.to_owned()));
+            }
+            return self.with_interpreter(candidate.to_path_buf(), path);
+        }
+
+        if let Some(inherited) = std::env::var_os("PI_BINARY") {
+            let inherited = inherited.to_string_lossy().into_owned();
+            if !inherited.trim().is_empty() {
+                let candidate = Path::new(inherited.trim());
+                if !is_executable(candidate) {
+                    // Inherited from whoever started the daemon: a bad value there
+                    // is still a bad value, and silently ignoring it would hide it.
+                    return Err(LaunchError::ConfiguredPathUnusable(
+                        inherited.trim().to_owned(),
+                    ));
+                }
+                return self.with_interpreter(candidate.to_path_buf(), path.clone());
+            }
+        }
+
+        match find_in_path("pi", &path) {
+            Some(found) => self.with_interpreter(found, path),
+            None => Err(LaunchError::PiNotFound(path)),
+        }
+    }
+
+    /// A `pi` found by name is only usable if the interpreter its shebang names is
+    /// reachable on the same PATH.
+    fn with_interpreter(&self, program: PathBuf, path: String) -> Result<PiLaunch, LaunchError> {
+        if let Some(interpreter) = shebang_interpreter(&program) {
+            // An absolute shebang needs no lookup; a bare name has to be found on
+            // the PATH we are about to hand over.
+            let reachable = if interpreter.starts_with('/') {
+                std::path::Path::new(&interpreter).is_file()
+            } else {
+                find_in_path(&interpreter, &path).is_some()
+            };
+            if !reachable {
+                return Err(LaunchError::InterpreterMissing {
+                    pi: program.display().to_string(),
+                    interpreter,
+                });
+            }
+        }
+        Ok(PiLaunch {
+            program,
+            path,
+            path_source: self.path.source,
+        })
+    }
+}
+
+/// What the environment cache holds. Deliberately narrow: a PATH and the
+/// configured program, never a whole shell environment or any provider keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvironmentCache {
+    pub schema_version: u32,
+    pub path: String,
+    pub source: PathSource,
+    pub configured_pi: Option<String>,
+    pub probed_at_ms: i64,
+}
+
+pub const CACHE_SCHEMA_VERSION: u32 = 1;
+
+/// Reads the cache, ignoring it if it was written by another schema or for a
+/// different configured program — a stale answer to a different question.
+pub fn read_cache(path: &Path) -> Option<EnvironmentCache> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let cache: EnvironmentCache = serde_json::from_str(&text).ok()?;
+    (cache.schema_version == CACHE_SCHEMA_VERSION).then_some(cache)
+}
+
+pub fn write_cache(path: &Path, cache: &EnvironmentCache) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(cache).map_err(|error| error.to_string())?;
+    // The file is world-readable by default; the PATH is not a secret, but the
+    // directory holding it is 0700 and the file is written 0600 to match.
+    std::fs::write(path, text).map_err(|error| format!("cannot write the environment cache: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/* ------------------------------------------------------------------ helpers ---- */
+
+/// Joins two PATHs without repeating an entry, keeping the first occurrence.
+fn merge_path(primary: &str, extra: &[String]) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    for entry in primary.split(':').chain(extra.iter().map(String::as_str)) {
+        if !entry.is_empty() && !seen.contains(&entry) {
+            seen.push(entry);
+        }
+    }
+    seen.join(":")
+}
+
+fn is_executable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Looks a name up in a PATH string. The PATH is split here rather than left to
+/// the shell, so a directory containing spaces stays one directory.
+pub fn find_in_path(name: &str, path: &str) -> Option<PathBuf> {
+    if path.is_empty() {
+        return None;
+    }
+    path.split(':')
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| Path::new(dir).join(name))
+        .find(|candidate| is_executable(candidate))
+}
+
+/// The interpreter named by a `#!` line, when there is one. `env` is followed one
+/// step further, because that is how `pi` is usually written.
+fn shebang_interpreter(program: &Path) -> Option<String> {
+    let mut file = std::fs::File::open(program).ok()?;
+    let mut head = [0_u8; 256];
+    let read = file.read(&mut head).ok()?;
+    let text = String::from_utf8_lossy(&head[..read]);
+    let line = text.lines().next()?;
+    let rest = line.strip_prefix("#!")?.trim();
+    let mut parts = rest.split_whitespace();
+    let first = parts.next()?;
+    if first.ends_with("/env") || first == "env" {
+        return parts.next().map(str::to_owned);
+    }
+    Some(first.to_owned())
+}
+
+/// Asks a login shell for its PATH.
+///
+/// The marker is what makes the answer trustworthy: a profile that prints a
+/// banner, or an interactive prompt, cannot be mistaken for a PATH. The shell runs
+/// in its own process group so a timeout can take the whole tree with it, and the
+/// output is read with a cap rather than to the end.
+fn probe_shell_path(shell: &Path) -> Option<String> {
+    let marker = "__nexo_path__";
+    let script = format!("printf '%s\n' {marker}\"$PATH\"");
+    let mut child = Command::new(shell)
+        // `-l` for a login shell, `-c` so the command is one argument: a path with
+        // spaces in it is passed whole, never split.
+        .args(["-l", "-c", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()?;
+
+    // The read happens on its own thread: a shell that prints nothing would
+    // otherwise block the daemon until its profile finished, and the deadline
+    // would only be noticed afterwards.
+    let mut stdout = child.stdout.take()?;
+    let (chunks, received) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::Builder::new()
+        .name("nexo-shell-probe".to_owned())
+        .spawn(move || {
+            let mut buffer = [0_u8; 4096];
+            let mut collected = 0usize;
+            while let Ok(read) = stdout.read(&mut buffer) {
+                if read == 0 || collected > SHELL_PROBE_MAX_BYTES {
+                    break;
+                }
+                collected += read;
+                if chunks.send(buffer[..read].to_vec()).is_err() {
+                    break;
+                }
+            }
+        })
+        .ok()?;
+
+    let deadline = Instant::now() + SHELL_PROBE_TIMEOUT;
+    let mut collected: Vec<u8> = Vec::new();
+    let mut timed_out = false;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            timed_out = true;
+            break;
+        }
+        match received.recv_timeout(remaining) {
+            Ok(chunk) => {
+                collected.extend_from_slice(&chunk);
+                if collected.len() > SHELL_PROBE_MAX_BYTES {
+                    break;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                timed_out = true;
+                break;
+            }
+            // The reader is done: the shell closed the pipe or the cap was hit.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    // The shell is not ours to keep: kill the group and reap it either way. The
+    // kill also ends the reader's blocking read.
+    kill_group(child.id());
+    let status = child.wait().ok()?;
+    if timed_out || !status.success() {
+        return None;
+    }
+
+    let text = String::from_utf8_lossy(&collected).into_owned();
+    let line = text.lines().find(|line| line.starts_with(marker))?;
+    let value = line.strip_prefix(marker)?;
+    if value.is_empty() {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+/// Signals a process group. `kill(-pid, ...)` reaches the shell's own children,
+/// which is what "process tree cleanup" has to mean for a login shell.
+#[cfg(unix)]
+fn kill_group(pid: u32) {
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_group(_pid: u32) {}
+
+/* ------------------------------------------------------------------- tests ---- */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    /// A scratch directory that outlives one test and is removed after it.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nexo-env-{tag}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("clock")
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&path).expect("scratch");
+            Scratch(path)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+        /// Writes an executable file and returns its path.
+        fn write_script(&self, name: &str, body: &str) -> PathBuf {
+            let file = self.0.join(name);
+            std::fs::write(&file, body).expect("write");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            file
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn environment(path: impl Into<String>, pi_binary: Option<&str>) -> Environment {
+        let path = path.into();
+        Environment {
+            config: EnvironmentConfig {
+                pi_binary: pi_binary.map(str::to_owned),
+                extra_path: Vec::new(),
+            },
+            path: PathSnapshot {
+                path,
+                source: PathSource::Inherited,
+                failed_at: None,
+            },
+        }
+    }
+
+    #[test]
+    fn a_named_program_wins_over_one_on_the_path() {
+        let scratch = Scratch::new("priority");
+        let named = scratch.write_script("my-pi", "#!/bin/sh\necho named\n");
+        let on_path = scratch.write_script("pi", "#!/bin/sh\necho onpath\n");
+
+        let resolved = environment(
+            scratch.path().to_string_lossy().into_owned(),
+            Some(&named.to_string_lossy()),
+        )
+        .resolve_pi()
+        .expect("resolve");
+
+        assert_eq!(resolved.program, named);
+        assert_ne!(resolved.program, on_path);
+    }
+
+    #[test]
+    fn a_named_program_that_is_not_executable_is_an_error_not_a_fallback() {
+        let scratch = Scratch::new("bad-path");
+        let not_executable = scratch.path().join("broken-pi");
+        std::fs::write(&not_executable, "not a program").expect("write");
+        std::fs::set_permissions(&not_executable, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        scratch.write_script("pi", "#!/bin/sh\necho onpath\n");
+
+        let error = environment(
+            scratch.path().to_string_lossy().into_owned(),
+            Some(&not_executable.to_string_lossy()),
+        )
+        .resolve_pi()
+        .expect_err("a named program that cannot run must not be quietly replaced");
+        assert!(
+            matches!(error, LaunchError::ConfiguredPathUnusable(_)),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_empty_setting_is_its_own_answer() {
+        let error = environment("/usr/bin", Some("   "))
+            .resolve_pi()
+            .expect_err("an empty setting is a settings bug");
+        assert_eq!(error, LaunchError::ConfiguredPathEmpty);
+    }
+
+    #[test]
+    fn a_path_with_spaces_stays_one_directory() {
+        let scratch = Scratch::new("spaces");
+        let room = scratch.path().join("my tools");
+        std::fs::create_dir_all(&room).expect("directory");
+        let pi = room.join("pi");
+        std::fs::write(&pi, "#!/bin/sh\necho hi\n").expect("write");
+        std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let found = find_in_path("pi", &room.to_string_lossy()).expect("found");
+        assert_eq!(found, pi);
+    }
+
+    #[test]
+    fn a_missing_pi_and_a_missing_interpreter_are_different_answers() {
+        let scratch = Scratch::new("missing");
+        let path = scratch.path().to_string_lossy().into_owned();
+
+        let error = environment(path.clone(), None)
+            .resolve_pi()
+            .expect_err("nothing named pi is there");
+        assert!(matches!(error, LaunchError::PiNotFound(_)), "{error}");
+
+        // A script whose interpreter is not on the PATH: Pi is found, and the
+        // problem is the thing it runs under.
+        scratch.write_script("pi", "#!/usr/bin/env node\nconsole.log('hi')\n");
+        let error = environment(path, None)
+            .resolve_pi()
+            .expect_err("node is not on this PATH");
+        match error {
+            LaunchError::InterpreterMissing { interpreter, .. } => assert_eq!(interpreter, "node"),
+            other => panic!("expected a missing interpreter, got {other}"),
+        }
+    }
+
+    #[test]
+    fn a_script_with_a_real_interpreter_resolves() {
+        let scratch = Scratch::new("found");
+        scratch.write_script("sh", "#!/bin/sh\nexec /bin/sh \"$@\"\n");
+        scratch.write_script("pi", "#!/usr/bin/env sh\necho hi\n");
+        let resolved = environment(
+            scratch.path().to_string_lossy().into_owned(),
+            None,
+        )
+        .resolve_pi()
+        .expect("resolve");
+        assert_eq!(resolved.program.file_name().expect("name"), "pi");
+    }
+
+    #[test]
+    fn a_login_shell_that_answers_gives_the_path() {
+        let scratch = Scratch::new("shell");
+        let shell = scratch.write_script(
+            "fake-shell",
+            "#!/bin/sh\nexport PATH=\"/from/the/shell:/bin\"\nprintf '%s\\n' \"__nexo_path__$PATH\"\n",
+        );
+        let mut env = environment("/inherited:/bin".to_owned(), None);
+        env.refresh_from_shell(&shell).expect("probe");
+        assert_eq!(env.path(), "/from/the/shell:/bin");
+        assert_eq!(env.path_source(), PathSource::LoginShell);
+    }
+
+    #[test]
+    fn a_shell_that_prints_a_banner_is_not_mistaken_for_a_path() {
+        let scratch = Scratch::new("banner");
+        let shell = scratch.write_script(
+            "chatty-shell",
+            "#!/bin/sh\necho 'Welcome!'\necho '/bogus:/path'\n",
+        );
+        let mut env = environment("/inherited".to_owned(), None);
+        let error = env.refresh_from_shell(&shell).expect_err("no marker, no answer");
+        assert!(error.contains("continuing with the inherited PATH"), "{error}");
+        assert_eq!(env.path(), "/inherited", "the old PATH is kept");
+        assert!(!env.should_retry_probe(), "a fresh failure is remembered briefly");
+    }
+
+    #[test]
+    fn a_shell_that_never_finishes_is_stopped() {
+        let scratch = Scratch::new("slow");
+        let shell = scratch.write_script("slow-shell", "#!/bin/sh\nsleep 30\n");
+        let mut env = environment("/inherited".to_owned(), None);
+        let started = Instant::now();
+        let error = env.refresh_from_shell(&shell).expect_err("the probe must time out");
+        let elapsed = started.elapsed();
+        assert!(error.contains("did not work"), "{error}");
+        assert!(
+            elapsed < SHELL_PROBE_TIMEOUT + Duration::from_millis(1_500),
+            "the probe waited {elapsed:?}"
+        );
+        assert_eq!(env.path(), "/inherited");
+    }
+
+    #[test]
+    fn a_shell_that_fails_keeps_the_inherited_path() {
+        let scratch = Scratch::new("failing");
+        let shell = scratch.write_script("bad-shell", "#!/bin/sh\nexit 3\n");
+        let mut env = environment("/inherited".to_owned(), None);
+        assert!(env.refresh_from_shell(&shell).is_err());
+        assert_eq!(env.path(), "/inherited");
+    }
+
+    #[test]
+    fn extra_directories_are_added_without_repeating_what_is_already_there() {
+        let merged = merge_path("/a:/b", &["/b".to_owned(), "/c".to_owned(), String::new()]);
+        assert_eq!(merged, "/a:/b:/c");
+    }
+
+    #[test]
+    fn a_cache_written_for_a_different_program_is_not_used() {
+        let scratch = Scratch::new("cache");
+        let file = scratch.path().join("env.json");
+        let cache = EnvironmentCache {
+            schema_version: CACHE_SCHEMA_VERSION,
+            path: "/cached".to_owned(),
+            source: PathSource::LoginShell,
+            configured_pi: Some("/old/pi".to_owned()),
+            probed_at_ms: 1,
+        };
+        write_cache(&file, &cache).expect("write");
+        assert_eq!(read_cache(&file).expect("read"), cache);
+
+        // A different schema version is ignored rather than half-trusted.
+        std::fs::write(&file, r#"{"schema_version":99}"#).expect("write");
+        assert!(read_cache(&file).is_none());
+        std::fs::write(&file, "not json").expect("write");
+        assert!(read_cache(&file).is_none());
+    }
+
+    #[test]
+    fn the_cache_never_holds_more_than_the_agreed_fields() {
+        let cache = EnvironmentCache {
+            schema_version: CACHE_SCHEMA_VERSION,
+            path: "/usr/bin".to_owned(),
+            source: PathSource::Inherited,
+            configured_pi: None,
+            probed_at_ms: 7,
+        };
+        let text = serde_json::to_string(&cache).expect("serialise");
+        for forbidden in ["HOME", "TOKEN", "KEY", "SECRET"] {
+            assert!(!text.contains(forbidden), "{text}");
+        }
+    }
+}

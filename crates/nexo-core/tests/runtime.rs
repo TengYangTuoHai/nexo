@@ -1,0 +1,431 @@
+//! The runtime manager: one Pi process per thread, started in the right order and
+//! retired without disturbing its replacement.
+
+use nexo_core::testkit::{Scratch, asked_in, fake_pi, session_file_in, wait_until};
+use nexo_core::env::{Environment, EnvironmentConfig};
+use nexo_core::runtime::{RuntimeError, RuntimeManager, RuntimeSpec, StartOutcome};
+use serde_json::json;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+fn manager(scratch: &Scratch, limit: usize) -> RuntimeManager {
+    let environment = Environment::detect(EnvironmentConfig {
+        pi_binary: Some(fake_pi(scratch).to_string_lossy().into_owned()),
+        extra_path: Vec::new(),
+    });
+    RuntimeManager::new(environment, limit)
+}
+
+fn spec(scratch: &Scratch, name: &str) -> RuntimeSpec {
+    let workspace = scratch.path().join(name);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    RuntimeSpec {
+        thread_id: name.to_owned(),
+        workspace,
+        resume_session: None,
+    }
+}
+
+#[test]
+fn a_thread_gets_one_process_and_a_second_ask_reuses_it() {
+    let scratch = Scratch::new("reuse");
+    let mut runtimes = manager(&scratch, 4);
+    let thread = spec(&scratch, "t1");
+
+    let first = runtimes.ensure(&thread).expect("start");
+    assert!(matches!(first, StartOutcome::Started { .. }));
+    assert!(runtimes.take_records("t1").is_some(), "the stream is handed out once");
+    assert!(runtimes.take_records("t1").is_none(), "and not twice");
+    let second = runtimes.ensure(&thread).expect("reuse");
+    assert!(matches!(second, StartOutcome::Reused { .. }));
+
+    // One process, so one startup: the fake was asked for state exactly once.
+    assert_eq!(
+        asked_in(&thread.workspace),
+        vec!["get_state".to_owned()]
+    );
+    assert_eq!(runtimes.running(), 1);
+}
+
+#[test]
+fn each_thread_gets_its_own_process_in_its_own_checkout() {
+    let scratch = Scratch::new("two");
+    let mut runtimes = manager(&scratch, 4);
+
+    let left = runtimes.ensure(&spec(&scratch, "left")).expect("left");
+    let right = runtimes.ensure(&spec(&scratch, "right")).expect("right");
+    assert!(matches!(left, StartOutcome::Started { .. }));
+    assert!(matches!(right, StartOutcome::Started { .. }));
+    assert_eq!(runtimes.running(), 2);
+
+    // Each process ran in its own directory, so each wrote its own request log.
+    for name in ["left", "right"] {
+        let log = scratch.path().join(name).join(".requests.log");
+        let asked: Vec<String> = std::fs::read_to_string(log)
+            .expect("a log per process")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(asked, vec!["get_state".to_owned()]);
+    }
+}
+
+#[test]
+fn a_workspace_that_is_gone_is_reported_before_anything_starts() {
+    let scratch = Scratch::new("noworkspace");
+    let mut runtimes = manager(&scratch, 4);
+    let thread = RuntimeSpec {
+        thread_id: "gone".to_owned(),
+        workspace: scratch.path().join("not-here"),
+        resume_session: None,
+    };
+
+    let error = runtimes.ensure(&thread).expect_err("no checkout");
+    match error {
+        RuntimeError::WorkspaceMissing(path) => assert!(path.contains("not-here"), "{path}"),
+        other => panic!("expected a missing workspace, got {other}"),
+    }
+    assert_eq!(runtimes.running(), 0);
+}
+
+#[test]
+fn a_missing_pi_is_reported_as_a_missing_program() {
+    let scratch = Scratch::new("missingpi");
+    let environment = Environment::detect(EnvironmentConfig {
+        pi_binary: Some(scratch.path().join("no-pi-here").to_string_lossy().into_owned()),
+        extra_path: Vec::new(),
+    });
+    let mut runtimes = RuntimeManager::new(environment, 4);
+
+    let error = runtimes
+        .ensure(&spec(&scratch, "t1"))
+        .expect_err("nothing to exec");
+    match error {
+        RuntimeError::PiMissing(reason) => assert!(reason.contains("not an executable"), "{reason}"),
+        other => panic!("expected a missing program, got {other}"),
+    }
+}
+
+#[test]
+fn a_pi_that_refuses_startup_leaves_no_process_behind() {
+    let scratch = Scratch::new("refuse");
+    let thread = spec(&scratch, "t1");
+    // The marker lives in the working directory the process is about to start in.
+    std::fs::write(thread.workspace.join(".refuse"), "").expect("marker");
+
+    let mut runtimes = manager(&scratch, 4);
+    let error = runtimes.ensure(&thread).expect_err("Pi refused");
+    assert!(matches!(error, RuntimeError::Pi(_)), "{error}");
+    assert_eq!(runtimes.running(), 0, "a failed startup must not linger");
+    assert!(runtimes.handle("t1").is_none());
+}
+
+#[test]
+fn the_ceiling_is_a_refusal_the_client_can_show() {
+    let scratch = Scratch::new("capacity");
+    let mut runtimes = manager(&scratch, 2);
+
+    runtimes.ensure(&spec(&scratch, "one")).expect("one");
+    runtimes.ensure(&spec(&scratch, "two")).expect("two");
+    let error = runtimes
+        .ensure(&spec(&scratch, "three"))
+        .expect_err("over the limit");
+    match error {
+        RuntimeError::AtCapacity { limit } => assert_eq!(limit, 2),
+        other => panic!("expected a capacity refusal, got {other}"),
+    }
+    assert_eq!(runtimes.running(), 2, "the two that started are still there");
+    let text = error.to_string();
+    assert!(text.contains("close one"), "{text}");
+}
+
+#[test]
+fn a_restarted_runtime_resumes_the_session_it_had() {
+    let scratch = Scratch::new("resume");
+    let mut runtimes = manager(&scratch, 4);
+    let thread = spec(&scratch, "t1");
+
+    let started = runtimes.ensure(&thread).expect("start");
+    let _records = runtimes.take_records("t1").expect("the stream");
+    let handle = match started {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("the first ask starts"),
+    };
+    let session = handle.session_file().expect("the session Pi reported");
+    assert_eq!(session, session_file_in(&thread.workspace));
+
+    handle.stop();
+    assert!(!handle.is_alive());
+
+    // The next ask comes from stored state, which carries the session file.
+    let resumed = RuntimeSpec {
+        thread_id: "t1".to_owned(),
+        workspace: thread.workspace.clone(),
+        resume_session: Some(session.clone()),
+    };
+    let again = runtimes.ensure(&resumed).expect("restart");
+    let second = match again {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("a dead runtime is replaced, not reused"),
+    };
+    assert_ne!(second.generation(), handle.generation());
+
+    // The order matters: confirm state, switch to the stored session, then read
+    // the state again, because the model and thinking level belong to the session.
+    let asked = asked_in(&thread.workspace);
+    // The log belongs to the checkout, so it spans both generations: the first
+    // process confirmed its state, the second confirmed, switched, re-confirmed.
+    assert_eq!(
+        asked,
+        vec![
+            "get_state".to_owned(),
+            "get_state".to_owned(),
+            "switch_session".to_owned(),
+            "get_state".to_owned()
+        ]
+    );
+    assert_eq!(second.session_file().as_deref(), Some(session.as_str()));
+}
+
+#[test]
+fn a_process_that_dies_is_replaced_on_the_next_ask() {
+    let scratch = Scratch::new("died");
+    let mut runtimes = manager(&scratch, 4);
+    let thread = spec(&scratch, "t1");
+
+    let handle = match runtimes.ensure(&thread).expect("start") {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("the first ask starts"),
+    };
+    let _records = runtimes.take_records("t1").expect("the stream");
+    // The fake exits without answering, which is what a crash looks like here.
+    let error = handle
+        .ask(json!({ "type": "get_state", "mode": "exit" }))
+        .expect_err("the process dies");
+    assert!(matches!(error, RuntimeError::Gone(_)), "{error}");
+    assert!(!handle.is_alive());
+
+    let resumed = RuntimeSpec {
+        thread_id: "t1".to_owned(),
+        workspace: thread.workspace.clone(),
+        resume_session: handle.session_file(),
+    };
+    let again = runtimes.ensure(&resumed).expect("a new process");
+    assert!(matches!(again, StartOutcome::Started { .. }));
+    assert_eq!(runtimes.running(), 1);
+}
+
+#[test]
+fn a_late_exit_does_not_take_down_the_runtime_that_replaced_it() {
+    let scratch = Scratch::new("late");
+    let mut runtimes = manager(&scratch, 4);
+    let thread = spec(&scratch, "t1");
+
+    let old = match runtimes.ensure(&thread).expect("start") {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("the first ask starts"),
+    };
+    let _old_records = runtimes.take_records("t1").expect("the stream");
+    runtimes.retire("t1");
+    let fresh = match runtimes.ensure(&thread).expect("restart") {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("a retired runtime is replaced"),
+    };
+    let _fresh_records = runtimes.take_records("t1").expect("the stream");
+
+    // The old process reporting its exit now must not retire the new one.
+    assert!(!runtimes.retire_if_generation("t1", old.generation()));
+    assert!(fresh.is_alive(), "the replacement is untouched");
+    assert!(runtimes.retire_if_generation("t1", fresh.generation()));
+    assert!(runtimes.handle("t1").is_none());
+}
+
+#[test]
+fn a_thread_waits_for_its_own_previous_request() {
+    let scratch = Scratch::new("serial");
+    let mut runtimes = manager(&scratch, 4);
+    let handle = match runtimes.ensure(&spec(&scratch, "t1")).expect("start") {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("the first ask starts"),
+    };
+    let _records = runtimes.take_records("t1").expect("the stream");
+
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        let slow = scope.spawn(|| {
+            handle.request(json!({ "type": "get_state", "mode": "slow" }), Duration::from_secs(5))
+        });
+        // A second request on the same thread cannot overtake the first: Pi's RPC
+        // does not order concurrent writes, so the answer to "what was the queue
+        // when the prompt was sent?" would be unknowable.
+        let quick = handle
+            .request(json!({ "type": "get_state" }), Duration::from_secs(5))
+            .expect("answered");
+        assert_eq!(quick["success"], json!(true));
+        slow.join().expect("the slow request finished")
+    })
+    .expect("both answered");
+    assert!(
+        started.elapsed() >= Duration::from_millis(900),
+        "the second request went through before the first was answered"
+    );
+}
+
+#[test]
+fn another_thread_is_not_held_up_by_a_slow_request() {
+    let scratch = Scratch::new("parallel");
+    let mut runtimes = manager(&scratch, 4);
+
+    let slow = match runtimes.ensure(&spec(&scratch, "slow")).expect("slow") {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("the first ask starts"),
+    };
+    let _slow_records = runtimes.take_records("slow").expect("the stream");
+    let quick = match runtimes.ensure(&spec(&scratch, "quick")).expect("quick") {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("the first ask starts"),
+    };
+    let _quick_records = runtimes.take_records("quick").expect("the stream");
+
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            slow.request(json!({ "type": "get_state", "mode": "slow" }), Duration::from_secs(5))
+        });
+        quick
+            .request(json!({ "type": "get_state" }), Duration::from_secs(5))
+            .expect("answered at once");
+        assert!(
+            started.elapsed() < Duration::from_millis(900),
+            "one thread's slow request blocked another thread"
+        );
+        waiting.join().expect("the slow request finished")
+    })
+    .expect("both answered");
+}
+
+#[test]
+fn shutting_down_leaves_no_process_running() {
+    let scratch = Scratch::new("shutdown");
+    let mut runtimes = manager(&scratch, 4);
+
+    let first = match runtimes.ensure(&spec(&scratch, "one")).expect("one") {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("the first ask starts"),
+    };
+    let _one_records = runtimes.take_records("one").expect("the stream");
+    let second = match runtimes.ensure(&spec(&scratch, "two")).expect("two") {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("the first ask starts"),
+    };
+    let _two_records = runtimes.take_records("two").expect("the stream");
+    assert!(first.is_alive() && second.is_alive());
+
+    runtimes.shutdown();
+    let gone = wait_until(|| !first.is_alive() && !second.is_alive(), Duration::from_secs(5));
+    assert!(gone, "every process belongs to the daemon and must go with it");
+    assert_eq!(runtimes.running(), 0);
+}
+
+#[test]
+fn a_stream_nobody_reads_fails_the_runtime_instead_of_piling_up() {
+    let scratch = Scratch::new("unread");
+    let mut runtimes = manager(&scratch, 4);
+    let thread = spec(&scratch, "t1");
+    let handle = match runtimes.ensure(&thread).expect("start") {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("the first ask starts"),
+    };
+    // Deliberately not taken: the records queue up and the runtime is declared
+    // failing, which is reported, rather than dropped or buffered for ever.
+    let _ = handle.request(json!({ "type": "get_state", "mode": "saturate" }), Duration::from_secs(5));
+
+    let stopped = wait_until(|| !handle.is_alive(), Duration::from_secs(10));
+    assert!(stopped, "an unread stream must fail the runtime");
+    assert_eq!(runtimes.running(), 0, "a failed runtime is not counted as live");
+}
+
+#[test]
+fn a_fold_that_goes_away_takes_its_runtime_with_it() {
+    let scratch = Scratch::new("foldgone");
+    let mut runtimes = manager(&scratch, 4);
+    let thread = spec(&scratch, "t1");
+    let handle = match runtimes.ensure(&thread).expect("start") {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("the first ask starts"),
+    };
+    let records = runtimes.take_records("t1").expect("the stream");
+    drop(records);
+
+    // The next record Pi sends has nowhere to go, which is the moment the runtime
+    // is declared failing. A request already in flight still gets its answer.
+    let _ = handle.ask(json!({ "type": "get_state" }));
+    let stopped = wait_until(|| !handle.is_alive(), Duration::from_secs(5));
+    assert!(stopped, "a stream with no reader must not keep running");
+
+    let error = handle.ask(json!({ "type": "get_state" })).expect_err("no reader");
+    assert!(matches!(error, RuntimeError::Gone(_)), "{error}");
+}
+
+#[test]
+fn a_runtime_starts_in_the_checkout_it_was_given() {
+    let scratch = Scratch::new("cwd");
+    let workspace = scratch.path().join("a checkout with spaces");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let mut runtimes = manager(&scratch, 4);
+
+    let outcome = runtimes
+        .ensure(&RuntimeSpec {
+            thread_id: "spaced".to_owned(),
+            workspace: workspace.clone(),
+            resume_session: None,
+        })
+        .expect("start");
+    let handle = match outcome {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("the first ask starts"),
+    };
+    let _records = runtimes.take_records("spaced").expect("the stream");
+    // The fake writes its log into its working directory, so the log's location is
+    // the proof of where the process ran.
+    let log: PathBuf = workspace.join(".requests.log");
+    assert!(log.is_file(), "Pi did not run in the requested checkout");
+    assert!(handle.is_alive());
+}
+
+#[test]
+fn a_thread_that_moves_checkout_gets_a_process_in_the_new_one() {
+    let scratch = Scratch::new("moved");
+    let mut runtimes = manager(&scratch, 4);
+    let original = spec(&scratch, "mover");
+    let elsewhere = scratch.path().join("other checkout");
+    std::fs::create_dir_all(&elsewhere).expect("checkout");
+
+    let first = match runtimes.ensure(&original).expect("start") {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("the first ask starts"),
+    };
+    let _first_records = runtimes.take_records("mover").expect("the stream");
+
+    // Pi cannot move a running process, so asking for the same thread in another
+    // checkout has to replace the process rather than reuse it.
+    let moved = RuntimeSpec {
+        thread_id: "mover".to_owned(),
+        workspace: elsewhere.clone(),
+        resume_session: first.session_file(),
+    };
+    let second = match runtimes.ensure(&moved).expect("restart") {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("a moved thread is not the same process"),
+    };
+    assert_ne!(second.generation(), first.generation());
+    assert!(!first.is_alive(), "the old process is stopped, not orphaned");
+
+    // The new process ran in the new checkout.
+    assert!(elsewhere.join(".requests.log").is_file());
+    assert_eq!(
+        asked_in(&original.workspace),
+        vec!["get_state".to_owned()],
+        "the old checkout was asked again"
+    );
+}

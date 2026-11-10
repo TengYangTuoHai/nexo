@@ -401,6 +401,69 @@ GUI 一行未改，没有截图。
 
 **验收：** 用 fake Pi executable 做真实进程/pipe 测试：延迟/乱序响应、进程退出、坏 JSON、超长记录、stderr 洪泛、缺 Pi、缺 Node、带空格 binary 路径、慢 shell、缓存失效；kill Pi 后下一次操作恢复原 session。通过故障注入验证 dispatch 前后崩溃的 unknown 规则；同 commandId 并发只派发一次，不同 payload 冲突；队列部分失败不丢文本或盲重发。不要依赖收费模型或外网做这些测试。
 
+#### T4 结果（已做）
+
+新增 `crates/nexo-core/src/{env,bridge,runtime,testkit}.rs` 与新 crate `crates/nexo-service`
+（`lib` = 装载/ingest/fold，`commands` = 方法表，`error` = 失败到协议错误码的映射）。
+测试 14（bridge）+ 16（runtime）+ 14（service 命令）+ 13（env 单测）。
+
+**为什么多一个 crate**：命令服务同时持有 store、projector、runtimes，是"用例层"，不是 core 的
+进程/折叠职责。`nexo-service` 依赖 core + store + proto；T5 的 daemon 只依赖它。core 不依赖 store。
+
+**与计划不同的一处（要 T5 注意）**：service 的 API 是**同步**的，不是 async。理由与 T3b 的 store
+一样：core 里不引 tokio，等待用 channel + timeout 表达。T5 从 async 侧用 `spawn_blocking` 调它，
+网络发送留在外面。`execute(&Request) -> Response` 一次调用返回完整答案，不返回 future。
+
+**T4 里发现的 T3b 缺陷（已修）**：`events` 上原来有 `UNIQUE(epoch, epoch_seq)`。一条 Pi 记录可以
+说到多个实体——`agent_start` 一条就产出 run/thread/runtime 三行——第二条必然撞索引。真实
+ingest 一跑就炸，store 的单 body 测试测不出来。改成 **`source_records(epoch, epoch_seq, seq)`
+表**：去重键描述的是"这条 Pi 记录折过没有"，不是每条事件。`events` 上留一个非唯一索引做溯源。
+测试 `one_source_record_may_speak_about_several_entities` 钉住两侧。
+
+**定下来的实现规则**：
+
+- **一 thread 一进程，换 checkout 就换进程**：Pi 的 RPC 不能把运行中的进程挪到别的目录，所以
+  `ensure` 发现 spec.workspace 与在跑的进程不同就先把旧进程停掉再起。复用会让这个 thread 的
+  下一条 prompt 跑在它已经不在的目录里（`a_thread_that_moves_checkout_gets_a_process_in_the_new_one`）。
+- **启动顺序固定**：spawn → `get_state` → （要恢复时）`switch_session` → 再 `get_state`。顺序错，
+  prompt 就发到 Pi 当时碰巧开着的 session；model/thinkingLevel 属于 session，切换后必须重读。
+- **每 thread 串行派发**：Pi 的 RPC 不保证并发请求的顺序，不串行就没法回答"prompt 发出去时队列
+  是什么"。不同 thread 互不阻塞（有测试分别钉这两条）。
+- **读有界**：stdout 按块拼行、边拼边比上限（`BufRead::lines()` 那种"先读完一行再判长度"不是界）；
+  stderr 只留尾部 16 KiB；shell PATH 探测用 marker + 超时 + kill(-pgid) + 输出上限，且读放在
+  独立线程——否则一个不说话的 profile 会把 daemon 卡到超时之后。
+- **流没人读就明确失败**：ingest 通道有界（4 000），`try_send` 满了就把 runtime 标失败并报告，
+  不静默丢（旧 GUI 的 2 000 事件队列丢最老的那条就是这里要消灭的行为）。fold 线程掉了，runtime
+  跟着停——记录不会在没有读者的情况下继续攒。
+- **超时 ≠ 失败**：新增 `Store::mark_command_unknown`。Pi 没答时把回执写成 `unknown`，客户端重发
+  同一个 id 会被拒（`Retry::NewCommand`），而不是被当成"没发生"再跑一遍。
+- **id 计数器进 store**：`threads.next_message/next_run` + `Append::with_counters` +
+  `Projector::hydrate(shell, counters)`。不这么做，daemon 重启后 projector 从 0 开始，会重新铸出
+  `{thread}-m1` 撞已有行。store 用 `MAX()` 写，任何调用方报小值都不会把计数器拨回去。
+- **环境解析三条优先级写死**：用户设置 → 继承的 `PI_BINARY` → PATH 里的 `pi`。**明确设了一个跑不
+  起来的路径是错误，不静默换**；`pi` 找到了但它的 shebang 解释器找不到是另一个错误码
+  （`InterpreterMissing`），因为"缺 Pi"和"缺 Node"用户能做的事不一样。PATH 是每次 spawn 传的快照，
+  多线程 daemon 不 `set_var`。
+- **`threads.archive` 现在返回 `UNSUPPORTED_CAPABILITY`**：方法表里有它，但 `ThreadShell` 没有能
+  表达归档的字段。这是 T2 冻结时留的洞——要么补协议字段，要么把方法从表里去掉，不该由实现层
+  偷偷发明字段。**留给 T5 前决定。**
+
+**验证**：`cargo test --workspace` 193 个测试全绿（core 46+14+26+16、proto 38+5、store 3+31、
+service 14）；`cargo clippy --workspace --all-targets` 0 warning；
+`cargo check -p nexo-nsh -p nexo-core -p nexo-proto --target wasm32-unknown-unknown` 通过（新模块
+全部 native-only，web 边界不变）；`nsh check` 通过；`nsh test` 123 个：102 通过 / 19 失败（需要
+`--target` 的截图测试，与 T4 前一致）/ 2 跳过；`topbar-ui.test.tsx --target macos` 6/6。
+GUI 一行未改，因此没有新截图。
+
+**没做/留给后面**：
+
+- 环境缓存的 `read_cache`/`write_cache`/`refresh_from_shell` 已实现并有测试，但**还没有人调用**——
+  接线点是 T5 的 daemon 启动：detect → 探测 shell → `set_environment` → 写缓存；配置里的 Pi 路径
+  变化要作废缓存。
+- WS/HTTP 传输、订阅、票据仍未碰（T5）。
+- 吞吐与 fsync 次数仍按计划推迟到 T5 决定攒批策略时测。
+- 远端身份/凭据（P1-7）未动。
+
 ### T5 — daemon HTTP/WS 与一致订阅
 
 **依赖：** T4。

@@ -7,7 +7,7 @@
 //! reset the file; and paging walks the indexes rather than sorting the table.
 
 use nexo_proto::entities::{
-    Call, CallState, LatestMessage, Message, MessageContent, MessageRole, Model, PromptIntent,
+    Call, CallState, IdCounters, LatestMessage, Message, MessageContent, MessageRole, Model, PromptIntent,
     Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState, ThreadShell, ThreadStatus,
 };
 use nexo_proto::events::EventBody;
@@ -1145,4 +1145,184 @@ fn plan(state_dir: &Path, sql: &str) -> String {
     rows.collect::<Result<Vec<String>, _>>()
         .expect("plan detail")
         .join("\n")
+}
+
+/* ------------------------------------------------------------- id counters ---- */
+
+#[test]
+fn id_counters_survive_a_reopen_and_never_go_backwards() {
+    let dir = TempDir::new("counters");
+    let store = dir.open();
+    open_thread(&store, START);
+    assert_eq!(
+        store.thread_counters(THREAD).expect("counters"),
+        IdCounters {
+            next_message: 0,
+            next_run: 0
+        }
+    );
+
+    store
+        .append(
+            Append::new(
+                THREAD,
+                START + 1,
+                vec![EventBody::MessageUpsert {
+                    message: message("t-1-m1", "first", START + 1),
+                }],
+            )
+            .with_counters(IdCounters {
+                next_message: 1,
+                next_run: 1,
+            }),
+        )
+        .expect("append with counters");
+    assert_eq!(
+        store.thread_counters(THREAD).expect("counters"),
+        IdCounters {
+            next_message: 1,
+            next_run: 1
+        }
+    );
+
+    // A caller reporting a lower value must not send the counters backwards, which
+    // is how an id would be minted twice.
+    store
+        .append(
+            Append::new(THREAD, START + 2, Vec::new())
+                .with_counters(IdCounters {
+                    next_message: 0,
+                    next_run: 0,
+                }),
+        )
+        .expect("append");
+    assert_eq!(
+        store.thread_counters(THREAD).expect("counters"),
+        IdCounters {
+            next_message: 1,
+            next_run: 1
+        }
+    );
+
+    let reopened = dir.open();
+    assert_eq!(
+        reopened.thread_counters(THREAD).expect("counters"),
+        IdCounters {
+            next_message: 1,
+            next_run: 1
+        }
+    );
+}
+
+#[test]
+fn an_action_whose_outcome_is_unknown_cannot_be_resent_under_the_same_id() {
+    let dir = TempDir::new("unknown");
+    let store = dir.open();
+
+    let payload = json!({ "threadId": THREAD, "text": "ship it" });
+    let claimed = store
+        .claim_command("cmd-unknown", "pi.send", Some(THREAD), &payload, START)
+        .expect("claim");
+    assert!(matches!(claimed, Claim::Claimed(_)));
+
+    // Pi never answered. Recording that as a failure would be a lie: the prompt
+    // may well have reached Pi.
+    let receipt = store
+        .mark_command_unknown("cmd-unknown", "Pi did not answer", START + 1)
+        .expect("mark unknown");
+    assert_eq!(receipt.state, ReceiptState::Unknown);
+
+    let again = store
+        .claim_command("cmd-unknown", "pi.send", Some(THREAD), &payload, START + 2)
+        .expect("second claim");
+    match again {
+        Claim::Seen(Replay::OutcomeUnknown) => {}
+        other => panic!("an unknown outcome must not be replayed or re-run: {other:?}"),
+    }
+
+    // And an action that already has a real outcome is not rewritten to unknown.
+    store
+        .claim_command("cmd-done", "pi.abort", Some(THREAD), &payload, START)
+        .expect("claim");
+    store
+        .finish_command(
+            "cmd-done",
+            &nexo_proto::envelope::Response::ok("cmd-done", json!({})),
+            START + 1,
+        )
+        .expect("finish");
+    assert!(
+        store
+            .mark_command_unknown("cmd-done", "too late", START + 2)
+            .is_err(),
+        "an established outcome is not overwritten"
+    );
+}
+
+#[test]
+fn one_source_record_may_speak_about_several_entities() {
+    let dir = TempDir::new("multi");
+    let store = dir.open();
+    open_thread(&store, START);
+
+    // `agent_start` produces a run, a thread and a runtime row from one Pi record.
+    // They share a source pair, and all three must be kept.
+    let runtime = Runtime {
+        id: "t-1-rt".to_owned(),
+        thread_id: THREAD.to_owned(),
+        state: RuntimeState::Running,
+        epoch: Some("9001-1".to_owned()),
+        started_at_ms: Some(START),
+        last_error: None,
+        through_seq: Seq::ZERO,
+    };
+    let run = Run {
+        id: "t-1-r1".to_owned(),
+        thread_id: THREAD.to_owned(),
+        status: RunStatus::Running,
+        requested_at_ms: Some(START),
+        started_at_ms: Some(START),
+        completed_at_ms: None,
+        outcome_unknown: false,
+    };
+    let appended = store
+        .append(
+            Append::new(
+                THREAD,
+                START + 1,
+                vec![
+                    EventBody::RunUpsert { run: run.clone() },
+                    EventBody::ThreadUpsert {
+                        thread: Box::new(shell(START + 1)),
+                    },
+                    EventBody::RuntimeUpsert {
+                        runtime: runtime.clone(),
+                    },
+                ],
+            )
+            .from_pi("9001-1", 3),
+        )
+        .expect("one record, three events");
+    assert_eq!(appended.events.len(), 3);
+    assert_eq!(appended.events[0].epoch_seq, Some(Seq::new(3).expect("seq")));
+
+    // The same record read again is still recognised as a duplicate, even though
+    // the first reading left three rows behind.
+    let again = store
+        .append(
+            Append::new(
+                THREAD,
+                START + 2,
+                vec![EventBody::RuntimeUpsert { runtime }],
+            )
+            .from_pi("9001-1", 3),
+        )
+        .expect("the repeat is refused quietly");
+    assert!(again.duplicate);
+    assert!(again.events.is_empty());
+    assert_eq!(
+        store.newest_seq().expect("newest"),
+        appended.events[2].seq,
+        "the repeat moved nothing"
+    );
 }
