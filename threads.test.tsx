@@ -9,6 +9,7 @@ import {
   isThreadWorking,
   loadStore,
   projectionCursor,
+  renameThread,
   setActiveThread,
   settleThread,
   settledThreads,
@@ -56,6 +57,18 @@ test("settled is an explicit override, not a status", () => {
   expect(shellOf(id)!.settledAt).not.toBeNull();
   expect(settledThreads().listed.map((shell) => shell.id)).toContain(id);
   expect(workingThreads(Date.now() + 10_000).map((shell) => shell.id)).not.toContain(id);
+});
+
+test("rename trims, and rejects a blank or unchanged title", () => {
+  const id = createThread("nexo", "First title");
+  renameThread(id, "  Second title  ");
+  expect(shellOf(id)!.title).toBe("Second title");
+
+  /* The header commits on blur as well as on Return, so a no-op and a blank
+   * both have to be refused where the title lives, not in the view. */
+  renameThread(id, "   ");
+  renameThread(id, "Second title");
+  expect(shellOf(id)!.title).toBe("Second title");
 });
 
 test("auto-settle skips pinned and running threads", () => {

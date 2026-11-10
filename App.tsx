@@ -1,7 +1,8 @@
-import { cleanup, effect, Image, keymap, LayoutAnimation, mount, signal, Scroll, Text, View } from "nsh";
+import { cleanup, Clipboard, effect, Image, keymap, LayoutAnimation, mount, signal, Scroll, Text, View } from "nsh";
 import type { ImageAsset, JSX } from "nsh";
 import { Input } from "nsh/base";
-import { isAvailable, titleBar, Window } from "nsh/desktop";
+import { isAvailable, Menu, titleBar, Window } from "nsh/desktop";
+import type { MenuItem } from "nsh/desktop";
 import { PiSession, Workspace } from "nexo/native";
 import {
   activeShell,
@@ -13,6 +14,7 @@ import {
   flushStore,
   ingest,
   isExtensionDialog,
+  isSettled,
   isThreadWorking,
   lastActivityMs,
   loadStore,
@@ -22,6 +24,7 @@ import {
   renameThread,
   setActiveThread,
   setThreadWorkspace,
+  settleThread,
   settledThreads,
   shellOf,
   threadIds,
@@ -74,6 +77,7 @@ import arrowUpIcon from "./assets/icons/arrow-up.svg";
 import arrowLeftIcon from "./assets/icons/arrow-left.svg";
 import arrowRightIcon from "./assets/icons/arrow-right.svg";
 import chartIcon from "./assets/icons/chart.svg";
+import chevronDownIcon from "./assets/icons/chevron-down.svg";
 import composeIcon from "./assets/icons/compose.svg";
 import cornerUpRightIcon from "./assets/icons/corner-up-right.svg";
 import filterIcon from "./assets/icons/filter.svg";
@@ -92,9 +96,17 @@ import stopIcon from "./assets/icons/stop.svg";
 import xIcon from "./assets/icons/x.svg";
 
 /** The app draws its own title bar, so the system's bar goes away; the window
- * controls stay in the area `titleBar()` reports. */
+ * controls stay in the area `titleBar()` reports. T3 Code's `--workspace-topbar-
+ * height` is 52pt, and its sidebar header and chat header share it. macOS answers
+ * a request above 44pt with its regular chrome — 66pt tall, 40pt for a shorter
+ * one — so 52 is not a height this window can have; the bars take what AppKit
+ * actually gives them, from one constant, which keeps them on the same line. */
 const BAR_HEIGHT = 66;
 if (isAvailable) Window.setTitleBar({ style: "hidden", height: BAR_HEIGHT });
+/** The bar's height at the platform's actual value, which `setTitleBar` can round. */
+const barHeight = () => titleBar().height || BAR_HEIGHT;
+/** T3 Code's `--workspace-gutter` at `sm` and up: 1.25rem, the header's padding. */
+const GUTTER = 20;
 
 type RpcEvent = {
   type?: string;
@@ -171,6 +183,11 @@ const pendingSend = signal<{ threadId: string; prompt: string } | null>(null);
 const projectMenuOpen = signal(false);
 const modelMenuOpen = signal(false);
 const sidebarOpen = signal(true);
+/** The thread whose title is being renamed in the header, with the draft text;
+ * T3 Code's `ChatHeader` keeps the same shape and drops it on a thread switch. */
+const renaming = signal<{ id: string; title: string } | null>(null);
+/** T3 Code reveals the title's chevron only while the pointer is over the title. */
+const titleHover = signal(false);
 /** T3 keeps Working and Settled as bottom shelves, collapsed until you open them. */
 const workingShelfOpen = signal(false);
 const settledShelfOpen = signal(false);
@@ -234,6 +251,8 @@ function openThread(id: string) {
   const shell = shellOf(id);
   if (shell === null) return;
   setActiveThread(id);
+  cancelTitleMenu();
+  renaming.set(null);
   streaming.set("");
   activity.set("");
   connectionError.set("");
@@ -248,6 +267,79 @@ function openThread(id: string) {
     if (error) connectionError.set(error);
     else pi.getMessages();
   }
+}
+
+/* The header's thread actions, T3 Code's `ChatHeader` menu: a single click on the
+ * title opens it, a double click renames, and a right click on the breadcrumb
+ * opens it at the pointer. The click is delayed past the rename interval so a
+ * double click never leaves a menu open behind the input. */
+const TITLE_MENU_OPEN_DELAY_MS = 500;
+let titleMenuTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cancelTitleMenu() {
+  if (titleMenuTimer === null) return;
+  clearTimeout(titleMenuTimer);
+  titleMenuTimer = null;
+}
+
+/** The actions Nexo can actually take on the thread on screen. */
+function threadMenuItems(): MenuItem[] {
+  const shell = activeShell();
+  if (shell === null) return [];
+  const branch = shell.branch;
+  return [
+    { label: "Rename thread", onSelect: startRename },
+    isSettled(shell)
+      ? { label: "Un-settle thread", onSelect: () => unsettleThread(shell.id) }
+      : { label: "Settle thread", onSelect: () => settleThread(shell.id) },
+    { type: "separator" },
+    {
+      label: "Copy path",
+      onSelect: () => void Clipboard.writeText(shell.worktreePath ?? pi.directory),
+    },
+    ...(branch === null
+      ? []
+      : [{ label: "Copy branch", onSelect: () => void Clipboard.writeText(branch) }]),
+  ];
+}
+
+function openThreadMenu(at: { x: number; y: number }) {
+  const items = threadMenuItems();
+  if (items.length === 0) return;
+  void Menu.popup(items, at);
+}
+
+function scheduleTitleMenu(at: { x: number; y: number }) {
+  cancelTitleMenu();
+  titleMenuTimer = setTimeout(() => {
+    titleMenuTimer = null;
+    openThreadMenu(at);
+  }, TITLE_MENU_OPEN_DELAY_MS);
+}
+
+/** The title being renamed, only while it is the thread on screen. */
+function renamingTitle(): string | null {
+  const edit = renaming();
+  return edit !== null && edit.id === activeThreadId() ? edit.title : null;
+}
+
+function startRename() {
+  const shell = activeShell();
+  if (shell === null) return;
+  renaming.set({ id: shell.id, title: shell.title });
+}
+
+function commitRename() {
+  const edit = renaming();
+  if (edit === null) return;
+  renaming.set(null);
+  /* threads.ts owns the rule: a blank title is rejected and an unchanged one is
+   * a no-op, so the commit a blur follows an Enter with cannot double-apply. */
+  renameThread(edit.id, edit.title);
+}
+
+function cancelRename() {
+  renaming.set(null);
 }
 
 /** Every thread's shell, for the workspace choices that span threads. */
@@ -619,6 +711,8 @@ function recallPrompt(direction: "backward" | "forward") {
 
 function startNewThread() {
   if (busy()) stopPi();
+  cancelTitleMenu();
+  renaming.set(null);
   /* A draft thread runs in the project's own checkout, so a thread that had one
    * of its own does not leave the next one stranded in it. */
   const moveError = pi.openFor(homeDirectory());
@@ -805,9 +899,13 @@ function App() {
   /* ⌘/Ctrl+Return is T3 Code's `composer.sendAlternate`: the other dispatch.
    * `when: "always"` because the composer's input takes Return itself. */
   keymap.bind("mod+enter", () => dispatchPrompt(true), { when: "always" });
-  /* Esc: while a queued prompt is being edited that edit is what Esc leaves;
-   * otherwise Pi's RPC docs say clear the queue, then abort, then give the text back. */
+  /* Esc: a rename in the header is what Esc leaves first; then a queued prompt
+   * being edited; then Pi's RPC docs: clear the queue, abort, give the text back. */
   keymap.bind("escape", () => {
+    if (renamingTitle() !== null) {
+      cancelRename();
+      return;
+    }
     if (editingQueueRow() !== null) {
       cancelQueueEdit();
       return;
@@ -884,7 +982,7 @@ function App() {
         </If>
       </View>
       <If when={projectMenuOpen()}>
-        <View class="absolute right-5 top-[72px] z-20 w-[390px] rounded-3xl border border-[#29292b] bg-[#101011] p-4" style={{ position: "absolute", right: 20, top: 72, zIndex: 20, width: 390, borderRadius: 24, borderWidth: 1, borderColor: "#29292b", backgroundColor: "#101011", padding: 16 }}>
+        <View class="absolute right-5 z-20 w-[390px] rounded-3xl border border-[#29292b] bg-[#101011] p-4" style={{ position: "absolute", right: 20, top: barHeight() + 8, zIndex: 20, width: 390, borderRadius: 24, borderWidth: 1, borderColor: "#29292b", backgroundColor: "#101011", padding: 16 }}>
           <MenuRow icon="▣" title="This Mac" trailing="⌄" onPress={() => projectMenuOpen.set(false)} />
           <MenuRow icon="↗" title="Open in Zed" trailing="⌄" onPress={() => projectMenuOpen.set(false)} />
           <MenuRow icon="＋" title="Add project script" onPress={() => projectMenuOpen.set(false)} />
@@ -923,7 +1021,7 @@ function Sidebar() {
         desktop={{ windowDrag: true }}
         class="flex-row items-center gap-4"
         style={{
-          height: titleBar().height || BAR_HEIGHT,
+          height: barHeight(),
           flexDirection: "row",
           alignItems: "center",
           gap: 13,
@@ -1022,38 +1120,124 @@ function Sidebar() {
   );
 }
 
+/* T3 Code's `ChatHeader`, the chat column's whole header: the thread's breadcrumb
+ * and nothing else. The project item starts a thread in that project, the title
+ * opens the thread's menu, a double click renames it in place, and a right click
+ * anywhere on the breadcrumb opens the menu at the pointer. T3 Code's panel
+ * controls at the right edge toggle its right panel, thread details and terminal
+ * drawer; Nexo has no such panels, so the right side stays clear.
+ * Every signal is read where it is used, never held in a local. */
 function TopBar() {
+  const editing = () => renamingTitle();
   return (
     <View
       desktop={{ windowDrag: true }}
-      class="flex-row items-center justify-between"
+      class="flex-row items-center"
       style={{
-        height: 58,
+        height: barHeight(),
         flexDirection: "row",
         alignItems: "center",
-        justifyContent: "space-between",
-        paddingLeft: sidebarOpen() ? 26 : titleBar().left + 8,
-        paddingRight: 26,
-        borderBottomWidth: 1,
-        borderBottomColor: "#0f0f10",
+        paddingLeft: sidebarOpen() ? GUTTER : titleBar().left + 8,
+        paddingRight: GUTTER,
       }}
     >
-      <View class="flex-row items-center gap-3" style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-        <If when={!sidebarOpen()}>
-          <IconButton icon="◧" label="Show sidebar" onPress={toggleSidebar} />
-        </If>
-        <Text style={{ color: "#a3a3a8", fontSize: 16 }}>nexo-nsh</Text>
-        <Text style={{ color: "#77777d", fontSize: 18 }}>/</Text>
-        <Text style={{ color: "#ededee", fontSize: 16, fontWeight: "500" }}>{activeShell()?.title ?? "New thread"}</Text>
-      </View>
-      <View class="flex-row items-center gap-4" style={{ flexDirection: "row", alignItems: "center", gap: 16 }}>
-        <IconButton icon="▤" label="Thread details" onPress={() => modelMenuOpen.set(!modelMenuOpen())} />
-        <IconButton icon="□" label="Workspace view" onPress={() => projectMenuOpen.set(!projectMenuOpen())} />
-        <IconButton icon="◫" label="Panels" onPress={() => projectMenuOpen.set(!projectMenuOpen())} />
-        <View onPress={() => projectMenuOpen.set(!projectMenuOpen())} class="ml-2 flex-row items-center gap-2 rounded-xl border border-[#262628] bg-[#111112] px-3 py-2" style={{ flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 12, borderWidth: 1, borderColor: "#262628", backgroundColor: "#111112", paddingHorizontal: 12, paddingVertical: 8 }}>
-          <Text style={{ color: "#d0d0d4", fontSize: 13 }}>⌘</Text>
-          <Text style={{ color: "#c4c4c8", fontSize: 13 }}>{pi.directory.split(/[\\/]/).pop() || "Workspace"}</Text>
-          <Text style={{ color: "#86868b", fontSize: 12 }}>⌄</Text>
+      <If when={!sidebarOpen()}>
+        <View style={{ paddingRight: 12 }}>
+          <IconButton src={sidebarIcon} label="Show sidebar" onPress={toggleSidebar} />
+        </View>
+      </If>
+      <View
+        onContextMenu={(event) => {
+          cancelTitleMenu();
+          openThreadMenu(event.pagePosition);
+        }}
+        class="flex-row items-center flex-1 min-w-0"
+        style={{ flexDirection: "row", alignItems: "center", gap: 12, flex: 1, minWidth: 0 }}
+      >
+        <View
+          testID="header-project"
+          onPress={startNewThread}
+          tooltip={`New thread in ${activeShell()?.project ?? projectName}`}
+          class="flex-row items-center"
+          style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}
+        >
+          <Image src={nexoIcon} style={{ width: 14, height: 14, flexShrink: 0 }} />
+          <Text
+            style={{ color: "#a3a3a3", fontSize: 14, fontWeight: "500", maxWidth: 160, numberOfLines: 1 }}
+          >
+            {activeShell()?.project ?? projectName}
+          </Text>
+        </View>
+        <Text style={{ color: "#a3a3a3", fontSize: 14, flexShrink: 0 }}>/</Text>
+        <View
+          testID="thread-title"
+          tooltip={activeShell()?.title ?? "New thread"}
+          onPress={(event) => {
+            /* A draft has no thread to act on: only a thread has a menu. */
+            if (activeShell() === null) return;
+            /* A double click renames; a single one opens the menu, but only once
+             * the rename interval has passed without a second click. */
+            if (event.clickCount >= 2) {
+              cancelTitleMenu();
+              startRename();
+              return;
+            }
+            scheduleTitleMenu(event.pagePosition);
+          }}
+          onMouseEnter={() => titleHover.set(true)}
+          onMouseLeave={() => titleHover.set(false)}
+          class="flex-row items-center flex-1"
+          style={{ flexDirection: "row", alignItems: "center", gap: 4, flex: 1, minWidth: 40 }}
+        >
+          <If when={editing() === null}>
+            <Text
+              style={{ color: "#ededed", fontSize: 14, fontWeight: "500", flexShrink: 1, numberOfLines: 1 }}
+            >
+              {activeShell()?.title ?? "New thread"}
+            </Text>
+          </If>
+          <If when={editing() !== null}>
+            <Input
+              testID="rename-input"
+              value={editing() ?? ""}
+              onChange={(event) => {
+                const edit = renaming();
+                if (edit !== null) renaming.set({ ...edit, title: event.value });
+              }}
+              onSubmit={commitRename}
+              onBlur={commitRename}
+              submitBehavior="submit"
+              autoFocus
+              style={{
+                flex: 1,
+                minWidth: 0,
+                height: 24,
+                padding: 2,
+                color: "#ededed",
+                fontSize: 14,
+                backgroundColor: "transparent",
+                borderWidth: 1,
+                borderColor: "rgba(52,107,241,0.5)",
+                borderRadius: 4,
+              }}
+            />
+          </If>
+          <If when={editing() === null && titleHover() && activeShell() !== null}>
+            {/* T3 Code's chevron opens the menu at once, skipping the rename delay. */}
+            <View
+              testID="thread-title-menu"
+              onPress={(event) => {
+                cancelTitleMenu();
+                openThreadMenu(event.pagePosition);
+              }}
+              style={{ width: 16, height: 16, flexShrink: 0, alignItems: "center", justifyContent: "center" }}
+            >
+              <Image
+                src={chevronDownIcon}
+                style={{ width: 14, height: 14, flexShrink: 0, tintColor: "#a3a3a3" }}
+              />
+            </View>
+          </If>
         </View>
       </View>
     </View>
@@ -1762,15 +1946,10 @@ function PiMark(props: { size: number; src?: ImageAsset; tint?: string }) {
   );
 }
 
-function IconButton(props: { icon?: string; src?: ImageAsset; label: string; tint?: string; onPress: () => void }) {
+function IconButton(props: { src: ImageAsset; label: string; tint?: string; onPress: () => void }) {
   return (
     <View onPress={props.onPress} accessibilityLabel={props.label} class="h-8 w-8 shrink-0 items-center justify-center rounded-lg active:bg-[#202022]" style={{ width: 32, height: 32, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 8 }}>
-      <If when={props.src !== undefined}>
-        <Image src={props.src} style={{ width: 17, height: 17, tintColor: props.tint ?? "#939399" }} />
-      </If>
-      <If when={props.src === undefined}>
-        <Text style={{ color: "#939399", fontSize: 16, lineHeight: 20, textAlign: "center" }}>{props.icon}</Text>
-      </If>
+      <Image src={props.src} style={{ width: 17, height: 17, tintColor: props.tint ?? "#939399" }} />
     </View>
   );
 }

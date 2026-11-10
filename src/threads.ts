@@ -229,10 +229,13 @@ export function setMessages(id: string, messages: ChatMessage[]): void {
 
 export function renameThread(id: string, title: string): void {
   const current = records()[id];
-  if (!current || !title) return;
+  /* T3 Code's rename rule, kept here so every caller shares it: a blank title is
+   * rejected, and an unchanged one is a no-op rather than a fresh `updatedAt`. */
+  const next = title.trim();
+  if (!current || next === "" || current.shell.title === next) return;
   records.set({
     ...records(),
-    [id]: { ...current, shell: { ...current.shell, title, updatedAt: nowIso() } },
+    [id]: { ...current, shell: { ...current.shell, title: next, updatedAt: nowIso() } },
   });
   revision.update((n) => n + 1);
   scheduleSnapshot();

@@ -48,6 +48,32 @@ the real Pi session with `switch_session` and re-reads it with `get_messages`. O
 a thread whose run was still active is marked `interrupted` — a run cannot outlive the
 process that ran it.
 
+## Header
+
+The chat column's header is T3 Code's `ChatHeader`: the thread's breadcrumb and
+nothing else (`App.tsx:TopBar`). It shares one height with the sidebar's own title
+bar — `titleBar().height`, the area the system's window controls occupy, which
+macOS sets to 66pt for regular chrome and 40pt for compact (T3 Code's web app uses
+`--workspace-topbar-height` of 52pt) — so the two bars sit on one line, and both
+use T3 Code's 20pt gutter (`--workspace-gutter` at `sm`).
+
+- **Project, then thread.** The project's mark and name (14pt medium, muted) start a
+  thread in that project, T3 Code's `onNewThreadInProject`; the thread's title
+  follows in the foreground and takes the rest of the row, truncated.
+- **Thread actions.** A single click on the title opens the thread's menu, but only
+  after T3 Code's 500ms rename delay, so a double click can still cancel it and
+  rename in place; a right click anywhere on the breadcrumb opens the same menu at
+  the pointer, and the chevron that appears under the pointer opens it at once. The
+  menu is the native one (`Menu.popup`) and holds only what Nexo can do: rename,
+  settle / un-settle, copy the path or the branch. A draft thread has no menu, so it
+  shows no chevron.
+- **Rename** commits on Return or on blur, and Esc leaves it. The rule — a blank
+  title is rejected, an unchanged one is a no-op — lives in `renameThread`, so the
+  commit a blur follows an Enter with cannot double-apply or wipe the title.
+
+T3 Code keeps its panel controls (right panel, thread details, terminal drawer) at
+the header's right edge; Nexo has no such panels, so that side stays clear.
+
 ## Composer
 
 The composer mirrors T3 Code's (`apps/web/src/components/chat/ChatComposer.tsx`), with
