@@ -85,6 +85,8 @@ import folderPlusIcon from "./assets/icons/folder-plus.svg";
 import gitBranchIcon from "./assets/icons/git-branch.svg";
 import listPlusIcon from "./assets/icons/list-plus.svg";
 import paperclipIcon from "./assets/icons/paperclip.svg";
+import panelBottomIcon from "./assets/icons/panel-bottom.svg";
+import panelRightIcon from "./assets/icons/panel-right.svg";
 import pencilIcon from "./assets/icons/pencil.svg";
 import refreshIcon from "./assets/icons/refresh.svg";
 import searchIcon from "./assets/icons/search.svg";
@@ -92,6 +94,7 @@ import settingsIcon from "./assets/icons/settings.svg";
 import shieldOffIcon from "./assets/icons/shield-off.svg";
 import sidebarIcon from "./assets/icons/sidebar.svg";
 import spinnerIcon from "./assets/icons/spinner.svg";
+import squareMenuIcon from "./assets/icons/square-menu.svg";
 import stopIcon from "./assets/icons/stop.svg";
 import xIcon from "./assets/icons/x.svg";
 
@@ -107,6 +110,8 @@ if (isAvailable) Window.setTitleBar({ style: "hidden", height: BAR_HEIGHT });
 const barHeight = () => titleBar().height || BAR_HEIGHT;
 /** T3 Code's `--workspace-gutter` at `sm` and up: 1.25rem, the header's padding. */
 const GUTTER = 20;
+/** T3 Code's `--thread-details-panel-width`: 17.5rem. */
+const DETAILS_WIDTH = 280;
 
 type RpcEvent = {
   type?: string;
@@ -183,6 +188,8 @@ const pendingSend = signal<{ threadId: string; prompt: string } | null>(null);
 const projectMenuOpen = signal(false);
 const modelMenuOpen = signal(false);
 const sidebarOpen = signal(true);
+/** T3 Code's thread details panel, opened from the header's panel controls. */
+const detailsOpen = signal(false);
 /** The thread whose title is being renamed in the header, with the draft text;
  * T3 Code's `ChatHeader` keeps the same shape and drops it on a thread switch. */
 const renaming = signal<{ id: string; title: string } | null>(null);
@@ -201,6 +208,17 @@ function toggleSidebar() {
     delete: { type: "easeIn", property: "opacity" },
   });
   sidebarOpen.set(!sidebarOpen());
+}
+
+/** The same slide for the details panel. */
+function toggleDetails() {
+  LayoutAnimation.configureNext({
+    duration: 260,
+    update: { type: "easeInEaseOut" },
+    create: { type: "easeOut", property: "opacity" },
+    delete: { type: "easeIn", property: "opacity" },
+  });
+  detailsOpen.set(!detailsOpen());
 }
 
 const projectName = "nexo";
@@ -981,6 +999,10 @@ function App() {
           </View>
         </If>
       </View>
+      {/* The details panel slides like the sidebar does. */}
+      <View style={{ width: detailsOpen() ? DETAILS_WIDTH : 0, flexShrink: 0, overflow: "hidden" }}>
+        <ThreadDetails />
+      </View>
       <If when={projectMenuOpen()}>
         <View class="absolute right-5 z-20 w-[390px] rounded-3xl border border-[#29292b] bg-[#101011] p-4" style={{ position: "absolute", right: 20, top: barHeight() + 8, zIndex: 20, width: 390, borderRadius: 24, borderWidth: 1, borderColor: "#29292b", backgroundColor: "#101011", padding: 16 }}>
           <MenuRow icon="▣" title="This Mac" trailing="⌄" onPress={() => projectMenuOpen.set(false)} />
@@ -1240,6 +1262,199 @@ function TopBar() {
           </If>
         </View>
       </View>
+      {/* T3 Code's `PanelLayoutControls`, at the header's right end: ghost toggles,
+       * 28pt square, 16pt icon, 4pt apart. The thread details panel is the one
+       * Nexo has; the terminal drawer and the right panel are shown disabled, the
+       * way T3 Code shows a panel that is unavailable, rather than left out. */}
+      <View
+        class="flex-row items-center"
+        style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}
+      >
+        <HeaderToggle
+          src={squareMenuIcon}
+          label="Thread details"
+          pressed={detailsOpen()}
+          onPress={toggleDetails}
+        />
+        <HeaderToggle
+          src={panelBottomIcon}
+          label="Terminal drawer"
+          disabled
+          unavailable="Terminal drawer is unavailable"
+          onPress={() => {}}
+        />
+        <HeaderToggle
+          src={panelRightIcon}
+          label="Right panel"
+          disabled
+          unavailable="Right panel is unavailable"
+          onPress={() => {}}
+        />
+      </View>
+    </View>
+  );
+}
+
+/* T3 Code's thread details panel: what the thread on screen is — where it runs,
+ * which branch, which Pi session. T3 Code floats it as a card over the canvas and
+ * fills it with the sections it owns (environments, servers, automations, usage);
+ * Nexo shows the two sections it has data for as a column, in the sidebar's own
+ * treatment, and keeps its top edge on the same line as the two bars. */
+function ThreadDetails() {
+  const shell = () => activeShell();
+  const checkout = () => {
+    const s = shell();
+    if (s === null) return "";
+    return formatWorktreePathForDisplay(s.worktreePath ?? (repoRoot() || homeDirectory()));
+  };
+  const workspaceRows = () => {
+    const s = shell();
+    if (s === null) return [];
+    return [
+      { label: "Project", value: s.project },
+      { label: "Checkout", value: checkout() },
+      { label: "Branch", value: s.branch ?? repoBranch() ?? "no branch" },
+      {
+        label: "Workspace",
+        value: resolveLockedWorkspaceLabel(s.worktreePath, resolveEffectiveEnvMode({
+          worktreePath: s.worktreePath,
+          draftEnvMode: draftEnvMode(),
+        })),
+      },
+    ];
+  };
+  const sessionRows = () => {
+    const s = shell();
+    if (s === null) return [];
+    return [
+      { label: "Model", value: modelLabel() },
+      { label: "Status", value: s.activityRunStatus ?? s.status },
+      { label: "Messages", value: `${s.itemCount}` },
+      { label: "Last activity", value: relativeTime(lastActivityMs(s)) },
+      { label: "Created", value: relativeTime(Date.parse(s.createdAt)) },
+      {
+        label: "Pi session",
+        value: s.sessionFile === null ? "none yet" : (s.sessionFile.split(/[\\/]/).pop() ?? ""),
+      },
+    ];
+  };
+  return (
+    <View
+      class="flex-col shrink-0 border-l border-[#1c1c1e]"
+      style={{
+        width: DETAILS_WIDTH,
+        flexGrow: 1,
+        flexShrink: 0,
+        borderLeftWidth: 1,
+        borderLeftColor: "#1c1c1e",
+        backgroundColor: "#050505",
+      }}
+    >
+      <View class="justify-center" style={{ height: barHeight(), paddingHorizontal: 16, justifyContent: "center" }}>
+        <Text style={{ color: "#75757b", fontSize: 11, fontWeight: "700", letterSpacing: 0.6 }}>
+          THREAD DETAILS
+        </Text>
+      </View>
+      <Scroll class="flex-1" style={{ flex: 1, minHeight: 0 }}>
+        <If when={shell() === null}>
+          <Text style={{ color: "#6c6c72", fontSize: 13, lineHeight: 20, paddingHorizontal: 16, paddingTop: 6 }}>
+            No thread open.
+          </Text>
+        </If>
+        <If when={shell() !== null}>
+          <DetailsSection title="Workspace" rows={workspaceRows()} separated={false} />
+          <DetailsSection title="Session" rows={sessionRows()} separated={true} />
+        </If>
+      </Scroll>
+    </View>
+  );
+}
+
+/* T3 Code's `ThreadDetailsSection`: a small heading over label/value rows, with a
+ * rule between sections. */
+function DetailsSection(props: {
+  title: string;
+  rows: { label: string; value: string }[];
+  separated: boolean;
+}) {
+  return (
+    <If when={props.rows.length > 0}>
+      <View
+        class="flex-col"
+        style={{
+          flexDirection: "column",
+          paddingHorizontal: 16,
+          paddingTop: 12,
+          paddingBottom: 14,
+          borderTopWidth: props.separated ? 1 : 0,
+          borderTopColor: "#1a1a1c",
+        }}
+      >
+        <Text style={{ color: "#75757b", fontSize: 11, fontWeight: "700", letterSpacing: 0.6, paddingBottom: 6 }}>
+          {props.title.toUpperCase()}
+        </Text>
+        <Each of={props.rows} key={(row) => row.label}>
+          {(row) => <DetailsRow label={row().label} value={row().value} />}
+        </Each>
+      </View>
+    </If>
+  );
+}
+
+function DetailsRow(props: { label: string; value: string }) {
+  return (
+    <View
+      class="flex-row items-center justify-between"
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 12,
+        paddingVertical: 5,
+      }}
+    >
+      <Text style={{ color: "#8b8b91", fontSize: 12, flexShrink: 0 }}>{props.label}</Text>
+      <Text
+        style={{ color: "#c6c6ca", fontSize: 13, textAlign: "right", flexShrink: 1, numberOfLines: 1 }}
+      >
+        {props.value}
+      </Text>
+    </View>
+  );
+}
+
+/* T3 Code's `Toggle variant="ghost" size="sm"`: 28pt square, 16pt icon at 80% of
+ * the foreground, `--accent` (white at 4%) on hover and while pressed. A panel that
+ * does not exist yet is disabled and says so in its tooltip. */
+function HeaderToggle(props: {
+  src: ImageAsset;
+  label: string;
+  pressed?: boolean;
+  disabled?: boolean;
+  unavailable?: string;
+  onPress: () => void;
+}) {
+  const off = props.disabled === true;
+  return (
+    <View
+      testID={`header-toggle-${props.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
+      onPress={props.onPress}
+      accessibilityLabel={props.label}
+      accessibilityState={{ pressed: props.pressed === true, disabled: off }}
+      disabled={off}
+      tooltip={off ? (props.unavailable ?? `${props.label} is unavailable`) : props.label}
+      hoverStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
+      style={{
+        width: 28,
+        height: 28,
+        flexShrink: 0,
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: 8,
+        backgroundColor: props.pressed === true ? "rgba(255,255,255,0.04)" : "transparent",
+      }}
+    >
+      <Image src={props.src} style={{ width: 16, height: 16, tintColor: off ? "#6f6f75" : "#c6c6ca" }} />
     </View>
   );
 }

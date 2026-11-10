@@ -71,8 +71,24 @@ use T3 Code's 20pt gutter (`--workspace-gutter` at `sm`).
   title is rejected, an unchanged one is a no-op — lives in `renameThread`, so the
   commit a blur follows an Enter with cannot double-apply or wipe the title.
 
-T3 Code keeps its panel controls (right panel, thread details, terminal drawer) at
-the header's right edge; Nexo has no such panels, so that side stays clear.
+### Panel controls and thread details
+
+The header's right end carries T3 Code's `PanelLayoutControls`: ghost toggles, 28pt
+square, 16pt lucide icon, 4pt apart, `--accent` (white at 4%) on hover and while
+pressed. T3 Code's three are thread details, terminal drawer, and right panel; Nexo
+has the first, and shows the other two **disabled** with an "… is unavailable"
+tooltip — the way T3 Code renders a panel it cannot open — rather than leaving them
+out or wiring them to something else.
+
+The panel is T3 Code's `--thread-details-panel-width` (280pt) and slides like the
+sidebar does. T3 Code floats it as a card over the canvas and fills it with the
+sections it owns (environments, servers, automations, usage); Nexo shows the two
+sections it has data for — **Workspace** (project, checkout, branch, and the
+workspace label `src/workspace.ts` already resolves for the composer's strip) and
+**Session** (model, status, message count, activity, Pi session file) — as a column
+in the sidebar's own treatment. Its visibility is one app-wide flag, not T3 Code's
+per-thread map: the panel shows the thread on screen, so there is nothing
+per-thread to remember.
 
 ## Composer
 
@@ -163,4 +179,6 @@ are recognised as blocking and shown, not answered), model and thinking-level sw
 project actions, and a Pinned section (the store tracks `pinnedAt`; the list does not
 render it). For workspaces: recreating a checkout that vanished from disk (T3 Code's
 `recreateMissingWorktree`), submodules, project setup scripts, and a model-chosen branch
-name — nexo slugs the prompt instead.
+name — nexo slugs the prompt instead. Of the header's three panel controls, the
+terminal drawer and the right panel have no Nexo feature behind them yet, so they
+render disabled.

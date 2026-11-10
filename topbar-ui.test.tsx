@@ -104,3 +104,26 @@ test("the header once the sidebar is away", async () => {
   expect(app.shows("label:Show sidebar")).toBe(true);
   await app.screenshot("shots/tb-7-collapsed.png");
 });
+
+test("the panel controls at the header's right end", async () => {
+  const app = await launchWithThread();
+  expect(app.shows("id:header-toggle-thread-details")).toBe(true);
+  expect(app.shows("id:header-toggle-terminal-drawer")).toBe(true);
+  expect(app.shows("id:header-toggle-right-panel")).toBe(true);
+
+  /* The panels Nexo has no equivalent of are shown disabled, as T3 Code shows an
+   * unavailable panel, rather than left out or wired to something else. */
+  await expect(app.press("id:header-toggle-terminal-drawer")).rejects.toMatchObject({
+    code: "ERR_NSH_TEST_DISABLED",
+  });
+
+  await app.press("id:header-toggle-thread-details");
+  await app.wait(600);
+  expect(app.shows("text:THREAD DETAILS")).toBe(true);
+  expect(app.shows("text:Workspace")).toBe(true);
+  await app.screenshot("shots/tb-8-details.png");
+
+  await app.press("id:header-toggle-thread-details");
+  await app.wait(600);
+  expect(app.shows("text:THREAD DETAILS")).toBe(false);
+});
