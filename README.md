@@ -80,15 +80,21 @@ has the first, and shows the other two **disabled** with an "… is unavailable"
 tooltip — the way T3 Code renders a panel it cannot open — rather than leaving them
 out or wiring them to something else.
 
-The panel is T3 Code's `--thread-details-panel-width` (280pt) and slides like the
-sidebar does. T3 Code floats it as a card over the canvas and fills it with the
-sections it owns (environments, servers, automations, usage); Nexo shows the two
-sections it has data for — **Workspace** (project, checkout, branch, and the
-workspace label `src/workspace.ts` already resolves for the composer's strip) and
-**Session** (model, status, message count, activity, Pi session file) — as a column
-in the sidebar's own treatment. Its visibility is one app-wide flag, not T3 Code's
-per-thread map: the panel shows the thread on screen, so there is nothing
-per-thread to remember.
+The card is T3 Code's `--thread-details-panel-width` (280pt). It floats over the
+canvas at its right edge in the composer card's own glass (`dropdown-glass`: 16pt
+radius, a 1pt border at white/10, `blur(16px) saturate(1.08)`) and stops above the
+composer wherever the composer sits — centred in the draft hero, at the bottom of a
+live thread. T3 Code fills it with the sections it owns (environment, editor, project
+scripts, branch, git actions and change counts, servers, automations, usage); Nexo
+shows the three groups it has data for — workspace (project, checkout, and the
+workspace label `src/workspace.ts` already resolves for the composer's strip), version
+control (branch), and session (model, status, message count, activity, Pi session
+file) — with no headings, as T3 Code's panel hides them, and in its row anatomy: 32pt
+tall, a 16pt icon in the muted foreground, a 13pt medium label at 80% of the
+foreground, a muted value at the trailing edge. T3 Code's rows are controls that open
+pickers; Nexo's report state and take no press, and a row it cannot fill is left out
+rather than faked. Its visibility is one app-wide flag, not T3 Code's per-thread map:
+the card shows the thread on screen, so there is nothing per-thread to remember.
 
 ## Composer
 

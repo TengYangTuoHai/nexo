@@ -73,17 +73,22 @@ import nexoIcon from "./assets/nexo-icon.png";
 import folderGit2Icon from "./assets/icons/folder-git-2.svg";
 import folderGitIcon from "./assets/icons/folder-git.svg";
 import folderIcon from "./assets/icons/folder.svg";
+import activityIcon from "./assets/icons/activity.svg";
 import arrowUpIcon from "./assets/icons/arrow-up.svg";
 import arrowLeftIcon from "./assets/icons/arrow-left.svg";
 import arrowRightIcon from "./assets/icons/arrow-right.svg";
+import calendarClockIcon from "./assets/icons/calendar-clock.svg";
 import chartIcon from "./assets/icons/chart.svg";
 import chevronDownIcon from "./assets/icons/chevron-down.svg";
+import clockIcon from "./assets/icons/clock.svg";
 import composeIcon from "./assets/icons/compose.svg";
 import cornerUpRightIcon from "./assets/icons/corner-up-right.svg";
 import filterIcon from "./assets/icons/filter.svg";
+import fileTextIcon from "./assets/icons/file-text.svg";
 import folderPlusIcon from "./assets/icons/folder-plus.svg";
 import gitBranchIcon from "./assets/icons/git-branch.svg";
 import listPlusIcon from "./assets/icons/list-plus.svg";
+import messageSquareIcon from "./assets/icons/message-square.svg";
 import paperclipIcon from "./assets/icons/paperclip.svg";
 import panelBottomIcon from "./assets/icons/panel-bottom.svg";
 import panelRightIcon from "./assets/icons/panel-right.svg";
@@ -1168,9 +1173,9 @@ function Sidebar() {
 /* T3 Code's `ChatHeader`, the chat column's whole header: the thread's breadcrumb
  * and nothing else. The project item starts a thread in that project, the title
  * opens the thread's menu, a double click renames it in place, and a right click
- * anywhere on the breadcrumb opens the menu at the pointer. T3 Code's panel
- * controls at the right edge toggle its right panel, thread details and terminal
- * drawer; Nexo has no such panels, so the right side stays clear.
+ * anywhere on the breadcrumb opens the menu at the pointer. T3 Code's panel controls
+ * sit at the right edge: thread details, terminal drawer and right panel, the two
+ * panels Nexo has no equivalent of shown disabled.
  * Every signal is read where it is used, never held in a local. */
 function TopBar() {
   const editing = () => renamingTitle();
@@ -1318,11 +1323,13 @@ function TopBar() {
   );
 }
 
-/* T3 Code's thread details card: what the thread on screen is — where it runs,
- * which branch, which Pi session. T3 Code fills its card with the sections it owns
- * (environments, servers, automations, usage); Nexo shows the two sections it has
- * data for. It floats over the canvas as T3 Code's does, in the composer card's own
- * glass; the frame that holds it to the canvas's right edge is the caller's. */
+/* T3 Code's thread details card: what the thread on screen is. T3 Code's own card
+ * carries the environment, the editor, project scripts, the branch, its git actions,
+ * servers, automations, lineage and usage; Nexo shows the rows it has data for, in
+ * the same three groups and the same row anatomy — a 16pt icon, a 13pt label, a
+ * muted value at the trailing edge — and floats over the canvas in the composer
+ * card's own glass. The frame that holds it to the canvas's right edge is the
+ * caller's. */
 function ThreadDetailsCard() {
   const shell = () => activeShell();
   const checkout = () => {
@@ -1330,36 +1337,23 @@ function ThreadDetailsCard() {
     if (s === null) return "";
     return formatWorktreePathForDisplay(s.worktreePath ?? (repoRoot() || homeDirectory()));
   };
-  const workspaceRows = () => {
+  const workspaceMode = () => {
     const s = shell();
-    if (s === null) return [];
-    return [
-      { label: "Project", value: s.project },
-      { label: "Checkout", value: checkout() },
-      { label: "Branch", value: s.branch ?? repoBranch() ?? "no branch" },
-      {
-        label: "Workspace",
-        value: resolveLockedWorkspaceLabel(s.worktreePath, resolveEffectiveEnvMode({
-          worktreePath: s.worktreePath,
-          draftEnvMode: draftEnvMode(),
-        })),
-      },
-    ];
+    if (s === null) return "";
+    return resolveLockedWorkspaceLabel(s.worktreePath, resolveEffectiveEnvMode({
+      worktreePath: s.worktreePath,
+      draftEnvMode: draftEnvMode(),
+    }));
   };
-  const sessionRows = () => {
+  const branch = () => {
     const s = shell();
-    if (s === null) return [];
-    return [
-      { label: "Model", value: modelLabel() },
-      { label: "Status", value: s.activityRunStatus ?? s.status },
-      { label: "Messages", value: `${s.itemCount}` },
-      { label: "Last activity", value: relativeTime(lastActivityMs(s)) },
-      { label: "Created", value: relativeTime(Date.parse(s.createdAt)) },
-      {
-        label: "Pi session",
-        value: s.sessionFile === null ? "none yet" : (s.sessionFile.split(/[\\/]/).pop() ?? ""),
-      },
-    ];
+    if (s === null) return "";
+    return s.branch ?? repoBranch() ?? "no branch";
+  };
+  const sessionFile = () => {
+    const s = shell();
+    if (s === null) return "";
+    return s.sessionFile === null ? "no session yet" : (s.sessionFile.split(/[\\/]/).pop() ?? "");
   };
   return (
     <View
@@ -1380,20 +1374,36 @@ function ThreadDetailsCard() {
         ],
       }}
     >
-      <View style={{ paddingHorizontal: 14, paddingTop: 12, paddingBottom: 6 }}>
-        <Text style={{ color: "#75757b", fontSize: 11, fontWeight: "700", letterSpacing: 0.6 }}>
-          THREAD DETAILS
-        </Text>
-      </View>
       <Scroll class="flex-1" style={{ flex: 1, minHeight: 0 }}>
         <If when={shell() === null}>
-          <Text style={{ color: "#6c6c72", fontSize: 13, lineHeight: 20, paddingHorizontal: 14, paddingTop: 6 }}>
+          <Text style={{ color: "#6c6c72", fontSize: 13, lineHeight: 20, paddingHorizontal: 14, paddingTop: 12 }}>
             No thread open.
           </Text>
         </If>
         <If when={shell() !== null}>
-          <DetailsSection title="Workspace" rows={workspaceRows()} separated={false} />
-          <DetailsSection title="Session" rows={sessionRows()} separated={true} />
+          {/* T3 Code's Workspace group: the environment, the editor and project
+           * scripts there, the checkout and its mode here. */}
+          <DetailsGroup separated={false}>
+            <DetailsRow icon={nexoIcon} iconSize={14} label={shell()!.project} />
+            <DetailsRow testID="details-checkout" icon={folderIcon} label={checkout()} />
+            <DetailsRow icon={folderGit2Icon} label={workspaceMode()} />
+          </DetailsGroup>
+          {/* T3 Code's Version Control group adds its git actions and the change
+           * counts; Nexo reads the branch and stops there rather than showing a
+           * row it cannot fill. */}
+          <DetailsGroup separated={true}>
+            <DetailsRow testID="details-branch" icon={gitBranchIcon} label={branch()} />
+          </DetailsGroup>
+          {/* Where T3 Code closes with usage and context, Nexo reports the Pi
+           * session those numbers would come from. */}
+          <DetailsGroup separated={true}>
+            <DetailsRow testID="details-model" icon={piMark} tint={null} label={modelLabel()} />
+            <DetailsRow icon={activityIcon} label="Status" trailing={shell()!.activityRunStatus ?? shell()!.status} />
+            <DetailsRow icon={messageSquareIcon} label="Messages" trailing={`${shell()!.itemCount}`} />
+            <DetailsRow icon={clockIcon} label="Last activity" trailing={relativeTime(lastActivityMs(shell()!))} />
+            <DetailsRow icon={calendarClockIcon} label="Created" trailing={relativeTime(Date.parse(shell()!.createdAt))} />
+            <DetailsRow icon={fileTextIcon} label={sessionFile()} />
+          </DetailsGroup>
         </If>
       </Scroll>
     </View>
@@ -1418,55 +1428,78 @@ function ComposerBand(props: { children?: JSX.Element }) {
   );
 }
 
-/* T3 Code's `ThreadDetailsSection`: a small heading over label/value rows, with a
- * rule between sections. */
-function DetailsSection(props: {
-  title: string;
-  rows: { label: string; value: string }[];
-  separated: boolean;
-}) {
+/* T3 Code's `ThreadDetailsSection`: rows grouped in the card, its heading hidden as
+ * T3 Code's panel hides them, and a rule only between groups that have rows. */
+function DetailsGroup(props: { separated: boolean; children?: JSX.Element }) {
   return (
-    <If when={props.rows.length > 0}>
-      <View
-        class="flex-col"
-        style={{
-          flexDirection: "column",
-          paddingHorizontal: 14,
-          paddingTop: 10,
-          paddingBottom: 12,
-          borderTopWidth: props.separated ? 1 : 0,
-          borderTopColor: "#1a1a1c",
-        }}
-      >
-        <Text style={{ color: "#75757b", fontSize: 11, fontWeight: "700", letterSpacing: 0.6, paddingBottom: 6 }}>
-          {props.title.toUpperCase()}
-        </Text>
-        <Each of={props.rows} key={(row) => row.label}>
-          {(row) => <DetailsRow label={row().label} value={row().value} />}
-        </Each>
-      </View>
-    </If>
+    <View
+      class="flex-col"
+      style={{
+        flexDirection: "column",
+        paddingHorizontal: 8,
+        paddingTop: 8,
+        paddingBottom: 10,
+        borderTopWidth: props.separated ? 1 : 0,
+        borderTopColor: "rgba(255,255,255,0.07)",
+      }}
+    >
+      {props.children}
+    </View>
   );
 }
 
-function DetailsRow(props: { label: string; value: string }) {
+/* T3 Code's panel row: 32pt tall, a 16pt icon in the muted foreground, a 13pt medium
+ * label at 80% of the foreground, and a muted value at the trailing edge. These rows
+ * report state instead of opening something, so they take no press and show no
+ * chevron. */
+function DetailsRow(props: {
+  testID?: string;
+  icon: ImageAsset;
+  /** `null` keeps the asset's own colours; a monochrome asset is told what to be. */
+  tint?: string | null;
+  iconSize?: number;
+  label: string;
+  trailing?: string;
+}) {
+  const size = props.iconSize ?? 16;
   return (
     <View
-      class="flex-row items-center justify-between"
+      testID={props.testID}
+      class="flex-row items-center"
       style={{
         flexDirection: "row",
         alignItems: "center",
-        justifyContent: "space-between",
-        gap: 12,
-        paddingVertical: 5,
+        gap: 10,
+        height: 32,
+        paddingHorizontal: 10,
+        borderRadius: 8,
       }}
     >
-      <Text style={{ color: "#8b8b91", fontSize: 12, flexShrink: 0 }}>{props.label}</Text>
+      <Image
+        src={props.icon}
+        style={{
+          width: size,
+          height: size,
+          flexShrink: 0,
+          ...(props.tint === null ? {} : { tintColor: props.tint ?? "#8f8f95" }),
+        }}
+      />
       <Text
-        style={{ color: "#c6c6ca", fontSize: 13, textAlign: "right", flexShrink: 1, numberOfLines: 1 }}
+        style={{
+          color: "rgba(237,237,237,0.82)",
+          fontSize: 13,
+          fontWeight: "500",
+          flexShrink: 1,
+          numberOfLines: 1,
+        }}
       >
-        {props.value}
+        {props.label}
       </Text>
+      <If when={props.trailing !== undefined}>
+        <Text style={{ color: "#8f8f95", fontSize: 12, fontWeight: "500", flexShrink: 0 }}>
+          {props.trailing}
+        </Text>
+      </If>
     </View>
   );
 }

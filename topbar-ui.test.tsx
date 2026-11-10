@@ -120,7 +120,9 @@ test("the panel controls at the header's right end", async () => {
   await app.press("id:header-toggle-thread-details");
   await app.wait(600);
   expect(app.shows("id:thread-details-card")).toBe(true);
-  expect(app.shows("text:Workspace")).toBe(true);
+  expect(app.shows("id:details-checkout")).toBe(true);
+  expect(app.shows("id:details-branch")).toBe(true);
+  expect(app.shows("id:details-model")).toBe(true);
   await app.screenshot("shots/tb-8-details.png");
 
   /* Over a transcript the card floats above the messages and still stops above the
