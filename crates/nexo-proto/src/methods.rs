@@ -1,0 +1,261 @@
+//! The method table. Names are wire format.
+//!
+//! A method name is namespaced so a client can route on the prefix, and the list
+//! is a single source of truth: the daemon dispatches over it, the generated
+//! TypeScript repeats it, and a test fails if the two drift.
+
+use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
+use std::str::FromStr;
+
+/// Every method protocol 1 accepts.
+///
+/// The wire name is the dotted one from [`Method::as_str`], spelled out once. A
+/// derived `serde` rename would give a second spelling (`piSend`), and the two
+/// would drift the first time a name changed — so the impls below go through
+/// `as_str` and `FromStr`, which the dispatch and the generated TypeScript use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Method {
+    PiSend,
+    PiSteer,
+    PiFollowUp,
+    PiQueueSteer,
+    PiClearQueue,
+    PiAbort,
+    PiNewSession,
+    PiSwitchSession,
+    PiSetSessionName,
+    PiSetModel,
+    PiAvailableModels,
+    PiSetThinkingLevel,
+    PiAvailableThinkingLevels,
+    PiRefreshState,
+    PiGetMessages,
+    ThreadsList,
+    ThreadsCreate,
+    ThreadsRename,
+    ThreadsSettle,
+    ThreadsUnsettle,
+    ThreadsArchive,
+    ThreadsMessages,
+    WorkspaceProbe,
+    WorkspaceBranches,
+    WorkspaceCreateWorktree,
+    WorkspaceRemoveWorktree,
+    SubscribeShell,
+    SubscribeThread,
+    SubscribeCancel,
+    EnvironmentInfo,
+    EnvironmentPing,
+}
+
+/// The whole table, in the order it reads in the docs.
+pub const METHODS: [Method; 31] = [
+    Method::PiSend,
+    Method::PiSteer,
+    Method::PiFollowUp,
+    Method::PiQueueSteer,
+    Method::PiClearQueue,
+    Method::PiAbort,
+    Method::PiNewSession,
+    Method::PiSwitchSession,
+    Method::PiSetSessionName,
+    Method::PiSetModel,
+    Method::PiAvailableModels,
+    Method::PiSetThinkingLevel,
+    Method::PiAvailableThinkingLevels,
+    Method::PiRefreshState,
+    Method::PiGetMessages,
+    Method::ThreadsList,
+    Method::ThreadsCreate,
+    Method::ThreadsRename,
+    Method::ThreadsSettle,
+    Method::ThreadsUnsettle,
+    Method::ThreadsArchive,
+    Method::ThreadsMessages,
+    Method::WorkspaceProbe,
+    Method::WorkspaceBranches,
+    Method::WorkspaceCreateWorktree,
+    Method::WorkspaceRemoveWorktree,
+    Method::SubscribeShell,
+    Method::SubscribeThread,
+    Method::SubscribeCancel,
+    Method::EnvironmentInfo,
+    Method::EnvironmentPing,
+];
+
+impl Method {
+    /// The name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Method::PiSend => "pi.send",
+            Method::PiSteer => "pi.steer",
+            Method::PiFollowUp => "pi.followUp",
+            Method::PiQueueSteer => "pi.queueSteer",
+            Method::PiClearQueue => "pi.clearQueue",
+            Method::PiAbort => "pi.abort",
+            Method::PiNewSession => "pi.newSession",
+            Method::PiSwitchSession => "pi.switchSession",
+            Method::PiSetSessionName => "pi.setSessionName",
+            Method::PiSetModel => "pi.setModel",
+            Method::PiAvailableModels => "pi.availableModels",
+            Method::PiSetThinkingLevel => "pi.setThinkingLevel",
+            Method::PiAvailableThinkingLevels => "pi.availableThinkingLevels",
+            Method::PiRefreshState => "pi.refreshState",
+            Method::PiGetMessages => "pi.getMessages",
+            Method::ThreadsList => "threads.list",
+            Method::ThreadsCreate => "threads.create",
+            Method::ThreadsRename => "threads.rename",
+            Method::ThreadsSettle => "threads.settle",
+            Method::ThreadsUnsettle => "threads.unsettle",
+            Method::ThreadsArchive => "threads.archive",
+            Method::ThreadsMessages => "threads.messages",
+            Method::WorkspaceProbe => "workspace.probe",
+            Method::WorkspaceBranches => "workspace.branches",
+            Method::WorkspaceCreateWorktree => "workspace.createWorktree",
+            Method::WorkspaceRemoveWorktree => "workspace.removeWorktree",
+            Method::SubscribeShell => "subscribe.shell",
+            Method::SubscribeThread => "subscribe.thread",
+            Method::SubscribeCancel => "subscribe.cancel",
+            Method::EnvironmentInfo => "environment.info",
+            Method::EnvironmentPing => "environment.ping",
+        }
+    }
+
+    /// Whether the method changes state, and so needs a `commandId` and a receipt.
+    /// A read is replayed freely; a write is not.
+    pub fn is_action(self) -> bool {
+        !matches!(
+            self,
+            Method::ThreadsList
+                | Method::ThreadsMessages
+                | Method::PiAvailableModels
+                | Method::PiAvailableThinkingLevels
+                | Method::PiGetMessages
+                | Method::WorkspaceProbe
+                | Method::WorkspaceBranches
+                | Method::EnvironmentInfo
+                | Method::EnvironmentPing
+                | Method::SubscribeShell
+                | Method::SubscribeThread
+                | Method::SubscribeCancel
+        )
+    }
+}
+
+impl fmt::Display for Method {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for Method {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Method {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        name.parse()
+            .map_err(|error: UnknownMethodName| de::Error::custom(error.to_string()))
+    }
+}
+
+impl FromStr for Method {
+    type Err = UnknownMethodName;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        METHODS
+            .into_iter()
+            .find(|method| method.as_str() == name)
+            .ok_or(UnknownMethodName {
+                name: name.to_owned(),
+            })
+    }
+}
+
+/// A method name this protocol version does not have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownMethodName {
+    pub name: String,
+}
+
+impl fmt::Display for UnknownMethodName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "no method named `{}` in protocol 1", self.name)
+    }
+}
+
+/// The names, for the generated TypeScript and for a client that wants to check
+/// support without a round trip.
+pub fn method_names() -> Vec<&'static str> {
+    METHODS.iter().map(|method| method.as_str()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_method_round_trips_through_its_wire_name() {
+        for method in METHODS {
+            let text = serde_json::to_string(&method).unwrap();
+            assert_eq!(
+                text,
+                format!("\"{}\"", method.as_str()),
+                "{method} did not serialize as its wire name"
+            );
+            assert_eq!(
+                serde_json::from_str::<Method>(&text).unwrap(),
+                method,
+                "{method} did not round trip"
+            );
+            assert_eq!(Method::from_str(method.as_str()).unwrap(), method);
+        }
+    }
+
+    #[test]
+    fn the_table_has_no_duplicates_and_reads_by_namespace() {
+        let names = method_names();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), names.len(), "a method name appears twice");
+        assert_eq!(names.len(), METHODS.len());
+
+        for name in &names {
+            let (namespace, _) = name.split_once('.').unwrap_or_else(|| {
+                panic!("method {name} is not namespaced");
+            });
+            assert!(
+                matches!(
+                    namespace,
+                    "pi" | "threads" | "workspace" | "subscribe" | "environment"
+                ),
+                "unexpected namespace in {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_name_is_refused_rather_than_guessed() {
+        assert_eq!(
+            Method::from_str("pi.sends").unwrap_err(),
+            UnknownMethodName {
+                name: "pi.sends".to_owned()
+            }
+        );
+        // The old flat name must not silently map onto the new one.
+        assert!(Method::from_str("send").is_err());
+    }
+
+    #[test]
+    fn reads_are_replayable_and_writes_are_not() {
+        assert!(!Method::ThreadsList.is_action());
+        assert!(!Method::SubscribeThread.is_action());
+        assert!(Method::PiSend.is_action());
+        assert!(Method::WorkspaceCreateWorktree.is_action());
+    }
+}

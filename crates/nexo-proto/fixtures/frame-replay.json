@@ -1,0 +1,102 @@
+{
+  "kind": "replay",
+  "replay": {
+    "events": [
+      {
+        "atMs": 1700000001000,
+        "body": {
+          "kind": "runtimeUpsert",
+          "runtime": {
+            "epoch": "4211-1700000000000",
+            "id": "rt-1",
+            "lastError": null,
+            "startedAtMs": 1700000000000,
+            "state": "running",
+            "threadId": "t-1"
+          }
+        },
+        "commandId": null,
+        "epoch": "4211-1700000000000",
+        "epochSeq": 1,
+        "seq": 10,
+        "threadId": "t-1"
+      },
+      {
+        "atMs": 1700000001100,
+        "body": {
+          "kind": "messageUpsert",
+          "message": {
+            "atMs": 1700000001200,
+            "content": [
+              {
+                "text": "Listing",
+                "type": "text"
+              }
+            ],
+            "id": "m-2",
+            "intent": null,
+            "role": "assistant",
+            "runId": "run-1",
+            "stopReason": null,
+            "thinking": [
+              "The user wants a listing; one shell call is enough."
+            ],
+            "threadId": "t-1",
+            "throughSeq": 11
+          }
+        },
+        "commandId": null,
+        "epoch": "4211-1700000000000",
+        "epochSeq": 2,
+        "seq": 11,
+        "threadId": "t-1"
+      },
+      {
+        "atMs": 1700000001200,
+        "body": {
+          "kind": "messageUpsert",
+          "message": {
+            "atMs": 1700000001200,
+            "content": [
+              {
+                "thinking": "The user wants a listing; one shell call is enough.",
+                "type": "thinking"
+              },
+              {
+                "text": "Listing them now.",
+                "type": "text"
+              },
+              {
+                "arguments": {
+                  "command": "ls"
+                },
+                "id": "toolu_01AbCdEf",
+                "name": "bash",
+                "type": "toolCall"
+              }
+            ],
+            "id": "m-2",
+            "intent": null,
+            "role": "assistant",
+            "runId": "run-1",
+            "stopReason": "toolUse",
+            "thinking": [
+              "The user wants a listing; one shell call is enough."
+            ],
+            "threadId": "t-1",
+            "throughSeq": 12
+          }
+        },
+        "commandId": null,
+        "epoch": "4211-1700000000000",
+        "epochSeq": 3,
+        "seq": 12,
+        "threadId": "t-1"
+      }
+    ],
+    "fromSeq": 10,
+    "subscriptionId": "s-thread-1",
+    "throughSeq": 12,
+    "truncated": false
+  }
+}

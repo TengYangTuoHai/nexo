@@ -1,0 +1,14 @@
+{
+  "arguments": {
+    "command": "ls"
+  },
+  "endedAtMs": 1700000002600,
+  "id": "toolu_01AbCdEf",
+  "messageId": "m-2",
+  "name": "bash",
+  "output": "AGENTS.md\nApp.tsx\nCargo.toml\nREADME.md\nsrc\n",
+  "startedAtMs": 1700000001300,
+  "state": "done",
+  "threadId": "t-1",
+  "throughSeq": 12
+}

@@ -1,0 +1,11 @@
+{
+  "atMs": 0,
+  "body": {
+    "kind": "mindRead"
+  },
+  "commandId": null,
+  "epoch": null,
+  "epochSeq": null,
+  "seq": 1,
+  "threadId": "t-1"
+}

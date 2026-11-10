@@ -1,0 +1,10 @@
+{
+  "kind": "resyncRequired",
+  "resyncRequired": {
+    "newestSeq": 12,
+    "oldestSeq": 1,
+    "reason": "replayTooLarge",
+    "storeId": "store-7f3a2c",
+    "subscriptionId": "s-thread-1"
+  }
+}

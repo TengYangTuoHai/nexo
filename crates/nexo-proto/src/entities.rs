@@ -1,0 +1,339 @@
+//! The entities the daemon owns, and the identity each one carries.
+//!
+//! Every row the GUI shows comes from here, and every one of them is addressed by
+//! an id that outlives the process that made it. That is the difference from the
+//! current app, where a Pi process's own `seq`/`epoch` pair and a message's index
+//! in an array are what the UI ends up keying on: a restart changes both, so a
+//! reconnect cannot tell "the same message, updated" from "a different message".
+//!
+//! Who mints what, and how long it stays valid:
+//!
+//! | Identity | Minted by | Stable across |
+//! |---|---|---|
+//! | `ProjectId` | daemon, from the checkout path | daemon restarts, GUI restarts |
+//! | `ThreadId` | daemon, when a thread is created | everything; it is the row's primary key |
+//! | `RuntimeId` | daemon, per Pi process generation | **not** a Pi restart — a new process is a new runtime |
+//! | `EpochId` | daemon, naming one Pi process generation | not a restart; it is how a raw Pi event is traced |
+//! | `MessageId` | daemon, when a message first appears | restarts, as long as the transcript is the same |
+//! | `CallId` | Pi's own tool-call id, kept verbatim | restarts: Pi stores it in the session |
+//! | `QueueItemId` | daemon, per queued prompt | a queue rewrite that keeps the same text |
+//! | `CommandId` | the GUI, one per user action | reconnects: it is the idempotency key |
+//! | `SubscriptionId` | the GUI, one per open subscription | the subscription it opened |
+//! | `StoreId` | daemon, once per state directory | daemon restarts: it names the store, not the process |
+//!
+//! Timestamps are Unix milliseconds (`i64`) everywhere, named `…AtMs`. The current
+//! GUI mixes ISO strings and milliseconds; the protocol has one unit so a page of
+//! history and a live event can be compared without parsing.
+
+use crate::seq::Seq;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ts_rs::TS;
+
+pub type ProjectId = String;
+pub type ThreadId = String;
+pub type RuntimeId = String;
+/// Names one Pi process generation. Raw Pi events keep it so a transcript row can
+/// be traced back to the process that produced it, but no client keys on it.
+pub type EpochId = String;
+pub type MessageId = String;
+/// Pi's own tool-call id, used verbatim so a call read back from a session file is
+/// recognisably the same call.
+pub type CallId = String;
+pub type QueueItemId = String;
+pub type CommandId = String;
+pub type SubscriptionId = String;
+pub type RunId = String;
+pub type StoreId = String;
+
+/// A checkout the user works in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: ProjectId,
+    /// The checkout itself. A thread may run in a worktree of it instead.
+    pub path: String,
+    pub label: String,
+}
+
+/// How far a run has got. The words are the current app's, so a thread row reads
+/// the same after the move as it does now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum RunStatus {
+    Preparing,
+    Queued,
+    Starting,
+    Running,
+    Waiting,
+    Completed,
+    Interrupted,
+    Failed,
+    Cancelled,
+    RolledBack,
+}
+
+/// How a user prompt reached the agent, in T3 Code's words (`inputIntent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PromptIntent {
+    TurnStart,
+    QueuedTurn,
+    Steer,
+    PromotedQueuedToSteer,
+}
+
+/// One sidebar row: what the list needs, nothing the transcript needs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadShell {
+    pub id: ThreadId,
+    pub project_id: ProjectId,
+    pub title: String,
+    pub branch: Option<String>,
+    /// The managed worktree this thread runs in; `null` for the project's own checkout.
+    pub worktree_path: Option<String>,
+    /// Pi's own session, so a runtime can resume this thread's transcript.
+    pub session_file: Option<String>,
+    pub session_id: Option<String>,
+    pub model: Option<Model>,
+    pub thinking_level: Option<String>,
+    pub status: RunStatus,
+    /// The run the row is currently about, `null` when the thread is idle.
+    pub run: Option<Run>,
+    /// The last message in the transcript, so a page of shells needs no transcript.
+    pub latest_message: Option<LatestMessage>,
+    #[ts(type = "number")]
+    pub message_count: u64,
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
+    #[ts(type = "number")]
+    pub updated_at_ms: i64,
+    #[ts(type = "number | null")]
+    pub settled_at_ms: Option<i64>,
+    #[ts(type = "number | null")]
+    pub pinned_at_ms: Option<i64>,
+    /// The highest event sequence this row already reflects. A client that only
+    /// has shells can ask for what it missed without opening the transcript.
+    pub through_seq: Seq,
+}
+
+/// One run of the agent: the unit a Stop button, a queue promotion and a
+/// "working for 3s" label all refer to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Run {
+    pub id: RunId,
+    pub thread_id: ThreadId,
+    pub status: RunStatus,
+    #[ts(type = "number | null")]
+    pub requested_at_ms: Option<i64>,
+    #[ts(type = "number | null")]
+    pub started_at_ms: Option<i64>,
+    #[ts(type = "number | null")]
+    pub completed_at_ms: Option<i64>,
+    /// Set when the run ended because the runtime went away rather than because
+    /// the agent finished, and the daemon could not tell which.
+    pub outcome_unknown: bool,
+}
+
+/// The transcript preview a shell carries.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LatestMessage {
+    pub id: MessageId,
+    pub role: MessageRole,
+    pub text: String,
+    #[ts(type = "number | null")]
+    pub at_ms: Option<i64>,
+}
+
+/// One of Pi's models, as the session names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Model {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+}
+
+/// A model the daemon can offer, with what it accepts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelChoice {
+    pub model: Model,
+    pub thinking_levels: Vec<String>,
+}
+
+/// The Pi process serving one thread, and whether it is there at all.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Runtime {
+    pub id: RuntimeId,
+    pub thread_id: ThreadId,
+    pub state: RuntimeState,
+    /// The Pi process generation this runtime is, `null` before one has started.
+    pub epoch: Option<EpochId>,
+    #[ts(type = "number | null")]
+    pub started_at_ms: Option<i64>,
+    /// What went wrong, when the runtime refused to start or died. A client shows
+    /// this instead of a spinner that never ends.
+    pub last_error: Option<String>,
+}
+
+/// Where that Pi process is. `gone` is a state, not an absence: after the daemon
+/// restarts, a runtime that was running is reported as `gone` so the GUI can say
+/// so rather than pretending the turn is still going.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum RuntimeState {
+    Absent,
+    Starting,
+    Running,
+    Waiting,
+    Stopping,
+    Gone,
+}
+
+/// One transcript row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub id: MessageId,
+    pub thread_id: ThreadId,
+    pub run_id: Option<RunId>,
+    pub role: MessageRole,
+    /// Pi's own body: either one plain string or a list of blocks. Kept as it
+    /// arrived, because the two forms mean different things to the transcript —
+    /// a thinking block and a tool call are not prose.
+    pub content: MessageContent,
+    /// What the model thought before this row, in order. Pi keeps it inside the
+    /// message, so it survives a reload.
+    pub thinking: Vec<String>,
+    #[ts(type = "number | null")]
+    pub at_ms: Option<i64>,
+    /// Only a user prompt has one; history read back from Pi carries none.
+    pub intent: Option<PromptIntent>,
+    pub stop_reason: Option<String>,
+    /// The highest event sequence that changed this row, so a client can tell an
+    /// update from a duplicate without comparing text.
+    pub through_seq: Seq,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum MessageRole {
+    User,
+    Assistant,
+}
+
+/// Pi's message body, in whichever form it arrived.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+pub enum MessageContent {
+    Text(String),
+    Blocks(Vec<ContentBlock>),
+}
+
+/// One block of a message body. The field names are Pi's, kept as they are so a
+/// transcript read back from a session file maps onto the same shape.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ContentBlock {
+    Text {
+        text: String,
+    },
+    Thinking {
+        thinking: String,
+    },
+    ToolCall {
+        id: CallId,
+        name: String,
+        arguments: Value,
+    },
+    ToolResult {
+        tool_call_id: CallId,
+        tool_name: String,
+        is_error: bool,
+        result: Value,
+    },
+}
+
+/// One tool call, as an entity in its own right: its result arrives later than
+/// the call, and either can be the first thing a reconnecting client needs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Call {
+    pub id: CallId,
+    pub thread_id: ThreadId,
+    pub message_id: MessageId,
+    pub name: String,
+    pub arguments: Option<Value>,
+    pub state: CallState,
+    /// What the tool printed. Kept for the live view; a transcript read back from
+    /// Pi carries the same text in a `toolResult` block instead.
+    pub output: Option<String>,
+    #[ts(type = "number | null")]
+    pub started_at_ms: Option<i64>,
+    #[ts(type = "number | null")]
+    pub ended_at_ms: Option<i64>,
+    pub through_seq: Seq,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum CallState {
+    Running,
+    Done,
+    Failed,
+}
+
+/// What the agent has queued for itself. Pi's queue is a list of plain strings,
+/// so the daemon mints an id per row and keeps it while a rewrite leaves the same
+/// text in the same queue — otherwise a row being edited would jump to another
+/// identity mid-drag.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Queue {
+    pub thread_id: ThreadId,
+    /// Delivered between turns.
+    pub steering: Vec<QueuedPrompt>,
+    /// Delivered after the whole run.
+    pub follow_up: Vec<QueuedPrompt>,
+    pub through_seq: Seq,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedPrompt {
+    pub id: QueueItemId,
+    pub text: String,
+}
+
+/// The daemon's own identity, so a client can tell whether the store behind a
+/// cursor is the one it was reading.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreInfo {
+    pub store_id: StoreId,
+    pub protocol_version: u32,
+    pub daemon_version: String,
+    pub newest_seq: Seq,
+}
+
+impl Message {
+    /// The prose of a message body, whichever form it arrived in.
+    pub fn plain_text(&self) -> String {
+        match &self.content {
+            MessageContent::Text(text) => text.clone(),
+            MessageContent::Blocks(blocks) => blocks
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<&str>>()
+                .join(""),
+        }
+    }
+}

@@ -1,0 +1,11 @@
+{
+  "kind": "subscribe",
+  "subscribe": {
+    "cursor": 9,
+    "scope": {
+      "kind": "thread",
+      "threadId": "t-1"
+    },
+    "subscriptionId": "s-thread-1"
+  }
+}

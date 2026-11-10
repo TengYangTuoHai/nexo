@@ -1,0 +1,14 @@
+{
+  "arguments": {
+    "command": "ls"
+  },
+  "endedAtMs": null,
+  "id": "toolu_01AbCdEf",
+  "messageId": "m-2",
+  "name": "bash",
+  "output": null,
+  "startedAtMs": 1700000001300,
+  "state": "running",
+  "threadId": "t-1",
+  "throughSeq": 11
+}

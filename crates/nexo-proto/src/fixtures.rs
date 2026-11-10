@@ -1,0 +1,764 @@
+//! The fixture set both sides test against.
+//!
+//! These are not toy values: they are the shapes the current app really produces —
+//! a prompt with an intent, an assistant row whose body is a list of blocks with a
+//! thinking block and a tool call in it, a tool call whose result arrives later, a
+//! queue with two rows, a runtime that went away when the daemon restarted. The
+//! same values are written out as JSON files (for Rust to parse as if they came
+//! off a wire) and as a TypeScript module (for the GUI's tests to parse with its
+//! guards), so "the Rust side and the TS side consume the same batch" is a fact a
+//! test enforces rather than a claim.
+//!
+//! Run `cargo run -p nexo-protocol-types` after changing anything here.
+
+use crate::entities::*;
+use crate::envelope::*;
+use crate::error::{Error, ErrorCode, Retry};
+use crate::events::{EventBody, ThreadEvent};
+use crate::methods::Method;
+use crate::pages::{ThreadPage, TranscriptPage};
+use crate::receipt::{CommandReceipt, ReceiptState};
+use crate::seq::Seq;
+use crate::subscribe::*;
+use serde_json::{Value, json};
+
+pub const STORE_ID: &str = "store-7f3a2c";
+pub const DAEMON_VERSION: &str = "0.1.0";
+pub const AT: i64 = 1_700_000_000_000;
+
+fn seq(value: u64) -> Seq {
+    Seq::new(value).expect("a fixture sequence is inside the safe range")
+}
+
+/* ------------------------------------------------------------- identities ---- */
+
+pub fn project() -> Project {
+    Project {
+        id: "p-1".to_owned(),
+        path: "/Volumes/T7-1T/dev/code/nexo-nsh".to_owned(),
+        label: "nexo-nsh".to_owned(),
+    }
+}
+
+pub fn thread_shell() -> ThreadShell {
+    ThreadShell {
+        id: "t-1".to_owned(),
+        project_id: "p-1".to_owned(),
+        title: "List the files in this folder".to_owned(),
+        branch: Some("main".to_owned()),
+        worktree_path: None,
+        session_file: Some(
+            "/Users/dev/.pi/agent/sessions/nexo-nsh/2026-11-10/session-1.jsonl".to_owned(),
+        ),
+        session_id: Some("session-1".to_owned()),
+        model: Some(Model {
+            provider: "codex".to_owned(),
+            id: "gpt-6-luna".to_owned(),
+            name: "GPT-6-Luna".to_owned(),
+        }),
+        thinking_level: Some("high".to_owned()),
+        status: RunStatus::Running,
+        run: Some(Run {
+            id: "run-1".to_owned(),
+            thread_id: "t-1".to_owned(),
+            status: RunStatus::Running,
+            requested_at_ms: Some(AT),
+            started_at_ms: Some(AT + 400),
+            completed_at_ms: None,
+            outcome_unknown: false,
+        }),
+        latest_message: Some(LatestMessage {
+            id: "m-2".to_owned(),
+            role: MessageRole::Assistant,
+            text: "Listing them now.".to_owned(),
+            at_ms: Some(AT + 1_200),
+        }),
+        message_count: 2,
+        created_at_ms: AT - 60_000,
+        updated_at_ms: AT + 1_200,
+        settled_at_ms: None,
+        pinned_at_ms: None,
+        through_seq: seq(12),
+    }
+}
+
+/// A second row, in a managed worktree, so a page is never a single shape.
+pub fn thread_shell_worktree() -> ThreadShell {
+    ThreadShell {
+        id: "t-2".to_owned(),
+        project_id: "p-1".to_owned(),
+        title: "Add the daemon transport".to_owned(),
+        branch: Some("daemon/transport".to_owned()),
+        worktree_path: Some(
+            "/Users/dev/.nexo/worktrees/nexo-nsh/daemon-transport-0a1b2c3d4e5f6071".to_owned(),
+        ),
+        session_file: None,
+        session_id: None,
+        model: None,
+        thinking_level: None,
+        status: RunStatus::Interrupted,
+        run: Some(Run {
+            id: "run-2".to_owned(),
+            thread_id: "t-2".to_owned(),
+            status: RunStatus::Interrupted,
+            requested_at_ms: Some(AT - 90_000),
+            started_at_ms: Some(AT - 88_000),
+            completed_at_ms: Some(AT - 30_000),
+            outcome_unknown: true,
+        }),
+        latest_message: None,
+        message_count: 0,
+        created_at_ms: AT - 120_000,
+        updated_at_ms: AT - 30_000,
+        settled_at_ms: Some(AT - 30_000),
+        pinned_at_ms: None,
+        through_seq: seq(4),
+    }
+}
+
+pub fn runtime_running() -> Runtime {
+    Runtime {
+        id: "rt-1".to_owned(),
+        thread_id: "t-1".to_owned(),
+        state: RuntimeState::Running,
+        epoch: Some("4211-1700000000000".to_owned()),
+        started_at_ms: Some(AT),
+        last_error: None,
+    }
+}
+
+/// The runtime that is no longer there, with the reason a user can read.
+pub fn runtime_gone() -> Runtime {
+    Runtime {
+        id: "rt-2".to_owned(),
+        thread_id: "t-2".to_owned(),
+        state: RuntimeState::Gone,
+        epoch: Some("3120-1699999900000".to_owned()),
+        started_at_ms: Some(AT - 90_000),
+        last_error: Some("the daemon restarted; the Pi process did not survive it".to_owned()),
+    }
+}
+
+/* -------------------------------------------------------------- transcript ---- */
+
+/// A prompt: Pi's body is one plain string.
+pub fn message_user_plain() -> Message {
+    Message {
+        id: "m-1".to_owned(),
+        thread_id: "t-1".to_owned(),
+        run_id: Some("run-1".to_owned()),
+        role: MessageRole::User,
+        content: MessageContent::Text("List the files in this folder, then stop.".to_owned()),
+        thinking: vec![],
+        at_ms: Some(AT),
+        intent: Some(PromptIntent::TurnStart),
+        stop_reason: None,
+        through_seq: seq(10),
+    }
+}
+
+/// An assistant row: Pi's body is a list of blocks, with a tool call inside it.
+pub fn message_assistant_blocks() -> Message {
+    Message {
+        id: "m-2".to_owned(),
+        thread_id: "t-1".to_owned(),
+        run_id: Some("run-1".to_owned()),
+        role: MessageRole::Assistant,
+        content: MessageContent::Blocks(vec![
+            ContentBlock::Thinking {
+                thinking: "The user wants a listing; one shell call is enough.".to_owned(),
+            },
+            ContentBlock::Text {
+                text: "Listing them now.".to_owned(),
+            },
+            ContentBlock::ToolCall {
+                id: "toolu_01AbCdEf".to_owned(),
+                name: "bash".to_owned(),
+                arguments: json!({ "command": "ls" }),
+            },
+        ]),
+        thinking: vec!["The user wants a listing; one shell call is enough.".to_owned()],
+        at_ms: Some(AT + 1_200),
+        intent: None,
+        stop_reason: Some("toolUse".to_owned()),
+        through_seq: seq(12),
+    }
+}
+
+/// A streaming assistant row, mid-sentence: the same id, more text, a later seq.
+pub fn message_assistant_streaming() -> Message {
+    let mut message = message_assistant_blocks();
+    message.content = MessageContent::Blocks(vec![ContentBlock::Text {
+        text: "Listing".to_owned(),
+    }]);
+    message.stop_reason = None;
+    message.through_seq = seq(11);
+    message
+}
+
+/// A tool result as Pi's transcript carries it: a block inside the message that
+/// follows the call, not a separate row.
+pub fn message_tool_result() -> Message {
+    Message {
+        id: "m-3".to_owned(),
+        content: MessageContent::Blocks(vec![ContentBlock::ToolResult {
+            tool_call_id: "toolu_01AbCdEf".to_owned(),
+            tool_name: "bash".to_owned(),
+            is_error: false,
+            result: json!("AGENTS.md\nApp.tsx\nCargo.toml\nREADME.md\nsrc\n"),
+        }]),
+        thinking: vec![],
+        at_ms: Some(AT + 2_600),
+        stop_reason: Some("toolUse".to_owned()),
+        through_seq: seq(13),
+        ..message_assistant_blocks()
+    }
+}
+
+pub fn call_running() -> Call {
+    Call {
+        id: "toolu_01AbCdEf".to_owned(),
+        thread_id: "t-1".to_owned(),
+        message_id: "m-2".to_owned(),
+        name: "bash".to_owned(),
+        arguments: Some(json!({ "command": "ls" })),
+        state: CallState::Running,
+        output: None,
+        started_at_ms: Some(AT + 1_300),
+        ended_at_ms: None,
+        through_seq: seq(11),
+    }
+}
+
+/// The same call once its result came back — a later `seq` on the same id.
+pub fn call_with_result() -> Call {
+    Call {
+        state: CallState::Done,
+        output: Some("AGENTS.md\nApp.tsx\nCargo.toml\nREADME.md\nsrc\n".to_owned()),
+        ended_at_ms: Some(AT + 2_600),
+        through_seq: seq(12),
+        ..call_running()
+    }
+}
+
+/// A failed call, which the transcript shows as a work row that went wrong.
+pub fn call_failed() -> Call {
+    Call {
+        id: "toolu_02Failed".to_owned(),
+        state: CallState::Failed,
+        output: Some("ls: /nope: No such file or directory".to_owned()),
+        ended_at_ms: Some(AT + 3_000),
+        through_seq: seq(13),
+        ..call_running()
+    }
+}
+
+pub fn queue_two_rows() -> Queue {
+    Queue {
+        thread_id: "t-1".to_owned(),
+        steering: vec![QueuedPrompt {
+            id: "q-1".to_owned(),
+            text: "Also count them.".to_owned(),
+        }],
+        follow_up: vec![QueuedPrompt {
+            id: "q-2".to_owned(),
+            text: "Then write a summary.".to_owned(),
+        }],
+        through_seq: seq(9),
+    }
+}
+
+/// An empty queue is a whole answer, not an absent one.
+pub fn queue_empty() -> Queue {
+    Queue {
+        thread_id: "t-1".to_owned(),
+        steering: vec![],
+        follow_up: vec![],
+        through_seq: seq(14),
+    }
+}
+
+/* ------------------------------------------------------------------ pages ---- */
+
+pub fn transcript_page() -> TranscriptPage {
+    TranscriptPage {
+        thread_id: "t-1".to_owned(),
+        messages: vec![message_user_plain(), message_assistant_blocks()],
+        calls: vec![call_with_result()],
+        next_cursor: Some("t-1;12".to_owned()),
+        through_seq: seq(12),
+        truncated: false,
+        total_messages: 2,
+    }
+}
+
+pub fn transcript_page_empty() -> TranscriptPage {
+    TranscriptPage {
+        thread_id: "t-2".to_owned(),
+        messages: vec![],
+        calls: vec![],
+        next_cursor: None,
+        through_seq: seq(4),
+        truncated: false,
+        total_messages: 0,
+    }
+}
+
+pub fn transcript_page_truncated() -> TranscriptPage {
+    TranscriptPage {
+        next_cursor: Some("t-1;11".to_owned()),
+        messages: vec![message_user_plain()],
+        calls: vec![],
+        through_seq: seq(11),
+        truncated: true,
+        ..transcript_page()
+    }
+}
+
+pub fn thread_page() -> ThreadPage {
+    ThreadPage {
+        items: vec![thread_shell(), thread_shell_worktree()],
+        next_cursor: None,
+        through_seq: seq(12),
+        truncated: false,
+        total: 2,
+    }
+}
+
+/* ----------------------------------------------------------------- events ---- */
+
+fn event(seq_value: u64, body: EventBody) -> ThreadEvent {
+    ThreadEvent {
+        seq: seq(seq_value),
+        epoch: Some("4211-1700000000000".to_owned()),
+        epoch_seq: Some(seq(seq_value - 9)),
+        thread_id: "t-1".to_owned(),
+        at_ms: AT + i64::from(seq_value as u32 * 100),
+        command_id: None,
+        body,
+    }
+}
+
+pub fn event_message_upsert() -> ThreadEvent {
+    event(
+        12,
+        EventBody::MessageUpsert {
+            message: message_assistant_blocks(),
+        },
+    )
+}
+
+pub fn event_message_streaming() -> ThreadEvent {
+    event(
+        11,
+        EventBody::MessageUpsert {
+            message: message_assistant_streaming(),
+        },
+    )
+}
+
+pub fn event_call_upsert() -> ThreadEvent {
+    event(12, EventBody::CallUpsert { call: call_with_result() })
+}
+
+pub fn event_queue_replaced() -> ThreadEvent {
+    event(14, EventBody::QueueReplace { queue: queue_empty() })
+}
+
+pub fn event_runtime_upsert() -> ThreadEvent {
+    event(
+        10,
+        EventBody::RuntimeUpsert {
+            runtime: runtime_running(),
+        },
+    )
+}
+
+/// The event a daemon sends when it comes back to a run it cannot account for.
+pub fn event_interrupted() -> ThreadEvent {
+    ThreadEvent {
+        seq: seq(20),
+        epoch: None,
+        epoch_seq: None,
+        thread_id: "t-2".to_owned(),
+        at_ms: AT + 5_000,
+        command_id: None,
+        body: EventBody::Interrupted {
+            runtime_id: "rt-2".to_owned(),
+            run_id: Some("run-2".to_owned()),
+            reason: "the daemon restarted while this run was going".to_owned(),
+        },
+    }
+}
+
+pub fn event_bridge_error() -> ThreadEvent {
+    event(
+        21,
+        EventBody::BridgeError {
+            message: "Pi returned an invalid RPC record.".to_owned(),
+        },
+    )
+}
+
+/* -------------------------------------------------------------- subscribe ---- */
+
+pub fn snapshot_thread() -> Snapshot {
+    Snapshot {
+        subscription_id: "s-thread-1".to_owned(),
+        scope: Scope::Thread {
+            thread_id: "t-1".to_owned(),
+        },
+        store_id: STORE_ID.to_owned(),
+        through_seq: seq(12),
+        threads: ThreadPage {
+            items: vec![thread_shell()],
+            next_cursor: None,
+            through_seq: seq(12),
+            truncated: false,
+            total: 1,
+        },
+        transcript: Some(transcript_page()),
+        queue: Some(queue_two_rows()),
+        runtime: Some(runtime_running()),
+    }
+}
+
+pub fn snapshot_shell() -> Snapshot {
+    Snapshot {
+        subscription_id: "s-shell-1".to_owned(),
+        scope: Scope::Shell { project_id: None },
+        store_id: STORE_ID.to_owned(),
+        through_seq: seq(12),
+        threads: thread_page(),
+        transcript: None,
+        queue: None,
+        runtime: None,
+    }
+}
+
+pub fn replay_after_cursor() -> Replay {
+    Replay {
+        subscription_id: "s-thread-1".to_owned(),
+        from_seq: seq(10),
+        through_seq: seq(12),
+        events: vec![
+            event_runtime_upsert(),
+            event_message_streaming(),
+            event_message_upsert(),
+        ],
+        truncated: false,
+    }
+}
+
+pub fn replay_truncated() -> Replay {
+    Replay {
+        subscription_id: "s-thread-1".to_owned(),
+        from_seq: seq(5),
+        through_seq: seq(12),
+        events: vec![event_runtime_upsert()],
+        truncated: true,
+    }
+}
+
+pub fn synchronized() -> Synchronized {
+    Synchronized {
+        subscription_id: "s-thread-1".to_owned(),
+        through_seq: seq(12),
+        store_id: STORE_ID.to_owned(),
+    }
+}
+
+pub fn resync_required() -> ResyncRequired {
+    ResyncRequired {
+        subscription_id: "s-thread-1".to_owned(),
+        reason: ResyncReason::ReplayTooLarge,
+        oldest_seq: seq(1),
+        newest_seq: seq(12),
+        store_id: STORE_ID.to_owned(),
+    }
+}
+
+/* ------------------------------------------------------------- envelopes ---- */
+
+pub fn hello() -> Hello {
+    Hello {
+        protocol_version: crate::PROTOCOL_VERSION,
+        client_version: "0.1.0".to_owned(),
+        capabilities: vec!["threadPages".to_owned(), "atomicUpdates".to_owned()],
+    }
+}
+
+pub fn welcome() -> Welcome {
+    Welcome {
+        protocol_version: crate::PROTOCOL_VERSION,
+        store: StoreInfo {
+            store_id: STORE_ID.to_owned(),
+            protocol_version: crate::PROTOCOL_VERSION,
+            daemon_version: DAEMON_VERSION.to_owned(),
+            newest_seq: seq(12),
+        },
+        capabilities: vec![
+            "threadPages".to_owned(),
+            "atomicUpdates".to_owned(),
+            "worktrees".to_owned(),
+        ],
+    }
+}
+
+pub fn request_send() -> Request {
+    Request {
+        command_id: "c-1".to_owned(),
+        method: Method::PiSend,
+        payload: json!({ "threadId": "t-1", "message": "List the files in this folder, then stop." }),
+    }
+}
+
+pub fn response_ok() -> Response {
+    Response::ok(
+        "c-1",
+        json!({ "accepted": true, "commandId": "c-1", "runId": "run-1" }),
+    )
+}
+
+/// A failure a client can act on: the runtime is gone, so the retry needs a new id.
+pub fn response_failure_runtime_gone() -> Response {
+    Response::failed(
+        "c-1",
+        Error::new(
+            ErrorCode::RuntimeGone,
+            "this thread has no running Pi process; start it again before sending",
+            Retry::NewCommand,
+        )
+        .with_details(json!({ "threadId": "t-1", "runtimeState": "gone" })),
+    )
+}
+
+pub fn response_unknown_method() -> Response {
+    Response::failed(
+        "c-9",
+        Error::new(
+            ErrorCode::UnknownMethod,
+            "no method named `pi.sends` in protocol 1",
+            Retry::Never,
+        )
+        .with_details(json!({ "name": "pi.sends", "servedProtocols": [1] })),
+    )
+}
+
+/* -------------------------------------------------------------- receipts ---- */
+
+pub fn receipt_completed() -> CommandReceipt {
+    CommandReceipt {
+        command_id: "c-1".to_owned(),
+        thread_id: Some("t-1".to_owned()),
+        method: Method::PiSend,
+        state: ReceiptState::Completed,
+        response: Some(response_ok()),
+        created_at_ms: AT,
+        updated_at_ms: AT + 200,
+        payload: Some(request_send().payload),
+    }
+}
+
+/// The receipt a daemon writes when it restarts over an action it never saw an
+/// answer to.
+pub fn receipt_unknown() -> CommandReceipt {
+    CommandReceipt {
+        state: ReceiptState::Unknown,
+        response: None,
+        updated_at_ms: AT + 60_000,
+        ..receipt_completed()
+    }
+}
+
+/* ------------------------------------------------------------ the fixture set ---- */
+
+/// Every valid fixture, named the way the JSON files and the TypeScript module
+/// name them.
+pub fn valid() -> Vec<(&'static str, Value)> {
+    fn named<T: serde::Serialize>(value: &T) -> Value {
+        serde_json::to_value(value).expect("a fixture always serializes")
+    }
+    vec![
+        ("hello", named(&hello())),
+        ("welcome", named(&welcome())),
+        ("request-send", named(&request_send())),
+        ("response-ok", named(&response_ok())),
+        ("response-error-runtime-gone", named(&response_failure_runtime_gone())),
+        ("response-error-unknown-method", named(&response_unknown_method())),
+        ("frame-hello", named(&ClientFrame::Hello { hello: hello() })),
+        (
+            "frame-subscribe-thread",
+            named(&ClientFrame::Subscribe {
+                subscribe: Subscribe {
+                    subscription_id: "s-thread-1".to_owned(),
+                    scope: Scope::Thread {
+                        thread_id: "t-1".to_owned(),
+                    },
+                    cursor: Some(seq(9)),
+                },
+            }),
+        ),
+        (
+            "frame-subscribe-shell",
+            named(&ClientFrame::Subscribe {
+                subscribe: Subscribe {
+                    subscription_id: "s-shell-1".to_owned(),
+                    scope: Scope::Shell { project_id: None },
+                    cursor: None,
+                },
+            }),
+        ),
+        (
+            "frame-request",
+            named(&ClientFrame::Request {
+                request: request_send(),
+            }),
+        ),
+        (
+            "frame-welcome",
+            named(&ServerFrame::Welcome { welcome: welcome() }),
+        ),
+        (
+            "frame-response-ok",
+            named(&ServerFrame::Response {
+                response: response_ok(),
+            }),
+        ),
+        (
+            "frame-response-error",
+            named(&ServerFrame::Response {
+                response: response_failure_runtime_gone(),
+            }),
+        ),
+        (
+            "frame-snapshot-thread",
+            named(&ServerFrame::Snapshot {
+                snapshot: snapshot_thread(),
+            }),
+        ),
+        (
+            "frame-snapshot-shell",
+            named(&ServerFrame::Snapshot {
+                snapshot: snapshot_shell(),
+            }),
+        ),
+        (
+            "frame-replay",
+            named(&ServerFrame::Replay {
+                replay: replay_after_cursor(),
+            }),
+        ),
+        (
+            "frame-synchronized",
+            named(&ServerFrame::Synchronized {
+                synchronized: synchronized(),
+            }),
+        ),
+        (
+            "frame-resync-required",
+            named(&ServerFrame::ResyncRequired {
+                resync_required: resync_required(),
+            }),
+        ),
+        (
+            "frame-version-unsupported",
+            named(&ServerFrame::VersionUnsupported {
+                error: Error::version_unsupported(2, &[1], DAEMON_VERSION),
+            }),
+        ),
+        (
+            "frame-event-message-upsert",
+            named(&ServerFrame::Event {
+                event: event_message_upsert(),
+            }),
+        ),
+        (
+            "frame-event-interrupted",
+            named(&ServerFrame::Event {
+                event: event_interrupted(),
+            }),
+        ),
+        (
+            "frame-event-bridge-error",
+            named(&ServerFrame::Event {
+                event: event_bridge_error(),
+            }),
+        ),
+        (
+            "frame-event-queue-empty",
+            named(&ServerFrame::Event {
+                event: event_queue_replaced(),
+            }),
+        ),
+        ("message-string-content", named(&message_user_plain())),
+        ("message-array-content", named(&message_assistant_blocks())),
+        ("message-tool-result", named(&message_tool_result())),
+        ("call-running", named(&call_running())),
+        ("call-result", named(&call_with_result())),
+        ("call-failed", named(&call_failed())),
+        ("queue-two-rows", named(&queue_two_rows())),
+        ("queue-empty", named(&queue_empty())),
+        ("runtime-running", named(&runtime_running())),
+        ("runtime-gone", named(&runtime_gone())),
+        ("thread-shell", named(&thread_shell())),
+        ("thread-shell-worktree", named(&thread_shell_worktree())),
+        ("transcript-page", named(&transcript_page())),
+        ("transcript-page-empty", named(&transcript_page_empty())),
+        ("transcript-page-truncated", named(&transcript_page_truncated())),
+        ("thread-page", named(&thread_page())),
+        ("receipt-completed", named(&receipt_completed())),
+        ("receipt-unknown", named(&receipt_unknown())),
+        ("event-interrupted", named(&event_interrupted())),
+    ]
+}
+
+/// Values a decoder must refuse, each with the reason it is wrong.
+pub fn invalid() -> Vec<(&'static str, &'static str, Value)> {
+    vec![
+        (
+            "seq-past-safe",
+            "a sequence number past 2^53-1",
+            json!({"seq": 9_007_199_254_740_992_u64}),
+        ),
+        ("seq-negative", "a negative sequence number", json!({"seq": -1})),
+        ("seq-fractional", "a fractional sequence number", json!({"seq": 1.5})),
+        (
+            "unknown-frame-kind",
+            "a frame kind this protocol does not define",
+            json!({"kind": "telepathy"}),
+        ),
+        (
+            "unknown-event-kind",
+            "an event kind this protocol does not define",
+            json!({
+                "seq": 1, "epoch": null, "epochSeq": null, "threadId": "t-1",
+                "atMs": 0, "commandId": null, "body": {"kind": "mindRead"},
+            }),
+        ),
+        (
+            "unknown-method-name",
+            "a method name this protocol does not define",
+            json!({"commandId": "c-1", "method": "pi.sends", "payload": {}}),
+        ),
+        (
+            "missing-required-field",
+            "a response with no commandId",
+            json!({"ok": true, "data": null, "error": null}),
+        ),
+        (
+            "unknown-error-code",
+            "an error code a client cannot act on",
+            json!({"code": "MAYBE_LATER", "message": "?", "retry": "never", "details": null}),
+        ),
+        (
+            "message-without-content",
+            "a message row whose body is missing",
+            json!({
+                "id": "m-1", "threadId": "t-1", "runId": null, "role": "user",
+                "thinking": [], "atMs": null, "intent": null, "stopReason": null,
+                "throughSeq": 1,
+            }),
+        ),
+    ]
+}

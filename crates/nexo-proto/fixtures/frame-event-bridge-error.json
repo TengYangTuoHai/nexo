@@ -1,0 +1,15 @@
+{
+  "event": {
+    "atMs": 1700000002100,
+    "body": {
+      "kind": "bridgeError",
+      "message": "Pi returned an invalid RPC record."
+    },
+    "commandId": null,
+    "epoch": "4211-1700000000000",
+    "epochSeq": 12,
+    "seq": 21,
+    "threadId": "t-1"
+  },
+  "kind": "event"
+}

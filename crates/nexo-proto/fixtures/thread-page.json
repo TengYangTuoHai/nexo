@@ -1,0 +1,73 @@
+{
+  "items": [
+    {
+      "branch": "main",
+      "createdAtMs": 1699999940000,
+      "id": "t-1",
+      "latestMessage": {
+        "atMs": 1700000001200,
+        "id": "m-2",
+        "role": "assistant",
+        "text": "Listing them now."
+      },
+      "messageCount": 2,
+      "model": {
+        "id": "gpt-6-luna",
+        "name": "GPT-6-Luna",
+        "provider": "codex"
+      },
+      "pinnedAtMs": null,
+      "projectId": "p-1",
+      "run": {
+        "completedAtMs": null,
+        "id": "run-1",
+        "outcomeUnknown": false,
+        "requestedAtMs": 1700000000000,
+        "startedAtMs": 1700000000400,
+        "status": "running",
+        "threadId": "t-1"
+      },
+      "sessionFile": "/Users/dev/.pi/agent/sessions/nexo-nsh/2026-11-10/session-1.jsonl",
+      "sessionId": "session-1",
+      "settledAtMs": null,
+      "status": "running",
+      "thinkingLevel": "high",
+      "throughSeq": 12,
+      "title": "List the files in this folder",
+      "updatedAtMs": 1700000001200,
+      "worktreePath": null
+    },
+    {
+      "branch": "daemon/transport",
+      "createdAtMs": 1699999880000,
+      "id": "t-2",
+      "latestMessage": null,
+      "messageCount": 0,
+      "model": null,
+      "pinnedAtMs": null,
+      "projectId": "p-1",
+      "run": {
+        "completedAtMs": 1699999970000,
+        "id": "run-2",
+        "outcomeUnknown": true,
+        "requestedAtMs": 1699999910000,
+        "startedAtMs": 1699999912000,
+        "status": "interrupted",
+        "threadId": "t-2"
+      },
+      "sessionFile": null,
+      "sessionId": null,
+      "settledAtMs": 1699999970000,
+      "status": "interrupted",
+      "thinkingLevel": null,
+      "throughSeq": 4,
+      "title": "Add the daemon transport",
+      "updatedAtMs": 1699999970000,
+      "worktreePath": "/Users/dev/.nexo/worktrees/nexo-nsh/daemon-transport-0a1b2c3d4e5f6071"
+    }
+  ],
+  "nextCursor": null,
+  "throughSeq": 12,
+  "total": 2,
+  "truncated": false
+}

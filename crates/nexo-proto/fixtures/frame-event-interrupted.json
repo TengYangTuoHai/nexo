@@ -1,0 +1,17 @@
+{
+  "event": {
+    "atMs": 1700000005000,
+    "body": {
+      "kind": "interrupted",
+      "reason": "the daemon restarted while this run was going",
+      "runId": "run-2",
+      "runtimeId": "rt-2"
+    },
+    "commandId": null,
+    "epoch": null,
+    "epochSeq": null,
+    "seq": 20,
+    "threadId": "t-2"
+  },
+  "kind": "event"
+}

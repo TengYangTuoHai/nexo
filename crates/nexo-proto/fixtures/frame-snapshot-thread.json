@@ -1,0 +1,149 @@
+{
+  "kind": "snapshot",
+  "snapshot": {
+    "queue": {
+      "followUp": [
+        {
+          "id": "q-2",
+          "text": "Then write a summary."
+        }
+      ],
+      "steering": [
+        {
+          "id": "q-1",
+          "text": "Also count them."
+        }
+      ],
+      "threadId": "t-1",
+      "throughSeq": 9
+    },
+    "runtime": {
+      "epoch": "4211-1700000000000",
+      "id": "rt-1",
+      "lastError": null,
+      "startedAtMs": 1700000000000,
+      "state": "running",
+      "threadId": "t-1"
+    },
+    "scope": {
+      "kind": "thread",
+      "threadId": "t-1"
+    },
+    "storeId": "store-7f3a2c",
+    "subscriptionId": "s-thread-1",
+    "threads": {
+      "items": [
+        {
+          "branch": "main",
+          "createdAtMs": 1699999940000,
+          "id": "t-1",
+          "latestMessage": {
+            "atMs": 1700000001200,
+            "id": "m-2",
+            "role": "assistant",
+            "text": "Listing them now."
+          },
+          "messageCount": 2,
+          "model": {
+            "id": "gpt-6-luna",
+            "name": "GPT-6-Luna",
+            "provider": "codex"
+          },
+          "pinnedAtMs": null,
+          "projectId": "p-1",
+          "run": {
+            "completedAtMs": null,
+            "id": "run-1",
+            "outcomeUnknown": false,
+            "requestedAtMs": 1700000000000,
+            "startedAtMs": 1700000000400,
+            "status": "running",
+            "threadId": "t-1"
+          },
+          "sessionFile": "/Users/dev/.pi/agent/sessions/nexo-nsh/2026-11-10/session-1.jsonl",
+          "sessionId": "session-1",
+          "settledAtMs": null,
+          "status": "running",
+          "thinkingLevel": "high",
+          "throughSeq": 12,
+          "title": "List the files in this folder",
+          "updatedAtMs": 1700000001200,
+          "worktreePath": null
+        }
+      ],
+      "nextCursor": null,
+      "throughSeq": 12,
+      "total": 1,
+      "truncated": false
+    },
+    "throughSeq": 12,
+    "transcript": {
+      "calls": [
+        {
+          "arguments": {
+            "command": "ls"
+          },
+          "endedAtMs": 1700000002600,
+          "id": "toolu_01AbCdEf",
+          "messageId": "m-2",
+          "name": "bash",
+          "output": "AGENTS.md\nApp.tsx\nCargo.toml\nREADME.md\nsrc\n",
+          "startedAtMs": 1700000001300,
+          "state": "done",
+          "threadId": "t-1",
+          "throughSeq": 12
+        }
+      ],
+      "messages": [
+        {
+          "atMs": 1700000000000,
+          "content": "List the files in this folder, then stop.",
+          "id": "m-1",
+          "intent": "turnStart",
+          "role": "user",
+          "runId": "run-1",
+          "stopReason": null,
+          "thinking": [],
+          "threadId": "t-1",
+          "throughSeq": 10
+        },
+        {
+          "atMs": 1700000001200,
+          "content": [
+            {
+              "thinking": "The user wants a listing; one shell call is enough.",
+              "type": "thinking"
+            },
+            {
+              "text": "Listing them now.",
+              "type": "text"
+            },
+            {
+              "arguments": {
+                "command": "ls"
+              },
+              "id": "toolu_01AbCdEf",
+              "name": "bash",
+              "type": "toolCall"
+            }
+          ],
+          "id": "m-2",
+          "intent": null,
+          "role": "assistant",
+          "runId": "run-1",
+          "stopReason": "toolUse",
+          "thinking": [
+            "The user wants a listing; one shell call is enough."
+          ],
+          "threadId": "t-1",
+          "throughSeq": 12
+        }
+      ],
+      "nextCursor": "t-1;12",
+      "threadId": "t-1",
+      "throughSeq": 12,
+      "totalMessages": 2,
+      "truncated": false
+    }
+  }
+}

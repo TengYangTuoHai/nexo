@@ -1,0 +1,14 @@
+{
+  "commandId": "c-1",
+  "data": null,
+  "error": {
+    "code": "RUNTIME_GONE",
+    "details": {
+      "runtimeState": "gone",
+      "threadId": "t-1"
+    },
+    "message": "this thread has no running Pi process; start it again before sending",
+    "retry": "newCommand"
+  },
+  "ok": false
+}

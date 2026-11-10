@@ -1,0 +1,45 @@
+{
+  "event": {
+    "atMs": 1700000001200,
+    "body": {
+      "kind": "messageUpsert",
+      "message": {
+        "atMs": 1700000001200,
+        "content": [
+          {
+            "thinking": "The user wants a listing; one shell call is enough.",
+            "type": "thinking"
+          },
+          {
+            "text": "Listing them now.",
+            "type": "text"
+          },
+          {
+            "arguments": {
+              "command": "ls"
+            },
+            "id": "toolu_01AbCdEf",
+            "name": "bash",
+            "type": "toolCall"
+          }
+        ],
+        "id": "m-2",
+        "intent": null,
+        "role": "assistant",
+        "runId": "run-1",
+        "stopReason": "toolUse",
+        "thinking": [
+          "The user wants a listing; one shell call is enough."
+        ],
+        "threadId": "t-1",
+        "throughSeq": 12
+      }
+    },
+    "commandId": null,
+    "epoch": "4211-1700000000000",
+    "epochSeq": 3,
+    "seq": 12,
+    "threadId": "t-1"
+  },
+  "kind": "event"
+}

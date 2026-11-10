@@ -1,0 +1,728 @@
+// The client's side of the protocol: read a frame, and either get a typed value
+// or a refusal that says where the value went wrong.
+//
+// The generated `protocol.ts` types are compile-time only — a WebSocket hands over
+// text, and a daemon on another version can send anything. So every value crossing
+// the boundary is checked here before the UI sees it. The checks are deliberately
+// strict: a missing key, a sequence outside the safe integer range, or a kind this
+// client does not know is a refusal, never a silent `undefined`. A client that
+// guessed would render a thread that does not exist.
+//
+// A refusal carries a code and a path (`snapshot.transcript.messages[1].content`),
+// because the UI's only sane response is "this connection is not usable" and the
+// log has to say which value said so.
+
+import type {
+  Call,
+  CallState,
+  ClientFrame,
+  CommandReceipt,
+  ContentBlock,
+  Error as ProtocolErrorBody,
+  ErrorCode,
+  EventBody,
+  Hello,
+  JsonValue,
+  LatestMessage,
+  Message,
+  MessageContent,
+  MessageRole,
+  Method,
+  Model,
+  PromptIntent,
+  Queue,
+  QueuedPrompt,
+  ReceiptState,
+  Request,
+  Response,
+  Retry,
+  Run,
+  RunStatus,
+  Runtime,
+  RuntimeState,
+  Scope,
+  ServerFrame,
+  Synchronized,
+  ResyncReason,
+  ResyncRequired,
+  Replay,
+  Snapshot,
+  StoreInfo,
+  Subscribe,
+  ThreadEvent,
+  ThreadPage,
+  ThreadShell,
+  TranscriptPage,
+  Welcome,
+} from "./protocol";
+
+/** The method table, as the wire spells it. Kept here so a decode can refuse a
+ * name it was never told about without importing the generated constant. */
+export const METHODS: readonly Method[] = [
+  "pi.send",
+  "pi.steer",
+  "pi.followUp",
+  "pi.queueSteer",
+  "pi.clearQueue",
+  "pi.abort",
+  "pi.newSession",
+  "pi.switchSession",
+  "pi.setSessionName",
+  "pi.setModel",
+  "pi.availableModels",
+  "pi.setThinkingLevel",
+  "pi.availableThinkingLevels",
+  "pi.refreshState",
+  "pi.getMessages",
+  "threads.list",
+  "threads.create",
+  "threads.rename",
+  "threads.settle",
+  "threads.unsettle",
+  "threads.archive",
+  "threads.messages",
+  "workspace.probe",
+  "workspace.branches",
+  "workspace.createWorktree",
+  "workspace.removeWorktree",
+  "subscribe.shell",
+  "subscribe.thread",
+  "subscribe.cancel",
+  "environment.info",
+  "environment.ping",
+];
+
+/** The largest integer JavaScript represents exactly; a sequence past it is a
+ * protocol error, not a rounding. */
+export const MAX_SAFE_SEQ = 9007199254740991;
+
+export class ProtocolViolation extends Error {
+  constructor(
+    readonly code: ViolationCode,
+    readonly path: string,
+    message: string,
+  ) {
+    super(`${path}: ${message}`);
+    this.name = "ProtocolViolation";
+  }
+}
+
+export type ViolationCode =
+  /** The value is the wrong shape for its kind. */
+  | "PROTOCOL_BAD_VALUE"
+  /** A kind or method this protocol version does not define. */
+  | "PROTOCOL_UNKNOWN_KIND"
+  /** A sequence number JavaScript could not hold exactly. */
+  | "PROTOCOL_SEQ_OUT_OF_RANGE";
+
+function fail(path: string, what: string, code: ViolationCode = "PROTOCOL_BAD_VALUE"): never {
+  throw new ProtocolViolation(code, path, `expected ${what}`);
+}
+
+function record(value: unknown, path: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    fail(path, "an object");
+  }
+  return value as Record<string, unknown>;
+}
+
+/** A key that must be there — `null` allowed, absence not. */
+function field(object: Record<string, unknown>, key: string, path: string): unknown {
+  if (!(key in object)) fail(`${path}.${key}`, "the key to be present");
+  return object[key];
+}
+
+function string(value: unknown, path: string): string {
+  if (typeof value !== "string") fail(path, "a string");
+  return value;
+}
+
+function requiredString(object: Record<string, unknown>, key: string, path: string): string {
+  return string(field(object, key, path), `${path}.${key}`);
+}
+
+function optionalString(object: Record<string, unknown>, key: string, path: string): string | null {
+  const value = field(object, key, path);
+  if (value === null) return null;
+  return string(value, `${path}.${key}`);
+}
+
+function boolean(object: Record<string, unknown>, key: string, path: string): boolean {
+  const value = field(object, key, path);
+  if (typeof value !== "boolean") fail(`${path}.${key}`, "a boolean");
+  return value;
+}
+
+function number(object: Record<string, unknown>, key: string, path: string): number {
+  const value = field(object, key, path);
+  if (typeof value !== "number" || !Number.isFinite(value)) fail(`${path}.${key}`, "a finite number");
+  return value;
+}
+
+function optionalNumber(object: Record<string, unknown>, key: string, path: string): number | null {
+  const value = field(object, key, path);
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value)) fail(`${path}.${key}`, "a finite number");
+  return value;
+}
+
+/** A sequence number: a whole, non-negative integer JavaScript holds exactly. */
+export function sequence(value: unknown, path: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+    fail(path, "an integer JavaScript can hold exactly", "PROTOCOL_SEQ_OUT_OF_RANGE");
+  }
+  if (value < 0 || value > MAX_SAFE_SEQ) {
+    fail(path, `a sequence between 0 and ${MAX_SAFE_SEQ}`, "PROTOCOL_SEQ_OUT_OF_RANGE");
+  }
+  return value;
+}
+
+function optionalSequence(object: Record<string, unknown>, key: string, path: string): number | null {
+  const value = field(object, key, path);
+  if (value === null) return null;
+  return sequence(value, `${path}.${key}`);
+}
+
+function enumValue<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  path: string,
+): T {
+  const text = string(value, path);
+  if (!allowed.includes(text as T)) {
+    fail(path, `one of ${allowed.join(", ")}, got ${JSON.stringify(text)}`, "PROTOCOL_UNKNOWN_KIND");
+  }
+  return text as T;
+}
+
+function list<T>(value: unknown, path: string, item: (value: unknown, path: string) => T): T[] {
+  if (!Array.isArray(value)) fail(path, "an array");
+  return (value as unknown[]).map((entry, index) => item(entry, `${path}[${index}]`));
+}
+
+function optionalList<T>(
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+  item: (value: unknown, path: string) => T,
+): T[] {
+  const value = field(object, key, path);
+  if (!Array.isArray(value)) fail(`${path}.${key}`, "an array");
+  return (value as unknown[]).map((entry, index) => item(entry, `${path}.${key}[${index}]`));
+}
+
+/* ------------------------------------------------------------------ enums ---- */
+
+const RUN_STATUSES = [
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+  "completed",
+  "interrupted",
+  "failed",
+  "cancelled",
+  "rolledBack",
+] as const;
+
+const PROMPT_INTENTS = ["turnStart", "queuedTurn", "steer", "promotedQueuedToSteer"] as const;
+const RUNTIME_STATES = ["absent", "starting", "running", "waiting", "stopping", "gone"] as const;
+const MESSAGE_ROLES = ["user", "assistant"] as const;
+const CALL_STATES = ["running", "done", "failed"] as const;
+const RECEIPT_STATES = ["dispatched", "unknown", "completed", "failed"] as const;
+const RESYNC_REASONS = ["cursorTooOld", "gapTooWide", "replayTooLarge", "storeReplaced"] as const;
+const RETRIES = ["never", "sameCommand", "newCommand"] as const;
+
+const ERROR_CODES = [
+  "BAD_REQUEST",
+  "UNKNOWN_METHOD",
+  "PROTOCOL_VERSION_UNSUPPORTED",
+  "UNAUTHORIZED",
+  "TICKET_EXPIRED",
+  "NOT_FOUND",
+  "CONFLICT",
+  "RUNTIME_GONE",
+  "TIMEOUT",
+  "CANCELLED",
+  "CAPACITY",
+  "RESYNC_REQUIRED",
+  "STORE_MISMATCH",
+  "UNSUPPORTED_CAPABILITY",
+  "INTERNAL",
+] as const;
+
+/* --------------------------------------------------------------- entities ---- */
+
+function checkModel(value: unknown, path: string): Model {
+  const object = record(value, path);
+  return {
+    provider: requiredString(object, "provider", path),
+    id: requiredString(object, "id", path),
+    name: requiredString(object, "name", path),
+  };
+}
+
+function checkRun(value: unknown, path: string): Run {
+  const object = record(value, path);
+  return {
+    id: requiredString(object, "id", path),
+    threadId: requiredString(object, "threadId", path),
+    status: enumValue(field(object, "status", path), RUN_STATUSES, `${path}.status`),
+    requestedAtMs: optionalNumber(object, "requestedAtMs", path),
+    startedAtMs: optionalNumber(object, "startedAtMs", path),
+    completedAtMs: optionalNumber(object, "completedAtMs", path),
+    outcomeUnknown: boolean(object, "outcomeUnknown", path),
+  };
+}
+
+function checkLatestMessage(value: unknown, path: string): LatestMessage {
+  const object = record(value, path);
+  return {
+    id: requiredString(object, "id", path),
+    role: enumValue(field(object, "role", path), MESSAGE_ROLES, `${path}.role`),
+    text: requiredString(object, "text", path),
+    atMs: optionalNumber(object, "atMs", path),
+  };
+}
+
+export function checkThreadShell(value: unknown, path = "value"): ThreadShell {
+  const object = record(value, path);
+  const run = field(object, "run", path);
+  const latest = field(object, "latestMessage", path);
+  const model = field(object, "model", path);
+  return {
+    id: requiredString(object, "id", path),
+    projectId: requiredString(object, "projectId", path),
+    title: requiredString(object, "title", path),
+    branch: optionalString(object, "branch", path),
+    worktreePath: optionalString(object, "worktreePath", path),
+    sessionFile: optionalString(object, "sessionFile", path),
+    sessionId: optionalString(object, "sessionId", path),
+    model: model === null ? null : checkModel(model, `${path}.model`),
+    thinkingLevel: optionalString(object, "thinkingLevel", path),
+    status: enumValue(field(object, "status", path), RUN_STATUSES, `${path}.status`),
+    run: run === null ? null : checkRun(run, `${path}.run`),
+    latestMessage: latest === null ? null : checkLatestMessage(latest, `${path}.latestMessage`),
+    messageCount: number(object, "messageCount", path),
+    createdAtMs: number(object, "createdAtMs", path),
+    updatedAtMs: number(object, "updatedAtMs", path),
+    settledAtMs: optionalNumber(object, "settledAtMs", path),
+    pinnedAtMs: optionalNumber(object, "pinnedAtMs", path),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+  };
+}
+
+export function checkRuntime(value: unknown, path = "value"): Runtime {
+  const object = record(value, path);
+  return {
+    id: requiredString(object, "id", path),
+    threadId: requiredString(object, "threadId", path),
+    state: enumValue(field(object, "state", path), RUNTIME_STATES, `${path}.state`),
+    epoch: optionalString(object, "epoch", path),
+    startedAtMs: optionalNumber(object, "startedAtMs", path),
+    lastError: optionalString(object, "lastError", path),
+  };
+}
+
+/** A block of an assistant row. Pi's own spellings survive: a tool result names
+ * its call `tool_call_id`, because that is what Pi sends and the daemon forwards. */
+export function checkContentBlock(value: unknown, path = "value"): ContentBlock {
+  const object = record(value, path);
+  const type = requiredString(object, "type", path);
+  switch (type) {
+    case "text":
+      return { type: "text", text: requiredString(object, "text", path) };
+    case "thinking":
+      return { type: "thinking", thinking: requiredString(object, "thinking", path) };
+    case "toolCall":
+      return {
+        type: "toolCall",
+        id: requiredString(object, "id", path),
+        name: requiredString(object, "name", path),
+        arguments: field(object, "arguments", path) as JsonValue,
+      };
+    case "toolResult":
+      return {
+        type: "toolResult",
+        tool_call_id: requiredString(object, "tool_call_id", path),
+        tool_name: requiredString(object, "tool_name", path),
+        is_error: boolean(object, "is_error", path),
+        result: field(object, "result", path) as JsonValue,
+      };
+    default:
+      fail(`${path}.type`, `a content block this protocol defines`, "PROTOCOL_UNKNOWN_KIND");
+  }
+}
+
+/** A prompt is one string; an assistant row is a list of blocks. Both are real,
+ * and which one arrives is Pi's choice, not something the client may assume. */
+export function checkMessageContent(value: unknown, path = "value"): MessageContent {
+  if (typeof value === "string") return value;
+  return list(value, path, checkContentBlock);
+}
+
+export function checkMessage(value: unknown, path = "value"): Message {
+  const object = record(value, path);
+  const intent = field(object, "intent", path);
+  return {
+    id: requiredString(object, "id", path),
+    threadId: requiredString(object, "threadId", path),
+    runId: optionalString(object, "runId", path),
+    role: enumValue(field(object, "role", path), MESSAGE_ROLES, `${path}.role`),
+    content: checkMessageContent(field(object, "content", path), `${path}.content`),
+    thinking: optionalList(object, "thinking", path, (entry, entryPath) => string(entry, entryPath)),
+    atMs: optionalNumber(object, "atMs", path),
+    intent:
+      intent === null ? null : enumValue(intent, PROMPT_INTENTS, `${path}.intent`),
+    stopReason: optionalString(object, "stopReason", path),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+  };
+}
+
+export function checkCall(value: unknown, path = "value"): Call {
+  const object = record(value, path);
+  const argumentsValue = field(object, "arguments", path);
+  const output = field(object, "output", path);
+  return {
+    id: requiredString(object, "id", path),
+    threadId: requiredString(object, "threadId", path),
+    messageId: requiredString(object, "messageId", path),
+    name: requiredString(object, "name", path),
+    arguments: (argumentsValue === null ? null : record(argumentsValue, `${path}.arguments`)) as JsonValue | null,
+    state: enumValue(field(object, "state", path), CALL_STATES, `${path}.state`),
+    output: output === null ? null : string(output, `${path}.output`),
+    startedAtMs: optionalNumber(object, "startedAtMs", path),
+    endedAtMs: optionalNumber(object, "endedAtMs", path),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+  };
+}
+
+function checkQueuedPrompt(value: unknown, path: string): QueuedPrompt {
+  const object = record(value, path);
+  return { id: requiredString(object, "id", path), text: requiredString(object, "text", path) };
+}
+
+/** A queue, including the empty one: an absent queue and an empty queue are
+ * different answers, and only one of them is a protocol error. */
+export function checkQueue(value: unknown, path = "value"): Queue {
+  const object = record(value, path);
+  return {
+    threadId: requiredString(object, "threadId", path),
+    steering: optionalList(object, "steering", path, checkQueuedPrompt),
+    followUp: optionalList(object, "followUp", path, checkQueuedPrompt),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+  };
+}
+
+/* ------------------------------------------------------------------ pages ---- */
+
+export function checkTranscriptPage(value: unknown, path = "value"): TranscriptPage {
+  const object = record(value, path);
+  return {
+    threadId: requiredString(object, "threadId", path),
+    messages: optionalList(object, "messages", path, checkMessage),
+    calls: optionalList(object, "calls", path, checkCall),
+    nextCursor: optionalString(object, "nextCursor", path),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    truncated: boolean(object, "truncated", path),
+    totalMessages: number(object, "totalMessages", path),
+  };
+}
+
+export function checkThreadPage(value: unknown, path = "value"): ThreadPage {
+  const object = record(value, path);
+  return {
+    items: optionalList(object, "items", path, checkThreadShell),
+    nextCursor: optionalString(object, "nextCursor", path),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    truncated: boolean(object, "truncated", path),
+    total: number(object, "total", path),
+  };
+}
+
+/* ----------------------------------------------------------------- events ---- */
+
+export function checkEventBody(value: unknown, path = "value"): EventBody {
+  const object = record(value, path);
+  const kind = requiredString(object, "kind", path);
+  switch (kind) {
+    case "threadUpsert":
+      return { kind, thread: checkThreadShell(field(object, "thread", path), `${path}.thread`) };
+    case "runUpsert":
+      return { kind, run: checkRun(field(object, "run", path), `${path}.run`) };
+    case "runtimeUpsert":
+      return { kind, runtime: checkRuntime(field(object, "runtime", path), `${path}.runtime`) };
+    case "messageUpsert":
+      return { kind, message: checkMessage(field(object, "message", path), `${path}.message`) };
+    case "callUpsert":
+      return { kind, call: checkCall(field(object, "call", path), `${path}.call`) };
+    case "queueReplace":
+      return { kind, queue: checkQueue(field(object, "queue", path), `${path}.queue`) };
+    case "messageRemove":
+      return { kind, messageId: requiredString(object, "messageId", path) };
+    case "interrupted":
+      return {
+        kind,
+        runtimeId: requiredString(object, "runtimeId", path),
+        runId: optionalString(object, "runId", path),
+        reason: requiredString(object, "reason", path),
+      };
+    case "bridgeError":
+      return { kind, message: requiredString(object, "message", path) };
+    default:
+      fail(`${path}.kind`, `an event kind this protocol defines`, "PROTOCOL_UNKNOWN_KIND");
+  }
+}
+
+export function checkThreadEvent(value: unknown, path = "value"): ThreadEvent {
+  const object = record(value, path);
+  return {
+    seq: sequence(field(object, "seq", path), `${path}.seq`),
+    epoch: optionalString(object, "epoch", path),
+    epochSeq: optionalSequence(object, "epochSeq", path),
+    threadId: requiredString(object, "threadId", path),
+    atMs: number(object, "atMs", path),
+    commandId: optionalString(object, "commandId", path),
+    body: checkEventBody(field(object, "body", path), `${path}.body`),
+  };
+}
+
+/* ------------------------------------------------------------ subscribe ---- */
+
+export function checkScope(value: unknown, path = "value"): Scope {
+  const object = record(value, path);
+  const kind = requiredString(object, "kind", path);
+  if (kind === "shell") return { kind, projectId: optionalString(object, "projectId", path) };
+  if (kind === "thread") return { kind, threadId: requiredString(object, "threadId", path) };
+  fail(`${path}.kind`, "shell or thread", "PROTOCOL_UNKNOWN_KIND");
+}
+
+function checkStoreInfo(value: unknown, path: string): StoreInfo {
+  const object = record(value, path);
+  return {
+    storeId: requiredString(object, "storeId", path),
+    protocolVersion: number(object, "protocolVersion", path),
+    daemonVersion: requiredString(object, "daemonVersion", path),
+    newestSeq: sequence(field(object, "newestSeq", path), `${path}.newestSeq`),
+  };
+}
+
+function checkSnapshot(value: unknown, path: string): Snapshot {
+  const object = record(value, path);
+  const transcript = field(object, "transcript", path);
+  const queue = field(object, "queue", path);
+  const runtime = field(object, "runtime", path);
+  return {
+    subscriptionId: requiredString(object, "subscriptionId", path),
+    scope: checkScope(field(object, "scope", path), `${path}.scope`),
+    storeId: requiredString(object, "storeId", path),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    threads: checkThreadPage(field(object, "threads", path), `${path}.threads`),
+    transcript: transcript === null ? null : checkTranscriptPage(transcript, `${path}.transcript`),
+    queue: queue === null ? null : checkQueue(queue, `${path}.queue`),
+    runtime: runtime === null ? null : checkRuntime(runtime, `${path}.runtime`),
+  };
+}
+
+function checkReplay(value: unknown, path: string): Replay {
+  const object = record(value, path);
+  return {
+    subscriptionId: requiredString(object, "subscriptionId", path),
+    fromSeq: sequence(field(object, "fromSeq", path), `${path}.fromSeq`),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    events: optionalList(object, "events", path, checkThreadEvent),
+    truncated: boolean(object, "truncated", path),
+  };
+}
+
+function checkSynchronized(value: unknown, path: string): Synchronized {
+  const object = record(value, path);
+  return {
+    subscriptionId: requiredString(object, "subscriptionId", path),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    storeId: requiredString(object, "storeId", path),
+  };
+}
+
+function checkResyncRequired(value: unknown, path: string): ResyncRequired {
+  const object = record(value, path);
+  return {
+    subscriptionId: requiredString(object, "subscriptionId", path),
+    reason: enumValue(
+      field(object, "reason", path),
+      RESYNC_REASONS,
+      `${path}.reason`,
+    ) as ResyncReason,
+    oldestSeq: sequence(field(object, "oldestSeq", path), `${path}.oldestSeq`),
+    newestSeq: sequence(field(object, "newestSeq", path), `${path}.newestSeq`),
+    storeId: requiredString(object, "storeId", path),
+  };
+}
+
+/* -------------------------------------------------------------- envelopes ---- */
+
+export function checkErrorBody(value: unknown, path = "value"): ProtocolErrorBody {
+  const object = record(value, path);
+  return {
+    code: enumValue(field(object, "code", path), ERROR_CODES, `${path}.code`) as ErrorCode,
+    message: requiredString(object, "message", path),
+    retry: enumValue(field(object, "retry", path), RETRIES, `${path}.retry`) as Retry,
+    details: field(object, "details", path) as JsonValue | null,
+  };
+}
+
+export function checkResponse(value: unknown, path = "value"): Response {
+  const object = record(value, path);
+  const ok = boolean(object, "ok", path);
+  const data = field(object, "data", path);
+  const error = field(object, "error", path);
+  if (ok && error !== null) fail(`${path}.error`, "null when ok is true");
+  if (!ok && data !== null) fail(`${path}.data`, "null when ok is false");
+  if (!ok && error === null) fail(`${path}.error`, "an error when ok is false");
+  return {
+    commandId: requiredString(object, "commandId", path),
+    ok,
+    data: data === null ? null : (data as JsonValue),
+    error: error === null ? null : checkErrorBody(error, `${path}.error`),
+  };
+}
+
+function checkMethod(value: unknown, path: string): Method {
+  return enumValue(value, METHODS, path);
+}
+
+function checkHello(value: unknown, path: string): Hello {
+  const object = record(value, path);
+  return {
+    protocolVersion: number(object, "protocolVersion", path),
+    clientVersion: requiredString(object, "clientVersion", path),
+    capabilities: optionalList(object, "capabilities", path, (entry, entryPath) =>
+      string(entry, entryPath),
+    ),
+  };
+}
+
+function checkWelcome(value: unknown, path: string): Welcome {
+  const object = record(value, path);
+  return {
+    protocolVersion: number(object, "protocolVersion", path),
+    store: checkStoreInfo(field(object, "store", path), `${path}.store`),
+    capabilities: optionalList(object, "capabilities", path, (entry, entryPath) =>
+      string(entry, entryPath),
+    ),
+  };
+}
+
+/** One frame off the daemon's side of the socket. */
+export function checkServerFrame(value: unknown, path = "frame"): ServerFrame {
+  const object = record(value, path);
+  const kind = requiredString(object, "kind", path);
+  switch (kind) {
+    case "welcome":
+      return { kind, welcome: checkWelcome(field(object, "welcome", path), `${path}.welcome`) };
+    case "versionUnsupported":
+      return {
+        kind,
+        error: checkErrorBody(field(object, "error", path), `${path}.error`),
+      };
+    case "response":
+      return { kind, response: checkResponse(field(object, "response", path), `${path}.response`) };
+    case "snapshot":
+      return { kind, snapshot: checkSnapshot(field(object, "snapshot", path), `${path}.snapshot`) };
+    case "replay":
+      return { kind, replay: checkReplay(field(object, "replay", path), `${path}.replay`) };
+    case "synchronized":
+      return {
+        kind,
+        synchronized: checkSynchronized(
+          field(object, "synchronized", path),
+          `${path}.synchronized`,
+        ),
+      };
+    case "resyncRequired":
+      return {
+        kind,
+        resyncRequired: checkResyncRequired(
+          field(object, "resyncRequired", path),
+          `${path}.resyncRequired`,
+        ),
+      };
+    case "event":
+      return { kind, event: checkThreadEvent(field(object, "event", path), `${path}.event`) };
+    case "pong":
+      return { kind, atMs: number(object, "atMs", path) };
+    default:
+      fail(`${path}.kind`, `a frame kind this protocol defines`, "PROTOCOL_UNKNOWN_KIND");
+  }
+}
+
+/** One frame the daemon accepts from a client. */
+export function checkClientFrame(value: unknown, path = "frame"): ClientFrame {
+  const object = record(value, path);
+  const kind = requiredString(object, "kind", path);
+  switch (kind) {
+    case "hello":
+      return { kind, hello: checkHello(field(object, "hello", path), `${path}.hello`) };
+    case "request":
+      return {
+        kind,
+        request: checkRequest(field(object, "request", path), `${path}.request`),
+      };
+    case "subscribe":
+      return {
+        kind,
+        subscribe: checkSubscribe(field(object, "subscribe", path), `${path}.subscribe`),
+      };
+    case "unsubscribe":
+      return { kind, subscriptionId: requiredString(object, "subscriptionId", path) };
+    case "ping":
+      return { kind, atMs: number(object, "atMs", path) };
+    default:
+      fail(`${path}.kind`, `a frame kind this protocol defines`, "PROTOCOL_UNKNOWN_KIND");
+  }
+}
+
+export function checkRequest(value: unknown, path = "request"): Request {
+  const object = record(value, path);
+  return {
+    commandId: requiredString(object, "commandId", path),
+    method: checkMethod(field(object, "method", path), `${path}.method`),
+    payload: field(object, "payload", path) as JsonValue,
+  };
+}
+
+export function checkSubscribe(value: unknown, path = "subscribe"): Subscribe {
+  const object = record(value, path);
+  return {
+    subscriptionId: requiredString(object, "subscriptionId", path),
+    scope: checkScope(field(object, "scope", path), `${path}.scope`),
+    cursor: optionalSequence(object, "cursor", path),
+  };
+}
+
+export function checkReceipt(value: unknown, path = "receipt"): CommandReceipt {
+  const object = record(value, path);
+  const response = field(object, "response", path);
+  return {
+    commandId: requiredString(object, "commandId", path),
+    threadId: optionalString(object, "threadId", path),
+    method: checkMethod(field(object, "method", path), `${path}.method`),
+    state: enumValue(field(object, "state", path), RECEIPT_STATES, `${path}.state`) as ReceiptState,
+    response: response === null ? null : checkResponse(response, `${path}.response`),
+    createdAtMs: number(object, "createdAtMs", path),
+    updatedAtMs: number(object, "updatedAtMs", path),
+  };
+}
+
+/** Text off the socket to a frame. A parse failure is reported as a violation, so
+ * the caller has one kind of failure to handle. */
+export function decodeServerFrame(text: string): ServerFrame {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new ProtocolViolation("PROTOCOL_BAD_VALUE", "frame", `not JSON: ${error}`);
+  }
+  return checkServerFrame(parsed);
+}

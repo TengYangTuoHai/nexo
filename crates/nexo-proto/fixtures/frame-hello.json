@@ -1,0 +1,11 @@
+{
+  "hello": {
+    "capabilities": [
+      "threadPages",
+      "atomicUpdates"
+    ],
+    "clientVersion": "0.1.0",
+    "protocolVersion": 1
+  },
+  "kind": "hello"
+}

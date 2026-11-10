@@ -1,0 +1,5 @@
+{
+  "commandId": "c-1",
+  "method": "pi.sends",
+  "payload": {}
+}

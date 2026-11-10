@@ -1,0 +1,13 @@
+{
+  "kind": "response",
+  "response": {
+    "commandId": "c-1",
+    "data": {
+      "accepted": true,
+      "commandId": "c-1",
+      "runId": "run-1"
+    },
+    "error": null,
+    "ok": true
+  }
+}

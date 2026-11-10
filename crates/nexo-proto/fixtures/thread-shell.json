@@ -1,0 +1,37 @@
+{
+  "branch": "main",
+  "createdAtMs": 1699999940000,
+  "id": "t-1",
+  "latestMessage": {
+    "atMs": 1700000001200,
+    "id": "m-2",
+    "role": "assistant",
+    "text": "Listing them now."
+  },
+  "messageCount": 2,
+  "model": {
+    "id": "gpt-6-luna",
+    "name": "GPT-6-Luna",
+    "provider": "codex"
+  },
+  "pinnedAtMs": null,
+  "projectId": "p-1",
+  "run": {
+    "completedAtMs": null,
+    "id": "run-1",
+    "outcomeUnknown": false,
+    "requestedAtMs": 1700000000000,
+    "startedAtMs": 1700000000400,
+    "status": "running",
+    "threadId": "t-1"
+  },
+  "sessionFile": "/Users/dev/.pi/agent/sessions/nexo-nsh/2026-11-10/session-1.jsonl",
+  "sessionId": "session-1",
+  "settledAtMs": null,
+  "status": "running",
+  "thinkingLevel": "high",
+  "throughSeq": 12,
+  "title": "List the files in this folder",
+  "updatedAtMs": 1700000001200,
+  "worktreePath": null
+}

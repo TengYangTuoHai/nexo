@@ -1,0 +1,20 @@
+{
+  "atMs": 1700000002600,
+  "content": [
+    {
+      "is_error": false,
+      "result": "AGENTS.md\nApp.tsx\nCargo.toml\nREADME.md\nsrc\n",
+      "tool_call_id": "toolu_01AbCdEf",
+      "tool_name": "bash",
+      "type": "toolResult"
+    }
+  ],
+  "id": "m-3",
+  "intent": null,
+  "role": "assistant",
+  "runId": "run-1",
+  "stopReason": "toolUse",
+  "thinking": [],
+  "threadId": "t-1",
+  "throughSeq": 13
+}

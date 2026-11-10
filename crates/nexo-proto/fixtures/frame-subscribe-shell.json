@@ -1,0 +1,11 @@
+{
+  "kind": "subscribe",
+  "subscribe": {
+    "cursor": null,
+    "scope": {
+      "kind": "shell",
+      "projectId": null
+    },
+    "subscriptionId": "s-shell-1"
+  }
+}

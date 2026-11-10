@@ -1,0 +1,16 @@
+{
+  "commandId": "c-9",
+  "data": null,
+  "error": {
+    "code": "UNKNOWN_METHOD",
+    "details": {
+      "name": "pi.sends",
+      "servedProtocols": [
+        1
+      ]
+    },
+    "message": "no method named `pi.sends` in protocol 1",
+    "retry": "never"
+  },
+  "ok": false
+}

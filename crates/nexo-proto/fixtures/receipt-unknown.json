@@ -1,0 +1,9 @@
+{
+  "commandId": "c-1",
+  "createdAtMs": 1700000000000,
+  "method": "pi.send",
+  "response": null,
+  "state": "unknown",
+  "threadId": "t-1",
+  "updatedAtMs": 1700000060000
+}

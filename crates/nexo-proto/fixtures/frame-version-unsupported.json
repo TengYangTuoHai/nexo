@@ -1,0 +1,15 @@
+{
+  "error": {
+    "code": "PROTOCOL_VERSION_UNSUPPORTED",
+    "details": {
+      "daemonVersion": "0.1.0",
+      "requestedProtocol": 2,
+      "servedProtocols": [
+        1
+      ]
+    },
+    "message": "this daemon serves protocol 1, not protocol 2",
+    "retry": "never"
+  },
+  "kind": "versionUnsupported"
+}

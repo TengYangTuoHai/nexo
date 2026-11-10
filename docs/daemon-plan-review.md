@@ -285,7 +285,36 @@ worktree 删除的“最后引用者”“受管路径”“正在运行/准备�
 
 ### T2 — 冻结 protocol v1 与数据模型
 
+**结果：通过，protocol v1 与数据模型已冻结，两侧共用同一批 fixture。** 新增 `crates/nexo-proto`（不依赖 nsh，只依赖 `serde` / `serde_json` / `ts-rs`），模块为 `seq` / `entities` / `error` / `methods` / `events` / `pages` / `subscribe` / `receipt` / `envelope` / `fixtures` / `export`。
+
+身份与序号：`ProjectId` 等身份是 `String` 别名；`Seq` 是 `u64` newtype，`new` / `next` / 序列化 / 反序列化四条路径都校验不超过 `2^53-1`，并拒绝负数、小数和数字字符串（宽松接受会让今天能跑的客户端在编码器修好后崩掉）。时间戳是 `i64` 毫秒，TS 侧映射成 `number`。
+
+方法表 31 个，点分命名（`pi.*` / `threads.*` / `workspace.*` / `subscribe.*` / `environment.*`），`is_action` 区分读与写。`Method` 的 `Serialize`/`Deserialize` 是手写的，走 `as_str` / `FromStr`：派生 `#[serde(rename_all = "camelCase")]` 会造出 `piSend` 这种第二套拼写，实测两侧当时就不一致。
+
+事件带整实体不带 diff，`body` 是嵌套对象而非 flatten，帧也是 `kind` + 单一 payload 键（`{"kind":"response","response":{…}}`），这样 envelope 字段永远不可能和 payload 字段撞名。`EventBody::ThreadUpsert` 的 `ThreadShell` 装箱（512 B 对次大 200 B）：事件要过队列、合并器和每个订阅者，行更新远比 message delta 稀少，一次分配换掉每次五分之三的拷贝。合并身份由 `EventBody::entity_key` 给出，`messageRemove` / `interrupted` / `bridgeError` 不可合并。
+
+订阅握手固定为 snapshot（同一读视图的整实体 + `throughSeq`）→ replay（`RESUME_MAX_GAP` 与 `REPLAY_PAYLOAD_BUDGET` 之内）→ `synchronized`，之后才 live；越界一律 `resyncRequired`（`cursorTooOld` / `gapTooWide` / `replayTooLarge` / `storeReplaced`），不发半截历史。分页同时受条数与字节约束，游标不透明，页带 `throughSeq` 让订阅能从页恢复。回执状态机 `dispatched` / `unknown` / `completed` / `failed` 与幂等规则写在 `receipt::replay_for`：同 id 同 payload 重放存储的响应，同 id 不同 payload 是 `CONFLICT`，在途不重发，`unknown` 必须换新 id 且先看线程状态。错误码 15 个 `SCREAMING_SNAKE_CASE` 加 `retry` 三态（`never` / `sameCommand` / `newCommand`）。
+
+生成链：`cargo run -p nexo-proto --bin nexo-protocol-types` 写 `src/protocol.ts`（44 个类型 + `Method` 联合 + `JsonValue`）、`src/protocolFixtures.ts`（42 个有效、9 个无效 fixture，类型是 `unknown`，逼 TS 侧真的解析）和 `crates/nexo-proto/fixtures/*.json`（含 `invalid/`）。`--check` 用于 CI。TS 侧 `src/protocolCheck.ts` 是手写的解码器（T5 的客户端会直接复用）：缺键、未知 kind、未知 method、非安全整数 seq 都是拒绝，错误带路径（`snapshot.transcript.messages[1].content`）。
+
+给后续任务的硬约束：
+
+- 任何进入协议的序号必须是 `Seq`，TS 侧对应 `sequence()`；不允许把裸 `u64` 交给 JS。
+- 线上字段一律 camelCase，唯一例外是 Pi 自己的 `toolResult` 块（`tool_call_id` / `tool_name` / `is_error`）保持 Pi 的拼写。
+- 可选值一律显式 `null`，缺键即协议错误。
+- 上限由本 crate 统一定义（`MAX_FRAME_BYTES` 8 MiB、`MAX_PAGE_BYTES` 6 MiB、`MAX_PAGE_ITEMS` 200、`RESUME_MAX_GAP` 1000、`REPLAY_PAYLOAD_BUDGET` 8 MiB、`COALESCE_WINDOW_MS` 50、`MAX_PENDING_UPDATES` 512、`LIVE_STREAM_MAX_ITEMS` 1000 / `LIVE_STREAM_MAX_BYTES` 8 MiB、`TICKET_TTL_SECONDS` 30），T4/T5 不得各自另定。
+- `nsh.json` 目前还没有 `capabilities`；T5 用 WebSocket 之前必须加 `capabilities.network.hosts`，且要先按 T0 的结论验证 loopback 动态端口能连通。
+- ts-rs 12 的坑：`i64`/`u64` 默认映射成 `bigint`，时间戳字段要 `#[ts(type = "number")]`，`Option` 字段要写 `"number | null"`；enum 结构变体的字段需要 `rename_all_fields = "camelCase"`，否则 TS 与 serde 拼写不一致。
+
+验证：`cargo test --workspace` 67 项（25 core + 37 proto 单元 + 5 proto 集成，集成测试从 JSON 文件读回并断言能原样写回、无效 fixture 全部被拒、生成文件与提交内容无漂移）；`cargo clippy --workspace --all-targets` 0 warning；`cargo check --workspace --target wasm32-unknown-unknown` 通过；`nsh check` 通过；`nsh test` 123 项：102 通过 / 19 失败（仍是“screenshot needs a real platform”同一集合）/ 2 跳过；`nsh test protocol.test.tsx` 25 项全通过，覆盖验收要求的 string/array content、toolResult、空队列、失败响应、snapshot/resume/unknown；`topbar-ui.test.tsx --target macos` 6/6。未接生产 Pi，未实现 daemon，GUI 仍走旧路径。
+
 **依赖：** T1。
+
+**范围：** `crates/nexo-proto`、生成的 TS 类型、共享 fixtures 与方法清单。
+
+**要求：** 定义 Project/Thread/Runtime/Message/Call/Queue/Command/Subscription 的稳定身份；请求响应、receipt 状态、错误码、两种 subscribe 路径及原子更新包、分页与字节上限、版本不兼容响应。seq 在线上统一使用 JSON 安全整数，Rust 侧生成/编码时校验不超过 `2^53-1`，TS 侧校验非负安全整数；禁止无检查地将任意 u64 转 JS number。
+
+**验收：** Rust/TS 能消费同一批真实形状的 fixture；至少覆盖 string/array message content、空队列、toolResult、失败响应、snapshot/resume/unknown。生成类型检查无未提交漂移。不要开始连接生产 Pi。
 
 **范围：** `crates/nexo-proto`、生成的 TS 类型、共享 fixtures 与方法清单。
 

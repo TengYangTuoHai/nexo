@@ -1,0 +1,11 @@
+{
+  "atMs": null,
+  "id": "m-1",
+  "intent": null,
+  "role": "user",
+  "runId": null,
+  "stopReason": null,
+  "thinking": [],
+  "threadId": "t-1",
+  "throughSeq": 1
+}

@@ -1,0 +1,12 @@
+{
+  "atMs": 1700000000000,
+  "content": "List the files in this folder, then stop.",
+  "id": "m-1",
+  "intent": "turnStart",
+  "role": "user",
+  "runId": "run-1",
+  "stopReason": null,
+  "thinking": [],
+  "threadId": "t-1",
+  "throughSeq": 10
+}

@@ -1,0 +1,82 @@
+//! The nexo daemon protocol, version 1.
+//!
+//! This crate is the contract between the GUI and the daemon: the identities each
+//! side mints, the frames that cross the wire, the events a subscription replays,
+//! and the limits both sides enforce. It knows nothing about nsh, SQLite or Pi —
+//! the daemon implements it and the app consumes it, and both compile against the
+//! same definitions here.
+//!
+//! Three rules hold everywhere in this crate, because they are the ones a reader
+//! cannot recover from a single type:
+//!
+//! * **Every number that counts (`seq`, cursors) is a JSON-safe integer.** Rust
+//!   refuses to build or encode one past [`MAX_SAFE_SEQ`]; the TypeScript side
+//!   refuses to accept one that is not a non-negative safe integer. A `u64` is
+//!   never handed to JavaScript unchecked.
+//! * **Optional fields are explicit `null`, never absent.** Nothing on the wire
+//!   depends on the difference between `null` and a missing key, which keeps the
+//!   generated TypeScript types and the hand-written guards in agreement.
+//! * **Unknown fields are ignored, unknown variants are not.** A newer daemon can
+//!   add a field to an entity without breaking an older GUI; a frame or event of a
+//!   kind this version does not know is refused, never skipped. A client that
+//!   cannot name the kind it was sent has stopped understanding the stream, and
+//!   guessing would render a thread that does not exist.
+
+/// The protocol version this crate describes.
+pub const PROTOCOL_VERSION: u32 = 1;
+/// The oldest protocol the daemon still serves. A client outside this range is
+/// refused with a version frame rather than a broken stream.
+pub const MIN_SUPPORTED_PROTOCOL: u32 = 1;
+
+/// The largest integer JSON carries without loss: `2^53 - 1`, the biggest safe
+/// integer in JavaScript. Every sequence number must stay at or below it.
+pub const MAX_SAFE_SEQ: u64 = 9_007_199_254_740_991;
+
+/// The largest frame either side accepts. The daemon refuses to send a bigger one
+/// and the client refuses to read one; nothing is truncated. T5 has to confirm
+/// this against the limit nsh's WebSocket client actually enforces.
+pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
+/// How much of a page's payload is spent on entities, leaving room inside
+/// [`MAX_FRAME_BYTES`] for the envelope.
+pub const MAX_PAGE_BYTES: usize = 6 * 1024 * 1024;
+
+/// How many entities one page carries at most.
+pub const MAX_PAGE_ITEMS: usize = 200;
+
+/// How far a resume may reach behind a client's cursor before the daemon gives up
+/// on replaying and sends a fresh snapshot instead.
+pub const RESUME_MAX_GAP: u64 = 1_000;
+
+/// The byte budget for one resume replay, for the same reason.
+pub const REPLAY_PAYLOAD_BUDGET: usize = 8 * 1024 * 1024;
+
+/// How long a live update may sit in the coalescing window before it is sent.
+pub const COALESCE_WINDOW_MS: u64 = 50;
+
+/// How many updates one subscription may hold waiting for that window.
+pub const MAX_PENDING_UPDATES: usize = 512;
+
+/// The largest live transcript one subscription keeps before it stops extending.
+pub const LIVE_STREAM_MAX_ITEMS: usize = 1_000;
+
+/// The byte ceiling for that same live stream.
+pub const LIVE_STREAM_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// How long a one-time WebSocket ticket stays valid.
+pub const TICKET_TTL_SECONDS: u64 = 30;
+
+pub mod entities;
+pub mod envelope;
+pub mod export;
+pub mod error;
+pub mod events;
+pub mod fixtures;
+pub mod methods;
+pub mod pages;
+pub mod receipt;
+pub mod seq;
+pub mod subscribe;
+
+pub use error::{Error, ErrorCode};
+pub use seq::Seq;

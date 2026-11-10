@@ -1,0 +1,11 @@
+{
+  "kind": "request",
+  "request": {
+    "commandId": "c-1",
+    "method": "pi.send",
+    "payload": {
+      "message": "List the files in this folder, then stop.",
+      "threadId": "t-1"
+    }
+  }
+}

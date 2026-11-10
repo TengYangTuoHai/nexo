@@ -1,0 +1,16 @@
+{
+  "followUp": [
+    {
+      "id": "q-2",
+      "text": "Then write a summary."
+    }
+  ],
+  "steering": [
+    {
+      "id": "q-1",
+      "text": "Also count them."
+    }
+  ],
+  "threadId": "t-1",
+  "throughSeq": 9
+}
