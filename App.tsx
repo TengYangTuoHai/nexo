@@ -1442,6 +1442,7 @@ function WorkspaceMenu() {
       <Text style={{ color: "#6c6c72", fontSize: 11, paddingHorizontal: 8, paddingTop: 4, paddingBottom: 6 }}>WORKSPACE</Text>
       <MenuRow
         iconSrc={folderIcon}
+        iconTint="#a7a7ad"
         title={resolveCurrentWorkspaceLabel(null)}
         trailing={localChosen()}
         onPress={() => {
@@ -1451,6 +1452,7 @@ function WorkspaceMenu() {
       />
       <MenuRow
         iconSrc={folderGitIcon}
+        iconTint="#a7a7ad"
         title={resolveEnvModeLabel("worktree")}
         trailing={chosen()}
         onPress={() => {
@@ -1461,6 +1463,7 @@ function WorkspaceMenu() {
       <If when={previous !== null}>
         <MenuRow
           iconSrc={folderGitIcon}
+          iconTint="#a7a7ad"
           title={resolvePreviousWorktreeLabel(previous!)}
           onPress={() => {
             workspaceMenuOpen.set(false);
@@ -1648,7 +1651,15 @@ function ComposerControl(props: { label: string; icon: JSX.Element; onPress: () 
   );
 }
 
-function MenuRow(props: { icon?: string; iconSrc?: ImageAsset; title: string; trailing?: string; onPress: () => void }) {
+function MenuRow(props: {
+  icon?: string;
+  iconSrc?: ImageAsset;
+  /** Set for a monochrome asset; the Pi mark keeps its own colours. */
+  iconTint?: string;
+  title: string;
+  trailing?: string;
+  onPress: () => void;
+}) {
   return (
     <View onPress={props.onPress} class="flex-row items-center gap-3 rounded-xl px-3 py-3 active:bg-[#1d1d1f]" style={{ flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 12 }}>
       <If when={props.iconSrc === undefined}>
@@ -1656,7 +1667,7 @@ function MenuRow(props: { icon?: string; iconSrc?: ImageAsset; title: string; tr
       </If>
       <If when={props.iconSrc !== undefined}>
         <View style={{ width: 18, alignItems: "center" }}>
-          <PiMark size={16} src={props.iconSrc} />
+          <PiMark size={16} src={props.iconSrc} tint={props.iconTint} />
         </View>
       </If>
       <Text style={{ color: "#d5d5d8", fontSize: 15, flex: 1 }}>{props.title}</Text>
@@ -1735,8 +1746,20 @@ function IconGlyph(props: { src: ImageAsset; size?: number; tint?: string }) {
 }
 
 /** Pi's colorful pixel mark (coral, blue, yellow): pi.dev/logo-auto.svg. */
-function PiMark(props: { size: number; src?: ImageAsset }) {
-  return <Image src={props.src ?? piMark} style={{ width: props.size, height: props.size, flexShrink: 0 }} />;
+function PiMark(props: { size: number; src?: ImageAsset; tint?: string }) {
+  return (
+    <Image
+      src={props.src ?? piMark}
+      style={{
+        width: props.size,
+        height: props.size,
+        flexShrink: 0,
+        /* The Pi mark carries its own colours; a monochrome icon asset has to be
+         * told what colour to be, or its black stroke vanishes on a dark sheet. */
+        ...(props.tint === undefined ? {} : { tintColor: props.tint }),
+      }}
+    />
+  );
 }
 
 function IconButton(props: { icon?: string; src?: ImageAsset; label: string; tint?: string; onPress: () => void }) {
