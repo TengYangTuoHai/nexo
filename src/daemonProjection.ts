@@ -59,6 +59,12 @@ type Row = {
    * cannot outlive the process that asked it. */
   runtime: Runtime | null;
   messages: ChatMessage[];
+  /** The row Pi is still writing, as it arrived; `null` when nothing is being
+   * written. It stays in `messages` — its tool calls are their own entities and
+   * attach to the message they belong to — and this is a reference to the same
+   * row, kept because the blocks it is being built from are what say how far the
+   * stream has got. Cleared the moment the row arrives with `streaming: false`. */
+  streaming: Message | null;
   /** Calls whose message has not arrived yet. A call is its own entity, so it can
    * legitimately reach the client first; dropping it would lose a tool call from
    * the transcript for good. */
@@ -219,6 +225,20 @@ function textOf(message: Message): string {
   return text;
 }
 
+/** The thought being written into this row right now, `null` when the last thing
+ * streamed was prose or a tool call.
+ *
+ * The daemon merges each `thinking_delta` into the row's last thinking block and
+ * opens a new block when anything else came between, so the last block is exactly
+ * "the most recent thing streamed" — the question the thinking row answers. It is
+ * read from the blocks rather than from a flag of its own so there is one source:
+ * the row Pi is writing. */
+function currentThought(message: Message): string | null {
+  if (typeof message.content === "string") return null;
+  const last = message.content.at(-1);
+  return last?.type === "thinking" ? (last.thinking ?? "") : null;
+}
+
 function callFromProtocol(call: Call): ToolCallRow {
   return {
     id: call.id,
@@ -254,6 +274,7 @@ function rowFor(threadId: string): Row {
       shell: emptyShell(threadId),
       runtime: null,
       messages: [],
+      streaming: null,
       waitingCalls: new Map(),
       setup: null,
       queue: null,
@@ -314,6 +335,10 @@ function upsertMessage(row: Row, message: Message): void {
   const next = messageFromProtocol(message, carried);
   if (existing === -1) row.messages.push(next);
   else row.messages[existing] = next;
+  // The flag is the whole story: Pi's row is either still being written or it is
+  // not, and the daemon publishes the same id both ways, so a row that finished
+  // stops being the live one without the client having to guess from a timestamp.
+  row.streaming = message.streaming ? message : null;
 }
 
 function upsertCall(row: Row, call: Call): void {
@@ -356,6 +381,7 @@ export function applySnapshot(snapshot: Snapshot): void {
     row.queue = snapshot.queue;
     if (snapshot.transcript) {
       row.messages = [];
+      row.streaming = null;
       row.waitingCalls.clear();
       for (const message of snapshot.transcript.messages) upsertMessage(row, message);
       for (const call of snapshot.transcript.calls ?? []) upsertCall(row, call);
@@ -399,6 +425,7 @@ export function applyEvent(event: ThreadEvent): void {
       // The event names a message; the thread it belongs to is the envelope's.
       const row = rowFor(event.threadId);
       row.messages = row.messages.filter((entry) => entry.id !== body.messageId);
+      if (row.streaming?.id === body.messageId) row.streaming = null;
       for (const [id, call] of row.waitingCalls) {
         if (call.messageId === body.messageId) row.waitingCalls.delete(id);
       }
@@ -474,9 +501,48 @@ export function projectedShell(id: string): ThreadShell | null {
   return row === undefined ? null : shellOf(row);
 }
 
+/** The finished rows of a thread's transcript.
+ *
+ * The row Pi is still writing is deliberately not among them. It is not a turn
+ * yet: it has no timestamp, no actions, and its text can still grow, so drawing it
+ * as a stored row would show a half sentence as a finished reply. `projectedStreaming`
+ * hands it over instead, and the timeline keeps it as its own live row. */
 export function projectedMessages(id: string): ChatMessage[] {
   revision();
-  return [...(rows.get(id)?.messages ?? [])];
+  const row = rows.get(id);
+  if (row === undefined) return [];
+  const live = row.streaming?.id;
+  return live === undefined
+    ? [...row.messages]
+    : row.messages.filter((entry) => entry.id !== live);
+}
+
+/** The reply Pi is still writing, or `null` when it is not writing one.
+ *
+ * Everything the live rows of the transcript need, from the one row the daemon is
+ * building: the prose so far, the thought if the last thing streamed was thinking,
+ * and the calls it has asked for — including the ones still running, which are
+ * what the live work row shows. */
+export type StreamingRow = {
+  id: string;
+  text: string;
+  /** The thought being written, `null` while prose or a tool call is what is moving. */
+  thought: string | null;
+  calls: ToolCallRow[];
+};
+
+export function projectedStreaming(id: string): StreamingRow | null {
+  revision();
+  const row = rows.get(id);
+  const live = row?.streaming;
+  if (row === undefined || live === null || live === undefined) return null;
+  const carried = row.messages.find((entry) => entry.id === live.id);
+  return {
+    id: live.id,
+    text: textOf(live),
+    thought: currentThought(live),
+    calls: [...(carried?.calls ?? [])],
+  };
 }
 
 /** The setup card's view of a thread's worktree setup: the protocol row the

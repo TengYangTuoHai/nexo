@@ -24,6 +24,7 @@ import {
   projectedSetup,
   projectedQueue,
   projectedQueueRevision,
+  projectedStreaming,
   shellFromProtocol,
 } from "./src/daemonProjection";
 import type {
@@ -693,5 +694,141 @@ describe("the projection carries a thread's queue", () => {
     ]);
     expect(projectedQueue("t-1")).toEqual([]);
     expect(projectedQueueRevision("t-1")).toBe(0);
+  });
+});
+
+describe("the row still being written is the live row", () => {
+  test("the row Pi is still writing is not a stored row, and its parts are the live row's", () => {
+    clearProjection();
+    applySnapshot(shellSnapshot([threadRow()]));
+    applyEvent(
+      event({
+        kind: "messageUpsert",
+        message: messageRow({
+          id: "m-2",
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "One shell call is enough.\nThen I report." },
+            { type: "text", text: "Listing" },
+            { type: "thinking", thinking: "It also wants the count." },
+          ],
+          thinking: ["One shell call is enough.\nThen I report."],
+          streaming: true,
+        }),
+      }),
+    );
+    applyEvent(event({ kind: "callUpsert", call: callRow({ messageId: "m-2" }) }));
+
+    // Not a turn yet: no timestamp, no actions, and its text can still grow.
+    expect(projectedMessages("t-1")).toEqual([]);
+    const live = projectedStreaming("t-1")!;
+    expect(live.id).toBe("m-2");
+    expect(live.text).toBe("Listing");
+    // The thought being written now is the last thinking block, not the first one:
+    // the thinking row says what it is thinking about at this moment.
+    expect(live.thought).toBe("It also wants the count.");
+    expect(live.calls.map((call) => [call.id, call.running])).toEqual([["call-1", true]]);
+  });
+
+  test("the same row published finished becomes a stored row and the live row goes", () => {
+    clearProjection();
+    applySnapshot(shellSnapshot([threadRow()]));
+    applyEvent(
+      event({
+        kind: "messageUpsert",
+        message: messageRow({
+          id: "m-2",
+          role: "assistant",
+          content: [{ type: "text", text: "Listing" }],
+          streaming: true,
+        }),
+      }),
+    );
+    expect(projectedStreaming("t-1")!.text).toBe("Listing");
+
+    // The daemon publishes the same id with the flag off; the client does not have
+    // to infer the end of a turn from a timestamp or from a second event.
+    applyEvent(
+      event({
+        kind: "messageUpsert",
+        message: messageRow({
+          id: "m-2",
+          role: "assistant",
+          content: [{ type: "text", text: "Listing them now." }],
+          atMs: T0 + SECOND,
+          stopReason: "stop",
+          streaming: false,
+        }),
+      }),
+    );
+    expect(projectedStreaming("t-1")).toBeNull();
+    expect(projectedMessages("t-1").map((row) => [row.id, row.text])).toEqual([
+      ["m-2", "Listing them now."],
+    ]);
+  });
+
+  test("prose after a thought ends the thinking row without ending the turn", () => {
+    clearProjection();
+    applySnapshot(shellSnapshot([threadRow()]));
+    applyEvent(
+      event({
+        kind: "messageUpsert",
+        message: messageRow({
+          id: "m-2",
+          role: "assistant",
+          content: [{ type: "thinking", thinking: "Checking the layout." }],
+          streaming: true,
+        }),
+      }),
+    );
+    expect(projectedStreaming("t-1")!.thought).toBe("Checking the layout.");
+
+    applyEvent(
+      event({
+        kind: "messageUpsert",
+        message: messageRow({
+          id: "m-2",
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "Checking the layout." },
+            { type: "text", text: "Six." },
+          ],
+          streaming: true,
+        }),
+      }),
+    );
+    const live = projectedStreaming("t-1")!;
+    expect(live.text).toBe("Six.");
+    // The thought is still part of the row, but it is no longer what is moving.
+    expect(live.thought).toBeNull();
+  });
+
+  test("a reconnect mid-run finds the row still being written, and a drop lets it go", () => {
+    clearProjection();
+    // A thread snapshot is the whole transcript, so a row the daemon is still
+    // writing arrives here too — and has to stay live rather than be drawn as a
+    // finished reply.
+    applySnapshot(
+      threadSnapshot(
+        threadRow(),
+        transcriptPage("t-1", [
+          messageRow(),
+          messageRow({
+            id: "m-2",
+            role: "assistant",
+            content: [{ type: "text", text: "Half a se" }],
+            streaming: true,
+          }),
+        ]),
+      ),
+    );
+    expect(projectedMessages("t-1").map((row) => row.id)).toEqual(["m-1"]);
+    expect(projectedStreaming("t-1")!.text).toBe("Half a se");
+
+    // The daemon drops a draft that never got a reply to stand on it. The live row
+    // has to go with it, or a half sentence stays on screen forever.
+    applyEvent(event({ kind: "messageRemove", messageId: "m-2" }));
+    expect(projectedStreaming("t-1")).toBeNull();
+    expect(projectedMessages("t-1").map((row) => row.id)).toEqual(["m-1"]);
   });
 });
