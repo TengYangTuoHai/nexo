@@ -1,0 +1,18 @@
+# T0 spike: a standalone helper binary, kept out of the app's build on purpose.
+# `nsh build` compiles the app crate into the host; a second binary has to be
+# built and shipped by hand, which is exactly what T0 has to find out.
+[package]
+name = "nexo-daemon-spike"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "nexo-daemon"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+serde_json = "1"
