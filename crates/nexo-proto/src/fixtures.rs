@@ -404,6 +404,60 @@ pub fn event_bridge_error() -> ThreadEvent {
     )
 }
 
+/// A worktree setup halfway through: the checkout exists, the agent stage has not
+/// started, and the fetch could not reach the remote — which is why a stage can be
+/// a warning without the setup having failed.
+pub fn worktree_setup_running() -> WorktreeSetup {
+    WorktreeSetup {
+        thread_id: "t-1".to_owned(),
+        sequence: 3,
+        phase: SetupPhase::Running,
+        started_at_ms: AT,
+        ended_at_ms: None,
+        branch: "feature/login".to_owned(),
+        base_ref: "main".to_owned(),
+        worktree_path: Some("/Users/dev/.nexo/worktrees/nexo-nsh/feature-login-1a2b".to_owned()),
+        stages: vec![
+            SetupStage {
+                id: "fetch".to_owned(),
+                status: SetupStageStatus::Warning,
+                detail: Some("fatal: couldn't find remote ref main".to_owned()),
+            },
+            SetupStage {
+                id: "checkout".to_owned(),
+                status: SetupStageStatus::Done,
+                detail: None,
+            },
+            SetupStage {
+                id: "agent".to_owned(),
+                status: SetupStageStatus::Pending,
+                detail: None,
+            },
+        ],
+        error: None,
+        through_seq: seq(30),
+    }
+}
+
+/// The event that carries it. The payload is the whole setup, so a client that
+/// subscribed after the fetch stage still sees that stage.
+pub fn event_worktree_setup() -> ThreadEvent {
+    ThreadEvent {
+        seq: seq(31),
+        // The daemon produced this itself; no Pi process is behind it.
+        epoch: None,
+        epoch_seq: None,
+        thread_id: "t-1".to_owned(),
+        at_ms: AT + 8_000,
+        // The command that started the setup is not carried on the later
+        // snapshots: they are the setup reporting itself, not a user action.
+        command_id: None,
+        body: EventBody::WorktreeSetup {
+            setup: worktree_setup_running(),
+        },
+    }
+}
+
 /* -------------------------------------------------------------- subscribe ---- */
 
 pub fn snapshot_thread() -> Snapshot {
@@ -424,6 +478,7 @@ pub fn snapshot_thread() -> Snapshot {
         transcript: Some(transcript_page()),
         queue: Some(queue_two_rows()),
         runtime: Some(runtime_running()),
+        setup: Some(worktree_setup_running()),
     }
 }
 
@@ -437,6 +492,7 @@ pub fn snapshot_shell() -> Snapshot {
         transcript: None,
         queue: None,
         runtime: None,
+        setup: None,
     }
 }
 
@@ -638,13 +694,13 @@ pub fn valid() -> Vec<(&'static str, Value)> {
         (
             "frame-snapshot-thread",
             named(&ServerFrame::Snapshot {
-                snapshot: snapshot_thread(),
+                snapshot: Box::new(snapshot_thread()),
             }),
         ),
         (
             "frame-snapshot-shell",
             named(&ServerFrame::Snapshot {
-                snapshot: snapshot_shell(),
+                snapshot: Box::new(snapshot_shell()),
             }),
         ),
         (
@@ -695,6 +751,12 @@ pub fn valid() -> Vec<(&'static str, Value)> {
                 event: event_queue_replaced(),
             }),
         ),
+        (
+            "frame-event-worktree-setup",
+            named(&ServerFrame::Event {
+                event: event_worktree_setup(),
+            }),
+        ),
         ("message-string-content", named(&message_user_plain())),
         ("message-array-content", named(&message_assistant_blocks())),
         ("message-tool-result", named(&message_tool_result())),
@@ -714,6 +776,8 @@ pub fn valid() -> Vec<(&'static str, Value)> {
         ("receipt-completed", named(&receipt_completed())),
         ("receipt-unknown", named(&receipt_unknown())),
         ("event-interrupted", named(&event_interrupted())),
+        ("worktree-setup-running", named(&worktree_setup_running())),
+        ("event-worktree-setup", named(&event_worktree_setup())),
     ]
 }
 

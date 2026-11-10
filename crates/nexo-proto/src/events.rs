@@ -11,7 +11,9 @@
 //! earlier one's `seq`, a client resuming from that `seq` would skip the update it
 //! has not seen yet.
 
-use crate::entities::{Call, Message, Queue, Run, Runtime, ThreadId, ThreadShell, EpochId};
+use crate::entities::{
+    Call, EpochId, Message, Queue, Run, Runtime, ThreadId, ThreadShell, WorktreeSetup,
+};
 use crate::seq::Seq;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -74,6 +76,10 @@ pub enum EventBody {
     /// The bridge itself had a problem reading Pi. Not a thread's failure — a
     /// degraded transcript, which the GUI shows as such.
     BridgeError { message: String },
+    /// A managed worktree's setup moved a stage. The payload is the whole setup,
+    /// not the stage that changed: a client that subscribed halfway through a
+    /// checkout still has to be able to show every stage.
+    WorktreeSetup { setup: WorktreeSetup },
 }
 
 impl EventBody {
@@ -88,6 +94,7 @@ impl EventBody {
                 | EventBody::MessageUpsert { .. }
                 | EventBody::CallUpsert { .. }
                 | EventBody::QueueReplace { .. }
+                | EventBody::WorktreeSetup { .. }
         )
     }
 
@@ -103,6 +110,7 @@ impl EventBody {
             EventBody::MessageUpsert { message } => message.through_seq = seq,
             EventBody::CallUpsert { call } => call.through_seq = seq,
             EventBody::QueueReplace { queue } => queue.through_seq = seq,
+            EventBody::WorktreeSetup { setup } => setup.through_seq = seq,
             EventBody::RunUpsert { .. }
             | EventBody::MessageRemove { .. }
             | EventBody::Interrupted { .. }
@@ -120,6 +128,8 @@ impl EventBody {
             EventBody::MessageUpsert { message } => Some(EntityKey::Message(message.id.clone())),
             EventBody::CallUpsert { call } => Some(EntityKey::Call(call.id.clone())),
             EventBody::QueueReplace { queue } => Some(EntityKey::Queue(queue.thread_id.clone())),
+            // One setup per thread, so the thread names the row.
+            EventBody::WorktreeSetup { setup } => Some(EntityKey::Setup(setup.thread_id.clone())),
             _ => None,
         }
     }
@@ -137,6 +147,7 @@ pub enum EntityKey {
     Message(String),
     Call(String),
     Queue(String),
+    Setup(String),
 }
 
 impl EntityKey {
@@ -148,7 +159,8 @@ impl EntityKey {
             | EntityKey::Runtime(id)
             | EntityKey::Message(id)
             | EntityKey::Call(id)
-            | EntityKey::Queue(id) => id,
+                | EntityKey::Queue(id)
+                | EntityKey::Setup(id) => id,
         }
     }
 }

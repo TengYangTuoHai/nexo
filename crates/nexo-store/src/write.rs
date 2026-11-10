@@ -512,6 +512,7 @@ fn project(transaction: &Transaction, body: &EventBody) -> Result<(), StoreError
         }
         // A notification, not a change to an entity.
         EventBody::Interrupted { .. } | EventBody::BridgeError { .. } => Ok(()),
+        EventBody::WorktreeSetup { setup } => rows::write_setup(transaction, setup),
     }
 }
 
@@ -534,6 +535,7 @@ fn kind_of(body: &EventBody) -> &'static str {
         EventBody::MessageRemove { .. } => "messageRemove",
         EventBody::Interrupted { .. } => "interrupted",
         EventBody::BridgeError { .. } => "bridgeError",
+        EventBody::WorktreeSetup { .. } => "worktreeSetup",
     }
 }
 
@@ -554,6 +556,7 @@ fn kind_of_entity(key: &EntityKey) -> &'static str {
         EntityKey::Message(_) => "message",
         EntityKey::Call(_) => "call",
         EntityKey::Queue(_) => "queue",
+        EntityKey::Setup(_) => "setup",
     }
 }
 

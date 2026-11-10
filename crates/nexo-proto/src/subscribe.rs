@@ -20,7 +20,7 @@
 //! is told to resync must not keep the entities it had: the snapshot it takes next
 //! replaces them.
 
-use crate::entities::{Queue, Runtime, StoreId, ThreadId};
+use crate::entities::{Queue, Runtime, StoreId, ThreadId, WorktreeSetup};
 use crate::events::ThreadEvent;
 use crate::pages::ThreadPage;
 use crate::pages::TranscriptPage;
@@ -63,6 +63,10 @@ pub struct Snapshot {
     pub transcript: Option<TranscriptPage>,
     pub queue: Option<Queue>,
     pub runtime: Option<Runtime>,
+    /// A worktree setup this thread has in flight, or the last one it finished.
+    /// Only for a thread subscription, and `null` for a thread that never made a
+    /// checkout — a client then has nothing to show, which is the answer.
+    pub setup: Option<WorktreeSetup>,
 }
 
 /// Events between the client's cursor and [`Snapshot::through_seq`].

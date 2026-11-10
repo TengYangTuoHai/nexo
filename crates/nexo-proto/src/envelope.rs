@@ -105,7 +105,11 @@ pub enum ServerFrame {
     /// A version this daemon does not serve. Nothing else follows on the socket.
     VersionUnsupported { error: Error },
     Response { response: Response },
-    Snapshot { snapshot: Snapshot },
+    // Boxed, as the thread row is in [`crate::events::EventBody`]: a snapshot is
+    // the largest thing the daemon sends, and a frame is copied through the hub,
+    // the outbound queue and the encoder. One allocation, and every other frame
+    // stays the size of a pointer.
+    Snapshot { snapshot: Box<Snapshot> },
     Replay { replay: Replay },
     Synchronized { synchronized: Synchronized },
     ResyncRequired { resync_required: ResyncRequired },
@@ -188,7 +192,7 @@ mod tests {
                 welcome: fixtures::welcome(),
             },
             ServerFrame::Snapshot {
-                snapshot: fixtures::snapshot_thread(),
+                snapshot: Box::new(fixtures::snapshot_thread()),
             },
             ServerFrame::Replay {
                 replay: fixtures::replay_after_cursor(),

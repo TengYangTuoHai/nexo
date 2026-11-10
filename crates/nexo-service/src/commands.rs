@@ -20,6 +20,11 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// How long a worktree checkout is allowed to take before the daemon gives up on
+/// it. The setup keeps running either way; this only bounds how long the command
+/// that started it stays open.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// How a queue rewrite ended. Returned as details so a client can show what is
 /// actually queued rather than what it asked for.
 #[derive(Debug, Clone, PartialEq)]
@@ -450,17 +455,18 @@ impl Service {
             .and_then(Value::as_str)
             .unwrap_or("");
 
+        // The setup is started and then waited for on its own handle, not by
+        // reading the progress queue: the snapshots belong to every subscriber,
+        // and holding the workspace lock for the whole checkout would keep
+        // `workspace.probe` from answering for two minutes.
         let worktree_path = {
             let mut workspace = self.workspace_lock();
             workspace
                 .create_worktree(&repo, base_ref, &branch, false, &thread_id)
-                .map_err(ServiceError::BadRequest)?;
-            // The checkout has to exist before anything runs in it, so the setup
-            // is waited for rather than watched from the side.
-            workspace
-                .wait_for_setup(&thread_id, Duration::from_secs(120))
                 .map_err(ServiceError::BadRequest)?
-        };
+        }
+        .wait(SETUP_TIMEOUT);
+        let worktree_path = worktree_path.map_err(ServiceError::BadRequest)?;
 
         // Record the checkout before the runtime starts, so a crash between the
         // two leaves a thread that points at the worktree rather than one that

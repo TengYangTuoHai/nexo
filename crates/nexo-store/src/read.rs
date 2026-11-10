@@ -11,7 +11,7 @@
 
 use crate::error::StoreError;
 use crate::rows;
-use nexo_proto::entities::{Message, Queue, Runtime, ThreadShell};
+use nexo_proto::entities::{Message, Queue, Runtime, ThreadShell, WorktreeSetup};
 use nexo_proto::events::{EventBody, ThreadEvent};
 use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
 use nexo_proto::seq::Seq;
@@ -345,12 +345,15 @@ pub fn snapshot(
         max_bytes: Some(nexo_proto::MAX_PAGE_BYTES as u32),
     };
     let threads = thread_page(connection, &page_request)?;
-    let (transcript, queue, runtime) = match scope {
-        Scope::Shell { .. } => (None, None, None),
+    let (transcript, queue, runtime, setup) = match scope {
+        // A shell scope lists rows; it never carries one thread's transcript,
+        // queue, runtime or in-flight checkout.
+        Scope::Shell { .. } => (None, None, None, None),
         Scope::Thread { thread_id } => (
             Some(transcript_page(connection, thread_id, &page_request)?),
             rows::read_queue(connection, thread_id)?,
             read_runtime(connection, thread_id)?,
+            read_setup(connection, thread_id)?,
         ),
     };
     Ok(Snapshot {
@@ -362,6 +365,7 @@ pub fn snapshot(
         transcript,
         queue,
         runtime,
+        setup,
     })
 }
 
@@ -379,6 +383,20 @@ pub fn read_runtime(connection: &Connection, thread_id: &str) -> Result<Option<R
 
 pub fn read_queue(connection: &Connection, thread_id: &str) -> Result<Option<Queue>, StoreError> {
     rows::read_queue(connection, thread_id)
+}
+
+/// The worktree setup a thread has in flight, or the last one it finished. `None`
+/// means the thread never asked for a checkout.
+pub fn read_setup(connection: &Connection, thread_id: &str) -> Result<Option<WorktreeSetup>, StoreError> {
+    rows::one(
+        connection,
+        &format!(
+            "SELECT {} FROM worktree_setups WHERE thread_id = ?1",
+            rows::SETUP_COLUMNS
+        ),
+        [thread_id],
+        rows::read_setup,
+    )
 }
 
 /* ------------------------------------------------------------------ helpers ---- */

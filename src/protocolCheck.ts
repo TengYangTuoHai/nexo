@@ -55,6 +55,10 @@ import type {
   ThreadShell,
   TranscriptPage,
   Welcome,
+  SetupPhase,
+  SetupStage,
+  SetupStageStatus,
+  WorktreeSetup,
 } from "./protocol";
 
 /** The method table, as the wire spells it. Kept here so a decode can refuse a
@@ -246,6 +250,15 @@ const THREAD_STATUSES = [
 const RUNTIME_STATES = ["absent", "starting", "running", "waiting", "stopping", "gone"] as const;
 const MESSAGE_ROLES = ["user", "assistant"] as const;
 const CALL_STATES = ["running", "done", "failed"] as const;
+const SETUP_PHASES = ["running", "done", "failed"] as const;
+const SETUP_STAGE_STATUSES = [
+  "pending",
+  "running",
+  "done",
+  "skipped",
+  "warning",
+  "failed",
+] as const;
 const RECEIPT_STATES = ["dispatched", "unknown", "completed", "failed"] as const;
 const RESYNC_REASONS = ["cursorTooOld", "gapTooWide", "replayTooLarge", "storeReplaced"] as const;
 const RETRIES = ["never", "sameCommand", "newCommand"] as const;
@@ -433,6 +446,36 @@ export function checkQueue(value: unknown, path = "value"): Queue {
   };
 }
 
+/** One stage of a worktree setup. The id stays an open string: the stages are the
+ * workspace service's decision, not something the wire should have to know. */
+function checkSetupStage(value: unknown, path: string): SetupStage {
+  const object = record(value, path);
+  return {
+    id: requiredString(object, "id", path),
+    status: enumValue(field(object, "status", path), SETUP_STAGE_STATUSES, `${path}.status`),
+    detail: optionalString(object, "detail", path),
+  };
+}
+
+/** A worktree setup as a whole snapshot. A stage list is never a delta, so a
+ * client that joined halfway through still gets the full picture. */
+export function checkWorktreeSetup(value: unknown, path = "value"): WorktreeSetup {
+  const object = record(value, path);
+  return {
+    threadId: requiredString(object, "threadId", path),
+    sequence: number(object, "sequence", path),
+    phase: enumValue(field(object, "phase", path), SETUP_PHASES, `${path}.phase`),
+    startedAtMs: number(object, "startedAtMs", path),
+    endedAtMs: optionalNumber(object, "endedAtMs", path),
+    branch: requiredString(object, "branch", path),
+    baseRef: requiredString(object, "baseRef", path),
+    worktreePath: optionalString(object, "worktreePath", path),
+    stages: list(field(object, "stages", path), `${path}.stages`, checkSetupStage),
+    error: optionalString(object, "error", path),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+  };
+}
+
 /* ------------------------------------------------------------------ pages ---- */
 
 export function checkTranscriptPage(value: unknown, path = "value"): TranscriptPage {
@@ -488,6 +531,8 @@ export function checkEventBody(value: unknown, path = "value"): EventBody {
       };
     case "bridgeError":
       return { kind, message: requiredString(object, "message", path) };
+    case "worktreeSetup":
+      return { kind, setup: checkWorktreeSetup(field(object, "setup", path), `${path}.setup`) };
     default:
       fail(`${path}.kind`, `an event kind this protocol defines`, "PROTOCOL_UNKNOWN_KIND");
   }
@@ -531,6 +576,7 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
   const transcript = field(object, "transcript", path);
   const queue = field(object, "queue", path);
   const runtime = field(object, "runtime", path);
+  const setup = field(object, "setup", path);
   return {
     subscriptionId: requiredString(object, "subscriptionId", path),
     scope: checkScope(field(object, "scope", path), `${path}.scope`),
@@ -540,6 +586,7 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
     transcript: transcript === null ? null : checkTranscriptPage(transcript, `${path}.transcript`),
     queue: queue === null ? null : checkQueue(queue, `${path}.queue`),
     runtime: runtime === null ? null : checkRuntime(runtime, `${path}.runtime`),
+    setup: setup === null ? null : checkWorktreeSetup(setup, `${path}.setup`),
   };
 }
 

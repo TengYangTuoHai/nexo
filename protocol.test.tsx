@@ -28,6 +28,7 @@ import {
   checkThreadEvent,
   checkThreadPage,
   checkTranscriptPage,
+  checkWorktreeSetup,
   decodeServerFrame,
   sequence,
 } from "./src/protocolCheck";
@@ -58,6 +59,7 @@ const decoders: Record<string, (value: unknown) => unknown> = {
   "frame-event-interrupted": checkServerFrame,
   "frame-event-bridge-error": checkServerFrame,
   "frame-event-queue-empty": checkServerFrame,
+  "frame-event-worktree-setup": checkServerFrame,
   "message-string-content": checkMessage,
   "message-array-content": checkMessage,
   "message-tool-result": checkMessage,
@@ -66,6 +68,7 @@ const decoders: Record<string, (value: unknown) => unknown> = {
   "call-failed": checkCall,
   "queue-two-rows": checkQueue,
   "queue-empty": checkQueue,
+  "worktree-setup-running": checkWorktreeSetup,
   "runtime-running": (value) => checkServerFrame({ kind: "event", event: { ...asEvent(value) } }),
   "runtime-gone": (value) => checkServerFrame({ kind: "event", event: { ...asEvent(value) } }),
   "thread-shell": (value) => checkThreadPage({ items: [value], nextCursor: null, throughSeq: 12, truncated: false, total: 1 }),
@@ -77,6 +80,7 @@ const decoders: Record<string, (value: unknown) => unknown> = {
   "receipt-completed": checkReceipt,
   "receipt-unknown": checkReceipt,
   "event-interrupted": checkThreadEvent,
+  "event-worktree-setup": checkThreadEvent,
 };
 
 /** A runtime is carried inside an event, so wrap it the way the wire does. */

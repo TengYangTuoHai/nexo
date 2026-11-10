@@ -24,8 +24,11 @@ import type {
   Snapshot,
   ThreadEvent,
   ThreadShell as ProtocolThreadShell,
+  WorktreeSetup,
 } from "./protocol";
 import type { ChatMessage, ThreadModel, ThreadShell, ToolCallRow } from "./threads";
+import type { SetupSnapshot } from "./workspace";
+import { setupSnapshotFromProtocol } from "./workspace";
 import {
   activeFrom,
   isSettled,
@@ -44,6 +47,9 @@ type Row = {
    * legitimately reach the client first; dropping it would lose a tool call from
    * the transcript for good. */
   waitingCalls: Map<string, Call>;
+  /** The worktree setup this thread has in flight, or the last one it finished.
+   * `null` means the thread never asked for a checkout, which is an answer. */
+  setup: WorktreeSetup | null;
 };
 
 const rows = new Map<string, Row>();
@@ -192,7 +198,7 @@ export function messageFromProtocol(message: Message, carried: ToolCallRow[] = [
 function rowFor(threadId: string): Row {
   let row = rows.get(threadId);
   if (!row) {
-    row = { shell: emptyShell(threadId), messages: [], waitingCalls: new Map() };
+    row = { shell: emptyShell(threadId), messages: [], waitingCalls: new Map(), setup: null };
     rows.set(threadId, row);
     order.push(threadId);
   }
@@ -278,6 +284,9 @@ export function applySnapshot(snapshot: Snapshot): void {
     const shell = snapshot.threads.items.find((entry) => entry.id === id);
     const row = rowFor(id);
     if (shell) row.shell = shellFromProtocol(shell);
+    // A thread snapshot answers the setup question too: `null` is "this thread
+    // has never made a checkout", not "no opinion".
+    row.setup = snapshot.setup;
     if (snapshot.transcript) {
       row.messages = [];
       row.waitingCalls.clear();
@@ -357,6 +366,10 @@ export function applyEvent(event: ThreadEvent): void {
       // by a sidebar row. T6c wires those to their own signals; a sidebar row must
       // not pretend to carry what the protocol keeps separate.
       break;
+    case "worktreeSetup":
+      // A whole snapshot, never a stage delta, so the newest one is the answer.
+      rowFor(body.setup.threadId).setup = body.setup;
+      break;
   }
   revision.set(revision() + 1);
 }
@@ -387,6 +400,15 @@ export function projectedShell(id: string): ThreadShell | null {
 export function projectedMessages(id: string): ChatMessage[] {
   revision();
   return [...(rows.get(id)?.messages ?? [])];
+}
+
+/** The setup card's view of a thread's worktree setup: the protocol row the
+ * projection holds, in the shape the card already draws. Derived rather than
+ * stored, so there is one copy of the state. */
+export function projectedSetup(id: string): SetupSnapshot | null {
+  revision();
+  const setup = rows.get(id)?.setup;
+  return setup === null || setup === undefined ? null : setupSnapshotFromProtocol(setup);
 }
 
 /** The sidebar's views. Each one is `threads.ts`'s own rule over the projected

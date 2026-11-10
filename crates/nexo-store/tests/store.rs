@@ -8,7 +8,8 @@
 
 use nexo_proto::entities::{
     Call, CallState, IdCounters, LatestMessage, Message, MessageContent, MessageRole, Model, PromptIntent,
-    Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState, ThreadShell, ThreadStatus,
+    Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState, SetupPhase, SetupStage,
+    SetupStageStatus, ThreadShell, ThreadStatus, WorktreeSetup,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::pages::PageRequest;
@@ -1052,6 +1053,103 @@ fn a_queue_round_trips_and_an_empty_one_is_still_an_answer() {
     let queue = store.queue(THREAD).expect("queue").expect("still a queue");
     assert!(queue.steering.is_empty() && queue.follow_up.is_empty());
     assert_eq!(queue.through_seq.get(), 3);
+}
+
+/// A setup is one row per thread, replaced at every stage change, so a client
+/// that subscribes in the middle of a checkout can be handed the stage it missed.
+#[test]
+fn a_worktree_setup_is_replaced_and_reaches_the_snapshot() {
+    let dir = TempDir::new("setup");
+    let store = dir.open();
+    open_thread(&store, START);
+    assert!(store.setup(THREAD).expect("no setup yet").is_none());
+
+    let mut running = WorktreeSetup {
+        thread_id: THREAD.to_owned(),
+        sequence: 1,
+        phase: SetupPhase::Running,
+        started_at_ms: START,
+        ended_at_ms: None,
+        branch: "feature/login".to_owned(),
+        base_ref: "main".to_owned(),
+        worktree_path: None,
+        stages: vec![
+            SetupStage { id: "fetch".to_owned(), status: SetupStageStatus::Skipped, detail: None },
+            SetupStage { id: "checkout".to_owned(), status: SetupStageStatus::Running, detail: None },
+            SetupStage { id: "agent".to_owned(), status: SetupStageStatus::Pending, detail: None },
+        ],
+        error: None,
+        through_seq: Seq::ZERO,
+    };
+    store
+        .append(Append::new(
+            THREAD,
+            START,
+            vec![EventBody::WorktreeSetup { setup: running.clone() }],
+        ))
+        .expect("append");
+
+    let setup = store.setup(THREAD).expect("setup").expect("a running setup");
+    running.through_seq = Seq::new(2).expect("the position the store stamped");
+    assert_eq!(setup, running, "the whole snapshot survives, stages and all");
+    assert_eq!(setup.through_seq.get(), 2, "the store stamps its own position");
+
+    // The next stage change replaces the row rather than adding one.
+    store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![EventBody::WorktreeSetup {
+                setup: WorktreeSetup {
+                    phase: SetupPhase::Done,
+                    ended_at_ms: Some(START + 1),
+                    worktree_path: Some("/tmp/worktrees/login".to_owned()),
+                    stages: vec![
+                        SetupStage {
+                            id: "fetch".to_owned(),
+                            status: SetupStageStatus::Skipped,
+                            detail: None,
+                        },
+                        SetupStage {
+                            id: "checkout".to_owned(),
+                            status: SetupStageStatus::Done,
+                            detail: None,
+                        },
+                        SetupStage {
+                            id: "agent".to_owned(),
+                            status: SetupStageStatus::Done,
+                            detail: None,
+                        },
+                    ],
+                    ..running
+                },
+            }],
+        ))
+        .expect("append");
+
+    let setup = store.setup(THREAD).expect("setup").expect("a finished setup");
+    assert_eq!(setup.phase, SetupPhase::Done);
+    assert_eq!(setup.ended_at_ms, Some(START + 1));
+    assert_eq!(
+        setup.worktree_path.as_deref(),
+        Some("/tmp/worktrees/login"),
+        "the checkout a client would open"
+    );
+    assert_eq!(setup.through_seq.get(), 3);
+
+    let snapshot = store
+        .snapshot("sub-1", &Scope::Thread { thread_id: THREAD.to_owned() })
+        .expect("snapshot");
+    assert_eq!(
+        snapshot.setup.expect("a thread snapshot carries the setup"),
+        setup,
+        "joining late still answers how far the checkout got"
+    );
+    // A shell scope has no setup of its own; it belongs to one thread.
+    let shell = store
+        .snapshot("sub-2", &Scope::Shell { project_id: None })
+        .expect("shell snapshot");
+    assert!(shell.setup.is_none());
 }
 
 /* ------------------------------------------------------------------ misc ---- */

@@ -63,7 +63,8 @@ fn parse(dir: &Path, name: &str) {
         | "frame-event-message-upsert"
         | "frame-event-interrupted"
         | "frame-event-bridge-error"
-        | "frame-event-queue-empty" => check::<ServerFrame>(value),
+        | "frame-event-queue-empty"
+        | "frame-event-worktree-setup" => check::<ServerFrame>(value),
         "frame-version-unsupported" => check::<ServerFrame>(value),
         "message-string-content" | "message-array-content" | "message-tool-result" => {
             check::<entities::Message>(value)
@@ -71,6 +72,7 @@ fn parse(dir: &Path, name: &str) {
         "call-running" | "call-result" | "call-failed" => check::<entities::Call>(value),
         "queue-two-rows" | "queue-empty" => check::<entities::Queue>(value),
         "runtime-running" | "runtime-gone" => check::<entities::Runtime>(value),
+        "worktree-setup-running" => check::<entities::WorktreeSetup>(value),
         "thread-shell" | "thread-shell-worktree" => check::<entities::ThreadShell>(value),
         "transcript-page" | "transcript-page-empty" | "transcript-page-truncated" => {
             check::<TranscriptPage>(value)
@@ -78,6 +80,7 @@ fn parse(dir: &Path, name: &str) {
         "thread-page" => check::<ThreadPage>(value),
         "receipt-completed" | "receipt-unknown" => check::<CommandReceipt>(value),
         "event-interrupted" => check::<ThreadEvent>(value),
+        "event-worktree-setup" => check::<ThreadEvent>(value),
         other => panic!("no type is mapped for the fixture {other}"),
     }
 }

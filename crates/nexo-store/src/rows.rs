@@ -8,6 +8,7 @@
 use crate::error::StoreError;
 use nexo_proto::entities::{
     Call, LatestMessage, Message, Model, Queue, QueuedPrompt, Run, RunStatus, Runtime, ThreadShell,
+    WorktreeSetup,
 };
 use nexo_proto::seq::Seq;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -27,6 +28,8 @@ pub const CALL_COLUMNS: &str = "id, thread_id, message_id, name, arguments_json,
 pub const RUNTIME_COLUMNS: &str = "id, thread_id, state, epoch, started_at_ms, last_error, through_seq";
 pub const RUN_COLUMNS: &str = "id, thread_id, status, requested_at_ms, started_at_ms, \
      completed_at_ms, outcome_unknown";
+pub const SETUP_COLUMNS: &str = "thread_id, sequence, phase, started_at_ms, ended_at_ms, branch, \
+     base_ref, worktree_path, stages_json, error, through_seq";
 
 /* --------------------------------------------------------------- conversions ---- */
 
@@ -450,6 +453,53 @@ pub fn read_queue(connection: &Connection, thread_id: &str) -> Result<Option<Que
 }
 
 /* ----------------------------------------------------------------- receipts ---- */
+
+/* ---------------------------------------------------------- worktree setups ---- */
+
+pub fn write_setup(connection: &Connection, setup: &WorktreeSetup) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO worktree_setups(thread_id, sequence, phase, started_at_ms, ended_at_ms, \
+             branch, base_ref, worktree_path, stages_json, error, through_seq) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) \
+         ON CONFLICT(thread_id) DO UPDATE SET sequence=excluded.sequence, phase=excluded.phase, \
+             started_at_ms=excluded.started_at_ms, ended_at_ms=excluded.ended_at_ms, \
+             branch=excluded.branch, base_ref=excluded.base_ref, \
+             worktree_path=excluded.worktree_path, stages_json=excluded.stages_json, \
+             error=excluded.error, through_seq=excluded.through_seq",
+        params![
+            setup.thread_id,
+            i64::try_from(setup.sequence).unwrap_or(i64::MAX),
+            tag(&setup.phase)?,
+            setup.started_at_ms,
+            setup.ended_at_ms,
+            setup.branch,
+            setup.base_ref,
+            setup.worktree_path,
+            to_json(&setup.stages)?,
+            setup.error,
+            seq_to_i64(setup.through_seq),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn read_setup(row: &Row) -> Result<WorktreeSetup, StoreError> {
+    let sequence: i64 = row.get(1)?;
+    Ok(WorktreeSetup {
+        thread_id: row.get(0)?,
+        sequence: u64::try_from(sequence)
+            .map_err(|_| StoreError::Corrupt(format!("setup sequence {sequence} is negative")))?,
+        phase: untag(row.get::<_, String>(2)?)?,
+        started_at_ms: row.get(3)?,
+        ended_at_ms: row.get(4)?,
+        branch: row.get(5)?,
+        base_ref: row.get(6)?,
+        worktree_path: row.get(7)?,
+        stages: from_json(row.get(8)?, "worktree setup stages")?,
+        error: row.get(9)?,
+        through_seq: seq_from_row(row, 10)?,
+    })
+}
 
 /// A receipt as stored. The payload is kept so a repeat can be recognised; it is
 /// never sent to a client.

@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -95,6 +95,13 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
     match target {
         1 => connection
             .execute_batch(SCHEMA_V1)
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // A worktree setup is a row now: a client that subscribes in the middle
+        // of one has to be able to see how far it got, and a snapshot is the only
+        // answer to that. The stages travel as one JSON array because nothing ever
+        // queries a stage on its own — the whole snapshot is the unit.
+        2 => connection
+            .execute_batch(SCHEMA_V2)
             .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(
             "no migration is defined for schema {other}"
@@ -275,6 +282,23 @@ CREATE TABLE command_receipts (
 CREATE INDEX receipts_thread ON command_receipts(thread_id, created_at_ms);
 "#;
 
+/// The worktree setup row: one per thread, replaced at every stage change.
+const SCHEMA_V2: &str = r#"
+CREATE TABLE worktree_setups (
+    thread_id TEXT PRIMARY KEY REFERENCES threads(id) DEFERRABLE INITIALLY DEFERRED,
+    sequence INTEGER NOT NULL,
+    phase TEXT NOT NULL,
+    started_at_ms INTEGER NOT NULL,
+    ended_at_ms INTEGER,
+    branch TEXT NOT NULL,
+    base_ref TEXT NOT NULL,
+    worktree_path TEXT,
+    stages_json TEXT NOT NULL,
+    error TEXT,
+    through_seq INTEGER NOT NULL
+) WITHOUT ROWID;
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,6 +327,35 @@ mod tests {
             .expect("update");
         let error = migrate(&connection).expect_err("a newer schema must not be read");
         assert!(matches!(error, StoreError::Corrupt(_)), "{error}");
+    }
+
+    #[test]
+    fn a_v1_store_gains_the_setup_row_and_keeps_its_threads() {
+        // The upgrade path a real user takes: a store written by the previous
+        // build opens, gains the new table, and keeps what it already held.
+        let connection = memory();
+        connection.execute_batch(SCHEMA_V1).expect("v1");
+        set_version(&connection, 1).expect("v1 stamped");
+        connection
+            .execute(
+                "INSERT INTO threads(id, project_id, title, status, created_at_ms, updated_at_ms, \
+                 through_seq) VALUES('t-1', 'nexo', 'keep me', 'idle', 1, 1, 1)",
+                [],
+            )
+            .expect("seed a thread");
+
+        migrate(&connection).expect("v1 to v2");
+        assert_eq!(current_version(&connection).expect("version"), SCHEMA_VERSION);
+
+        let title: String = connection
+            .query_row("SELECT title FROM threads WHERE id = 't-1'", [], |row| row.get(0))
+            .expect("the thread is still there");
+        assert_eq!(title, "keep me");
+        // The new table is there and empty, ready for the next stage change.
+        let setups: i64 = connection
+            .query_row("SELECT COUNT(*) FROM worktree_setups", [], |row| row.get(0))
+            .expect("the setup table exists");
+        assert_eq!(setups, 0);
     }
 
     #[test]

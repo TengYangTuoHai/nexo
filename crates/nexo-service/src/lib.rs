@@ -51,17 +51,37 @@ pub struct Service {
 impl Service {
     /// Opens a service over a store and a runtime manager.
     pub fn new(store: Arc<Store>, runtimes: RuntimeManager) -> Service {
+        let clock: Clock = Arc::new(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64
+        });
+        // A worktree setup runs on its own thread, and its progress is an entity:
+        // each snapshot goes into the log, so a client that subscribes halfway
+        // through a checkout still sees every stage, and a client that was
+        // disconnected gets the newest one in its resync. The append cannot fail
+        // the setup — the checkout is already being made — so a failure is said
+        // loudly rather than swallowed.
+        let progress_store = Arc::clone(&store);
+        let progress_clock = Arc::clone(&clock);
+        let workspace = nexo_core::workspace::WorkspaceService::new().with_publisher(
+            Arc::new(move |setup| {
+                let thread_id = setup.thread_id.clone();
+                let at_ms = progress_clock();
+                let body = nexo_proto::events::EventBody::WorktreeSetup { setup };
+                if let Err(error) = progress_store.append(nexo_store::Append::new(thread_id, at_ms, vec![body]))
+                {
+                    eprintln!("a worktree setup snapshot was not recorded: {error}");
+                }
+            }),
+        );
         Service {
             store,
             projector: Mutex::new(Projector::new()),
             runtimes: Mutex::new(runtimes),
-            workspace: Mutex::new(nexo_core::workspace::WorkspaceService::new()),
-            clock: Arc::new(|| {
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as i64
-            }),
+            workspace: Mutex::new(workspace),
+            clock,
             request_timeout: REQUEST_TIMEOUT,
         }
     }

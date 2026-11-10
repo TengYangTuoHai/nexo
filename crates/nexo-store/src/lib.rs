@@ -38,7 +38,7 @@ pub use error::StoreError;
 pub use read::Delta;
 pub use write::{Appended, Append, Claim, Source};
 
-use nexo_proto::entities::{Message, Queue, Runtime, StoreId, StoreInfo, ThreadShell};
+use nexo_proto::entities::{Message, Queue, Runtime, StoreId, StoreInfo, ThreadShell, WorktreeSetup};
 use nexo_proto::events::ThreadEvent;
 use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
 use nexo_proto::seq::Seq;
@@ -239,5 +239,12 @@ impl Store {
         let thread_id = thread_id.to_owned();
         self.worker
             .call(move |conn| read::read_queue(conn, &thread_id))
+    }
+
+    /// The worktree setup a thread has in flight, or the last one it finished.
+    pub fn setup(&self, thread_id: &str) -> Result<Option<WorktreeSetup>, StoreError> {
+        let thread_id = thread_id.to_owned();
+        self.worker
+            .call(move |conn| read::read_setup(conn, &thread_id))
     }
 }

@@ -9,7 +9,6 @@
 /** What the composer's workspace control offers for the next turn. */
 export type EnvMode = "local" | "worktree";
 
-export type SetupStageId = "fetch" | "checkout" | "submodules" | "setup-script" | "agent";
 export type SetupStageStatus =
   | "pending"
   | "running"
@@ -17,9 +16,13 @@ export type SetupStageStatus =
   | "skipped"
   | "warning"
   | "failed";
-export type SetupPhase = "running" | "done" | "failed" | "cancelled";
 
-export type SetupStage = { id: SetupStageId; status: SetupStageStatus; detail: string | null };
+/** A stage's id is an open string: which stages a setup runs is the workspace
+ * service's decision, not the wire's, so a label has to survive one this file
+ * has never heard of. */
+export type SetupStage = { id: string; status: SetupStageStatus; detail: string | null };
+
+export type SetupPhase = "running" | "done" | "failed";
 
 /** One whole snapshot of a worktree setup, as the native layer republishes it. */
 export type SetupSnapshot = {
@@ -35,15 +38,40 @@ export type SetupSnapshot = {
   sequence: number;
 };
 
-export const SETUP_STAGE_ORDER: SetupStageId[] = [
-  "fetch",
-  "checkout",
-  "submodules",
-  "setup-script",
-  "agent",
-];
+/** The same snapshot from the daemon's protocol rather than the in-process
+ * native event. The two carry the same fields; only the reading differs, and the
+ * card below should not care which route it arrived on. */
+export function setupSnapshotFromProtocol(setup: {
+  threadId: string;
+  sequence: number;
+  phase: SetupPhase;
+  startedAtMs: number;
+  endedAtMs: number | null;
+  branch: string;
+  baseRef: string;
+  worktreePath: string | null;
+  stages: Array<{ id: string; status: SetupStageStatus; detail: string | null }>;
+  error: string | null;
+}): SetupSnapshot {
+  return {
+    threadId: setup.threadId,
+    phase: setup.phase,
+    startedAtMs: setup.startedAtMs,
+    endedAtMs: setup.endedAtMs,
+    branch: setup.branch,
+    baseRef: setup.baseRef,
+    worktreePath: setup.worktreePath,
+    stages: setup.stages.map((stage) => ({
+      id: stage.id,
+      status: stage.status,
+      detail: stage.detail,
+    })),
+    error: setup.error,
+    sequence: setup.sequence,
+  };
+}
 
-export function setupStageLabel(id: SetupStageId): string {
+export function setupStageLabel(id: string): string {
   switch (id) {
     case "fetch":
       return "Fetch base branch";
@@ -55,6 +83,8 @@ export function setupStageLabel(id: SetupStageId): string {
       return "Run setup script";
     case "agent":
       return "Start agent";
+    default:
+      return id;
   }
 }
 
@@ -62,14 +92,14 @@ export function setupStageLabel(id: SetupStageId): string {
 export function setupSnapshotFromEvent(event: Record<string, unknown>): SetupSnapshot | null {
   if (event.type !== "worktree_setup") return null;
   const phase = event.phase as SetupPhase;
-  if (phase !== "running" && phase !== "done" && phase !== "failed" && phase !== "cancelled") {
+  if (phase !== "running" && phase !== "done" && phase !== "failed") {
     return null;
   }
   const threadId = typeof event.threadId === "string" ? event.threadId : "";
   if (threadId === "") return null;
   const stages = Array.isArray(event.stages)
     ? (event.stages as Array<Record<string, unknown>>).map((row) => ({
-        id: (typeof row.id === "string" ? row.id : "checkout") as SetupStageId,
+        id: typeof row.id === "string" ? row.id : "checkout",
         status: (typeof row.status === "string"
           ? row.status
           : "pending") as SetupStageStatus,
@@ -101,8 +131,6 @@ export function setupHeaderLabel(snapshot: SetupSnapshot): string {
         : "Worktree ready";
     case "failed":
       return "Worktree setup failed";
-    case "cancelled":
-      return "Worktree setup cancelled";
   }
 }
 

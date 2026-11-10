@@ -21,6 +21,7 @@ import {
   projectedShell,
   projectedThreadIds,
   projectedWorking,
+  projectedSetup,
   shellFromProtocol,
 } from "./src/daemonProjection";
 import type {
@@ -32,6 +33,7 @@ import type {
   ThreadEvent,
   ThreadShell,
   TranscriptPage,
+  WorktreeSetup,
 } from "./src/protocol";
 
 const T0 = 1_700_000_000_000;
@@ -123,6 +125,27 @@ function transcriptPage(threadId: string, messages: Message[], calls: Call[] = [
   };
 }
 
+function setupRow(overrides: Partial<WorktreeSetup> = {}): WorktreeSetup {
+  return {
+    threadId: "t-1",
+    sequence: 1,
+    phase: "running",
+    startedAtMs: T0,
+    endedAtMs: null,
+    branch: "nexo/fix-login",
+    baseRef: "main",
+    worktreePath: null,
+    stages: [
+      { id: "fetch", status: "skipped", detail: null },
+      { id: "checkout", status: "running", detail: null },
+      { id: "agent", status: "pending", detail: null },
+    ],
+    error: null,
+    throughSeq: 4,
+    ...overrides,
+  };
+}
+
 /** A shell subscription's answer: rows only, never a transcript. */
 function shellSnapshot(items: ThreadShell[], throughSeq = 12): Snapshot {
   return {
@@ -134,6 +157,7 @@ function shellSnapshot(items: ThreadShell[], throughSeq = 12): Snapshot {
     transcript: null,
     queue: null,
     runtime: null,
+    setup: null,
   };
 }
 
@@ -148,6 +172,7 @@ function threadSnapshot(shell: ThreadShell, transcript: TranscriptPage, throughS
     transcript,
     queue: null,
     runtime: null,
+    setup: null,
   };
 }
 
@@ -379,5 +404,79 @@ describe("the mapping keeps its vocabulary honest", () => {
       "steer",
       undefined,
     ]);
+  });
+});
+
+describe("the projection carries a worktree setup", () => {
+  test("a thread that never made a checkout has no setup to show", () => {
+    clearProjection();
+    applySnapshot(threadSnapshot(threadRow(), transcriptPage("t-1", [])));
+    expect(projectedSetup("t-1")).toBeNull();
+  });
+
+  test("a stage change replaces the whole snapshot, not a stage", () => {
+    clearProjection();
+    applyEvent({
+      ...event({ kind: "worktreeSetup", setup: setupRow() }, 4),
+    });
+    const running = projectedSetup("t-1")!;
+    expect(running.phase).toBe("running");
+    expect(running.stages.map((stage) => stage.status)).toEqual(["skipped", "running", "pending"]);
+    expect(running.worktreePath).toBeNull();
+
+    applyEvent({
+      ...event(
+        {
+          kind: "worktreeSetup",
+          setup: setupRow({
+            phase: "done",
+            endedAtMs: T0 + 2 * SECOND,
+            worktreePath: "/wt/fix-login",
+            stages: [
+              { id: "fetch", status: "skipped", detail: null },
+              { id: "checkout", status: "done", detail: null },
+              { id: "agent", status: "done", detail: null },
+            ],
+            throughSeq: 6,
+          }),
+        },
+        6,
+      ),
+    });
+    const done = projectedSetup("t-1")!;
+    expect(done.phase).toBe("done");
+    expect(done.worktreePath).toBe("/wt/fix-login");
+    expect(done.stages.map((stage) => stage.status)).toEqual(["skipped", "done", "done"]);
+  });
+
+  test("a snapshot answers the setup question, including when the answer is none", () => {
+    clearProjection();
+    applyEvent({ ...event({ kind: "worktreeSetup", setup: setupRow() }, 4) });
+    expect(projectedSetup("t-1")).not.toBeNull();
+
+    // A subscription that opens on a thread with no setup must clear what an
+    // earlier one left behind, or the card would keep drawing a finished checkout.
+    applySnapshot(threadSnapshot(threadRow(), transcriptPage("t-1", [])));
+    expect(projectedSetup("t-1")).toBeNull();
+
+    applySnapshot({
+      ...threadSnapshot(threadRow(), transcriptPage("t-1", [])),
+      setup: setupRow({ phase: "failed", error: "git had nothing to branch from" }),
+    });
+    const failed = projectedSetup("t-1")!;
+    expect(failed.phase).toBe("failed");
+    expect(failed.error).toBe("git had nothing to branch from");
+  });
+
+  test("the fixture the daemon actually sends decodes into a setup", () => {
+    clearProjection();
+    const frame = checkServerFrame(PROTOCOL_FIXTURES["frame-event-worktree-setup"]);
+    expect(frame.kind).toBe("event");
+    if (frame.kind !== "event") return;
+    applyEvent(frame.event);
+    const setup = projectedSetup("t-1")!;
+    expect(setup.sequence).toBe(3);
+    expect(setup.stages.map((stage) => stage.id)).toEqual(["fetch", "checkout", "agent"]);
+    expect(setup.stages[0].detail).toBe("fatal: couldn't find remote ref main");
   });
 });

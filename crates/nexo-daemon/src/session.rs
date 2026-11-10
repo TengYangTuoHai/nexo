@@ -417,7 +417,7 @@ fn open_subscription(
         }
 
         let from_seq = events.first().map(|event| event.seq).unwrap_or(through);
-        if send(outbound, Some(id.clone()), ServerFrame::Snapshot { snapshot }).is_err()
+        if send(outbound, Some(id.clone()), ServerFrame::Snapshot { snapshot: Box::new(snapshot) }).is_err()
             || send(
                 outbound,
                 Some(id.clone()),
@@ -436,7 +436,7 @@ fn open_subscription(
             context.hub.remove(&id);
             return None;
         }
-    } else if send(outbound, Some(id.clone()), ServerFrame::Snapshot { snapshot }).is_err() {
+    } else if send(outbound, Some(id.clone()), ServerFrame::Snapshot { snapshot: Box::new(snapshot) }).is_err() {
         context.hub.remove(&id);
         return None;
     }

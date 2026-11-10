@@ -711,7 +711,7 @@ function handleWorkspaceEvent(event: Record<string, unknown>) {
     return;
   }
   setup.set(snapshot);
-  if (snapshot.phase === "failed" || snapshot.phase === "cancelled") {
+  if (snapshot.phase === "failed") {
     connectionError.set(snapshot.error ?? "The worktree could not be created.");
     pendingSend.set(null);
     return;

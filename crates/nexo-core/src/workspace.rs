@@ -1,25 +1,73 @@
 //! A thread's git workspace: which checkout it runs in, and the managed
 //! worktrees nexo can create, list and remove.
 //!
-//! Progress arrives as events rather than as a return value, so a long checkout
-//! never blocks the UI — the way T3 Code's setup tracker streams whole snapshots
-//! instead of reporting once at the end. Each snapshot carries every stage, so a
-//! reader that missed the earlier ones still sees the full picture.
+//! Progress arrives as a whole snapshot at every stage change, the way T3 Code's
+//! setup tracker republishes rather than reports once at the end. Each snapshot
+//! carries every stage, so a reader that joined halfway through still sees the
+//! full picture — which is why the snapshot is an entity the daemon can store,
+//! not a stream of stage deltas.
 //!
-//! Ownership: this service owns no process. Each git call runs to completion on
-//! its own, and a setup runs on one thread that ends when the setup ends.
+//! Ownership: this service owns no process and decides no persistence. It builds
+//! a snapshot and hands it to whoever asked for one ([`SetupPublisher`]) — the
+//! GUI's poll queue, or the daemon's store. The outcome of one setup travels a
+//! separate channel to the caller that started it: progress belongs to every
+//! subscriber, the outcome belongs to the one that asked.
 
 use crate::events::{self, EventQueue};
 use crate::now_ms;
+use nexo_proto::entities::{SetupPhase, SetupStage, SetupStageStatus, WorktreeSetup};
+use nexo_proto::seq::Seq;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 use std::thread;
+
+/// Receives every worktree setup snapshot, as the protocol entity. The daemon
+/// appends it to the store, which is what lets a client that subscribes in the
+/// middle of a checkout still see the stages it missed.
+pub type SetupPublisher = std::sync::Arc<dyn Fn(WorktreeSetup) + Send + Sync>;
+
+/// A publisher that ignores the snapshot. The GUI reads progress from
+/// [`WorkspaceService::poll`], so it needs no publisher of its own.
+fn silent_publisher() -> SetupPublisher {
+    std::sync::Arc::new(|_setup| {})
+}
+
+/// The outcome of one setup, delivered when it reaches a terminal phase.
+///
+/// The caller waits on this rather than reading progress back out of the event
+/// queue: doing that would let whoever started the checkout swallow the snapshots
+/// every other subscriber needs, and would hold the workspace lock for the whole
+/// setup.
+pub struct SetupWaiter {
+    outcome: mpsc::Receiver<Result<String, String>>,
+}
+
+impl SetupWaiter {
+    /// Waits for the setup to finish, and returns the checkout it produced.
+    ///
+    /// This blocks, so it belongs off the UI thread and outside any lock another
+    /// workspace call needs.
+    pub fn wait(self, timeout: Duration) -> Result<String, String> {
+        match self.outcome.recv_timeout(timeout) {
+            Ok(outcome) => outcome,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err("the worktree did not finish in time".to_owned())
+            }
+            // The setup thread died without naming an outcome — it panicked.
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err("the worktree setup stopped without an answer".to_owned())
+            }
+        }
+    }
+}
 
 /// A workspace service, storing managed checkouts where nexo keeps them.
 pub struct WorkspaceService {
     events: EventQueue,
+    publisher: SetupPublisher,
     sequence: u64,
     worktrees_dir: PathBuf,
 }
@@ -35,6 +83,7 @@ impl WorkspaceService {
     pub fn new() -> Self {
         Self {
             events: events::new_queue(),
+            publisher: silent_publisher(),
             sequence: 0,
             worktrees_dir: PathBuf::from(worktrees_directory()),
         }
@@ -45,9 +94,19 @@ impl WorkspaceService {
     pub fn with_worktrees_dir(worktrees_dir: impl AsRef<Path>) -> Self {
         Self {
             events: events::new_queue(),
+            publisher: silent_publisher(),
             sequence: 0,
             worktrees_dir: worktrees_dir.as_ref().to_path_buf(),
         }
+    }
+
+    /// A service whose setup snapshots also go to `publisher`. This is how the
+    /// daemon gets them into the store; the GUI keeps reading [`Self::poll`].
+    /// Both see the same snapshot, built once.
+    #[must_use]
+    pub fn with_publisher(mut self, publisher: SetupPublisher) -> Self {
+        self.publisher = publisher;
+        self
     }
 
     /// Describes the workspace of `directory`: repository root, current branch,
@@ -104,9 +163,12 @@ impl WorkspaceService {
             .collect()
     }
 
-    /// Creates a worktree of `repo_dir` for `branch`, off `base_ref`, in the
-    /// background. Progress is reported as `worktree_setup` events carrying the
-    /// whole snapshot, the way T3 Code's setup tracker publishes one.
+    /// Starts a worktree of `repo_dir` for `branch`, off `base_ref`, in the
+    /// background, and hands back the handle that waits for its outcome.
+    ///
+    /// Progress goes to the publisher and to [`Self::poll`] as it happens; the
+    /// handle carries only the terminal result, so waiting for a checkout cannot
+    /// swallow the progress other subscribers are reading.
     pub fn create_worktree(
         &mut self,
         repo_dir: &str,
@@ -114,7 +176,7 @@ impl WorkspaceService {
         branch: &str,
         start_from_origin: bool,
         thread_id: &str,
-    ) -> Result<(), String> {
+    ) -> Result<SetupWaiter, String> {
         let Some(root) = repo_root(repo_dir.trim()) else {
             return Err(
                 "That workspace is not a Git repository, so a worktree cannot be created.".to_owned(),
@@ -141,44 +203,68 @@ impl WorkspaceService {
 
         self.sequence += 1;
         let sequence = self.sequence;
-        let started_at = now_ms();
-        publish_to(
-            &self.events,
-            thread_id,
-            sequence,
-            started_at,
-            "running",
-            initial_stages(should_fetch),
-            None,
-            None,
-            &branch,
-            &base_ref,
-        );
-
+        let started_at = now_ms() as i64;
+        let (sender, outcome) = mpsc::channel();
+        let publish = SetupPublisher::clone(&self.publisher);
         let queue = events::EventQueue::clone(&self.events);
         let thread_id = thread_id.to_owned();
+
+        // One function fans one snapshot out to both routes, so the daemon's store
+        // and the GUI's queue can never be handed two different pictures of a setup.
+        fan_out(
+            &publish,
+            &queue,
+            &setup(
+                &thread_id,
+                sequence,
+                SetupPhase::Running,
+                started_at,
+                &branch,
+                &base_ref,
+                initial_stages(should_fetch),
+                None,
+                None,
+            ),
+        );
+
         let result = thread::Builder::new()
             .name("nexo-worktree-setup".to_owned())
             .spawn(move || {
-                let publish = |phase: &str,
-                               stages: Vec<Value>,
-                               worktree_path: Option<String>,
-                               error: Option<String>| {
-                    publish_to(
-                        &queue,
-                        &thread_id,
-                        sequence,
-                        started_at,
-                        phase,
-                        stages,
-                        worktree_path,
-                        error,
-                        &branch,
-                        &base_ref,
-                    );
-                };
                 let mut stages = initial_stages(should_fetch);
-
+                // A terminal snapshot is also the answer to whoever started the
+                // setup, so both go out from the same call: nobody is told the
+                // checkout is ready by a route the others did not see.
+                let report = |phase: SetupPhase,
+                              stages: Vec<SetupStage>,
+                              worktree_path: Option<String>,
+                              error: Option<String>| {
+                    fan_out(
+                        &publish,
+                        &queue,
+                        &setup(
+                            &thread_id,
+                            sequence,
+                            phase,
+                            started_at,
+                            &branch,
+                            &base_ref,
+                            stages,
+                            worktree_path.clone(),
+                            error.clone(),
+                        ),
+                    );
+                    if phase == SetupPhase::Running {
+                        return;
+                    }
+                    let _ = sender.send(match phase {
+                        SetupPhase::Failed => Err(error
+                            .unwrap_or_else(|| "the worktree could not be created".to_owned())),
+                        _ => match worktree_path {
+                            Some(path) => Ok(path),
+                            None => Err("the worktree finished without a path".to_owned()),
+                        },
+                    });
+                };
                 // fetch: start from the base branch's remote tip when asked, so a
                 // new checkout does not begin from a stale local branch.
                 let mut start_ref = base_ref.clone();
@@ -190,19 +276,20 @@ impl WorkspaceService {
                             {
                                 start_ref = sha;
                             }
-                            stages[0] = stage("fetch", "done", None);
+                            stages[0] = stage("fetch", SetupStageStatus::Done, None);
                         }
                         Err(detail) => {
-                            stages[0] = stage("fetch", "warning", Some(stage_detail(&detail)))
+                            stages[0] =
+                                stage("fetch", SetupStageStatus::Warning, Some(stage_detail(&detail)))
                         }
                     }
-                    publish("running", stages.clone(), None, None);
+                    report(SetupPhase::Running, stages.clone(), None, None);
                 }
 
                 // checkout: a new branch at the start point, or the branch itself
                 // when it already exists.
-                stages[1] = stage("checkout", "running", None);
-                publish("running", stages.clone(), None, None);
+                stages[1] = stage("checkout", SetupStageStatus::Running, None);
+                report(SetupPhase::Running, stages.clone(), None, None);
                 let exists =
                     git_run(&root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])
                         .is_ok();
@@ -212,21 +299,22 @@ impl WorkspaceService {
                     git_run(&root, &["worktree", "add", "-b", &branch, "--", &path, &start_ref])
                 };
                 if let Err(detail) = checkout {
-                    stages[1] = stage("checkout", "failed", Some(stage_detail(&detail)));
-                    publish("failed", stages, None, Some(stage_detail(&detail)));
+                    let reason = stage_detail(&detail);
+                    stages[1] = stage("checkout", SetupStageStatus::Failed, Some(reason.clone()));
+                    report(SetupPhase::Failed, stages, None, Some(reason));
                     return;
                 }
-                stages[1] = stage("checkout", "done", None);
-                publish("running", stages.clone(), Some(path.clone()), None);
+                stages[1] = stage("checkout", SetupStageStatus::Done, None);
+                report(SetupPhase::Running, stages.clone(), Some(path.clone()), None);
 
                 // agent: the app resumes this thread's session in the new checkout.
-                stages[2] = stage("agent", "running", None);
-                publish("running", stages.clone(), Some(path.clone()), None);
-                stages[2] = stage("agent", "done", None);
-                publish("done", stages, Some(path), None);
+                stages[2] = stage("agent", SetupStageStatus::Running, None);
+                report(SetupPhase::Running, stages.clone(), Some(path.clone()), None);
+                stages[2] = stage("agent", SetupStageStatus::Done, None);
+                report(SetupPhase::Done, stages, Some(path), None);
             });
         match result {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(SetupWaiter { outcome }),
             Err(error) => Err(format!("Could not start the worktree setup: {error}")),
         }
     }
@@ -254,76 +342,50 @@ impl WorkspaceService {
     pub fn poll(&mut self) -> Vec<Value> {
         events::drain(&self.events)
     }
+}
 
-    /// Waits for one thread's worktree setup to reach a terminal phase, and
-    /// returns the checkout it produced.
-    ///
-    /// A daemon cannot start a runtime in a directory that may not exist yet, so
-    /// the caller needs the outcome rather than a stream to watch. Events for
-    /// other threads are dropped here; the daemon owns its own service instance,
-    /// so nothing else is reading the same queue.
-    pub fn wait_for_setup(&mut self, thread_id: &str, timeout: Duration) -> Result<String, String> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            for event in self.poll() {
-                if event["type"] != "worktree_setup" || event["threadId"] != thread_id {
-                    continue;
-                }
-                match event["phase"].as_str().unwrap_or("") {
-                    "done" => {
-                        return event["worktreePath"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .ok_or_else(|| "the worktree finished without a path".to_owned());
-                    }
-                    "failed" => {
-                        return Err(event["error"]
-                            .as_str()
-                            .unwrap_or("the worktree could not be created")
-                            .to_owned());
-                    }
-                    _ => {}
-                }
-            }
-            if Instant::now() >= deadline {
-                return Err("the worktree did not finish in time".to_owned());
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+/// Builds one whole setup snapshot. `sequence` and `started_at_ms` belong to the
+/// setup, not to the snapshot, so every one of them carries the same pair;
+/// `ended_at_ms` is set only once the setup stops running.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+fn setup(
+    thread_id: &str,
+    sequence: u64,
+    phase: SetupPhase,
+    started_at_ms: i64,
+    branch: &str,
+    base_ref: &str,
+    stages: Vec<SetupStage>,
+    worktree_path: Option<String>,
+    error: Option<String>,
+) -> WorktreeSetup {
+    WorktreeSetup {
+        thread_id: thread_id.to_owned(),
+        sequence,
+        phase,
+        started_at_ms,
+        ended_at_ms: (phase != SetupPhase::Running).then(|| now_ms() as i64),
+        branch: branch.to_owned(),
+        base_ref: base_ref.to_owned(),
+        worktree_path,
+        stages,
+        error,
+        // The store stamps this as it appends, as it does for every entity.
+        through_seq: Seq::ZERO,
     }
 }
 
-/// Publishes one whole setup snapshot, the way T3 Code's tracker republishes the
-/// snapshot rather than deltas, so a late subscriber still sees every stage.
-#[allow(clippy::too_many_arguments)]
-fn publish_to(
-    queue: &EventQueue,
-    thread_id: &str,
-    sequence: u64,
-    started_at: f64,
-    phase: &str,
-    stages: Vec<Value>,
-    worktree_path: Option<String>,
-    error: Option<String>,
-    branch: &str,
-    base_ref: &str,
-) {
-    events::push(
-        queue,
-        json!({
-            "type": "worktree_setup",
-            "threadId": thread_id,
-            "sequence": sequence,
-            "phase": phase,
-            "startedAtMs": started_at,
-            "endedAtMs": if phase == "running" { Value::Null } else { json!(now_ms()) },
-            "branch": branch,
-            "baseRef": base_ref,
-            "worktreePath": worktree_path,
-            "stages": stages,
-            "error": error,
-        }),
-    );
+/// Hands one snapshot to both routes it has: the publisher (the daemon appends it
+/// to the store, so a subscriber that joined mid-checkout still sees every stage)
+/// and the GUI's poll queue, which reads the same fields under a `type` tag.
+fn fan_out(publish: &SetupPublisher, queue: &EventQueue, snapshot: &WorktreeSetup) {
+    publish(snapshot.clone());
+    let mut record = serde_json::to_value(snapshot).unwrap_or(Value::Null);
+    if let Some(object) = record.as_object_mut() {
+        object.insert("type".to_owned(), json!("worktree_setup"));
+    }
+    events::push(queue, record);
 }
 
 /// Runs one git command and returns its stdout, or git's own stderr as the error.
@@ -426,18 +488,30 @@ fn parse_worktrees(text: &str) -> Vec<Value> {
 }
 
 /// One stage of a worktree setup, as T3 Code's `WorktreeSetupStage` is.
-fn stage(id: &str, status: &str, detail: Option<String>) -> Value {
-    json!({ "id": id, "status": status, "detail": detail })
+fn stage(id: &str, status: SetupStageStatus, detail: Option<String>) -> SetupStage {
+    SetupStage {
+        id: id.to_owned(),
+        status,
+        detail,
+    }
 }
 
 /// nexo has no project setup scripts yet, so it runs T3 Code's three stages that
 /// mean something here: fetch, checkout, agent. A repository with no remote skips
 /// the fetch rather than failing it, as T3 Code's `shouldFetch` does.
-fn initial_stages(should_fetch: bool) -> Vec<Value> {
+fn initial_stages(should_fetch: bool) -> Vec<SetupStage> {
     vec![
-        stage("fetch", if should_fetch { "running" } else { "skipped" }, None),
-        stage("checkout", "pending", None),
-        stage("agent", "pending", None),
+        stage(
+            "fetch",
+            if should_fetch {
+                SetupStageStatus::Running
+            } else {
+                SetupStageStatus::Skipped
+            },
+            None,
+        ),
+        stage("checkout", SetupStageStatus::Pending, None),
+        stage("agent", SetupStageStatus::Pending, None),
     ]
 }
 
@@ -459,11 +533,23 @@ fn stage_detail(stderr: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
 
-    fn stage_by_id<'a>(stages: &'a [Value], id: &str) -> &'a Value {
+    /// The phase a poll record names, so the two routes can be compared as the
+    /// same type rather than as a string against an enum.
+    fn phase_named(name: &str) -> SetupPhase {
+        match name {
+            "running" => SetupPhase::Running,
+            "done" => SetupPhase::Done,
+            "failed" => SetupPhase::Failed,
+            other => panic!("unknown setup phase {other:?}"),
+        }
+    }
+
+    fn stage_by_id<'a>(stages: &'a [SetupStage], id: &str) -> &'a SetupStage {
         stages
             .iter()
-            .find(|stage| stage["id"] == json!(id))
+            .find(|stage| stage.id == id)
             .unwrap_or_else(|| panic!("no {id} stage in {stages:?}"))
     }
 
@@ -537,17 +623,19 @@ mod tests {
     #[test]
     fn a_repository_without_a_remote_skips_the_fetch_rather_than_failing_it() {
         let stages = initial_stages(false);
-        assert_eq!(stage_by_id(&stages, "fetch")["status"], json!("skipped"));
-        assert_eq!(stage_by_id(&stages, "checkout")["status"], json!("pending"));
-        assert_eq!(stage_by_id(&stages, "agent")["status"], json!("pending"));
+        assert_eq!(stage_by_id(&stages, "fetch").status, SetupStageStatus::Skipped);
+        assert_eq!(stage_by_id(&stages, "checkout").status, SetupStageStatus::Pending);
+        assert_eq!(stage_by_id(&stages, "agent").status, SetupStageStatus::Pending);
         assert_eq!(
-            stage_by_id(&initial_stages(true), "fetch")["status"],
-            json!("running")
+            stage_by_id(&initial_stages(true), "fetch").status,
+            SetupStageStatus::Running
         );
     }
 
     /// A real repository in a temporary folder: the stage sequence a thread sees
-    /// while its checkout is created, and the checkout itself afterwards.
+    /// while its checkout is created — on **both** routes a snapshot travels, the
+    /// publisher a daemon appends to its store and the poll queue the GUI reads —
+    /// and the checkout itself afterwards.
     #[test]
     fn creating_a_worktree_publishes_whole_snapshots_and_leaves_a_usable_checkout() {
         let unique = format!("nexo-worktree-test-{}", std::process::id());
@@ -582,65 +670,79 @@ mod tests {
         git(&["add", "file"]);
         git(&["commit", "-q", "-m", "first"]);
 
-        let mut service = WorkspaceService::with_worktrees_dir(&worktrees);
+        let published: Arc<Mutex<Vec<WorktreeSetup>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&published);
+        let mut service = WorkspaceService::with_worktrees_dir(&worktrees)
+            .with_publisher(Arc::new(move |setup| sink.lock().unwrap().push(setup)));
         let probe = service.probe(repo.to_str().unwrap());
         assert_eq!(probe["isGitRepo"], json!(true));
         assert_eq!(probe["branch"], json!("main"));
         assert_eq!(probe["hasOrigin"], json!(false));
         assert_eq!(probe["worktreesDir"], json!(worktrees.to_string_lossy()));
 
-        assert_eq!(
-            service.create_worktree(
-                repo.to_str().unwrap(),
-                "main",
-                "feature/login",
-                false,
-                "thread-1",
-            ),
-            Ok(())
-        );
+        // Waiting for the outcome must not be how progress is read: the snapshots
+        // have to reach both routes while the checkout is being made.
+        let waiter = service
+            .create_worktree(repo.to_str().unwrap(), "main", "feature/login", false, "thread-1")
+            .expect("the setup started");
 
-        let mut snapshots: Vec<Value> = Vec::new();
+        let mut polled: Vec<Value> = Vec::new();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
-            snapshots.extend(service.poll());
-            if snapshots
+            polled.extend(service.poll());
+            if polled
                 .iter()
                 .any(|event| event["phase"] == json!("done"))
             {
                 break;
             }
             if std::time::Instant::now() > deadline {
-                panic!("the setup never finished: {snapshots:?}");
+                panic!("the setup never finished: {polled:?}");
             }
-            thread::sleep(std::time::Duration::from_millis(50));
+            thread::sleep(std::time::Duration::from_millis(20));
         }
+        let path = waiter
+            .wait(std::time::Duration::from_secs(20))
+            .expect("the setup answered");
 
-        let last = snapshots
+        let published = published.lock().unwrap();
+        assert!(
+            !published.is_empty(),
+            "the publisher saw nothing, so a daemon would have no progress to store"
+        );
+        // Both routes carry the same snapshots, in the same order.
+        let published_phases: Vec<SetupPhase> =
+            published.iter().map(|setup| setup.phase).collect();
+        let polled_phases: Vec<SetupPhase> = polled
             .iter()
-            .rev()
-            .find(|event| event["type"] == json!("worktree_setup"))
-            .unwrap();
-        assert_eq!(last["threadId"], json!("thread-1"));
-        assert_eq!(last["branch"], json!("feature/login"));
-        assert_eq!(last["baseRef"], json!("main"));
-        assert_eq!(stage_by_id(last["stages"].as_array().unwrap(), "fetch")["status"], json!("skipped"));
+            .map(|event| phase_named(event["phase"].as_str().unwrap_or("?")))
+            .collect();
         assert_eq!(
-            stage_by_id(last["stages"].as_array().unwrap(), "checkout")["status"],
-            json!("done")
-        );
-        assert_eq!(
-            stage_by_id(last["stages"].as_array().unwrap(), "agent")["status"],
-            json!("done")
+            published_phases, polled_phases,
+            "one setup told two different stories"
         );
 
-        let path = last["worktreePath"].as_str().unwrap().to_owned();
+        let last = published.last().expect("at least one snapshot");
+        assert_eq!(last.thread_id, "thread-1");
+        assert_eq!(last.branch, "feature/login");
+        assert_eq!(last.base_ref, "main");
+        assert_eq!(stage_by_id(&last.stages, "fetch").status, SetupStageStatus::Skipped);
+        assert_eq!(stage_by_id(&last.stages, "checkout").status, SetupStageStatus::Done);
+        assert_eq!(stage_by_id(&last.stages, "agent").status, SetupStageStatus::Done);
+        assert!(last.ended_at_ms.is_some(), "a finished setup names when it ended");
+
+        let path = path.to_owned();
         assert!(PathBuf::from(&path).join("file").is_file(), "the checkout holds the tree");
         assert!(path.starts_with(worktrees.join("repo").to_str().unwrap()));
 
         // Every snapshot carried the whole picture, in one sequence.
-        assert!(snapshots.iter().all(|event| event["sequence"] == json!(1)));
-        assert!(snapshots.iter().all(|event| event["stages"].as_array().unwrap().len() == 3));
+        assert!(published.iter().all(|setup| setup.sequence == 1));
+        assert!(polled.iter().all(|event| event["sequence"] == json!(1)));
+        assert!(published.iter().all(|setup| setup.stages.len() == 3));
+        assert!(
+            published.iter().all(|setup| setup.started_at_ms == published[0].started_at_ms),
+            "a setup keeps the clock it started on"
+        );
 
         assert_eq!(service.remove_worktree(repo.to_str().unwrap(), &path), Ok(()));
         let after = service.probe(repo.to_str().unwrap());
@@ -661,11 +763,14 @@ mod tests {
         let mut service = WorkspaceService::new();
         let missing = std::env::temp_dir().join(format!("nexo-not-a-repo-{}", std::process::id()));
         assert_eq!(
-            service.create_worktree(missing.to_str().unwrap(), "main", "x", false, "t"),
-            Err(
+            service
+                .create_worktree(missing.to_str().unwrap(), "main", "x", false, "t")
+                .err(),
+            Some(
                 "That workspace is not a Git repository, so a worktree cannot be created."
                     .to_owned()
-            )
+            ),
+            "refusing must not have started a setup either"
         );
 
         let mut service = WorkspaceService::new();
@@ -683,5 +788,62 @@ mod tests {
             service.remove_worktree(".", "").err(),
             Some("That thread has no managed worktree to remove.".to_owned())
         );
+    }
+
+    /// A checkout git refuses has to fail the setup out loud. A client watching
+    /// the stages needs to be told it stopped, and why, rather than being left
+    /// with a stage that never finishes.
+    #[test]
+    fn a_checkout_git_refuses_fails_the_setup_and_says_why() {
+        let scratch =
+            std::env::temp_dir().join(format!("nexo-worktree-fail-{}", std::process::id()));
+        let repo = scratch.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args([
+                    "-c",
+                    "user.email=nexo@test",
+                    "-c",
+                    "user.name=nexo",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?} failed");
+        };
+        // A repository with no commit: nothing for a new branch to start at.
+        git(&["init", "-q", "-b", "main"]);
+
+        let published: Arc<Mutex<Vec<WorktreeSetup>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&published);
+        let mut service = WorkspaceService::with_worktrees_dir(scratch.join("worktrees"))
+            .with_publisher(Arc::new(move |setup| sink.lock().unwrap().push(setup)));
+        let waiter = service
+            .create_worktree(repo.to_str().unwrap(), "main", "feature/broken", false, "thread-9")
+            .expect("the setup started");
+
+        let reason = waiter
+            .wait(Duration::from_secs(20))
+            .expect_err("git had nothing to branch from");
+        assert!(!reason.is_empty(), "the reason is git's, not a placeholder");
+
+        let published = published.lock().unwrap();
+        let last = published.last().expect("a snapshot of the failure");
+        assert_eq!(last.phase, SetupPhase::Failed);
+        assert_eq!(last.error.as_deref(), Some(reason.as_str()));
+        assert_eq!(
+            stage_by_id(&last.stages, "checkout").status,
+            SetupStageStatus::Failed
+        );
+        assert!(stage_by_id(&last.stages, "checkout").detail.is_some());
+        assert!(last.worktree_path.is_none(), "nothing was checked out");
+        assert!(last.ended_at_ms.is_some());
+
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 }

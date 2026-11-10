@@ -415,6 +415,74 @@ pub struct StoreInfo {
     pub newest_seq: Seq,
 }
 
+/// How far a managed worktree has got. The setup runs on its own thread, so this
+/// is the only way a client learns about it: the daemon republishes the **whole**
+/// snapshot at every stage change, the way T3 Code's setup tracker does, so a
+/// client that subscribed halfway through still sees every stage.
+///
+/// One row per thread, replaced wholesale — which is what lets a burst of stage
+/// changes coalesce into the newest one instead of replaying each.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeSetup {
+    pub thread_id: ThreadId,
+    /// The daemon's counter for one setup, raised when the setup starts. Every
+    /// snapshot of the same setup carries the same number; a newer setup on the
+    /// same thread carries a higher one.
+    #[ts(type = "number")]
+    pub sequence: u64,
+    pub phase: SetupPhase,
+    #[ts(type = "number")]
+    pub started_at_ms: i64,
+    /// Set once the setup stops running, whether it finished or failed.
+    #[ts(type = "number | null")]
+    pub ended_at_ms: Option<i64>,
+    pub branch: String,
+    pub base_ref: String,
+    /// The checkout, as soon as it exists. `null` until the checkout stage lands.
+    pub worktree_path: Option<String>,
+    /// Every stage, in order, every time. A stage list is never a delta.
+    pub stages: Vec<SetupStage>,
+    pub error: Option<String>,
+    pub through_seq: Seq,
+}
+
+/// One stage of a worktree setup. Which stages mean something depends on the
+/// repository, so the id is an open set: a client labels what it knows and shows
+/// the rest by id, rather than the protocol growing a variant per stage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupStage {
+    pub id: String,
+    pub status: SetupStageStatus,
+    /// Git's own complaint, clamped to one line, when the stage has one to show.
+    pub detail: Option<String>,
+}
+
+/// Whether a setup is still going, and how it stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SetupPhase {
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SetupStageStatus {
+    Pending,
+    Running,
+    Done,
+    /// Not attempted, because this repository has nothing to do for it — a
+    /// checkout with no remote skips the fetch rather than failing it.
+    Skipped,
+    /// The stage did not succeed, but the setup carried on. A fetch that could not
+    /// reach the remote is worth showing without calling the checkout broken.
+    Warning,
+    Failed,
+}
+
 impl Message {
     /// The prose of a message body, whichever form it arrived in.
     pub fn plain_text(&self) -> String {

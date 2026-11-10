@@ -194,6 +194,10 @@ pub fn typescript_types() -> String {
         decl::<entities::Call>(),
         decl::<entities::QueuedPrompt>(),
         decl::<entities::Queue>(),
+        decl::<entities::WorktreeSetup>(),
+        decl::<entities::SetupStage>(),
+        decl::<entities::SetupPhase>(),
+        decl::<entities::SetupStageStatus>(),
         // errors
         decl::<error::ErrorCode>(),
         decl::<error::Retry>(),

@@ -257,6 +257,54 @@ export type Queue = {
   throughSeq: Seq,
 };
 
+export type WorktreeSetup = {
+  threadId: string,
+  /**
+   * The daemon's counter for one setup, raised when the setup starts. Every
+   * snapshot of the same setup carries the same number; a newer setup on the
+   * same thread carries a higher one.
+   */
+  sequence: number,
+  phase: SetupPhase,
+  startedAtMs: number,
+  /**
+   * Set once the setup stops running, whether it finished or failed.
+   */
+  endedAtMs: number | null,
+  branch: string,
+  baseRef: string,
+  /**
+   * The checkout, as soon as it exists. `null` until the checkout stage lands.
+   */
+  worktreePath: string | null,
+  /**
+   * Every stage, in order, every time. A stage list is never a delta.
+   */
+  stages: Array<SetupStage>,
+  error: string | null,
+  throughSeq: Seq,
+};
+
+export type SetupStage = {
+  id: string,
+  status: SetupStageStatus,
+  /**
+   * Git's own complaint, clamped to one line, when the stage has one to show.
+   */
+  detail: string | null,
+};
+
+export type SetupPhase = "running"
+  | "done"
+  | "failed";
+
+export type SetupStageStatus = "pending"
+  | "running"
+  | "done"
+  | "skipped"
+  | "warning"
+  | "failed";
+
 export type ErrorCode = "BAD_REQUEST"
   | "UNKNOWN_METHOD"
   | "PROTOCOL_VERSION_UNSUPPORTED"
@@ -328,6 +376,10 @@ export type EventBody = {
   | {
   "kind": "bridgeError",
   message: string,
+}
+  | {
+  "kind": "worktreeSetup",
+  setup: WorktreeSetup,
 };
 
 export type ThreadEvent = {
@@ -434,6 +486,12 @@ export type Snapshot = {
   transcript: TranscriptPage | null,
   queue: Queue | null,
   runtime: Runtime | null,
+  /**
+   * A worktree setup this thread has in flight, or the last one it finished.
+   * Only for a thread subscription, and `null` for a thread that never made a
+   * checkout — a client then has nothing to show, which is the answer.
+   */
+  setup: WorktreeSetup | null,
 };
 
 export type Replay = {

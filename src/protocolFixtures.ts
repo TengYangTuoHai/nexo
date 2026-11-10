@@ -196,6 +196,35 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "kind": "thread",
         "threadId": "t-1"
       },
+      "setup": {
+        "baseRef": "main",
+        "branch": "feature/login",
+        "endedAtMs": null,
+        "error": null,
+        "phase": "running",
+        "sequence": 3,
+        "stages": [
+          {
+            "detail": "fatal: couldn't find remote ref main",
+            "id": "fetch",
+            "status": "warning"
+          },
+          {
+            "detail": null,
+            "id": "checkout",
+            "status": "done"
+          },
+          {
+            "detail": null,
+            "id": "agent",
+            "status": "pending"
+          }
+        ],
+        "startedAtMs": 1700000000000,
+        "threadId": "t-1",
+        "throughSeq": 30,
+        "worktreePath": "/Users/dev/.nexo/worktrees/nexo-nsh/feature-login-1a2b"
+      },
       "storeId": "store-7f3a2c",
       "subscriptionId": "s-thread-1",
       "threads": {
@@ -324,6 +353,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "kind": "shell",
         "projectId": null
       },
+      "setup": null,
       "storeId": "store-7f3a2c",
       "subscriptionId": "s-shell-1",
       "threads": {
@@ -634,6 +664,49 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
       "epoch": "4211-1700000000000",
       "epochSeq": 5,
       "seq": 14,
+      "threadId": "t-1"
+    },
+    "kind": "event"
+  },
+  "frame-event-worktree-setup": {
+    "event": {
+      "atMs": 1700000008000,
+      "body": {
+        "kind": "worktreeSetup",
+        "setup": {
+          "baseRef": "main",
+          "branch": "feature/login",
+          "endedAtMs": null,
+          "error": null,
+          "phase": "running",
+          "sequence": 3,
+          "stages": [
+            {
+              "detail": "fatal: couldn't find remote ref main",
+              "id": "fetch",
+              "status": "warning"
+            },
+            {
+              "detail": null,
+              "id": "checkout",
+              "status": "done"
+            },
+            {
+              "detail": null,
+              "id": "agent",
+              "status": "pending"
+            }
+          ],
+          "startedAtMs": 1700000000000,
+          "threadId": "t-1",
+          "throughSeq": 30,
+          "worktreePath": "/Users/dev/.nexo/worktrees/nexo-nsh/feature-login-1a2b"
+        }
+      },
+      "commandId": null,
+      "epoch": null,
+      "epochSeq": null,
+      "seq": 31,
       "threadId": "t-1"
     },
     "kind": "event"
@@ -1064,6 +1137,75 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "epochSeq": null,
     "seq": 20,
     "threadId": "t-2"
+  },
+  "worktree-setup-running": {
+    "baseRef": "main",
+    "branch": "feature/login",
+    "endedAtMs": null,
+    "error": null,
+    "phase": "running",
+    "sequence": 3,
+    "stages": [
+      {
+        "detail": "fatal: couldn't find remote ref main",
+        "id": "fetch",
+        "status": "warning"
+      },
+      {
+        "detail": null,
+        "id": "checkout",
+        "status": "done"
+      },
+      {
+        "detail": null,
+        "id": "agent",
+        "status": "pending"
+      }
+    ],
+    "startedAtMs": 1700000000000,
+    "threadId": "t-1",
+    "throughSeq": 30,
+    "worktreePath": "/Users/dev/.nexo/worktrees/nexo-nsh/feature-login-1a2b"
+  },
+  "event-worktree-setup": {
+    "atMs": 1700000008000,
+    "body": {
+      "kind": "worktreeSetup",
+      "setup": {
+        "baseRef": "main",
+        "branch": "feature/login",
+        "endedAtMs": null,
+        "error": null,
+        "phase": "running",
+        "sequence": 3,
+        "stages": [
+          {
+            "detail": "fatal: couldn't find remote ref main",
+            "id": "fetch",
+            "status": "warning"
+          },
+          {
+            "detail": null,
+            "id": "checkout",
+            "status": "done"
+          },
+          {
+            "detail": null,
+            "id": "agent",
+            "status": "pending"
+          }
+        ],
+        "startedAtMs": 1700000000000,
+        "threadId": "t-1",
+        "throughSeq": 30,
+        "worktreePath": "/Users/dev/.nexo/worktrees/nexo-nsh/feature-login-1a2b"
+      }
+    },
+    "commandId": null,
+    "epoch": null,
+    "epochSeq": null,
+    "seq": 31,
+    "threadId": "t-1"
   },
 };
 
