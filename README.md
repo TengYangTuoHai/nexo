@@ -80,11 +80,14 @@ has the first, and shows the other two **disabled** with an "… is unavailable"
 tooltip — the way T3 Code renders a panel it cannot open — rather than leaving them
 out or wiring them to something else.
 
-The card is T3 Code's `--thread-details-panel-width` (280pt). It floats over the
-canvas at its right edge in the composer card's own glass (`dropdown-glass`: 16pt
-radius, a 1pt border at white/10, `blur(16px) saturate(1.08)`) and stops above the
-composer wherever the composer sits — centred in the draft hero, at the bottom of a
-live thread. T3 Code fills it with the sections it owns (environment, editor, project
+The card is T3 Code's `--thread-details-panel-width` (280pt), in the mode T3 Code's
+canvas picks when the chat lane is too narrow to sit beside one (`DETAILS_CARD_CLEARANCE`
+plus a 640pt `minChatWidth` leave no room at Nexo's widths): it floats over the canvas,
+12pt in from its top and right edge (`THREAD_DETAILS_CARD_GAP`), in the composer card's
+own glass (`dropdown-glass`: 16pt radius, a 1pt border at white/10, `blur(16px)
+saturate(1.08)`). Its height is the content's own, capped by the canvas less the two
+gaps — the content and the canvas are both measured, because a scroll view reports no
+height of its own — so a short window scrolls the rows instead of growing the card. T3 Code fills it with the sections it owns (environment, editor, project
 scripts, branch, git actions and change counts, servers, automations, usage); Nexo
 shows the three groups it has data for — workspace (project, checkout, and the
 workspace label `src/workspace.ts` already resolves for the composer's strip), version

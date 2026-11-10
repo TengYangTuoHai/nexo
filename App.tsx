@@ -967,12 +967,8 @@ function App() {
               <View style={{ paddingTop: 8, paddingBottom: 20 }}>
                 <Text style={{ color: "#a1a1a1", fontSize: 14 }}>or start without a project</Text>
               </View>
-            </View>
-          </If>
-          <If when={transcript().length === 0}>
-            <ComposerBand>
               <Composer />
-            </ComposerBand>
+            </View>
           </If>
           <If when={transcript().length > 0}>
             <View class="w-full flex-1 min-h-0 justify-end" style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH, flex: 1, minHeight: 0 }}>
@@ -1001,23 +997,21 @@ function App() {
                   </If>
                 </View>
               </Scroll>
-              <ComposerBand>
-                <QueuedRuns />
-                <Composer />
-              </ComposerBand>
+              <QueuedRuns />
+              <Composer />
             </View>
           </If>
-          {/* T3 Code's details card floats over the canvas rather than taking a
-           * column: it is held to the canvas's right edge and stops above the
-           * composer, which T3 Code's canvas layout keeps clear the same way. */}
+          {/* T3 Code's details card, in the mode its canvas picks when the chat lane is
+           * too narrow to sit beside one: a card floating over the canvas, 12pt in from
+           * its top and right edge, as tall as its content and capped by the canvas. */}
           <If when={detailsOpen()}>
             <View
               style={{
                 position: "absolute",
-                top: 8,
-                right: 24,
-                bottom: Math.max(0, laneHeight() - composerTop() + 12),
+                top: DETAILS_CARD_GAP,
+                right: DETAILS_CARD_GAP,
                 width: DETAILS_WIDTH,
+                height: detailsHeight(),
                 zIndex: 10,
               }}
             >
@@ -1375,58 +1369,55 @@ function ThreadDetailsCard() {
       }}
     >
       <Scroll class="flex-1" style={{ flex: 1, minHeight: 0 }}>
-        <If when={shell() === null}>
-          <Text style={{ color: "#6c6c72", fontSize: 13, lineHeight: 20, paddingHorizontal: 14, paddingTop: 12 }}>
-            No thread open.
-          </Text>
-        </If>
-        <If when={shell() !== null}>
-          {/* T3 Code's Workspace group: the environment, the editor and project
-           * scripts there, the checkout and its mode here. */}
-          <DetailsGroup separated={false}>
-            <DetailsRow icon={nexoIcon} iconSize={14} label={shell()!.project} />
-            <DetailsRow testID="details-checkout" icon={folderIcon} label={checkout()} />
-            <DetailsRow icon={folderGit2Icon} label={workspaceMode()} />
-          </DetailsGroup>
-          {/* T3 Code's Version Control group adds its git actions and the change
-           * counts; Nexo reads the branch and stops there rather than showing a
-           * row it cannot fill. */}
-          <DetailsGroup separated={true}>
-            <DetailsRow testID="details-branch" icon={gitBranchIcon} label={branch()} />
-          </DetailsGroup>
-          {/* Where T3 Code closes with usage and context, Nexo reports the Pi
-           * session those numbers would come from. */}
-          <DetailsGroup separated={true}>
-            <DetailsRow testID="details-model" icon={piMark} tint={null} label={modelLabel()} />
-            <DetailsRow icon={activityIcon} label="Status" trailing={shell()!.activityRunStatus ?? shell()!.status} />
-            <DetailsRow icon={messageSquareIcon} label="Messages" trailing={`${shell()!.itemCount}`} />
-            <DetailsRow icon={clockIcon} label="Last activity" trailing={relativeTime(lastActivityMs(shell()!))} />
-            <DetailsRow icon={calendarClockIcon} label="Created" trailing={relativeTime(Date.parse(shell()!.createdAt))} />
-            <DetailsRow icon={fileTextIcon} label={sessionFile()} />
-          </DetailsGroup>
-        </If>
+        {/* A scroll view takes the height it is given, not its content's, so the content
+         * is measured and the card sized to it — T3 Code measures the card's content the
+         * same way, to decide how much of it the room leaves room for. */}
+        <View onLayout={(event) => detailsContent.set(event.bounds.size.height)}>
+          <If when={shell() === null}>
+            <Text style={{ color: "#6c6c72", fontSize: 13, lineHeight: 20, paddingHorizontal: 14, paddingTop: 12 }}>
+              No thread open.
+            </Text>
+          </If>
+          <If when={shell() !== null}>
+            {/* T3 Code's Workspace group: the environment, the editor and project
+             * scripts there, the checkout and its mode here. */}
+            <DetailsGroup separated={false}>
+              <DetailsRow icon={nexoIcon} iconSize={14} label={shell()!.project} />
+              <DetailsRow testID="details-checkout" icon={folderIcon} label={checkout()} />
+              <DetailsRow icon={folderGit2Icon} label={workspaceMode()} />
+            </DetailsGroup>
+            {/* T3 Code's Version Control group adds its git actions and the change
+             * counts; Nexo reads the branch and stops there rather than showing a
+             * row it cannot fill. */}
+            <DetailsGroup separated={true}>
+              <DetailsRow testID="details-branch" icon={gitBranchIcon} label={branch()} />
+            </DetailsGroup>
+            {/* Where T3 Code closes with usage and context, Nexo reports the Pi
+             * session those numbers would come from. */}
+            <DetailsGroup separated={true}>
+              <DetailsRow testID="details-model" icon={piMark} tint={null} label={modelLabel()} />
+              <DetailsRow icon={activityIcon} label="Status" trailing={shell()!.activityRunStatus ?? shell()!.status} />
+              <DetailsRow icon={messageSquareIcon} label="Messages" trailing={`${shell()!.itemCount}`} />
+              <DetailsRow icon={clockIcon} label="Last activity" trailing={relativeTime(lastActivityMs(shell()!))} />
+              <DetailsRow icon={calendarClockIcon} label="Created" trailing={relativeTime(Date.parse(shell()!.createdAt))} />
+              <DetailsRow icon={fileTextIcon} label={sessionFile()} />
+            </DetailsGroup>
+          </If>
+        </View>
       </Scroll>
     </View>
   );
 }
 
-/** Where the composer band starts in the canvas: T3 Code's canvas keeps the details
- * card clear of the composer, and an absolute card needs the same number to stop
- * above it wherever the composer sits. */
+/* Where the card goes: T3 Code's `THREAD_DETAILS_CARD_GAP` (12pt from the canvas
+ * edges) and a card as tall as its content, capped by the canvas height less the two
+ * gaps. Both are measured: the canvas because the cap follows a resize, the content
+ * because a scroll view reports no height of its own. */
+const DETAILS_CARD_GAP = 12;
 const laneHeight = signal(0);
-const composerTop = signal(0);
-
-function ComposerBand(props: { children?: JSX.Element }) {
-  return (
-    <View
-      class="w-full"
-      style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH }}
-      onLayout={(event) => composerTop.set(event.bounds.origin.y)}
-    >
-      {props.children}
-    </View>
-  );
-}
+const detailsContent = signal(0);
+const detailsHeight = () =>
+  Math.min(detailsContent() + 2, Math.max(0, laneHeight() - DETAILS_CARD_GAP * 2));
 
 /* T3 Code's `ThreadDetailsSection`: rows grouped in the card, its heading hidden as
  * T3 Code's panel hides them, and a rule only between groups that have rows. */
