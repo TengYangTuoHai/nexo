@@ -41,6 +41,22 @@ export function showsSteerMarker(row: TimelineRow): boolean {
   return isSteer(row.intent) && !row.continuesSteer;
 }
 
+/** The reply still streaming in, as one assistant row: T3 Code keeps its row in
+ * the timeline while only its text grows. */
+export function liveTimelineRow(text: string): TimelineRow {
+  return {
+    id: LIVE_ROW_ID,
+    role: "assistant",
+    text,
+    at: null,
+    groupedWithPrevious: false,
+    groupedWithNext: false,
+    continuesSteer: false,
+    collapsible: false,
+    live: true,
+  };
+}
+
 /** The rows on screen: the thread's stored messages, then the live reply when Pi
  * is still writing one. */
 export function timelineRows(messages: readonly ChatMessage[], liveText: string): TimelineRow[] {
@@ -56,19 +72,7 @@ export function timelineRows(messages: readonly ChatMessage[], liveText: string)
     collapsible: message.role === "user" && shouldCollapsePrompt(message.text),
     live: false,
   }));
-  if (liveText !== "") {
-    rows.push({
-      id: LIVE_ROW_ID,
-      role: "assistant",
-      text: liveText,
-      at: null,
-      groupedWithPrevious: false,
-      groupedWithNext: false,
-      continuesSteer: false,
-      collapsible: false,
-      live: true,
-    });
-  }
+  if (liveText !== "") rows.push(liveTimelineRow(liveText));
 
   /* T3 Code groups only the user's own turns; every user row here is one. */
   return rows.map((row, index) => {
@@ -182,3 +186,20 @@ export function formatPromptTimestampTooltip(at: number | null): string {
   const date = new Date(at);
   return `${timeOf(date)}, ${ordinal(date.getDate())} ${longDateFormatter().format(date)}`;
 }
+
+/** How long the run has been going, T3 Code's working timer
+ * (`formatWorkingTimer` + `formatDuration`): whole seconds under a minute, then
+ * only the non-zero h / m / s parts — "45s", "1m", "2m 5s", "1h 4m 9s". */
+export function formatWorkingDuration(elapsedMs: number): string {
+  const seconds = Math.max(0, Math.floor((Number.isFinite(elapsedMs) ? elapsedMs : 0) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const parts: string[] = [];
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const rest = seconds % 60;
+  if (hours > 0) parts.push(`${hours}h`);
+  if (minutes > 0) parts.push(`${minutes}m`);
+  if (rest > 0) parts.push(`${rest}s`);
+  return parts.join(" ");
+}
+

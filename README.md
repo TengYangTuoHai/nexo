@@ -196,7 +196,7 @@ no remote skips the fetch rather than failing it):
 The transcript is T3 Code's timeline (`MessagesTimeline.tsx`, `TimelineUserMessageRow.tsx`)
 row by row, for the rows nexo has. `src/timeline.ts` owns the rules — which rows a
 thread's messages make, how they group, what folds, how a turn stamps itself — so
-`App.tsx` only draws them (`UserTurn`, `AssistantTurn`). This step aligned our own turn:
+`App.tsx` only draws them (`UserTurn`, `AssistantTurn`, the working row):
 
 - **Rows carry their own spacing**: 16pt under a row (`pb-4`), 4pt between two of our
   turns that group, and 16pt above the first and below the last (`h-4`).
@@ -229,12 +229,36 @@ thread's messages make, how they group, what folds, how a turn stamps itself —
   back, and from the local clock when the row is recorded here; a message Pi sends without
   one shows no stamp rather than a wrong one.
 
-The assistant turn keeps what nexo already drew. Aligning it is the next step of the
-flow: markdown prose at the same 14pt, the meta line under it, and the tool activity T3
-Code folds into its `work` rows rather than a line of status text. What our turn still
-cannot show is waiting on data, not layout: attachments and media, agent and automation
-attribution, and the per-message status badge (`projectedItem.item.status`), which needs
-a status nexo does not keep per message.
+- **Timestamps** come from Pi's own `message.timestamp` (Unix ms) when a message is read
+  back, and from the local clock when the row is recorded here; a message Pi sends without
+  one shows no stamp rather than a wrong one.
+- **The assistant turn** is markdown prose on the canvas — no bubble and no width cap,
+  `px-1 py-0.5` inside the row, the same 14pt / 22.75pt at 90% of the foreground as our
+  own turn (`text-sm leading-relaxed`). A reply still streaming keeps one row whose text
+  grows and carries no meta line; a finished one that produced nothing reads
+  "(empty response)".
+- **Its meta line** — the copy button, then the day-aware stamp — sits 6pt under the prose
+  (`mt-1.5`), invisible until the pointer is over the row, exactly as the user turn's
+  actions are. T3 Code's fork button and its status badge are left out: forking needs a
+  run to fork from, and the badge reads `projectedItem.item.status`, a status nexo does
+  not keep per message.
+- **While a run is going** the transcript ends with T3 Code's working row: a 24pt line
+  (`h-6`) over a hairline of `--border`, `pt-1 pb-2`, reading "Working for 12s" in the
+  same 14pt muted text with tabular figures — whole seconds under a minute, then only the
+  non-zero `h` / `m` / `s` parts. What Pi is inside ("Running bash…", "Thinking…") follows
+  as a second segment; T3 Code gives tool calls rows of their own, which is where nexo's
+  flow goes next.
+- **The list is virtualised and follows the end.** nsh's `List` recycles the rows near the
+  viewport (T3 Code's `LegendList`) and its `maintainVisibleContentPosition` /
+  `autoscrollToBottomThreshold` is `maintainScrollAtEnd`: a transcript at the end of its
+  content stays there as a reply streams in, and one scrolled up keeps what is on screen.
+  A cell is reused for another row, so it re-keys its turn (`Each` keyed by row id) and
+  what a turn remembers — hover, fold, copy — lives in signals keyed by id, never in the
+  cell.
+
+What the rows still cannot show is waiting on data, not layout: attachments and media,
+agent and automation attribution, and the per-message status badge
+(`projectedItem.item.status`).
 
 ## Message content
 
@@ -256,8 +280,7 @@ name — nexo slugs the prompt instead. Of the header's three panel controls, th
 terminal drawer and the right panel have no Nexo feature behind them yet, so they
 render disabled. The thread details card is the same story in miniature: the rows it
 shows are complete for the data Nexo has, and the ones it leaves out are listed under
-*Thread details: rows waiting on data*. In the transcript, only our own turn is aligned
-so far; the assistant turn still draws as before, the scroll view neither follows the
-bottom while Pi streams (T3 Code's `maintainScrollAtEnd`) nor virtualises its rows (T3
-Code's `LegendList`), so a thread shows all of its stored messages at once — up to 200,
-which is the store's cap.
+*Thread details: rows waiting on data*. In the transcript, our own turn and the assistant's
+are aligned and the list follows the bottom while Pi streams; what it does not have yet is
+T3 Code's `work` rows for tool calls, its thinking rows, and the dividers it puts between
+runs.

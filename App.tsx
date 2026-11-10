@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, effect, Image, keymap, LayoutAnimation, mount, signal, Scroll, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, Image, keymap, LayoutAnimation, List, mount, signal, Scroll, Text, View } from "nsh";
 import type { ImageAsset, JSX } from "nsh";
 import { Input } from "nsh/base";
 import { isAvailable, Menu, titleBar, Window } from "nsh/desktop";
@@ -49,6 +49,8 @@ import {
   dayStartMs,
   formatPromptTime,
   formatPromptTimestampTooltip,
+  formatWorkingDuration,
+  liveTimelineRow,
   showsSteerMarker,
   timelineRows,
 } from "./src/timeline";
@@ -176,6 +178,8 @@ const draft = signal("");
 const connection = signal("starting");
 const connectionError = signal("");
 const busy = signal(false);
+/** What Pi is inside right now — a tool, thinking — as the working row's second
+ * segment. Empty while it is only working, which the row's own label says. */
 const activity = signal("");
 const modelLabel = signal("Pi · local agent");
 /** ⌘/Ctrl held on the primary button, which flips steer and queue as T3 Code's does. */
@@ -222,6 +226,9 @@ const settledShelfOpen = signal(false);
 /** The transcript row under the pointer: T3 Code reveals a turn's timestamp and
  * copy button on the row's hover, and hides them again once it has left. */
 const hoveredRow = signal<string | null>(null);
+/** When the run the working row reports on started, in Unix ms; null when this
+ * client did not see the start (a thread opened while already working). */
+const runStartedAt = signal<number | null>(null);
 /** The turn whose prompt was just copied; its button keeps the check a moment. */
 const copiedRow = signal<string | null>(null);
 /** Prompts sent through the queue, with the intent Pi's echo of them does not
@@ -297,6 +304,29 @@ const COLLAPSED_FADE_OVERLAY = `linear-gradient(to bottom, rgba(30,30,30,0), ${M
 const COPY_FEEDBACK_MS = 1000;
 /** Prompts whose intent Pi's echo will not carry, held until it does. */
 const PENDING_INTENTS_MAX = 32;
+/** T3 Code's assistant row is markdown on the canvas, `px-1 py-0.5`: 4pt of side
+ * padding, 2pt above and below, no bubble and no width cap. */
+const ROW_PADDING_X = 4;
+const ROW_PADDING_Y = 2;
+/** Its meta line sits 6pt under the prose (`mt-1.5`). */
+const META_MARGIN_TOP = 6;
+/** A row's own bottom spacing: `pb-4`, or `pb-2` when it carries no meta line. */
+const ROW_GAP_NO_META = 8;
+/** Muted text: T3 Code's `--muted-foreground`, used by meta lines and the working row. */
+const MUTED = "#a3a3a3";
+/** T3 Code's working row: a 24pt line (`h-6`) over a hairline of `--border`,
+ * `pt-1 pb-2`, its label 14pt muted with tabular figures. */
+const WORKING_LINE_HEIGHT = 24;
+const WORKING_PADDING_TOP = 4;
+const WORKING_PADDING_BOTTOM = 8;
+const WORKING_BORDER = "rgba(255,255,255,0.08)";
+/** nsh's `List` recycles rows near the viewport, like T3 Code's `LegendList`;
+ * this is the height it assumes for a row it has not measured yet. */
+const ESTIMATED_ROW_HEIGHT = 140;
+/** T3 Code's `maintainScrollAtEnd`, as nsh's `autoscrollToBottomThreshold`: a
+ * transcript at the end of its content — or within this many points of it —
+ * stays there as a reply streams in; scrolled up, it holds what is on screen. */
+const FOLLOW_END_THRESHOLD = 120;
 
 /** The transcript lane's width, which decides where a grouped turn's actions sit. */
 const laneWidth = signal(CONTENT_MAX_WIDTH);
@@ -331,17 +361,23 @@ function relativeTime(atMs: number): string {
 }
 
 /** The conversation on screen: the thread's stored messages. The reply still
- * streaming is not one of them, so `timelineRowsFor` adds it as a row of its own. */
+ * streaming is not one of them, so `transcriptRows` adds it as a row of its own. */
 function transcript() {
   const id = activeThreadId();
   return id === null ? [] : messagesOf(id);
 }
 
-/** That conversation as the timeline lays it out: grouping, folds, and the row
- * still being written. */
-function timelineRowsFor(): TimelineRow[] {
-  return timelineRows(transcript(), streaming());
-}
+/** The stored messages' rows: grouping, folds and stamps. Recomputed when the
+ * transcript changes, not on every streamed token — those only move the live row. */
+const storedRows = computed(() => timelineRows(transcript(), ""));
+
+/** The transcript as the list shows it: those rows, then the reply still being
+ * written (T3 Code keeps one row for a streaming message while only its text grows). */
+const transcriptRows = computed(() => {
+  const rows = storedRows();
+  const live = streaming();
+  return live === "" ? rows : [...rows, liveTimelineRow(live)];
+});
 
 /** Opens a thread: resumes its Pi session and re-reads its transcript. */
 function openThread(id: string) {
@@ -355,6 +391,7 @@ function openThread(id: string) {
   connectionError.set("");
   forgetQueue();
   if (isThreadWorking(shell, now())) busy.set(true);
+  runStartedAt.set(shell.activityRunStartedAt === null ? null : Date.parse(shell.activityRunStartedAt));
   /* A thread in its own checkout runs its own Pi process: Pi's RPC has no way to
    * move a running process to another working directory, so the process follows
    * the thread and the session resumes on the new stream. */
@@ -582,10 +619,12 @@ function handlePiEvent(event: RpcEvent) {
       connectionError.set(event.error ?? "Pi rejected the prompt.");
       busy.set(false);
       activity.set("");
+      runStartedAt.set(null);
     }
     if (event.command === "prompt" && event.success && event.data?.disposition === "handled") {
       busy.set(false);
       activity.set("");
+      runStartedAt.set(null);
     }
     /* Pi hands back what `clear_queue` dropped; its RPC docs put that text back
      * in the client's editor, so an Esc does not lose what was never read. */
@@ -662,12 +701,16 @@ function handlePiEvent(event: RpcEvent) {
     connectionError.set("Pi closed the RPC connection. Restart the app to reconnect.");
     busy.set(false);
     activity.set("");
+    runStartedAt.set(null);
     return;
   }
 
   if (event.type === "agent_start") {
     busy.set(true);
-    activity.set("Pi is working…");
+    /* The working row says "Working for …", so the row needs no label until Pi is
+     * inside something: only a tool or thinking gets one. */
+    activity.set("");
+    if (runStartedAt() === null) runStartedAt.set(Date.now());
     return;
   }
 
@@ -705,6 +748,7 @@ function handlePiEvent(event: RpcEvent) {
   if (event.type === "agent_settled") {
     busy.set(false);
     activity.set("");
+    runStartedAt.set(null);
     return;
   }
 
@@ -788,7 +832,8 @@ function sendMessage(prompt: string, existingId?: string) {
   historyIndex.set(null);
   connectionError.set("");
   busy.set(true);
-  activity.set("Sending to Pi…");
+  activity.set("");
+  if (runStartedAt() === null) runStartedAt.set(Date.now());
 
   const error = pi.send(prompt);
   if (error) {
@@ -848,6 +893,7 @@ function startNewThread() {
   streaming.set("");
   busy.set(false);
   activity.set("");
+  runStartedAt.set(null);
   connectionError.set("");
   draft.set("");
   modelMenuOpen.set(false);
@@ -1084,18 +1130,22 @@ function App() {
               style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH, flex: 1, minHeight: 0 }}
               onLayout={(event) => laneWidth.set(event.bounds.size.width)}
             >
-              <Scroll testID="transcript" class="flex-1" style={{ flex: 1, minHeight: 0 }}>
-                {/* T3 Code's timeline: every row carries its own spacing, and the
-                 * list opens and closes with 16pt of its own (`h-4`). */}
-                <View style={{ paddingTop: TIMELINE_INSET, paddingBottom: TIMELINE_INSET }}>
-                  <Each of={timelineRowsFor()} key={(row) => row.id}>
-                    {(row) => (row().role === "user" ? <UserTurn row={row()} /> : <AssistantTurn row={row()} />)}
-                  </Each>
-                  <If when={activity().length > 0}>
-                    <Text style={{ color: "#85858b", fontSize: 13 }}>{activity()}</Text>
-                  </If>
-                </View>
-              </Scroll>
+              {/* T3 Code's timeline: a virtualized list whose rows carry their own
+               * spacing, opening and closing with 16pt of their own. nsh's `List`
+               * recycles the rows near the viewport (its `LegendList`), and
+               * `maintainVisibleContentPosition` is its `maintainScrollAtEnd`. */}
+              <List
+                testID="transcript"
+                each={transcriptRows()}
+                keyExtractor={(row) => row.id}
+                estimatedItemSize={ESTIMATED_ROW_HEIGHT}
+                maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW_END_THRESHOLD }}
+                style={{ flex: 1, minHeight: 0 }}
+                contentStyle={{ paddingTop: TIMELINE_INSET, paddingBottom: TIMELINE_INSET }}
+                footer={() => <WorkingRow />}
+              >
+                {(item) => <TranscriptRow item={item} />}
+              </List>
               <QueuedRuns />
               <Composer />
             </View>
@@ -1847,13 +1897,134 @@ function CopyPromptButton(props: { row: TimelineRow }) {
   );
 }
 
-/** An assistant turn. T3 Code renders it as markdown on the canvas, with no bubble
- * and no width cap; its prose, meta line and tool groups are the next step of the
- * message flow, so it keeps what nexo already draws. */
-function AssistantTurn(props: { row: TimelineRow }) {
+/** One cell of the transcript list. A cell is reused for another row once it
+ * scrolls away, and its JSX was made once — so the cell re-keys its row: `Each`
+ * keeps rows by key, so a new id means a fresh turn. What a turn remembers (hover,
+ * fold, copy) lives in the signals keyed by row id, never in the cell. */
+function TranscriptRow(props: { item: () => TimelineRow }) {
   return (
-    <View style={{ width: "100%", paddingBottom: ROW_GAP }}>
-      <Text style={{ color: "#ededee", fontSize: 16, lineHeight: 25 }}>{props.row.text}</Text>
+    <Each of={[props.item()]} key={(row) => row.id}>
+      {(row) => (row().role === "user" ? <UserTurn row={row()} /> : <AssistantTurn row={row()} />)}
+    </Each>
+  );
+}
+
+/** What the working row says: how long this run has been going, or that it is
+ * working when this client did not see the start (opening a thread mid-run). */
+function workingLabel(): string {
+  const started = runStartedAt();
+  return started === null ? "Working…" : `Working for ${formatWorkingDuration(now() - started)}`;
+}
+
+/** T3 Code's working row: while a run is going, one line under the transcript
+ * says how long it has been at it, over a hairline. The tool Pi is inside is the
+ * second segment until tool calls get work rows of their own. */
+function WorkingRow() {
+  return (
+    <If when={busy()}>
+      <View
+        style={{
+          width: "100%",
+          borderBottomWidth: 1,
+          borderBottomColor: WORKING_BORDER,
+          paddingTop: WORKING_PADDING_TOP,
+          paddingBottom: WORKING_PADDING_BOTTOM,
+        }}
+      >
+        <View
+          style={{
+            height: WORKING_LINE_HEIGHT,
+            flexDirection: "row",
+            alignItems: "baseline",
+            gap: 8,
+            paddingHorizontal: ROW_PADDING_X,
+            overflow: "hidden",
+          }}
+        >
+          <Text
+            testID="working-row"
+            style={{
+              color: MUTED,
+              fontSize: PROMPT_FONT_SIZE,
+              lineHeight: PROMPT_LINE_HEIGHT,
+              fontVariant: ["tabular-nums"],
+              flexShrink: 0,
+            }}
+          >
+            {workingLabel()}
+          </Text>
+          <If when={activity() !== ""}>
+            <Text
+              style={{
+                color: MUTED,
+                fontSize: PROMPT_FONT_SIZE,
+                lineHeight: PROMPT_LINE_HEIGHT,
+                flexShrink: 1,
+              }}
+            >
+              {activity()}
+            </Text>
+          </If>
+        </View>
+      </View>
+    </If>
+  );
+}
+
+/** An assistant turn: T3 Code's markdown prose on the canvas — no bubble, no width
+ * cap, the same 14pt / 22.75pt as a prompt, `px-1 py-0.5` inside the row. A reply
+ * still streaming carries no meta line; a finished one shows `(empty response)`. */
+function AssistantTurn(props: { row: TimelineRow }) {
+  const row = props.row;
+  return (
+    <View
+      style={{ width: "100%", paddingBottom: row.live ? ROW_GAP_NO_META : ROW_GAP }}
+      onMouseEnter={() => hoveredRow.set(row.id)}
+      onMouseLeave={() => {
+        if (hoveredRow() === row.id) hoveredRow.set(null);
+      }}
+    >
+      <View style={{ paddingHorizontal: ROW_PADDING_X, paddingVertical: ROW_PADDING_Y }}>
+        <Text
+          testID={`assistant-text-${row.id}`}
+          style={{ color: MESSAGE_FOREGROUND, fontSize: PROMPT_FONT_SIZE, lineHeight: PROMPT_LINE_HEIGHT }}
+        >
+          {row.text === "" && !row.live ? "(empty response)" : row.text}
+        </Text>
+        <If when={!row.live}>
+          <AssistantMeta row={row} />
+        </If>
+      </View>
+    </View>
+  );
+}
+
+/** The line under a finished reply: copy, then when it landed. T3 Code keeps it
+ * invisible until the pointer is over the row, and it is the row's hover that
+ * reveals it, not the line's own. */
+function AssistantMeta(props: { row: TimelineRow }) {
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        marginTop: META_MARGIN_TOP,
+        opacity: hoveredRow() === props.row.id ? 1 : 0,
+        transitionProperty: "opacity",
+        transitionDuration: ACTIONS_REVEAL_MS,
+      }}
+    >
+      <CopyPromptButton row={props.row} />
+      <If when={props.row.at !== null}>
+        <Text
+          testID={`turn-time-${props.row.id}`}
+          tooltip={formatPromptTimestampTooltip(props.row.at)}
+          style={{ color: MUTED, fontSize: 12, fontVariant: ["tabular-nums"] }}
+        >
+          {formatPromptTime(props.row.at, transcriptDay())}
+        </Text>
+      </If>
     </View>
   );
 }

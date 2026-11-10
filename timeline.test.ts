@@ -2,6 +2,7 @@ import { describe, expect, test } from "nsh/test";
 import {
   formatPromptTime,
   formatPromptTimestampTooltip,
+  formatWorkingDuration,
   shouldCollapsePrompt,
   showsSteerMarker,
   timelineRows,
@@ -138,5 +139,22 @@ describe("the timestamp", () => {
     const morning = new Date(2025, 10, 10, 8, 0).getTime();
     expect(formatPromptTime(morning, now)).toBe(formatPromptTime(morning, now + MINUTE));
     expect(formatPromptTime(morning, now + DAY)).toBe(`yesterday at ${timeOf(morning)}`);
+  });
+});
+
+describe("the working timer", () => {
+  test("counts whole seconds, then only the parts that are not zero", () => {
+    expect(formatWorkingDuration(0)).toBe("0s");
+    expect(formatWorkingDuration(9_900)).toBe("9s");
+    expect(formatWorkingDuration(59_999)).toBe("59s");
+    expect(formatWorkingDuration(60_000)).toBe("1m");
+    expect(formatWorkingDuration(125_000)).toBe("2m 5s");
+    expect(formatWorkingDuration(3_600_000)).toBe("1h");
+    expect(formatWorkingDuration(3_849_000)).toBe("1h 4m 9s");
+  });
+
+  test("a run that has not been going any time still reads 0s", () => {
+    expect(formatWorkingDuration(-5_000)).toBe("0s");
+    expect(formatWorkingDuration(Number.NaN)).toBe("0s");
   });
 });
