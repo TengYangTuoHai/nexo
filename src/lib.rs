@@ -245,13 +245,20 @@ impl Workspace {
     }
 }
 
-/// T0 spike: the thin native bootstrap the daemon plan depends on.
+/// The local daemon's bootstrap: find it, start it if it is not running, and
+/// trade its token for a WebSocket ticket.
 ///
-/// It only finds and starts the helper, then reports where it is. It never holds
-/// the daemon, never speaks its protocol, and never stops it — the daemon's own
-/// lifetime is its own. `nsh`'s `process.spawn` is deliberately not used: nsh-core
-/// supervises the VM's children as a `Local` and kills every one of them when the
-/// VM goes, which is exactly the behaviour the daemon has to escape.
+/// It never holds the daemon, never speaks its protocol, and never stops it from
+/// the GUI — the daemon's own lifetime is its own. `nsh`'s `process.spawn` is
+/// deliberately not used: nsh-core supervises the VM's children as a `Local` and
+/// kills every one of them when the VM goes, which is exactly the behaviour the
+/// daemon has to escape.
+///
+/// `ensure` and `ticket` are `async` because they wait — for a spawn lock, for a
+/// process to start, for readiness, for one HTTP round trip — and none of that may
+/// happen on the thread that draws the window. They run as tasks of the core, with
+/// the blocking part on a blocking thread, so the UI stays responsive through a
+/// cold start.
 #[cfg(not(target_arch = "wasm32"))]
 #[class]
 pub struct Bootstrap;
@@ -271,13 +278,10 @@ impl Bootstrap {
         Self {}
     }
 
-    /// Whether the spike is switched on (`NEXO_DAEMON_SPIKE=1`). Nothing in the
-    /// app touches the daemon until the environment says so.
-    pub fn spike_enabled(&self) -> bool {
-        nexo_core::bootstrap::Bootstrap::new().spike_enabled()
-    }
-
-    /// Where the state directory and the helper binary would be, as JSON.
+    /// Where the state directory and the helper binary would be, and the checkout
+    /// this app was launched in, as JSON. The last of those is the project a thread
+    /// belongs to unless its row says otherwise; the script side has no other way
+    /// to learn it.
     pub fn paths(&mut self) -> String {
         serde_json::to_string(&nexo_core::bootstrap::Bootstrap::new().paths())
             .unwrap_or_else(|_| "{}".to_owned())
@@ -290,28 +294,52 @@ impl Bootstrap {
     }
 
     /// Makes sure one local daemon is running and returns its connection
-    /// descriptor: endpoint, instance id, store id, versions and pid. Blocks until
-    /// the daemon answers readiness or the wait runs out — a spike limitation; the
-    /// shipped bootstrap must not wait on the UI thread.
-    pub fn ensure(&mut self) -> String {
-        serde_json::to_string(&nexo_core::bootstrap::Bootstrap::new().ensure())
-            .unwrap_or_else(|_| "{}".to_owned())
+    /// descriptor: endpoint, instance id, store id, versions and pid.
+    ///
+    /// A promise, and deliberately so: this is the one start path that can take
+    /// seconds — the spawn lock, the helper, then readiness — and a window that
+    /// freezes for that long looks hung. Waiting is still the right behaviour
+    /// inside: a second window must not start a second daemon, and the socket must
+    /// not be opened before anything is listening.
+    pub async fn ensure(this: Instance<Self>) -> String {
+        let _ = this;
+        let report = blocking(|| nexo_core::bootstrap::Bootstrap::new().ensure()).await;
+        json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the bootstrap task was cancelled")))
     }
 
     /// Trades the running daemon's token for a single-use WebSocket ticket, as
     /// JSON: `{ ok, endpoint, ticket, expiresInSeconds }`. The token itself never
     /// reaches the script side.
-    pub fn ticket(&mut self) -> String {
-        serde_json::to_string(&nexo_core::bootstrap::Bootstrap::new().ticket())
-            .unwrap_or_else(|_| "{}".to_owned())
+    ///
+    /// A promise because it is a TCP round trip to the daemon, and a reconnect
+    /// asks for a fresh ticket every time.
+    pub async fn ticket(this: Instance<Self>) -> String {
+        let _ = this;
+        let report = blocking(|| nexo_core::bootstrap::Bootstrap::new().ticket()).await;
+        json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the bootstrap task was cancelled")))
     }
 
-    /// Asks the running daemon to stop. Spike cleanup only: the shipped design
-    /// stops the daemon from a CLI, not from the GUI.
+    /// Asks the running daemon to stop.
+    ///
+    /// A GUI does not stop the daemon — it may have another window open, and the
+    /// daemon outlives all of them. This is the cleanup a test run uses.
     pub fn stop(&mut self) -> String {
         serde_json::to_string(&nexo_core::bootstrap::Bootstrap::new().stop())
             .unwrap_or_else(|_| "{}".to_owned())
     }
+}
+
+/// A bootstrap report as JSON text, the shape the script side parses.
+#[cfg(not(target_arch = "wasm32"))]
+fn json_of(report: serde_json::Value) -> String {
+    serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_owned())
+}
+
+/// The one failure this boundary can add: the task that was supposed to do the
+/// waiting went away. Everything else is reported by `nexo-core`'s own payload.
+#[cfg(not(target_arch = "wasm32"))]
+fn error_payload(code: &str, message: &str) -> serde_json::Value {
+    serde_json::json!({ "ok": false, "code": code, "message": message })
 }
 
 /* ------------------------------------------------------ web placeholders ---- */
@@ -459,10 +487,6 @@ impl Bootstrap {
         Self {}
     }
 
-    pub fn spike_enabled(&self) -> bool {
-        false
-    }
-
     pub fn paths(&mut self) -> String {
         "{}".to_owned()
     }
@@ -471,15 +495,17 @@ impl Bootstrap {
         "{\"ok\":true,\"live\":false,\"reason\":\"NOT_RUNNING\"}".to_owned()
     }
 
-    pub fn ensure(&mut self) -> String {
-        "The daemon is only available in the desktop host.".to_owned()
+    pub async fn ensure(this: Instance<Self>) -> String {
+        let _ = this;
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\",\"message\":\"The daemon is only available in the desktop host.\"}".to_owned()
     }
 
-    pub fn ticket(&mut self) -> String {
+    pub async fn ticket(this: Instance<Self>) -> String {
+        let _ = this;
         "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
     }
 
     pub fn stop(&mut self) -> String {
-        "The daemon is only available in the desktop host.".to_owned()
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
     }
 }

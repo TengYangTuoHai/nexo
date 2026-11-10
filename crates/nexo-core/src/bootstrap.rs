@@ -1,7 +1,6 @@
 //! Finding and starting the local daemon.
 //!
-//! This is the T0 spike, kept as the shape the shipped bootstrap will have: it
-//! locates the helper next to the running executable, starts it in its own
+//! It locates the helper next to the running executable, starts it in its own
 //! session so it does not die with the GUI, waits for it to answer readiness, and
 //! reports where it is. It never holds the daemon, never speaks its protocol, and
 //! never stops it — the daemon's lifetime is its own.
@@ -10,9 +9,10 @@
 //! children as a `Local` and kills every one of them when the VM goes, which is
 //! exactly the behaviour the daemon has to escape.
 //!
-//! Carried over on purpose, for T7 to replace: `ensure` blocks until the daemon
-//! answers, so it must not be called on the UI thread; and stopping comes from
-//! here rather than from a CLI a user can run when the GUI is gone.
+//! Every method here blocks — on a readiness wait, a TCP round trip, or a `kill`
+//! — so the nsh boundary runs them off the UI thread. Nothing in this file may
+//! assume it is on a thread that is allowed to block: the waiting is normal here,
+//! and only its *location* is the caller's decision.
 
 use crate::now_ms;
 use serde_json::{Value, json};
@@ -46,12 +46,6 @@ impl Bootstrap {
         Self {}
     }
 
-    /// Whether the spike is switched on (`NEXO_DAEMON_SPIKE=1`). Nothing in the
-    /// app touches the daemon until the environment says so.
-    pub fn spike_enabled(&self) -> bool {
-        matches!(std::env::var("NEXO_DAEMON_SPIKE").as_deref(), Ok("1") | Ok("true"))
-    }
-
     /// Where the state directory and the helper binary would be.
     pub fn paths(&mut self) -> Value {
         let state = bootstrap_state_dir();
@@ -60,6 +54,10 @@ impl Bootstrap {
             "helper": helper_path().map(|path| path.to_string_lossy().into_owned()),
             "helperCandidates": helper_candidates().iter().map(|path| path.to_string_lossy().into_owned()).collect::<Vec<String>>(),
             "currentExe": std::env::current_exe().ok().map(|path| path.to_string_lossy().into_owned()),
+            // The checkout the GUI was launched in: the project a thread belongs
+            // to unless its row says otherwise. The script side cannot ask for it,
+            // and a project's path has to be named by whoever knows it.
+            "workingDirectory": std::env::current_dir().ok().map(|path| path.to_string_lossy().into_owned()),
         })
     }
 
@@ -129,9 +127,12 @@ impl Bootstrap {
     }
 
     /// Makes sure one local daemon is running and returns its connection
-    /// descriptor: endpoint, instance id, store id, versions and pid. Blocks until
-    /// the daemon answers readiness or the wait runs out — a spike limitation; the
-    /// shipped bootstrap must not wait on the UI thread.
+    /// descriptor: endpoint, instance id, store id, versions and pid.
+    ///
+    /// Waiting is the correct behaviour here: a second window must not start a
+    /// second daemon, and a connection must not be attempted before anything is
+    /// listening. The caller's only job is to not wait on a UI thread, which is
+    /// what the nsh boundary does.
     pub fn ensure(&mut self) -> Value {
         let started = Instant::now();
         let state = match bootstrap_state_dir() {
@@ -210,8 +211,12 @@ impl Bootstrap {
         }
     }
 
-    /// Asks the running daemon to stop. Spike cleanup only: the shipped design
-    /// stops the daemon from a CLI, not from the GUI.
+    /// Asks the running daemon to stop.
+    ///
+    /// A GUI does not stop the daemon — it may have three more windows open, and
+    /// the daemon outlives all of them. This is the cleanup a test run uses, and
+    /// the reason a `nexo-daemon stop` CLI matters: when the descriptor is stale,
+    /// nothing else can reach the process.
     pub fn stop(&mut self) -> Value {
         let state = match bootstrap_state_dir() {
             Ok(state) => state,

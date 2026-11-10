@@ -4,7 +4,6 @@ import { Input } from "nsh/base";
 import { isAvailable, Menu, titleBar, Window } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap, PiSession, Workspace } from "nexo/native";
-import { DaemonClient, ticketFromBootstrap } from "./src/daemonClient";
 import { ModelPicker, beginModelPicker } from "./src/modelPicker";
 import {
   clearThinkingLevels,
@@ -1275,31 +1274,6 @@ function App() {
   void loadStore().then(() => {
     applyAutoSettle(Date.now());
   });
-
-  /* T0 spike: prove a helper process outlives this window. Each call leaves a
-   * line in the state directory's bootstrap.log, which is how a hot reload or a
-   * reopened window is checked. */
-  if (bootstrap.spikeEnabled()) {
-    const report = JSON.parse(bootstrap.ensure()) as { ok?: boolean; code?: string };
-    if (!report.ok) console.error("[t0] daemon bootstrap failed: " + (report.code ?? "unknown"));
-
-    /* T6a: the same window over a WebSocket. Nothing here feeds the UI yet — the
-     * point is to watch what a hot reload and a window close do to a connection,
-     * which is the assumption T6b builds on. */
-    const daemon = new DaemonClient({
-      ticket: () => ticketFromBootstrap(bootstrap),
-      onState: (state, detail) => console.log(`[t6] ${state}: ${detail}`),
-      onResync: (subscription, reason) => console.log(`[t6] resync ${subscription}: ${reason}`),
-    });
-    void daemon
-      .start()
-      .then(() => daemon.subscribe("s-shell", { kind: "shell", projectId: null }))
-      .then(() => console.log("[t6] subscribed to the shell"))
-      .catch((error: unknown) => console.error("[t6] " + (error instanceof Error ? error.message : error)));
-    cleanup(() => {
-      void daemon.stop();
-    });
-  }
 
   const startupError = pi.start();
   if (startupError) {

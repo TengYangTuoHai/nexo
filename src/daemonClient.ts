@@ -464,9 +464,15 @@ export class DaemonClient {
   }
 }
 
-/** Reads the bootstrap's JSON answer, or explains why there is no ticket. */
-export async function ticketFromBootstrap(bootstrap: { ticket(): string }): Promise<Ticket> {
-  const answer = JSON.parse(bootstrap.ticket()) as {
+/** Reads the bootstrap's JSON answer, or explains why there is no ticket.
+ *
+ * `ticket()` is a promise: buying one is a round trip to the daemon, and a
+ * reconnect asks for a fresh ticket on every attempt, so none of it may sit on the
+ * thread that draws the window. */
+export async function ticketFromBootstrap(bootstrap: {
+  ticket(): string | Promise<string>;
+}): Promise<Ticket> {
+  const answer = JSON.parse(await bootstrap.ticket()) as {
     ok?: boolean;
     code?: string;
     endpoint?: string;

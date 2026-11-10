@@ -36,9 +36,9 @@ type Report = { ok: boolean; launched?: boolean; daemon?: { daemonInstanceId?: s
 /** One daemon for the whole block: starting it is the slow part. */
 let started: Report | null = null;
 
-function daemon(): Report {
+async function daemon(): Promise<Report> {
   if (started === null) {
-    started = JSON.parse(bootstrap.ensure()) as Report;
+    started = JSON.parse(await bootstrap.ensure()) as Report;
     expect(started.ok).toBe(true);
   }
   return started as Report;
@@ -56,14 +56,14 @@ async function liveClient(): Promise<DaemonClient> {
 
 suite("the GUI's daemon client", () => {
   test("the native bootstrap trades its token for a ticket the script can use", async () => {
-    daemon();
+    await daemon();
     const ticket = await ticketFromBootstrap(bootstrap);
     expect(ticket.endpoint.startsWith("127.0.0.1:")).toBe(true);
     expect(ticket.ticket.length).toBeGreaterThan(8);
   });
 
   test("a ticket buys exactly one handshake", async () => {
-    daemon();
+    await daemon();
     const ticket = await ticketFromBootstrap(bootstrap);
     const first = new DaemonClient({ ticket: async () => ticket });
     await first.start();
@@ -150,7 +150,7 @@ async function waitFor(ready: () => boolean, limitMs: number): Promise<boolean> 
  */
 suite("a reader that stops reading", () => {
   test("resumes with everything it did not read, on a socket that still works", async () => {
-    daemon();
+    await daemon();
     const ticket = await ticketFromBootstrap(bootstrap);
     const slow = await connect(`ws://${ticket.endpoint}/ws?ticket=${encodeURIComponent(ticket.ticket)}`);
     await slow.write(JSON.stringify({

@@ -43,10 +43,10 @@ const configured = paths.stateDir.includes("nexo-t0") && paths.helper !== null;
 const suite = configured ? describe : describe.skip;
 
 suite("T0 daemon bootstrap", () => {
-  test("ensure starts one daemon, and a second ensure reuses it", () => {
-    const first = JSON.parse(bootstrap.ensure()) as Report;
+  test("ensure starts one daemon, and a second ensure reuses it", async () => {
+    const first = JSON.parse(await bootstrap.ensure()) as Report;
     expect(first.ok).toBe(true);
-    const second = JSON.parse(bootstrap.ensure()) as Report;
+    const second = JSON.parse(await bootstrap.ensure()) as Report;
     expect(second.ok).toBe(true);
     expect(second.launched).toBe(false);
     expect(second.daemon?.daemonInstanceId).toBe(first.daemon?.daemonInstanceId);
