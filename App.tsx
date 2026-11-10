@@ -949,7 +949,11 @@ function App() {
       </View>
       <View class="flex-1 min-w-0 flex-col" style={{ flex: 1, minWidth: 0, backgroundColor: "#030303" }}>
         <TopBar />
-        <View class="flex-1 min-h-0 items-center justify-center px-6" style={{ flex: 1, minHeight: 0, paddingLeft: 24, paddingRight: 24 }}>
+        <View
+          class="flex-1 min-h-0 items-center justify-center px-6"
+          style={{ flex: 1, minHeight: 0, paddingLeft: 24, paddingRight: 24, position: "relative" }}
+          onLayout={(event) => laneHeight.set(event.bounds.size.height)}
+        >
           <If when={transcript().length === 0}>
             <View class="w-full items-center" style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH, alignItems: "center" }}>
               <Text style={{ color: "#f4f4f4", fontSize: 30, fontWeight: "400", letterSpacing: -0.75, textAlign: "center", lineHeight: 36 }}>
@@ -958,8 +962,12 @@ function App() {
               <View style={{ paddingTop: 8, paddingBottom: 20 }}>
                 <Text style={{ color: "#a1a1a1", fontSize: 14 }}>or start without a project</Text>
               </View>
-              <Composer />
             </View>
+          </If>
+          <If when={transcript().length === 0}>
+            <ComposerBand>
+              <Composer />
+            </ComposerBand>
           </If>
           <If when={transcript().length > 0}>
             <View class="w-full flex-1 min-h-0 justify-end" style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH, flex: 1, minHeight: 0 }}>
@@ -988,8 +996,27 @@ function App() {
                   </If>
                 </View>
               </Scroll>
-              <QueuedRuns />
-              <Composer />
+              <ComposerBand>
+                <QueuedRuns />
+                <Composer />
+              </ComposerBand>
+            </View>
+          </If>
+          {/* T3 Code's details card floats over the canvas rather than taking a
+           * column: it is held to the canvas's right edge and stops above the
+           * composer, which T3 Code's canvas layout keeps clear the same way. */}
+          <If when={detailsOpen()}>
+            <View
+              style={{
+                position: "absolute",
+                top: 8,
+                right: 24,
+                bottom: Math.max(0, laneHeight() - composerTop() + 12),
+                width: DETAILS_WIDTH,
+                zIndex: 10,
+              }}
+            >
+              <ThreadDetailsCard />
             </View>
           </If>
         </View>
@@ -998,10 +1025,6 @@ function App() {
             <Text style={{ color: "#f0b0a8", fontSize: 13 }}>{connectionError()}</Text>
           </View>
         </If>
-      </View>
-      {/* The details panel slides like the sidebar does. */}
-      <View style={{ width: detailsOpen() ? DETAILS_WIDTH : 0, flexShrink: 0, overflow: "hidden" }}>
-        <ThreadDetails />
       </View>
       <If when={projectMenuOpen()}>
         <View class="absolute right-5 z-20 w-[390px] rounded-3xl border border-[#29292b] bg-[#101011] p-4" style={{ position: "absolute", right: 20, top: barHeight() + 8, zIndex: 20, width: 390, borderRadius: 24, borderWidth: 1, borderColor: "#29292b", backgroundColor: "#101011", padding: 16 }}>
@@ -1295,12 +1318,12 @@ function TopBar() {
   );
 }
 
-/* T3 Code's thread details panel: what the thread on screen is — where it runs,
- * which branch, which Pi session. T3 Code floats it as a card over the canvas and
- * fills it with the sections it owns (environments, servers, automations, usage);
- * Nexo shows the two sections it has data for as a column, in the sidebar's own
- * treatment, and keeps its top edge on the same line as the two bars. */
-function ThreadDetails() {
+/* T3 Code's thread details card: what the thread on screen is — where it runs,
+ * which branch, which Pi session. T3 Code fills its card with the sections it owns
+ * (environments, servers, automations, usage); Nexo shows the two sections it has
+ * data for. It floats over the canvas as T3 Code's does, in the composer card's own
+ * glass; the frame that holds it to the canvas's right edge is the caller's. */
+function ThreadDetailsCard() {
   const shell = () => activeShell();
   const checkout = () => {
     const s = shell();
@@ -1340,24 +1363,31 @@ function ThreadDetails() {
   };
   return (
     <View
-      class="flex-col shrink-0 border-l border-[#1c1c1e]"
+      testID="thread-details-card"
+      class="flex-col overflow-hidden"
       style={{
-        width: DETAILS_WIDTH,
-        flexGrow: 1,
-        flexShrink: 0,
-        borderLeftWidth: 1,
-        borderLeftColor: "#1c1c1e",
-        backgroundColor: "#050505",
+        flex: 1,
+        minHeight: 0,
+        flexDirection: "column",
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: "rgba(255,255,255,0.10)",
+        backgroundColor: "rgba(12,12,12,0.82)",
+        backdropFilter: "blur(16px) saturate(1.08)",
+        boxShadow: [
+          { x: 0, y: 14, blur: 32, spread: -18, color: "rgba(0,0,0,0.75)" },
+          { x: 0, y: 1, blur: 0, color: "rgba(255,255,255,0.05)", inset: true },
+        ],
       }}
     >
-      <View class="justify-center" style={{ height: barHeight(), paddingHorizontal: 16, justifyContent: "center" }}>
+      <View style={{ paddingHorizontal: 14, paddingTop: 12, paddingBottom: 6 }}>
         <Text style={{ color: "#75757b", fontSize: 11, fontWeight: "700", letterSpacing: 0.6 }}>
           THREAD DETAILS
         </Text>
       </View>
       <Scroll class="flex-1" style={{ flex: 1, minHeight: 0 }}>
         <If when={shell() === null}>
-          <Text style={{ color: "#6c6c72", fontSize: 13, lineHeight: 20, paddingHorizontal: 16, paddingTop: 6 }}>
+          <Text style={{ color: "#6c6c72", fontSize: 13, lineHeight: 20, paddingHorizontal: 14, paddingTop: 6 }}>
             No thread open.
           </Text>
         </If>
@@ -1366,6 +1396,24 @@ function ThreadDetails() {
           <DetailsSection title="Session" rows={sessionRows()} separated={true} />
         </If>
       </Scroll>
+    </View>
+  );
+}
+
+/** Where the composer band starts in the canvas: T3 Code's canvas keeps the details
+ * card clear of the composer, and an absolute card needs the same number to stop
+ * above it wherever the composer sits. */
+const laneHeight = signal(0);
+const composerTop = signal(0);
+
+function ComposerBand(props: { children?: JSX.Element }) {
+  return (
+    <View
+      class="w-full"
+      style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH }}
+      onLayout={(event) => composerTop.set(event.bounds.origin.y)}
+    >
+      {props.children}
     </View>
   );
 }
@@ -1383,9 +1431,9 @@ function DetailsSection(props: {
         class="flex-col"
         style={{
           flexDirection: "column",
-          paddingHorizontal: 16,
-          paddingTop: 12,
-          paddingBottom: 14,
+          paddingHorizontal: 14,
+          paddingTop: 10,
+          paddingBottom: 12,
           borderTopWidth: props.separated ? 1 : 0,
           borderTopColor: "#1a1a1c",
         }}

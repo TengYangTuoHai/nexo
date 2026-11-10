@@ -119,11 +119,19 @@ test("the panel controls at the header's right end", async () => {
 
   await app.press("id:header-toggle-thread-details");
   await app.wait(600);
-  expect(app.shows("text:THREAD DETAILS")).toBe(true);
+  expect(app.shows("id:thread-details-card")).toBe(true);
   expect(app.shows("text:Workspace")).toBe(true);
   await app.screenshot("shots/tb-8-details.png");
 
+  /* Over a transcript the card floats above the messages and still stops above the
+   * composer, which is why its frame is measured rather than fixed. */
+  await app.type("id:composer-input", "Reply with the single word ok.");
+  await app.keyboard.press("enter");
+  await app.wait(7000);
+  expect(app.shows("id:thread-details-card")).toBe(true);
+  await app.screenshot("shots/tb-9-details-transcript.png");
+
   await app.press("id:header-toggle-thread-details");
   await app.wait(600);
-  expect(app.shows("text:THREAD DETAILS")).toBe(false);
+  expect(app.shows("id:thread-details-card")).toBe(false);
 });
