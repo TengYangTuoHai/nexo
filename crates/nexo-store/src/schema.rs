@@ -1,0 +1,329 @@
+//! The schema and the migrations over it.
+//!
+//! One table per entity the protocol names, plus the log and its affected-entity
+//! index. The projections are not a cache of something held elsewhere: they are
+//! the reason a page of rows costs an indexed read instead of a fold over every
+//! record the thread ever produced.
+//!
+//! Migrations are numbered and each runs in its own transaction. A store whose
+//! migration fails is left exactly as it was — an empty database that hides a
+//! failed migration is worse than a daemon that refuses to start.
+
+use crate::error::StoreError;
+use rusqlite::{Connection, OptionalExtension};
+use uuid::Uuid;
+
+/// The schema this build knows how to use.
+const SCHEMA_VERSION: i64 = 1;
+
+/// Brings the file up to this build's schema.
+pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
+    let version = current_version(connection)?;
+    if version > SCHEMA_VERSION {
+        // A newer daemon wrote this file. Reading it with a schema that predates
+        // its changes would silently lose columns, so refuse instead.
+        return Err(StoreError::Corrupt(format!(
+            "the store was written by a newer version (schema {version})"
+        )));
+    }
+    for target in (version + 1)..=SCHEMA_VERSION {
+        // One transaction per step: a step that fails halfway leaves the previous
+        // steps applied and the failing one not applied at all.
+        // `unchecked_transaction` because the store's writer thread is the only
+        // holder of this connection; rusqlite's ordinary `transaction` asks for
+        // `&mut Connection`, which the worker thread does not have.
+        let transaction = connection.unchecked_transaction()?;
+        apply(&transaction, target)?;
+        set_version(&transaction, target)?;
+        transaction
+            .commit()
+            .map_err(|error| StoreError::Migration(error.to_string()))?;
+    }
+    Ok(())
+}
+
+fn current_version(connection: &Connection) -> Result<i64, StoreError> {
+    let table: Option<String> = connection
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'metadata'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if table.is_none() {
+        return Ok(0);
+    }
+    Ok(connection
+        .query_row("SELECT value FROM metadata WHERE key = 'schema_version'", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()?
+        .map(|value| value.parse::<i64>().unwrap_or(-1))
+        .unwrap_or(0))
+}
+
+fn set_version(connection: &Connection, version: i64) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO metadata(key, value) VALUES('schema_version', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [version.to_string()],
+    )?;
+    Ok(())
+}
+
+/// The store's identity: minted once, then never changed. A client that sees a
+/// different id knows the store underneath it was replaced, which is a resync
+/// reason rather than a mystery.
+pub fn ensure_store_id(connection: &Connection) -> Result<String, StoreError> {
+    let existing: Option<String> = connection
+        .query_row("SELECT value FROM metadata WHERE key = 'store_id'", [], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if let Some(existing) = existing {
+        return Ok(existing);
+    }
+    let minted = Uuid::new_v4().to_string();
+    connection.execute(
+        "INSERT INTO metadata(key, value) VALUES('store_id', ?1)",
+        [&minted],
+    )?;
+    Ok(minted)
+}
+
+fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
+    match target {
+        1 => connection
+            .execute_batch(SCHEMA_V1)
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        other => Err(StoreError::Migration(format!(
+            "no migration is defined for schema {other}"
+        ))),
+    }
+}
+
+/// The first schema. Every entity the protocol names has a row; the log has an
+/// index by thread and by source, and an index of which entities each event
+/// touched, which is what a differential resync reads.
+const SCHEMA_V1: &str = r#"
+CREATE TABLE metadata (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE projects (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    path TEXT,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE runs (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) DEFERRABLE INITIALLY DEFERRED,
+    status TEXT NOT NULL,
+    requested_at_ms INTEGER,
+    started_at_ms INTEGER,
+    completed_at_ms INTEGER,
+    outcome_unknown INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX runs_thread ON runs(thread_id, requested_at_ms);
+
+CREATE TABLE threads (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    branch TEXT,
+    worktree_path TEXT,
+    session_file TEXT,
+    session_id TEXT,
+    model_provider TEXT,
+    model_id TEXT,
+    model_name TEXT,
+    thinking_level TEXT,
+    status TEXT NOT NULL,
+    run_id TEXT,
+    latest_message_id TEXT,
+    latest_message_role TEXT,
+    latest_message_text TEXT,
+    latest_message_at_ms INTEGER,
+    message_count INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    settled_at_ms INTEGER,
+    unsettled_at_ms INTEGER,
+    pinned_at_ms INTEGER,
+    through_seq INTEGER NOT NULL
+);
+-- The order the sidebar pages in: pinned first, then most recently touched. The
+-- index is on the same expression the query orders by, which is what lets a page
+-- be an index walk rather than a sort of every row.
+CREATE INDEX threads_order ON threads(COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id);
+
+CREATE TABLE runtimes (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL UNIQUE REFERENCES threads(id) DEFERRABLE INITIALLY DEFERRED,
+    state TEXT NOT NULL,
+    epoch TEXT,
+    started_at_ms INTEGER,
+    last_error TEXT,
+    through_seq INTEGER NOT NULL
+);
+
+CREATE TABLE messages (
+    id TEXT PRIMARY KEY,
+    -- A transcript row belongs to a thread the store has seen. Deferred, because
+    -- one append writes the row and the row's thread in either order.
+    thread_id TEXT NOT NULL REFERENCES threads(id) DEFERRABLE INITIALLY DEFERRED,
+    run_id TEXT,
+    role TEXT NOT NULL,
+    content_json TEXT NOT NULL,
+    thinking_json TEXT NOT NULL,
+    at_ms INTEGER,
+    intent TEXT,
+    stop_reason TEXT,
+    through_seq INTEGER NOT NULL
+);
+-- A secondary index already carries the rowid as its tie-break, and the rowid is
+-- the order the records were folded in — which is the order the transcript reads
+-- back in.
+CREATE INDEX messages_thread ON messages(thread_id);
+
+CREATE TABLE calls (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) DEFERRABLE INITIALLY DEFERRED,
+    message_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    arguments_json TEXT,
+    state TEXT NOT NULL,
+    output TEXT,
+    started_at_ms INTEGER,
+    ended_at_ms INTEGER,
+    through_seq INTEGER NOT NULL
+);
+CREATE INDEX calls_message ON calls(message_id);
+CREATE INDEX calls_thread ON calls(thread_id);
+
+-- The queue as a whole: its existence is the answer, its rows are the items.
+CREATE TABLE queues (
+    thread_id TEXT PRIMARY KEY REFERENCES threads(id) DEFERRABLE INITIALLY DEFERRED,
+    through_seq INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE queue_items (
+    thread_id TEXT NOT NULL REFERENCES threads(id) DEFERRABLE INITIALLY DEFERRED,
+    kind TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    through_seq INTEGER NOT NULL,
+    PRIMARY KEY (thread_id, kind, position)
+) WITHOUT ROWID;
+
+CREATE TABLE events (
+    seq INTEGER PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) DEFERRABLE INITIALLY DEFERRED,
+    kind TEXT NOT NULL,
+    epoch TEXT,
+    epoch_seq INTEGER,
+    schema_version INTEGER NOT NULL,
+    payload_json TEXT NOT NULL,
+    occurred_at_ms INTEGER NOT NULL,
+    command_id TEXT
+);
+-- The same Pi record, read twice, must not become two events. The key is the
+-- process generation and Pi's counter inside it: a runtime id alone would be
+-- wrong, because a thread's next Pi process restarts that counter from one.
+CREATE UNIQUE INDEX events_source ON events(epoch, epoch_seq) WHERE epoch_seq IS NOT NULL;
+CREATE INDEX events_thread ON events(thread_id, seq);
+
+CREATE TABLE event_entities (
+    seq INTEGER NOT NULL REFERENCES events(seq) ON DELETE CASCADE,
+    entity_kind TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    PRIMARY KEY (seq, entity_kind, entity_id)
+) WITHOUT ROWID;
+CREATE INDEX event_entities_entity ON event_entities(entity_kind, entity_id, seq);
+
+CREATE TABLE command_receipts (
+    command_id TEXT PRIMARY KEY,
+    thread_id TEXT,
+    method TEXT NOT NULL,
+    state TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    payload_json TEXT,
+    response_json TEXT,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX receipts_thread ON command_receipts(thread_id, created_at_ms);
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn memory() -> Connection {
+        Connection::open_in_memory().expect("in-memory database")
+    }
+
+    #[test]
+    fn migrating_twice_is_not_a_problem() {
+        let connection = memory();
+        migrate(&connection).expect("first migration");
+        migrate(&connection).expect("second migration");
+        assert_eq!(current_version(&connection).expect("version"), SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn a_newer_schema_is_refused_rather_than_read_wrongly() {
+        let connection = memory();
+        migrate(&connection).expect("migration");
+        connection
+            .execute(
+                "UPDATE metadata SET value = '99' WHERE key = 'schema_version'",
+                [],
+            )
+            .expect("update");
+        let error = migrate(&connection).expect_err("a newer schema must not be read");
+        assert!(matches!(error, StoreError::Corrupt(_)), "{error}");
+    }
+
+    #[test]
+    fn a_failed_migration_leaves_the_file_alone() {
+        // The failure mode that matters: a step that cannot be applied must not
+        // move the version, and must not replace what was already on disk with an
+        // empty database that looks like a fresh start.
+        let path = std::env::temp_dir().join(format!(
+            "nexo-schema-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let connection = Connection::open(&path).expect("open");
+            connection
+                .execute_batch(
+                    "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                     INSERT INTO metadata(key, value) VALUES('schema_version', '0');
+                     CREATE TABLE threads(id TEXT PRIMARY KEY, note TEXT NOT NULL);
+                     INSERT INTO threads(id, note) VALUES('t-1', 'keep me');",
+                )
+                .expect("seed");
+        }
+
+        let connection = Connection::open(&path).expect("reopen");
+        let error = migrate(&connection).expect_err("schema 1 cannot create a table that exists");
+        assert!(matches!(error, StoreError::Migration(_)), "{error}");
+        assert_eq!(current_version(&connection).expect("version"), 0);
+        let note: String = connection
+            .query_row("SELECT note FROM threads WHERE id = 't-1'", [], |row| row.get(0))
+            .expect("the row is still there");
+        assert_eq!(note, "keep me");
+        drop(connection);
+        let _ = std::fs::remove_file(&path);
+    }
+}

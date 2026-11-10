@@ -686,7 +686,11 @@ fn the_transcript_keeps_only_the_recent_window() {
     }
     let state = projector.thread(T1).expect("thread");
     assert_eq!(state.messages.len(), MESSAGES_PER_THREAD);
-    assert_eq!(state.shell.message_count, MESSAGES_PER_THREAD as u64);
+    assert_eq!(
+        state.shell.message_count,
+        (MESSAGES_PER_THREAD + 50) as u64,
+        "the row counts every row, not just the ones still in the window"
+    );
     let first = state.messages.first().expect("a row");
     assert!(
         matches!(&first.content, MessageContent::Text(text) if text == "prompt 50"),

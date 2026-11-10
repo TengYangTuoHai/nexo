@@ -206,6 +206,33 @@ pub struct ModelChoice {
     pub thinking_levels: Vec<String>,
 }
 
+impl Run {
+    /// The run as it must be recorded when the process running it went away: not
+    /// failed, because nothing can say how it ended, and not "still going",
+    /// because it is not. The projector (a Pi process died) and the store (a
+    /// daemon restarted) both use this, so the rule is stated once.
+    #[must_use]
+    pub fn interrupted(mut self, at_ms: i64) -> Run {
+        self.status = RunStatus::Interrupted;
+        self.completed_at_ms = Some(at_ms);
+        self.outcome_unknown = true;
+        self
+    }
+
+    /// Whether the run is still in progress from the daemon's point of view.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        matches!(
+            self.status,
+            RunStatus::Preparing
+                | RunStatus::Queued
+                | RunStatus::Starting
+                | RunStatus::Running
+                | RunStatus::Waiting
+        )
+    }
+}
+
 /// The Pi process serving one thread, and whether it is there at all.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

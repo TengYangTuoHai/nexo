@@ -1,0 +1,518 @@
+//! Reading: pages, snapshots, replay, and the differential resync package.
+//!
+//! Every read here is bounded — by item count and by bytes — because one tool
+//! result can be megabytes while a title is a dozen characters. The bounds come
+//! from [`nexo_proto`], so the daemon, the store and the client all agree on what
+//! "too big" means without any of them redefining it.
+//!
+//! Cursors are opaque to the client and keyset-based inside: a page names where
+//! it stopped by the sort key of its last row, so a page boundary cannot split a
+//! run of updates and a growing transcript cannot shift rows onto the wrong page.
+
+use crate::error::StoreError;
+use crate::rows;
+use nexo_proto::entities::{Message, Queue, Runtime, ThreadShell};
+use nexo_proto::events::{EventBody, ThreadEvent};
+use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
+use nexo_proto::seq::Seq;
+use nexo_proto::subscribe::{Scope, Snapshot};
+use rusqlite::{Connection, OptionalExtension, params};
+
+/// The highest sequence in the log. A store that has never written is at zero,
+/// which is an answer rather than an absence.
+pub fn newest_seq(connection: &Connection) -> Result<Seq, StoreError> {
+    let newest: i64 = connection.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
+        row.get(0)
+    })?;
+    to_seq(newest)
+}
+
+/// The oldest sequence still held for a scope — what a client that asked for
+/// something older than this is told.
+pub fn oldest_seq(connection: &Connection, thread_id: Option<&str>) -> Result<Seq, StoreError> {
+    let oldest: i64 = match thread_id {
+        Some(thread_id) => connection.query_row(
+            "SELECT COALESCE(MIN(seq), 0) FROM events WHERE thread_id = ?1",
+            [thread_id],
+            |row| row.get(0),
+        )?,
+        None => connection.query_row("SELECT COALESCE(MIN(seq), 0) FROM events", [], |row| {
+            row.get(0)
+        })?,
+    };
+    to_seq(oldest)
+}
+
+/* ------------------------------------------------------------------ threads ---- */
+
+/// The order the sidebar pages in: pinned first, then most recently touched.
+/// `COALESCE` puts unpinned rows on the same side of the ordering key as pinned
+/// ones, so a cursor never has to compare against a null.
+const THREAD_ORDER: &str = "COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id";
+
+pub fn thread_page(connection: &Connection, request: &PageRequest) -> Result<ThreadPage, StoreError> {
+    let limit = bounded_limit(request.limit)?;
+    let max_bytes = bounded_bytes(request.max_bytes)?;
+    let through_seq = newest_seq(connection)?;
+    let total = connection.query_row("SELECT count(*) FROM threads", [], |row| {
+        row.get::<_, i64>(0)
+    })?;
+
+    let cursor = request
+        .cursor
+        .as_deref()
+        .map(SortCursor::parse)
+        .transpose()?;
+
+    let sql = match cursor {
+        Some(_) => format!(
+            "SELECT {}, rowid FROM threads \
+             WHERE (COALESCE(pinned_at_ms, 0), updated_at_ms, id) < (?1, ?2, ?3) \
+             ORDER BY {THREAD_ORDER}",
+            rows::THREAD_COLUMNS
+        ),
+        None => format!(
+            "SELECT {}, rowid FROM threads ORDER BY {THREAD_ORDER}",
+            rows::THREAD_COLUMNS
+        ),
+    };
+
+    let mut items: Vec<ThreadShell> = Vec::new();
+    let mut used_bytes = 0usize;
+    let mut truncated = false;
+
+    let mut statement = connection.prepare(&sql)?;
+    let mut rows = match &cursor {
+        Some(cursor) => statement
+            .query(params![cursor.sort_key, cursor.updated_at_ms, cursor.id])?,
+        None => statement.query([])?,
+    };
+    while let Some(row) = rows.next()? {
+        let thread = rows::read_thread(row, connection)?;
+        let size = serialized_size(&thread)?;
+        if !items.is_empty() && (items.len() >= limit || used_bytes + size > max_bytes) {
+            truncated = true;
+            break;
+        }
+        used_bytes += size;
+        items.push(thread);
+    }
+    drop(rows);
+    drop(statement);
+
+    Ok(ThreadPage {
+        next_cursor: if truncated {
+            items.last().map(SortCursor::from_thread).map(|cursor| cursor.encode())
+        } else {
+            None
+        },
+        items,
+        through_seq,
+        truncated,
+        total: total.max(0) as u64,
+    })
+}
+
+/// Every thread row, for a daemon that is starting up and needs its projection
+/// back in memory.
+pub fn all_threads(connection: &Connection) -> Result<Vec<ThreadShell>, StoreError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {} FROM threads ORDER BY {THREAD_ORDER}",
+        rows::THREAD_COLUMNS
+    ))?;
+    let mut rows = statement.query([])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(rows::read_thread(row, connection)?);
+    }
+    Ok(out)
+}
+
+/* -------------------------------------------------------------- transcript ---- */
+
+pub fn transcript_page(
+    connection: &Connection,
+    thread_id: &str,
+    request: &PageRequest,
+) -> Result<TranscriptPage, StoreError> {
+    let limit = bounded_limit(request.limit)?;
+    let max_bytes = bounded_bytes(request.max_bytes)?;
+    let through_seq = newest_seq(connection)?;
+    let after_rowid = match request.cursor.as_deref() {
+        Some(cursor) => TranscriptCursor::parse(cursor, thread_id)?.rowid,
+        None => 0,
+    };
+
+    let mut messages: Vec<Message> = Vec::new();
+    let mut used_bytes = 0usize;
+    let mut truncated = false;
+    let mut last_rowid = after_rowid;
+
+    {
+        let mut statement = connection.prepare(&format!(
+            "SELECT {}, rowid FROM messages WHERE thread_id = ?1 AND rowid > ?2 ORDER BY rowid",
+            rows::MESSAGE_COLUMNS
+        ))?;
+        let mut rows = statement.query(params![thread_id, after_rowid])?;
+        while let Some(row) = rows.next()? {
+            let rowid: i64 = row.get("rowid")?;
+            let message = rows::read_message(row)?;
+            let size = serialized_size(&message)?;
+            if !messages.is_empty() && (messages.len() >= limit || used_bytes + size > max_bytes) {
+                truncated = true;
+                break;
+            }
+            used_bytes += size;
+            last_rowid = rowid;
+            messages.push(message);
+        }
+    }
+
+    // The calls belonging to the messages on this page, so a page cannot end
+    // between a call and its result.
+    let mut calls = Vec::new();
+    if !messages.is_empty() {
+        let placeholders = messages.iter().map(|_| "?").collect::<Vec<&str>>().join(",");
+        let mut statement = connection.prepare(&format!(
+            "SELECT {} FROM calls WHERE message_id IN ({placeholders}) ORDER BY rowid",
+            rows::CALL_COLUMNS
+        ))?;
+        let mut rows = statement.query(rusqlite::params_from_iter(
+            messages.iter().map(|message| message.id.as_str()),
+        ))?;
+        while let Some(row) = rows.next()? {
+            calls.push(rows::read_call(row)?);
+        }
+    }
+
+    let total = connection.query_row(
+        "SELECT count(*) FROM messages WHERE thread_id = ?1",
+        [thread_id],
+        |row| row.get::<_, i64>(0),
+    )?;
+
+    Ok(TranscriptPage {
+        thread_id: thread_id.to_owned(),
+        through_seq,
+        truncated,
+        total_messages: total.max(0) as u64,
+        next_cursor: if truncated {
+            Some(TranscriptCursor { rowid: last_rowid }.encode(thread_id))
+        } else {
+            None
+        },
+        messages,
+        calls,
+    })
+}
+
+/* ------------------------------------------------------------------ events ---- */
+
+/// Events after a cursor, for a subscription resuming where it left off.
+pub fn events_after(
+    connection: &Connection,
+    scope: &Scope,
+    after: Seq,
+    limit: usize,
+    max_bytes: usize,
+) -> Result<(Vec<ThreadEvent>, bool), StoreError> {
+    let sql = match scope {
+        Scope::Thread { .. } =>
+            "SELECT payload_json FROM events WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq",
+        Scope::Shell { .. } =>
+            "SELECT payload_json FROM events WHERE seq > ?1 ORDER BY seq",
+    };
+
+    let mut events = Vec::new();
+    let mut used_bytes = 0usize;
+    let mut truncated = false;
+
+    {
+        let mut statement = connection.prepare(sql)?;
+        let mut rows = match scope {
+            Scope::Thread { thread_id } => statement.query(params![thread_id, seq_to_i64(after)])?,
+            Scope::Shell { .. } => statement.query(params![seq_to_i64(after)])?,
+        };
+        while let Some(row) = rows.next()? {
+            let text: String = row.get(0)?;
+            if !events.is_empty() && (events.len() >= limit || used_bytes + text.len() > max_bytes) {
+                truncated = true;
+                break;
+            }
+            used_bytes += text.len();
+            events.push(parse_event(&text)?);
+        }
+    }
+    Ok((events, truncated))
+}
+
+/// A differential resync package: the entities that changed between two
+/// positions, each as it stood at the later one.
+///
+/// The values come from the log — the last event at or before `through` that
+/// touched each entity — so the package describes *that* position rather than
+/// whatever the store holds now. That is what makes it safe to hand to a client
+/// that is behind. A package cut by a bound is never applied: the caller takes a
+/// fresh snapshot instead.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Delta {
+    pub from_seq: Seq,
+    pub through_seq: Seq,
+    pub upserts: Vec<EventBody>,
+    pub removes: Vec<String>,
+    pub truncated: bool,
+}
+
+pub fn delta(
+    connection: &Connection,
+    thread_id: &str,
+    from: Seq,
+    through: Seq,
+    max_entities: usize,
+    max_bytes: usize,
+) -> Result<Delta, StoreError> {
+    let mut upserts = Vec::new();
+    let mut removes = Vec::new();
+    let mut used_bytes = 0usize;
+    let mut truncated = false;
+
+    let touched: Vec<(String, String)> = {
+        let mut statement = connection.prepare(
+            "SELECT DISTINCT e.entity_kind, e.entity_id FROM event_entities e \
+             JOIN events v ON v.seq = e.seq \
+             WHERE v.seq > ?1 AND v.seq <= ?2 AND v.thread_id = ?3 \
+               AND e.entity_kind <> 'queue' \
+             ORDER BY e.entity_kind, e.entity_id",
+        )?;
+        let mut rows = statement.query(params![seq_to_i64(from), seq_to_i64(through), thread_id])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            out.push((row.get::<_, String>(0)?, row.get::<_, String>(1)?));
+        }
+        out
+    };
+
+    for (kind, id) in touched {
+        if upserts.len() + removes.len() >= max_entities {
+            truncated = true;
+            break;
+        }
+        let payload: Option<String> = connection
+            .query_row(
+                "SELECT v.payload_json FROM event_entities e JOIN events v ON v.seq = e.seq \
+                 WHERE e.entity_kind = ?1 AND e.entity_id = ?2 AND v.seq <= ?3 \
+                 ORDER BY v.seq DESC LIMIT 1",
+                params![kind, id, seq_to_i64(through)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(payload) = payload else { continue };
+        used_bytes += payload.len();
+        match parse_event(&payload)?.body {
+            EventBody::MessageRemove { message_id } => removes.push(message_id),
+            body if body.is_entity_update() => upserts.push(body),
+            // A notification touched the entity without changing it.
+            _ => {}
+        }
+        if used_bytes > max_bytes {
+            truncated = true;
+            break;
+        }
+    }
+
+    Ok(Delta {
+        from_seq: from,
+        through_seq: through,
+        upserts,
+        removes,
+        truncated,
+    })
+}
+
+/* --------------------------------------------------------------- snapshot ---- */
+
+/// A snapshot of one scope. The caller runs it inside one read view, which is
+/// what lets every `through_seq` in it name the same position.
+pub fn snapshot(
+    connection: &Connection,
+    subscription_id: &str,
+    scope: &Scope,
+    store_id: &str,
+) -> Result<Snapshot, StoreError> {
+    let page_request = PageRequest {
+        cursor: None,
+        limit: Some(nexo_proto::MAX_PAGE_ITEMS as u32),
+        max_bytes: Some(nexo_proto::MAX_PAGE_BYTES as u32),
+    };
+    let threads = thread_page(connection, &page_request)?;
+    let (transcript, queue, runtime) = match scope {
+        Scope::Shell { .. } => (None, None, None),
+        Scope::Thread { thread_id } => (
+            Some(transcript_page(connection, thread_id, &page_request)?),
+            rows::read_queue(connection, thread_id)?,
+            read_runtime(connection, thread_id)?,
+        ),
+    };
+    Ok(Snapshot {
+        subscription_id: subscription_id.to_owned(),
+        scope: scope.clone(),
+        store_id: store_id.to_owned(),
+        through_seq: threads.through_seq,
+        threads,
+        transcript,
+        queue,
+        runtime,
+    })
+}
+
+pub fn read_runtime(connection: &Connection, thread_id: &str) -> Result<Option<Runtime>, StoreError> {
+    rows::one(
+        connection,
+        &format!(
+            "SELECT {} FROM runtimes WHERE thread_id = ?1",
+            rows::RUNTIME_COLUMNS
+        ),
+        [thread_id],
+        rows::read_runtime,
+    )
+}
+
+pub fn read_queue(connection: &Connection, thread_id: &str) -> Result<Option<Queue>, StoreError> {
+    rows::read_queue(connection, thread_id)
+}
+
+/* ------------------------------------------------------------------ helpers ---- */
+
+fn parse_event(text: &str) -> Result<ThreadEvent, StoreError> {
+    serde_json::from_str(text)
+        .map_err(|error| StoreError::Corrupt(format!("a stored event is unreadable: {error}")))
+}
+
+fn to_seq(stored: i64) -> Result<Seq, StoreError> {
+    u64::try_from(stored)
+        .map_err(|_| StoreError::Corrupt("a sequence number was negative".to_owned()))
+        .and_then(|value| {
+            Seq::new(value).map_err(|error| StoreError::Corrupt(error.to_string()))
+        })
+}
+
+fn seq_to_i64(seq: Seq) -> i64 {
+    i64::try_from(seq.get()).unwrap_or(i64::MAX)
+}
+
+fn bounded_limit(limit: Option<u32>) -> Result<usize, StoreError> {
+    let requested = limit.unwrap_or(nexo_proto::MAX_PAGE_ITEMS as u32) as usize;
+    if requested == 0 {
+        return Err(StoreError::Corrupt(
+            "a page must ask for at least one item".to_owned(),
+        ));
+    }
+    Ok(requested.min(nexo_proto::MAX_PAGE_ITEMS))
+}
+
+fn bounded_bytes(max_bytes: Option<u32>) -> Result<usize, StoreError> {
+    let requested = max_bytes.unwrap_or(nexo_proto::MAX_PAGE_BYTES as u32) as usize;
+    if requested == 0 {
+        return Err(StoreError::Corrupt(
+            "a page must allow at least one byte".to_owned(),
+        ));
+    }
+    Ok(requested.min(nexo_proto::MAX_PAGE_BYTES))
+}
+
+fn serialized_size<T: serde::Serialize>(value: &T) -> Result<usize, StoreError> {
+    serde_json::to_string(value)
+        .map(|text| text.len())
+        .map_err(|error| StoreError::Corrupt(error.to_string()))
+}
+
+/// Where a thread page stopped, as the three values its order is made of.
+struct SortCursor {
+    sort_key: i64,
+    updated_at_ms: i64,
+    id: String,
+}
+
+impl SortCursor {
+    fn parse(text: &str) -> Result<SortCursor, StoreError> {
+        let mut parts = text.split(';');
+        let sort_key = parts.next().and_then(|part| part.parse::<i64>().ok());
+        let updated_at_ms = parts.next().and_then(|part| part.parse::<i64>().ok());
+        let id = parts.next().filter(|id| !id.is_empty());
+        match (sort_key, updated_at_ms, id) {
+            (Some(sort_key), Some(updated_at_ms), Some(id)) if parts.next().is_none() => Ok(
+                SortCursor {
+                    sort_key,
+                    updated_at_ms,
+                    id: id.to_owned(),
+                },
+            ),
+            _ => Err(StoreError::Corrupt(format!(
+                "{text} is not a thread cursor this store wrote"
+            ))),
+        }
+    }
+
+    fn from_thread(thread: &ThreadShell) -> SortCursor {
+        SortCursor {
+            sort_key: thread.pinned_at_ms.unwrap_or(0),
+            updated_at_ms: thread.updated_at_ms,
+            id: thread.id.clone(),
+        }
+    }
+
+    fn encode(&self) -> String {
+        format!("{};{};{}", self.sort_key, self.updated_at_ms, self.id)
+    }
+}
+
+/// Where a transcript page stopped, in the order the records were folded in.
+struct TranscriptCursor {
+    rowid: i64,
+}
+
+impl TranscriptCursor {
+    fn parse(text: &str, thread_id: &str) -> Result<TranscriptCursor, StoreError> {
+        let mut parts = text.split(';');
+        let owner = parts.next();
+        let rowid = parts.next().and_then(|part| part.parse::<i64>().ok());
+        match (owner, rowid) {
+            (Some(owner), Some(rowid)) if parts.next().is_none() && owner == thread_id => {
+                Ok(TranscriptCursor { rowid })
+            }
+            _ => Err(StoreError::Corrupt(format!(
+                "{text} is not a transcript cursor for {thread_id}"
+            ))),
+        }
+    }
+
+    fn encode(&self, thread_id: &str) -> String {
+        format!("{thread_id};{}", self.rowid)
+    }
+}
+
+/// Reads one thread row, for callers that have a [`Row`] in hand.
+pub fn thread_by_id(connection: &Connection, thread_id: &str) -> Result<Option<ThreadShell>, StoreError> {
+    rows::one(
+        connection,
+        &format!(
+            "SELECT {} FROM threads WHERE id = ?1",
+            rows::THREAD_COLUMNS
+        ),
+        [thread_id],
+        |row| rows::read_thread(row, connection),
+    )
+}
+
+/// Reads one transcript row, for tests and for a caller that needs a single row.
+pub fn message_by_id(connection: &Connection, message_id: &str) -> Result<Option<Message>, StoreError> {
+    rows::one(
+        connection,
+        &format!(
+            "SELECT {} FROM messages WHERE id = ?1",
+            rows::MESSAGE_COLUMNS
+        ),
+        [message_id],
+        rows::read_message,
+    )
+}

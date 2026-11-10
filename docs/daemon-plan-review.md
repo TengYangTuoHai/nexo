@@ -342,6 +342,55 @@ worktree 删除的“最后引用者”“受管路径”“正在运行/准备�
 
 **验收：** 重复来源事件不重复计数；append/投影失败整体回滚；提交前不会向订阅暴露事件；进程重启后序号/storeId/投影一致；migration 失败不会重置数据库；分页查询走所需索引。此时仍不删除 GUI Storage。
 
+#### T3b 结果（已做）
+
+`crates/nexo-store`：`worker`（单写线程）、`schema`（带版本的迁移）、`rows`（实体↔行映射）、
+`write`（日志、投影、回执、恢复）、`read`（分页、快照、replay、差量包）。
+31 个测试（3 迁移 + 28 行为），全部跑在临时 state directory。
+
+**与计划不同的一处（重要）**：去重键是 **`(epoch, epoch_seq)`，不是 `(runtime_id, source_seq)`**。
+runtime id 跨重启不变，而 Pi 的计数器每个进程代际从 1 重新开始——按 runtime id 去重会把
+新进程的第一条记录当重复丢掉。测试 `a_new_process_generation_restarts_pi_counter_without_colliding`
+就是钉这一条的。
+
+**定下来的实现规则**：
+
+- **单写线程**：所有 SQL（读也算）都在一个专用线程上跑，写串行由构造保证，不会有人在
+  async worker 或 UI 线程上跑同步 SQL。代价是 `Store` 的 API 是同步的——**T5 必须从
+  blocking 上下文调用**，且读必须是短的索引查询；网络发送留在闭包外面。
+- **日志与投影同事务**，失败整体回滚。可测的不变量用 deferred FK 表达：没打开过的 thread
+  挂不上 transcript 行（`DEFERRABLE INITIALLY DEFERRED`，所以一次 append 里先写行还是先写
+  thread 都行）。
+- **队列是实体**：`queues` 表记录"这个 thread 报过队列"这件事本身。空队列是答案，不是缺失。
+- **`event_entities` 索引"事件说到哪个实体"，比 `entity_key()` 宽**：后者只为合并服务（只有
+  upsert 可合并），前者必须覆盖被删掉的行——否则差量包不知道有行没了。
+- **差量包读的是"截至 through 的值"**：从 `event_entities` 找 ≤through 最后一条说到该实体的
+  事件，取它的 payload。不是当前值——否则给落后客户端的就是一个标了旧 seq 的新值，正是 §2
+  反对的做法。
+- **`message_count` 是总数，不是窗口数**：projector 内存里只留最近 200 行，行上的计数用独立
+  计数器。存储不截断（旧的 LOG_CAP / MESSAGES_PER_THREAD 持久化截断去掉了），窗口只属于读。
+- **`Projector::open` 改为返回 `ThreadUpsert`**：存储要先有那行，别的东西才挂得上。
+- **恢复规则只写一处**：`Run::interrupted(at_ms)`（nexo-proto），projector（Pi 进程死了）和
+  store（daemon 重启）都用它。恢复本身写进日志，所以当时不在场的订阅者也看得到；恢复幂等。
+- **分页游标是 keyset**：threads 按 `(COALESCE(pinned_at_ms,0), updated_at_ms, id)`，索引建在
+  同一个表达式上（`threads_order`）；messages 按 rowid（折叠顺序），二级索引自带 rowid 做
+  tie-break。测试用 `EXPLAIN QUERY PLAN` 断言走索引，不是"应该走"。
+- **WAL + `synchronous=NORMAL` + `busy_timeout=5000`**：进程崩溃安全，掉电不保证——本机
+  daemon 的取舍，写在这里而不是藏在 pragma 里。
+- **`schema_version` 比本 build 新 → 拒绝启动**，不猜着读；迁移失败版本不动、原文件不动。
+
+**nexo-store 是 native-only**：wasm 回归检查的范围因此改成
+`cargo check -p nexo-nsh -p nexo-core -p nexo-proto --target wasm32-unknown-unknown`。
+web 构建不依赖 store，这条边界仍然成立。
+
+**验证**：`cargo test --workspace` 133 个测试全绿（core 33+26、proto 38+5、store 3+28）；
+`cargo clippy --workspace --all-targets` 0 warning；上面那条 wasm 检查通过；`nsh check` 通过；
+`nsh test` 123 个：102 通过 / 19 失败（需要 `--target` 的截图测试，与 T3b 前一致）/ 2 跳过。
+GUI 一行未改，没有截图。
+
+**没做/留给后面**：吞吐与 fsync 次数随事务批次策略一起报告——批次策略要等 T5 决定谁在什么
+时机攒批，现在测没有意义。旧 GUI Storage 的清理按计划在新服务可用之后做，这里没删。
+
 ### T4 — runtime manager、环境解析与完整用户命令
 
 **依赖：** T3b。

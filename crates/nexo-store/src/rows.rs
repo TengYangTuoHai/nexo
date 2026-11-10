@@ -1,0 +1,546 @@
+//! Mapping between protocol entities and rows.
+//!
+//! One place owns the column order and the spelling of every stored enum, so a
+//! query in `read.rs` and a write in `write.rs` cannot drift apart. Enum values
+//! are stored as their serde spelling, which is the same spelling they travel the
+//! wire under — one name, not a second one to keep in step.
+
+use crate::error::StoreError;
+use nexo_proto::entities::{
+    Call, LatestMessage, Message, Model, Queue, QueuedPrompt, Run, RunStatus, Runtime, ThreadShell,
+};
+use nexo_proto::seq::Seq;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::Value;
+
+pub const THREAD_COLUMNS: &str = "id, project_id, title, branch, worktree_path, session_file, \
+     session_id, model_provider, model_id, model_name, thinking_level, status, run_id, \
+     latest_message_id, latest_message_role, latest_message_text, latest_message_at_ms, \
+     message_count, created_at_ms, updated_at_ms, settled_at_ms, unsettled_at_ms, pinned_at_ms, \
+     through_seq";
+pub const MESSAGE_COLUMNS: &str = "id, thread_id, run_id, role, content_json, thinking_json, \
+     at_ms, intent, stop_reason, through_seq";
+pub const CALL_COLUMNS: &str = "id, thread_id, message_id, name, arguments_json, state, output, \
+     started_at_ms, ended_at_ms, through_seq";
+pub const RUNTIME_COLUMNS: &str = "id, thread_id, state, epoch, started_at_ms, last_error, through_seq";
+pub const RUN_COLUMNS: &str = "id, thread_id, status, requested_at_ms, started_at_ms, \
+     completed_at_ms, outcome_unknown";
+
+/* --------------------------------------------------------------- conversions ---- */
+
+/// Reads at most one row. `rusqlite`'s own row mappers insist on returning their
+/// own error type, which would force every entity reader to pretend a corrupt row
+/// is a SQLite problem; this lets them say what they mean.
+pub fn one<T, P>(
+    connection: &Connection,
+    sql: &str,
+    params: P,
+    read: impl FnOnce(&Row) -> Result<T, StoreError>,
+) -> Result<Option<T>, StoreError>
+where
+    P: rusqlite::Params,
+{
+    let mut statement = connection.prepare(sql)?;
+    let mut rows = statement.query(params)?;
+    match rows.next()? {
+        Some(row) => read(row).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// A sequence number as SQLite stores it. The protocol already refuses anything
+/// above `2^53 - 1`, so it always fits an `i64`.
+pub fn seq_to_i64(seq: Seq) -> i64 {
+    i64::try_from(seq.get()).unwrap_or(i64::MAX)
+}
+
+/// A stored sequence read back, with the range checked again on the way in.
+pub fn seq_of(stored: i64) -> Result<Seq, StoreError> {
+    u64::try_from(stored)
+        .map_err(|_| StoreError::Corrupt(format!("sequence {stored} is negative")))
+        .and_then(|value| Seq::new(value).map_err(|error| StoreError::Corrupt(error.to_string())))
+}
+
+/// The other way, with the range checked again on the way in: a hand-edited or
+/// future-written file must not smuggle a sequence a client cannot represent.
+pub fn seq_from_row(row: &Row, index: usize) -> Result<Seq, StoreError> {
+    let stored: i64 = row.get(index)?;
+    u64::try_from(stored)
+        .map_err(|_| StoreError::Corrupt(format!("sequence {stored} is negative")))
+        .and_then(|value| Seq::new(value).map_err(|error| StoreError::Corrupt(error.to_string())))
+}
+
+/// An enum as the word the wire uses for it.
+fn tag<T: Serialize>(value: &T) -> Result<String, StoreError> {
+    serde_json::to_string(value)
+        .map(|text| text.trim_matches('"').to_owned())
+        .map_err(|error| StoreError::Corrupt(error.to_string()))
+}
+
+fn untag<T: DeserializeOwned>(text: String) -> Result<T, StoreError> {
+    serde_json::from_str(&format!("\"{text}\""))
+        .map_err(|error| StoreError::Corrupt(format!("{text} is not a value this build knows: {error}")))
+}
+
+/// A column that may be empty where the protocol says the field is optional.
+fn untag_opt<T: DeserializeOwned>(text: Option<String>) -> Result<Option<T>, StoreError> {
+    text.map(untag).transpose()
+}
+
+fn to_json<T: Serialize>(value: &T) -> Result<String, StoreError> {
+    serde_json::to_string(value).map_err(|error| StoreError::Corrupt(error.to_string()))
+}
+
+fn from_json<T: DeserializeOwned>(text: Option<String>, what: &str) -> Result<T, StoreError> {
+    let Some(text) = text else {
+        return Err(StoreError::Corrupt(format!("{what} was missing")));
+    };
+    serde_json::from_str(&text).map_err(|error| StoreError::Corrupt(format!("{what} is unreadable: {error}")))
+}
+
+/* ------------------------------------------------------------------ threads ---- */
+
+pub fn write_thread(connection: &Connection, thread: &ThreadShell) -> Result<(), StoreError> {
+    // The row names its project, and a thread can be seen before the project was
+    // ever described, so the project is created on the way with what is known.
+    connection.execute(
+        "INSERT INTO projects(id, label, path, updated_at_ms) VALUES(?1, ?1, NULL, ?2)
+         ON CONFLICT(id) DO UPDATE SET updated_at_ms = MAX(excluded.updated_at_ms, updated_at_ms)",
+        params![thread.project_id, thread.updated_at_ms],
+    )?;
+    if let Some(run) = &thread.run {
+        write_run(connection, run)?;
+    }
+    connection.execute(
+        "INSERT INTO threads(id, project_id, title, branch, worktree_path, session_file, session_id, \
+             model_provider, model_id, model_name, thinking_level, status, run_id, \
+             latest_message_id, latest_message_role, latest_message_text, latest_message_at_ms, \
+             message_count, created_at_ms, updated_at_ms, settled_at_ms, unsettled_at_ms, \
+             pinned_at_ms, through_seq) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24) \
+         ON CONFLICT(id) DO UPDATE SET \
+             project_id=excluded.project_id, title=excluded.title, branch=excluded.branch, \
+             worktree_path=excluded.worktree_path, session_file=excluded.session_file, \
+             session_id=excluded.session_id, model_provider=excluded.model_provider, \
+             model_id=excluded.model_id, model_name=excluded.model_name, \
+             thinking_level=excluded.thinking_level, status=excluded.status, run_id=excluded.run_id, \
+             latest_message_id=excluded.latest_message_id, latest_message_role=excluded.latest_message_role, \
+             latest_message_text=excluded.latest_message_text, latest_message_at_ms=excluded.latest_message_at_ms, \
+             message_count=excluded.message_count, created_at_ms=excluded.created_at_ms, \
+             updated_at_ms=excluded.updated_at_ms, settled_at_ms=excluded.settled_at_ms, \
+             unsettled_at_ms=excluded.unsettled_at_ms, pinned_at_ms=excluded.pinned_at_ms, \
+             through_seq=excluded.through_seq",
+        params![
+            thread.id,
+            thread.project_id,
+            thread.title,
+            thread.branch,
+            thread.worktree_path,
+            thread.session_file,
+            thread.session_id,
+            thread.model.as_ref().map(|model| model.provider.clone()),
+            thread.model.as_ref().map(|model| model.id.clone()),
+            thread.model.as_ref().map(|model| model.name.clone()),
+            thread.thinking_level,
+            tag(&thread.status)?,
+            thread.run.as_ref().map(|run| run.id.clone()),
+            thread.latest_message.as_ref().map(|latest| latest.id.clone()),
+            thread
+                .latest_message
+                .as_ref()
+                .map(|latest| tag(&latest.role))
+                .transpose()?,
+            thread.latest_message.as_ref().map(|latest| latest.text.clone()),
+            thread.latest_message.as_ref().and_then(|latest| latest.at_ms),
+            i64::try_from(thread.message_count).unwrap_or(i64::MAX),
+            thread.created_at_ms,
+            thread.updated_at_ms,
+            thread.settled_at_ms,
+            thread.unsettled_at_ms,
+            thread.pinned_at_ms,
+            seq_to_i64(thread.through_seq),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn read_thread(row: &Row, connection: &Connection) -> Result<ThreadShell, StoreError> {
+    let run_id: Option<String> = row.get(12)?;
+    let run = match run_id {
+        Some(run_id) => Some(read_run_by_id(connection, &run_id)?),
+        None => None,
+    };
+    let model = match (row.get::<_, Option<String>>(7)?, row.get::<_, Option<String>>(8)?) {
+        (Some(provider), Some(id)) => Some(Model {
+            provider,
+            id,
+            name: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
+        }),
+        _ => None,
+    };
+    let latest = match row.get::<_, Option<String>>(13)? {
+        Some(id) => Some(LatestMessage {
+            id,
+            role: untag(row.get::<_, String>(14)?)?,
+            text: row.get(15)?,
+            at_ms: row.get(16)?,
+        }),
+        None => None,
+    };
+    let count: i64 = row.get(17)?;
+    Ok(ThreadShell {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        title: row.get(2)?,
+        branch: row.get(3)?,
+        worktree_path: row.get(4)?,
+        session_file: row.get(5)?,
+        session_id: row.get(6)?,
+        model,
+        thinking_level: row.get(10)?,
+        status: untag(row.get::<_, String>(11)?)?,
+        run,
+        latest_message: latest,
+        message_count: count.max(0) as u64,
+        created_at_ms: row.get(18)?,
+        updated_at_ms: row.get(19)?,
+        settled_at_ms: row.get(20)?,
+        unsettled_at_ms: row.get(21)?,
+        pinned_at_ms: row.get(22)?,
+        through_seq: seq_from_row(row, 23)?,
+    })
+}
+
+/* --------------------------------------------------------------------- runs ---- */
+
+pub fn write_run(connection: &Connection, run: &Run) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO runs(id, thread_id, status, requested_at_ms, started_at_ms, completed_at_ms, \
+             outcome_unknown) VALUES(?1,?2,?3,?4,?5,?6,?7) \
+         ON CONFLICT(id) DO UPDATE SET status=excluded.status, \
+             requested_at_ms=excluded.requested_at_ms, started_at_ms=excluded.started_at_ms, \
+             completed_at_ms=excluded.completed_at_ms, outcome_unknown=excluded.outcome_unknown",
+        params![
+            run.id,
+            run.thread_id,
+            tag(&run.status)?,
+            run.requested_at_ms,
+            run.started_at_ms,
+            run.completed_at_ms,
+            run.outcome_unknown as i64,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn read_run_by_id(connection: &Connection, run_id: &str) -> Result<Run, StoreError> {
+    let run = one(connection, &format!("SELECT {RUN_COLUMNS} FROM runs WHERE id = ?1"), [run_id], read_run)?
+        .ok_or_else(|| StoreError::Corrupt(format!("a thread row points at run {run_id}, which is not there")))?;
+    Ok(run)
+}
+
+pub fn read_run(row: &Row) -> Result<Run, StoreError> {
+    Ok(Run {
+        id: row.get(0)?,
+        thread_id: row.get(1)?,
+        status: untag(row.get::<_, String>(2)?)?,
+        requested_at_ms: row.get(3)?,
+        started_at_ms: row.get(4)?,
+        completed_at_ms: row.get(5)?,
+        outcome_unknown: row.get::<_, i64>(6)? != 0,
+    })
+}
+
+/* ---------------------------------------------------------------- runtimes ---- */
+
+pub fn write_runtime(connection: &Connection, runtime: &Runtime) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO runtimes(id, thread_id, state, epoch, started_at_ms, last_error, through_seq) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7) \
+         ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, state=excluded.state, \
+             epoch=excluded.epoch, started_at_ms=excluded.started_at_ms, \
+             last_error=excluded.last_error, through_seq=excluded.through_seq",
+        params![
+            runtime.id,
+            runtime.thread_id,
+            tag(&runtime.state)?,
+            runtime.epoch,
+            runtime.started_at_ms,
+            runtime.last_error,
+            seq_to_i64(runtime.through_seq),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn read_runtime(row: &Row) -> Result<Runtime, StoreError> {
+    Ok(Runtime {
+        id: row.get(0)?,
+        thread_id: row.get(1)?,
+        state: untag(row.get::<_, String>(2)?)?,
+        epoch: row.get(3)?,
+        started_at_ms: row.get(4)?,
+        last_error: row.get(5)?,
+        through_seq: seq_from_row(row, 6)?,
+    })
+}
+
+/* ---------------------------------------------------------------- messages ---- */
+
+pub fn write_message(connection: &Connection, message: &Message) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO messages(id, thread_id, run_id, role, content_json, thinking_json, at_ms, \
+             intent, stop_reason, through_seq) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) \
+         ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, run_id=excluded.run_id, \
+             role=excluded.role, content_json=excluded.content_json, \
+             thinking_json=excluded.thinking_json, at_ms=excluded.at_ms, intent=excluded.intent, \
+             stop_reason=excluded.stop_reason, through_seq=excluded.through_seq",
+        params![
+            message.id,
+            message.thread_id,
+            message.run_id,
+            tag(&message.role)?,
+            to_json(&message.content)?,
+            to_json(&message.thinking)?,
+            message.at_ms,
+            message
+                .intent
+                .as_ref()
+                .map(tag)
+                .transpose()?,
+            message.stop_reason,
+            seq_to_i64(message.through_seq),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn read_message(row: &Row) -> Result<Message, StoreError> {
+    let intent: Option<String> = row.get(7)?;
+    Ok(Message {
+        id: row.get(0)?,
+        thread_id: row.get(1)?,
+        run_id: row.get(2)?,
+        role: untag(row.get::<_, String>(3)?)?,
+        content: from_json(row.get(4)?, "a message body")?,
+        thinking: from_json(row.get(5)?, "a message's thoughts")?,
+        at_ms: row.get(6)?,
+        intent: untag_opt(intent)?,
+        stop_reason: row.get(8)?,
+        through_seq: seq_from_row(row, 9)?,
+    })
+}
+
+/* ------------------------------------------------------------------- calls ---- */
+
+pub fn write_call(connection: &Connection, call: &Call) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO calls(id, thread_id, message_id, name, arguments_json, state, output, \
+             started_at_ms, ended_at_ms, through_seq) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) \
+         ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, \
+             message_id=excluded.message_id, name=excluded.name, \
+             arguments_json=excluded.arguments_json, state=excluded.state, output=excluded.output, \
+             started_at_ms=excluded.started_at_ms, ended_at_ms=excluded.ended_at_ms, \
+             through_seq=excluded.through_seq",
+        params![
+            call.id,
+            call.thread_id,
+            call.message_id,
+            call.name,
+            call.arguments.as_ref().map(to_json).transpose()?,
+            tag(&call.state)?,
+            call.output,
+            call.started_at_ms,
+            call.ended_at_ms,
+            seq_to_i64(call.through_seq),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn read_call(row: &Row) -> Result<Call, StoreError> {
+    let arguments: Option<String> = row.get(4)?;
+    Ok(Call {
+        id: row.get(0)?,
+        thread_id: row.get(1)?,
+        message_id: row.get(2)?,
+        name: row.get(3)?,
+        arguments: arguments
+            .map(|text| from_json(Some(text), "a tool call's arguments"))
+            .transpose()?,
+        state: untag(row.get::<_, String>(5)?)?,
+        output: row.get(6)?,
+        started_at_ms: row.get(7)?,
+        ended_at_ms: row.get(8)?,
+        through_seq: seq_from_row(row, 9)?,
+    })
+}
+
+/* ------------------------------------------------------------------ queues ---- */
+
+pub fn write_queue(connection: &Connection, queue: &Queue) -> Result<(), StoreError> {
+    // The queue itself is recorded even when it is empty, so "nothing queued" is
+    // an answer rather than an absence the reader has to guess at.
+    connection.execute(
+        "INSERT INTO queues(thread_id, through_seq) VALUES(?1, ?2) \
+         ON CONFLICT(thread_id) DO UPDATE SET through_seq = excluded.through_seq",
+        params![queue.thread_id, seq_to_i64(queue.through_seq)],
+    )?;
+    connection.execute(
+        "DELETE FROM queue_items WHERE thread_id = ?1",
+        [&queue.thread_id],
+    )?;
+    for (kind, items) in [("steering", &queue.steering), ("followUp", &queue.follow_up)] {
+        for (position, item) in items.iter().enumerate() {
+            connection.execute(
+                "INSERT INTO queue_items(thread_id, kind, position, id, text, through_seq) \
+                 VALUES(?1,?2,?3,?4,?5,?6)",
+                params![
+                    queue.thread_id,
+                    kind,
+                    position as i64,
+                    item.id,
+                    item.text,
+                    seq_to_i64(queue.through_seq),
+                ],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub fn read_queue(connection: &Connection, thread_id: &str) -> Result<Option<Queue>, StoreError> {
+    let stored: Option<i64> = connection
+        .query_row(
+            "SELECT through_seq FROM queues WHERE thread_id = ?1",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(stored) = stored else {
+        // A thread whose queue has never been reported has no answer yet.
+        return Ok(None);
+    };
+    let through_seq = seq_of(stored)?;
+    let mut steering = Vec::new();
+    let mut follow_up = Vec::new();
+    let mut statement = connection.prepare(
+        "SELECT kind, id, text FROM queue_items WHERE thread_id = ?1 ORDER BY kind, position",
+    )?;
+    let mut rows = statement.query([thread_id])?;
+    while let Some(row) = rows.next()? {
+        let kind: String = row.get(0)?;
+        let item = QueuedPrompt {
+            id: row.get(1)?,
+            text: row.get(2)?,
+        };
+        match kind.as_str() {
+            "steering" => steering.push(item),
+            _ => follow_up.push(item),
+        }
+    }
+    Ok(Some(Queue {
+        thread_id: thread_id.to_owned(),
+        steering,
+        follow_up,
+        through_seq,
+    }))
+}
+
+/* ----------------------------------------------------------------- receipts ---- */
+
+/// A receipt as stored. The payload is kept so a repeat can be recognised; it is
+/// never sent to a client.
+pub struct StoredReceipt {
+    pub command_id: String,
+    pub thread_id: Option<String>,
+    pub method: String,
+    pub state: String,
+    pub fingerprint: String,
+    pub payload: Option<Value>,
+    pub response: Option<Value>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+pub fn read_receipt(
+    connection: &Connection,
+    command_id: &str,
+) -> Result<Option<StoredReceipt>, StoreError> {
+    let mut statement = connection.prepare(
+        "SELECT command_id, thread_id, method, state, fingerprint, payload_json, response_json, \
+         created_at_ms, updated_at_ms FROM command_receipts WHERE command_id = ?1",
+    )?;
+    let mut rows = statement.query([command_id])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let payload: Option<String> = row.get(5)?;
+    let response: Option<String> = row.get(6)?;
+    Ok(Some(StoredReceipt {
+        command_id: row.get(0)?,
+        thread_id: row.get(1)?,
+        method: row.get(2)?,
+        state: row.get(3)?,
+        fingerprint: row.get(4)?,
+        payload: payload
+            .map(|text| serde_json::from_str(&text))
+            .transpose()
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+        response: response
+            .map(|text| serde_json::from_str(&text))
+            .transpose()
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+        created_at_ms: row.get(7)?,
+        updated_at_ms: row.get(8)?,
+    }))
+}
+
+pub fn write_receipt(connection: &Connection, receipt: &StoredReceipt) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO command_receipts(command_id, thread_id, method, state, fingerprint, \
+             payload_json, response_json, created_at_ms, updated_at_ms) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) \
+         ON CONFLICT(command_id) DO UPDATE SET state=excluded.state, \
+             response_json=excluded.response_json, updated_at_ms=excluded.updated_at_ms",
+        params![
+            receipt.command_id,
+            receipt.thread_id,
+            receipt.method,
+            receipt.state,
+            receipt.fingerprint,
+            receipt
+                .payload
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+            receipt
+                .response
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+            receipt.created_at_ms,
+            receipt.updated_at_ms,
+        ],
+    )?;
+    Ok(())
+}
+
+/* ------------------------------------------------------------------ exports ---- */
+
+/// The spellings the store uses for the states a run can be in while it is still
+/// going. Startup recovery looks for exactly these.
+pub fn open_run_statuses() -> Result<Vec<String>, StoreError> {
+    [
+        RunStatus::Preparing,
+        RunStatus::Queued,
+        RunStatus::Starting,
+        RunStatus::Running,
+        RunStatus::Waiting,
+    ]
+    .iter()
+    .map(tag)
+    .collect()
+}

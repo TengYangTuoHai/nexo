@@ -1,0 +1,492 @@
+//! Writing: the log, the projections over it, and the command receipts.
+//!
+//! An append is one transaction: the event rows, the affected-entity index and
+//! the entity projections either all happened or none did. That is what makes
+//! "nothing is published before it is committed" true rather than a hope — the
+//! events a caller gets back are the events that were committed.
+
+use crate::error::StoreError;
+use crate::rows;
+use crate::rows::StoredReceipt;
+use nexo_proto::entities::{Runtime, ThreadShell, ThreadStatus};
+use nexo_proto::events::{EntityKey, EventBody, ThreadEvent};
+use nexo_proto::receipt::{CommandReceipt, ReceiptState, Replay};
+use nexo_proto::seq::Seq;
+use rusqlite::{OptionalExtension, params, Transaction};
+use serde_json::Value;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+/// Where a batch came from, when a Pi process did.
+///
+/// The pair is the deduplication key: the same record read twice — because a
+/// bridge retried, or a process was reattached and replayed its tail — must not
+/// become two events and must not double-count a transcript row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    /// The Pi process generation, as the runtime reported it.
+    pub epoch: String,
+    /// Pi's own counter inside that generation.
+    pub epoch_seq: u64,
+}
+
+/// One append: everything the projector produced from one input, at one time.
+#[derive(Debug, Clone)]
+pub struct Append {
+    pub thread_id: String,
+    /// When the daemon recorded it. The caller supplies this rather than the
+    /// store reading a clock, so a replay of the same records produces the same
+    /// events.
+    pub at_ms: i64,
+    /// The user action that caused it, when one did.
+    pub command_id: Option<String>,
+    pub source: Option<Source>,
+    pub bodies: Vec<EventBody>,
+}
+
+impl Append {
+    pub fn new(thread_id: impl Into<String>, at_ms: i64, bodies: Vec<EventBody>) -> Self {
+        Append {
+            thread_id: thread_id.into(),
+            at_ms,
+            command_id: None,
+            source: None,
+            bodies,
+        }
+    }
+
+    /// An append caused by a user action, which a receipt can be matched to.
+    #[must_use]
+    pub fn commanded(mut self, command_id: impl Into<String>) -> Self {
+        self.command_id = Some(command_id.into());
+        self
+    }
+
+    /// An append caused by one Pi record, tagged so a repeat can be recognised.
+    #[must_use]
+    pub fn from_pi(mut self, epoch: impl Into<String>, epoch_seq: u64) -> Self {
+        self.source = Some(Source {
+            epoch: epoch.into(),
+            epoch_seq,
+        });
+        self
+    }
+}
+
+/// What an append produced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Appended {
+    /// The events, in the order they were written, each carrying its sequence.
+    /// Empty when the append was a duplicate.
+    pub events: Vec<ThreadEvent>,
+    /// True when the source record was already in the log, so nothing was added.
+    pub duplicate: bool,
+}
+
+/// What happened when a client asked for an action to run.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Claim {
+    /// The action is now recorded as dispatched. Run it.
+    Claimed(CommandReceipt),
+    /// The id was seen before, and the protocol says what to do instead of
+    /// running it again.
+    Seen(Replay),
+}
+
+impl crate::Store {
+    /// Appends a batch in one transaction and returns what it committed.
+    pub fn append(&self, append: Append) -> Result<Appended, StoreError> {
+        self.worker.call(move |connection| {
+            let transaction = connection.unchecked_transaction()?;
+            let appended = append_batch(&transaction, &append)?;
+            transaction.commit()?;
+            Ok(appended)
+        })
+    }
+
+    /// Appends several batches in one transaction, for a caller that produced
+    /// them together and must not be half-visible.
+    pub fn append_all(&self, batches: Vec<Append>) -> Result<Vec<Appended>, StoreError> {
+        self.worker.call(move |connection| {
+            let transaction = connection.unchecked_transaction()?;
+            let mut out = Vec::with_capacity(batches.len());
+            for batch in &batches {
+                out.push(append_batch(&transaction, batch)?);
+            }
+            transaction.commit()?;
+            Ok(out)
+        })
+    }
+
+    /// Records an action before it is handed to the runtime, and says what to do
+    /// if the client has asked for it before.
+    ///
+    /// The write happens before the action, which is what lets a restart say
+    /// "this may or may not have reached Pi" instead of guessing.
+    pub fn claim_command(
+        &self,
+        command_id: &str,
+        method: &str,
+        thread_id: Option<&str>,
+        payload: &Value,
+        at_ms: i64,
+    ) -> Result<Claim, StoreError> {
+        let command_id = command_id.to_owned();
+        let method = method.to_owned();
+        let thread_id = thread_id.map(str::to_owned);
+        let payload = payload.clone();
+        self.worker.call(move |connection| {
+            let transaction = connection.unchecked_transaction()?;
+            if let Some(existing) = rows::read_receipt(&transaction, &command_id)? {
+                let receipt = to_receipt(&existing)?;
+                let answer = receipt.replay_for(&payload);
+                transaction.commit()?;
+                return Ok(Claim::Seen(answer));
+            }
+            let stored = StoredReceipt {
+                command_id: command_id.clone(),
+                thread_id: thread_id.clone(),
+                method: method.clone(),
+                state: tag_state(ReceiptState::Dispatched)?,
+                fingerprint: fingerprint(&method, &payload),
+                payload: Some(payload.clone()),
+                response: None,
+                created_at_ms: at_ms,
+                updated_at_ms: at_ms,
+            };
+            rows::write_receipt(&transaction, &stored)?;
+            transaction.commit()?;
+            Ok(Claim::Claimed(to_receipt(&stored)?))
+        })
+    }
+
+    /// Records how an action ended, and returns the receipt a client can be given.
+    pub fn finish_command(
+        &self,
+        command_id: &str,
+        response: &nexo_proto::envelope::Response,
+        at_ms: i64,
+    ) -> Result<CommandReceipt, StoreError> {
+        let command_id = command_id.to_owned();
+        let response = response.clone();
+        self.worker.call(move |connection| {
+            let transaction = connection.unchecked_transaction()?;
+            let existing = rows::read_receipt(&transaction, &command_id)?
+                .ok_or_else(|| StoreError::Corrupt(format!("no receipt for {command_id}")))?;
+            // An action already answered is not answered twice: the first answer
+            // is the one clients hold, and a second would contradict it.
+            if matches!(existing.state.as_str(), "completed" | "failed") {
+                return Err(StoreError::Corrupt(format!(
+                    "command {command_id} was already finished"
+                )));
+            }
+            let state = if response.ok { ReceiptState::Completed } else { ReceiptState::Failed };
+            transaction.execute(
+                "UPDATE command_receipts SET state = ?1, response_json = ?2, updated_at_ms = ?3 \
+                 WHERE command_id = ?4",
+                params![
+                    tag_state(state)?,
+                    serde_json::to_string(&response)?,
+                    at_ms,
+                    command_id,
+                ],
+            )?;
+            let updated = rows::read_receipt(&transaction, &command_id)?
+                .ok_or_else(|| StoreError::Corrupt(format!("no receipt for {command_id}")))?;
+            transaction.commit()?;
+            to_receipt(&updated)
+        })
+    }
+
+    /// What the daemon remembers about an action.
+    pub fn receipt(&self, command_id: &str) -> Result<Option<CommandReceipt>, StoreError> {
+        let command_id = command_id.to_owned();
+        self.worker.call(move |connection| {
+            rows::read_receipt(connection, &command_id)?
+                .map(|stored| to_receipt(&stored))
+                .transpose()
+        })
+    }
+
+    /// Marks everything the previous daemon left mid-flight.
+    ///
+    /// A run cannot outlive the process that ran it, and an action cannot be
+    /// claimed to have reached Pi when the daemon that was sending it died. Both
+    /// are recorded as unknown rather than guessed at, in one transaction, so a
+    /// client reading the store afterwards sees a consistent picture.
+    pub fn recover(&self, at_ms: i64) -> Result<Vec<ThreadEvent>, StoreError> {
+        self.worker.call(move |connection| {
+            let transaction = connection.unchecked_transaction()?;
+
+            let open = rows::open_run_statuses()?;
+            let placeholders = open
+                .iter()
+                .map(|_| "?")
+                .collect::<Vec<&str>>()
+                .join(",");
+            let mut statement = transaction.prepare(&format!(
+                "SELECT id FROM threads WHERE run_id IS NOT NULL AND status IN ({placeholders})"
+            ))?;
+            let interrupted_threads: Vec<String> = statement
+                .query_map(rusqlite::params_from_iter(open.iter()), |row| row.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            drop(statement);
+
+            let mut published = Vec::new();
+            for thread_id in interrupted_threads {
+                let shell = read_shell(&transaction, &thread_id)?.ok_or_else(|| {
+                    StoreError::Corrupt(format!("thread {thread_id} vanished mid-recovery"))
+                })?;
+                let run = shell
+                    .run
+                    .clone()
+                    .ok_or_else(|| StoreError::Corrupt(format!("thread {thread_id} named no run")))?;
+                let runtime_id = format!("{thread_id}-rt");
+
+                let run_id = run.id.clone();
+                let ended = run.interrupted(at_ms);
+                let mut bodies = vec![EventBody::Interrupted {
+                    runtime_id: runtime_id.clone(),
+                    run_id: Some(run_id),
+                    reason: "the daemon restarted while this run was going".to_owned(),
+                }];
+                bodies.push(EventBody::RunUpsert { run: ended.clone() });
+                let mut shell = shell;
+                shell.status = ThreadStatus::Interrupted;
+                shell.run = Some(ended);
+                bodies.push(EventBody::ThreadUpsert {
+                    thread: Box::new(shell),
+                });
+                if let Some(mut runtime) = read_runtime(&transaction, &thread_id)? {
+                    runtime.state = nexo_proto::entities::RuntimeState::Gone;
+                    runtime.last_error =
+                        Some("the daemon restarted; the Pi process did not survive it".to_owned());
+                    bodies.push(EventBody::RuntimeUpsert { runtime });
+                }
+                published.extend(append_batch(&transaction, &Append::new(thread_id, at_ms, bodies))?.events);
+            }
+
+            // An action that was in flight when the daemon died may or may not
+            // have reached Pi. It is not "failed", and it is not retried.
+            transaction.execute(
+                "UPDATE command_receipts SET state = ?1, updated_at_ms = ?2 WHERE state = ?3",
+                params![
+                    tag_state(ReceiptState::Unknown)?,
+                    at_ms,
+                    tag_state(ReceiptState::Dispatched)?,
+                ],
+            )?;
+
+            transaction.commit()?;
+            Ok(published)
+        })
+    }
+}
+
+/* ------------------------------------------------------------------ internals ---- */
+
+fn append_batch(transaction: &Transaction, append: &Append) -> Result<Appended, StoreError> {
+    if let Some(source) = &append.source {
+        let seen: Option<i64> = transaction
+            .query_row(
+                "SELECT seq FROM events WHERE epoch = ?1 AND epoch_seq = ?2",
+                params![source.epoch, i64::try_from(source.epoch_seq).unwrap_or(i64::MAX)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if seen.is_some() {
+            // The same Pi record, seen twice. Counting it again would double a
+            // transcript row and move the cursor for no reason.
+            return Ok(Appended {
+                events: Vec::new(),
+                duplicate: true,
+            });
+        }
+    }
+
+    let mut seq = next_seq(transaction)?;
+    let mut events = Vec::with_capacity(append.bodies.len());
+    for body in &append.bodies {
+        let mut body = body.clone();
+        // The store, not the projector, is what gives an entity its position.
+        body.set_through_seq(seq);
+        let event = ThreadEvent {
+            seq,
+            epoch: append.source.as_ref().map(|source| source.epoch.clone()),
+            epoch_seq: append
+                .source
+                .as_ref()
+                .map(|source| Seq::new(source.epoch_seq))
+                .transpose()
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+            thread_id: append.thread_id.clone(),
+            at_ms: append.at_ms,
+            command_id: append.command_id.clone(),
+            body,
+        };
+        let payload = serde_json::to_string(&event)
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        transaction.execute(
+            "INSERT INTO events(seq, thread_id, kind, epoch, epoch_seq, schema_version, \
+             payload_json, occurred_at_ms, command_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                seq.get() as i64,
+                event.thread_id,
+                kind_of(&event.body),
+                event.epoch,
+                event.epoch_seq.map(|value| value.get() as i64),
+                nexo_proto::PROTOCOL_VERSION as i64,
+                payload,
+                event.at_ms,
+                event.command_id,
+            ],
+        )?;
+        // The index records every entity the event speaks about, including one it
+        // removes: a resync has to be told about a row that stopped existing.
+        if let Some((kind, id)) = affected(&event.body) {
+            transaction.execute(
+                "INSERT INTO event_entities(seq, entity_kind, entity_id) VALUES(?1,?2,?3)",
+                params![seq.get() as i64, kind, id],
+            )?;
+        }
+        project(transaction, &event.body)?;
+        events.push(event);
+        seq = seq
+            .next()
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+    }
+    Ok(Appended {
+        events,
+        duplicate: false,
+    })
+}
+
+/// Writes the entity rows an event describes. The log is the truth; these rows
+/// are why reading a page does not mean folding the thread's whole history.
+fn project(transaction: &Transaction, body: &EventBody) -> Result<(), StoreError> {
+    match body {
+        EventBody::ThreadUpsert { thread } => rows::write_thread(transaction, thread),
+        EventBody::RunUpsert { run } => rows::write_run(transaction, run),
+        EventBody::RuntimeUpsert { runtime } => rows::write_runtime(transaction, runtime),
+        EventBody::MessageUpsert { message } => rows::write_message(transaction, message),
+        EventBody::CallUpsert { call } => rows::write_call(transaction, call),
+        EventBody::QueueReplace { queue } => rows::write_queue(transaction, queue),
+        EventBody::MessageRemove { message_id } => {
+            // A row that is no longer in the transcript takes its calls with it:
+            // a call whose message is gone has nothing to attach to.
+            transaction.execute("DELETE FROM calls WHERE message_id = ?1", [message_id])?;
+            transaction.execute("DELETE FROM messages WHERE id = ?1", [message_id])?;
+            Ok(())
+        }
+        // A notification, not a change to an entity.
+        EventBody::Interrupted { .. } | EventBody::BridgeError { .. } => Ok(()),
+    }
+}
+
+fn next_seq(transaction: &Transaction) -> Result<Seq, StoreError> {
+    let newest: i64 = transaction.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
+        row.get(0)
+    })?;
+    let next = u64::try_from(newest).map_err(|_| StoreError::Corrupt("a sequence was negative".to_owned()))?;
+    Seq::new(next + 1).map_err(|error| StoreError::Corrupt(error.to_string()))
+}
+
+fn kind_of(body: &EventBody) -> &'static str {
+    match body {
+        EventBody::ThreadUpsert { .. } => "threadUpsert",
+        EventBody::RunUpsert { .. } => "runUpsert",
+        EventBody::RuntimeUpsert { .. } => "runtimeUpsert",
+        EventBody::MessageUpsert { .. } => "messageUpsert",
+        EventBody::CallUpsert { .. } => "callUpsert",
+        EventBody::QueueReplace { .. } => "queueReplace",
+        EventBody::MessageRemove { .. } => "messageRemove",
+        EventBody::Interrupted { .. } => "interrupted",
+        EventBody::BridgeError { .. } => "bridgeError",
+    }
+}
+
+/// Which entity an event addresses, for the log's affected-entity index. This is
+/// wider than [`EventBody::entity_key`], which names only what may be coalesced.
+fn affected(body: &EventBody) -> Option<(&'static str, String)> {
+    match body {
+        EventBody::MessageRemove { message_id } => Some(("message", message_id.clone())),
+        _ => body.entity_key().map(|key| (kind_of_entity(&key), key.id().to_owned())),
+    }
+}
+
+fn kind_of_entity(key: &EntityKey) -> &'static str {
+    match key {
+        EntityKey::Thread(_) => "thread",
+        EntityKey::Run(_) => "run",
+        EntityKey::Runtime(_) => "runtime",
+        EntityKey::Message(_) => "message",
+        EntityKey::Call(_) => "call",
+        EntityKey::Queue(_) => "queue",
+    }
+}
+
+fn read_shell(transaction: &Transaction, thread_id: &str) -> Result<Option<ThreadShell>, StoreError> {
+    rows::one(
+        transaction,
+        &format!(
+            "SELECT {} FROM threads WHERE id = ?1",
+            rows::THREAD_COLUMNS
+        ),
+        [thread_id],
+        |row| rows::read_thread(row, transaction),
+    )
+}
+
+fn read_runtime(transaction: &Transaction, thread_id: &str) -> Result<Option<Runtime>, StoreError> {
+    rows::one(
+        transaction,
+        &format!(
+            "SELECT {} FROM runtimes WHERE thread_id = ?1",
+            rows::RUNTIME_COLUMNS
+        ),
+        [thread_id],
+        rows::read_runtime,
+    )
+}
+
+fn to_receipt(stored: &StoredReceipt) -> Result<CommandReceipt, StoreError> {
+    let method: nexo_proto::methods::Method = stored
+        .method
+        .parse()
+        .map_err(|error| StoreError::Corrupt(format!("{}: {error}", stored.method)))?;
+    let state = serde_json::from_str(&format!("\"{}\"", stored.state))
+        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+    Ok(CommandReceipt {
+        command_id: stored.command_id.clone(),
+        thread_id: stored.thread_id.clone(),
+        method,
+        state,
+        response: stored
+            .response
+            .as_ref()
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+        created_at_ms: stored.created_at_ms,
+        updated_at_ms: stored.updated_at_ms,
+        payload: stored.payload.clone(),
+    })
+}
+
+fn tag_state(state: ReceiptState) -> Result<String, StoreError> {
+    serde_json::to_string(&state)
+        .map(|text| text.trim_matches('"').to_owned())
+        .map_err(|error| StoreError::Corrupt(error.to_string()))
+}
+
+/// A short stand-in for the payload, kept so a repeat can be spotted without
+/// comparing whole bodies. It is not a security measure: it only has to tell an
+/// accidental id reuse apart from a genuine retry.
+fn fingerprint(method: &str, payload: &Value) -> String {
+    let mut hasher = DefaultHasher::new();
+    method.hash(&mut hasher);
+    // `Value` has no `Hash`, so the canonical text is what gets mixed in.
+    payload.to_string().hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+

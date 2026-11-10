@@ -1,0 +1,1148 @@
+//! The store's behaviour, against real files in temporary directories.
+//!
+//! These are the acceptance tests for T3b: a source record seen twice is not
+//! counted twice; an append that fails leaves nothing behind; nothing a subscriber
+//! could read appears before the commit that made it; a reopened store continues
+//! the sequence it had and still recognises itself; a failed migration does not
+//! reset the file; and paging walks the indexes rather than sorting the table.
+
+use nexo_proto::entities::{
+    Call, CallState, LatestMessage, Message, MessageContent, MessageRole, Model, PromptIntent,
+    Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState, ThreadShell, ThreadStatus,
+};
+use nexo_proto::events::EventBody;
+use nexo_proto::pages::PageRequest;
+use nexo_proto::receipt::{ReceiptState, Replay};
+use nexo_proto::seq::Seq;
+use nexo_proto::subscribe::Scope;
+use nexo_store::{Append, Claim, Store, StoreOptions};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+
+const THREAD: &str = "t-1";
+const PROJECT: &str = "nexo-nsh";
+const START: i64 = 1_700_000_000_000;
+
+/// A state directory of its own, so no test can reach a real `~/.nexo`.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let name = format!(
+            "nexo-store-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        );
+        let path = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("temporary directory");
+        TempDir(path)
+    }
+
+    fn open(&self) -> Store {
+        Store::open(&StoreOptions {
+            state_dir: &self.0,
+            daemon_version: "test",
+        })
+        .expect("open the store")
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/* ---------------------------------------------------------------- builders ---- */
+
+fn shell(at_ms: i64) -> ThreadShell {
+    ThreadShell {
+        id: THREAD.to_owned(),
+        project_id: PROJECT.to_owned(),
+        title: "List the files".to_owned(),
+        branch: None,
+        worktree_path: None,
+        session_file: None,
+        session_id: None,
+        model: None,
+        thinking_level: None,
+        status: ThreadStatus::Idle,
+        run: None,
+        latest_message: None,
+        message_count: 0,
+        created_at_ms: at_ms,
+        updated_at_ms: at_ms,
+        settled_at_ms: None,
+        unsettled_at_ms: None,
+        pinned_at_ms: None,
+        through_seq: Seq::ZERO,
+    }
+}
+
+fn open_thread(store: &Store, at_ms: i64) {
+    let appended = store
+        .append(Append::new(THREAD, at_ms, vec![EventBody::ThreadUpsert {
+            thread: Box::new(shell(at_ms)),
+        }]))
+        .expect("open the thread");
+    assert_eq!(appended.events.len(), 1);
+}
+
+fn message(id: &str, text: &str, at_ms: i64) -> Message {
+    Message {
+        id: id.to_owned(),
+        thread_id: THREAD.to_owned(),
+        run_id: None,
+        role: MessageRole::Assistant,
+        content: MessageContent::Text(text.to_owned()),
+        thinking: Vec::new(),
+        at_ms: Some(at_ms),
+        intent: None,
+        stop_reason: None,
+        through_seq: Seq::ZERO,
+    }
+}
+
+fn call(id: &str, message_id: &str) -> Call {
+    Call {
+        id: id.to_owned(),
+        thread_id: THREAD.to_owned(),
+        message_id: message_id.to_owned(),
+        name: "bash".to_owned(),
+        arguments: Some(json!({"command": "ls"})),
+        state: CallState::Running,
+        output: None,
+        started_at_ms: Some(START),
+        ended_at_ms: None,
+        through_seq: Seq::ZERO,
+    }
+}
+
+fn page(limit: u32) -> PageRequest {
+    PageRequest {
+        cursor: None,
+        limit: Some(limit),
+        max_bytes: None,
+    }
+}
+
+/* ------------------------------------------------------------ the log and the
+   projections move together ---- */
+
+#[test]
+fn an_append_writes_the_log_and_the_projection_in_one_step() {
+    let dir = TempDir::new("append");
+    let store = dir.open();
+    open_thread(&store, START);
+
+    let appended = store
+        .append(Append::new(
+            THREAD,
+            START + 10,
+            vec![
+                EventBody::MessageUpsert {
+                    message: message("m-1", "Listing them now.", START + 10),
+                },
+                EventBody::ThreadUpsert {
+                    thread: Box::new(ThreadShell {
+                        latest_message: Some(LatestMessage {
+                            id: "m-1".to_owned(),
+                            role: MessageRole::Assistant,
+                            text: "Listing them now.".to_owned(),
+                            at_ms: Some(START + 10),
+                        }),
+                        message_count: 1,
+                        ..shell(START)
+                    }),
+                },
+            ],
+        ))
+        .expect("append");
+
+    assert_eq!(
+        appended.events.iter().map(|event| event.seq.get()).collect::<Vec<u64>>(),
+        vec![2, 3],
+        "the log numbers what it wrote"
+    );
+    assert_eq!(store.newest_seq().expect("newest").get(), 4 - 1);
+
+    let rows = store.thread_page(page(10)).expect("thread page");
+    assert_eq!(rows.items.len(), 1);
+    let row = &rows.items[0];
+    assert_eq!(row.latest_message.as_ref().expect("preview").id, "m-1");
+    assert_eq!(row.message_count, 1);
+    assert_eq!(row.through_seq.get(), 3, "the row names the position it was written at");
+
+    let transcript = store.transcript_page(THREAD, page(10)).expect("transcript");
+    assert_eq!(transcript.messages.len(), 1);
+    assert_eq!(transcript.messages[0].through_seq.get(), 2);
+    assert_eq!(transcript.total_messages, 1);
+}
+
+#[test]
+fn the_same_pi_record_seen_twice_is_not_counted_twice() {
+    let dir = TempDir::new("dedupe");
+    let store = dir.open();
+    open_thread(&store, START);
+
+    let bodies = vec![EventBody::MessageUpsert {
+        message: message("m-1", "Listing them now.", START),
+    }];
+    let first = store
+        .append(Append::new(THREAD, START, bodies.clone()).from_pi("epoch-1", 7))
+        .expect("first read");
+    let second = store
+        .append(Append::new(THREAD, START, bodies).from_pi("epoch-1", 7))
+        .expect("second read");
+
+    assert_eq!(first.events.len(), 1);
+    assert!(second.duplicate, "the same record, seen again");
+    assert!(second.events.is_empty());
+    assert_eq!(store.newest_seq().expect("newest").get(), 2);
+    assert_eq!(
+        store
+            .transcript_page(THREAD, page(10))
+            .expect("transcript")
+            .total_messages,
+        1,
+        "the transcript did not grow"
+    );
+}
+
+#[test]
+fn a_new_process_generation_restarts_pi_counter_without_colliding() {
+    // The deduplication key is the process generation plus Pi's counter inside it.
+    // Keying on the runtime alone would be wrong: a thread's next Pi process
+    // starts its counter at one again, and its first record would be thrown away.
+    let dir = TempDir::new("epoch");
+    let store = dir.open();
+    open_thread(&store, START);
+
+    for epoch in ["epoch-1", "epoch-2"] {
+        let appended = store
+            .append(
+                Append::new(
+                    THREAD,
+                    START,
+                    vec![EventBody::MessageUpsert {
+                        message: message(&format!("m-{epoch}"), "a reply", START),
+                    }],
+                )
+                .from_pi(epoch, 1),
+            )
+            .expect("append");
+        assert!(!appended.duplicate, "{epoch} seq 1 is its own record");
+    }
+    assert_eq!(
+        store
+            .transcript_page(THREAD, page(10))
+            .expect("transcript")
+            .total_messages,
+        2
+    );
+}
+
+/* ------------------------------------------------------------ failure and
+   publication ---- */
+
+#[test]
+fn an_append_that_fails_leaves_nothing_behind() {
+    // A transcript row for a thread the store has never seen is refused. What
+    // matters is that the event rows written before it in the same append are
+    // rolled back with it: a half-written append is a store whose log and
+    // projections disagree.
+    let dir = TempDir::new("rollback");
+    let store = dir.open();
+
+    let error = store
+        .append(Append::new(
+            "t-unknown",
+            START,
+            vec![EventBody::MessageUpsert {
+                message: Message {
+                    id: "m-1".to_owned(),
+                    thread_id: "t-unknown".to_owned(),
+                    ..message("m-1", "orphan", START)
+                },
+            }],
+        ))
+        .expect_err("a row for a thread that was never opened");
+    assert!(
+        matches!(error, nexo_store::StoreError::Sql(_)),
+        "{error}"
+    );
+
+    assert_eq!(store.newest_seq().expect("newest").get(), 0, "the log did not move");
+    assert!(store.message("m-1").expect("read").is_none());
+    let (events, truncated) = store
+        .events_after(&Scope::Shell { project_id: None }, Seq::ZERO, 10, 1_000_000)
+        .expect("events");
+    assert!(events.is_empty() && !truncated, "nothing was published");
+}
+
+#[test]
+fn a_batch_is_all_visible_or_none_of_it() {
+    let dir = TempDir::new("batch");
+    let store = dir.open();
+    open_thread(&store, START);
+
+    let error = store
+        .append_all(vec![
+            Append::new(
+                THREAD,
+                START + 1,
+                vec![EventBody::MessageUpsert {
+                    message: message("m-1", "kept", START + 1),
+                }],
+            ),
+            Append::new(
+                "t-unknown",
+                START + 2,
+                vec![EventBody::MessageUpsert {
+                    message: Message {
+                        id: "m-2".to_owned(),
+                        thread_id: "t-unknown".to_owned(),
+                        ..message("m-2", "refused", START + 2)
+                    },
+                }],
+            ),
+        ])
+        .expect_err("the second batch cannot be written");
+    assert!(matches!(error, nexo_store::StoreError::Sql(_)));
+
+    assert_eq!(store.newest_seq().expect("newest").get(), 1);
+    assert!(store.message("m-1").expect("read").is_none(), "the first batch went back with the second");
+}
+
+/* ------------------------------------------------------------ reopening the
+   store ---- */
+
+#[test]
+fn a_reopened_store_continues_where_it_left_off() {
+    let dir = TempDir::new("reopen");
+    let first = dir.open();
+    open_thread(&first, START);
+    first
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![EventBody::MessageUpsert {
+                message: message("m-1", "Listing them now.", START + 1),
+            }],
+        ))
+        .expect("append");
+    let store_id = first.store_id();
+    let row = first
+        .thread(THREAD)
+        .expect("read")
+        .expect("the thread row");
+    drop(first);
+
+    let second = dir.open();
+    assert_eq!(second.store_id(), store_id, "the store still recognises itself");
+    assert_eq!(second.newest_seq().expect("newest").get(), 2);
+    let reopened = second
+        .thread(THREAD)
+        .expect("read")
+        .expect("the thread row");
+    assert_eq!(reopened, row, "the projection came back as it was left");
+    assert_eq!(
+        second
+            .transcript_page(THREAD, page(10))
+            .expect("transcript")
+            .messages[0]
+            .content,
+        MessageContent::Text("Listing them now.".to_owned())
+    );
+
+    // And the sequence carries on from there rather than starting over.
+    let appended = second
+        .append(Append::new(
+            THREAD,
+            START + 2,
+            vec![EventBody::MessageUpsert {
+                message: message("m-2", "And counted them.", START + 2),
+            }],
+        ))
+        .expect("append");
+    assert_eq!(appended.events[0].seq.get(), 3);
+}
+
+#[test]
+fn history_is_stored_whole_even_though_a_page_is_a_window() {
+    let dir = TempDir::new("window");
+    let store = dir.open();
+    open_thread(&store, START);
+    for index in 0..300 {
+        store
+            .append(Append::new(
+                THREAD,
+                START + index,
+                vec![EventBody::MessageUpsert {
+                    message: message(&format!("m-{index}"), &format!("row {index}"), START + index),
+                }],
+            ))
+            .expect("append");
+    }
+
+    let transcript = store
+        .transcript_page(THREAD, page(nexo_proto::MAX_PAGE_ITEMS as u32))
+        .expect("transcript");
+    assert_eq!(transcript.total_messages, 300, "nothing was truncated on the way in");
+    assert_eq!(
+        transcript.messages.len(),
+        nexo_proto::MAX_PAGE_ITEMS,
+        "a page is still a window"
+    );
+    assert!(transcript.next_cursor.is_some());
+}
+
+/* ------------------------------------------------------------------ paging ---- */
+
+#[test]
+fn a_page_of_rows_walks_the_index_it_was_given() {
+    let dir = TempDir::new("plan-threads");
+    let store = dir.open();
+    open_thread(&store, START);
+    let plan = plan(dir.path(), "SELECT id FROM threads ORDER BY COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id LIMIT 5");
+    assert!(
+        plan.contains("threads_order"),
+        "the sidebar page must not sort every row: {plan}"
+    );
+    assert_eq!(store.thread_page(page(5)).expect("page").items.len(), 1);
+}
+
+#[test]
+fn a_page_of_transcript_walks_the_index_it_was_given() {
+    let dir = TempDir::new("plan-messages");
+    let store = dir.open();
+    open_thread(&store, START);
+    store
+        .append(Append::new(
+            THREAD,
+            START,
+            vec![EventBody::MessageUpsert {
+                message: message("m-1", "a row", START),
+            }],
+        ))
+        .expect("append");
+    let plan = plan(dir.path(), "SELECT id FROM messages WHERE thread_id = 't-1' AND rowid > 0 ORDER BY rowid LIMIT 5");
+    assert!(
+        plan.contains("messages_thread"),
+        "the transcript page must not scan the table: {plan}"
+    );
+}
+
+#[test]
+fn pages_continue_from_where_the_last_one_stopped() {
+    let dir = TempDir::new("paging");
+    let store = dir.open();
+    open_thread(&store, START);
+    for index in 0..10 {
+        store
+            .append(Append::new(
+                THREAD,
+                START + index,
+                vec![EventBody::MessageUpsert {
+                    message: message(&format!("m-{index}"), &format!("row {index}"), START + index),
+                }],
+            ))
+            .expect("append");
+    }
+
+    let first = store.transcript_page(THREAD, page(4)).expect("first page");
+    assert_eq!(first.messages.len(), 4);
+    assert!(first.truncated);
+    let second = store
+        .transcript_page(
+            THREAD,
+            PageRequest {
+                cursor: first.next_cursor.clone(),
+                limit: Some(4),
+                max_bytes: None,
+            },
+        )
+        .expect("second page");
+    assert_eq!(second.messages.len(), 4);
+    let ids: Vec<&str> = first
+        .messages
+        .iter()
+        .chain(second.messages.iter())
+        .map(|message| message.id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["m-0", "m-1", "m-2", "m-3", "m-4", "m-5", "m-6", "m-7"],
+        "no row is missed or repeated at a page boundary"
+    );
+}
+
+#[test]
+fn a_byte_bound_stops_a_page_and_says_so() {
+    let dir = TempDir::new("bytes");
+    let store = dir.open();
+    open_thread(&store, START);
+    let filler = "x".repeat(2_000);
+    for index in 0..10 {
+        store
+            .append(Append::new(
+                THREAD,
+                START + index,
+                vec![EventBody::MessageUpsert {
+                    message: message(&format!("m-{index}"), &format!("{index} {filler}"), START + index),
+                }],
+            ))
+            .expect("append");
+    }
+
+    let page = store
+        .transcript_page(
+            THREAD,
+            PageRequest {
+                cursor: None,
+                limit: Some(200),
+                max_bytes: Some(6_000),
+            },
+        )
+        .expect("page");
+    assert!(page.truncated, "the byte bound stopped it");
+    assert!(page.messages.len() < 10);
+    assert!(page.messages.len() >= 2, "at least one row always fits");
+    assert!(page.next_cursor.is_some());
+}
+
+#[test]
+fn a_cursor_from_another_thread_is_refused_rather_than_misread() {
+    let dir = TempDir::new("cursor");
+    let store = dir.open();
+    open_thread(&store, START);
+    let error = store
+        .transcript_page(
+            THREAD,
+            PageRequest {
+                cursor: Some("t-other;3".to_owned()),
+                limit: None,
+                max_bytes: None,
+            },
+        )
+        .expect_err("a cursor belongs to the query that made it");
+    assert!(matches!(error, nexo_store::StoreError::Corrupt(_)));
+}
+
+#[test]
+fn a_transcript_page_carries_the_calls_its_messages_asked_for() {
+    let dir = TempDir::new("calls");
+    let store = dir.open();
+    open_thread(&store, START);
+    store
+        .append(Append::new(
+            THREAD,
+            START,
+            vec![
+                EventBody::MessageUpsert {
+                    message: message("m-1", "Listing", START),
+                },
+                EventBody::CallUpsert {
+                    call: Call {
+                        output: Some("App.tsx\n".to_owned()),
+                        state: CallState::Done,
+                        ended_at_ms: Some(START + 1),
+                        ..call("c-1", "m-1")
+                    },
+                },
+            ],
+        ))
+        .expect("append");
+
+    let page = store.transcript_page(THREAD, page(10)).expect("page");
+    assert_eq!(page.calls.len(), 1);
+    assert_eq!(page.calls[0].id, "c-1");
+    assert_eq!(page.calls[0].state, CallState::Done);
+    assert_eq!(page.calls[0].arguments, Some(json!({"command": "ls"})));
+}
+
+/* ------------------------------------------------------------- snapshot and
+   replay ---- */
+
+#[test]
+fn a_snapshot_names_one_position_for_everything_in_it() {
+    let dir = TempDir::new("snapshot");
+    let store = dir.open();
+    open_thread(&store, START);
+    store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![
+                EventBody::MessageUpsert {
+                    message: message("m-1", "Listing", START + 1),
+                },
+                EventBody::QueueReplace {
+                    queue: Queue {
+                        thread_id: THREAD.to_owned(),
+                        steering: vec![QueuedPrompt {
+                            id: "q-1".to_owned(),
+                            text: "Also count them".to_owned(),
+                        }],
+                        follow_up: Vec::new(),
+                        through_seq: Seq::ZERO,
+                    },
+                },
+                EventBody::RuntimeUpsert {
+                    runtime: Runtime {
+                        id: "t-1-rt".to_owned(),
+                        thread_id: THREAD.to_owned(),
+                        state: RuntimeState::Running,
+                        epoch: Some("epoch-1".to_owned()),
+                        started_at_ms: Some(START + 1),
+                        last_error: None,
+                        through_seq: Seq::ZERO,
+                    },
+                },
+            ],
+        ))
+        .expect("append");
+
+    let snapshot = store
+        .snapshot("sub-1", &Scope::Thread { thread_id: THREAD.to_owned() })
+        .expect("snapshot");
+    let newest = store.newest_seq().expect("newest");
+    assert_eq!(snapshot.through_seq, newest);
+    assert_eq!(snapshot.threads.through_seq, newest);
+    assert_eq!(
+        snapshot.transcript.expect("transcript").through_seq,
+        newest,
+        "one read view, one position"
+    );
+    assert_eq!(snapshot.queue.expect("queue").steering.len(), 1);
+    assert_eq!(snapshot.runtime.expect("runtime").state, RuntimeState::Running);
+    assert_eq!(snapshot.store_id, store.store_id());
+}
+
+#[test]
+fn replay_hands_back_exactly_what_came_after_the_cursor() {
+    let dir = TempDir::new("replay");
+    let store = dir.open();
+    open_thread(&store, START);
+    for index in 1..=5 {
+        store
+            .append(Append::new(
+                THREAD,
+                START + index,
+                vec![EventBody::MessageUpsert {
+                    message: message(&format!("m-{index}"), &format!("row {index}"), START + index),
+                }],
+            ))
+            .expect("append");
+    }
+
+    let (events, truncated) = store
+        .events_after(
+            &Scope::Thread { thread_id: THREAD.to_owned() },
+            Seq::new(3).expect("cursor"),
+            10,
+            1_000_000,
+        )
+        .expect("replay");
+    assert!(!truncated);
+    assert_eq!(
+        events.iter().map(|event| event.seq.get()).collect::<Vec<u64>>(),
+        vec![4, 5, 6],
+        "the cursor names the last event the client holds, not the first to send"
+    );
+    assert_eq!(events[0].thread_id, THREAD);
+}
+
+#[test]
+fn a_replay_cut_by_a_bound_says_so() {
+    let dir = TempDir::new("replay-bound");
+    let store = dir.open();
+    open_thread(&store, START);
+    for index in 1..=5 {
+        store
+            .append(Append::new(
+                THREAD,
+                START + index,
+                vec![EventBody::MessageUpsert {
+                    message: message(&format!("m-{index}"), &format!("row {index}"), START + index),
+                }],
+            ))
+            .expect("append");
+    }
+    let (events, truncated) = store
+        .events_after(&Scope::Shell { project_id: None }, Seq::ZERO, 2, 1_000_000)
+        .expect("replay");
+    assert_eq!(events.len(), 2);
+    assert!(truncated, "a short batch must not look like a finished one");
+}
+
+#[test]
+fn a_delta_describes_the_entities_as_they_stood_at_the_named_position() {
+    // The point of the differential package: a client that saw seq 2 and needs to
+    // catch up to 3 must get the value the entity had at 3, not whatever it is now.
+    let dir = TempDir::new("delta");
+    let store = dir.open();
+    open_thread(&store, START);
+    for version in ["first", "second", "third"] {
+        store
+            .append(Append::new(
+                THREAD,
+                START,
+                vec![EventBody::MessageUpsert {
+                    message: message("m-1", version, START),
+                }],
+            ))
+            .expect("append");
+    }
+
+    let delta = store
+        .delta(THREAD, Seq::new(1).expect("from"), Seq::new(3).expect("through"), 64, 1_000_000)
+        .expect("delta");
+    assert!(!delta.truncated);
+    assert_eq!(delta.upserts.len(), 1);
+    match &delta.upserts[0] {
+        EventBody::MessageUpsert { message } => {
+            assert_eq!(message.content, MessageContent::Text("second".to_owned()));
+            assert_eq!(message.through_seq.get(), 3);
+        }
+        other => panic!("expected a message, got {other:?}"),
+    }
+    // And the store itself still holds the newest value.
+    assert_eq!(
+        store.message("m-1").expect("read").expect("row").content,
+        MessageContent::Text("third".to_owned())
+    );
+}
+
+#[test]
+fn a_row_that_went_away_comes_back_as_a_removal() {
+    let dir = TempDir::new("remove");
+    let store = dir.open();
+    open_thread(&store, START);
+    store
+        .append(Append::new(
+            THREAD,
+            START,
+            vec![
+                EventBody::MessageUpsert {
+                    message: message("m-1", "here", START),
+                },
+                EventBody::CallUpsert {
+                    call: call("c-1", "m-1"),
+                },
+            ],
+        ))
+        .expect("append");
+    store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![EventBody::MessageRemove {
+                message_id: "m-1".to_owned(),
+            }],
+        ))
+        .expect("append");
+
+    let delta = store
+        .delta(THREAD, Seq::new(1).expect("from"), store.newest_seq().expect("new"), 64, 1_000_000)
+        .expect("delta");
+    assert_eq!(delta.removes, vec!["m-1"]);
+    assert!(store.message("m-1").expect("read").is_none());
+    assert!(
+        store
+            .transcript_page(THREAD, page(10))
+            .expect("page")
+            .calls
+            .is_empty(),
+        "a call whose message is gone has nothing to attach to"
+    );
+}
+
+#[test]
+fn a_delta_cut_by_a_bound_is_not_applied() {
+    let dir = TempDir::new("delta-bound");
+    let store = dir.open();
+    open_thread(&store, START);
+    for index in 0..10 {
+        store
+            .append(Append::new(
+                THREAD,
+                START + index,
+                vec![EventBody::MessageUpsert {
+                    message: message(&format!("m-{index}"), &format!("row {index}"), START + index),
+                }],
+            ))
+            .expect("append");
+    }
+    let delta = store
+        .delta(THREAD, Seq::ZERO, store.newest_seq().expect("new"), 3, 1_000_000)
+        .expect("delta");
+    assert!(delta.truncated);
+    assert_eq!(delta.upserts.len(), 3);
+}
+
+/* ------------------------------------------------------------- command
+   receipts ---- */
+
+#[test]
+fn an_action_is_recorded_before_it_runs_so_a_retry_does_not_run_it_twice() {
+    let dir = TempDir::new("receipt");
+    let store = dir.open();
+    open_thread(&store, START);
+    let payload = json!({"threadId": THREAD, "text": "List the files"});
+
+    let claimed = store
+        .claim_command("cmd-1", "pi.send", Some(THREAD), &payload, START)
+        .expect("claim");
+    assert!(matches!(claimed, Claim::Claimed(_)));
+
+    // In flight: the client waits rather than sending it again.
+    let again = store
+        .claim_command("cmd-1", "pi.send", Some(THREAD), &payload, START + 1)
+        .expect("claim");
+    assert_eq!(again, Claim::Seen(Replay::InFlight));
+
+    let receipt = store
+        .finish_command(
+            "cmd-1",
+            &nexo_proto::envelope::Response::ok("cmd-1", json!({"disposition": "queued"})),
+            START + 2,
+        )
+        .expect("finish");
+    assert_eq!(receipt.state, ReceiptState::Completed);
+
+    // Now the same id returns the stored answer instead of running the action.
+    let replayed = store
+        .claim_command("cmd-1", "pi.send", Some(THREAD), &payload, START + 3)
+        .expect("claim");
+    match replayed {
+        Claim::Seen(Replay::Replay(response)) => {
+            assert!(response.ok);
+            assert_eq!(response.command_id, "cmd-1");
+        }
+        other => panic!("expected the stored answer, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_same_id_with_different_content_is_a_conflict() {
+    let dir = TempDir::new("conflict");
+    let store = dir.open();
+    open_thread(&store, START);
+    store
+        .claim_command("cmd-1", "pi.send", Some(THREAD), &json!({"text": "one"}), START)
+        .expect("claim");
+    let again = store
+        .claim_command("cmd-1", "pi.send", Some(THREAD), &json!({"text": "two"}), START + 1)
+        .expect("claim");
+    assert_eq!(again, Claim::Seen(Replay::Conflict));
+}
+
+#[test]
+fn an_action_left_in_flight_by_a_restart_comes_back_unknown() {
+    let dir = TempDir::new("receipt-restart");
+    let store = dir.open();
+    open_thread(&store, START);
+    store
+        .claim_command("cmd-1", "pi.send", Some(THREAD), &json!({"text": "one"}), START)
+        .expect("claim");
+    drop(store);
+
+    let store = dir.open();
+    store.recover(START + 10).expect("recover");
+    let receipt = store.receipt("cmd-1").expect("receipt").expect("the receipt");
+    assert_eq!(receipt.state, ReceiptState::Unknown);
+
+    // The client must not resend the same id; it needs a new one and the thread's
+    // current state first.
+    let again = store
+        .claim_command("cmd-1", "pi.send", Some(THREAD), &json!({"text": "one"}), START + 11)
+        .expect("claim");
+    assert_eq!(again, Claim::Seen(Replay::OutcomeUnknown));
+}
+
+/* ------------------------------------------------------------- startup
+   recovery ---- */
+
+fn running_thread(store: &Store, status: RunStatus) {
+    let run = Run {
+        id: "t-1-r1".to_owned(),
+        thread_id: THREAD.to_owned(),
+        status,
+        requested_at_ms: Some(START),
+        started_at_ms: Some(START),
+        completed_at_ms: None,
+        outcome_unknown: false,
+    };
+    store
+        .append(Append::new(
+            THREAD,
+            START,
+            vec![
+                EventBody::ThreadUpsert {
+                    thread: Box::new(ThreadShell {
+                        status: ThreadStatus::Running,
+                        run: Some(run.clone()),
+                        ..shell(START)
+                    }),
+                },
+                EventBody::RuntimeUpsert {
+                    runtime: Runtime {
+                        id: "t-1-rt".to_owned(),
+                        thread_id: THREAD.to_owned(),
+                        state: RuntimeState::Running,
+                        epoch: Some("epoch-1".to_owned()),
+                        started_at_ms: Some(START),
+                        last_error: None,
+                        through_seq: Seq::ZERO,
+                    },
+                },
+            ],
+        ))
+        .expect("append");
+}
+
+#[test]
+fn a_run_that_outlived_its_daemon_comes_back_interrupted() {
+    let dir = TempDir::new("recover");
+    let store = dir.open();
+    open_thread(&store, START);
+    drop(store);
+
+    let store = dir.open();
+    running_thread(&store, RunStatus::Running);
+    drop(store);
+
+    let store = dir.open();
+    let published = store.recover(START + 100).expect("recover");
+    assert_eq!(
+        published
+            .iter()
+            .map(|event| match event.body {
+                EventBody::Interrupted { .. } => "interrupted",
+                EventBody::RunUpsert { .. } => "run",
+                EventBody::ThreadUpsert { .. } => "thread",
+                EventBody::RuntimeUpsert { .. } => "runtime",
+                _ => "other",
+            })
+            .collect::<Vec<&str>>(),
+        vec!["interrupted", "run", "thread", "runtime"],
+        "the recovery says what happened, in the order a client can apply it"
+    );
+
+    let row = store.thread(THREAD).expect("read").expect("row");
+    assert_eq!(row.status, ThreadStatus::Interrupted);
+    let run = row.run.expect("a run");
+    assert_eq!(run.status, RunStatus::Interrupted);
+    assert!(run.outcome_unknown, "the daemon cannot say how it ended");
+    assert_eq!(run.completed_at_ms, Some(START + 100));
+    let runtime = store.runtime(THREAD).expect("read").expect("runtime");
+    assert_eq!(runtime.state, RuntimeState::Gone);
+    assert!(runtime.last_error.is_some());
+
+    // And the recovery is itself in the log, so a subscriber that was away sees it.
+    let (events, _) = store
+        .events_after(&Scope::Shell { project_id: None }, Seq::new(3).expect("cursor"), 10, 1_000_000)
+        .expect("events");
+    assert!(events
+        .iter()
+        .any(|event| matches!(event.body, EventBody::Interrupted { .. })));
+}
+
+#[test]
+fn a_run_that_finished_is_left_as_it_was() {
+    let dir = TempDir::new("recover-done");
+    let store = dir.open();
+    open_thread(&store, START);
+    store
+        .append(Append::new(
+            THREAD,
+            START,
+            vec![EventBody::ThreadUpsert {
+                thread: Box::new(ThreadShell {
+                    status: ThreadStatus::Completed,
+                    run: Some(Run {
+                        id: "t-1-r1".to_owned(),
+                        thread_id: THREAD.to_owned(),
+                        status: RunStatus::Completed,
+                        requested_at_ms: Some(START),
+                        started_at_ms: Some(START),
+                        completed_at_ms: Some(START + 1),
+                        outcome_unknown: false,
+                    }),
+                    ..shell(START)
+                }),
+            }],
+        ))
+        .expect("append");
+    drop(store);
+
+    let store = dir.open();
+    let published = store.recover(START + 100).expect("recover");
+    assert!(published.is_empty(), "nothing was left mid-flight");
+    let row = store.thread(THREAD).expect("read").expect("row");
+    assert_eq!(row.status, ThreadStatus::Completed);
+    assert_eq!(store.newest_seq().expect("newest").get(), 2);
+}
+
+#[test]
+fn recovery_is_idempotent() {
+    let dir = TempDir::new("recover-twice");
+    let store = dir.open();
+    open_thread(&store, START);
+    running_thread(&store, RunStatus::Waiting);
+    store.recover(START + 100).expect("first recovery");
+    let after_first = store.newest_seq().expect("newest");
+    let second = store.recover(START + 200).expect("second recovery");
+    assert!(second.is_empty(), "the run is already marked, so nothing to do");
+    assert_eq!(store.newest_seq().expect("newest"), after_first);
+}
+
+/* ------------------------------------------------------------------ queues ---- */
+
+#[test]
+fn a_queue_round_trips_and_an_empty_one_is_still_an_answer() {
+    let dir = TempDir::new("queue");
+    let store = dir.open();
+    open_thread(&store, START);
+    store
+        .append(Append::new(
+            THREAD,
+            START,
+            vec![EventBody::QueueReplace {
+                queue: Queue {
+                    thread_id: THREAD.to_owned(),
+                    steering: vec![
+                        QueuedPrompt { id: "q-1".to_owned(), text: "one".to_owned() },
+                        QueuedPrompt { id: "q-2".to_owned(), text: "two".to_owned() },
+                    ],
+                    follow_up: vec![QueuedPrompt { id: "q-3".to_owned(), text: "three".to_owned() }],
+                    through_seq: Seq::ZERO,
+                },
+            }],
+        ))
+        .expect("append");
+
+    let queue = store.queue(THREAD).expect("queue").expect("a queue");
+    assert_eq!(queue.steering.len(), 2);
+    assert_eq!(queue.follow_up[0].text, "three");
+
+    store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![EventBody::QueueReplace {
+                queue: Queue {
+                    thread_id: THREAD.to_owned(),
+                    steering: Vec::new(),
+                    follow_up: Vec::new(),
+                    through_seq: Seq::ZERO,
+                },
+            }],
+        ))
+        .expect("append");
+    let queue = store.queue(THREAD).expect("queue").expect("still a queue");
+    assert!(queue.steering.is_empty() && queue.follow_up.is_empty());
+    assert_eq!(queue.through_seq.get(), 3);
+}
+
+/* ------------------------------------------------------------------ misc ---- */
+
+#[test]
+fn a_row_keeps_what_a_page_needs_without_reading_the_transcript() {
+    let dir = TempDir::new("denormalised");
+    let store = dir.open();
+    open_thread(&store, START);
+    store
+        .append(Append::new(
+            THREAD,
+            START,
+            vec![
+                EventBody::MessageUpsert {
+                    message: Message {
+                        intent: Some(PromptIntent::TurnStart),
+                        role: MessageRole::User,
+                        ..message("m-1", "List the files and count them, all of them, in the end", START)
+                    },
+                },
+                EventBody::ThreadUpsert {
+                    thread: Box::new(ThreadShell {
+                        model: Some(Model {
+                            provider: "codex".to_owned(),
+                            id: "gpt".to_owned(),
+                            name: "GPT".to_owned(),
+                        }),
+                        thinking_level: Some("high".to_owned()),
+                        latest_message: Some(LatestMessage {
+                            id: "m-1".to_owned(),
+                            role: MessageRole::User,
+                            text: "List the files and count them…".to_owned(),
+                            at_ms: Some(START),
+                        }),
+                        message_count: 1,
+                        ..shell(START)
+                    }),
+                },
+            ],
+        ))
+        .expect("append");
+
+    let row = store.thread_page(page(10)).expect("page").items.remove(0);
+    assert_eq!(row.model.expect("model").id, "gpt");
+    assert_eq!(row.thinking_level.as_deref(), Some("high"));
+    assert_eq!(row.latest_message.expect("preview").text, "List the files and count them…");
+    assert_eq!(row.message_count, 1);
+    assert_eq!(
+        store.message("m-1").expect("read").expect("row").intent,
+        Some(PromptIntent::TurnStart)
+    );
+}
+
+#[test]
+fn a_pinned_thread_pages_ahead_of_a_recently_touched_one() {
+    let dir = TempDir::new("pinned");
+    let store = dir.open();
+    for (id, pinned) in [("t-old", true), ("t-new", false)] {
+        store
+            .append(Append::new(
+                id,
+                START,
+                vec![EventBody::ThreadUpsert {
+                    thread: Box::new(ThreadShell {
+                        id: id.to_owned(),
+                        pinned_at_ms: if pinned { Some(START) } else { None },
+                        updated_at_ms: if pinned { START } else { START + 100 },
+                        ..shell(START)
+                    }),
+                }],
+            ))
+            .expect("append");
+    }
+    let page = store.thread_page(page(10)).expect("page");
+    assert_eq!(
+        page.items.iter().map(|row| row.id.as_str()).collect::<Vec<&str>>(),
+        vec!["t-old", "t-new"],
+        "pinned first, then most recently touched"
+    );
+}
+
+/// Reads a query's plan straight from the file, which also proves a second
+/// connection can read while the store's writer thread is open.
+fn plan(state_dir: &Path, sql: &str) -> String {
+    let connection = rusqlite::Connection::open(state_dir.join("store.db")).expect("open for the plan");
+    let mut statement = connection.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).expect("plan");
+    let rows = statement
+        .query_map([], |row| row.get::<_, String>(3))
+        .expect("rows");
+    rows.collect::<Result<Vec<String>, _>>()
+        .expect("plan detail")
+        .join("\n")
+}

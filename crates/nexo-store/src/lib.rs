@@ -1,0 +1,219 @@
+//! The store: the event log, the entity projections, and the command receipts.
+//!
+//! This is the piece that makes the daemon's memory outlast a window. Everything
+//! the projector produces lands here, and everything a client sees is read back
+//! out of here — which is what lets a reconnecting GUI get the same rows a GUI
+//! that never disconnected still holds.
+//!
+//! Four rules shape the design:
+//!
+//! * **One writer.** Every statement, read or write, runs on a single dedicated
+//!   thread. Writes are therefore serialised by construction, and no synchronous
+//!   SQL can ever run on a UI thread or an async worker by accident. Callers that
+//!   are themselves async must call through a blocking context (T5 does).
+//! * **The log is the truth; the projections are an index into it.** An append
+//!   writes the event and updates the entity rows in one transaction, so the two
+//!   can never disagree. If either fails, neither happened, and nothing was
+//!   published.
+//! * **Nothing is published before it is committed.** [`Store::append`] returns
+//!   the events it committed; a rolled-back append returns nothing, and a
+//!   subscriber never sees an event that is not in the log.
+//! * **History is not truncated.** The old app kept the last 400 records and 200
+//!   messages per thread. Here, the window is a property of a *read*, not of what
+//!   is stored.
+//!
+//! What is deliberately *not* here: subscriptions, coalescing and network sends
+//! (T5), the Pi runtime (T4), and the daemon's own lifecycle (T4/T5).
+
+mod error;
+mod read;
+mod rows;
+mod schema;
+mod worker;
+mod write;
+
+pub use error::StoreError;
+pub use read::Delta;
+pub use write::{Appended, Append, Claim, Source};
+
+use nexo_proto::entities::{Message, Queue, Runtime, StoreId, StoreInfo, ThreadShell};
+use nexo_proto::events::ThreadEvent;
+use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
+use nexo_proto::seq::Seq;
+use nexo_proto::subscribe::{Scope, Snapshot};
+use nexo_proto::PROTOCOL_VERSION;
+use std::path::{Path, PathBuf};
+use worker::DbWorker;
+
+/// Where the store keeps itself, and what it should call itself.
+pub struct StoreOptions<'a> {
+    /// The daemon's state directory. The database is `store.db` inside it.
+    pub state_dir: &'a Path,
+    /// Reported to clients so a mismatched build is visible rather than guessed.
+    pub daemon_version: &'a str,
+}
+
+/// The event log and the projections over it.
+///
+/// Cloning is not supported; share it behind an `Arc`. Dropping it closes the
+/// database and joins the writer thread.
+pub struct Store {
+    worker: DbWorker,
+    state_path: PathBuf,
+    store_id: StoreId,
+    daemon_version: String,
+}
+
+impl Store {
+    /// Opens (creating if necessary) the store in `options.state_dir`.
+    ///
+    /// A failed migration is an error, not a reset: the file is left exactly as it
+    /// was, and no empty database is created to hide the failure.
+    pub fn open(options: &StoreOptions<'_>) -> Result<Store, StoreError> {
+        std::fs::create_dir_all(options.state_dir)
+            .map_err(|error| StoreError::Io(options.state_dir.display().to_string(), error))?;
+        let path = options.state_dir.join("store.db");
+        let worker = DbWorker::open(&path)?;
+        let store_id = worker.call(move |conn| {
+            schema::migrate(conn)?;
+            schema::ensure_store_id(conn)
+        })?;
+        Ok(Store {
+            worker,
+            state_path: path,
+            store_id,
+            daemon_version: options.daemon_version.to_owned(),
+        })
+    }
+
+    /// The database file, for diagnostics and tests.
+    pub fn path(&self) -> &Path {
+        &self.state_path
+    }
+
+    /// The identity of this store. It never changes for a given file: a client
+    /// that sees a different id knows the store underneath it was replaced.
+    pub fn store_id(&self) -> StoreId {
+        self.store_id.clone()
+    }
+
+    /// What a client is told about the store. `newest_seq` is read live, so a
+    /// caller never publishes a stale position.
+    pub fn info(&self) -> Result<StoreInfo, StoreError> {
+        let newest_seq = self.worker.call(read::newest_seq)?;
+        Ok(StoreInfo {
+            store_id: self.store_id.clone(),
+            protocol_version: PROTOCOL_VERSION,
+            daemon_version: self.daemon_version.clone(),
+            newest_seq,
+        })
+    }
+
+    /// The highest sequence committed so far.
+    pub fn newest_seq(&self) -> Result<Seq, StoreError> {
+        self.worker.call(read::newest_seq)
+    }
+
+    /// The oldest sequence still held, for a scope. A client asking for a cursor
+    /// older than this is told to resync rather than handed a short history.
+    pub fn oldest_seq(&self, thread_id: Option<&str>) -> Result<Seq, StoreError> {
+        let thread_id = thread_id.map(str::to_owned);
+        self.worker.call(move |conn| read::oldest_seq(conn, thread_id.as_deref()))
+    }
+
+    /// A page of sidebar rows.
+    pub fn thread_page(&self, request: PageRequest) -> Result<ThreadPage, StoreError> {
+        self.worker.call(move |conn| read::thread_page(conn, &request))
+    }
+
+    /// A page of one thread's transcript, with the calls its messages asked for.
+    pub fn transcript_page(
+        &self,
+        thread_id: &str,
+        request: PageRequest,
+    ) -> Result<TranscriptPage, StoreError> {
+        let thread_id = thread_id.to_owned();
+        self.worker
+            .call(move |conn| read::transcript_page(conn, &thread_id, &request))
+    }
+
+    /// Events after a cursor, bounded by count and bytes. The second value says
+    /// whether a bound cut the batch short, which is what turns a resume into a
+    /// resync.
+    pub fn events_after(
+        &self,
+        scope: &Scope,
+        after: Seq,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Result<(Vec<ThreadEvent>, bool), StoreError> {
+        let scope = scope.clone();
+        self.worker
+            .call(move |conn| read::events_after(conn, &scope, after, limit, max_bytes))
+    }
+
+    /// The entities that changed between two positions, each as it stood at the
+    /// later one.
+    pub fn delta(
+        &self,
+        thread_id: &str,
+        from: Seq,
+        through: Seq,
+        max_entities: usize,
+        max_bytes: usize,
+    ) -> Result<Delta, StoreError> {
+        let thread_id = thread_id.to_owned();
+        self.worker.call(move |conn| {
+            read::delta(conn, &thread_id, from, through, max_entities, max_bytes)
+        })
+    }
+
+    /// A snapshot of one scope, read inside one transaction so that every
+    /// `through_seq` in it names the same position. A subscription that resumes
+    /// from that position cannot lose an update and cannot see one twice.
+    pub fn snapshot(
+        &self,
+        subscription_id: &str,
+        scope: &Scope,
+    ) -> Result<Snapshot, StoreError> {
+        let subscription_id = subscription_id.to_owned();
+        let scope = scope.clone();
+        let store_id = self.store_id.clone();
+        self.worker.call(move |connection| {
+            let transaction = connection.unchecked_transaction()?;
+            let snapshot = read::snapshot(&transaction, &subscription_id, &scope, &store_id)?;
+            transaction.commit()?;
+            Ok(snapshot)
+        })
+    }
+
+    /// Every thread row, for a daemon that is starting up and needs its
+    /// projection back in memory.
+    pub fn threads(&self) -> Result<Vec<ThreadShell>, StoreError> {
+        self.worker.call(read::all_threads)
+    }
+
+    pub fn thread(&self, thread_id: &str) -> Result<Option<ThreadShell>, StoreError> {
+        let thread_id = thread_id.to_owned();
+        self.worker
+            .call(move |conn| read::thread_by_id(conn, &thread_id))
+    }
+
+    pub fn message(&self, message_id: &str) -> Result<Option<Message>, StoreError> {
+        let message_id = message_id.to_owned();
+        self.worker
+            .call(move |conn| read::message_by_id(conn, &message_id))
+    }
+
+    pub fn runtime(&self, thread_id: &str) -> Result<Option<Runtime>, StoreError> {
+        let thread_id = thread_id.to_owned();
+        self.worker
+            .call(move |conn| read::read_runtime(conn, &thread_id))
+    }
+
+    pub fn queue(&self, thread_id: &str) -> Result<Option<Queue>, StoreError> {
+        let thread_id = thread_id.to_owned();
+        self.worker
+            .call(move |conn| read::read_queue(conn, &thread_id))
+    }
+}

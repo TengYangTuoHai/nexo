@@ -136,6 +136,20 @@ pub enum EntityKey {
     Queue(String),
 }
 
+impl EntityKey {
+    /// The id part, which together with the kind names one entity.
+    pub fn id(&self) -> &str {
+        match self {
+            EntityKey::Thread(id)
+            | EntityKey::Run(id)
+            | EntityKey::Runtime(id)
+            | EntityKey::Message(id)
+            | EntityKey::Call(id)
+            | EntityKey::Queue(id) => id,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

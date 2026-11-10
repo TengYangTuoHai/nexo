@@ -96,6 +96,10 @@ pub struct ThreadState {
     pub live: LiveTurn,
     pub pending_prompts: Vec<PendingPrompt>,
     pub pending_dialog: Option<PendingDialog>,
+    /// How many rows this thread has, including the ones the window dropped. The
+    /// store keeps the whole history; the projection keeps a window, and the row
+    /// still has to report the true count.
+    messages_total: u64,
     next_message: u64,
     next_run: u64,
     next_call: u64,
@@ -145,6 +149,7 @@ impl ThreadState {
             live: LiveTurn::default(),
             pending_prompts: Vec::new(),
             pending_dialog: None,
+            messages_total: 0,
             next_message: 0,
             next_run: 0,
             next_call: 0,
@@ -165,14 +170,17 @@ impl Projector {
         Self::default()
     }
 
-    /// Adds a thread. Returns the row to publish.
-    pub fn open(&mut self, thread_id: &str, project: &str, title: &str, at_ms: i64) {
+    /// Adds a thread, and returns the row the daemon should publish. The store
+    /// needs that row before anything else about the thread can be recorded.
+    pub fn open(&mut self, thread_id: &str, project: &str, title: &str, at_ms: i64) -> Option<EventBody> {
         if self.threads.contains_key(thread_id) {
-            return;
+            return None;
         }
-        self.threads
-            .insert(thread_id.to_owned(), ThreadState::new(thread_id, project, title, at_ms));
+        let state = ThreadState::new(thread_id, project, title, at_ms);
+        let row = thread_upsert(&state).clone();
+        self.threads.insert(thread_id.to_owned(), state);
         self.order.push(thread_id.to_owned());
+        Some(row)
     }
 
     /// Threads in the order they were opened.
@@ -409,7 +417,7 @@ fn touch(state: &mut ThreadState, at_ms: i64) {
 /// Keeps the row's derived columns in step with the transcript, so a page of rows
 /// needs no transcript of its own.
 fn refresh_shell(state: &mut ThreadState) {
-    state.shell.message_count = state.messages.len() as u64;
+    state.shell.message_count = state.messages_total;
     state.shell.latest_message = state.messages.last().map(|message| LatestMessage {
         id: message.id.clone(),
         role: message.role,
@@ -498,6 +506,7 @@ fn push_message(
         through_seq: Seq::ZERO,
     };
     state.messages.push(message.clone());
+    state.messages_total += 1;
     if state.messages.len() > MESSAGES_PER_THREAD {
         let excess = state.messages.len() - MESSAGES_PER_THREAD;
         state.messages.drain(0..excess);
@@ -700,6 +709,7 @@ fn apply_get_messages(state: &mut ThreadState, data: Option<&Value>, at_ms: i64)
     state.messages.clear();
     state.calls.clear();
     state.next_message = 0;
+    state.messages_total = 0;
 
     let mut events = Vec::new();
     for message in &messages {
@@ -727,6 +737,7 @@ fn apply_get_messages(state: &mut ThreadState, data: Option<&Value>, at_ms: i64)
             if let Some(index) = state.messages.iter().rposition(|m| m.id == row.id) {
                 state.messages.remove(index);
             }
+            state.messages_total -= 1;
             refresh_shell(state);
             continue;
         }
@@ -944,6 +955,7 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
                 through_seq: Seq::ZERO,
             };
             state.messages.push(row.clone());
+            state.messages_total += 1;
             if state.messages.len() > MESSAGES_PER_THREAD {
                 let excess = state.messages.len() - MESSAGES_PER_THREAD;
                 state.messages.drain(0..excess);
@@ -1261,6 +1273,7 @@ fn finalize_draft(state: &mut ThreadState, at_ms: i64, events: &mut Vec<EventBod
         return;
     }
     state.messages.push(draft.clone());
+    state.messages_total += 1;
     if state.messages.len() > MESSAGES_PER_THREAD {
         let excess = state.messages.len() - MESSAGES_PER_THREAD;
         state.messages.drain(0..excess);

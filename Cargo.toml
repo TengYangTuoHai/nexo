@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [workspace]
-members = ["crates/nexo-core", "crates/nexo-proto"]
+members = ["crates/nexo-core", "crates/nexo-proto", "crates/nexo-store"]
 
 [dependencies]
 nsh-core = "0.4.0"
