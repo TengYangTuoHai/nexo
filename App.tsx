@@ -3,7 +3,27 @@ import type { ImageAsset, JSX, ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import { isAvailable, Menu, titleBar, Window } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
-import { Bootstrap, PiSession, Workspace } from "nexo/native";
+import { Bootstrap } from "nexo/native";
+import { DaemonClient, ticketFromBootstrap } from "./src/daemonClient";
+import type { ConnectionState } from "./src/daemonClient";
+import { DaemonCommands, DaemonFailure } from "./src/daemonCommands";
+import {
+  applyEvent,
+  applySnapshot,
+  isSettled,
+  isThreadWorking,
+  lastActivityMs,
+  projectedActive,
+  projectedQueue,
+  projectedQueueRevision,
+  projectedMessages,
+  projectedSettled,
+  projectedSetup,
+  projectedShell,
+  projectedStreaming,
+  projectedThreadIds,
+  projectedWorking,
+} from "./src/daemonProjection";
 import { ModelPicker, beginModelPicker } from "./src/modelPicker";
 import {
   clearThinkingLevels,
@@ -12,49 +32,21 @@ import {
   setCatalogFetching,
   type PiModel,
 } from "./src/modelCatalog";
-import {
-  activeShell,
-  contentText,
-  contentCalls,
-  contentThoughts,
-  activeThreadId,
-  activeThreads,
-  applyAutoSettle,
-  createThread,
-  finishCall,
-  flushStore,
-  ingest,
-  isExtensionDialog,
-  isSettled,
-  isThreadWorking,
-  lastActivityMs,
-  loadStore,
-  messagesOf,
-  recordAssistantMessage,
-  recordUserMessage,
-  renameThread,
-  resultText,
-  setActiveThread,
-  setThreadWorkspace,
-  settleThread,
-  settledThreads,
-  shellOf,
-  threadIds,
-  threadsLoaded,
-  unsettleThread,
-  workingThreads,
+import { activeThreadId, setActiveThread } from "./src/threads";
+import type {
+  ChatMessage,
+  PendingRuntimeRequest,
+  PromptIntent,
+  ThreadShell,
+  ToolCallRow,
 } from "./src/threads";
-import type { MessageContent, PromptIntent, ThreadShell, ToolCallRow } from "./src/threads";
 import {
-  intentForMode,
   MAX_PROMPT_CHARS,
   promptHistoryEntries,
   promptLengthError,
   resolveDispatchMode,
   stepPromptHistory,
-  takeSentPromptIntent,
 } from "./src/composer";
-import type { SentPrompt } from "./src/composer";
 import {
   COLLAPSED_BODY_HEIGHT,
   COLLAPSED_FADE_HEIGHT,
@@ -79,21 +71,17 @@ import type {
   WorkRow,
 } from "./src/timeline";
 import {
-  clearedQueue,
   editQueued,
   promoteQueued,
-  queueSnapshot,
   QUEUE_VISIBLE_ROWS,
-  sameRewrite,
   requeueAfterEdit,
   withoutQueued,
   visibleQueueRows,
 } from "./src/composerQueue";
-import type { QueueRewrite, QueuedPrompt } from "./src/composerQueue";
+import type { QueuedPrompt } from "./src/composerQueue";
 import {
   branchNameFromPrompt,
   formatWorktreePathForDisplay,
-  orphanedWorktreePath,
   resolveCurrentWorkspaceLabel,
   resolveEffectiveEnvMode,
   resolveEnvModeLabel,
@@ -102,7 +90,6 @@ import {
   resolvePreviousWorktreeSeed,
   setupBlocksSend,
   setupHeaderLabel,
-  setupSnapshotFromEvent,
   setupStageLabel,
 } from "./src/workspace";
 import type { EnvMode, SetupSnapshot, SetupStage } from "./src/workspace";
@@ -165,87 +152,53 @@ const GUTTER = 20;
 /** T3 Code's `--thread-details-panel-width`: 17.5rem. */
 const DETAILS_WIDTH = 280;
 
-type RpcEvent = {
-  type?: string;
-  command?: string;
-  method?: string;
-  success?: boolean;
-  error?: string;
-  aborted?: boolean;
-  data?: {
-    model?: { id?: string; name?: string; provider?: string };
-    thinkingLevel?: string;
-    disposition?: string;
-    steering?: string[];
-    followUp?: string[];
-    /* `get_available_models` answers with the models themselves. */
-    models?: unknown[];
-    levels?: string[];
-  };
-  assistantMessageEvent?: {
-    type?: string;
-    delta?: string;
-    content?: string;
-  };
-  message?: { role?: string; content?: MessageContent; stopReason?: string; timestamp?: number };
-  toolName?: string;
-  toolCallId?: string;
-  args?: unknown;
-  /** What a finished tool call printed (`tool_execution_end`), in whatever shape
-   * that tool uses; `resultText` reads them all. */
-  result?: unknown;
-  isError?: boolean;
-  /** Stamped by the bridge: which Pi process generation an event came from. */
-  epoch?: string;
-  /* `queue_update` carries both queues at the top level, not under `data`. */
-  steering?: string[];
-  followUp?: string[];
-};
-
-const pi = new PiSession();
-/** T0 spike: the thin daemon bootstrap under validation. Inert unless
- * NEXO_DAEMON_SPIKE=1; T7 replaces this call site with the real one. */
+/* The connection. One daemon serves every thread, so there is one socket, one
+ * set of subscriptions, and one answer to "is the app usable". The daemon owns
+ * the Pi processes: a thread's process is started where its row says it runs, and
+ * the GUI never talks to Pi itself. */
 const bootstrap = new Bootstrap();
+let client: DaemonClient | null = null;
+let commands: DaemonCommands | null = null;
+/** The daemon's connection, mapped to what the UI says. `live` is the only state
+ * where a prompt can go out; `down` says so plainly; everything else is still
+ * coming up, which is what the composer's disabled state is for. */
+function connectionOf(state: ConnectionState): string {
+  if (state === "live") return "ready";
+  if (state === "down") return "disconnected";
+  return "starting";
+}
 /** The directory the app was launched in: the project's own checkout. A thread
- * in a worktree moves Pi elsewhere, and a new thread starts back here. */
+ * in a worktree runs there instead, and a new thread starts back here. */
 const homeDirectory = signal("");
-/** The project's git workspace: its checkout, branch, and managed worktrees. */
-const workspace = new Workspace();
-/** The assistant reply still streaming in; committed to the thread when it ends. */
-const streaming = signal("");
 /** Ticks so the working-exit grace and the row timestamps stay current. */
 const now = signal(Date.now());
 const draft = signal("");
 const connection = signal("starting");
 const connectionError = signal("");
-const busy = signal(false);
-/** The tool calls of the run still going. Pi reported them, and their results have
- * not all come back; they become part of the assistant message when it ends. */
-const liveCalls = signal<ToolCallRow[]>([]);
-/** Pi is thinking right now, which is what the thinking row shows for. */
-const thinkingActive = signal(false);
-/** How far the thinking has streamed: the row shows its first line, as T3 Code's
- * `liveThoughtLine` picks it. Only the start is kept — the row never shows more.
- */
-const liveThought = signal("");
-
-/** Drop the run's live rows: the tool calls it made and whether it was thinking.
- * They belong to the run, not to the thread, and go when the run does. */
-function endLiveActivity(): void {
-  liveCalls.set([]);
-  thinkingActive.set(false);
-  liveThought.set("");
-}
+/** Whether the thread on screen has a run going. Read from the daemon's row — the
+ * run's status is what says so, including the `queued` stretch between a send and
+ * Pi's `agent_start` — so there is no second, optimistic copy of it here. */
+const busy = computed(() => {
+  const id = activeThreadId();
+  const shell = id === null ? null : projectedShell(id);
+  return shell !== null && isThreadWorking(shell, now());
+});
 /** ⌘/Ctrl held on the primary button, which flips steer and queue as T3 Code's does. */
 const alternateModifier = signal(false);
 /** Which recalled prompt the draft holds (null: the draft is the user's own). */
 const historyIndex = signal<number | null>(null);
-/** Pi's queued prompts, mirrored from its `queue_update` snapshots. Pi has no
- * per-row queue RPC, so a change is sent as clear-then-re-send. */
-const queue = signal<QueuedPrompt[]>([]);
+/** The thread on screen's queue, as the daemon mirrors it. Pi reports both queues
+ * in full, so the newest one is the whole answer; the ids it carries are what
+ * "Send now" addresses a row by. */
+const queue = computed(() => {
+  const id = activeThreadId();
+  return id === null ? [] : projectedQueue(id);
+});
 /** A queued prompt whose text is sitting in the composer to be rewritten. */
 const editingQueueRow = signal<QueuedPrompt | null>(null);
-/** A queue rewrite is in flight: Pi's answer, not a guess, refills the mirror. */
+/** A queue change is in flight. The daemon answers a replacement with the queue it
+ * ended up holding, so this only stops two edits being sent at once; the mirror
+ * itself is the daemon's, not something this window waits to agree with. */
 const queueBusy = signal(false);
 /** T3 Code collapses a long queue to two rows until you open it. */
 const queueExpanded = signal(false);
@@ -257,13 +210,16 @@ const isGitRepo = signal(false);
 const repoRoot = signal("");
 const repoBranch = signal<string | null>(null);
 const knownBranches = signal<string[]>([]);
-/** Start a new checkout from the base branch's remote tip, T3 Code's default. */
+/** Start a new checkout from the base branch's remote tip, T3 Code's default. The
+ * choice is this window's; it travels to the daemon as `startFromOrigin`. */
 const startFromOrigin = signal(true);
 const workspaceMenuOpen = signal(false);
-/** The worktree setup in flight, as the whole snapshot the native layer last published. */
-const setup = signal<SetupSnapshot | null>(null);
-/** The prompt waiting for its worktree: a send queues behind workspace preparation. */
-const pendingSend = signal<{ threadId: string; prompt: string } | null>(null);
+/** The worktree setup the thread on screen has in flight, from its row. `null` is
+ * the daemon's answer that the thread never asked for a checkout. */
+const setup = computed(() => {
+  const id = activeThreadId();
+  return id === null ? null : projectedSetup(id);
+});
 const projectMenuOpen = signal(false);
 /** The model picker, open or not. T3 Code's popover is placed against the
  * composer's own control, which hands over its view as its ref. The ref is a
@@ -285,14 +241,16 @@ const settledShelfOpen = signal(false);
 /** The transcript row under the pointer: T3 Code reveals a turn's timestamp and
  * copy button on the row's hover, and hides them again once it has left. */
 const hoveredRow = signal<string | null>(null);
-/** When the run the working row reports on started, in Unix ms; null when this
- * client did not see the start (a thread opened while already working). */
-const runStartedAt = signal<number | null>(null);
+/** When the run the working row reports on started, from the thread's row. Null
+ * when the row has no run in progress, which is what "Working…" without a duration
+ * means. */
+const runStartedAt = computed(() => {
+  const shell = currentShell();
+  const at = shell === null ? null : shell.activityRunStartedAt;
+  return at === null ? null : Date.parse(at);
+});
 /** The turn whose prompt was just copied; its button keeps the check a moment. */
 const copiedRow = signal<string | null>(null);
-/** Prompts sent through the queue, with the intent Pi's echo of them does not
- * carry: each is taken back when its echo arrives. */
-const pendingIntents = signal<SentPrompt[]>([]);
 /** Long prompts fold to T3 Code's `max-h-44`; these ids are the ones opened again. */
 const expandedPrompts = signal<string[]>([]);
 /** Which tool-call groups are opened to their individual calls. T3 Code keeps this
@@ -378,8 +336,6 @@ const ACTIONS_REVEAL_MS = 200;
 const COLLAPSED_FADE_OVERLAY = `linear-gradient(to bottom, rgba(30,30,30,0), ${MESSAGE_SURFACE})`;
 /** How long a copy button keeps its check (T3 Code's `ANCHORED_COPY_TOAST_TIMEOUT_MS`). */
 const COPY_FEEDBACK_MS = 1000;
-/** Prompts whose intent Pi's echo will not carry, held until it does. */
-const PENDING_INTENTS_MAX = 32;
 /** T3 Code's assistant row is markdown on the canvas, `px-1 py-0.5`: 4pt of side
  * padding, 2pt above and below, no bubble and no width cap. */
 const ROW_PADDING_X = 4;
@@ -482,109 +438,190 @@ function relativeTime(atMs: number): string {
   return `${Math.round(hours / 24)}d`;
 }
 
-/** The conversation on screen: the thread's stored messages. The reply still
- * streaming is not one of them, so `transcriptRows` adds it as a row of its own. */
-function transcript() {
+/** The thread on screen, as the daemon's row says it. `null` before the daemon
+ * has answered, and for a thread the daemon does not have. */
+function currentShell(): ThreadShell | null {
   const id = activeThreadId();
-  return id === null ? [] : messagesOf(id);
+  return id === null ? null : projectedShell(id);
 }
+
+/** The conversation on screen: the thread's stored messages. The reply still
+ * being written is not one of them — the projection keeps it apart, so
+ * `transcriptRows` adds it as a row of its own. */
+function transcript(): ChatMessage[] {
+  const id = activeThreadId();
+  return id === null ? [] : projectedMessages(id);
+}
+
+/** The reply still being written, as the daemon's row says it: the text streamed
+ * so far, the thought it is inside, and the calls it has asked for. `null` when
+ * nothing is being written. This is the only place the live row's parts are read,
+ * which is what keeps the app from holding a second copy of a run's progress. */
+const liveRow = computed(() => {
+  const id = activeThreadId();
+  return id === null ? null : projectedStreaming(id);
+});
+
+/** Pi is inside a thought right now, which is what the thinking row shows for. The
+ * projection says so by whether the row being written ends in a thinking block, so
+ * there is no separate "is it thinking" flag to keep in step with the stream. */
+const thinkingNow = computed(() => {
+  const live = liveRow();
+  return live !== null && live.thought !== null;
+});
+
+/** The calls this run is inside of right now: the ones whose result has not come
+ * back, wherever they were written.
+ *
+ * Pi announces a call twice — in the assistant row that asked for it, and as the
+ * tool starts — and either can come first, so a running call belongs to a row that
+ * is still being written or to one already published. Both are the same fact to the
+ * person watching: the run is inside that call. So the live work row is built from
+ * the calls still running, not from the row being streamed, and the rows that asked
+ * for them leave them to it rather than showing them twice.
+ *
+ * A run that is over ends the line even if a call never reported back (an abort
+ * mid-call leaves it running): the daemon's run state is what says the run is going,
+ * and a shimmer nobody is waiting on would lie. That is read from the row's run
+ * status rather than from `busy()`, which follows the clock: a scan of the
+ * transcript must not be paid for once a second. */
+const runningCalls = computed(() => {
+  const shell = currentShell();
+  if (shell === null || shell.activityRunStatus === null) return [];
+  const calls: ToolCallRow[] = [];
+  for (const message of transcript()) {
+    for (const call of message.calls ?? []) if (call.running) calls.push(call);
+  }
+  const live = liveRow();
+  if (live !== null) {
+    for (const call of live.calls) if (call.running) calls.push(call);
+  }
+  return calls;
+});
 
 /** The stored messages' rows: grouping, folds and stamps. Recomputed when the
  * transcript changes, not on every streamed token — those only move the live row.
  * A call the run is still inside belongs to the live row, not to both. */
 const storedRows = computed(() =>
-  timelineRows(transcript(), "", new Set(liveCalls().map((call) => call.id))),
+  timelineRows(transcript(), "", new Set(runningCalls().map((call) => call.id))),
 );
 
 /** The transcript as the list shows it: those rows, then the reply still being
  * written (T3 Code keeps one row for a streaming message while only its text grows). */
 const transcriptRows = computed(() => {
   const rows = storedRows();
-  const live = streaming();
-  const calls = liveCalls();
-  if (live === "" && calls.length === 0) return rows;
+  const live = liveRow();
+  const calls = runningCalls();
+  if (live === null && calls.length === 0) return rows;
   const out = [...rows];
-  if (live !== "") out.push(liveTimelineRow(live));
+  if (live !== null && live.text !== "") out.push(liveTimelineRow(live.text));
   /* The calls the run has made so far sit under the reply that asked for them, as
    * they do once the message is stored. */
-  if (calls.length > 0) out.push(workRow(LIVE_ROW_ID, calls, true, calls[0]?.at ?? null));
+  if (calls.length > 0) {
+    out.push(workRow(LIVE_ROW_ID, calls, true, calls[0]?.at ?? null));
+  }
   return out;
 });
 
-/** Opens a thread: resumes its Pi session and re-reads its transcript. */
+/* One thread on screen. The daemon owns the process and the transcript, so
+ * opening a thread is a subscription: the snapshot it answers with is the
+ * transcript, and the process is started where the thread's row says it runs.
+ * There is nothing here to switch, resume or re-read by hand. */
+
+/** The subscription id of the thread on screen. One at a time: a window shows one
+ * thread, and a second thread subscription would replay a transcript nobody reads. */
+const THREAD_SUBSCRIPTION = "s-thread";
+/** The subscription that carries every thread row: the sidebar's whole view. */
+const SHELL_SUBSCRIPTION = "s-shell";
+
 function openThread(id: string) {
-  const shell = shellOf(id);
-  if (shell === null) return;
+  if (projectedShell(id) === null) return;
+  const leaving = activeThreadId();
   setActiveThread(id);
   cancelTitleMenu();
   renaming.set(null);
-  streaming.set("");
-  endLiveActivity();
   connectionError.set("");
-  /* A model picker belongs to the session it was opened against: its thinking
-   * levels are that model's, and its anchor is the thread that is leaving. */
+  /* A model picker belongs to the thread it was opened against: its thinking
+   * levels are that thread's model's, and its anchor is the thread that is leaving. */
   modelMenuOpen.set(false);
   clearThinkingLevels();
-  forgetQueue();
-  if (isThreadWorking(shell, now())) busy.set(true);
-  runStartedAt.set(shell.activityRunStartedAt === null ? null : Date.parse(shell.activityRunStartedAt));
-  /* A thread in its own checkout runs its own Pi process: Pi's RPC has no way to
-   * move a running process to another working directory, so the process follows
-   * the thread and the session resumes on the new stream. */
-  if (shell.worktreePath !== null && openWorkspaceFor(shell) !== "") return;
-  if (shell.sessionFile !== null) {
-    const error = pi.switchSession(shell.sessionFile);
-    if (error) connectionError.set(error);
-    else pi.getMessages();
-  }
+  editingQueueRow.set(null);
+  queueExpanded.set(false);
+
+  if (leaving === id) return;
+  const daemon = client;
+  if (daemon === null) return;
+  /* The old thread stops being read before the new one starts: the daemon drops a
+   * subscription's cursor when it unsubscribes, and two live thread subscriptions
+   * would both be handed transcripts. */
+  daemon.unsubscribe(THREAD_SUBSCRIPTION);
+  void daemon
+    .subscribe(THREAD_SUBSCRIPTION, { kind: "thread", threadId: id })
+    .catch((error: unknown) => {
+      connectionError.set(error instanceof Error ? error.message : String(error));
+    });
 }
 
 /* The model picker. The catalog is Pi's and the choice is the thread's: opening
- * asks Pi what it has, and a pick is an RPC the thread's own session answers. */
+ * asks the daemon what the thread's process has, and a pick is a command the
+ * daemon carries out on that thread's session. */
 
-/** Opens the picker against the composer's control, or closes it again. The
- * catalog is asked for rather than kept: Pi answers on the event stream, so the
- * popover never waits on a subprocess. */
+/** Opens the picker against the composer's control, or closes it again.
+ *
+ * The catalog is asked for rather than kept, and the daemon brings the thread's
+ * process up to answer: a model list exists nowhere else, so refusing to start a
+ * process would leave the picker with nothing to show rather than with an answer.
+ * The answer arrives as a promise, so opening the popover never waits on a
+ * subprocess on the thread that draws it. */
 function openModelPicker() {
   if (modelMenuOpen()) {
     modelMenuOpen.set(false);
     return;
   }
-  beginModelPicker();
-  setCatalogFetching(true);
-  const error = pi.availableModels() || pi.availableThinkingLevels();
-  if (error) {
-    setCatalogFetching(false);
-    connectionError.set(error);
-  }
-  modelMenuOpen.set(true);
-}
-
-/** Points this thread's Pi session at one of Pi's models. The shell follows Pi's
- * own `set_model` answer, so the trigger changes once Pi has changed. */
-function pickModel(model: PiModel) {
-  const error = pi.setModel(model.provider, model.id);
-  if (error) {
-    connectionError.set(error);
+  const id = activeThreadId();
+  const daemon = commands;
+  if (id === null || daemon === null) {
+    connectionError.set("There is no thread to pick a model for.");
     return;
   }
+  beginModelPicker();
+  setCatalogFetching(true);
+  modelMenuOpen.set(true);
+  void daemon
+    .availableModels(id)
+    .then((answer) => noteAvailableModels(answer.data))
+    .then(() => daemon.availableThinkingLevels(id))
+    .then((answer) => noteThinkingLevels(answer.data))
+    .catch((error: unknown) => reportFailure("pi.availableModels", error));
+}
+
+/** Points this thread's session at one of Pi's models. The daemon re-reads the
+ * session afterwards, so the row follows Pi's answer rather than a guess here. */
+function pickModel(model: PiModel) {
+  const id = activeThreadId();
+  const daemon = commands;
+  if (id === null || daemon === null) return;
   /* Thinking levels belong to the model, so the column cannot keep the old
    * model's, and the level Pi settles on after the switch is its answer to
    * report, not the one the thread had. */
   clearThinkingLevels();
-  const levelsError = pi.availableThinkingLevels() || pi.refreshState();
-  if (levelsError) connectionError.set(levelsError);
+  void daemon
+    .setModel(id, model.provider, model.id)
+    .then(() => daemon.availableThinkingLevels(id))
+    .then((answer) => noteThinkingLevels(answer.data))
+    .catch((error: unknown) => reportFailure("pi.setModel", error));
 }
 
-/** Sets the session's thinking level. Pi answers with success alone, so the
- * level the shell mirrors comes back from `get_state`. */
+/** Sets the session's thinking level. Pi answers with success alone, so the level
+ * the row mirrors comes back from the daemon's re-read of the session. */
 function pickThinkingLevel(level: string) {
-  const error = pi.setThinkingLevel(level);
-  if (error) {
-    connectionError.set(error);
-    return;
-  }
-  pi.refreshState();
+  const id = activeThreadId();
+  const daemon = commands;
+  if (id === null || daemon === null) return;
+  void daemon
+    .setThinkingLevel(id, level)
+    .then(() => daemon.refreshState(id))
+    .catch((error: unknown) => reportFailure("pi.setThinkingLevel", error));
 }
 
 /* The header's thread actions, T3 Code's `ChatHeader` menu: a single click on the
@@ -602,18 +639,18 @@ function cancelTitleMenu() {
 
 /** The actions Nexo can actually take on the thread on screen. */
 function threadMenuItems(): MenuItem[] {
-  const shell = activeShell();
+  const shell = currentShell();
   if (shell === null) return [];
   const branch = shell.branch;
   return [
     { label: "Rename thread", onSelect: startRename },
     isSettled(shell)
-      ? { label: "Un-settle thread", onSelect: () => unsettleThread(shell.id) }
-      : { label: "Settle thread", onSelect: () => settleThread(shell.id) },
+      ? { label: "Un-settle thread", onSelect: () => settle(shell.id, false) }
+      : { label: "Settle thread", onSelect: () => settle(shell.id, true) },
     { type: "separator" },
     {
       label: "Copy path",
-      onSelect: () => void Clipboard.writeText(shell.worktreePath ?? pi.directory),
+      onSelect: () => void Clipboard.writeText(shell.worktreePath ?? homeDirectory()),
     },
     ...(branch === null
       ? []
@@ -642,130 +679,110 @@ function renamingTitle(): string | null {
 }
 
 function startRename() {
-  const shell = activeShell();
+  const shell = currentShell();
   if (shell === null) return;
   renaming.set({ id: shell.id, title: shell.title });
 }
 
 function commitRename() {
   const edit = renaming();
-  if (edit === null) return;
+  const daemon = commands;
+  if (edit === null || daemon === null) return;
   renaming.set(null);
-  /* threads.ts owns the rule: a blank title is rejected and an unchanged one is
-   * a no-op, so the commit a blur follows an Enter with cannot double-apply. */
-  renameThread(edit.id, edit.title);
+  /* A blank title is refused by the daemon, and an unchanged one is a no-op there,
+   * so the commit a blur follows an Enter with cannot double-apply. The same call
+   * names Pi's session, which is why there is no separate rename for it. */
+  if (edit.title.trim() === "") return;
+  void daemon
+    .renameThread(edit.id, edit.title)
+    .catch((error: unknown) => reportFailure("threads.rename", error));
+}
+
+/** Settles or brings back a thread. The daemon owns the row's `settledAtMs`, which
+ * is the whole answer to which shelf it belongs on. */
+function settle(threadId: string, toSettled: boolean) {
+  const daemon = commands;
+  if (daemon === null) return;
+  const call = toSettled ? daemon.settleThread(threadId) : daemon.unsettleThread(threadId);
+  void call.catch((error: unknown) =>
+    reportFailure(toSettled ? "threads.settle" : "threads.unsettle", error),
+  );
 }
 
 function cancelRename() {
   renaming.set(null);
 }
 
-/** Every thread's shell, for the workspace choices that span threads. */
+/** Every thread's row, for the workspace choices that span threads. */
 function allShells(): ThreadShell[] {
   const shells: ThreadShell[] = [];
-  for (const id of threadIds()) {
-    const shell = shellOf(id);
+  for (const id of projectedThreadIds()) {
+    const shell = projectedShell(id);
     if (shell !== null) shells.push(shell);
   }
   return shells;
 }
 
-type WorkspaceProbe = {
-  isGitRepo: boolean;
-  repoRoot: string;
-  branch: string | null;
-  hasOrigin: boolean;
-  worktrees: Array<{ path: string; branch: string | null }>;
-};
-
-/** Re-reads the repository the active thread runs in: branch, branches, checkouts. */
+/** Re-reads the repository the app's own checkout belongs to: branch, branches.
+ *
+ * The daemon answers, so this is a promise and never blocks the thread that draws
+ * the window — it runs when the connection comes up and when the workspace menu is
+ * opened. A failure says the repository is not there rather than leaving the menu
+ * showing a branch that was read before the checkout moved. */
 function probeWorkspace() {
-  try {
-    const probe = JSON.parse(workspace.probe(pi.directory)) as WorkspaceProbe;
-    isGitRepo.set(probe.isGitRepo === true);
-    repoRoot.set(probe.repoRoot ?? pi.directory);
-    repoBranch.set(probe.branch ?? null);
-    const branches = JSON.parse(workspace.branches(probe.repoRoot ?? pi.directory)) as string[];
-    knownBranches.set(Array.isArray(branches) ? branches : []);
-  } catch {
+  const daemon = commands;
+  const directory = homeDirectory();
+  if (daemon === null || directory === "") {
     isGitRepo.set(false);
-  }
-}
-
-/** Points Pi at the thread's checkout, restarting the RPC process if it lives in
- * another one. Returns the error, empty when the process is where it should be. */
-function openWorkspaceFor(shell: ThreadShell): string {
-  const error = pi.openFor(shell.worktreePath ?? "");
-  if (error) connectionError.set(error);
-  else probeWorkspace();
-  return error;
-}
-
-/**
- * One published stage change. The native layer republishes the whole snapshot,
- * so the newest sequence wins; a finished one records the workspace on the thread
- * and releases the prompt that was waiting for it.
- */
-function handleWorkspaceEvent(event: Record<string, unknown>) {
-  const snapshot = setupSnapshotFromEvent(event);
-  if (snapshot === null) return;
-  const current = setup();
-  if (current !== null && (current.threadId !== snapshot.threadId || snapshot.sequence < current.sequence)) {
     return;
   }
-  setup.set(snapshot);
-  if (snapshot.phase === "failed") {
-    connectionError.set(snapshot.error ?? "The worktree could not be created.");
-    pendingSend.set(null);
-    return;
-  }
-  if (snapshot.phase !== "done" || snapshot.worktreePath === null) return;
-
-  setThreadWorkspace(snapshot.threadId, {
-    branch: snapshot.branch,
-    worktreePath: snapshot.worktreePath,
-  });
-  draftEnvMode.set("local");
-  const shell = shellOf(snapshot.threadId);
-  if (shell !== null && openWorkspaceFor(shell) === "") pi.refreshState();
-
-  const waiting = pendingSend();
-  if (waiting !== null && waiting.threadId === snapshot.threadId) {
-    pendingSend.set(null);
-    sendMessage(waiting.prompt, snapshot.threadId);
-  }
+  void daemon
+    .probeWorkspace(directory)
+    .then((probe) => {
+      isGitRepo.set(probe.isGitRepo);
+      repoRoot.set(probe.repoRoot === "" ? directory : probe.repoRoot);
+      repoBranch.set(probe.branch);
+      return daemon.branches(probe.repoRoot === "" ? directory : probe.repoRoot);
+    })
+    .then((answer) => knownBranches.set(answer.branches))
+    .catch(() => {
+      isGitRepo.set(false);
+    });
 }
 
-/** T3 Code's reuse choice: attach this thread to a checkout another thread made. */
+/** T3 Code's reuse choice: work in a checkout another thread already made.
+ *
+ * The daemon checks the path against the repository's own list of checkouts and
+ * reads the branch off it, so the row cannot end up naming a directory the thread
+ * has no claim on. The thread's process follows the row: the daemon stops the one
+ * rooted in the checkout being left and starts one in the new one. */
 function usePreviousWorktree() {
   const id = activeThreadId();
-  const shell = id === null ? null : shellOf(id);
-  if (shell === null) return;
+  const shell = currentShell();
+  const daemon = commands;
+  if (id === null || shell === null || daemon === null) return;
   const seed = resolvePreviousWorktreeSeed(allShells(), shell.worktreePath);
   if (seed === null) return;
-  setThreadWorkspace(id!, { branch: seed.branch, worktreePath: seed.worktreePath });
-  openWorkspaceFor(shellOf(id!) ?? shell);
-  pi.refreshState();
+  void daemon
+    .attachWorktree(id, repoRoot(), seed.worktreePath)
+    .then(() => probeWorkspace())
+    .catch((error: unknown) => reportFailure("workspace.attachWorktree", error));
 }
 
-/** Removes the active thread's checkout, but only when it is the last one on it. */
+/** Removes the active thread's checkout.
+ *
+ * Which thread may delete it is the daemon's question to answer — it has every
+ * row — so the local orphan check is gone and a `CONFLICT` is read from the
+ * refusal, which names the thread still on the checkout. */
 function removeActiveWorktree() {
   const id = activeThreadId();
-  const shell = id === null ? null : shellOf(id);
-  if (shell === null || shell.worktreePath === null) return;
-  const orphan = orphanedWorktreePath(allShells(), id!);
-  if (orphan === null) {
-    connectionError.set("Another thread is still using that worktree.");
-    return;
-  }
-  const error = workspace.removeWorktree(repoRoot(), orphan);
-  if (error) {
-    connectionError.set(error);
-    return;
-  }
-  setThreadWorkspace(id!, { branch: null, worktreePath: null });
-  openWorkspaceFor(shellOf(id!) ?? shell);
-  pi.refreshState();
+  const shell = currentShell();
+  const daemon = commands;
+  if (id === null || shell === null || shell.worktreePath === null || daemon === null) return;
+  void daemon
+    .removeWorktree(id, repoRoot(), shell.worktreePath)
+    .then(() => probeWorkspace())
+    .catch((error: unknown) => reportFailure("workspace.removeWorktree", error));
 }
 
 function shorten(text: string): string {
@@ -773,252 +790,21 @@ function shorten(text: string): string {
   return clean.length > 32 ? `${clean.slice(0, 32)}…` : clean || "New thread";
 }
 
-function messageText(event: RpcEvent): string {
-  return contentText(event.message?.content);
-}
-
-/** When Pi sent a message, in Unix ms; 0 when it said nothing. */
-function messageAt(event: RpcEvent): number {
-  const at = event.message?.timestamp;
-  return typeof at === "number" ? at : Date.now();
-}
-
-/** The tool calls an assistant message asked for, keeping whatever outcome the
- * live rows already learned for each of them. */
-function messageCalls(
-  event: RpcEvent,
-  at: number,
-  seen: Map<string, ToolCallRow>,
-): ToolCallRow[] {
-  return contentCalls(event.message?.content).map((call) => {
-    const known = seen.get(call.id);
-    return {
-      id: call.id,
-      name: call.name,
-      args: call.args,
-      at,
-      failed: known?.failed ?? false,
-      running: known ? known.running : true,
-      /* The result may have come back while the message was being written. */
-      ...(known?.output ? { output: known.output } : {}),
-    };
-  });
-}
-
-function handlePiEvent(event: RpcEvent) {
-  if (event.type === "response") {
-    if (event.command === "get_state" && event.success) connection.set("ready");
-    if (event.command === "get_state" && !event.success) {
-      connection.set("disconnected");
-      connectionError.set(event.error ?? "Pi could not read its current state.");
-    }
-    /* The model catalog is Pi's, asked for when the picker opens and answered
-     * on this same stream; the picker fills in as it arrives. */
-    if (event.command === "get_available_models") {
-      if (event.success) noteAvailableModels(event.data);
-      else {
-        setCatalogFetching(false);
-        connectionError.set(event.error ?? "Pi could not list its models.");
-      }
-    }
-    if (event.command === "get_available_thinking_levels" && event.success) noteThinkingLevels(event.data);
-    if (event.command === "set_model" && !event.success) {
-      connectionError.set(event.error ?? "Pi could not switch to that model.");
-    }
-    if (event.command === "set_thinking_level") {
-      if (event.success) pi.refreshState();
-      else connectionError.set(event.error ?? "Pi could not change its thinking level.");
-    }
-    if (event.command === "new_session" && !event.success) {
-      connectionError.set(event.error ?? "Pi could not create a new session.");
-    }
-    if (event.command === "prompt" && !event.success) {
-      connectionError.set(event.error ?? "Pi rejected the prompt.");
-      busy.set(false);
-      endLiveActivity();
-      runStartedAt.set(null);
-    }
-    if (event.command === "prompt" && event.success && event.data?.disposition === "handled") {
-      busy.set(false);
-      endLiveActivity();
-      runStartedAt.set(null);
-    }
-    /* Pi hands back what `clear_queue` dropped; its RPC docs put that text back
-     * in the client's editor, so an Esc does not lose what was never read. */
-    if (event.command === "clear_queue" && event.success) {
-      /* A queue rewrite also clears first; its own re-sends follow, so the text
-       * Pi returns there is already on its way back and must not land in the draft. */
-      if (queueRewrite !== null) {
-        const rewrite = queueRewrite;
-        rewrite.resent = true;
-        for (const text of rewrite.next.steering) pi.queueSteer(text);
-        for (const text of rewrite.next.followUp) pi.followUp(text);
-        rewrite.after?.();
-        /* An empty rewrite re-sends nothing, so no snapshot will arrive to
-         * confirm it; Pi's answer to the clear is the confirmation. */
-        if (rewrite.next.steering.length === 0 && rewrite.next.followUp.length === 0) finishQueueRewrite();
-        return;
-      }
-      const cleared = clearedQueue(event.data);
-      if (cleared.length > 0 && draft().trim() === "") draft.set(cleared.join("\n\n"));
-      editingQueueRow.set(null);
+/* What a failed command means for the window. The daemon's message is written for
+ * a person, so it is shown rather than replaced; the two cases where the code
+ * changes what the app does are named here rather than at every call site. */
+function reportFailure(method: string, error: unknown): void {
+  if (error instanceof DaemonFailure) {
+    /* A thread with no process has nothing to abort and no queue to clear. That is
+     * an answer, not a fault to show, and Esc is the key that hits it most often. */
+    if (error.code === "RUNTIME_GONE" && (method === "pi.abort" || method === "pi.clearQueue")) {
       return;
     }
-    if (event.command === "clear_queue" && !event.success) {
-      finishQueueRewrite();
-      connectionError.set(event.error ?? "Pi could not clear its queue.");
-    }
+    connectionError.set(error.message);
     return;
   }
-
-  /* Pi reports its queues in full, so the mirror is a snapshot, not a tally. */
-  if (event.type === "queue_update") {
-    const rows = queueSnapshot(event.steering, event.followUp);
-    queue.set(rows);
-    /* A rewrite has landed when a snapshot after the re-sends agrees with it. A
-     * snapshot from before them can match by luck, which would let the clear's
-     * own answer drop the text back into the draft. */
-    if (queueRewrite !== null && queueRewrite.resent && sameRewrite(rows, queueRewrite.next)) {
-      finishQueueRewrite();
-    }
-    return;
-  }
-
-  /* A queued prompt Pi delivered is a user message like any other. */
-  if (event.type === "message_end" && event.message?.role === "user") {
-    /* A prompt we sent is already in the transcript; Pi's copy of it is the one
-     * to skip. Counting them, rather than matching text, keeps a prompt the user
-     * genuinely sent twice. */
-    if (pendingLocalUserMessages > 0) {
-      pendingLocalUserMessages -= 1;
-      return;
-    }
-    const id = activeThreadId();
-    const text = messageText(event);
-    if (id !== null && text !== "") {
-      /* A prompt this client queued or steered keeps the intent it went out with. */
-      const tagged = takeSentPromptIntent(pendingIntents(), text);
-      pendingIntents.set(tagged.rest);
-      recordUserMessage(id, text, tagged.intent);
-    }
-    return;
-  }
-
-  if (event.type === "bridge_error") {
-    connectionError.set(event.error ?? "Pi's RPC stream returned an error.");
-    busy.set(false);
-    return;
-  }
-
-  if (event.type === "process_exit") {
-    /* Moving a thread to its own checkout restarts Pi on purpose: an old
-     * generation closing is not a disconnect, only the current one's is. */
-    if (event.epoch !== undefined && event.epoch !== pi.epoch) return;
-    connection.set("disconnected");
-    connectionError.set("Pi closed the RPC connection. Restart the app to reconnect.");
-    busy.set(false);
-    liveCalls.set([]);
-    thinkingActive.set(false);
-    runStartedAt.set(null);
-    return;
-  }
-
-  if (event.type === "agent_start") {
-    busy.set(true);
-    if (runStartedAt() === null) runStartedAt.set(Date.now());
-    return;
-  }
-
-  if (event.type === "message_update") {
-    const update = event.assistantMessageEvent;
-    if (update?.type === "text_delta" && update.delta) {
-      streaming.set(streaming() + update.delta);
-      thinkingActive.set(false);
-    }
-    if (update?.type === "thinking_delta" && update.delta) {
-      thinkingActive.set(true);
-      /* Only the start of a thought is ever shown, so only the start is kept. */
-      if (liveThought().length < 1200) liveThought.set(liveThought() + update.delta);
-    }
-    return;
-  }
-
-  /* Only the assistant's own messages are rows. Pi also ends `toolResult`
-   * messages, whose text is what a tool printed — that belongs to the call's row,
-   * not to the transcript. */
-  if (event.type === "message_end" && event.message?.role === "assistant") {
-    const text = messageText(event);
-    const at = messageAt(event);
-    const id = activeThreadId();
-    /* The message carries the calls it asked for. The ones already answered keep
-     * the outcome the live rows learned; the rest are still running. */
-    const seen = new Map(liveCalls().map((call) => [call.id, call]));
-    const calls = messageCalls(event, at, seen);
-    const thoughts = contentThoughts(event.message?.content);
-    if (id !== null && (text !== "" || calls.length > 0 || thoughts.length > 0)) {
-      recordAssistantMessage(id, text, at, calls, thoughts);
-    }
-    streaming.set("");
-    /* They are rows of the message now, not of the run. */
-    liveCalls.set(liveCalls().filter((call) => !seen.has(call.id)));
-    thinkingActive.set(false);
-    liveThought.set("");
-    if (event.message?.stopReason === "error") {
-      connectionError.set("Pi reported an error. Check its provider login and configuration.");
-    }
-    return;
-  }
-
-  if (event.type === "tool_execution_start") {
-    thinkingActive.set(false);
-    liveCalls.set([
-      ...liveCalls(),
-      {
-        id: event.toolCallId ?? `call-${liveCalls().length}`,
-        name: event.toolName ?? "a tool",
-        args: event.args && typeof event.args === "object" ? (event.args as Record<string, unknown>) : null,
-        at: Date.now(),
-        failed: false,
-        running: true,
-      },
-    ]);
-    return;
-  }
-
-  if (event.type === "tool_execution_end") {
-    const callId = event.toolCallId ?? "";
-    const failed = event.isError === true;
-    const output = resultText(event.result);
-    /* The answer belongs to the live row while the run is inside the call, and to
-     * the message that asked for it once that message is recorded — which of the
-     * two came first is Pi's business, so both are told. */
-    const live = liveCalls();
-    if (live.some((call) => call.id === callId)) {
-      liveCalls.set(
-        live.map((call) =>
-          call.id === callId
-            ? { ...call, running: false, failed, ...(output !== "" ? { output } : {}) }
-            : call,
-        ),
-      );
-    }
-    const threadId = activeThreadId();
-    if (threadId !== null) finishCall(threadId, callId, failed, output);
-    return;
-  }
-
-  if (event.type === "agent_settled") {
-    busy.set(false);
-    liveCalls.set([]);
-    thinkingActive.set(false);
-    liveThought.set("");
-    runStartedAt.set(null);
-    return;
-  }
-
-  if (event.type === "extension_ui_request" && isExtensionDialog(event)) {
-    connectionError.set("Pi asked for a decision (confirm / select / input). This client cannot answer it yet.");
-  }
+  const detail = error instanceof Error ? error.message : String(error);
+  connectionError.set(`${method} could not be carried out: ${detail}`);
 }
 
 /** Sends the draft, choosing how as T3 Code's composer does: a new turn while
@@ -1032,6 +818,8 @@ function dispatchPrompt(alternateModifier = false, text = draft()) {
     connectionError.set(tooLong);
     return;
   }
+  const daemon = commands;
+  if (daemon === null) return;
 
   const mode = resolveDispatchMode({ running: busy(), alternateModifier });
   if (mode === "send") {
@@ -1039,93 +827,129 @@ function dispatchPrompt(alternateModifier = false, text = draft()) {
     return;
   }
 
-  const error = mode === "steer" ? pi.steer(prompt) : pi.followUp(prompt);
-  if (error) {
-    connectionError.set(error);
+  const id = activeThreadId();
+  if (id === null) {
+    /* Steering needs a turn to steer into. With no thread on screen there is no
+     * run, so this is a new one. */
+    sendMessage(prompt);
     return;
   }
-  /* Pi's echo of a prompt it took from a queue carries no intent, so the one this
-   * dispatch used is held until that echo comes back for it. */
-  rememberSentPrompt(prompt, intentForMode(mode));
-  draft.set("");
-  historyIndex.set(null);
+  const method = mode === "steer" ? "pi.steer" : "pi.followUp";
+  const call = mode === "steer" ? daemon.steer(id, prompt) : daemon.followUp(id, prompt);
+  void call
+    .then(() => {
+      draft.set("");
+      historyIndex.set(null);
+    })
+    .catch((error: unknown) => reportFailure(method, error));
 }
 
+/** Puts a prompt into a thread, making the thread when there is none.
+ *
+ * The daemon owns the ordering this used to need help with: a thread aimed at a
+ * new checkout is given the prompt in the same command that makes the checkout, so
+ * it is sent once the runtime is up rather than by a client watching for the setup
+ * to finish. Nothing here waits, and nothing here holds the prompt. */
 function sendMessage(prompt: string, existingId?: string) {
-  if (connection() !== "ready") return;
+  const daemon = commands;
+  if (daemon === null || connection() !== "ready") return;
 
   /* Every prompt belongs to a thread; sending into a settled one brings it back. */
   let id = existingId ?? activeThreadId();
-  if (id === null || shellOf(id) === null) id = createThread(projectName);
-  else unsettleThread(id);
-
-  /* A thread aimed at a new worktree cannot send before that checkout exists: the
-   * prompt waits for the setup, the way T3 Code's send queues behind workspace
-   * preparation rather than starting in the wrong directory. */
-  const shell = shellOf(id)!;
-  if (shell.worktreePath === null && draftEnvMode() === "worktree" && isGitRepo()) {
-    const branch = branchNameFromPrompt(prompt, knownBranches());
-    const error = workspace.createWorktree(
-      repoRoot(),
-      repoBranch() ?? "HEAD",
-      branch,
-      startFromOrigin(),
-      id,
-    );
-    if (error) {
-      connectionError.set(error);
-      return;
-    }
-    pendingSend.set({ threadId: id, prompt });
-    draft.set("");
-    historyIndex.set(null);
+  if (id === null || projectedShell(id) === null) {
+    void createAndSend(prompt);
     return;
   }
-  /* Already in a checkout of its own: Pi moves to it before the prompt goes in. */
-  if (shell.worktreePath !== null && openWorkspaceFor(shell) !== "") return;
-
-  recordUserMessage(id, prompt, "turn_start");
-  if (shellOf(id)?.title === "New thread") {
-    const title = shorten(prompt);
-    renameThread(id, title);
-    pi.setSessionName(title);
+  const shell = projectedShell(id)!;
+  if (isSettled(shell)) {
+    void daemon.unsettleThread(id).catch((error: unknown) => reportFailure("threads.unsettle", error));
   }
 
-  streaming.set("");
+  const wantsWorktree = shell.worktreePath === null && draftEnvMode() === "worktree" && isGitRepo();
+  if (wantsWorktree) {
+    const branch = branchNameFromPrompt(prompt, knownBranches());
+    void daemon
+      .createWorktree({
+        threadId: id,
+        workspace: repoRoot(),
+        branch,
+        baseRef: repoBranch() ?? "HEAD",
+        startFromOrigin: startFromOrigin(),
+        prompt,
+      })
+      .then(() => {
+        draftEnvMode.set("local");
+        draft.set("");
+        historyIndex.set(null);
+        connectionError.set("");
+      })
+      .catch((error: unknown) => reportFailure("workspace.createWorktree", error));
+    return;
+  }
+
+  void sendTo(daemon, id, prompt);
+}
+
+/** The thread's first prompt, in a thread that does not exist yet.
+ *
+ * A thread aimed at a new checkout is created without a workspace: the checkout is
+ * what starts its process, and a runtime opened in the project's checkout first
+ * would be stopped and restarted a moment later. */
+async function createAndSend(prompt: string): Promise<void> {
+  const daemon = commands;
+  if (daemon === null) return;
+  const wantsWorktree = draftEnvMode() === "worktree" && isGitRepo();
+  try {
+    const created = await daemon.createThread({
+      title: "New thread",
+      projectId: projectName,
+      ...(wantsWorktree ? {} : { workspace: homeDirectory() }),
+    });
+    const id = created.threadId;
+    setActiveThread(id);
+    if (client !== null) await client.subscribe(THREAD_SUBSCRIPTION, { kind: "thread", threadId: id });
+    if (wantsWorktree) {
+      const branch = branchNameFromPrompt(prompt, knownBranches());
+      await daemon.createWorktree({
+        threadId: id,
+        workspace: repoRoot(),
+        branch,
+        baseRef: repoBranch() ?? "HEAD",
+        startFromOrigin: startFromOrigin(),
+        prompt,
+      });
+      draftEnvMode.set("local");
+    } else {
+      await sendTo(daemon, id, prompt);
+    }
+  } catch (error: unknown) {
+    reportFailure("threads.create", error);
+  }
+}
+
+/** One turn into a thread that exists, and the title its prompt gives it.
+ *
+ * The rename goes first: `threads.rename` also names Pi's session, so the session
+ * and the row are called the same thing before the turn starts. The transcript row
+ * for the prompt is the daemon's — it records what it sent and answers Pi's echo
+ * with the intent it went out with — so nothing here writes one. */
+async function sendTo(daemon: DaemonCommands, threadId: string, prompt: string): Promise<void> {
+  if (projectedShell(threadId)?.title === "New thread") {
+    await daemon.renameThread(threadId, shorten(prompt));
+  }
   draft.set("");
   historyIndex.set(null);
   connectionError.set("");
-  busy.set(true);
-  endLiveActivity();
-  if (runStartedAt() === null) runStartedAt.set(Date.now());
-
-  const error = pi.send(prompt);
-  if (error) {
-    connectionError.set(error);
-    busy.set(false);
-    endLiveActivity();
-    return;
-  }
-  /* Pi will echo this prompt back as a user message; the transcript already has it. */
-  pendingLocalUserMessages += 1;
-}
-
-/** Prompts this client sent into the active session, whose echo from Pi should
- * not be recorded a second time. */
-let pendingLocalUserMessages = 0;
-
-/** Hold the intent a queued or steered prompt went out with, until its echo from
- * Pi takes it back. A prompt dropped from the queue never echoes, so the list is
- * kept short; it is cleared with the queue itself. */
-function rememberSentPrompt(text: string, intent: PromptIntent) {
-  const kept = [...pendingIntents(), { text, intent }];
-  pendingIntents.set(kept.slice(-PENDING_INTENTS_MAX));
+  const answer = await daemon.send(threadId, prompt);
+  /* Pi says when it consumed the prompt itself instead of starting a turn — a
+   * slash command, for instance. That is the run's whole life, and the row follows. */
+  if (answer.disposition === "handled") probeWorkspace();
 }
 
 /** ArrowUp/ArrowDown through the prompts already sent. */
 function recallPrompt(direction: "backward" | "forward") {
   const id = activeThreadId();
-  const entries = promptHistoryEntries(id === null ? [] : messagesOf(id));
+  const entries = promptHistoryEntries(id === null ? [] : projectedMessages(id));
   const step = stepPromptHistory({
     direction,
     entries,
@@ -1137,79 +961,83 @@ function recallPrompt(direction: "backward" | "forward") {
   draft.set(step.prompt);
 }
 
+/** Opens a thread that has not been written in yet.
+ *
+ * The daemon starts its process in the project's own checkout, so a thread that had
+ * one of its own does not leave the next one stranded in it, and its session is
+ * Pi's to begin. */
 function startNewThread() {
-  if (busy()) stopPi();
+  const daemon = commands;
+  if (daemon === null) return;
   cancelTitleMenu();
   renaming.set(null);
-  /* A draft thread runs in the project's own checkout, so a thread that had one
-   * of its own does not leave the next one stranded in it. */
-  const moveError = pi.openFor(homeDirectory());
-  if (moveError) connectionError.set(moveError);
-  else probeWorkspace();
-  const error = pi.newSession();
-  if (error) {
-    connectionError.set(error);
-    return;
-  }
-  /* The shell is ours; Pi's session file arrives with the next get_state. */
-  createThread(projectName);
-  pi.refreshState();
-  streaming.set("");
-  busy.set(false);
-  endLiveActivity();
-  runStartedAt.set(null);
   connectionError.set("");
   draft.set("");
   modelMenuOpen.set(false);
-  forgetQueue();
+  editingQueueRow.set(null);
+  queueExpanded.set(false);
+  void (async () => {
+    try {
+      const created = await daemon.createThread({
+        title: "New thread",
+        projectId: projectName,
+        workspace: homeDirectory(),
+      });
+      openThread(created.threadId);
+    } catch (error: unknown) {
+      reportFailure("threads.create", error);
+    }
+  })();
 }
 
-function stopPi() {
-  /* A rewrite in flight would answer this clear with its own re-sends, so it is
-   * dropped first: Esc's clear is what should empty the queue. */
-  finishQueueRewrite();
-  /* An abort leaves Pi's queued prompts for the next turn, so they go first. */
-  pi.clearQueue();
-  const error = pi.abort();
-  if (error) connectionError.set(error);
+/** Esc on a running thread: stop the turn, and give back what was never read.
+ *
+ * An abort leaves Pi's queued prompts for the next turn, so they are cleared first
+ * and put back in the composer — the daemon hands their text back, which is the
+ * only place it can be had from. A thread with no process refuses both, and that is
+ * the same as having nothing to stop. */
+function stopRun() {
+  const id = activeThreadId();
+  const daemon = commands;
+  if (id === null || daemon === null) return;
+  void daemon
+    .clearQueue(id)
+    .then((answer) => {
+      if (answer.cleared.length > 0 && draft().trim() === "") draft.set(answer.cleared.join("\n\n"));
+      editingQueueRow.set(null);
+    })
+    .catch((error: unknown) => reportFailure("pi.clearQueue", error))
+    .then(() => daemon.abort(id))
+    .catch((error: unknown) => reportFailure("pi.abort", error));
 }
 
-/* Pi has no RPC for one queued message, so every change to the queue is sent as
- * `clear_queue` and then re-sent in full. The rewrite waits for Pi's answer,
- * which is the only ordering that cannot race with the clear. Two phases, because
- * Pi snapshots an emptied queue before the re-sends land: the answer to the clear
- * releases the re-sends, and only a snapshot after them can finish the rewrite. */
-let queueRewrite: { next: QueueRewrite; after: (() => void) | null; resent: boolean } | null = null;
-let queueRewriteTimer: number | null = null;
+/* Pi has no RPC for one queued message, so a queue change is still a whole
+ * replacement, and the daemon does the clear-and-re-send in order. What is no
+ * longer the client's problem is the waiting: the daemon answers with the queue it
+ * ended up holding, so there is no mirror to watch for agreement and no two-phase
+ * rewrite to time out. `queueBusy` only keeps two edits from being sent at once.
+ *
+ * The revision the replacement is guarded by is the one the projection read, which
+ * is what lets another window change the same queue: a stale edit is refused with
+ * the queue that won, rather than applied over it. */
 
-/** Ask Pi for a new queue. False when another change is still in flight, which
- * is why the caller keeps its own state until this is accepted. */
-function rewriteQueue(next: QueueRewrite, after: (() => void) | null = null): boolean {
-  if (queueRewrite !== null) return false;
+/** Asks the daemon for a new queue. False when another change is still in flight. */
+function rewriteQueue(
+  next: { steering: string[]; followUp: string[] },
+  after: (() => void) | null = null,
+): boolean {
+  const id = activeThreadId();
+  const daemon = commands;
+  if (id === null || daemon === null || queueBusy()) return false;
   queueBusy.set(true);
-  queueRewrite = { next, after, resent: false };
-  /* Pi answers every re-send with a `queue_update`, so a rewrite normally lands
-   * on its own. If it never does, let the buttons move again rather than freeze. */
-  queueRewriteTimer = setTimeout(() => {
-    if (queueRewrite !== null && queueRewrite.next === next) finishQueueRewrite();
-  }, 5000);
-  const error = pi.clearQueue();
-  if (error) {
-    finishQueueRewrite();
-    connectionError.set(error);
-    return false;
-  }
+  void daemon
+    .replaceQueue(id, next.steering, next.followUp, projectedQueueRevision(id))
+    .then(() => {
+      if (after !== null) after();
+    })
+    .catch((error: unknown) => reportFailure("threads.replaceQueue", error))
+    .then(() => queueBusy.set(false));
   return true;
-}
-
-/** A queue change is over: either Pi's snapshot agrees, or it refused. */
-function finishQueueRewrite() {
-  queueRewrite = null;
-  if (queueRewriteTimer !== null) {
-    clearTimeout(queueRewriteTimer);
-    queueRewriteTimer = null;
-  }
-  queueBusy.set(false);
 }
 
 /** T3 Code's "Remove from queue": the prompt is gone, the run keeps going. */
@@ -1217,14 +1045,20 @@ function removeQueued(row: QueuedPrompt) {
   rewriteQueue(withoutQueued(queue(), row));
 }
 
-/** T3 Code's "Edit queued message": out of the queue and into the composer. */
+/** T3 Code's "Edit queued message": out of the queue and into the composer.
+ *
+ * The text leaves the composer's owner only once the daemon has taken it out of
+ * Pi's queue; a refusal leaves both where they were. */
 function beginQueueEdit(row: QueuedPrompt) {
   if (queueBusy() || editingQueueRow() !== null) return;
   const removed = editQueued(queue(), row);
-  if (!rewriteQueue(removed.rewrite)) return;
-  editingQueueRow.set(row);
-  draft.set(removed.text);
-  historyIndex.set(null);
+  if (!rewriteQueue(removed.rewrite, () => {
+    editingQueueRow.set(row);
+    draft.set(removed.text);
+    historyIndex.set(null);
+  })) {
+    return;
+  }
 }
 
 /** Cancel the edit: the text goes back into the queue it came from. */
@@ -1238,83 +1072,139 @@ function cancelQueueEdit() {
 }
 
 /** T3 Code's "Send now": pull the row out of the queue and deliver it into the
- * running turn, or start a turn with it once Pi has settled. */
+ * running turn, or start a turn with it once the run has settled.
+ *
+ * While a run is going the daemon does this in one command: it knows the queue
+ * item's id, and it re-sends the rest with the intent each one keeps, so the row
+ * that leaves is marked as promoted rather than as the queue it came from. */
 function sendQueuedNow(row: QueuedPrompt) {
   if (queueBusy()) return;
+  const id = activeThreadId();
+  const daemon = commands;
+  if (id === null || daemon === null) return;
+  if (busy()) {
+    queueBusy.set(true);
+    void daemon
+      .queueSteer(id, row.id)
+      .catch((error: unknown) => reportFailure("pi.queueSteer", error))
+      .then(() => queueBusy.set(false));
+    return;
+  }
   const promoted = promoteQueued(queue(), row);
-  rewriteQueue(promoted.rewrite, () => {
-    if (busy()) {
-      const error = pi.steer(promoted.text);
-      if (error) connectionError.set(error);
-      else {
-        /* It left the queue to steer: re-tag it, so the transcript marks the row
-         * T3 Code's `promoted_queued_to_steer` and not the queue it came from. */
-        const dropped = takeSentPromptIntent(pendingIntents(), promoted.text);
-        pendingIntents.set(dropped.rest);
-        rememberSentPrompt(promoted.text, "promoted_queued_to_steer");
-      }
-      return;
-    }
-    sendMessage(promoted.text);
-  });
+  rewriteQueue(promoted.rewrite, () => sendMessage(promoted.text, id));
 }
 
-/** Pi's queues belong to one session, so another thread starts with none. */
-function forgetQueue() {
-  finishQueueRewrite();
-  pendingLocalUserMessages = 0;
-  pendingIntents.set([]);
-  queue.set([]);
-  editingQueueRow.set(null);
-  queueExpanded.set(false);
+/** The text typed into Pi's `input` / `editor` question, and the question it was
+ * typed for. The id is what says whether the text still applies: a new question
+ * starts with nothing typed, and an answer already sent is not kept around to be
+ * sent again. */
+const dialogAnswer = signal("");
+const dialogAnswerFor = signal<string | null>(null);
+/** An answer is on its way to the daemon. The question leaves the row when the
+ * daemon takes it, so this only covers the stretch before that. */
+const dialogBusy = signal(false);
+
+/** The question the thread on screen is blocked on, `null` when it is not blocked.
+ * The runtime row owns it, so there is nothing here to clear: answering it, Pi
+ * resolving its own timeout, and the process dying all take it away. */
+const pendingDialog = computed(() => currentShell()?.pendingRuntimeRequest ?? null);
+
+/** Answers the question Pi is blocked on, and lets the runtime row say it is gone.
+ *
+ * The daemon refuses an answer for a question it no longer holds — another window
+ * got there first, or Pi's own timeout passed and it decided alone. Both are
+ * answers rather than faults, and the daemon's words say which; the card goes away
+ * either way, because the row says the question is gone. */
+function answerDialog(answer: { cancelled?: boolean; confirmed?: boolean; value?: string }) {
+  const id = activeThreadId();
+  const question = pendingDialog();
+  const daemon = commands;
+  if (id === null || question === null || daemon === null || dialogBusy()) return;
+  dialogBusy.set(true);
+  dialogAnswerFor.set(question.id);
+  void daemon
+    .answerDialog(id, question.id, answer)
+    .catch((error: unknown) => reportFailure("pi.answerDialog", error))
+    .then(() => dialogBusy.set(false));
+}
+
+/* The connection's one start path.
+ *
+ * The daemon is found or started by the bootstrap, which is the only part that may
+ * wait for a process: `ensure` can take seconds on a cold start, and it is a
+ * promise so the window keeps drawing. The project is registered before the socket
+ * opens, because a thread's process starts in its project's checkout and the daemon
+ * has to know this checkout's path to answer that at all — the script side has no
+ * other way to name it.
+ *
+ * One shell subscription carries the sidebar; the thread on screen gets its own.
+ * Nothing here polls: the daemon pushes whole entities, and the projection replaces
+ * its rows as they arrive. */
+async function connect(): Promise<void> {
+  const paths = JSON.parse(bootstrap.paths()) as { workingDirectory?: string };
+  const directory = paths.workingDirectory ?? "";
+  homeDirectory.set(directory);
+
+  const ensured = JSON.parse(await bootstrap.ensure()) as { ok?: boolean; message?: string };
+  if (!ensured.ok) {
+    connection.set("disconnected");
+    connectionError.set(ensured.message ?? "The daemon could not be started.");
+    return;
+  }
+
+  const daemon = new DaemonClient({
+    ticket: () => ticketFromBootstrap(bootstrap),
+    onSnapshot: (snapshot) => {
+      applySnapshot(snapshot);
+      /* A window shows one thread, so the first snapshot of the rows decides which
+       * one — the top of the list, which is the thread most recently worth looking
+       * at. A daemon with no threads leaves the composer on its empty lane. */
+      if (activeThreadId() === null) {
+        const first = projectedThreadIds()[0];
+        if (first !== undefined) openThread(first);
+      }
+      probeWorkspace();
+    },
+    onEvent: (event) => applyEvent(event),
+    onState: (state, detail) => {
+      connection.set(connectionOf(state));
+      /* The daemon's words about a socket that went down are the useful ones; a
+       * reconnect in progress is not an error to show over the transcript. */
+      if (state === "down") connectionError.set(detail);
+    },
+    onResync: (_subscriptionId, reason) => {
+      connectionError.set(`The daemon asked for a fresh snapshot (${reason}).`);
+    },
+  });
+  client = daemon;
+  commands = new DaemonCommands(daemon);
+
+  if (directory !== "") {
+    await daemon.request("projects.register", { path: directory }).catch(() => undefined);
+  }
+  await daemon.start();
+  await daemon.subscribe(SHELL_SUBSCRIPTION, { kind: "shell", projectId: null });
 }
 
 function App() {
-  /* Snapshot first, then the log's events after the snapshot's cursor. */
-  void loadStore().then(() => {
-    applyAutoSettle(Date.now());
-  });
-
-  const startupError = pi.start();
-  if (startupError) {
+  void connect().catch((error: unknown) => {
     connection.set("disconnected");
-    connectionError.set(startupError);
-  }
-  homeDirectory.set(pi.directory);
-  probeWorkspace();
+    connectionError.set(error instanceof Error ? error.message : String(error));
+  });
 
   const ticker = setInterval(() => {
     now.set(Date.now());
     const day = dayStartMs(Date.now());
     if (day !== transcriptDay()) transcriptDay.set(day);
   }, 1000);
-  const poller = setInterval(() => {
-    const raw = pi.poll();
-    try {
-      const events = JSON.parse(raw) as RpcEvent[];
-      for (const event of events) {
-        /* A restarted process can still have its exit in flight: an event from
-         * another generation must not reach the log or the projection. */
-        if (event.epoch !== undefined && event.epoch !== pi.epoch) continue;
-        ingest(pi.epoch, event);
-        handlePiEvent(event);
-      }
-    } catch {
-      connectionError.set("Could not read an event from Pi.");
-    }
-    /* Worktree setup runs off the UI thread and reports whole snapshots. */
-    try {
-      const rows = JSON.parse(workspace.poll()) as Array<Record<string, unknown>>;
-      for (const event of rows) handleWorkspaceEvent(event);
-    } catch {
-      connectionError.set("Could not read an event from the workspace.");
-    }
-  }, 60);
   cleanup(() => {
-    clearInterval(poller);
     clearInterval(ticker);
-    pi.shutdown();
-    void flushStore();
+    const daemon = client;
+    client = null;
+    commands = null;
+    /* The daemon outlives the window — another window may have it open — so this
+     * closes our socket and nothing else. */
+    if (daemon !== null) void daemon.stop();
   });
 
   keymap.bind("mod+b", toggleSidebar);
@@ -1324,7 +1214,7 @@ function App() {
    * holding a recalled prompt. Otherwise the caret keeps moving normally. */
   effect(() => {
     const id = activeThreadId();
-    const entries = promptHistoryEntries(id === null ? [] : messagesOf(id));
+    const entries = promptHistoryEntries(id === null ? [] : projectedMessages(id));
     if (entries.length === 0) return;
     const recalled = historyIndex() !== null;
     if (!recalled && draft().trim() !== "") return;
@@ -1355,7 +1245,13 @@ function App() {
       cancelQueueEdit();
       return;
     }
-    if (busy()) stopPi();
+    /* A question Pi asked is the first thing Esc leaves: the run is waiting on it,
+     * so there is nothing else to interrupt. Esc is Pi's own "cancelled". */
+    if (pendingDialog() !== null) {
+      answerDialog({ cancelled: true });
+      return;
+    }
+    if (busy()) stopRun();
   }, { when: "always" });
 
   /* T3 Code's `thread.steerQueuedMessage` and `thread.editQueuedMessage`. */
@@ -1459,8 +1355,8 @@ function App() {
       <If when={modelMenuOpen()}>
         <ModelPicker
           anchor={modelControl}
-          current={activeShell()?.model ?? null}
-          currentLevel={activeShell()?.thinkingLevel ?? null}
+          current={currentShell()?.model ?? null}
+          currentLevel={currentShell()?.thinkingLevel ?? null}
           onPickModel={pickModel}
           onPickLevel={pickThinkingLevel}
           onClose={() => modelMenuOpen.set(false)}
@@ -1474,11 +1370,11 @@ function Sidebar() {
   const query = () => search().trim().toLowerCase();
   const matches = (shell: ThreadShell) =>
     query() === "" || `${shell.project} ${shell.title}`.toLowerCase().includes(query());
-  const working = () => workingThreads(now()).filter(matches);
-  const idle = () => activeThreads(now()).filter(matches);
-  const settled = () => settledThreads();
+  const working = () => projectedWorking(now()).filter(matches);
+  const idle = () => projectedActive(now()).filter(matches);
+  const settled = () => projectedSettled();
   const settledListed = () => settled().listed.filter(matches);
-  const active = () => activeShell();
+  const active = () => currentShell();
   /** A collapsed shelf still shows the thread you are looking at. */
   const routeRow = (shells: ThreadShell[]) => shells.filter((shell) => shell.id === activeThreadId());
   const workingRows = () => (workingShelfOpen() ? working() : routeRow(working()));
@@ -1558,7 +1454,7 @@ function Sidebar() {
               </Text>
             </If>
           </If>
-          <If when={threadsLoaded() && working().length === 0 && idle().length === 0 && settled().listed.length === 0}>
+          <If when={connection() === "ready" && projectedThreadIds().length === 0}>
             <Text style={{ color: "#6c6c72", fontSize: 13, paddingHorizontal: 10, paddingTop: 14, lineHeight: 20 }}>
               No threads yet. Send a prompt to start one.
             </Text>
@@ -1627,7 +1523,7 @@ function TopBar() {
         <View
           testID="header-project"
           onPress={startNewThread}
-          tooltip={`New thread in ${activeShell()?.project ?? projectName}`}
+          tooltip={`New thread in ${currentShell()?.project ?? projectName}`}
           class="flex-row items-center"
           style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}
         >
@@ -1635,16 +1531,16 @@ function TopBar() {
           <Text
             style={{ color: "#a3a3a3", fontSize: 14, fontWeight: "500", maxWidth: 160, numberOfLines: 1 }}
           >
-            {activeShell()?.project ?? projectName}
+            {currentShell()?.project ?? projectName}
           </Text>
         </View>
         <Text style={{ color: "#a3a3a3", fontSize: 14, flexShrink: 0 }}>/</Text>
         <View
           testID="thread-title"
-          tooltip={activeShell()?.title ?? "New thread"}
+          tooltip={currentShell()?.title ?? "New thread"}
           onPress={(event) => {
             /* A draft has no thread to act on: only a thread has a menu. */
-            if (activeShell() === null) return;
+            if (currentShell() === null) return;
             /* A double click renames; a single one opens the menu, but only once
              * the rename interval has passed without a second click. */
             if (event.clickCount >= 2) {
@@ -1663,7 +1559,7 @@ function TopBar() {
             <Text
               style={{ color: "#ededed", fontSize: 14, fontWeight: "500", flexShrink: 1, numberOfLines: 1 }}
             >
-              {activeShell()?.title ?? "New thread"}
+              {currentShell()?.title ?? "New thread"}
             </Text>
           </If>
           <If when={editing() !== null}>
@@ -1692,7 +1588,7 @@ function TopBar() {
               }}
             />
           </If>
-          <If when={editing() === null && titleHover() && activeShell() !== null}>
+          <If when={editing() === null && titleHover() && currentShell() !== null}>
             {/* T3 Code's chevron opens the menu at once, skipping the rename delay. */}
             <View
               testID="thread-title-menu"
@@ -1751,7 +1647,7 @@ function TopBar() {
  * card's own glass. The frame that holds it to the canvas's right edge is the
  * caller's. */
 function ThreadDetailsCard() {
-  const shell = () => activeShell();
+  const shell = () => currentShell();
   const checkout = () => {
     const s = shell();
     if (s === null) return "";
@@ -2234,11 +2130,11 @@ function WorkingRow() {
  * before there is anything to say. */
 function ThinkingRow() {
   return (
-    <If when={thinkingActive()}>
+    <If when={thinkingNow()}>
       <View style={{ width: "100%", paddingBottom: WORK_BLOCK_GAP }}>
         <WorkLine
           icon={brainIcon}
-          label={liveThoughtLine(liveThought()) || "Thinking"}
+          label={liveThoughtLine(liveRow()?.thought ?? "") || "Thinking"}
           testId="thinking-row"
           at={null}
           rowId="thinking"
@@ -2775,6 +2671,9 @@ function Composer() {
 
   return (
     <View class="w-full" style={{ width: "100%" }}>
+      <If when={pendingDialog() !== null}>
+        <RuntimeDialogCard question={pendingDialog()!} />
+      </If>
       <If when={setupCardVisible()}>
         <WorktreeSetupCard />
       </If>
@@ -2851,7 +2750,7 @@ function Composer() {
                 modelControl = node;
               }}
               onPress={openModelPicker}
-              label={activeShell()?.model?.name ?? "Choose model"}
+              label={currentShell()?.model?.name ?? "Choose model"}
               icon={<PiMark size={16} />}
               maxWidth={224}
             />
@@ -2866,7 +2765,7 @@ function Composer() {
           <If when={showStop()}>
             <View
               testID="composer-stop"
-              onPress={stopPi}
+              onPress={stopRun}
               accessibilityLabel="Stop generation"
               class="items-center justify-center"
               hoverStyle={{ backgroundColor: "#df3c3c" }}
@@ -2931,11 +2830,11 @@ function Composer() {
       >
         <WorkspaceControl />
         <Text style={{ color: "#6c6c72", fontSize: 12 }}>
-          {(homeDirectory() || pi.directory).split(/[\\/]/).pop() || "Workspace"}
+          {homeDirectory().split(/[\\/]/).pop() || "Workspace"}
         </Text>
-        <If when={activeShell() !== null && (activeShell()!.branch !== null || activeShell()!.worktreePath !== null)}>
+        <If when={currentShell() !== null && (currentShell()!.branch !== null || currentShell()!.worktreePath !== null)}>
           <Text style={{ color: "#a1a1a1", fontSize: 12 }}>
-            {`· ${activeShell()!.branch ?? formatWorktreePathForDisplay(activeShell()!.worktreePath!)}`}
+            {`· ${currentShell()!.branch ?? formatWorktreePathForDisplay(currentShell()!.worktreePath!)}`}
           </Text>
         </If>
       </View>
@@ -2954,7 +2853,7 @@ function Composer() {
  * held in a local there would never change again.
  */
 function WorkspaceControl() {
-  const worktreePath = () => activeShell()?.worktreePath ?? null;
+  const worktreePath = () => currentShell()?.worktreePath ?? null;
   const preparing = () => {
     const snapshot = setup();
     return snapshot !== null && snapshot.phase === "running";
@@ -3003,7 +2902,7 @@ function WorkspaceControl() {
 /** The workspace menu: T3 Code's `Workspace` group, plus where a checkout starts from. */
 function WorkspaceMenu() {
   const shells = allShells();
-  const shell = activeShell();
+  const shell = currentShell();
   const current = shell?.worktreePath ?? null;
   const previous = resolvePreviousWorktreeSeed(shells, current);
   const chosen = () => (draftEnvMode() === "worktree" ? "✓" : undefined);
@@ -3098,6 +2997,146 @@ const EMPTY_SETUP: SetupSnapshot = {
   error: null,
   sequence: 0,
 };
+
+/* Pi's own question, drawn from the runtime row.
+ *
+ * Pi blocks the turn until something answers: a `confirm` wants yes or no, a
+ * `select` one of its options, an `input` or `editor` some text. Nothing here
+ * decides anything — the answer goes to the daemon, which writes it to the process
+ * that asked and clears the row. The card is therefore only ever as current as the
+ * row: a question answered in another window, or resolved by Pi's own timeout,
+ * disappears from here with it.
+ *
+ * Pi's deadline is shown rather than raced. When it passes, Pi decides on its own
+ * and the daemon refuses a late answer, so the card says what is about to happen.
+ */
+function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
+  const question = () => props.question;
+  /* Read where used: the body runs once, and the question changes per ask. */
+  const typed = () =>
+    dialogAnswerFor() === question().id ? dialogAnswer() : (question().prefill ?? "");
+  const setTyped = (value: string) => {
+    dialogAnswerFor.set(question().id);
+    dialogAnswer.set(value);
+  };
+  const leftMs = () => {
+    const expiresAt = question().expiresAt;
+    if (expiresAt === null) return Number.NaN;
+    const expires = Date.parse(expiresAt);
+    return Number.isFinite(expires) ? expires - now() : Number.NaN;
+  };
+  const needsText = () => question().kind === "input" || question().kind === "editor";
+  return (
+    <View
+      testID="runtime-dialog"
+      class="w-full flex-col rounded-2xl border"
+      style={{
+        width: "100%",
+        marginBottom: 10,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: "rgba(52,107,241,0.35)",
+        backgroundColor: "#101014",
+        paddingHorizontal: 14,
+        paddingTop: 10,
+        paddingBottom: 10,
+      }}
+    >
+      <View class="flex-row items-center justify-between" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+        <Text style={{ color: "#ededed", fontSize: 13, fontWeight: "500" }}>
+          {question().title ?? "Pi is asking"}
+        </Text>
+        <If when={Number.isFinite(leftMs())}>
+          <Text style={{ color: "#6c6c72", fontSize: 12 }}>{`answering itself in ${Math.max(0, Math.ceil(leftMs() / 1000))}s`}</Text>
+        </If>
+      </View>
+      <If when={question().message !== null}>
+        <Text style={{ color: "#a1a1a1", fontSize: 13, lineHeight: 19, paddingTop: 4 }}>{question().message}</Text>
+      </If>
+      <If when={needsText()}>
+        <Input
+          testID="runtime-dialog-answer"
+          value={typed()}
+          onChange={(event) => setTyped(event.value)}
+          onSubmit={() => answerDialog({ value: typed() })}
+          placeholder={question().placeholder ?? ""}
+          multiline={question().kind === "editor"}
+          submitBehavior="submit"
+          style={{
+            width: "100%",
+            minHeight: question().kind === "editor" ? 72 : 30,
+            marginTop: 8,
+            marginBottom: 4,
+            color: "#ededed",
+            caretColor: "#346bf1",
+            fontSize: 14,
+            lineHeight: 20,
+            backgroundColor: "transparent",
+            borderWidth: 0,
+            padding: 0,
+          }}
+        />
+      </If>
+      <View class="flex-col" style={{ paddingTop: 6, gap: 4 }}>
+        <Each of={question().options} key={(option) => option}>
+          {(option) => (
+            <DialogAction
+              label={option()}
+              primary
+              disabled={() => dialogBusy()}
+              onPress={() => answerDialog({ value: option() })}
+            />
+          )}
+        </Each>
+      </View>
+      <View class="flex-row items-center justify-end" style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6, paddingTop: 8 }}>
+        <DialogAction label="Cancel" disabled={() => dialogBusy()} onPress={() => answerDialog({ cancelled: true })} />
+        <If when={question().kind === "confirm"}>
+          <DialogAction label="Confirm" primary disabled={() => dialogBusy()} onPress={() => answerDialog({ confirmed: true })} />
+        </If>
+        <If when={needsText()}>
+          <DialogAction label="Answer" primary disabled={() => dialogBusy()} onPress={() => answerDialog({ value: typed() })} />
+        </If>
+      </View>
+    </View>
+  );
+}
+
+/** One answer to Pi's question: a `size="xs"` ghost, or the filled one for the
+ * answer the question is really asking for. */
+function DialogAction(props: {
+  label: string;
+  primary?: boolean;
+  disabled: () => boolean;
+  onPress: () => void;
+}) {
+  const off = () => props.disabled();
+  return (
+    <View
+      testID={`runtime-dialog-${props.label.toLowerCase()}`}
+      onPress={props.onPress}
+      accessibilityLabel={props.label}
+      class="flex-row items-center"
+      hoverStyle={{ backgroundColor: props.primary ? "#2f60d9" : "rgba(255,255,255,0.06)" }}
+      style={{
+        height: 28,
+        flexShrink: 0,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 4,
+        paddingHorizontal: 10,
+        borderRadius: 8,
+        backgroundColor: props.primary && !off() ? "#346bf1" : "transparent",
+        borderWidth: props.primary ? 0 : 1,
+        borderColor: "rgba(255,255,255,0.08)",
+      }}
+    >
+      <Text style={{ color: off() ? "#5c5c62" : props.primary ? "#ffffff" : "#a1a1a1", fontSize: 13 }}>
+        {props.label}
+      </Text>
+    </View>
+  );
+}
 
 function WorktreeSetupCard() {
   /* Read where used: the body runs once, and the snapshot changes per stage. */
