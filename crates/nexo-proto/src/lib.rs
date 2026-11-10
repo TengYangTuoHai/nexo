@@ -75,6 +75,15 @@ pub const TICKET_TTL_SECONDS: u64 = 30;
 /// which side wrote the row first.
 pub const DEFAULT_PROJECT_ID: &str = "nexo";
 
+/// Days of inactivity after which the daemon settles a thread by itself.
+///
+/// The sidebar is a to-do list: a thread nobody has touched is not something they
+/// are working on. Only the daemon runs this check — a thread has to settle the
+/// same whether or not a window is looking at it, and two windows must not
+/// disagree about what is on the shelf — but a client that filters or explains the
+/// shelf reads the same threshold.
+pub const AUTO_SETTLE_AFTER_DAYS: i64 = 3;
+
 pub mod entities;
 pub mod envelope;
 pub mod export;

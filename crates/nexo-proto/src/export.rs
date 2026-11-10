@@ -238,9 +238,10 @@ pub fn typescript_types() -> String {
         .join("\n");
 
     format!(
-        "{HEADER}\n\n{JSON_VALUE}\n\n{}\n\n/** Every method protocol 1 accepts, as the wire spells it. Which payload a\n * method takes is the daemon's business; a client asks and reads the answer. */\nexport type Method =\n{method_union};\n\n/** The project a thread belongs to when nobody named one. Both sides read\n * this: it decides which project a row is grouped under, so it cannot be a\n * default each side invents. */\nexport const DEFAULT_PROJECT_ID = \"{}\";\n",
+        "{HEADER}\n\n{JSON_VALUE}\n\n{}\n\n/** Every method protocol 1 accepts, as the wire spells it. Which payload a\n * method takes is the daemon's business; a client asks and reads the answer. */\nexport type Method =\n{method_union};\n\n/** The project a thread belongs to when nobody named one. Both sides read\n * this: it decides which project a row is grouped under, so it cannot be a\n * default each side invents. */\nexport const DEFAULT_PROJECT_ID = \"{}\";\n\n/** Days of inactivity after which the daemon settles a thread by itself. A\n * client reads it to explain the shelf; only the daemon acts on it. */\nexport const AUTO_SETTLE_AFTER_DAYS = {} as const;\n",
         declarations.join("\n\n"),
         crate::DEFAULT_PROJECT_ID,
+        crate::AUTO_SETTLE_AFTER_DAYS,
     )
 }
 

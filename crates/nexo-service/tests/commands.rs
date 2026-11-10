@@ -29,6 +29,10 @@ struct Harness {
     folder: Option<JoinHandle<()>>,
     workspace: PathBuf,
     thread_id: Option<String>,
+    /// The clock the service reads, so a test can be four days old on purpose.
+    /// `None` for a reattached harness, which reads the machine's clock the way a
+    /// real daemon does.
+    clock: Option<Arc<AtomicI64>>,
 }
 
 impl Harness {
@@ -66,8 +70,9 @@ impl Harness {
         });
         let manager = RuntimeManager::new(environment, limit);
         let clock = Arc::new(AtomicI64::new(START));
+        let ticking = Arc::clone(&clock);
         let mut service = Service::new(Arc::clone(&store), manager).with_clock(Arc::new(move || {
-            clock.fetch_add(1, Ordering::SeqCst)
+            ticking.fetch_add(1, Ordering::SeqCst)
         }));
         if let Some(timeout) = request_timeout {
             service = service.with_request_timeout(timeout);
@@ -79,7 +84,17 @@ impl Harness {
             folder: None,
             workspace,
             thread_id: None,
+            clock: Some(clock),
         }
+    }
+
+    /// Moves the service's clock forward, for rules about how long something has
+    /// been idle.
+    fn advance(&self, millis: i64) {
+        let Some(clock) = self.clock.as_ref() else {
+            panic!("this harness reads the machine's clock");
+        };
+        clock.fetch_add(millis, Ordering::SeqCst);
     }
 
     fn request(&self, command_id: &str, method: Method, payload: Value) -> Response {
@@ -679,6 +694,7 @@ impl Harness {
             folder: None,
             workspace: scratch.join("checkout"),
             thread_id: None,
+            clock: None,
         }
     }
 }
@@ -1230,6 +1246,53 @@ fn clearing_a_queue_hands_back_the_prompts_it_removed() {
             .is_some_and(|queue| queue.steering.is_empty() && queue.follow_up.is_empty())),
         "the queue was never emptied"
     );
+}
+
+/* ------------------------------------------------------------ auto-settle ---- */
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+#[test]
+fn settling_idle_threads_writes_the_row_and_says_so() {
+    // The rule itself is the projection's; what this checks is that running it
+    // commits like any other change: the row in the store carries the timestamp,
+    // and the log carries the event a subscriber needs.
+    let mut harness = Harness::new("autosettle");
+    let thread_id = harness.open_thread("Idle");
+    harness.advance((nexo_proto::AUTO_SETTLE_AFTER_DAYS + 1) * DAY_MS);
+
+    let settled = harness.service.auto_settle().expect("sweep");
+    assert_eq!(settled, 1);
+    let row = harness
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("the thread");
+    assert!(row.settled_at_ms.is_some(), "the row says it is settled");
+
+    // A second sweep has nothing to do, and says nothing: re-publishing rows would
+    // make every client redraw a sidebar that had not changed.
+    assert_eq!(harness.service.auto_settle().expect("second sweep"), 0);
+}
+
+#[test]
+fn a_thread_touched_recently_is_not_settled() {
+    let mut harness = Harness::new("autosettle2");
+    let thread_id = harness.open_thread("Busy");
+    harness.request(
+        "cmd-prompt",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "still mine", "intent": "turnStart" }),
+    );
+    harness.advance(nexo_proto::AUTO_SETTLE_AFTER_DAYS * DAY_MS);
+
+    assert_eq!(harness.service.auto_settle().expect("sweep"), 0);
+    let row = harness
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("the thread");
+    assert_eq!(row.settled_at_ms, None);
 }
 
 /* --------------------------------------------------------- replace queue ---- */

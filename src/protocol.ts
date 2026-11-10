@@ -734,3 +734,7 @@ export type Method =
  * this: it decides which project a row is grouped under, so it cannot be a
  * default each side invents. */
 export const DEFAULT_PROJECT_ID = "nexo";
+
+/** Days of inactivity after which the daemon settles a thread by itself. A
+ * client reads it to explain the shelf; only the daemon acts on it. */
+export const AUTO_SETTLE_AFTER_DAYS = 3 as const;

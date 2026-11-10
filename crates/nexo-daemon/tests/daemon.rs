@@ -853,8 +853,8 @@ fn a_restarted_daemon_answers_readiness_and_keeps_the_store() {
     assert_eq!(restarted.store.store_id(), store_id, "the same store");
     assert_eq!(
         restarted.store.newest_seq().expect("newest").get(),
-        4,
-        "the history survived the restart"
+        5,
+        "the history survived the restart, plus the sweep that settled the stale thread"
     );
     let live = serve::probe(&state_dir).expect("readiness");
     assert_eq!(live["daemonInstanceId"], restarted.instance_id);
@@ -862,7 +862,113 @@ fn a_restarted_daemon_answers_readiness_and_keeps_the_store() {
     let _ = std::fs::remove_dir_all(&state_dir);
 }
 
+/* ------------------------------------------------------------- auto-settle ---- */
+
+#[test]
+fn a_thread_left_stale_settles_when_the_daemon_starts() {
+    // The case a GUI cannot cover: the daemon was down for a week, so no window
+    // ever ran a sweep. The thread has to be on the shelf before anyone looks,
+    // which is why the sweep runs at startup rather than only on a timer.
+    let harness = Harness::new("stale-sweep");
+    let stale_at = instance_now() - (nexo_proto::AUTO_SETTLE_AFTER_DAYS + 2) * DAY_MS;
+    harness.store()
+        .append(Append::new(
+            "t-old",
+            stale_at,
+            vec![EventBody::ThreadUpsert {
+                thread: Box::new(shell_at("t-old", "From last week", stale_at)),
+            }],
+        ))
+        .expect("open the stale thread");
+    let (daemon, state_dir) = harness.release_scratch();
+    let pi = fake_pi_path(&state_dir);
+    daemon.shutdown();
+
+    let mut config = Config::new(&state_dir);
+    config.pi_binary = Some(pi);
+    config.probe_login_shell = false;
+    let restarted = serve::start(config).expect("restart");
+
+    let row = restarted
+        .store
+        .thread("t-old")
+        .expect("store")
+        .expect("the thread is still there");
+    assert!(
+        row.settled_at_ms.is_some(),
+        "a thread idle for days settles without being asked"
+    );
+
+    // A subscriber sees the settled row, not the one from before the sweep: the
+    // settle is an ordinary committed event, so the snapshot carries it.
+    let snapshot = restarted.store.snapshot("s-1", &Scope::Thread { thread_id: "t-old".to_owned() }).expect("snapshot");
+    assert_eq!(snapshot.through_seq.get(), 2, "the row and the settle");
+    restarted.shutdown();
+    let _ = std::fs::remove_dir_all(&state_dir);
+}
+
+#[test]
+fn a_thread_that_is_not_stale_is_left_alone_by_the_startup_sweep() {
+    // The same daemon, a thread touched a moment ago: settling it would move work
+    // off the sidebar that the person is still looking at.
+    let harness = Harness::new("fresh-sweep");
+    let touched = instance_now() - 60_000;
+    harness.store()
+        .append(Append::new(
+            "t-1",
+            touched,
+            vec![EventBody::ThreadUpsert {
+                thread: Box::new(shell_at("t-1", "Touched a minute ago", touched)),
+            }],
+        ))
+        .expect("open the thread row");
+    let (daemon, state_dir) = harness.release_scratch();
+    let pi = fake_pi_path(&state_dir);
+    daemon.shutdown();
+
+    let mut config = Config::new(&state_dir);
+    config.pi_binary = Some(pi);
+    config.probe_login_shell = false;
+    let restarted = serve::start(config).expect("restart");
+    let row = restarted.store.thread("t-1").expect("store").expect("the thread");
+    assert_eq!(row.settled_at_ms, None, "a thread with recent activity stays");
+    assert_eq!(
+        restarted.store.newest_seq().expect("newest").get(),
+        1,
+        "the sweep wrote nothing"
+    );
+    restarted.shutdown();
+    let _ = std::fs::remove_dir_all(&state_dir);
+}
+
 /* ---------------------------------------------------------------- helpers ---- */
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+fn instance_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock")
+        .as_millis() as i64
+}
+
+/// A row whose whole history is `at_ms`, so the sweep's cutoff decides its fate.
+fn shell_at(thread_id: &str, title: &str, at_ms: i64) -> nexo_proto::entities::ThreadShell {
+    let mut row = shell(thread_id, title);
+    row.created_at_ms = at_ms;
+    row.updated_at_ms = at_ms;
+    row
+}
+
+/// The fake Pi a harness installed, as a path that outlives the harness.
+///
+/// The scratch directory is also the state directory, so the program the daemon
+/// was told to run is still there after the harness has been released; a restart
+/// has to be pointed at the same one, because a real Pi would make the test
+/// depend on the machine it runs on.
+fn fake_pi_path(state_dir: &Path) -> String {
+    state_dir.join("pi").to_string_lossy().into_owned()
+}
 
 fn request(
     client: &mut Client,

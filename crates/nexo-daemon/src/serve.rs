@@ -101,6 +101,9 @@ pub struct Daemon {
     /// Held so the lock outlives `start`; the guard thread watches it.
     _lock: Arc<std::fs::File>,
     lock_guard: JoinHandle<()>,
+    /// The thread that settles idle threads, and the way to tell it to stop.
+    idle_sweep: JoinHandle<()>,
+    stop_sweep: std::sync::mpsc::Sender<()>,
     state_dir: PathBuf,
 }
 
@@ -116,6 +119,10 @@ impl Daemon {
 
     pub fn shutdown(self) {
         self.stopping.store(true, Ordering::SeqCst);
+        // The sweep sleeps between passes, so it is asked to stop rather than left
+        // to notice: joining it first keeps shutdown from waiting out the interval.
+        let _ = self.stop_sweep.send(());
+        let _ = self.idle_sweep.join();
         let _ = self.lock_guard.join();
         // The accept loop blocks in `accept`; a connection is what wakes it, and
         // the loop closes that connection without handling it.
@@ -157,6 +164,15 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
         .hydrate()
         .and_then(|_| service.recover())
         .map_err(|error| StartError::Store(error.to_string()))?;
+
+    // Idle threads settle whether or not a window is open, so the sweep belongs to
+    // the daemon. Once now, because a thread can have gone stale while no daemon
+    // was running, and then on a timer.
+    if let Err(error) = service.auto_settle() {
+        log(&format!("auto-settle at startup: {error}"));
+    }
+    let (stop_sweep, sweep_stop) = std::sync::mpsc::channel();
+    let idle_sweep = spawn_idle_sweep(Arc::clone(&service), sweep_stop);
 
     let hub = Arc::new(Hub::new(store.store_id()));
     // The store hands every commit here. This is the only path from a commit to a
@@ -230,6 +246,8 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
             endpoint,
             Arc::clone(&stopping),
         ),
+        idle_sweep,
+        stop_sweep,
         state_dir,
     })
 }
@@ -244,6 +262,31 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
 /// Half a second is short enough that the overlap window is smaller than the time
 /// it takes a GUI to reconnect, and cheap enough to run forever.
 const LOCK_CHECK: Duration = Duration::from_millis(500);
+
+/// How often the daemon re-runs the idle sweep.
+///
+/// The threshold it enforces is days, so a minute is far finer than the rule needs;
+/// it is short enough that a person who leaves a window open sees a thread settle
+/// soon after it crosses the line, and rare enough that scanning every thread costs
+/// nothing worth measuring.
+const IDLE_SWEEP: Duration = Duration::from_secs(60);
+
+fn spawn_idle_sweep(service: Arc<Service>, stop: std::sync::mpsc::Receiver<()>) -> JoinHandle<()> {
+    thread::spawn(move || loop {
+        // `recv_timeout` is both the wait and the exit: a value means shutdown was
+        // asked for, and a timeout means it is time to look again. Sleeping instead
+        // would sit out the whole interval after `shutdown` had already begun.
+        match stop.recv_timeout(IDLE_SWEEP) {
+            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if let Err(error) = service.auto_settle() {
+            // A store problem is worth saying out loud, and the next pass tries
+            // again; nothing about a sweep is worth stopping a daemon for.
+            log(&format!("auto-settle: {error}"));
+        }
+    })
+}
 
 fn spawn_lock_guard(
     lock: Arc<std::fs::File>,

@@ -167,6 +167,40 @@ impl Service {
         Ok(interrupted.len())
     }
 
+    /// Settles the threads that have been idle long enough, in both the projector
+    /// and the store, and returns how many were settled.
+    ///
+    /// The rule lives in the projection ([`Projector::auto_settle`]); this only
+    /// runs it and commits what it produced, one append per thread, so a settle
+    /// lands in the log like any other change and every subscriber sees it. The
+    /// daemon calls it once when it starts, so a thread that went stale while the
+    /// daemon was down still settles, and then on a timer.
+    pub fn auto_settle(&self) -> Result<usize, ServiceError> {
+        let at_ms = self.now();
+        let settled = {
+            let mut projector = self.projector.lock().expect("projector lock");
+            projector
+                .auto_settle(at_ms)
+                .into_iter()
+                .map(|(thread_id, bodies)| {
+                    let counters = projector.counters(&thread_id);
+                    (thread_id, bodies, counters)
+                })
+                .collect::<Vec<_>>()
+        };
+        // The appends happen after the lock is gone: a sweep can cover every
+        // thread the daemon has, and holding the projector across that many writes
+        // would stop Pi records from being folded for the whole sweep.
+        for (thread_id, bodies, counters) in &settled {
+            let mut append = Append::new(thread_id.clone(), at_ms, bodies.clone());
+            if let Some(counters) = counters {
+                append = append.with_counters(*counters);
+            }
+            self.store.append(append)?;
+        }
+        Ok(settled.len())
+    }
+
     /* ------------------------------------------------------------ runtimes ---- */
 
     /// Starts a runtime for a thread if it does not already have one. The record

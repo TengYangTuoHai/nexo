@@ -30,6 +30,7 @@ use nexo_proto::entities::{
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::seq::Seq;
+use nexo_proto::AUTO_SETTLE_AFTER_DAYS;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -43,6 +44,9 @@ pub const OUTPUT_CHARS: usize = 2_000;
 pub const THOUGHT_CHARS: usize = 4_000;
 /// How much of a message the sidebar row previews.
 pub const PREVIEW_CHARS: usize = 200;
+/// One day, for the thresholds that are stated in days.
+const MILLIS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
+
 /// How many locally-sent prompts are remembered for echo suppression. A prompt
 /// that never echoes (dropped from the queue) leaves one stranded, so the list is
 /// kept short rather than exhaustive.
@@ -181,14 +185,22 @@ impl Projector {
         Some(row)
     }
 
-    /// Threads in the order they were opened.
     /// Loads a thread the store already has, so a restarted daemon folds into the
     /// rows it wrote before rather than minting ids that collide with them.
     ///
     /// The counters are the part that matters: ids come from them, and a thread
     /// reloaded with counters at zero would mint `{thread}-m1` again.
+    ///
+    /// The order is the other part. Everything that walks the daemon's threads —
+    /// recovering runs a previous process left open, settling threads that have gone
+    /// idle — reads [`Projector::ids`], so a thread that was loaded without one is a
+    /// thread those sweeps never see, and a restarted daemon would quietly stop
+    /// looking after the threads this process created.
     pub fn hydrate(&mut self, shell: ThreadShell, counters: IdCounters) {
         let thread_id = shell.id.clone();
+        if !self.threads.contains_key(&thread_id) {
+            self.order.push(thread_id.clone());
+        }
         self.threads.insert(
             thread_id.clone(),
             ThreadState {
@@ -221,6 +233,12 @@ impl Projector {
         );
     }
 
+    /// Threads in the order the daemon learned about them.
+    #[must_use]
+    pub fn ids(&self) -> &[String] {
+        &self.order
+    }
+
     /// How far this thread's minted ids have got, for a caller that persists them.
     #[must_use]
     pub fn counters(&self, thread_id: &str) -> Option<IdCounters> {
@@ -230,10 +248,6 @@ impl Projector {
                 next_message: state.next_message,
                 next_run: state.next_run,
             })
-    }
-
-    pub fn ids(&self) -> &[String] {
-        &self.order
     }
 
     pub fn thread(&self, thread_id: &str) -> Option<&ThreadState> {
@@ -464,6 +478,86 @@ impl Projector {
         }
         out
     }
+
+    /// Settles the threads that have been idle long enough, returning what to
+    /// publish for each.
+    ///
+    /// The sidebar is a to-do list, so a thread nobody has touched for
+    /// [`AUTO_SETTLE_AFTER_DAYS`] days is not something they are working on. This
+    /// is the daemon's decision rather than a window's: a thread has to settle the
+    /// same whether or not someone is looking at it, and two windows that each ran
+    /// their own sweep would put different rows on the shelf.
+    ///
+    /// What is skipped, and why:
+    ///
+    /// * pinned — a pin means "keep this where I can see it";
+    /// * already settled — there is nothing to do;
+    /// * settled once and then brought back — a person put that thread in the list
+    ///   deliberately, and the daemon does not overrule them again;
+    /// * blocked on a dialog — the same reason the sidebar keeps it out of Working;
+    /// * a run that is still open — the thread is doing something, or is blocked
+    ///   waiting for a person to answer, which is the same kind of not-idle. This is
+    ///   the guard that matters: a run that started days ago and is still going has
+    ///   old timestamps, so the activity cutoff alone would settle the row out from
+    ///   under the agent. A dialog cannot outlive an open run, so the run says this
+    ///   on its own.
+    /// * a thread with recent activity, by [`last_activity_ms`]. A run that ended a
+    ///   moment ago is covered by this, because a fold stamps the row at the same
+    ///   instant it stamps the run.
+    ///
+    /// The candidates are collected before anything is written so the rule is read
+    /// once over a stable projection; [`Projector::settle`] stays the only place
+    /// that knows how a row becomes settled.
+    pub fn auto_settle(&mut self, now_ms: i64) -> Vec<(String, Vec<EventBody>)> {
+        let cutoff = now_ms - AUTO_SETTLE_AFTER_DAYS * MILLIS_PER_DAY;
+        let idle: Vec<String> = self
+            .order
+            .iter()
+            .filter(|thread_id| {
+                self.threads
+                    .get(thread_id.as_str())
+                    .is_some_and(|state| is_auto_settle_candidate(state, cutoff))
+            })
+            .cloned()
+            .collect();
+
+        idle.into_iter()
+            .map(|thread_id| {
+                let events = self.settle(&thread_id, now_ms);
+                (thread_id, events)
+            })
+            .filter(|(_, events)| !events.is_empty())
+            .collect()
+    }
+}
+
+/// Whether a thread is due to be settled by itself. See [`Projector::auto_settle`].
+fn is_auto_settle_candidate(state: &ThreadState, cutoff: i64) -> bool {
+    if state.shell.pinned_at_ms.is_some() || state.shell.settled_at_ms.is_some() {
+        return false;
+    }
+    if state.shell.unsettled_at_ms.is_some() {
+        return false;
+    }
+    if state.shell.run.as_ref().is_some_and(|run| run.is_open()) {
+        return false;
+    }
+    last_activity_ms(state) < cutoff
+}
+
+/// When a thread last did something: the row changed, or one of its runs was
+/// requested, started, or finished. The row's own timestamp covers most of it,
+/// because a fold touches it; the run timestamps are read too so the rule does not
+/// depend on every fold remembering to touch the row.
+fn last_activity_ms(state: &ThreadState) -> i64 {
+    let mut at_ms = state.shell.created_at_ms.max(state.shell.updated_at_ms);
+    if let Some(run) = state.shell.run.as_ref() {
+        at_ms = at_ms
+            .max(run.requested_at_ms.unwrap_or(0))
+            .max(run.started_at_ms.unwrap_or(0))
+            .max(run.completed_at_ms.unwrap_or(0));
+    }
+    at_ms
 }
 
 /* ------------------------------------------------------------------ helpers ---- */

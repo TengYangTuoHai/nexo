@@ -216,6 +216,107 @@ fn writing_into_a_settled_thread_opens_it_again() {
     assert!(state.shell.unsettled_at_ms.is_some());
 }
 
+/* ---------------------------------------------------------- auto-settle ---- */
+
+/// A thread whose last activity is `ago` milliseconds before `now`.
+fn days(ago: i64) -> i64 {
+    ago * 24 * 60 * 60 * 1000
+}
+
+#[test]
+fn an_idle_thread_settles_itself_and_a_recent_one_does_not() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(&mut projector, &mut clock, json!({"type": "agent_settled"}));
+
+    // Four days on: the thread that has been touched since then stays, the one
+    // nobody has opened goes to the shelf.
+    let now = clock.0 + days(nexo_proto::AUTO_SETTLE_AFTER_DAYS) + 60_000;
+    projector.record_prompt(T2, "Still mine", None, now);
+    let settled = projector.auto_settle(now);
+
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].0, T1);
+    assert!(projector.thread(T1).expect("thread").shell.settled_at_ms.is_some());
+    assert!(projector.thread(T2).expect("thread").shell.settled_at_ms.is_none());
+    // The event is the same row update a hand-settle produces, so a subscriber
+    // cannot tell the two apart — which is the point.
+    assert!(matches!(
+        settled[0].1.as_slice(),
+        [EventBody::ThreadUpsert { .. }]
+    ));
+}
+
+#[test]
+fn auto_settle_skips_pinned_blocked_and_deliberately_reopened_threads() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    projector.open("t-3", "nexo-nsh", "Waiting on a person", clock.0);
+    projector.open("t-4", "nexo-nsh", "Brought back by hand", clock.0);
+    for thread_id in [T1, T2, "t-3", "t-4"] {
+        fold(&mut projector, &mut clock, json!({"threadId": thread_id, "type": "agent_start"}));
+        fold(&mut projector, &mut clock, json!({"threadId": thread_id, "type": "agent_settled"}));
+    }
+    projector.toggle_pin(T1, clock.0);
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"threadId": "t-3", "type": "extension_ui_request", "method": "confirm", "id": "d-1"}),
+    );
+    projector.settle("t-4", clock.0);
+    projector.unsettle("t-4", clock.0);
+
+    let now = clock.0 + days(nexo_proto::AUTO_SETTLE_AFTER_DAYS) + 60_000;
+    let settled = projector.auto_settle(now);
+
+    // Only the thread with nothing protecting it goes to the shelf. T2 is the
+    // control: the sweep does work, it just does not work on these three.
+    assert_eq!(settled.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), [T2]);
+    for thread_id in [T1, "t-3", "t-4"] {
+        assert!(
+            projector.thread(thread_id).expect("thread").shell.settled_at_ms.is_none(),
+            "{thread_id} settled when it should not have"
+        );
+    }
+}
+
+#[test]
+fn a_run_still_going_is_never_settled_however_old_its_timestamps_are() {
+    // The case the activity cutoff alone gets wrong: a long run started days ago
+    // has old timestamps, and settling its thread would pull the row out from
+    // under the agent while it works.
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+
+    let now = clock.0 + days(nexo_proto::AUTO_SETTLE_AFTER_DAYS) + 60_000;
+    let settled = projector.auto_settle(now);
+    assert_eq!(
+        settled.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        [T2],
+        "the running thread was offered for settling"
+    );
+    assert_eq!(
+        projector.thread(T1).expect("thread").shell.status,
+        ThreadStatus::Running
+    );
+}
+
+#[test]
+fn a_sweep_is_idempotent_and_only_reports_what_it_changed() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(&mut projector, &mut clock, json!({"type": "agent_settled"}));
+
+    let now = clock.0 + days(nexo_proto::AUTO_SETTLE_AFTER_DAYS) + 60_000;
+    assert_eq!(projector.auto_settle(now).len(), 2);
+    // The next pass has nothing to say: a settled thread is not a candidate, and a
+    // sweep that re-published rows would make every client redraw the sidebar.
+    assert_eq!(projector.auto_settle(now + 60_000), Vec::new());
+}
+
 /* ------------------------------------------------------------- streaming ---- */
 
 #[test]
@@ -442,6 +543,45 @@ fn a_process_that_went_away_interrupts_the_run_and_says_so() {
         })
         .expect("an interrupted event");
     assert_eq!(interrupted.1, Some(run.id.clone()));
+}
+
+#[test]
+fn a_thread_loaded_from_the_store_is_walked_by_the_sweeps() {
+    // Both sweeps walk `ids()`. A thread loaded from the store without one would be
+    // invisible to them, and a restarted daemon would quietly stop recovering runs
+    // and settling idle threads for everything it did not create itself.
+    let mut saved = Projector::new();
+    let mut clock = open_two(&mut saved);
+    fold(&mut saved, &mut clock, json!({"type": "agent_start"}));
+    let rows = saved
+        .ids()
+        .iter()
+        .map(|id| saved.thread(id).expect("thread").shell.clone())
+        .collect::<Vec<_>>();
+    let counters = saved
+        .ids()
+        .iter()
+        .map(|id| (id.clone(), saved.counters(id).expect("counters")))
+        .collect::<Vec<_>>();
+
+    let mut loaded = Projector::new();
+    for (id, counters) in &counters {
+        let row = rows.iter().find(|row| row.id == *id).expect("a row");
+        loaded.hydrate(row.clone(), *counters);
+    }
+    assert_eq!(
+        loaded.ids(),
+        [T1.to_owned(), T2.to_owned()],
+        "the loaded threads are in the order the daemon learned about them"
+    );
+
+    // And the sweep reaches them: T1's run was still open when the process died.
+    let recovered = loaded.recover(clock.at(100));
+    assert_eq!(
+        recovered.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        [T1],
+        "recovering has to see a thread that came from the store"
+    );
 }
 
 #[test]

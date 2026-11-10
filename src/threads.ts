@@ -10,6 +10,7 @@
  */
 
 import { signal, Storage } from "nsh";
+import { AUTO_SETTLE_AFTER_DAYS as PROTOCOL_AUTO_SETTLE_AFTER_DAYS } from "./protocol";
 
 export type RunStatus =
   | "preparing"
@@ -153,8 +154,13 @@ const MESSAGES_PER_THREAD = 200;
  * turn a moment before its continuation starts; without this the row flickers out
  * of Working and back in. */
 export const WORKING_EXIT_GRACE_MS = 2_000;
-/** Idle threads settle themselves, so the list stays a to-do list. */
-export const AUTO_SETTLE_AFTER_DAYS = 3;
+/** Idle threads settle themselves, so the list stays a to-do list.
+ *
+ * The daemon owns that decision and runs the sweep; this is the same number read
+ * from the protocol, so the shelf a client draws and the sweep that fills it
+ * cannot drift apart. `applyAutoSettle` is the old GUI-side sweep, kept only while
+ * the sidebar still reads its rows from here; it goes with that path. */
+export const AUTO_SETTLE_AFTER_DAYS = PROTOCOL_AUTO_SETTLE_AFTER_DAYS;
 /** Rows the Settled shelf holds; the rest are counted, not listed. */
 export const SETTLED_SHELF_LIMIT = 25;
 

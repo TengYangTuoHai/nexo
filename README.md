@@ -37,9 +37,13 @@ separate things, modelled on how T3 Code drives its sidebar:
   replay is a no-op and a crash between the two writes loses nothing.
 - **Derived sidebar state.** `working` is computed — a run is active, or ended less
   than `WORKING_EXIT_GRACE_MS` ago, and the thread is not blocked on the user — while
-  `settled` is an explicit override with a timestamp (`settledOverride` / `settledAt`),
-  applied by hand or by `applyAutoSettle` after `AUTO_SETTLE_AFTER_DAYS` of inactivity.
-  Threads that are neither land in `active`.
+  `settled` is a timestamp on the row (`settledAtMs`), set by hand through
+  `threads.settle` / `threads.unsettle` or by the daemon's own sweep after
+  `AUTO_SETTLE_AFTER_DAYS` of inactivity. Threads that are neither land in `active`.
+  The sweep is the daemon's, not a window's: a thread settles the same whether or not
+  anyone is looking at it, and two windows cannot put different rows on the shelf. The
+  threshold is in the protocol so a client that explains the shelf reads the same
+  number; `Projector::auto_settle` is the only place that decides.
 
 A thread shell carries what a row needs and nothing more: title, project, branch,
 Pi's `sessionId`/`sessionFile`, run status and timestamps, `pendingRuntimeRequest`,
