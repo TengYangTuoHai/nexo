@@ -537,6 +537,48 @@ fn a_rename_without_a_runtime_still_stands() {
 }
 
 #[test]
+fn pinning_a_thread_moves_it_and_pinning_again_releases_it() {
+    let mut harness = Harness::new("pin");
+    let thread_id = harness.open_thread("Pinned");
+
+    let answer = harness.request(
+        "cmd-pin",
+        Method::ThreadsPin,
+        json!({ "threadId": thread_id }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let shell = harness.store.thread(&thread_id).expect("store").expect("a thread");
+    assert!(
+        shell.pinned_at_ms.is_some(),
+        "pinning stamped a time, which is what the sidebar orders by"
+    );
+
+    // The same method again is the way out: the sidebar has one control, and a
+    // client that had to track pinned state itself would be a second source of
+    // truth for it.
+    let answer = harness.request(
+        "cmd-unpin",
+        Method::ThreadsPin,
+        json!({ "threadId": thread_id }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let shell = harness.store.thread(&thread_id).expect("store").expect("a thread");
+    assert_eq!(shell.pinned_at_ms, None, "pinning twice is a toggle, not a restamp");
+}
+
+#[test]
+fn pinning_a_thread_that_does_not_exist_says_so() {
+    let harness = Harness::new("pin-missing");
+    let answer = harness.request("cmd-pin", Method::ThreadsPin, json!({ "threadId": "t-nope" }));
+    assert!(!answer.ok, "{answer:?}");
+    assert_eq!(
+        answer.error.expect("error").code,
+        nexo_proto::error::ErrorCode::NotFound,
+        "a pin that landed nowhere must not answer as if it had"
+    );
+}
+
+#[test]
 fn a_restarted_daemon_keeps_minting_ids_that_do_not_collide() {
     let mut harness = Harness::new("restart");
     let thread_id = harness.open_thread("Continue");

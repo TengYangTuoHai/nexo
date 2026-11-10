@@ -162,6 +162,7 @@ impl Service {
             Method::ThreadsRename => self.threads_rename(request),
             Method::ThreadsSettle => self.threads_local(request, LocalChange::Settle),
             Method::ThreadsUnsettle => self.threads_local(request, LocalChange::Unsettle),
+            Method::ThreadsPin => self.threads_local(request, LocalChange::Pin),
             // Kept in the table on purpose: the action is decided, the row to hold
             // it is not. The message is what a GUI should show, so it reads as
             // "not yet" rather than as a schema complaint; the reason goes in
@@ -423,9 +424,16 @@ impl Service {
         let at_ms = self.now();
         let bodies = {
             let mut projector = self.projector_lock();
+            // A thread the projector has never heard of is a thread the daemon
+            // does not have: answering "ok" would let a client believe its pin or
+            // settle took, and the sidebar would disagree on the next read.
+            if projector.thread(&thread_id).is_none() {
+                return Err(ServiceError::NotFound(format!("no thread {thread_id}")));
+            }
             match change {
                 LocalChange::Settle => projector.settle(&thread_id, at_ms),
                 LocalChange::Unsettle => projector.unsettle(&thread_id, at_ms),
+                LocalChange::Pin => projector.toggle_pin(&thread_id, at_ms),
             }
         };
         self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
@@ -624,6 +632,7 @@ impl Service {
 enum LocalChange {
     Settle,
     Unsettle,
+    Pin,
 }
 
 /* ------------------------------------------------------------------ helpers ---- */

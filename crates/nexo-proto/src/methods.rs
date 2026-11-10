@@ -37,6 +37,7 @@ pub enum Method {
     ThreadsSettle,
     ThreadsUnsettle,
     ThreadsArchive,
+    ThreadsPin,
     ThreadsMessages,
     WorkspaceProbe,
     WorkspaceBranches,
@@ -50,7 +51,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 31] = [
+pub const METHODS: [Method; 32] = [
     Method::PiSend,
     Method::PiSteer,
     Method::PiFollowUp,
@@ -72,6 +73,7 @@ pub const METHODS: [Method; 31] = [
     Method::ThreadsSettle,
     Method::ThreadsUnsettle,
     Method::ThreadsArchive,
+    Method::ThreadsPin,
     Method::ThreadsMessages,
     Method::WorkspaceProbe,
     Method::WorkspaceBranches,
@@ -109,6 +111,7 @@ impl Method {
             Method::ThreadsSettle => "threads.settle",
             Method::ThreadsUnsettle => "threads.unsettle",
             Method::ThreadsArchive => "threads.archive",
+            Method::ThreadsPin => "threads.pin",
             Method::ThreadsMessages => "threads.messages",
             Method::WorkspaceProbe => "workspace.probe",
             Method::WorkspaceBranches => "workspace.branches",

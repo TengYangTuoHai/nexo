@@ -1153,6 +1153,7 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "threads.settle",
   "threads.unsettle",
   "threads.archive",
+  "threads.pin",
   "threads.messages",
   "workspace.probe",
   "workspace.branches",
