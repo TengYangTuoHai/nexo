@@ -645,11 +645,12 @@ describe("the projection carries a thread's queue", () => {
     if (frame.kind !== "snapshot") return;
     applySnapshot(frame.snapshot);
 
-    // Steering first, then follow-up, each addressed by its position — the shape
-    // the composer already draws, whichever route the queue arrived on.
+    // Steering first, then follow-up, each carrying the daemon's item id and its
+    // position — the id is what "Send now" addresses a row by, the index what a
+    // whole-queue replacement is written by.
     expect(projectedQueue("t-1")).toEqual([
-      { kind: "steering", text: "Also count them.", index: 0 },
-      { kind: "followUp", text: "Then write a summary.", index: 0 },
+      { id: "q-1", kind: "steering", text: "Also count them.", index: 0 },
+      { id: "q-2", kind: "followUp", text: "Then write a summary.", index: 0 },
     ]);
     expect(projectedQueueRevision("t-1")).toBe(9);
   });
@@ -676,7 +677,9 @@ describe("the projection carries a thread's queue", () => {
         12,
       ),
     );
-    expect(projectedQueue("t-1")).toEqual([{ kind: "followUp", text: "Then summarize.", index: 0 }]);
+    expect(projectedQueue("t-1")).toEqual([
+      { id: "q-3", kind: "followUp", text: "Then summarize.", index: 0 },
+    ]);
     expect(projectedQueueRevision("t-1")).toBe(12);
   });
 

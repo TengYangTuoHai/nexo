@@ -1,43 +1,50 @@
 /** The queue the composer shows, kept apart from its views so it can be tested
  * headless. T3 Code reads its queue from its server's run records
- * (`deriveThreadQueueWorkflowState`); Pi only reports it, so the mirror here is
- * built from Pi's own `queue_update` snapshots and `clear_queue` responses. */
+ * (`deriveThreadQueueWorkflowState`); Pi only reports it, so the rows here come
+ * from the queue the daemon mirrors from Pi, and every change is sent back to the
+ * daemon as a whole replacement. */
 
 /** Which of Pi's two queues a prompt sits in: delivered between turns, or after
  * the whole run. T3 Code's steer and its queued turn. */
 export type QueueKind = "steering" | "followUp";
 
-/** One queued prompt. Pi's queue is a list of strings, so a row is keyed by its
- * position and text rather than by a run id. */
+/** One queued prompt.
+ *
+ * `id` is the daemon's queue-item id, and it is what "Send now" addresses a row
+ * by: pulling one prompt out of Pi's queue is a question about *that* item, not
+ * about a position that another window may have already shifted. `index` stays
+ * because a whole-queue replacement is written by position, and the composer's
+ * rows are keyed by it. */
 export type QueuedPrompt = {
+  /** The daemon's id for the item, which is what "Send now" addresses it by. */
+  id: string;
   kind: QueueKind;
   text: string;
   /** Position within its own queue, which is what a change addresses. */
   index: number;
 };
 
-/** Pi's `queue_update` carries both queues in full, so a snapshot replaces what
- * is on screen instead of needing an add/remove event per prompt. */
+/** One queued prompt as the daemon's queue row carries it. */
+export type QueuedItem = { id: string; text: string };
+
+/** Pi reports both queues in full, so a snapshot replaces what is on screen
+ * instead of needing an add/remove event per prompt. */
 export function queueSnapshot(
-  steering: readonly string[] | undefined,
-  followUp: readonly string[] | undefined,
+  steering: readonly QueuedItem[] | undefined,
+  followUp: readonly QueuedItem[] | undefined,
 ): QueuedPrompt[] {
   const rows: QueuedPrompt[] = [];
-  (steering ?? []).forEach((text, index) => rows.push({ kind: "steering", text, index }));
-  (followUp ?? []).forEach((text, index) => rows.push({ kind: "followUp", text, index }));
+  const add = (kind: QueueKind, entries: readonly QueuedItem[] | undefined) => {
+    (entries ?? []).forEach((entry, index) => rows.push({ ...entry, kind, index }));
+  };
+  add("steering", steering);
+  add("followUp", followUp);
   return rows;
 }
 
-/** `clear_queue` answers with the same two lists, which is the authoritative
- * view right after the queue was emptied. */
-export function clearedQueue(
-  data: { steering?: string[]; followUp?: string[] } | undefined,
-): string[] {
-  return [...(data?.steering ?? []), ...(data?.followUp ?? [])];
-}
-
-/** A queue change is sent as clear-then-re-send, so the rows that survive keep
- * the queue they were in. */
+/** The two lists a queue change asks for. The daemon does the clear-and-re-send in
+ * order and answers with the queue it ended up holding, so a client never waits for
+ * a snapshot to agree with it. */
 export type QueueRewrite = { steering: string[]; followUp: string[] };
 
 /** Remove one row, keeping the order of everything else. */
@@ -85,15 +92,6 @@ export function rewriteOf(rows: readonly QueuedPrompt[]): QueueRewrite {
     steering: rows.filter((row) => row.kind === "steering").map((row) => row.text),
     followUp: rows.filter((row) => row.kind === "followUp").map((row) => row.text),
   };
-}
-
-/** Whether Pi's snapshot already says what a rewrite asked for: the only answer
- * that says a queue change landed. */
-export function sameRewrite(rows: readonly QueuedPrompt[], rewrite: QueueRewrite): boolean {
-  const next = rewriteOf(rows);
-  const same = (a: string[], b: string[]) =>
-    a.length === b.length && a.every((text, index) => text === b[index]);
-  return same(next.steering, rewrite.steering) && same(next.followUp, rewrite.followUp);
 }
 
 /** T3 Code's `QUEUE_VISIBLE_ROWS`: a longer queue shows two rows until opened. */

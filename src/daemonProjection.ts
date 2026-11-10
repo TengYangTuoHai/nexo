@@ -561,18 +561,14 @@ export function projectedSetup(id: string): SetupSnapshot | null {
 
 /** One thread's queue in the shape the composer draws.
  *
- * `composerQueue.queueSnapshot` is the same mapping the old in-process path used,
- * so the rows on screen do not depend on which route the queue arrived on. The
- * daemon's item ids are deliberately dropped: the composer addresses a row by its
- * queue and position, and a queue edit is sent as a whole replacement anyway. */
+ * The daemon's item ids travel with the rows, because "Send now" asks for one item
+ * by id: a position is something another window may have already moved. A whole-queue
+ * edit still goes by position, which is what `index` is for. */
 export function projectedQueue(id: string): QueuedPrompt[] {
   revision();
   const queue = rows.get(id)?.queue;
   if (queue === null || queue === undefined) return [];
-  return queueSnapshot(
-    queue.steering.map((item) => item.text),
-    queue.followUp.map((item) => item.text),
-  );
+  return queueSnapshot(queue.steering, queue.followUp);
 }
 
 /** The queue's revision, the number a replacement has to match. A client that

@@ -1,6 +1,5 @@
 import { describe, expect, test } from "nsh/test";
 import {
-  clearedQueue,
   editQueued,
   promoteQueued,
   queueSnapshot,
@@ -9,26 +8,33 @@ import {
   visibleQueueRows,
 } from "./src/composerQueue";
 
-/* The shape Pi's 1.5.0 RPC actually sends, from a live `pi --mode rpc` session. */
+/* The shape the daemon's queue row carries: an id and a text per item. */
 const rows = () =>
-  queueSnapshot(["QUEUE_GAMMA"], ["QUEUE_ALPHA", "QUEUE_BETA"]);
+  queueSnapshot(
+    [{ id: "q1", text: "QUEUE_GAMMA" }],
+    [
+      { id: "q2", text: "QUEUE_ALPHA" },
+      { id: "q3", text: "QUEUE_BETA" },
+    ],
+  );
 
 describe("queue mirror", () => {
   test("a snapshot keeps Pi's two queues, steering first", () => {
     expect(rows()).toEqual([
-      { kind: "steering", text: "QUEUE_GAMMA", index: 0 },
-      { kind: "followUp", text: "QUEUE_ALPHA", index: 0 },
-      { kind: "followUp", text: "QUEUE_BETA", index: 1 },
+      { id: "q1", kind: "steering", text: "QUEUE_GAMMA", index: 0 },
+      { id: "q2", kind: "followUp", text: "QUEUE_ALPHA", index: 0 },
+      { id: "q3", kind: "followUp", text: "QUEUE_BETA", index: 1 },
     ]);
   });
   test("a missing list is an empty queue, not a crash", () => {
-    expect(queueSnapshot(undefined, ["only"])).toEqual([
-      { kind: "followUp", text: "only", index: 0 },
+    expect(queueSnapshot(undefined, [{ id: "q1", text: "only" }])).toEqual([
+      { id: "q1", kind: "followUp", text: "only", index: 0 },
     ]);
   });
-  test("clear_queue's answer is the text handed back to the editor", () => {
-    expect(clearedQueue({ steering: ["a"], followUp: ["b", "c"] })).toEqual(["a", "b", "c"]);
-    expect(clearedQueue(undefined)).toEqual([]);
+  test("a row keeps the id its change is addressed by", () => {
+    /* "Send now" asks for one item. A position is something another window may
+     * already have shifted, so the id has to survive the mapping. */
+    expect(rows()[1].id).toBe("q2");
   });
 });
 
@@ -59,7 +65,8 @@ describe("queue changes", () => {
 });
 
 describe("a long queue", () => {
-  const many = () => queueSnapshot([], ["one", "two", "three", "four"]);
+  const many = () =>
+    queueSnapshot([], ["one", "two", "three", "four"].map((text, at) => ({ id: `q${at}`, text })));
   test("three rows show as they are", () => {
     expect(visibleQueueRows(rows(), false).length).toBe(3);
   });
