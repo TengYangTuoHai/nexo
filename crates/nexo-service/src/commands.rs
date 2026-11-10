@@ -8,6 +8,7 @@
 
 use crate::error::ServiceError;
 use crate::Service;
+use nexo_core::runtime::RuntimeHandle;
 use nexo_proto::DEFAULT_PROJECT_ID;
 use nexo_proto::entities::{DialogKind, Project, PromptIntent};
 use nexo_proto::envelope::{Request, Response};
@@ -106,13 +107,13 @@ impl Service {
             Method::PiQueueSteer => self.pi_queue_steer(request),
             Method::PiClearQueue => {
                 let thread_id = thread_of(&request.payload)?;
-                self.ask_pi(&thread_id, json!({ "type": "clear_queue" }))?;
+                self.ask_live_pi(&thread_id, json!({ "type": "clear_queue" }))?;
                 Ok(json!({ "threadId": thread_id }))
             }
             Method::PiAnswerDialog => self.pi_answer_dialog(request),
             Method::PiAbort => {
                 let thread_id = thread_of(&request.payload)?;
-                let answer = self.ask_pi(&thread_id, json!({ "type": "abort" }))?;
+                let answer = self.ask_live_pi(&thread_id, json!({ "type": "abort" }))?;
                 Ok(json!({
                     "threadId": thread_id,
                     "aborted": answer.get("aborted").cloned().unwrap_or(json!(false)),
@@ -162,7 +163,7 @@ impl Service {
             }
             Method::PiRefreshState => {
                 let thread_id = thread_of(&request.payload)?;
-                self.ask_pi(&thread_id, json!({ "type": "get_state" }))?;
+                self.ask_live_pi(&thread_id, json!({ "type": "get_state" }))?;
                 Ok(json!({ "threadId": thread_id }))
             }
             Method::ThreadsCreate => self.threads_create(request),
@@ -278,10 +279,10 @@ impl Service {
             (promoted, rest)
         };
 
-        self.ask_pi(&thread_id, json!({ "type": "clear_queue" }))?;
+        self.ask_live_pi(&thread_id, json!({ "type": "clear_queue" }))?;
 
         let mut resent = 0usize;
-        if let Err(error) = self.ask_pi(
+        if let Err(error) = self.ask_live_pi(
             &thread_id,
             json!({ "type": "steer", "message": promoted.text }),
         ) {
@@ -290,7 +291,7 @@ impl Service {
         resent += 1;
 
         for text in rest {
-            if let Err(error) = self.ask_pi(&thread_id, json!({ "type": "follow_up", "message": text }))
+            if let Err(error) = self.ask_live_pi(&thread_id, json!({ "type": "follow_up", "message": text }))
             {
                 return Err(self.rewrite_failed(&thread_id, resent, Some(text), error));
             }
@@ -409,16 +410,17 @@ impl Service {
 
         // Pi names its own session, so the title survives a session reload. A
         // thread with no live process simply has nothing to tell, which is not a
-        // reason to refuse the rename the user asked for.
-        let notified = match self.runtime(&thread_id) {
-            Ok(handle) => handle
+        // reason to refuse the rename the user asked for — nor a reason to start
+        // a process just to pass a title along.
+        let notified = match self.live_runtime(&thread_id) {
+            Some(handle) => handle
                 .request(
                     json!({ "type": "set_session_name", "name": &title }),
                     self.request_timeout(),
                 )
                 .map(|answer| answer.get("success").and_then(Value::as_bool) == Some(true))
                 .unwrap_or(false),
-            Err(_) => false,
+            None => false,
         };
         Ok(json!({ "threadId": thread_id, "piNotified": notified }))
     }
@@ -601,17 +603,17 @@ impl Service {
             }
             Method::PiGetMessages => {
                 let thread_id = thread_of(&request.payload)?;
-                let answer = self.ask_pi(&thread_id, json!({ "type": "get_messages" }))?;
+                let answer = self.ask_live_pi(&thread_id, json!({ "type": "get_messages" }))?;
                 Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
             }
             Method::PiAvailableModels => {
                 let thread_id = thread_of(&request.payload)?;
-                let answer = self.ask_pi(&thread_id, json!({ "type": "get_available_models" }))?;
+                let answer = self.ask_live_pi(&thread_id, json!({ "type": "get_available_models" }))?;
                 Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
             }
             Method::PiAvailableThinkingLevels => {
                 let thread_id = thread_of(&request.payload)?;
-                let answer = self.ask_pi(
+                let answer = self.ask_live_pi(
                     &thread_id,
                     json!({ "type": "get_available_thinking_levels" }),
                 )?;
@@ -645,9 +647,28 @@ impl Service {
 
     /* -------------------------------------------------------------- shared ---- */
 
-    /// Asks a live runtime one question and checks the answer.
+    /// Asks a thread one question and checks the answer, bringing its process up
+    /// if the thread has a checkout the daemon can start one in.
     fn ask_pi(&self, thread_id: &str, record: Value) -> Result<Value, ServiceError> {
-        let handle = self.runtime(thread_id)?;
+        self.ask_with(|| self.runtime(thread_id), record)
+    }
+
+    /// The same question, of a process that has to be running already.
+    ///
+    /// This is what a read, or an interrupt, asks: there is no queue to clear and
+    /// nothing to abort when no process is running, and a model list can be had
+    /// from the thread row. Starting a process to answer one of these would let a
+    /// client fork a Pi process for every idle thread it looks at.
+    fn ask_live_pi(&self, thread_id: &str, record: Value) -> Result<Value, ServiceError> {
+        self.ask_with(|| self.require_live_runtime(thread_id), record)
+    }
+
+    fn ask_with(
+        &self,
+        handle: impl FnOnce() -> Result<RuntimeHandle, ServiceError>,
+        record: Value,
+    ) -> Result<Value, ServiceError> {
+        let handle = handle()?;
         let answer = handle.request(record, self.request_timeout())?;
         if answer.get("success").and_then(Value::as_bool) != Some(true) {
             return Err(ServiceError::Pi(pi_text(&answer)));
@@ -725,7 +746,7 @@ impl Service {
             }
         };
 
-        self.runtime(&thread_id)?.write(answer)?;
+        self.require_live_runtime(&thread_id)?.write(answer)?;
 
         let at_ms = self.now();
         let bodies = self

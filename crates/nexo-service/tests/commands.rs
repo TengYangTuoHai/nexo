@@ -37,6 +37,19 @@ impl Harness {
     }
 
     fn build(tag: &str, request_timeout: Option<std::time::Duration>) -> Harness {
+        Harness::with(tag, request_timeout, 8)
+    }
+
+    /// The same harness with a different ceiling on live Pi processes.
+    fn with_limit(tag: &str, limit: usize) -> Harness {
+        Harness::with(tag, None, limit)
+    }
+
+    fn with(
+        tag: &str,
+        request_timeout: Option<std::time::Duration>,
+        limit: usize,
+    ) -> Harness {
         let scratch = Scratch::new(tag);
         let workspace = scratch.path().join("checkout");
         std::fs::create_dir_all(&workspace).expect("checkout directory");
@@ -51,7 +64,7 @@ impl Harness {
             pi_binary: Some(fake_pi(&scratch).to_string_lossy().into_owned()),
             extra_path: Vec::new(),
         });
-        let manager = RuntimeManager::new(environment, 8);
+        let manager = RuntimeManager::new(environment, limit);
         let clock = Arc::new(AtomicI64::new(START));
         let mut service = Service::new(Arc::clone(&store), manager).with_clock(Arc::new(move || {
             clock.fetch_add(1, Ordering::SeqCst)
@@ -1002,3 +1015,174 @@ fn registering_a_project_that_is_not_a_folder_is_refused() {
     );
 }
 
+#[test]
+fn a_thread_starts_its_process_in_the_project_it_belongs_to() {
+    // The point of `projects.register`: a client no longer points a process at a
+    // directory. A thread made without one still gets a process, in the checkout
+    // its project names, and the session it had is resumed.
+    let mut harness = Harness::new("lazystart");
+    harness.request(
+        "cmd-register",
+        Method::ProjectsRegister,
+        json!({ "path": harness.workspace, "projectId": "nexo" }),
+    );
+    let created = harness.request(
+        "cmd-create",
+        Method::ThreadsCreate,
+        json!({ "title": "No workspace named" }),
+    );
+    let thread_id = created.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+    assert!(!harness.asked().contains(&"get_state".to_owned()));
+
+    let answer = harness.request(
+        "cmd-send",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "what is in here?" }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    assert!(harness.asked().contains(&"get_state".to_owned()));
+    harness.start_folder(&thread_id);
+    harness.thread_id = Some(thread_id.clone());
+    assert!(
+        harness.wait_for(|| harness.texts(&thread_id).len() >= 2),
+        "the process started on demand never reached the transcript"
+    );
+}
+
+#[test]
+fn a_query_about_an_idle_thread_does_not_start_a_process() {
+    // A sidebar of idle threads is read constantly. Answering "what models are
+    // available?" by forking a Pi process each time would be a process per thread.
+    let harness = Harness::new("idlequery");
+    harness.request(
+        "cmd-register",
+        Method::ProjectsRegister,
+        json!({ "path": harness.workspace, "projectId": "nexo" }),
+    );
+    let created = harness.request(
+        "cmd-create",
+        Method::ThreadsCreate,
+        json!({ "title": "Idle" }),
+    );
+    let thread_id = created.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+
+    for (command_id, method) in [
+        ("cmd-models", Method::PiAvailableModels),
+        ("cmd-abort", Method::PiAbort),
+        ("cmd-clear", Method::PiClearQueue),
+        ("cmd-refresh", Method::PiRefreshState),
+    ] {
+        let answer = harness.request(command_id, method, json!({ "threadId": thread_id }));
+        assert!(!answer.ok, "{answer:?}");
+        assert_eq!(
+            answer.error.expect("an error").code,
+            nexo_proto::error::ErrorCode::RuntimeGone
+        );
+    }
+    assert!(harness.asked().is_empty(), "{:?}", harness.asked());
+}
+
+#[test]
+fn an_idle_thread_gives_its_process_to_a_thread_that_needs_one() {
+    // The ceiling is about processes, not about which thread the user happened to
+    // open first. Retiring an idle one is the difference between "this thread
+    // cannot start" and "that thread is doing nothing".
+    let mut harness = Harness::with_limit("capacity", 1);
+    let first = harness.open_thread("First");
+    let sent = harness.request(
+        "cmd-send-1",
+        Method::PiSend,
+        json!({ "threadId": first, "text": "what is in here?" }),
+    );
+    assert!(sent.ok, "{sent:?}");
+    assert!(
+        harness.wait_for(|| harness
+            .store
+            .runtime(&first)
+            .expect("store")
+            .is_some_and(|runtime| runtime.state == nexo_proto::entities::RuntimeState::Running)),
+        "the first thread never reported a running process"
+    );
+
+    let second = harness.request(
+        "cmd-create-2",
+        Method::ThreadsCreate,
+        json!({ "title": "Second", "workspace": harness.workspace }),
+    );
+    assert!(second.ok, "{second:?}");
+
+    // The retired thread says so through its own record stream: absent, not gone,
+    // and with no error, because nothing failed.
+    let retired = harness.wait_for(|| {
+        harness
+            .store
+            .runtime(&first)
+            .expect("store")
+            .is_some_and(|runtime| runtime.state == nexo_proto::entities::RuntimeState::Absent)
+    });
+    assert!(retired, "the retired runtime was never reported absent");
+    let runtime = harness
+        .store
+        .runtime(&first)
+        .expect("store")
+        .expect("a runtime");
+    assert_eq!(runtime.last_error, None);
+    let shell = harness
+        .store
+        .thread(&first)
+        .expect("store")
+        .expect("a thread");
+    assert_ne!(shell.status, nexo_proto::entities::ThreadStatus::Interrupted);
+    // The session survives, which is what lets the next prompt resume it.
+    assert!(shell.session_file.is_some(), "{shell:?}");
+}
+
+#[test]
+fn a_thread_with_work_queued_is_not_reclaimed() {
+    // Taking a process from a thread that has a prompt waiting would interrupt work
+    // the user can see. With nothing to give up, the honest answer is a refusal.
+    let mut harness = Harness::with_limit("capacity2", 1);
+    let first = harness.open_thread("First");
+    let queued = harness.request(
+        "cmd-queue",
+        Method::PiFollowUp,
+        json!({ "threadId": first, "text": "and then do this" }),
+    );
+    assert!(queued.ok, "{queued:?}");
+    // Pi owns the queue, so the daemon learns of it from Pi's own record. Wait for
+    // that rather than assume the projection already mirrors it.
+    assert!(
+        harness.wait_for(|| harness
+            .store
+            .queue(&first)
+            .expect("store")
+            .is_some_and(|queue| !queue.follow_up.is_empty())),
+        "the queued prompt never reached the projection"
+    );
+
+    let second = harness.request(
+        "cmd-create-2",
+        Method::ThreadsCreate,
+        json!({ "title": "Second", "workspace": harness.workspace }),
+    );
+    assert!(!second.ok, "{second:?}");
+    assert_eq!(
+        second.error.expect("an error").code,
+        nexo_proto::error::ErrorCode::Capacity
+    );
+
+    // The first thread is untouched: its process is still there to take the next
+    // prompt.
+    let again = harness.request(
+        "cmd-send-again",
+        Method::PiSend,
+        json!({ "threadId": first, "text": "still here?" }),
+    );
+    assert!(again.ok, "{again:?}");
+}

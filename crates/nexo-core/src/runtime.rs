@@ -361,6 +361,18 @@ impl RuntimeManager {
         })
     }
 
+    /// Which threads have a live process. A caller deciding what to retire reads
+    /// this rather than asking per thread, because the set is bounded by the
+    /// limit and the thread list is not.
+    #[must_use]
+    pub fn live_threads(&self) -> Vec<ThreadId> {
+        self.live
+            .iter()
+            .filter(|(_, runtime)| runtime.bridge.is_alive())
+            .map(|(thread_id, _)| thread_id.clone())
+            .collect()
+    }
+
     /// Stops a thread's runtime and forgets it.
     pub fn retire(&mut self, thread_id: &str) -> Option<RuntimeHandle> {
         self.live.remove(thread_id).map(|runtime| {

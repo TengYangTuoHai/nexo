@@ -181,6 +181,25 @@ impl crate::Store {
         })
     }
 
+    /// How many commands the daemon has claimed for a thread and not yet
+    /// answered.
+    ///
+    /// A caller that wants to stop a thread's Pi process asks this first: a
+    /// receipt still sitting at `dispatched` means an action is mid-flight, and
+    /// killing the process under it leaves an outcome nobody can account for.
+    pub fn open_commands(&self, thread_id: &str) -> Result<usize, StoreError> {
+        let thread_id = thread_id.to_owned();
+        self.worker.call(move |connection| {
+            let dispatched = tag_state(ReceiptState::Dispatched)?;
+            let count: i64 = connection.query_row(
+                "SELECT COUNT(*) FROM command_receipts WHERE thread_id = ?1 AND state = ?2",
+                params![thread_id, dispatched],
+                |row| row.get(0),
+            )?;
+            Ok(usize::try_from(count).unwrap_or(usize::MAX))
+        })
+    }
+
     /// Records how an action ended, and returns the receipt a client can be given.
     pub fn finish_command(
         &self,

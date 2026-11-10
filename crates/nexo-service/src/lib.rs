@@ -21,7 +21,7 @@ pub mod error;
 use nexo_core::bridge::{Record, REQUEST_TIMEOUT};
 use nexo_core::projection::Projector;
 use nexo_core::runtime::{RuntimeHandle, RuntimeError, RuntimeManager, RuntimeSpec};
-use nexo_proto::entities::IdCounters;
+use nexo_proto::entities::{IdCounters, ThreadShell};
 use nexo_proto::envelope::{Request, Response};
 use nexo_store::{Append, Store, StoreOptions};
 use std::path::Path;
@@ -182,16 +182,86 @@ impl Service {
             workspace: workspace.to_path_buf(),
             resume_session: resume_session.map(str::to_owned),
         };
-        let outcome = self
+        let mut outcome = self
             .runtimes
             .lock()
             .expect("runtimes lock")
             .ensure(&spec)
-            .map_err(ServiceError::Runtime)?;
+            .map_err(ServiceError::Runtime);
+        // The ceiling is a limit on processes, not a fact about this thread: if
+        // another thread is doing nothing, its process is what should give way.
+        // One attempt, because a second refusal means there was nothing to reclaim.
+        if matches!(
+            outcome,
+            Err(ServiceError::Runtime(RuntimeError::AtCapacity { .. }))
+        ) && self.make_room()
+        {
+            outcome = self
+                .runtimes
+                .lock()
+                .expect("runtimes lock")
+                .ensure(&spec)
+                .map_err(ServiceError::Runtime);
+        }
+        let outcome = outcome?;
         Ok(matches!(
             outcome,
             nexo_core::runtime::StartOutcome::Started { .. }
         ))
+    }
+
+    /// Gives up one idle runtime so that another thread can have a process, and
+    /// reports whether anything was given up.
+    ///
+    /// "Idle" is the whole rule, and it is deliberately narrow: no run in
+    /// progress, nothing queued, no question Pi is waiting on, and no command the
+    /// daemon has claimed and not answered. Anything else and stopping the process
+    /// would interrupt work the user can see. The reclaimed thread keeps its
+    /// session file on its row, so its next command resumes rather than restarts.
+    ///
+    /// The projection is not touched here. The bridge puts a `process_exit` record
+    /// on the thread's own stream saying the daemon stopped it, and the fold that
+    /// is already reading that stream turns it into the runtime row — so there is
+    /// one place that decides what an exit means, whether the process died on its
+    /// own or was retired to make room.
+    fn make_room(&self) -> bool {
+        let live = self
+            .runtimes
+            .lock()
+            .expect("runtimes lock")
+            .live_threads();
+        let idle: Vec<String> = {
+            let projector = self.projector_lock();
+            live.iter()
+                .filter(|thread_id| {
+                    projector.thread(thread_id).is_some_and(|state| {
+                        !state
+                            .shell
+                            .run
+                            .as_ref()
+                            .is_some_and(|run| run.is_open())
+                            // A prompt Pi has not echoed yet is a turn about to
+                            // start; the run row will not exist until Pi says so.
+                            && state.pending_prompts.is_empty()
+                            && state.queue.steering.is_empty()
+                            && state.queue.follow_up.is_empty()
+                            && state.runtime.dialog.is_none()
+                    })
+                })
+                .cloned()
+                .collect()
+        };
+        // The store is asked outside the projector lock: it is the writer thread,
+        // and a check that only counts rows should not sit behind a projection
+        // another thread may be folding records into.
+        let Some(candidate) = idle
+            .iter()
+            .find(|thread_id| self.store.open_commands(thread_id).unwrap_or(usize::MAX) == 0)
+        else {
+            return false;
+        };
+        self.close_runtime(candidate);
+        true
     }
 
     /// Takes the record stream of a thread's runtime, for a fold loop.
@@ -232,14 +302,76 @@ impl Service {
             .retire(thread_id);
     }
 
-    /// The live runtime for a thread, or a refusal that says why there is none.
+    /// The runtime for a thread: the live one if there is one, otherwise one
+    /// started where that thread belongs.
+    ///
+    /// Starting on demand is what lets a client stop naming directories. The old
+    /// window held one Pi process and had to be pointed at whichever checkout the
+    /// selected thread lived in; here a thread owns its process, so asking the
+    /// daemon to make a thread do something is also what brings that process up.
+    /// A thread with no checkout the daemon knows about is still refused —
+    /// guessing a directory would run a prompt somewhere the user never chose.
+    ///
+    /// Only a command that asks a thread to *do* something may come through here.
+    /// A command that asks what is currently true, or one aimed at a process that
+    /// would have to exist already, uses [`Service::require_live_runtime`]:
+    /// starting a process to answer "what is in that thread's queue?" would let a
+    /// sidebar of idle threads fork a process each.
     fn runtime(&self, thread_id: &str) -> Result<RuntimeHandle, ServiceError> {
+        if let Some(handle) = self.live_runtime(thread_id) {
+            return Ok(handle);
+        }
+        let shell = self
+            .store
+            .thread(thread_id)?
+            .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+        let workspace = self.workspace_for(&shell)?;
+        self.open_runtime(thread_id, &workspace, shell.session_file.as_deref())?;
+        self.live_runtime(thread_id)
+            .ok_or(ServiceError::Runtime(RuntimeError::NotStarted))
+    }
+
+    fn live_runtime(&self, thread_id: &str) -> Option<RuntimeHandle> {
         self.runtimes
             .lock()
             .expect("runtimes lock")
             .handle(thread_id)
             .filter(|handle| handle.is_alive())
+    }
+
+    /// Which process generation is live for a thread, if there is one.
+    fn live_epoch(&self, thread_id: &str) -> Option<String> {
+        self.live_runtime(thread_id)
+            .map(|handle| handle.epoch().to_owned())
+    }
+
+    /// The same refusal, for a caller that must not start anything.
+    fn require_live_runtime(&self, thread_id: &str) -> Result<RuntimeHandle, ServiceError> {
+        self.live_runtime(thread_id)
             .ok_or(ServiceError::Runtime(RuntimeError::NotStarted))
+    }
+
+    /// Where a thread's process starts: the checkout it was given, and failing
+    /// that the project's. The thread's own path wins because a worktree is a
+    /// decision the user made about that thread; the project is the fallback that
+    /// predates it.
+    fn workspace_for(&self, shell: &ThreadShell) -> Result<std::path::PathBuf, ServiceError> {
+        if let Some(path) = shell
+            .worktree_path
+            .as_deref()
+            .filter(|path| !path.is_empty())
+        {
+            return Ok(std::path::PathBuf::from(path));
+        }
+        let path = self
+            .store
+            .project(&shell.project_id)?
+            .map(|project| project.path)
+            .filter(|path| !path.is_empty());
+        match path {
+            Some(path) => Ok(std::path::PathBuf::from(path)),
+            None => Err(ServiceError::Runtime(RuntimeError::NotStarted)),
+        }
     }
 
     /* --------------------------------------------------------------- folds ---- */
@@ -247,6 +379,16 @@ impl Service {
     /// Folds one Pi record: the projector turns it into entity updates, the store
     /// commits them, and only then are subscribers told (which is T5's job).
     pub fn ingest(&self, thread_id: &str, record: &Record) -> Result<(), ServiceError> {
+        // A record from a process that is not this thread's current process is not
+        // folded. The case that matters is a runtime the daemon replaced — a thread
+        // that moved checkout, or one whose process was reclaimed to make room: its
+        // exit can reach the fold after a replacement has started, and folding it
+        // would rewrite the row from a dead generation. A thread with no live
+        // process accepts anything, which is how the last record of a process that
+        // just died is still recorded.
+        if self.live_epoch(thread_id).is_some_and(|epoch| epoch != record.epoch) {
+            return Ok(());
+        }
         let at_ms = self.now();
         let bodies = {
             let mut projector = self.projector.lock().expect("projector lock");

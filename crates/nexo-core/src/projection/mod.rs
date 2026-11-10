@@ -1241,6 +1241,27 @@ fn apply_agent_settled(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
 }
 
 fn apply_process_exit(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
+    // Two different things reach here. The daemon may have retired an idle
+    // runtime to make room for another thread, which is a decision: nothing was
+    // interrupted, nothing went wrong, and the next command resumes the same
+    // session. Or the process died, which is a failure the user has to see. The
+    // bridge knows which, because only the daemon calls `close`, and it says so on
+    // this record.
+    if record.get("stopped").and_then(Value::as_bool) == Some(true)
+        && !state.shell.run.as_ref().is_some_and(|run| run.is_open())
+    {
+        state.live = LiveTurn::default();
+        state.runtime.state = RuntimeState::Absent;
+        state.runtime.epoch = None;
+        state.runtime.started_at_ms = None;
+        // A question belongs to the process that asked it, and that process is
+        // gone; the runtime row has no error, because nothing failed.
+        state.runtime.dialog = None;
+        state.runtime.last_error = None;
+        touch(state, at_ms);
+        return vec![runtime_upsert(state)];
+    }
+
     let mut events = Vec::new();
     finalize_draft(state, at_ms, &mut events);
     state.live = LiveTurn::default();
@@ -1254,8 +1275,17 @@ fn apply_process_exit(state: &mut ThreadState, record: &Value, at_ms: i64) -> Ve
     state.shell.status = ThreadStatus::Interrupted;
     state.runtime.state = RuntimeState::Gone;
     state.runtime.epoch = record.get("epoch").and_then(Value::as_str).map(str::to_owned);
-    state.runtime.last_error =
-        Some("Pi closed the RPC connection. Restart the app to reconnect.".to_owned());
+    state.runtime.last_error = Some(if record
+        .get("stopped")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        // Retired while a turn was still open: the daemon stopped the process, so
+        // the run cannot finish, and no answer is coming for it.
+        "the daemon stopped this thread's Pi process while a run was still going".to_owned()
+    } else {
+        "Pi closed the RPC connection. Restart the app to reconnect.".to_owned()
+    });
     touch(state, at_ms);
     events.push(EventBody::Interrupted {
         runtime_id: state.runtime.id.clone(),

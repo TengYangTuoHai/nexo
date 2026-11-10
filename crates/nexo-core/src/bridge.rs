@@ -118,6 +118,11 @@ struct Inner {
     sink: SyncSender<Record>,
     /// Set when the process exits, the stream saturates, or the bridge is closed.
     closed: Mutex<Option<String>>,
+    /// Set when *we* stopped the process, before anything else knows. The reader
+    /// thread puts this on the exit record, which is what lets the projection tell
+    /// a runtime the daemon retired from one that died: the first is a decision,
+    /// the second is a failure, and only the second interrupts a run.
+    stopped: std::sync::atomic::AtomicBool,
     stderr_tail: Mutex<Vec<u8>>,
     readers: Mutex<Vec<std::thread::JoinHandle<()>>>,
     next_request: std::sync::atomic::AtomicU64,
@@ -188,6 +193,7 @@ impl Bridge {
                 waiting: Mutex::new(HashMap::new()),
                 sink,
                 closed: Mutex::new(None),
+                stopped: std::sync::atomic::AtomicBool::new(false),
                 stderr_tail: Mutex::new(Vec::new()),
                 readers: Mutex::new(Vec::new()),
                 next_request: std::sync::atomic::AtomicU64::new(1),
@@ -335,6 +341,9 @@ impl Bridge {
 
     /// Stops the process and everything waiting on it. Safe to call twice.
     pub fn close(&self) {
+        self.inner
+            .stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         self.inner.fail("the runtime was stopped");
         self.inner.shutdown_process();
     }
@@ -468,6 +477,7 @@ fn read_stdout(inner: Arc<Inner>, mut stdout: std::process::ChildStdout, epoch: 
                 "type": "process_exit",
                 "epoch": epoch,
                 "reason": reason,
+                "stopped": inner.stopped.load(std::sync::atomic::Ordering::SeqCst),
             }),
         },
     );
