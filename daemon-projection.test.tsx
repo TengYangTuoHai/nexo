@@ -443,6 +443,34 @@ describe("the daemon projection follows live events", () => {
     expect(projectedWorking(T0).map((shell) => shell.id)).toEqual(["t-1"]);
   });
 
+  test("a thread's model is its row's, and another thread keeps its own", () => {
+    clearProjection();
+    applySnapshot(
+      shellSnapshot([
+        threadRow({ model: { provider: "codex", id: "one", name: "One" }, thinkingLevel: "high" }),
+        threadRow({ id: "t-2" }),
+      ]),
+    );
+    expect(projectedShell("t-1")!.model).toEqual({ provider: "codex", id: "one", name: "One" });
+    expect(projectedShell("t-1")!.thinkingLevel).toBe("high");
+    /* A thread that has never been asked has no model, rather than inheriting the
+     * one on screen — the daemon reads it off each thread's own process. */
+    expect(projectedShell("t-2")!.model).toBeNull();
+    expect(projectedShell("t-2")!.thinkingLevel).toBeNull();
+
+    /* A switch is a new row, not an event to fold: the daemon re-reads the process
+     * and publishes what it says now. */
+    applyEvent(
+      event({
+        kind: "threadUpsert",
+        thread: threadRow({ model: { provider: "anthropic", id: "two", name: "Two" }, thinkingLevel: "low" }),
+      }),
+    );
+    expect(projectedShell("t-1")!.model).toEqual({ provider: "anthropic", id: "two", name: "Two" });
+    expect(projectedShell("t-1")!.thinkingLevel).toBe("low");
+    expect(projectedShell("t-2")!.model).toBeNull();
+  });
+
   test("clearProjection empties it, so a store swap cannot leave rows behind", () => {
     clearProjection();
     applySnapshot(shellSnapshot([threadRow()]));

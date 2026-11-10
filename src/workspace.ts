@@ -38,9 +38,11 @@ export type SetupSnapshot = {
   sequence: number;
 };
 
-/** The same snapshot from the daemon's protocol rather than the in-process
- * native event. The two carry the same fields; only the reading differs, and the
- * card below should not care which route it arrived on. */
+/** The whole snapshot of a worktree setup, as the daemon publishes it.
+ *
+ * The protocol's row is copied rather than read in place because the card below
+ * wants one shape for a setup, and the protocol's `WorktreeSetup` carries the
+ * subscription's bookkeeping (`throughSeq`) that the card has no use for. */
 export function setupSnapshotFromProtocol(setup: {
   threadId: string;
   sequence: number;
@@ -86,38 +88,6 @@ export function setupStageLabel(id: string): string {
     default:
       return id;
   }
-}
-
-/** Reads a `worktree_setup` event from the native layer; null for anything else. */
-export function setupSnapshotFromEvent(event: Record<string, unknown>): SetupSnapshot | null {
-  if (event.type !== "worktree_setup") return null;
-  const phase = event.phase as SetupPhase;
-  if (phase !== "running" && phase !== "done" && phase !== "failed") {
-    return null;
-  }
-  const threadId = typeof event.threadId === "string" ? event.threadId : "";
-  if (threadId === "") return null;
-  const stages = Array.isArray(event.stages)
-    ? (event.stages as Array<Record<string, unknown>>).map((row) => ({
-        id: typeof row.id === "string" ? row.id : "checkout",
-        status: (typeof row.status === "string"
-          ? row.status
-          : "pending") as SetupStageStatus,
-        detail: typeof row.detail === "string" ? row.detail : null,
-      }))
-    : [];
-  return {
-    threadId,
-    phase,
-    startedAtMs: Number(event.startedAtMs ?? 0),
-    endedAtMs: typeof event.endedAtMs === "number" ? event.endedAtMs : null,
-    branch: typeof event.branch === "string" ? event.branch : null,
-    baseRef: typeof event.baseRef === "string" ? event.baseRef : null,
-    worktreePath: typeof event.worktreePath === "string" ? event.worktreePath : null,
-    stages,
-    error: typeof event.error === "string" ? event.error : null,
-    sequence: Number(event.sequence ?? 0),
-  };
 }
 
 /** T3 Code's card header: a finished setup with a failed stage is still ready. */
@@ -255,27 +225,6 @@ export function branchNameFromPrompt(prompt: string, taken: ReadonlyArray<string
 }
 
 /* ------------------------------------------------------------- lifecycle --- */
-
-/**
- * T3 Code's orphan rule: deleting a thread removes its checkout only when no
- * other thread is on the same path, compared with any trailing slash stripped.
- */
-export function orphanedWorktreePath(
-  threads: ReadonlyArray<{ id: string; worktreePath: string | null }>,
-  threadId: string,
-): string | null {
-  const target = threads.find((thread) => thread.id === threadId);
-  const path = target?.worktreePath?.trim();
-  if (!path) return null;
-  const key = path.replace(/\/+$/, "");
-  const shared = threads.some(
-    (thread) =>
-      thread.id !== threadId &&
-      thread.worktreePath !== null &&
-      thread.worktreePath.replace(/\/+$/, "") === key,
-  );
-  return shared ? null : path;
-}
 
 /** A path in a menu: the checkout's own folder, not the whole managed chain. */
 export function formatWorktreePathForDisplay(worktreePath: string): string {

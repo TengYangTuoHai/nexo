@@ -8,55 +8,6 @@ import {
   noteThinkingLevels,
   thinkingLevelLabel,
 } from "./src/modelCatalog";
-import { createThread, ingest, setActiveThread, shellOf } from "./src/threads";
-
-describe("the model a thread runs with", () => {
-  test("Pi's answer lands on the thread on screen, and stays with it", () => {
-    const first = createThread("nexo");
-    ingest("e1", {
-      type: "response",
-      command: "get_state",
-      success: true,
-      data: { model: { id: "one", name: "One", provider: "alpha" }, thinkingLevel: "high" },
-    });
-    expect(shellOf(first)!.model).toEqual({ provider: "alpha", id: "one", name: "One" });
-    expect(shellOf(first)!.thinkingLevel).toBe("high");
-
-    /* A new thread is a new session: it has no model until Pi names one, and the
-     * first thread keeps its own. */
-    const second = createThread("nexo");
-    expect(shellOf(second)!.model).toBeNull();
-    expect(shellOf(second)!.thinkingLevel).toBeNull();
-    expect(shellOf(first)!.model?.name).toBe("One");
-
-    setActiveThread(first);
-    expect(shellOf(first)!.model?.name).toBe("One");
-  });
-
-  test("a model Pi switched to is read from the answer itself", () => {
-    const id = createThread("nexo");
-    ingest("e1", {
-      type: "response",
-      command: "set_model",
-      success: true,
-      data: { id: "two", name: "Two", provider: "beta" },
-    });
-    expect(shellOf(id)!.model).toEqual({ provider: "beta", id: "two", name: "Two" });
-  });
-
-  test("an answer without a model leaves the thread's own alone", () => {
-    const id = createThread("nexo");
-    ingest("e1", {
-      type: "response",
-      command: "get_state",
-      success: true,
-      data: { model: { id: "three", name: "Three", provider: "gamma" }, thinkingLevel: "low" },
-    });
-    ingest("e1", { type: "response", command: "get_state", success: true, data: {} });
-    expect(shellOf(id)!.model?.name).toBe("Three");
-    expect(shellOf(id)!.thinkingLevel).toBe("low");
-  });
-});
 
 describe("Pi's model catalog", () => {
   test("the catalog is what Pi listed, in Pi's order", () => {

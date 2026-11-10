@@ -1,6 +1,6 @@
 # Nexo
 
-A dark, T3 Code-inspired coding-agent UI built with NSH TSX and Tailwind classes. Pi runs as a local subprocess in RPC mode (`pi --mode rpc`); the Rust crate reads and writes Pi's JSONL protocol and exposes a small session class to TSX.
+A dark, T3 Code-inspired coding-agent UI built with NSH TSX and Tailwind classes. Pi runs as a local subprocess in RPC mode (`pi --mode rpc`), but the window never talks to it: a per-machine **daemon** owns the Pi processes, the event log, and the projection of every thread, and the window is one of its subscribers. `src/lib.rs` only bootstraps that daemon; everything else the window reads or sends goes over the daemon's socket.
 
 ## Requirements
 
@@ -25,32 +25,62 @@ If `pi` is not on the app's `PATH`, set `PI_BINARY` to the full executable path 
 
 ## Session state
 
-The sidebar does not read Pi's event stream directly. `src/threads.ts` keeps three
-separate things, modelled on how T3 Code drives its sidebar:
+There is one source of truth, and it is not in the window. A per-machine daemon
+(`crates/nexo-daemon`) owns the Pi processes, the durable event log, and the
+projection of every thread; a window is a subscriber that sends commands and
+renders what the daemon publishes. Three modules on the TS side split that job, so
+none of them does another's:
 
-- **A durable, sequenced event log** (`Storage` key `nexo.threads.log.v1`). The Rust
-  reader thread stamps every Pi event with a per-process `epoch` and `seq`; the app
-  appends each event to the log with its own monotonic sequence before applying it.
-- **A projection snapshot plus a cursor** (`nexo.threads.snapshot.v1`): the thread
-  shells, their transcripts, the active thread, and the sequence of the last event
-  folded in. Loading is *snapshot at N, then apply log events with seq > N*, so a
-  replay is a no-op and a crash between the two writes loses nothing.
-- **Derived sidebar state.** `working` is computed — a run is active, or ended less
-  than `WORKING_EXIT_GRACE_MS` ago, and the thread is not blocked on the user — while
-  `settled` is a timestamp on the row (`settledAtMs`), set by hand through
-  `threads.settle` / `threads.unsettle` or by the daemon's own sweep after
-  `AUTO_SETTLE_AFTER_DAYS` of inactivity. Threads that are neither land in `active`.
-  The sweep is the daemon's, not a window's: a thread settles the same whether or not
-  anyone is looking at it, and two windows cannot put different rows on the shelf. The
-  threshold is in the protocol so a client that explains the shelf reads the same
-  number; `Projector::auto_settle` is the only place that decides.
+- **`src/daemonClient.ts` — the connection.** The handshake and ticket, one
+  request/response pair per call, and the subscriptions with the cursor each has
+  reached. It knows nothing about threads; that is what lets a UI test hand it a
+  fake transport instead of a socket. A connection belongs to the VM that made it,
+  so a hot reload drops it and reconnect is a normal path, not an error case.
+- **`src/daemonProjection.ts` — what the daemon says is true.** The daemon sends
+  whole entities, not diffs: a `ThreadEvent` says "this thread now looks like
+  this" and the client replaces its row. So there is no fold, no ordering of
+  partial updates, and no replay logic here — and where the protocol has no
+  answer, this file says so rather than inventing one.
+- **`src/daemonCommands.ts` — the actions.** One method per protocol call, plus
+  the two rules every call site would otherwise repeat: a refusal keeps the
+  daemon's words and its `retry` (a queue conflict carries the queue that won; an
+  unimplemented action reads as unimplemented), and a request that timed out is
+  marked `outcomeUnknown` rather than failed, because it may have reached Pi.
 
-A thread shell carries what a row needs and nothing more: title, project, branch,
-Pi's `sessionId`/`sessionFile`, run status and timestamps, `pendingRuntimeRequest`,
-the last visible message, item count, and the pin/settle fields. Opening a row resumes
-the real Pi session with `switch_session` and re-reads it with `get_messages`. On load,
-a thread whose run was still active is marked `interrupted` — a run cannot outlive the
-process that ran it.
+`src/threads.ts` is what survived the move: the types a row is written in, and the
+rules that turn rows into the Working, Active and Settled shelves. Those rules are
+pure over the list they are given, so the projection and a test call the same
+function. The one piece of state left in a window is which thread it is looking at —
+two windows show two threads. `src/lib.rs` keeps exactly one native class,
+`Bootstrap`: find the daemon, start it if it is not running, and hand back a ticket.
+
+The durable half lives in SQLite (`crates/nexo-store`, `store.db` in the state
+directory — `~/.nexo`, or `NEXO_STATE_DIR`). The log is the truth and the entity
+rows are an index into it: an append writes the event and updates the rows in one
+transaction, and nothing is published before it commits. The same Pi record read
+twice cannot become two events — `source_records` keys it by the process generation
+(`epoch`) and Pi's counter inside it, because a thread's next Pi process restarts
+that counter from one. History is not truncated: the window is a property of a
+*read*, not of what is stored.
+
+What the sidebar shows is derived, not stored, except for the two fields a person
+sets by hand. `working` is computed — a run is active, or ended less than
+`WORKING_EXIT_GRACE_MS` ago, and the thread is not blocked on the user — while
+`settled` is an override on the row, set through `threads.settle` / `threads.unsettle`
+or by the daemon's own sweep after `AUTO_SETTLE_AFTER_DAYS` of inactivity. Threads
+that are neither land in `active`. The sweep is the daemon's, not a window's: a
+thread settles the same whether or not anyone is looking at it, and two windows
+cannot put different rows on the shelf. The threshold is in the protocol so a client
+that explains the shelf reads the same number; `Projector::auto_settle` is the only
+place that decides.
+
+A thread row carries what a sidebar row needs and nothing more: title, project,
+branch, Pi's `sessionId`/`sessionFile`, the model and thinking level that thread's
+Pi answers with, run status and timestamps, the dialog it is blocked on, the last
+visible message, item count, and the pin/settle fields. Opening a row is a
+`subscribe` plus, on the daemon's side, `switch_session` and `get_messages` against
+that thread's Pi process. A run that was going when the daemon stopped is marked
+`interrupted` at recovery — a run cannot outlive the process that ran it.
 
 ## Header
 
@@ -113,12 +143,12 @@ something behind them.
 
 | T3 Code's row | The data Nexo lacks | Where it would come from |
 | --- | --- | --- |
-| Run context: the machine name | the host name | nsh has no hostname API; a `host()` command in `src/lib.rs` (`uname` / `$HOSTNAME`), or a field on `Workspace::probe` |
-| Open in editor | which editors exist, and a way to launch one | a native open call in `src/lib.rs`; the editor list belongs in `src/workspace.ts` decisions, not the card |
-| Project scripts | a script store and a runner | a project-level script list plus a subprocess with output events, the way `create_worktree` reports `worktree_setup` |
-| Branch picker (chevron) | a checkout / switch operation | `Workspace::branches` already lists names; switching needs a new Rust command and the same progress events as worktree setup |
-| Git actions (commit, push, publish) | write git operations and their progress | new `src/lib.rs` commands; they must report progress as events rather than block, like `create_worktree` does |
-| Changes `+N −M` | diff counts against the branch's base | a `changes(directory)` on `Workspace` (`git diff --numstat <base>`); it needs a cache with explicit invalidation (turn end, window focus), not a call in the render path |
+| Run context: the machine name | the host name | a field on the daemon's `workspace.probe` — the machine is the daemon's, which is also the honest answer for a remote thread |
+| Open in editor | which editors exist, and a way to launch one | a daemon command; the editor list belongs in `src/workspace.ts` decisions, not the card |
+| Project scripts | a script store and a runner | a project-level script list plus a subprocess with output events, the way `workspace.createWorktree` reports its setup stages |
+| Branch picker (chevron) | a checkout / switch operation | `workspace.branches` already lists names; switching needs a new daemon command and the same progress events as worktree setup |
+| Git actions (commit, push, publish) | write git operations and their progress | new daemon commands; they must report progress as events rather than block, like `workspace.createWorktree` does |
+| Changes `+N −M` | diff counts against the branch's base | a `workspace.changes` command (`git diff --numstat <base>`); it needs a cache with explicit invalidation (turn end, window focus), not a call in the render path |
 | Usage limits, Context window | token usage per turn | Pi's RPC exposes none to nexo today (`get_state` carries the model only); the session file each thread already names (`sessionFile`) carries usage per assistant message, so a lazy read of it would do |
 | Servers, Automations, Lineage, Side chats | no Nexo subsystem at all | out of scope until those features exist |
 
@@ -135,8 +165,12 @@ the dispatch rules in `src/composer.ts` so they are testable without a renderer:
 - **Prompt history**: ArrowUp/ArrowDown walk the thread's own user prompts. The bindings
   are only live while the draft is empty or is itself a recall, so an arrow key still
   moves the caret inside a typed prompt; editing a recalled prompt drops the recall.
-- **Esc** follows Pi's RPC docs: `clear_queue` first, and the cleared steering and
-  follow-up prompts go back into the draft, then `abort` if the run is still active.
+- **Esc** unwinds one thing at a time, in the order a person means it: rename, the model
+  menu, a queue row being edited, a question Pi asked (Esc is Pi's own "cancelled"), and
+  only then the run. Stopping a run follows Pi's RPC docs — `pi.clearQueue` first, and the
+  text the daemon hands back goes into the draft (it is the only place it can be had
+  from), then `pi.abort`. A thread with no process refuses both, which is the same as
+  having nothing to stop.
 - **Size**: the editor grows from two lines to T3 Code's `max-h-52` (208pt) and scrolls
   past that; the content lane is 736pt wide, the same `max-w-[46rem]` the web app uses.
 
@@ -144,16 +178,21 @@ the dispatch rules in `src/composer.ts` so they are testable without a renderer:
 
 T3 Code's `QueuedRunsControl` sits between the transcript and the composer. Pi reports
 its queues with a `queue_update` event that carries both lists in full
-(`{ "steering": [...], "followUp": [...] }`), so the app mirrors that snapshot rather
-than tallying adds and removes — `src/composerQueue.ts` turns it into rows.
+(`{ "steering": [...], "followUp": [...] }`), so the daemon mirrors that snapshot and the
+window renders the mirror rather than tallying adds and removes —
+`src/composerQueue.ts` turns the daemon's queue row into rows. Each row carries the
+daemon's item `id`, which is what "Send now" addresses it by: pulling one prompt out is a
+question about *that* item, not about a position another window may have shifted.
 
-Pi has no RPC for one queued message, so every change is sent as `clear_queue` followed
-by re-sends in the queue each row came from (`steer` for steering, `follow_up` for
-follow-ups; `queue_steer` in `src/lib.rs`, because `prompt` with
-`streamingBehavior: "steer"` would *start* a run when Pi is idle). A rewrite is only
-done when a `queue_update` after the re-sends agrees with it — a snapshot from before
-them can match by luck, which would let the clear's own answer drop the text back into
-the draft.
+Pi has no RPC for one queued message, so every change is still `clear_queue` followed by
+re-sends in the queue each row came from (`steer` for steering, `follow_up` for
+follow-ups; `pi.queueSteer` for a promotion, because `prompt` with
+`streamingBehavior: "steer"` would *start* a run when Pi is idle). That order is the
+daemon's, stated once in `Service::replace_queue`: build the whole list before touching
+Pi, clear only then, re-send in order, and on a failed re-send stop at once and report the
+queue Pi actually has. A client's whole-queue write is guarded by
+`expectedQueueRevision` — the `throughSeq` of the queue it read — so a second window that
+changed it in the meantime is refused with the queue that won, rather than applied on top.
 
 - **Send now** (⌘/Ctrl+Shift+Enter, T3 Code's `thread.steerQueuedMessage`) pulls the
   first row out of the queue and delivers it: `steer` into the running turn, or a new
@@ -184,12 +223,16 @@ mirrors those answers and owns the rules the picker applies — the search (ever
 to match somewhere in the model's name, id or provider), the rail's providers, and Pi's
 level ids in T3 Code's words (`xhigh` is "Extra High"). Which model a thread runs with is
 the other half and lives on that thread's shell (`model`, `thinkingLevel` in
-`src/threads.ts`), mirrored from Pi's own `get_state` and `set_model` answers, so
-switching threads cannot show another thread's model and a restart cannot invent one.
-A pick sends `set_model` for the thread's session; thinking levels belong to the model,
-so they are re-read after it, and a level Pi accepted comes back through `get_state`
-rather than being assumed. The rail lists Pi's providers and filters the list to one —
-T3 Code's rail switches between provider instances (agents), which Nexo has one of.
+`src/threads.ts`), mirrored by the daemon from Pi's own `get_state` and `set_model`
+answers, so switching threads cannot show another thread's model and a restart cannot
+invent one. A pick sends `pi.setModel` for the thread's session; thinking levels belong
+to the model, so they are re-read after it, and a level Pi accepted comes back through
+`get_state` rather than being assumed. The two catalog questions (`pi.availableModels`,
+`pi.availableThinkingLevels`) are the one read that is allowed to bring an idle thread's
+Pi up, because nothing the daemon stores can answer them; a read of "what is it now" never
+does, or the sidebar would fork a Pi per idle thread. The rail lists Pi's providers and
+filters the list to one — T3 Code's rail switches between provider instances (agents),
+which Nexo has one of.
 
 While it is open the picker owns the keys: the arrows move the highlight, Return picks the
 row under it, and ⌘1…⌘9 pick by position. Those bindings are made while it renders and
@@ -206,10 +249,11 @@ under the composer card is the control: `Current checkout` / `New worktree` /
 thread made, and `Start from the remote tip` for the base.
 
 **Pi's RPC has no way to move a running process to another working directory**, so
-the process follows the thread: `PiSession::open_for` restarts `pi --mode rpc` in
-the thread's checkout and the app resumes its session file on the new stream. The
-durable log already stamps every event with a per-process `epoch`, so a new
-generation folds in cleanly.
+the process follows the thread: the daemon's runtime manager (`crates/nexo-core/src/runtime.rs`)
+starts `pi --mode rpc` in the thread's checkout and resumes its session file on the new
+stream, reusing a live process before restarting one. The store already stamps every event
+with a per-process `epoch`, and `source_records` dedupes by that pair, so a new generation
+lands in the log cleanly.
 
 Creating one mirrors T3 Code's `ThreadLaunchService`, in three stages — `fetch`,
 `checkout`, `agent` (nexo has no project setup scripts yet, and a repository with
@@ -219,12 +263,13 @@ no remote skips the fetch rather than failing it):
   T3 Code asks a model for this, which nexo does not do yet.
 - The checkout is nexo's, not the caller's: `<worktreesDir>/<repo>/<branch-slug>-<hash16>`,
   under `~/.nexo/worktrees` or `NEXO_WORKTREES_DIR`, so a path is never guessed at.
-- `Workspace::create_worktree` runs on its own thread and republishes the whole
+- `workspace.createWorktree` runs on its own thread and republishes the whole
   snapshot per stage change (T3 Code's tracker publishes snapshots, not deltas), so
   a long checkout never blocks the UI; the prompt waits in `pendingSend` and goes in
   once the `agent` stage starts.
-- Removing a checkout follows T3 Code's orphan rule: only the last thread on a path
-  may delete it.
+- Removing a checkout follows T3 Code's orphan rule, and the daemon is the only place it
+  is applied: `workspace.removeWorktree` refuses — deleting nothing — when another thread
+  is still on the path.
 
 ## Message flow
 
@@ -333,20 +378,23 @@ row's, and nexo draws it.
 
 ## Message content
 
-Pi's `message.content` is either a plain string or an array of blocks
-(`src/threads.ts:357`); `contentText` flattens both. Assuming the array form used to
-throw on string content, which dropped a whole batch of events and left the run state
-out of sync.
+Pi's `message.content` is either a plain string or an array of blocks. The daemon reads
+both without assuming (`crates/nexo-core/src/projection/raw.rs:content_text`), and every
+reader there returns the empty value rather than failing, because one unreadable field
+must not drop the record it came in — the client learned that the hard way when a
+plain-string body threw and lost a whole batch, leaving the run state out of sync.
 
 ## Current scope
 
 The chat composer streams Pi text responses and supports new sessions, resume, naming
 (`set_session_name`), and abort. Each thread's model and thinking level are mirrored from
 Pi's answers and changed from the model picker (`set_model`, `set_thinking_level`).
-Not wired yet: replies to Pi extension dialogs (`select` / `confirm` / `input` / `editor`
-are recognised as blocking and shown, not answered),
-project actions, and a Pinned section (the store tracks `pinnedAt`; the list does not
-render it). For workspaces: recreating a checkout that vanished from disk (T3 Code's
+Pi's extension dialogs (`confirm` / `select` / `input` / `editor`) are answered: the
+daemon keeps the question on the thread's runtime row, the window draws it as a card in
+the composer's place, and the answer goes back through `pi.answerDialog` — Esc is Pi's own
+"cancelled". Not wired yet: project actions, and a Pinned section (the daemon tracks
+`pinnedAt` and `projectedPinned()` returns it; the list does not render it). For
+workspaces: recreating a checkout that vanished from disk (T3 Code's
 `recreateMissingWorktree`), submodules, project setup scripts, and a model-chosen branch
 name — nexo slugs the prompt instead. Of the header's three panel controls, the
 terminal drawer and the right panel have no Nexo feature behind them yet, so they

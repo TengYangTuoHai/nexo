@@ -4,7 +4,6 @@ import {
   buildTemporaryBranchName,
   formatWorktreePathForDisplay,
   isTemporaryBranch,
-  orphanedWorktreePath,
   resolveEffectiveEnvMode,
   resolveEnvModeLabel,
   resolveLockedWorkspaceLabel,
@@ -13,9 +12,10 @@ import {
   sanitizeBranchFragment,
   setupBlocksSend,
   setupHeaderLabel,
-  setupSnapshotFromEvent,
+  setupSnapshotFromProtocol,
   setupStageLabel,
 } from "./src/workspace";
+import type { SetupStageStatus } from "./src/workspace";
 
 describe("workspace choice", () => {
   test("a thread already in a worktree is not choosing a new one", () => {
@@ -83,74 +83,57 @@ describe("branch naming", () => {
 });
 
 describe("worktree lifecycle", () => {
-  test("only the last thread on a path makes it an orphan", () => {
-    expect(
-      orphanedWorktreePath(
-        [
-          { id: "a", worktreePath: "/wt/alpha" },
-          { id: "b", worktreePath: "/wt/alpha/" },
-        ],
-        "a",
-      ),
-    ).toBeNull();
-    expect(orphanedWorktreePath([{ id: "a", worktreePath: "/wt/alpha" }], "a")).toBe("/wt/alpha");
-    expect(orphanedWorktreePath([{ id: "a", worktreePath: null }], "a")).toBeNull();
-  });
   test("a menu names the checkout's folder, not the managed chain", () => {
     expect(formatWorktreePathForDisplay("/home/me/.nexo/worktrees/repo/fix-1a2b/")).toBe("fix-1a2b");
   });
 });
 
 describe("setup progress", () => {
-  /* The shape the native layer publishes: one whole snapshot per stage change. */
-  const event = (phase: string, stages: Array<[string, string]>) => ({
-    type: "worktree_setup",
-    threadId: "t-1",
-    sequence: 3,
-    phase,
-    startedAtMs: 1_000,
-    endedAtMs: phase === "running" ? null : 2_000,
-    branch: "nexo/fix-login",
-    baseRef: "main",
-    worktreePath: phase === "running" ? null : "/wt/fix",
-    stages: stages.map(([id, status]) => ({ id, status, detail: null })),
-    error: null,
-  });
+  /* The daemon publishes the whole setup row on every stage change, so the card
+   * never merges a stage into what it already drew. */
+  const setup = (phase: "running" | "done" | "failed", stages: Array<[string, string]>) =>
+    setupSnapshotFromProtocol({
+      threadId: "t-1",
+      sequence: 3,
+      phase,
+      startedAtMs: 1_000,
+      endedAtMs: phase === "running" ? null : 2_000,
+      branch: "nexo/fix-login",
+      baseRef: "main",
+      worktreePath: phase === "running" ? null : "/wt/fix",
+      stages: stages.map(([id, status]) => ({
+        id,
+        status: status as SetupStageStatus,
+        detail: null,
+      })),
+      error: null,
+    });
 
   test("a snapshot keeps every stage it carried", () => {
-    const snapshot = setupSnapshotFromEvent(
-      event("running", [["fetch", "done"], ["checkout", "running"], ["agent", "pending"]]),
-    )!;
+    const snapshot = setup("running", [["fetch", "done"], ["checkout", "running"], ["agent", "pending"]]);
     expect(snapshot.stages.map((stage) => stage.status)).toEqual(["done", "running", "pending"]);
     expect(snapshot.worktreePath).toBeNull();
+    expect(snapshot.threadId).toBe("t-1");
+    expect(snapshot.sequence).toBe(3);
     expect(setupStageLabel("checkout")).toBe("Check out files");
+    /* A stage the daemon invented is still labelable: the id is an open string. */
+    expect(setupStageLabel("cargo-build")).toBe("cargo-build");
   });
-  test("an unrelated event is not a setup snapshot", () => {
-    expect(setupSnapshotFromEvent({ type: "queue_update" })).toBeNull();
-    expect(setupSnapshotFromEvent({ type: "worktree_setup", threadId: "" })).toBeNull();
-  });
+
   test("a send waits until the agent stage starts, then queues behind it", () => {
-    const early = setupSnapshotFromEvent(
-      event("running", [["fetch", "done"], ["checkout", "running"], ["agent", "pending"]]),
-    )!;
-    const late = setupSnapshotFromEvent(
-      event("running", [["fetch", "done"], ["checkout", "done"], ["agent", "running"]]),
-    )!;
+    const early = setup("running", [["fetch", "done"], ["checkout", "running"], ["agent", "pending"]]);
+    const late = setup("running", [["fetch", "done"], ["checkout", "done"], ["agent", "running"]]);
     expect(setupBlocksSend(early)).toBe(true);
     expect(setupBlocksSend(late)).toBe(false);
+    /* No setup in flight is its own answer. */
     expect(setupBlocksSend(null)).toBe(false);
   });
+
   test("a finished setup with a failed stage is still ready", () => {
-    const done = setupSnapshotFromEvent(
-      event("done", [["fetch", "warning"], ["checkout", "done"], ["agent", "done"]]),
-    )!;
+    const done = setup("done", [["fetch", "warning"], ["checkout", "done"], ["agent", "done"]]);
     expect(setupHeaderLabel(done)).toBe("Worktree ready");
-    const failedStage = setupSnapshotFromEvent(
-      event("done", [["fetch", "failed"], ["checkout", "done"], ["agent", "done"]]),
-    )!;
+    const failedStage = setup("done", [["fetch", "failed"], ["checkout", "done"], ["agent", "done"]]);
     expect(setupHeaderLabel(failedStage)).toBe("Worktree ready, setup failed");
-    expect(setupHeaderLabel(setupSnapshotFromEvent(event("failed", []))!)).toBe(
-      "Worktree setup failed",
-    );
+    expect(setupHeaderLabel(setup("failed", []))).toBe("Worktree setup failed");
   });
 });

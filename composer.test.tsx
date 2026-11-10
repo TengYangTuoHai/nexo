@@ -1,12 +1,10 @@
 import { describe, expect, test } from "nsh/test";
 import {
-  intentForMode,
   MAX_PROMPT_CHARS,
   promptHistoryEntries,
   promptLengthError,
   resolveDispatchMode,
   stepPromptHistory,
-  takeSentPromptIntent,
 } from "./src/composer";
 
 describe("dispatch mode", () => {
@@ -66,48 +64,5 @@ describe("prompt history", () => {
 
   test("nothing to recall yet", () => {
     expect(stepPromptHistory({ direction: "backward", entries: [], index: null, current: "" })).toBeNull();
-  });
-});
-
-describe("the intent a prompt went out with", () => {
-  test("steering steers the turn, queueing waits for it", () => {
-    expect(intentForMode("steer")).toBe("steer");
-    expect(intentForMode("queue")).toBe("queued_turn");
-  });
-
-  test("an echo takes back the intent of its own text", () => {
-    const pending = [
-      { text: "count them", intent: "queued_turn" as const },
-      { text: "stop there", intent: "steer" as const },
-    ];
-    expect(takeSentPromptIntent(pending, "stop there")).toEqual({
-      intent: "steer",
-      rest: [{ text: "count them", intent: "queued_turn" }],
-    });
-    /* An echo of something this client did not send carries no intent of its own. */
-    expect(takeSentPromptIntent(pending, "typed in another client")).toEqual({
-      intent: undefined,
-      rest: pending,
-    });
-  });
-
-  test("matched by text, because a steer reaches Pi before a queue sent earlier", () => {
-    /* Queued first, then steered over it: the steer's echo is the one that comes
-     * back first, and it must not take the queued prompt's tag. */
-    const pending = [
-      { text: "later", intent: "queued_turn" as const },
-      { text: "now", intent: "steer" as const },
-    ];
-    expect(takeSentPromptIntent(pending, "now").intent).toBe("steer");
-  });
-
-  test("the same prompt sent twice is tagged in the order it went out", () => {
-    const pending = [
-      { text: "again", intent: "queued_turn" as const },
-      { text: "again", intent: "promoted_queued_to_steer" as const },
-    ];
-    const first = takeSentPromptIntent(pending, "again");
-    expect(first.intent).toBe("queued_turn");
-    expect(takeSentPromptIntent(first.rest, "again").intent).toBe("promoted_queued_to_steer");
   });
 });

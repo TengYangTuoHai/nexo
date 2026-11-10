@@ -1,5 +1,3 @@
-import type { PromptIntent } from "./threads";
-
 /** The composer's rules, kept apart from its views so they can be tested headless.
  * Each one mirrors T3 Code: the dispatch mode of `state/composerDispatch.ts`, the
  * recall of `composerPromptHistory.ts`, the limit of `composerSubmission.ts`. */
@@ -9,29 +7,6 @@ export const MAX_PROMPT_CHARS = 120_000;
 
 /** What the primary button does, given the run and the modifier the user held. */
 export type DispatchMode = "send" | "steer" | "queue";
-
-/** How a dispatch mode sends, in the transcript's words: what the row Pi echoes
- * back should be marked as. A plain send is recorded locally and needs no tag. */
-export function intentForMode(mode: Exclude<DispatchMode, "send">): PromptIntent {
-  return mode === "steer" ? "steer" : "queued_turn";
-}
-
-/** A prompt this client sent through the queue, with the intent it went out as.
- * Pi's echoed user message carries no intent of its own, so the composer holds
- * these until the echo takes one back. */
-export type SentPrompt = { text: string; intent: PromptIntent };
-
-/** The intent of the oldest remembered prompt with the echo's text — matched by
- * text, not by position, because a steer reaches Pi before a follow-up sent
- * earlier. The rest stay for the echoes still to come. */
-export function takeSentPromptIntent(
-  pending: readonly SentPrompt[],
-  text: string,
-): { intent: PromptIntent | undefined; rest: SentPrompt[] } {
-  const index = pending.findIndex((entry) => entry.text === text);
-  if (index < 0) return { intent: undefined, rest: [...pending] };
-  return { intent: pending[index].intent, rest: pending.filter((_, i) => i !== index) };
-}
 
 /** T3 Code sends steering as `prompt` with `streamingBehavior: "steer"`, and a
  * queue as `follow_up`; ⌘/Ctrl+Enter flips which of the two the button does. */
