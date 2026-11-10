@@ -1,0 +1,566 @@
+/**
+ * The GUI's calls to the daemon, and what a call can come back as.
+ *
+ * `daemonClient` owns the socket and `daemonProjection` owns what the daemon says
+ * is true; this file is the third piece — the actions. It is deliberately thin:
+ * one method per protocol call, a payload built from its arguments, an answer
+ * read back through the same checkers that read a frame. The reason it exists at
+ * all is the part that is not thin: what a command can do when it fails.
+ *
+ * Three things are decided here rather than at each call site:
+ *
+ *   - **A refusal keeps the daemon's words.** The daemon answers a queue conflict,
+ *     a missing checkout and "not implemented yet" with different codes and
+ *     different `retry` values, and the UI has to be able to tell them apart —
+ *     a conflict carries the queue that won, an unimplemented action has to read
+ *     as unimplemented rather than as a generic failure.
+ *   - **No answer is not the same as a failure.** A request that times out may
+ *     have reached Pi. Those are marked `outcomeUnknown`, so a caller re-reads the
+ *     thread instead of sending the action again, which is what the daemon's
+ *     receipt rules assume.
+ *   - **An answer that does not match the protocol is refused here.** A daemon
+ *     that changed a shape fails with a named code instead of handing `undefined`
+ *     to a click handler three layers away.
+ *
+ * What is *not* here: the three `subscribe.*` frames (they are frames, not
+ * requests — the daemon refuses them as requests on purpose), and the methods the
+ * GUI has no use for. `pi.getMessages`, `pi.newSession`, `pi.switchSession` and
+ * `pi.setSessionName` are the interesting omissions: with the daemon owning the
+ * runtime, a thread's process is started where its row says it runs, its session
+ * is resumed from the row, and its title is passed along by `threads.rename`. A
+ * client that called these would be doing the daemon's job from the outside.
+ */
+
+import type { DaemonClient } from "./daemonClient";
+import { DaemonTimeout } from "./daemonClient";
+import {
+  checkProject,
+  checkThreadShell,
+  checkThreadPage,
+  checkTranscriptPage,
+} from "./protocolCheck";
+import type {
+  JsonValue,
+  Method,
+  Project,
+  Response,
+  Retry,
+  ThreadShell,
+  ThreadPage,
+  TranscriptPage,
+} from "./protocol";
+
+/** The part of a connection a command needs. `DaemonClient` satisfies it; a test
+ * can answer frames without a socket. */
+export type CommandTransport = Pick<DaemonClient, "request">;
+
+/** A command that did not produce the answer it asked for.
+ *
+ * `code` is the daemon's protocol code, or one of two local ones: `NOT_CONNECTED`
+ * (the request never left this window) and `BAD_ANSWER` (the daemon answered, but
+ * not with what protocol 1 says). `retry` is the daemon's own advice and is
+ * `newCommand` for both local codes: a fresh attempt is a fresh action. */
+export class DaemonFailure extends Error {
+  readonly method: Method;
+  readonly code: string;
+  readonly retry: Retry;
+  readonly details: JsonValue | null;
+  /** The daemon may have carried the action out. Only a request that never got an
+   * answer can leave this in doubt, and the doubt changes what a client may do:
+   * re-read, never re-send. */
+  readonly outcomeUnknown: boolean;
+
+  constructor(
+    method: Method,
+    code: string,
+    message: string,
+    retry: Retry,
+    details: JsonValue | null = null,
+    outcomeUnknown = false,
+  ) {
+    super(message);
+    this.name = "DaemonFailure";
+    this.method = method;
+    this.code = code;
+    this.retry = retry;
+    this.details = details;
+    this.outcomeUnknown = outcomeUnknown;
+  }
+
+  /** A refusal the daemon answered. Its message is meant for a person, so the UI
+   * shows it rather than inventing its own. */
+  static refused(method: Method, response: Response): DaemonFailure {
+    const failure = response.error;
+    return new DaemonFailure(
+      method,
+      failure ? failure.code : "INTERNAL",
+      failure ? failure.message : `the daemon refused ${method}`,
+      failure ? failure.retry : "never",
+      failure ? failure.details : null,
+    );
+  }
+
+  /** The request went out and nothing answered it. */
+  static unknown(method: Method, detail: string): DaemonFailure {
+    return new DaemonFailure(
+      method,
+      "TIMEOUT",
+      `the daemon did not answer ${method}, so it is not known whether it acted: ${detail}`,
+      "newCommand",
+      null,
+      true,
+    );
+  }
+
+  /** The request never reached the daemon. */
+  static notSent(method: Method, detail: string): DaemonFailure {
+    return new DaemonFailure(
+      method,
+      "NOT_CONNECTED",
+      `the daemon could not be asked to ${method}: ${detail}`,
+      "newCommand",
+    );
+  }
+
+  /** An answer whose shape protocol 1 does not describe. */
+  static badAnswer(method: Method, detail: string): DaemonFailure {
+    return new DaemonFailure(
+      method,
+      "BAD_ANSWER",
+      `the daemon answered ${method} with something this build cannot read: ${detail}`,
+      "newCommand",
+    );
+  }
+}
+
+/* ------------------------------------------------------------------ answers ---- */
+
+/** What Pi said about where a prompt went. `null` when Pi said nothing, which is
+ * how a Pi build without the field reads rather than a guess. */
+export type SendAnswer = { threadId: string; disposition: string | null };
+export type ThreadAnswer = { threadId: string };
+export type AbortAnswer = { threadId: string; aborted: boolean };
+/** The prompts Pi dropped, in the order it would have run them. The texts are the
+ * point: Esc puts them back in the composer, and a daemon that answered "cleared"
+ * would lose words only Pi was holding. */
+export type ClearQueueAnswer = { threadId: string; cleared: string[] };
+export type DialogAnswer = { threadId: string; dialogId: string };
+export type CreateAnswer = { threadId: string; thread: ThreadShell | null };
+export type RenameAnswer = { threadId: string; piNotified: boolean };
+/** The queue Pi ended up holding, and how many prompts had to be re-sent to get
+ * there. A rewrite that stopped halfway says so by the queue it returns. */
+export type ReplaceQueueAnswer = {
+  threadId: string;
+  queue: { steering: string[]; followUp: string[] };
+  resent: number;
+};
+export type WorktreeAnswer = { threadId: string; worktreePath: string };
+export type RemoveWorktreeAnswer = { threadId: string; removedPath: string };
+/** Pi's own answer to a read of its session — a model list, a level list. Its
+ * shape is Pi's, not the protocol's, so it is handed over as JSON and read by
+ * `src/modelCatalog.ts`, which already knows what Pi sends. */
+export type PiDataAnswer = { threadId: string; data: JsonValue | null };
+export type BranchesAnswer = { branches: string[] };
+export type ProjectsAnswer = { projects: Project[] };
+
+/** The repository the daemon sees for one directory. Its shape is the workspace
+ * service's, not the wire's — `workspace.probe` answers with whatever git said —
+ * so it is checked here rather than trusted. */
+export type WorkspaceProbe = {
+  isGitRepo: boolean;
+  repoRoot: string;
+  branch: string | null;
+  hasOrigin: boolean;
+  worktreesDir: string;
+  worktrees: Array<{ path: string; branch: string | null }>;
+};
+
+/* ------------------------------------------------------------------ the calls ---- */
+
+export class DaemonCommands {
+  constructor(private readonly transport: CommandTransport) {}
+
+  /* ---------------------------------------------------------------- pi ---- */
+
+  /** Sends a prompt as a new turn. The daemon records the user's own copy before
+   * it asks Pi, so the transcript does not wait on a subprocess. */
+  send(threadId: string, text: string): Promise<SendAnswer> {
+    return this.call("pi.send", { threadId, text }, readSend);
+  }
+
+  /** Delivers a prompt into the running turn. */
+  steer(threadId: string, text: string): Promise<SendAnswer> {
+    return this.call("pi.steer", { threadId, text }, readSend);
+  }
+
+  /** Queues a prompt for after the whole run. */
+  followUp(threadId: string, text: string): Promise<SendAnswer> {
+    return this.call("pi.followUp", { threadId, text }, readSend);
+  }
+
+  /** Promotes one queued prompt to steering by its daemon-side id.
+   *
+   * This is one daemon action, not two client calls: it clears and re-sends in an
+   * order that cannot duplicate a prompt that already landed, and it reports the
+   * queue Pi actually holds when a re-send fails. */
+  queueSteer(threadId: string, itemId: string): Promise<ReplaceQueueAnswer> {
+    return this.call("pi.queueSteer", { threadId, itemId }, readReplaceQueue);
+  }
+
+  /** Stops the running turn. */
+  abort(threadId: string): Promise<AbortAnswer> {
+    return this.call("pi.abort", { threadId }, readAbort);
+  }
+
+  /** Empties the queue and hands the texts back. */
+  clearQueue(threadId: string): Promise<ClearQueueAnswer> {
+    return this.call("pi.clearQueue", { threadId }, readClearQueue);
+  }
+
+  /** Answers the question a thread's Pi process is blocked on.
+   *
+   * The answer's *shape* is the daemon's decision: it knows whether Pi asked a
+   * confirm or a select, so a caller says whether it was cancelled and what text
+   * it typed, and cannot send a value where Pi wanted a yes/no. */
+  answerDialog(
+    threadId: string,
+    dialogId: string,
+    answer: { cancelled?: boolean; confirmed?: boolean; value?: string } = {},
+  ): Promise<DialogAnswer> {
+    return this.call("pi.answerDialog", { threadId, dialogId, ...answer }, readDialog);
+  }
+
+  /** Points the thread's session at one of Pi's models. The daemon re-reads the
+   * session's state afterwards, so the thread row follows Pi's answer. */
+  setModel(threadId: string, provider: string, modelId: string): Promise<ThreadAnswer> {
+    return this.call("pi.setModel", { threadId, provider, modelId }, readThread);
+  }
+
+  /** Sets the session's thinking level. Pi answers with success alone, so a
+   * caller that wants the level back on the row follows this with `refreshState`. */
+  setThinkingLevel(threadId: string, level: string): Promise<ThreadAnswer> {
+    return this.call("pi.setThinkingLevel", { threadId, level }, readThread);
+  }
+
+  /** Asks the thread's process for its current state again. Refused when no
+   * process is running — which is an answer, not a failure. */
+  refreshState(threadId: string): Promise<ThreadAnswer> {
+    return this.call("pi.refreshState", { threadId }, readThread);
+  }
+
+  /** Pi's configured models. */
+  availableModels(threadId: string): Promise<PiDataAnswer> {
+    return this.call("pi.availableModels", { threadId }, readPiData);
+  }
+
+  /** The thinking levels the current model supports. */
+  availableThinkingLevels(threadId: string): Promise<PiDataAnswer> {
+    return this.call("pi.availableThinkingLevels", { threadId }, readPiData);
+  }
+
+  /* ------------------------------------------------------------ threads ---- */
+
+  /** Opens a thread. A workspace starts its process there; a prompt is sent only
+   * once that process is up, which is the daemon's ordering, not the caller's. */
+  createThread(input: {
+    title: string;
+    projectId?: string;
+    workspace?: string;
+    sessionFile?: string;
+    prompt?: string;
+  }): Promise<CreateAnswer> {
+    return this.call("threads.create", input, readCreate);
+  }
+
+  renameThread(threadId: string, title: string): Promise<RenameAnswer> {
+    return this.call("threads.rename", { threadId, title }, readRename);
+  }
+
+  settleThread(threadId: string): Promise<ThreadAnswer> {
+    return this.call("threads.settle", { threadId }, readThread);
+  }
+
+  unsettleThread(threadId: string): Promise<ThreadAnswer> {
+    return this.call("threads.unsettle", { threadId }, readThread);
+  }
+
+  /** Pins a thread, or unpins it: the same call both ways. */
+  pinThread(threadId: string): Promise<ThreadAnswer> {
+    return this.call("threads.pin", { threadId }, readThread);
+  }
+
+  /** Makes Pi's queue hold exactly these prompts.
+   *
+   * `expectedQueueRevision` is the `throughSeq` of the queue the caller read. It
+   * is what lets two windows edit one queue: if the daemon has moved on, this
+   * request is built on a queue that no longer exists, and the refusal carries
+   * the queue that won. */
+  replaceQueue(
+    threadId: string,
+    steering: readonly string[],
+    followUp: readonly string[],
+    expectedQueueRevision?: number,
+  ): Promise<ReplaceQueueAnswer> {
+    return this.call(
+      "threads.replaceQueue",
+      {
+        threadId,
+        steering: [...steering],
+        followUp: [...followUp],
+        ...(expectedQueueRevision === undefined ? {} : { expectedQueueRevision }),
+      },
+      readReplaceQueue,
+    );
+  }
+
+  /** A page of thread rows. */
+  listThreads(input: { cursor?: string; limit?: number } = {}): Promise<ThreadPage> {
+    return this.call("threads.list", input, checkThreadPage);
+  }
+
+  /** A page of one thread's transcript. The thread subscription's snapshot
+   * already carries the first page; this is what reads back past it. */
+  listMessages(
+    threadId: string,
+    input: { cursor?: string; limit?: number } = {},
+  ): Promise<TranscriptPage> {
+    return this.call("threads.messages", { threadId, ...input }, checkTranscriptPage);
+  }
+
+  /* ----------------------------------------------------------- projects ---- */
+
+  /** Says which checkout a project is. The daemon refuses a path that does not
+   * exist, so a thread can never be created that has nowhere to run. */
+  registerProject(input: { path: string; label?: string; projectId?: string }): Promise<Project> {
+    return this.call("projects.register", input, (value) => checkProject(value, "answer"));
+  }
+
+  listProjects(): Promise<ProjectsAnswer> {
+    return this.call("projects.list", {}, readProjects);
+  }
+
+  /* ---------------------------------------------------------- workspace ---- */
+
+  /** The repository one directory belongs to: root, branch, remote, checkouts. */
+  probeWorkspace(workspace: string): Promise<WorkspaceProbe> {
+    return this.call("workspace.probe", { workspace }, readProbe);
+  }
+
+  /** Local branch names, for the base-branch picker. */
+  branches(workspace: string): Promise<BranchesAnswer> {
+    return this.call("workspace.branches", { workspace }, readBranches);
+  }
+
+  /** Makes a managed checkout for a thread and starts its process there.
+   *
+   * The daemon waits for the checkout — its own bound is two minutes — so this
+   * call gets a longer answer window than the default rather than reporting an
+   * unknown outcome while the daemon is still working correctly. The progress the
+   * user watches does not come from this answer: it arrives as `worktreeSetup`
+   * snapshots on the thread's subscription, which is also what a caller should
+   * act on. */
+  createWorktree(input: {
+    threadId: string;
+    workspace: string;
+    branch: string;
+    baseRef?: string;
+    prompt?: string;
+  }): Promise<WorktreeAnswer> {
+    return this.call(
+      "workspace.createWorktree",
+      input,
+      readWorktree,
+      { timeoutMs: WORKTREE_ANSWER_MS },
+    );
+  }
+
+  /** Deletes one managed checkout and takes the thread's row off it. The daemon
+   * checks both questions that decide what gets deleted: that the path really is
+   * this thread's checkout, and that no other thread is on it. */
+  removeWorktree(
+    threadId: string,
+    workspace: string,
+    path: string,
+  ): Promise<RemoveWorktreeAnswer> {
+    return this.call("workspace.removeWorktree", { threadId, workspace, path }, readRemoveWorktree);
+  }
+
+  /* ------------------------------------------------------------- shared ---- */
+
+  /** One request: send it, read the answer, and turn anything else into a
+   * `DaemonFailure` that says which kind of "else" it was. */
+  private async call<T>(
+    method: Method,
+    payload: JsonValue,
+    read: (value: unknown) => T,
+    options: { timeoutMs?: number } = {},
+  ): Promise<T> {
+    let response: Response;
+    try {
+      response = await this.transport.request(method, payload, options);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw error instanceof DaemonTimeout
+        ? DaemonFailure.unknown(method, detail)
+        : DaemonFailure.notSent(method, detail);
+    }
+    if (!response.ok) throw DaemonFailure.refused(method, response);
+    try {
+      return read(response.data);
+    } catch (error) {
+      throw DaemonFailure.badAnswer(method, error instanceof Error ? error.message : String(error));
+    }
+  }
+}
+
+/** The daemon's own bound on a worktree checkout, plus the socket's share of it.
+ * Shorter than that and the client would give up on a daemon that is still right. */
+const WORKTREE_ANSWER_MS = 150_000;
+
+/* ------------------------------------------------------------------ readers ---- */
+
+/** The answer's envelope: every method below answers with an object, and `null`
+ * data is not one. */
+function object(value: unknown, what: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`expected ${what}`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function text(object: Record<string, unknown>, key: string): string {
+  const value = object[key];
+  if (typeof value !== "string") throw new Error(`${key} to be a string`);
+  return value;
+}
+
+function optionalText(object: Record<string, unknown>, key: string): string | null {
+  const value = object[key];
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") throw new Error(`${key} to be a string or null`);
+  return value;
+}
+
+function flag(object: Record<string, unknown>, key: string): boolean {
+  const value = object[key];
+  if (typeof value !== "boolean") throw new Error(`${key} to be a boolean`);
+  return value;
+}
+
+function texts(object: Record<string, unknown>, key: string): string[] {
+  const value = object[key];
+  if (!Array.isArray(value)) throw new Error(`${key} to be an array of strings`);
+  return value.map((entry) => {
+    if (typeof entry !== "string") throw new Error(`${key} to be an array of strings`);
+    return entry;
+  });
+}
+
+function whole(object: Record<string, unknown>, key: string): number {
+  const value = object[key];
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${key} to be a whole number`);
+  }
+  return value;
+}
+
+function readSend(value: unknown): SendAnswer {
+  const answer = object(value, "a send answer");
+  return { threadId: text(answer, "threadId"), disposition: optionalText(answer, "disposition") };
+}
+
+function readThread(value: unknown): ThreadAnswer {
+  const answer = object(value, "a thread answer");
+  return { threadId: text(answer, "threadId") };
+}
+
+function readAbort(value: unknown): AbortAnswer {
+  const answer = object(value, "an abort answer");
+  return { threadId: text(answer, "threadId"), aborted: flag(answer, "aborted") };
+}
+
+function readClearQueue(value: unknown): ClearQueueAnswer {
+  const answer = object(value, "a clear-queue answer");
+  return { threadId: text(answer, "threadId"), cleared: texts(answer, "cleared") };
+}
+
+function readDialog(value: unknown): DialogAnswer {
+  const answer = object(value, "a dialog answer");
+  return { threadId: text(answer, "threadId"), dialogId: text(answer, "dialogId") };
+}
+
+function readCreate(value: unknown): CreateAnswer {
+  const answer = object(value, "a create answer");
+  const thread = answer.thread;
+  return {
+    threadId: text(answer, "threadId"),
+    thread:
+      thread === null || thread === undefined
+        ? null
+        : checkThreadShell(thread, "answer.thread"),
+  };
+}
+
+function readRename(value: unknown): RenameAnswer {
+  const answer = object(value, "a rename answer");
+  return { threadId: text(answer, "threadId"), piNotified: flag(answer, "piNotified") };
+}
+
+function readReplaceQueue(value: unknown): ReplaceQueueAnswer {
+  const answer = object(value, "a queue answer");
+  const queue = object(answer.queue, "a queue");
+  return {
+    threadId: text(answer, "threadId"),
+    queue: { steering: texts(queue, "steering"), followUp: texts(queue, "followUp") },
+    resent: whole(answer, "resent"),
+  };
+}
+
+function readWorktree(value: unknown): WorktreeAnswer {
+  const answer = object(value, "a worktree answer");
+  return { threadId: text(answer, "threadId"), worktreePath: text(answer, "worktreePath") };
+}
+
+function readRemoveWorktree(value: unknown): RemoveWorktreeAnswer {
+  const answer = object(value, "a remove-worktree answer");
+  return { threadId: text(answer, "threadId"), removedPath: text(answer, "removedPath") };
+}
+
+function readPiData(value: unknown): PiDataAnswer {
+  const answer = object(value, "a Pi data answer");
+  const data = answer.data;
+  return {
+    threadId: text(answer, "threadId"),
+    data: data === undefined ? null : (data as JsonValue),
+  };
+}
+
+function readBranches(value: unknown): BranchesAnswer {
+  return { branches: texts(object(value, "a branch list"), "branches") };
+}
+
+function readProjects(value: unknown): ProjectsAnswer {
+  const answer = object(value, "a project list");
+  const projects = answer.projects;
+  if (!Array.isArray(projects)) throw new Error("projects to be an array");
+  return {
+    projects: projects.map((entry, index) => checkProject(entry, `answer.projects[${index}]`)),
+  };
+}
+
+function readProbe(value: unknown): WorkspaceProbe {
+  const probe = object(value, "a workspace probe");
+  const worktrees = probe.worktrees;
+  if (!Array.isArray(worktrees)) throw new Error("worktrees to be an array");
+  return {
+    isGitRepo: flag(probe, "isGitRepo"),
+    repoRoot: text(probe, "repoRoot"),
+    branch: optionalText(probe, "branch"),
+    hasOrigin: flag(probe, "hasOrigin"),
+    worktreesDir: text(probe, "worktreesDir"),
+    worktrees: worktrees.map((entry) => {
+      const row = object(entry, "a worktree row");
+      return { path: text(row, "path"), branch: optionalText(row, "branch") };
+    }),
+  };
+}

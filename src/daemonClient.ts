@@ -57,6 +57,19 @@ export type DaemonStateChange = (state: ConnectionState, detail: string) => void
  * tests drive the protocol deterministically. */
 export type SocketOpener = (endpoint: string, ticket: string) => Promise<WebSocketConnection>;
 
+/** How one request is sent.
+ *
+ * `commandId` is what makes an action idempotent: the daemon keeps a receipt per
+ * id, so a caller that retries after an unanswered request can reuse it and get
+ * the stored answer instead of running the action twice. Left out, each call
+ * gets a fresh id, which is what a `retry: newCommand` failure asks for.
+ *
+ * `timeoutMs` bounds the wait for *this* request. The default is the right bound
+ * for everything that answers promptly; a method the daemon waits on for minutes
+ * (a worktree checkout) has to say so, or the client would report an unknown
+ * outcome while the daemon is still working correctly. */
+export type RequestOptions = { commandId?: string; timeoutMs?: number };
+
 /** How often one subscription may be told to resync before the call gives up. A
  * refusal is answered by asking for a whole snapshot; a second refusal means the
  * store, not our position, is the problem. */
@@ -98,6 +111,15 @@ type Pending = {
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 };
+
+/** A request whose answer never came.
+ *
+ * Its own type because the caller has to treat this differently from a failure:
+ * the daemon may have reached Pi and not come back, so the action's outcome is
+ * unknown and re-sending it is a guess. Everything else that can stop a request
+ * from being answered — a closed socket, a write that failed — means the request
+ * did not go out, which is a different decision. */
+export class DaemonTimeout extends Error {}
 
 type Subscription = {
   scope: Scope;
@@ -153,19 +175,24 @@ export class DaemonClient {
   }
 
   /** Sends one request and waits for the answer with the same command id. */
-  async request(method: Method, payload: JsonValue, commandId?: string): Promise<Response> {
-    const id = commandId ?? this.newCommandId();
+  async request(
+    method: Method,
+    payload: JsonValue,
+    options: RequestOptions = {},
+  ): Promise<Response> {
+    const id = options.commandId ?? this.newCommandId();
     const connection = this.connection;
     if (!connection) throw new Error("the daemon is not connected");
 
     const frame: ClientFrame = { kind: "request", request: { commandId: id, method, payload } };
     const wait = new Promise<Response>((resolve, reject) => {
+      const timeoutMs = options.timeoutMs ?? this.requestTimeoutMs();
       const timer = setTimeout(() => {
         this.requests.delete(id);
         // A missing answer is not a failed action: the daemon may have reached Pi
         // and not come back. The caller must treat it as an unknown outcome.
-        reject(new Error(`no answer to ${method} within ${this.requestTimeoutMs()} ms`));
-      }, this.requestTimeoutMs());
+        reject(new DaemonTimeout(`no answer to ${method} within ${timeoutMs} ms`));
+      }, timeoutMs);
       this.requests.set(id, { resolve, reject, timer });
     });
 

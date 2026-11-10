@@ -1,0 +1,459 @@
+/**
+ * T6c: the GUI's calls to the daemon, over a transport the test answers by hand.
+ *
+ * No daemon and no network here. What is under test is the part the call sites
+ * depend on and cannot re-derive themselves: what a command does when the daemon
+ * refuses, when it never answers, and when it answers with something protocol 1
+ * does not describe. A call site that had to make those three decisions would
+ * make them three different ways.
+ *
+ * One case goes through the real `DaemonClient` over a fake socket, because the
+ * distinction between "no answer" and "the request never left" is the client's to
+ * make, not this file's to assume.
+ */
+import { describe, expect, test } from "nsh/test";
+import { DaemonCommands, DaemonFailure } from "./src/daemonCommands";
+import { DaemonClient, DaemonTimeout } from "./src/daemonClient";
+import type { RequestOptions } from "./src/daemonClient";
+import type { ErrorCode, JsonValue, Method, Response, Retry } from "./src/protocol";
+
+/** The transport the commands are given: it records what was asked and answers
+ * with whatever the test decided the daemon would say. */
+class FakeTransport {
+  readonly sent: Array<{ method: Method; payload: JsonValue; options: RequestOptions }> = [];
+  private answer: (method: Method) => Response | Promise<Response> = () => ok({});
+  private failure: Error | null = null;
+
+  /** What the next call of `method` answers with. */
+  replies(data: JsonValue): void {
+    this.answer = () => ok(data);
+  }
+
+  repliesMethod(handler: (method: Method) => Response): void {
+    this.answer = handler;
+  }
+
+  /** The daemon answered with a protocol error. */
+  refuses(
+    code: ErrorCode,
+    message: string,
+    retry: Retry = "never",
+    details: JsonValue | null = null,
+  ): void {
+    this.answer = (method) => ({
+      commandId: "c",
+      ok: false,
+      data: null,
+      error: { code, message, retry, details },
+    });
+  }
+
+  /** The request could not be sent: the socket is gone. */
+  fails(why: string): void {
+    this.failure = new Error(why);
+  }
+
+  /** The request went out and nothing answered it — the client's own timer. */
+  neverAnswers(detail: string): void {
+    this.failure = new DaemonTimeout(detail);
+  }
+
+  async request(
+    method: Method,
+    payload: JsonValue,
+    options: RequestOptions = {},
+  ): Promise<Response> {
+    this.sent.push({ method, payload, options });
+    if (this.failure !== null) throw this.failure;
+    return this.answer(method);
+  }
+
+  /** The one request that was sent. */
+  only(): { method: Method; payload: JsonValue; options: RequestOptions } {
+    if (this.sent.length !== 1) throw new Error(`${this.sent.length} requests were sent`);
+    return this.sent[0];
+  }
+}
+
+function ok(data: JsonValue): Response {
+  return { commandId: "c", ok: true, data, error: null };
+}
+
+/** Runs one call and returns the failure it raised. */
+async function failureOf(call: () => Promise<unknown>): Promise<DaemonFailure> {
+  try {
+    await call();
+  } catch (error) {
+    if (error instanceof DaemonFailure) return error;
+    throw new Error(`not a DaemonFailure: ${String(error)}`);
+  }
+  throw new Error("the call succeeded");
+}
+
+describe("the daemon's refusals reach the caller as itself", () => {
+  test("a queue conflict keeps its code, its retry advice and the queue that won", async () => {
+    const transport = new FakeTransport();
+    transport.refuses("CONFLICT", "that queue has changed since it was read", "newCommand", {
+      queue: { steering: ["someone else's prompt"], followUp: [] },
+      revision: 77,
+    });
+    const commands = new DaemonCommands(transport);
+
+    const failure = await failureOf(() => commands.replaceQueue("t-1", ["mine"], [], 71));
+    expect(failure.code).toBe("CONFLICT");
+    expect(failure.retry).toBe("newCommand");
+    expect(failure.outcomeUnknown).toBe(false);
+    /* The queue the daemon attached is what the UI should show, so it has to
+     * survive the trip — a caller that lost it would redraw the queue it asked
+     * for, which is the lie the guard exists to prevent. */
+    expect(failure.details).toEqual({
+      queue: { steering: ["someone else's prompt"], followUp: [] },
+      revision: 77,
+    });
+    expect(failure.message).toBe("that queue has changed since it was read");
+  });
+
+  test("an action this build does not carry out says so in the daemon's words", async () => {
+    const transport = new FakeTransport();
+    transport.refuses("UNSUPPORTED_CAPABILITY", "archiving a thread is not implemented yet");
+    const commands = new DaemonCommands(transport);
+
+    const failure = await failureOf(() => commands.refreshState("t-1"));
+    /* The message is written for a person, so the UI shows it rather than
+     * wrapping it in a generic failure. `threads.archive` is the method in that
+     * state; the GUI has no call site for it yet, so the shape is checked through
+     * another method that can answer the same way. */
+    expect(failure.code).toBe("UNSUPPORTED_CAPABILITY");
+    expect(failure.message).toBe("archiving a thread is not implemented yet");
+    expect(failure.retry).toBe("never");
+  });
+
+  test("a thread with no running process is a refusal the caller can act on", async () => {
+    const transport = new FakeTransport();
+    transport.refuses("RUNTIME_GONE", "that thread has no running Pi process yet", "newCommand");
+    const commands = new DaemonCommands(transport);
+
+    const failure = await failureOf(() => commands.availableModels("t-1"));
+    expect(failure.code).toBe("RUNTIME_GONE");
+    expect(failure.retry).toBe("newCommand");
+    expect(failure.outcomeUnknown).toBe(false);
+  });
+
+  test("a request that never got an answer is an unknown outcome, not a failure", async () => {
+    /* The client's own timeout type is what marks this: only that one leaves the
+     * outcome in doubt. */
+    const transport = new FakeTransport();
+    transport.neverAnswers("no answer within 20 ms");
+    const commands = new DaemonCommands(transport);
+
+    const failure = await failureOf(() => commands.send("t-1", "did this reach Pi?"));
+    expect(failure.code).toBe("TIMEOUT");
+    expect(failure.outcomeUnknown).toBe(true);
+    expect(failure.retry).toBe("newCommand");
+
+    /* The same call over a socket that broke: the request did not go out, so a
+     * fresh one is safe. */
+    const broken = new FakeTransport();
+    broken.fails("the daemon connection closed");
+    const down = await failureOf(() => new DaemonCommands(broken).send("t-1", "hello"));
+    expect(down.code).toBe("NOT_CONNECTED");
+    expect(down.outcomeUnknown).toBe(false);
+  });
+
+  test("an answer this build cannot read is named, not passed through", async () => {
+    const transport = new FakeTransport();
+    transport.replies({ threadId: "t-1" });
+    const commands = new DaemonCommands(transport);
+
+    /* `pi.abort` answers with whether Pi stopped; an answer without it is a
+     * protocol disagreement, and a caller handed `undefined` would read it as
+     * "not aborted". */
+    const failure = await failureOf(() => commands.abort("t-1"));
+    expect(failure.code).toBe("BAD_ANSWER");
+    expect(failure.message).toContain("aborted to be a boolean");
+  });
+})
+
+describe("the calls send what the daemon's method table asks for", () => {
+  test("a prompt is sent as the thread and the text, nothing else", async () => {
+    const transport = new FakeTransport();
+    transport.replies({ threadId: "t-1", disposition: "queued" });
+    const commands = new DaemonCommands(transport);
+
+    const answer = await commands.send("t-1", "list the files");
+    expect(transport.only()).toEqual({
+      method: "pi.send",
+      payload: { threadId: "t-1", text: "list the files" },
+      options: {},
+    });
+    expect(answer).toEqual({ threadId: "t-1", disposition: "queued" });
+  });
+
+  test("a Pi build that says nothing about disposition reads as unknown", async () => {
+    const transport = new FakeTransport();
+    transport.replies({ threadId: "t-1" });
+    const answer = await new DaemonCommands(transport).steer("t-1", "also count them");
+    expect(answer.disposition).toBe(null);
+  });
+
+  test("a queue edit carries the revision it was written from, when it has one", async () => {
+    const transport = new FakeTransport();
+    transport.replies({
+      threadId: "t-1",
+      queue: { steering: ["one"], followUp: ["two"] },
+      resent: 2,
+    });
+    const commands = new DaemonCommands(transport);
+
+    await commands.replaceQueue("t-1", ["one"], ["two"], 41);
+    expect(transport.only().payload).toEqual({
+      threadId: "t-1",
+      steering: ["one"],
+      followUp: ["two"],
+      expectedQueueRevision: 41,
+    });
+
+    /* Without a revision the key is absent rather than null: the daemon reads an
+     * absent key as "do not guard", and a null as a malformed number. */
+    await commands.replaceQueue("t-1", [], []);
+    expect(transport.sent[1].payload).toEqual({ threadId: "t-1", steering: [], followUp: [] });
+  });
+
+  test("an empty queue is a real answer, not a missing one", async () => {
+    const transport = new FakeTransport();
+    transport.replies({ threadId: "t-1", queue: { steering: [], followUp: [] }, resent: 0 });
+    const answer = await new DaemonCommands(transport).replaceQueue("t-1", [], [], 9);
+    expect(answer).toEqual({
+      threadId: "t-1",
+      queue: { steering: [], followUp: [] },
+      resent: 0,
+    });
+  });
+
+  test("Esc's clear hands back the prompts, so the composer can put them back", async () => {
+    const transport = new FakeTransport();
+    transport.replies({ threadId: "t-1", cleared: ["first", "second"] });
+    const answer = await new DaemonCommands(transport).clearQueue("t-1");
+    expect(answer.cleared).toEqual(["first", "second"]);
+    expect(transport.only().method).toBe("pi.clearQueue");
+  });
+
+  test("answering a question passes the answer through without reshaping it", async () => {
+    const transport = new FakeTransport();
+    transport.repliesMethod((method) =>
+      ok({ threadId: "t-1", dialogId: "dlg-1" }),
+    );
+    const commands = new DaemonCommands(transport);
+
+    await commands.answerDialog("t-1", "dlg-1", { value: "yes, the short one" });
+    await commands.answerDialog("t-1", "dlg-1", { cancelled: true });
+    expect(transport.sent[0].payload).toEqual({
+      threadId: "t-1",
+      dialogId: "dlg-1",
+      value: "yes, the short one",
+    });
+    expect(transport.sent[1].payload).toEqual({ threadId: "t-1", dialogId: "dlg-1", cancelled: true });
+    expect(transport.sent[0].method).toBe("pi.answerDialog");
+  });
+
+  test("a worktree checkout waits longer than the default answer window", async () => {
+    const transport = new FakeTransport();
+    transport.replies({ threadId: "t-1", worktreePath: "/tmp/wt" });
+    const commands = new DaemonCommands(transport);
+
+    const answer = await commands.createWorktree({
+      threadId: "t-1",
+      workspace: "/repo",
+      branch: "nexo/feature",
+      baseRef: "main",
+      prompt: "start here",
+    });
+    const sent = transport.only();
+    /* The daemon bounds its own wait at two minutes. A client that gave up at the
+     * default 30 s would report an unknown outcome over a checkout that is
+     * arriving, and the caller would retry an action that is already running. */
+    expect(sent.options.timeoutMs).toBeGreaterThan(120_000);
+    expect(sent.payload).toEqual({
+      threadId: "t-1",
+      workspace: "/repo",
+      branch: "nexo/feature",
+      baseRef: "main",
+      prompt: "start here",
+    });
+    expect(answer.worktreePath).toBe("/tmp/wt");
+  });
+
+  test("a thread's own actions address it by id", async () => {
+    const transport = new FakeTransport();
+    transport.repliesMethod((method) =>
+      ok(method === "threads.rename" ? { threadId: "t-1", piNotified: false } : { threadId: "t-1" }),
+    );
+    const commands = new DaemonCommands(transport);
+
+    await commands.renameThread("t-1", "Renamed");
+    await commands.settleThread("t-1");
+    await commands.unsettleThread("t-1");
+    await commands.pinThread("t-1");
+    expect(transport.sent.map((entry) => entry.method)).toEqual([
+      "threads.rename",
+      "threads.settle",
+      "threads.unsettle",
+      "threads.pin",
+    ]);
+    /* The daemon tells the client whether Pi heard the new title; that is an
+     * answer, not something to infer from a later row. */
+    expect(transport.sent[0].payload).toEqual({ threadId: "t-1", title: "Renamed" });
+  });
+
+  test("a pin of a thread the daemon does not have is a refusal", async () => {
+    const transport = new FakeTransport();
+    transport.refuses("NOT_FOUND", "no thread t-gone", "never");
+    const failure = await failureOf(() => new DaemonCommands(transport).pinThread("t-gone"));
+    expect(failure.code).toBe("NOT_FOUND");
+  });
+
+  test("the model catalog is Pi's answer, handed over as it arrived", async () => {
+    const transport = new FakeTransport();
+    transport.replies({
+      threadId: "t-1",
+      data: { models: [{ id: "fake", provider: "fake", name: "Fake" }] },
+    });
+    const answer = await new DaemonCommands(transport).availableModels("t-1");
+    /* The shape inside `data` is Pi's, not the wire's; `src/modelCatalog.ts` reads
+     * it, so the command layer must not reshape it on the way past. */
+    expect(answer.data).toEqual({ models: [{ id: "fake", provider: "fake", name: "Fake" }] });
+  });
+
+  test("a probe is checked, because its shape is the workspace service's", async () => {
+    const transport = new FakeTransport();
+    transport.replies({
+      isGitRepo: true,
+      repoRoot: "/repo",
+      branch: "main",
+      hasOrigin: false,
+      worktreesDir: "/repo/.nexo/worktrees",
+      worktrees: [{ path: "/repo/wt", branch: null }],
+    });
+    const probe = await new DaemonCommands(transport).probeWorkspace("/repo");
+    expect(probe.worktrees).toEqual([{ path: "/repo/wt", branch: null }]);
+
+    const broken = new FakeTransport();
+    broken.replies({ isGitRepo: true, repoRoot: "/repo" });
+    const failure = await failureOf(() => new DaemonCommands(broken).probeWorkspace("/repo"));
+    expect(failure.code).toBe("BAD_ANSWER");
+  });
+
+  test("a page of threads is read by the protocol's own checker", async () => {
+    const transport = new FakeTransport();
+    transport.replies({
+      items: [],
+      nextCursor: null,
+      throughSeq: 12,
+      truncated: false,
+      total: 0,
+    });
+    const page = await new DaemonCommands(transport).listThreads({ limit: 50 });
+    expect(page.total).toBe(0);
+    expect(transport.only().payload).toEqual({ limit: 50 });
+
+    /* A sequence JavaScript cannot hold exactly is a protocol error, not a
+     * rounding — the same rule the frame decoder applies. */
+    const unsafe = new FakeTransport();
+    unsafe.replies({ items: [], nextCursor: null, throughSeq: 2 ** 53, truncated: false, total: 0 });
+    const failure = await failureOf(() => new DaemonCommands(unsafe).listThreads());
+    expect(failure.code).toBe("BAD_ANSWER");
+  });
+
+  test("a created thread arrives as its row", async () => {
+    const transport = new FakeTransport();
+    transport.replies({ threadId: "t-9", thread: null });
+    const answer = await new DaemonCommands(transport).createThread({
+      title: "A thread",
+      workspace: "/repo",
+    });
+    expect(answer.threadId).toBe("t-9");
+    /* The daemon has not written the row yet in this answer; `null` is that case,
+     * and the subscription's event is what fills it in. */
+    expect(answer.thread).toBe(null);
+    expect(transport.only().payload).toEqual({ title: "A thread", workspace: "/repo" });
+  });
+})
+
+describe("the timeout decision is the client's, not this file's", () => {
+  test("a request the daemon never answers is reported as unknown over a real client", async () => {
+    /* The real `DaemonClient`, with a socket that answers the handshake and then
+     * says nothing. This is the one case a fake transport cannot check: which
+     * error type the client raises when its own timer fires. */
+    const socket = new SilentSocket();
+    const client = new DaemonClient({
+      ticket: async () => ({ endpoint: "127.0.0.1:1", ticket: "t" }),
+      open: async () => socket as never,
+      requestTimeoutMs: 20,
+    });
+    const opened = client.start();
+    await flush();
+    socket.give({
+      kind: "welcome",
+      welcome: { protocolVersion: 1, store: STORE, capabilities: [] },
+    });
+    await opened;
+
+    const commands = new DaemonCommands(client);
+    const failure = await failureOf(() => commands.abort("t-1"));
+    expect(failure.code).toBe("TIMEOUT");
+    expect(failure.outcomeUnknown).toBe(true);
+    await client.stop();
+  });
+})
+
+const STORE = {
+  storeId: "s-1",
+  protocolVersion: 1,
+  daemonVersion: "0.1.0",
+  newestSeq: 3,
+};
+
+/** A socket that reads the hello and then goes quiet. */
+class SilentSocket {
+  private waiting: ((value: string | null) => void)[] = [];
+  private queue: string[] = [];
+  closed = false;
+
+  write(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  read(): Promise<string | null> {
+    const next = this.queue.shift();
+    if (next !== undefined) return Promise.resolve(next);
+    if (this.closed) return Promise.resolve(null);
+    return new Promise<string | null>((resolve) => this.waiting.push(resolve));
+  }
+
+  close(): Promise<void> {
+    this.closed = true;
+    return Promise.resolve();
+  }
+
+  get closeCode(): number | null {
+    return this.closed ? 1000 : null;
+  }
+
+  get closeReason(): string | null {
+    return this.closed ? "test" : null;
+  }
+
+  dispose(): void {
+    this.closed = true;
+  }
+
+  give(frame: Record<string, unknown>): void {
+    this.queue.push(JSON.stringify(frame));
+    const waiting = this.waiting.shift();
+    if (waiting) waiting(this.queue.shift() ?? null);
+  }
+}
+
+async function flush(): Promise<void> {
+  for (let index = 0; index < 4; index += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+}
