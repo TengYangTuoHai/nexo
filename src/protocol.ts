@@ -738,6 +738,7 @@ export type Method =
   | "workspace.branches"
   | "workspace.createWorktree"
   | "workspace.removeWorktree"
+  | "workspace.attachWorktree"
   | "subscribe.shell"
   | "subscribe.thread"
   | "subscribe.cancel"

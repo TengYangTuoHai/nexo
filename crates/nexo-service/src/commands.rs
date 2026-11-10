@@ -194,6 +194,7 @@ impl Service {
             )),
             Method::WorkspaceCreateWorktree => self.workspace_create_worktree(request),
             Method::WorkspaceRemoveWorktree => self.workspace_remove_worktree(request),
+            Method::WorkspaceAttachWorktree => self.workspace_attach_worktree(request),
             Method::ProjectsRegister => self.projects_register(request),
             Method::SubscribeShell | Method::SubscribeThread | Method::SubscribeCancel => Err(
                 ServiceError::Unsupported(
@@ -796,6 +797,94 @@ impl Service {
         };
         self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
         Ok(json!({ "threadId": thread_id, "removedPath": path }))
+    }
+
+    /// `workspace.attachWorktree`: points a thread at a checkout that already
+    /// exists.
+    ///
+    /// Creating a worktree is not the only way to want to work in one. T3 Code's
+    /// reuse choice — "work in the checkout another thread already made" — and a
+    /// checkout the user made by hand both need a thread's row to name a path the
+    /// daemon did not create. Without this method a client could only ever create,
+    /// and the reuse row in the menu would have nothing to call.
+    ///
+    /// The path is verified against Git rather than trusted, because it decides
+    /// where a process starts: a client that could name any directory would get Pi
+    /// opened somewhere the thread has no claim on. `workspace.probe` is the
+    /// daemon's own view of the repository's checkouts, so the branch comes from
+    /// the same row Git reports — a client-supplied branch would be a second
+    /// answer to a question Git has already answered, and the one that goes stale.
+    ///
+    /// Attaching to the repository's main checkout is the same operation: Git lists
+    /// it first, so "work in the checkout I started from" needs no separate method.
+    fn workspace_attach_worktree(&self, request: &Request) -> Result<Value, ServiceError> {
+        let thread_id = thread_of(&request.payload)?;
+        let repo = str_field(&request.payload, "workspace")?;
+        let path = str_field(&request.payload, "path")?;
+
+        let shell = self
+            .store
+            .thread(&thread_id)?
+            .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+
+        let probe = {
+            let mut workspace = self.workspace_lock();
+            workspace.probe(&repo)
+        };
+        if probe.get("isGitRepo").and_then(Value::as_bool) != Some(true) {
+            return Err(ServiceError::BadRequest(format!(
+                "{repo} is not a Git repository"
+            )));
+        }
+        // Git's own list is the answer to "is this a checkout of this repo", and
+        // the paths are compared as the file system knows them: a scratch checkout
+        // reached through a symlink is the same directory Git is describing.
+        let wanted = std::fs::canonicalize(&path).unwrap_or_else(|_| PathBuf::from(&path));
+        let listed = probe
+            .get("worktrees")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row.get("path").and_then(Value::as_str))
+            .any(|row| {
+                std::fs::canonicalize(row).unwrap_or_else(|_| PathBuf::from(row)) == wanted
+            });
+        if !listed {
+            return Err(ServiceError::BadRequest(format!(
+                "{path} is not a checkout of {repo}"
+            )));
+        }
+        // The branch is Git's fact about that checkout, not something the client
+        // gets to assert, and not the shortened name `workspace.probe` reports for a
+        // menu — a thread's row has to name the branch the way Git does.
+        let branch = {
+            let mut workspace = self.workspace_lock();
+            workspace.worktree_branch(&path)
+        };
+
+        // The row moves before the process does, so a crash between the two leaves
+        // a thread that points at the checkout the user asked for rather than one
+        // whose process is somewhere its row does not mention.
+        let at_ms = self.now();
+        let bodies = {
+            let mut projector = self.projector_lock();
+            projector.set_workspace(&thread_id, branch.clone(), Some(path.clone()), at_ms)
+        };
+        self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+
+        // `ensure` retires a process rooted in another checkout, so this both
+        // starts the right one and stops the one that no longer matches the row.
+        self.open_runtime(
+            &thread_id,
+            std::path::Path::new(&path),
+            shell.session_file.as_deref(),
+        )?;
+
+        Ok(json!({
+            "threadId": thread_id,
+            "worktreePath": path,
+            "branch": branch,
+        }))
     }
 
     /* ------------------------------------------------------------- projects ---- */

@@ -54,6 +54,11 @@ pub enum Method {
     WorkspaceBranches,
     WorkspaceCreateWorktree,
     WorkspaceRemoveWorktree,
+    /// Points a thread at a checkout that already exists — one another thread
+    /// made, or one the user made themselves. Creating a worktree is not the only
+    /// way to want to work in one, and a client that could only create would have
+    /// no way to say "use that one".
+    WorkspaceAttachWorktree,
     SubscribeShell,
     SubscribeThread,
     SubscribeCancel,
@@ -62,7 +67,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 36] = [
+pub const METHODS: [Method; 37] = [
     Method::PiSend,
     Method::PiSteer,
     Method::PiFollowUp,
@@ -94,6 +99,7 @@ pub const METHODS: [Method; 36] = [
     Method::WorkspaceBranches,
     Method::WorkspaceCreateWorktree,
     Method::WorkspaceRemoveWorktree,
+    Method::WorkspaceAttachWorktree,
     Method::SubscribeShell,
     Method::SubscribeThread,
     Method::SubscribeCancel,
@@ -136,6 +142,7 @@ impl Method {
             Method::WorkspaceBranches => "workspace.branches",
             Method::WorkspaceCreateWorktree => "workspace.createWorktree",
             Method::WorkspaceRemoveWorktree => "workspace.removeWorktree",
+            Method::WorkspaceAttachWorktree => "workspace.attachWorktree",
             Method::SubscribeShell => "subscribe.shell",
             Method::SubscribeThread => "subscribe.thread",
             Method::SubscribeCancel => "subscribe.cancel",

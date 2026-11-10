@@ -319,6 +319,18 @@ impl WorkspaceService {
         }
     }
 
+    /// The branch a checkout has checked out, as Git names it.
+    ///
+    /// Asked of the checkout rather than read out of [`Self::probe`], whose rows
+    /// shorten a branch to its last segment for a menu: a thread's row has to hold
+    /// the name Git itself would use, and a detached checkout has no name to hold.
+    pub fn worktree_branch(&mut self, path: &str) -> Option<String> {
+        git_run(path.trim(), &["rev-parse", "--abbrev-ref", "HEAD"])
+            .ok()
+            .filter(|name| name != "HEAD")
+            .filter(|name| !name.is_empty())
+    }
+
     /// Removes one managed checkout. The caller decides when a worktree is
     /// orphaned, as T3 Code does: only the last thread on a path may delete it.
     pub fn remove_worktree(&mut self, repo_dir: &str, path: &str) -> Result<(), String> {

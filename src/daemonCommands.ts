@@ -156,6 +156,13 @@ export type ReplaceQueueAnswer = {
 };
 export type WorktreeAnswer = { threadId: string; worktreePath: string };
 export type RemoveWorktreeAnswer = { threadId: string; removedPath: string };
+/** A thread pointed at a checkout that already exists. `branch` is Git's answer
+ * for that checkout, and null when it is detached. */
+export type AttachWorktreeAnswer = {
+  threadId: string;
+  worktreePath: string;
+  branch: string | null;
+};
 /** Pi's own answer to a read of its session — a model list, a level list. Its
  * shape is Pi's, not the protocol's, so it is handed over as JSON and read by
  * `src/modelCatalog.ts`, which already knows what Pi sends. */
@@ -394,6 +401,22 @@ export class DaemonCommands {
     return this.call("workspace.removeWorktree", { threadId, workspace, path }, readRemoveWorktree);
   }
 
+  /** Points a thread at a checkout that already exists — one another thread made,
+   * or one the user made — and starts its process there.
+   *
+   * Creating a checkout is not the only way to want to work in one, so this is the
+   * other half of T3 Code's reuse choice. The daemon checks the path against the
+   * repository's own `git worktree list` and reads the branch off that checkout, so
+   * a caller cannot name a directory the thread has no claim on, or a branch the
+   * checkout is not on. */
+  attachWorktree(
+    threadId: string,
+    workspace: string,
+    path: string,
+  ): Promise<AttachWorktreeAnswer> {
+    return this.call("workspace.attachWorktree", { threadId, workspace, path }, readAttachWorktree);
+  }
+
   /* ------------------------------------------------------------- shared ---- */
 
   /** One request: send it, read the answer, and turn anything else into a
@@ -533,6 +556,15 @@ function readWorktree(value: unknown): WorktreeAnswer {
 function readRemoveWorktree(value: unknown): RemoveWorktreeAnswer {
   const answer = object(value, "a remove-worktree answer");
   return { threadId: text(answer, "threadId"), removedPath: text(answer, "removedPath") };
+}
+
+function readAttachWorktree(value: unknown): AttachWorktreeAnswer {
+  const answer = object(value, "an attach-worktree answer");
+  return {
+    threadId: text(answer, "threadId"),
+    worktreePath: text(answer, "worktreePath"),
+    branch: optionalText(answer, "branch"),
+  };
 }
 
 function readPiData(value: unknown): PiDataAnswer {

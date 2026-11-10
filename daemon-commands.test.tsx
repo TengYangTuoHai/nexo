@@ -285,6 +285,28 @@ describe("the calls send what the daemon's method table asks for", () => {
     expect(answer.worktreePath).toBe("/tmp/wt");
   });
 
+  test("an existing checkout is attached by path, and its branch comes back", async () => {
+    const transport = new FakeTransport();
+    transport.replies({ threadId: "t-2", worktreePath: "/tmp/wt", branch: "feature/login" });
+    const commands = new DaemonCommands(transport);
+
+    const answer = await commands.attachWorktree("t-2", "/repo", "/tmp/wt");
+    const sent = transport.only();
+    /* The daemon answers "is this a checkout of that repo" from git, so the client
+     * names the repo and the path and asserts nothing about the branch. */
+    expect(sent.method).toBe("workspace.attachWorktree");
+    expect(sent.payload).toEqual({ threadId: "t-2", workspace: "/repo", path: "/tmp/wt" });
+    expect(answer).toEqual({
+      threadId: "t-2",
+      worktreePath: "/tmp/wt",
+      branch: "feature/login",
+    });
+
+    const detached = new FakeTransport();
+    detached.replies({ threadId: "t-2", worktreePath: "/tmp/wt", branch: null });
+    expect((await new DaemonCommands(detached).attachWorktree("t-2", "/repo", "/tmp/wt")).branch).toBeNull();
+  });
+
   test("a thread's own actions address it by id", async () => {
     const transport = new FakeTransport();
     transport.repliesMethod((method) =>

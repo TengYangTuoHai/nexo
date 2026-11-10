@@ -1148,6 +1148,161 @@ fn removing_a_worktree_the_thread_does_not_own_is_refused() {
 }
 
 #[test]
+fn a_thread_can_be_pointed_at_a_checkout_the_daemon_did_not_make() {
+    // T3 Code's reuse choice — work in the checkout another thread already made —
+    // and a checkout the user made by hand both need a way to say "use that one"
+    // without creating a new one. The branch comes from Git's own row, so the
+    // client cannot name a branch the checkout is not on.
+    let mut harness = Harness::new("worktree-attach");
+    let repo = git_repo(harness.scratch.path());
+    let (first, worktree) = thread_with_worktree(&mut harness, "attach", &repo);
+
+    let created = harness.request(
+        "cmd-create-second",
+        Method::ThreadsCreate,
+        json!({ "title": "Reuse it" }),
+    );
+    let second = created.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+    assert_eq!(
+        harness
+            .store
+            .thread(&second)
+            .expect("store")
+            .expect("a thread")
+            .worktree_path,
+        None,
+        "the second thread already had a checkout"
+    );
+
+    let answer = harness.request(
+        "cmd-attach",
+        Method::WorkspaceAttachWorktree,
+        json!({ "threadId": second, "workspace": repo, "path": worktree }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let data = answer.data.expect("data");
+    assert_eq!(data["worktreePath"].as_str(), Some(worktree.as_str()));
+    assert_eq!(data["branch"].as_str(), Some("feature/attach"));
+
+    let row = harness
+        .store
+        .thread(&second)
+        .expect("store")
+        .expect("a thread");
+    assert_eq!(row.worktree_path.as_deref(), Some(worktree.as_str()));
+    assert_eq!(row.branch.as_deref(), Some("feature/attach"));
+
+    // The row moves as a committed event, so every subscriber sees the thread
+    // change checkout without re-reading it.
+    let events = harness
+        .store
+        .events_after(
+            &nexo_proto::subscribe::Scope::Thread {
+                thread_id: second.clone(),
+            },
+            nexo_proto::seq::Seq::ZERO,
+            50,
+            nexo_proto::REPLAY_PAYLOAD_BUDGET,
+        )
+        .expect("events")
+        .0;
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.body,
+            nexo_proto::events::EventBody::ThreadUpsert { thread }
+                if thread.worktree_path.as_deref() == Some(worktree.as_str())
+        )),
+        "the attached row was never published"
+    );
+
+    // And the process belongs to the checkout the row now names. The first thread
+    // already started one there, so the second `get_state` is the attached thread's.
+    assert_eq!(
+        asked_in(Path::new(&worktree)),
+        vec!["get_state".to_owned(); 2],
+        "the attached thread has no process in the checkout"
+    );
+    let _ = first;
+}
+
+#[test]
+fn attaching_to_the_main_checkout_is_the_same_call() {
+    // "Work where I started" is the other half of the reuse choice. Git lists the
+    // main checkout first, so there is no second rule for it and no second method.
+    let mut harness = Harness::new("worktree-main");
+    let repo = git_repo(harness.scratch.path());
+    let (thread_id, worktree) = thread_with_worktree(&mut harness, "main", &repo);
+
+    let answer = harness.request(
+        "cmd-attach",
+        Method::WorkspaceAttachWorktree,
+        json!({ "threadId": thread_id, "workspace": repo, "path": repo }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(
+        answer.data.expect("data")["worktreePath"].as_str(),
+        Some(repo.to_string_lossy().as_ref())
+    );
+
+    let row = harness
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("a thread");
+    assert_eq!(row.worktree_path.as_deref(), Some(repo.to_string_lossy().as_ref()));
+    assert_eq!(row.branch.as_deref(), Some("main"));
+    assert_eq!(
+        asked_in(&repo),
+        vec!["get_state".to_owned()],
+        "the process did not move to the main checkout"
+    );
+    assert!(
+        Path::new(&worktree).is_dir(),
+        "switching away deleted the checkout it left"
+    );
+}
+
+#[test]
+fn attaching_to_a_path_that_is_not_a_checkout_of_the_repo_is_refused() {
+    // The path decides where a process starts, so it is the daemon's question to
+    // answer. Trusting the client would let any caller get Pi opened in a directory
+    // the thread has no claim on.
+    let mut harness = Harness::new("worktree-attach-bad");
+    let repo = git_repo(harness.scratch.path());
+    let (thread_id, _) = thread_with_worktree(&mut harness, "keep", &repo);
+    let before = harness
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("a thread")
+        .worktree_path
+        .clone();
+
+    let answer = harness.request(
+        "cmd-attach",
+        Method::WorkspaceAttachWorktree,
+        json!({ "threadId": thread_id, "workspace": repo, "path": "/somewhere/else" }),
+    );
+    assert!(!answer.ok, "{answer:?}");
+    assert_eq!(
+        answer.error.expect("an error").code,
+        nexo_proto::error::ErrorCode::BadRequest
+    );
+    let row = harness
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("a thread");
+    assert_eq!(
+        row.worktree_path, before,
+        "a refused attach still moved the thread's checkout"
+    );
+}
+
+#[test]
 fn a_method_this_build_does_not_carry_out_says_so_in_words_a_user_can_read() {
     // `threads.archive` stays in the method table while the row to hold it is
     // undecided, so the answer has to be a message a GUI can show as it stands —
