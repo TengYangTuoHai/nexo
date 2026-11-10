@@ -131,11 +131,16 @@ function statusFromProtocol(status: string): ThreadShell["status"] {
   return status === "rolledBack" ? "rolled_back" : (status as ThreadShell["status"]);
 }
 
-/* A run is "still going" to the sidebar while it is preparing, starting or
- * running. `waiting` is deliberately not one of them: the daemon uses it for a run
- * blocked on a person, and the sidebar's rule is that a thread waiting on the user
- * is not working — it belongs in Active, where it can be picked up. */
-const ACTIVE_RUN = new Set(["preparing", "starting", "running"]);
+/* A run is "still going" to the sidebar while it is queued, preparing, starting or
+ * running. `queued` belongs here because it is the daemon's own answer for "a
+ * prompt was accepted and the turn has not begun": leaving it out would make the
+ * sidebar drop the thread out of Working for the whole gap between a send and Pi's
+ * `agent_start`, and the composer would have to guess busy from its own request.
+ *
+ * `waiting` is deliberately not one of them: the daemon uses it for a run blocked
+ * on a person, and the sidebar's rule is that a thread waiting on the user is not
+ * working — it belongs in Active, where it can be picked up. */
+const ACTIVE_RUN = new Set(["preparing", "queued", "starting", "running"]);
 /** A run that has finished, however it finished. `waiting` is not one of these
  * either: it is paused, not over, so it must not start the exit grace. */
 const ENDED_RUN = new Set(["completed", "interrupted", "failed", "cancelled", "rolledBack"]);

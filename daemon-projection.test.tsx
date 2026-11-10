@@ -334,6 +334,32 @@ describe("the daemon projection follows live events", () => {
     expect(projectedActive(T0 + SECOND + 5_000).map((shell) => shell.id)).toEqual(["t-1"]);
   });
 
+  test("a run Pi has accepted but not started is already working", () => {
+    // The daemon mints a `queued` run the moment a prompt is accepted, and only
+    // moves it to `running` at Pi's `agent_start`. A client that read `queued` as
+    // idle would drop the thread out of Working for that whole gap and have to keep
+    // its own optimistic busy signal to cover it — a second source of truth for a
+    // question the row already answers.
+    clearProjection();
+    applySnapshot(
+      shellSnapshot([
+        threadRow({
+          status: "queued",
+          run: runRow({ status: "queued", startedAtMs: null }),
+        }),
+      ]),
+    );
+    expect(projectedShell("t-1")!.activityRunStatus).toBe("queued");
+    expect(projectedWorking(T0).map((shell) => shell.id)).toEqual(["t-1"]);
+    expect(projectedActive(T0).map((shell) => shell.id)).toEqual([]);
+    /* Not started, so no exit grace has begun either. */
+    expect(projectedShell("t-1")!.runEndedAt).toBeNull();
+
+    applyEvent(event({ kind: "runUpsert", run: runRow({ status: "running" }) }));
+    expect(projectedShell("t-1")!.activityRunStatus).toBe("running");
+    expect(projectedWorking(T0).map((shell) => shell.id)).toEqual(["t-1"]);
+  });
+
   test("a run blocked on the user is not working, and a bare run event keeps that", () => {
     clearProjection();
     applySnapshot(shellSnapshot([threadRow({ status: "waiting", run: runRow({ status: "waiting" }) })]));

@@ -24,7 +24,12 @@ export type RunStatus =
   | "cancelled"
   | "rolled_back";
 
-export type ActivityRunStatus = "preparing" | "starting" | "running" | "waiting";
+/** The run statuses that mean "this thread's run has not finished". `queued` is
+ * the run the daemon mints when a prompt is accepted but Pi has not started the
+ * turn yet; a client that did not read it as active would have to keep its own
+ * optimistic "busy" beside it, and the two would disagree in the gap between a
+ * send and Pi's `agent_start`. */
+export type ActivityRunStatus = "preparing" | "queued" | "starting" | "running" | "waiting";
 export type ThreadStatus = "idle" | RunStatus;
 
 /** How a user prompt reached Pi, in T3 Code's words (`inputIntent`): a turn of
