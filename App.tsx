@@ -67,6 +67,7 @@ import {
 import type { EnvMode, SetupSnapshot, SetupStage } from "./src/workspace";
 import piMark from "./assets/pi-mark.svg";
 import nexoIcon from "./assets/nexo-icon.png";
+import folderGit2Icon from "./assets/icons/folder-git-2.svg";
 import folderGitIcon from "./assets/icons/folder-git.svg";
 import folderIcon from "./assets/icons/folder.svg";
 import arrowUpIcon from "./assets/icons/arrow-up.svg";
@@ -1418,7 +1419,7 @@ function WorkspaceControl() {
       }}
     >
       <Image
-        src={effective() === "worktree" ? folderGitIcon : folderIcon}
+        src={worktreePath() !== null ? folderGitIcon : effective() === "worktree" ? folderGit2Icon : folderIcon}
         style={{ width: 12, height: 12, tintColor: tint(), flexShrink: 0 }}
       />
       <Text style={{ color: tint(), fontSize: 12 }}>{label()}</Text>
@@ -1451,7 +1452,7 @@ function WorkspaceMenu() {
         }}
       />
       <MenuRow
-        iconSrc={folderGitIcon}
+        iconSrc={folderGit2Icon}
         iconTint="#a7a7ad"
         title={resolveEnvModeLabel("worktree")}
         trailing={chosen()}
