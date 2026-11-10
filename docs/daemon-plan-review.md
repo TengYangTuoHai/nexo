@@ -762,6 +762,65 @@ thread snapshot 带上重连错过的问题、真 fixture 解成真问题），`
 删掉旧 fold 与旧 Pi 路径，并把 `App.tsx` 的 `extension_ui_request` 分支从"这个客户端还不能回答"
 换成真的答题框（`pi.answerDialog`）。反过来做会先制造双实现开关，而 T7 明确要求最后不能留。
 
+#### 接线前的其余缺口（A–F 与投影的队列镜像，已做）
+
+上面三个缺口是"方法表缺行"。真去接线时又发现六个**行为**缺口：GUI 现在自己做的事，daemon
+没有等价物，删掉旧路径就会丢功能。每个都单独提交，判定权一律归 daemon：
+
+| 缺口 | 补法 | commit |
+| --- | --- | --- |
+| A：project 的 checkout 路径没有地方存 | `projects.register/list`，`Project { projectId, name, workspaceRoot, environmentId }` 进协议；非 Git 目录仍可聊天，根路径缺失明确报错 | `8132662` |
+| B：GUI 启动时把每个线程的 Pi 都拉起来 | runtime 惰性启动（首次要发话才起进程）+ 到上限回收空闲进程 + 代际守卫，回收与用户操作竞态时不复活死进程 | `7bd8941` |
+| C：Esc 清空队列后要把话放回草稿 | `pi.clearQueue` 返回被清掉的文本，GUI 不必自己留一份副本（那是第二份权威状态） | `557fbd3` |
+| D：编辑队列（改/删/重发）没有方法 | `threads.replaceQueue` 带 `expectedQueueRevision`，另一个 GUI 已改过就拒；返回真实队列 + 是否已重发 | `5f6c73a` |
+| E：auto-settle 由 GUI 的 60 ms 轮询判定 | 判定权归 daemon：启动即扫一次，之后按周期扫；`auto_settle` 只报告真变了的线程，否则每个客户端都会重画侧栏。顺带修 `hydrate` 漏维护 `order`（重启后侧栏顺序错） | `89a4d0f` |
+| F：删 worktree 后线程行还指着它 | `workspace.removeWorktree` 同一步清 thread 行的 worktree 字段，否则侧栏继续显示一个不存在的路径 | `a06eba4` |
+| 队列 UI 的数据源 | `src/daemonProjection.ts` 镜像 `Row.queue`（`applySnapshot` / `queueReplace` + `projectedQueue`），队列不再需要 GUI 自己 fold；+5 条测试 | `d256e92` |
+
+`Method` 表因此是 36 个，`protocol.test.tsx` 的 `METHODS.length` 钉住这个数。
+
+#### 缺口 G 结果（一行是否还在写入，已做）
+
+T6c 切读路径前必须补的最后一个协议缺口。GUI 的 transcript 现在靠 `handlePiEvent` 自己知道
+"哪一行还在流式写入"（`streaming` / `live` / `LIVE_ROW_ID = "streaming"`）；daemon 的投影会把
+这行整份发出来（`message_update`、`tool_start` 每次都发 `MessageUpsert{draft}`），但协议里没有任何
+字段说明它还没写完，客户端只能猜，而猜不出来：
+
+- **`stop_reason` 推不出来**。Pi 在 toolUse 之后发的 `message_end` 带 `stopReason: "toolUse"`；
+  daemon 因为 settle / abort 收尾的行 `stop_reason` 为 `None`。两者在客户端眼里一模一样，
+  但一个已经写完、一个还要继续长。
+- **UI 依赖它**：`timeline.ts` 的 `live`（shimmer、不显示时间戳与 meta 行、不显示 copy 按钮、
+  `"(empty response)"` 的判定）、`workRow(..., live)`、`message-ui.test.tsx` 断言
+  `id:assistant-text-streaming` / `id:work:streaming` 先存在后消失。缺了它，半句话会被画成一轮完整回复。
+
+**协议**：`Message.streaming: bool`（`serde(default)`）。字段用 default 不是为了容忍脏数据，而是因为
+事件日志存的是整份 payload——早于该字段写入的事件仍要能 replay。`protocolCheck.ts` 因此新增
+`optionalBoolean`：**只允许"缺 key 用默认值"**，key 在而类型不对照样拒绝（`message.streaming = "yes"`
+是一条测试）。`Message.streaming` 同时进 store（schema v3 → v4，`messages` 加一列
+`streaming INTEGER NOT NULL DEFAULT 0`）：一页历史不能为了这个布尔去 fold 事件日志，
+而旧行读回即"已写完"，正是它当时的样子。
+
+**投影**：`draft()` 为 `true`；`push_message`、`message_end` 的 assistant 行、`finalize_draft`
+为 `false`——发布即结束流式态，所以 `agent_settled` / abort 收尾的行也一定带着 `false` 发出去。
+
+**顺带修掉一个幽灵行 bug**：draft 已经发给客户端之后被丢弃时，投影原来只把 `state.live.draft`
+置空，**不发删除**，store 与客户端会永久留下一行没有回复支撑的文本。四处都会走到这个分支：
+`message_end` 内容为空、`prompt` 失败、`bridge_error`、runtime 被回收（`apply_process_exit` 的
+stopped 分支）。现在统一走 `drop_draft()`：take 掉 draft，只要这行曾经显示过（有文本或有 blocks）
+就补发 `MessageRemove{messageId}`——删除带走它的 calls，这正是 `MessageRemove` 的语义。
+TS 投影原来就处理 `messageRemove`，所以客户端不需要新代码。
+
+**测试**：`cargo test --workspace` 283 全绿（+4）——projection 两条（流式中的 upsert 带
+`streaming: true`；`message_end` 与 `agent_settled` 两条收尾路径的**事件**里就是 `false`，不只是
+投影内部状态）、store 一条（streaming 随行 round-trip、reopen 后还在、发布为完成是替换而非新增行）、
+schema 一条（v3 → v4 保住旧 message 行且读回为"已写完"）。TS 侧 `protocol.test.tsx` 27 全绿（+2：
+真 fixture 里三行分别是 null/true/false；非布尔被拒、缺 key 读成 false）。
+
+**验证**：`cargo test --workspace` 283 全绿；`cargo clippy --workspace --all-targets` 0 warning；
+`cargo check -p nexo-nsh -p nexo-core -p nexo-proto --target wasm32-unknown-unknown` 通过；
+`nsh check` 通过；`protocol.test.tsx` 27、`daemon-projection.test.tsx` 25 全绿。
+**未跑**：GUI 界面未改（`streaming` 仍由旧的 `handlePiEvent` 喂），无新截图；真 Pi 端到端未跑。
+
 ### T7 — 真实发布链路与性能验收
 
 **依赖：** T0、T6。
