@@ -6,6 +6,7 @@
   "role": "user",
   "runId": "run-1",
   "stopReason": null,
+  "streaming": false,
   "thinking": [],
   "threadId": "t-1",
   "throughSeq": 10

@@ -108,6 +108,7 @@ fn message(id: &str, text: &str, at_ms: i64) -> Message {
         at_ms: Some(at_ms),
         intent: None,
         stop_reason: None,
+        streaming: false,
         through_seq: Seq::ZERO,
     }
 }
@@ -325,6 +326,66 @@ fn a_batch_is_all_visible_or_none_of_it() {
 
 /* ------------------------------------------------------------ reopening the
    store ---- */
+
+#[test]
+fn a_row_still_being_written_survives_a_reopen_that_way() {
+    // A daemon that restarts mid-reply has to be able to tell its clients "this
+    // row is the one being written" from the store alone; a page of history cannot
+    // afford to fold the event log to find out.
+    let dir = TempDir::new("streaming-row");
+    let store = dir.open();
+    open_thread(&store, START);
+    store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![EventBody::MessageUpsert {
+                message: Message {
+                    streaming: true,
+                    ..message("m-1", "Listing", START + 1)
+                },
+            }],
+        ))
+        .expect("append a streaming row");
+
+    let stored = store.message("m-1").expect("read").expect("the row");
+    assert!(stored.streaming, "the store kept the mark");
+
+    drop(store);
+    let reopened = dir.open();
+    assert!(
+        reopened
+            .message("m-1")
+            .expect("read")
+            .expect("the row")
+            .streaming,
+        "a reopen still knows the row was mid-reply"
+    );
+
+    // And publishing it as finished replaces the mark rather than adding a row.
+    reopened
+        .append(Append::new(
+            THREAD,
+            START + 2,
+            vec![EventBody::MessageUpsert {
+                message: Message {
+                    streaming: false,
+                    ..message("m-1", "Listing them now.", START + 2)
+                },
+            }],
+        ))
+        .expect("publish the same row as finished");
+    let row = reopened.message("m-1").expect("read").expect("the row");
+    assert!(!row.streaming);
+    assert_eq!(
+        reopened
+            .transcript_page(THREAD, page(10))
+            .expect("transcript")
+            .total_messages,
+        1,
+        "the finished row replaced the streaming one"
+    );
+}
 
 #[test]
 fn a_reopened_store_continues_where_it_left_off() {

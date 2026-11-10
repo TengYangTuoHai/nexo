@@ -23,6 +23,7 @@
   "role": "assistant",
   "runId": "run-1",
   "stopReason": "toolUse",
+  "streaming": false,
   "thinking": [
     "The user wants a listing; one shell call is enough."
   ],

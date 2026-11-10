@@ -363,6 +363,19 @@ pub struct Message {
     /// Only a user prompt has one; history read back from Pi carries none.
     pub intent: Option<PromptIntent>,
     pub stop_reason: Option<String>,
+    /// Pi has not ended this row: it is the reply being written, and more text,
+    /// thoughts or calls can still land on it. A client draws it without a
+    /// timestamp, without the actions under a finished turn, and with the shimmer
+    /// that says work is in progress.
+    ///
+    /// This cannot be read off `stop_reason`: a row Pi ended after a tool call
+    /// carries one, and a row the daemon finished because the run was settled or
+    /// aborted carries none, so the two look identical to a client.
+    ///
+    /// `serde(default)` because the event log keeps whole payloads: an event
+    /// written before this field existed still has to be replayable.
+    #[serde(default)]
+    pub streaming: bool,
     /// The highest event sequence that changed this row, so a client can tell an
     /// update from a duplicate without comparing text.
     pub through_seq: Seq,

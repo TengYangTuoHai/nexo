@@ -93,6 +93,7 @@ function messageRow(overrides: Partial<Message> = {}): Message {
     atMs: T0,
     intent: "turnStart",
     stopReason: null,
+    streaming: false,
     throughSeq: 2,
     ...overrides,
   };

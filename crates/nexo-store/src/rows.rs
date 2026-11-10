@@ -22,7 +22,7 @@ pub const THREAD_COLUMNS: &str = "id, project_id, title, branch, worktree_path, 
      message_count, created_at_ms, updated_at_ms, settled_at_ms, unsettled_at_ms, pinned_at_ms, \
      through_seq";
 pub const MESSAGE_COLUMNS: &str = "id, thread_id, run_id, role, content_json, thinking_json, \
-     at_ms, intent, stop_reason, through_seq";
+     at_ms, intent, stop_reason, streaming, through_seq";
 pub const CALL_COLUMNS: &str = "id, thread_id, message_id, name, arguments_json, state, output, \
      started_at_ms, ended_at_ms, through_seq";
 pub const RUNTIME_COLUMNS: &str =
@@ -342,11 +342,13 @@ pub fn read_runtime(row: &Row) -> Result<Runtime, StoreError> {
 pub fn write_message(connection: &Connection, message: &Message) -> Result<(), StoreError> {
     connection.execute(
         "INSERT INTO messages(id, thread_id, run_id, role, content_json, thinking_json, at_ms, \
-             intent, stop_reason, through_seq) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) \
+             intent, stop_reason, streaming, through_seq) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) \
          ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, run_id=excluded.run_id, \
              role=excluded.role, content_json=excluded.content_json, \
              thinking_json=excluded.thinking_json, at_ms=excluded.at_ms, intent=excluded.intent, \
-             stop_reason=excluded.stop_reason, through_seq=excluded.through_seq",
+             stop_reason=excluded.stop_reason, streaming=excluded.streaming, \
+             through_seq=excluded.through_seq",
         params![
             message.id,
             message.thread_id,
@@ -361,6 +363,7 @@ pub fn write_message(connection: &Connection, message: &Message) -> Result<(), S
                 .map(tag)
                 .transpose()?,
             message.stop_reason,
+            i64::from(message.streaming),
             seq_to_i64(message.through_seq),
         ],
     )?;
@@ -379,7 +382,8 @@ pub fn read_message(row: &Row) -> Result<Message, StoreError> {
         at_ms: row.get(6)?,
         intent: untag_opt(intent)?,
         stop_reason: row.get(8)?,
-        through_seq: seq_from_row(row, 9)?,
+        streaming: row.get::<_, i64>(9)? != 0,
+        through_seq: seq_from_row(row, 10)?,
     })
 }
 

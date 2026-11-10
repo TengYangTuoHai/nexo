@@ -672,6 +672,7 @@ fn push_message(
         at_ms: Some(at_ms),
         intent,
         stop_reason,
+        streaming: false,
         through_seq: Seq::ZERO,
     };
     state.messages.push(message.clone());
@@ -699,6 +700,10 @@ fn draft(state: &mut ThreadState, at_ms: i64) -> &mut Message {
             at_ms: Some(at_ms),
             intent: None,
             stop_reason: None,
+            // The row a client has to draw as still being written: more text,
+            // thoughts and calls can still land on it, and it has no ending of its
+            // own until Pi or the daemon gives it one.
+            streaming: true,
             through_seq: Seq::ZERO,
         });
     }
@@ -821,9 +826,12 @@ fn apply_response(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<Ev
             vec![thread_upsert(state)]
         }
         "prompt" if !succeeded => {
-            // The turn never started; nothing it had begun should stay on screen.
+            // The turn never started; nothing it had begun should stay on screen —
+            // including a row a client was already shown as still being written.
+            let mut events = Vec::new();
+            drop_draft(state, &mut events);
             state.live = LiveTurn::default();
-            Vec::new()
+            events
         }
         "abort" => {
             let aborted = record.get("aborted").and_then(Value::as_bool).unwrap_or(false);
@@ -1098,8 +1106,9 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
             if text.is_empty() && calls.is_empty() && thoughts.is_empty() {
                 // Nothing to show. A draft that said something is still dropped:
                 // Pi's own final content is the authority on this message.
-                state.live.draft = None;
-                return Vec::new();
+                let mut events = Vec::new();
+                drop_draft(state, &mut events);
+                return events;
             }
 
             // The draft keeps its id, so the rows a client already has for the
@@ -1121,6 +1130,7 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
                 at_ms: Some(at.unwrap_or(at_ms)),
                 intent: None,
                 stop_reason,
+                streaming: false,
                 through_seq: Seq::ZERO,
             };
             state.messages.push(row.clone());
@@ -1344,6 +1354,8 @@ fn apply_process_exit(state: &mut ThreadState, record: &Value, at_ms: i64) -> Ve
     if record.get("stopped").and_then(Value::as_bool) == Some(true)
         && !state.shell.run.as_ref().is_some_and(|run| run.is_open())
     {
+        let mut events = Vec::new();
+        drop_draft(state, &mut events);
         state.live = LiveTurn::default();
         state.runtime.state = RuntimeState::Absent;
         state.runtime.epoch = None;
@@ -1353,7 +1365,8 @@ fn apply_process_exit(state: &mut ThreadState, record: &Value, at_ms: i64) -> Ve
         state.runtime.dialog = None;
         state.runtime.last_error = None;
         touch(state, at_ms);
-        return vec![runtime_upsert(state)];
+        events.push(runtime_upsert(state));
+        return events;
     }
 
     let mut events = Vec::new();
@@ -1393,14 +1406,17 @@ fn apply_process_exit(state: &mut ThreadState, record: &Value, at_ms: i64) -> Ve
 }
 
 fn apply_bridge_error(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
+    let mut events = Vec::new();
+    drop_draft(state, &mut events);
     state.live = LiveTurn::default();
-    vec![EventBody::BridgeError {
+    events.push(EventBody::BridgeError {
         message: record
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("Pi's RPC stream returned an error.")
             .to_owned(),
-    }]
+    });
+    events
 }
 
 fn apply_ui_request(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
@@ -1483,11 +1499,32 @@ fn apply_ui_response(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
     end_dialog_wait(state, at_ms)
 }
 
+/// Discards the row being written instead of publishing it.
+///
+/// A client has already been shown the row — the first streamed token emitted it —
+/// so dropping it silently would leave a reply on screen that never was. The
+/// removal takes its calls with it, which is what `MessageRemove` means.
+fn drop_draft(state: &mut ThreadState, events: &mut Vec<EventBody>) {
+    let Some(draft) = state.live.draft.take() else {
+        return;
+    };
+    let was_shown = !message_text(&draft).is_empty()
+        || draft
+            .content
+            .blocks()
+            .is_some_and(|blocks| !blocks.is_empty());
+    if was_shown {
+        events.push(EventBody::MessageRemove {
+            message_id: draft.id,
+        });
+    }
+}
+
 /// Ends the assistant row that was being written, if anything was said. Pi's
 /// `message_end` normally does this; when a turn is cut short instead, the text a
 /// user already read stays in the transcript rather than vanishing with the run.
 fn finalize_draft(state: &mut ThreadState, at_ms: i64, events: &mut Vec<EventBody>) {
-    let Some(draft) = state.live.draft.take() else {
+    let Some(mut draft) = state.live.draft.take() else {
         return;
     };
     let has_content = !message_text(&draft).is_empty()
@@ -1498,6 +1535,9 @@ fn finalize_draft(state: &mut ThreadState, at_ms: i64, events: &mut Vec<EventBod
     if !has_content {
         return;
     }
+    // What a client drew as "still being written" is a finished row now: it gets
+    // its timestamp, its actions, and no more shimmer.
+    draft.streaming = false;
     state.messages.push(draft.clone());
     state.messages_total += 1;
     if state.messages.len() > MESSAGES_PER_THREAD {

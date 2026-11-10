@@ -166,6 +166,22 @@ describe("what the decoded values have to be", () => {
     expect(result.is_error).toBe(false);
   });
 
+  test("a row says whether it is still being written", () => {
+    // A client cannot derive this from stopReason: a row Pi ended after a tool
+    // call carries one, and a row the daemon closed because the run settled
+    // carries none, yet both are finished.
+    const replay = checkServerFrame(PROTOCOL_FIXTURES["frame-replay"]);
+    if (replay.kind !== "replay") throw new Error("expected a replay");
+    const streaming = replay.replay.events.map((event) =>
+      event.body.kind === "messageUpsert" ? event.body.message.streaming : null,
+    );
+    expect(streaming).toEqual([null, true, false]);
+
+    const finished = checkMessage(PROTOCOL_FIXTURES["message-array-content"]);
+    expect(finished.stopReason).toBe("toolUse");
+    expect(finished.streaming).toBe(false);
+  });
+
   test("an empty queue is an answer, not an absence", () => {
     const queue = checkQueue(PROTOCOL_FIXTURES["queue-empty"]);
     expect(queue.steering).toEqual([]);
@@ -308,6 +324,17 @@ describe("what the decoder refuses", () => {
     );
     expect(failure?.code).toBe("PROTOCOL_UNKNOWN_KIND");
     expect(failure?.message).toContain("pi.sends");
+  });
+
+  test("a streaming flag that is not a boolean is refused", () => {
+    const message = JSON.parse(JSON.stringify(PROTOCOL_FIXTURES["message-string-content"]));
+    message.streaming = "yes";
+    expect(violation(() => checkMessage(message))?.code).toBe("PROTOCOL_BAD_VALUE");
+
+    // An event written before the field existed still has to be replayable, which
+    // is what the Rust side's `serde(default)` means: no key reads as finished.
+    delete message.streaming;
+    expect(checkMessage(message).streaming).toBe(false);
   });
 
   test("a missing key is refused, a null is not", () => {

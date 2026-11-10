@@ -301,6 +301,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
             "role": "user",
             "runId": "run-1",
             "stopReason": null,
+            "streaming": false,
             "thinking": [],
             "threadId": "t-1",
             "throughSeq": 10
@@ -330,6 +331,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
             "role": "assistant",
             "runId": "run-1",
             "stopReason": "toolUse",
+            "streaming": false,
             "thinking": [
               "The user wants a listing; one shell call is enough."
             ],
@@ -478,6 +480,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
               "role": "assistant",
               "runId": "run-1",
               "stopReason": null,
+              "streaming": true,
               "thinking": [
                 "The user wants a listing; one shell call is enough."
               ],
@@ -520,6 +523,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
               "role": "assistant",
               "runId": "run-1",
               "stopReason": "toolUse",
+              "streaming": false,
               "thinking": [
                 "The user wants a listing; one shell call is enough."
               ],
@@ -603,6 +607,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
           "role": "assistant",
           "runId": "run-1",
           "stopReason": "toolUse",
+          "streaming": false,
           "thinking": [
             "The user wants a listing; one shell call is enough."
           ],
@@ -758,6 +763,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "role": "user",
     "runId": "run-1",
     "stopReason": null,
+    "streaming": false,
     "thinking": [],
     "threadId": "t-1",
     "throughSeq": 10
@@ -787,6 +793,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "role": "assistant",
     "runId": "run-1",
     "stopReason": "toolUse",
+    "streaming": false,
     "thinking": [
       "The user wants a listing; one shell call is enough."
     ],
@@ -809,6 +816,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "role": "assistant",
     "runId": "run-1",
     "stopReason": "toolUse",
+    "streaming": false,
     "thinking": [],
     "threadId": "t-1",
     "throughSeq": 13
@@ -1018,6 +1026,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "role": "user",
         "runId": "run-1",
         "stopReason": null,
+        "streaming": false,
         "thinking": [],
         "threadId": "t-1",
         "throughSeq": 10
@@ -1047,6 +1056,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "role": "assistant",
         "runId": "run-1",
         "stopReason": "toolUse",
+        "streaming": false,
         "thinking": [
           "The user wants a listing; one shell call is enough."
         ],
@@ -1080,6 +1090,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "role": "user",
         "runId": "run-1",
         "stopReason": null,
+        "streaming": false,
         "thinking": [],
         "threadId": "t-1",
         "throughSeq": 10

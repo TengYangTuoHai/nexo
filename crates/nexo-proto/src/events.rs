@@ -185,6 +185,7 @@ mod tests {
             at_ms: Some(1_700_000_000_000),
             intent: None,
             stop_reason: None,
+            streaming: false,
             through_seq: Seq::new(seq).unwrap(),
         }
     }

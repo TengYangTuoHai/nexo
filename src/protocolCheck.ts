@@ -160,6 +160,23 @@ function optionalString(object: Record<string, unknown>, key: string, path: stri
   return string(value, `${path}.${key}`);
 }
 
+/** A boolean whose key may be absent, which means the default the Rust side uses.
+ *
+ * The event log keeps whole payloads, so an event written before a field existed
+ * still has to be replayable. That is the only reason a key may be missing here;
+ * a value that is present and the wrong type is still a refusal. */
+function optionalBoolean(
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+  fallback: boolean,
+): boolean {
+  if (!(key in object)) return fallback;
+  const value = object[key];
+  if (typeof value !== "boolean") fail(`${path}.${key}`, "a boolean");
+  return value;
+}
+
 function boolean(object: Record<string, unknown>, key: string, path: string): boolean {
   const value = field(object, key, path);
   if (typeof value !== "boolean") fail(`${path}.${key}`, "a boolean");
@@ -445,6 +462,7 @@ export function checkMessage(value: unknown, path = "value"): Message {
     intent:
       intent === null ? null : enumValue(intent, PROMPT_INTENTS, `${path}.intent`),
     stopReason: optionalString(object, "stopReason", path),
+    streaming: optionalBoolean(object, "streaming", path, false),
     throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
   };
 }

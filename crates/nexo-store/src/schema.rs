@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -109,6 +109,14 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
         // whole question is read or replaced as a unit.
         3 => connection
             .execute_batch(SCHEMA_V3)
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // A transcript row can be the reply still being written. A client draws
+        // that row without a timestamp or the actions under a finished turn, and a
+        // page of history has to say so without folding the log; one integer,
+        // defaulting to "finished", which is what every row written before this
+        // existed already is.
+        4 => connection
+            .execute_batch(SCHEMA_V4)
             .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(
             "no migration is defined for schema {other}"
@@ -311,6 +319,10 @@ const SCHEMA_V3: &str = r#"
 ALTER TABLE runtimes ADD COLUMN dialog_json TEXT;
 "#;
 
+const SCHEMA_V4: &str = r#"
+ALTER TABLE messages ADD COLUMN streaming INTEGER NOT NULL DEFAULT 0;
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +419,45 @@ mod tests {
             )
             .expect("the runtime is still there");
         assert_eq!(state, "running|nothing");
+    }
+
+    #[test]
+    fn a_v3_store_gains_the_streaming_column_and_keeps_its_messages() {
+        // The v3 to v4 step a real user takes: a store with transcripts already
+        // written gains the column, and every row written before it existed reads
+        // back as a finished row — which is what it was.
+        let connection = memory();
+        connection.execute_batch(SCHEMA_V1).expect("v1");
+        connection.execute_batch(SCHEMA_V2).expect("v2");
+        connection.execute_batch(SCHEMA_V3).expect("v3");
+        set_version(&connection, 3).expect("v3 stamped");
+        connection
+            .execute(
+                "INSERT INTO threads(id, project_id, title, status, created_at_ms, updated_at_ms, \
+                 through_seq) VALUES('t-1', 'nexo', 'keep me', 'idle', 1, 1, 1)",
+                [],
+            )
+            .expect("seed a thread");
+        connection
+            .execute(
+                "INSERT INTO messages(id, thread_id, role, content_json, thinking_json, at_ms, \
+                 through_seq) VALUES('m-1', 't-1', 'assistant', '\"a reply\"', '[]', 1, 1)",
+                [],
+            )
+            .expect("seed a message");
+
+        migrate(&connection).expect("v3 to v4");
+        assert_eq!(current_version(&connection).expect("version"), SCHEMA_VERSION);
+
+        let row: (String, i64) = connection
+            .query_row(
+                "SELECT content_json, streaming FROM messages WHERE id = 'm-1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("the message is still there");
+        assert_eq!(row.0, "\"a reply\"");
+        assert_eq!(row.1, 0, "a row written before the column existed is finished");
     }
 
     #[test]

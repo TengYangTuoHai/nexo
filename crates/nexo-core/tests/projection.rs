@@ -350,6 +350,79 @@ fn streamed_text_accumulates_into_one_row() {
 }
 
 #[test]
+fn a_row_being_written_says_so_and_a_finished_row_does_not() {
+    // A client cannot guess this from `stop_reason`: a row Pi ended after a tool
+    // call carries one, and a row the daemon closed because the run was settled
+    // carries none, yet both are finished. So the projection states it.
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "Listing"}}),
+    );
+
+    let upserts: Vec<&bool> = events
+        .iter()
+        .filter_map(|event| match event {
+            EventBody::MessageUpsert { message }
+                if message.role == nexo_proto::entities::MessageRole::Assistant =>
+            {
+                Some(&message.streaming)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(upserts, [&true], "the row a client is drawing is marked as still being written");
+
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "Listing"}], "timestamp": 1_700_000_000_500i64, "stopReason": "toolUse"}}),
+    );
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(
+        state.messages.iter().map(|row| row.streaming).collect::<Vec<_>>(),
+        [false],
+        "Pi ended the message, so the row is finished"
+    );
+}
+
+#[test]
+fn a_row_closed_by_the_settle_loses_its_streaming_mark() {
+    // The other way a row ends: Pi never sent `message_end`, the turn was settled
+    // or aborted, and the text a user already read stays. It stops shimmering here.
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "Half an answer"}}),
+    );
+    let events = fold(&mut projector, &mut clock, json!({"type": "agent_settled"}));
+
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.messages.len(), 1, "the text a user read stays");
+    assert!(!state.messages[0].streaming);
+
+    let published = events.iter().find_map(|event| match event {
+        EventBody::MessageUpsert { message }
+            if message.role == nexo_proto::entities::MessageRole::Assistant =>
+        {
+            Some(message.streaming)
+        }
+        _ => None,
+    });
+    assert_eq!(
+        published,
+        Some(false),
+        "the event that publishes the row also says it is no longer being written"
+    );
+}
+
+#[test]
 fn thinking_and_a_tool_call_keep_their_own_blocks() {
     let mut projector = Projector::new();
     let mut clock = open_two(&mut projector);
@@ -877,12 +950,21 @@ fn a_bridge_error_is_reported_and_the_live_turn_is_dropped() {
         json!({"type": "bridge_error", "error": "Pi returned an invalid RPC record."}),
     );
 
+    // The half-written row was already shown to a client, so it is withdrawn
+    // rather than left on screen with nothing behind it.
     assert!(matches!(
         events.as_slice(),
-        [EventBody::BridgeError { message }] if message == "Pi returned an invalid RPC record."
+        [
+            EventBody::MessageRemove { .. },
+            EventBody::BridgeError { message }
+        ] if message == "Pi returned an invalid RPC record."
     ));
     let state = projector.thread(T1).expect("thread");
     assert!(state.live.draft.is_none());
+    assert!(
+        state.messages.is_empty(),
+        "a reply that never finished is not a transcript row"
+    );
 }
 
 #[test]

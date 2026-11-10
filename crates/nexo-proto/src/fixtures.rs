@@ -184,6 +184,7 @@ pub fn message_user_plain() -> Message {
         at_ms: Some(AT),
         intent: Some(PromptIntent::TurnStart),
         stop_reason: None,
+        streaming: false,
         through_seq: seq(10),
     }
 }
@@ -212,17 +213,23 @@ pub fn message_assistant_blocks() -> Message {
         at_ms: Some(AT + 1_200),
         intent: None,
         stop_reason: Some("toolUse".to_owned()),
+        streaming: false,
         through_seq: seq(12),
     }
 }
 
 /// A streaming assistant row, mid-sentence: the same id, more text, a later seq.
+///
+/// `stop_reason` alone cannot say this: a row Pi ended after a tool call carries
+/// none either. `streaming` is what tells a client not to draw the row as a
+/// finished turn.
 pub fn message_assistant_streaming() -> Message {
     let mut message = message_assistant_blocks();
     message.content = MessageContent::Blocks(vec![ContentBlock::Text {
         text: "Listing".to_owned(),
     }]);
     message.stop_reason = None;
+    message.streaming = true;
     message.through_seq = seq(11);
     message
 }
@@ -241,6 +248,7 @@ pub fn message_tool_result() -> Message {
         thinking: vec![],
         at_ms: Some(AT + 2_600),
         stop_reason: Some("toolUse".to_owned()),
+        streaming: false,
         through_seq: seq(13),
         ..message_assistant_blocks()
     }

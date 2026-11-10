@@ -165,6 +165,7 @@ fn message(thread_id: &str, id: &str, index: usize) -> nexo_proto::entities::Mes
         at_ms: Some(START + index as i64),
         intent: None,
         stop_reason: None,
+        streaming: false,
         through_seq: Seq::ZERO,
     }
 }
