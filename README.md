@@ -255,10 +255,27 @@ thread's messages make, how they group, what folds, how a turn stamps itself —
   A cell is reused for another row, so it re-keys its turn (`Each` keyed by row id) and
   what a turn remembers — hover, fold, copy — lives in signals keyed by id, never in the
   cell.
+- **Tool calls are work rows.** A call is one line of T3 Code's work log (`WorkLogLine`):
+  a 24pt row, a 16pt icon in a 24pt box, 6pt of gap, one truncated line in
+  `--secondary-label`, and the row's stamp at its end once the pointer is over it. The
+  icon and the wording follow what the call is — `read` reads, `edit`/`write` change,
+  `bash`/`ls` run, `grep`/`find` search, anything else is a tool — and the line names what
+  the call was on, not what it printed: the command, `Read <path>`, `Searched <pattern>`.
+  One call shows that line; several in one message show T3 Code's summary instead —
+  "Ran 2 commands", "Read 1 file and ran 2 commands", the two most telling kinds first by
+  priority and said in the order they happened, with "performed N other actions" for the
+  rest — and pressing it opens the group to its calls. A message that only asked for
+  tools is its work row, with no empty prose row above it.
+- **Thinking has its own line**, the same work-log line with a brain and the word
+  "Thinking", while Pi is thinking.
+- **What a tool printed is not a row.** Pi's `toolResult` messages carry the outcome of a
+  call — whether it failed — and nothing else; their text stays out of the transcript, and
+  a call whose result has not come back is still running.
 
 What the rows still cannot show is waiting on data, not layout: attachments and media,
 agent and automation attribution, and the per-message status badge
-(`projectedItem.item.status`).
+(`projectedItem.item.status`). T3 Code also opens a call to its output and shimmers the
+row it is still inside; nexo has neither yet.
 
 ## Message content
 
@@ -280,7 +297,7 @@ name — nexo slugs the prompt instead. Of the header's three panel controls, th
 terminal drawer and the right panel have no Nexo feature behind them yet, so they
 render disabled. The thread details card is the same story in miniature: the rows it
 shows are complete for the data Nexo has, and the ones it leaves out are listed under
-*Thread details: rows waiting on data*. In the transcript, our own turn and the assistant's
-are aligned and the list follows the bottom while Pi streams; what it does not have yet is
-T3 Code's `work` rows for tool calls, its thinking rows, and the dividers it puts between
+*Thread details: rows waiting on data*. In the transcript, our own turn, the assistant's,
+the working row and the tool calls' work rows are aligned; what it does not have yet is
+T3 Code's thinking rows kept from history, its turn folds and the dividers it puts between
 runs.

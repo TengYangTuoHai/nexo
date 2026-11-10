@@ -6,7 +6,13 @@ import {
   shouldCollapsePrompt,
   showsSteerMarker,
   timelineRows,
+  toolAction,
+  workCall,
+  workCallLabel,
+  workGroupSummary,
+  workRow,
 } from "./src/timeline";
+import type { WorkCall } from "./src/timeline";
 import type { ChatMessage } from "./src/threads";
 
 const MINUTE = 60_000;
@@ -156,5 +162,89 @@ describe("the working timer", () => {
   test("a run that has not been going any time still reads 0s", () => {
     expect(formatWorkingDuration(-5_000)).toBe("0s");
     expect(formatWorkingDuration(Number.NaN)).toBe("0s");
+  });
+});
+
+describe("the tool rows", () => {
+  const call = (name: string, args: Record<string, unknown> | null = null) => ({
+    id: name,
+    name,
+    args,
+    failed: false,
+    running: false,
+  });
+
+  test("Pi's tools sort into what they are", () => {
+    expect(toolAction("read")).toBe("read");
+    expect(toolAction("edit")).toBe("edit");
+    expect(toolAction("write")).toBe("edit");
+    expect(toolAction("bash")).toBe("command");
+    expect(toolAction("ls")).toBe("command");
+    expect(toolAction("grep")).toBe("search");
+    expect(toolAction("todo")).toBe("other");
+  });
+
+  test("a call is labelled by what it was on, not what it returned", () => {
+    expect(workCallLabel("bash", "command", { command: "ls -la" })).toBe("ls -la");
+    expect(workCallLabel("ls", "command", { path: "src" })).toBe("ls src");
+    expect(workCallLabel("read", "read", { path: "App.tsx" })).toBe("Read App.tsx");
+    expect(workCallLabel("read", "read", {})).toBe("Read file");
+    expect(workCallLabel("grep", "search", { pattern: "signal" })).toBe("Searched signal");
+    expect(workCallLabel("todo", "other", null)).toBe("todo");
+  });
+
+  test("a group counts the kinds of call, the telling ones first", () => {
+    const calls: WorkCall[] = [
+      workCall(call("read", { path: "a" })),
+      workCall(call("bash", { command: "ls" })),
+      workCall(call("bash", { command: "pwd" })),
+    ];
+    /* T3 Code picks the two most telling kinds by priority, then says them in the
+     * order they happened. */
+    expect(workGroupSummary(calls).summary).toBe("Read 1 file and ran 2 commands");
+    expect(workGroupSummary(calls).action).toBe("command");
+    expect(workGroupSummary([workCall(call("read", { path: "a" }))]).summary).toBe("Read 1 file");
+    expect(
+      workGroupSummary([
+        workCall(call("read", { path: "a" })),
+        workCall(call("edit", { path: "b" })),
+        workCall(call("grep", { pattern: "c" })),
+      ]).summary,
+    ).toBe("Read 1 file, changed 1 file, and performed 1 other action");
+  });
+
+  test("one call shows what it was on; a lone edit still counts itself", () => {
+    expect(workRow("m1", [call("bash", { command: "ls" })], false).summary).toBe("ls");
+    expect(workRow("m1", [call("edit", { path: "App.tsx" })], false).summary).toBe("Changed 1 file");
+    expect(workRow("m1", [call("bash", { command: "ls" }), call("read", { path: "a" })], false).summary)
+      .toBe("Ran 1 command and read 1 file");
+  });
+
+  test("a message's calls follow its turn", () => {
+    const rows = timelineRows(
+      [
+        { id: "u1", role: "user", text: "List the files.", at: 1, intent: "turn_start" },
+        {
+          id: "a1",
+          role: "assistant",
+          text: "Listing them.",
+          at: 2,
+          calls: [call("bash", { command: "ls" })],
+        },
+      ],
+      "",
+    );
+    expect(rows.map((row) => row.kind)).toEqual(["message", "message", "work"]);
+    const work = rows[2];
+    expect(work.kind === "work" && work.id).toBe("work:a1");
+    expect(work.kind === "work" && work.summary).toBe("ls");
+  });
+
+  test("a message that only asked for tools is its work row", () => {
+    const rows = timelineRows(
+      [{ id: "a1", role: "assistant", text: "", at: 2, calls: [call("bash", { command: "ls" })] }],
+      "",
+    );
+    expect(rows.map((row) => row.kind)).toEqual(["work"]);
   });
 });

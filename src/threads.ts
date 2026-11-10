@@ -40,6 +40,23 @@ export type ChatMessage = {
   at: number | null;
   /** Only a user prompt has one; history read back from Pi carries none. */
   intent?: PromptIntent;
+  /** The tool calls an assistant message asked for, in the order it asked. They
+   * are part of the message, not separate rows: their results only say how each
+   * one ended. */
+  calls?: ToolCallRow[];
+};
+
+/** One tool call, as the transcript shows it. `name` and `args` come from the
+ * call; `failed` and `running` from whether a result came back and what it said —
+ * Pi's `toolResult` message (history) or `tool_execution_end` (live). */
+export type ToolCallRow = {
+  id: string;
+  name: string;
+  args: Record<string, unknown> | null;
+  /** Unix ms of the message that asked for it. */
+  at: number | null;
+  failed: boolean;
+  running: boolean;
 };
 
 /** One sidebar row: everything the list needs, nothing the detail needs. */
@@ -241,6 +258,27 @@ export function setMessages(id: string, messages: ChatMessage[]): void {
   scheduleSnapshot();
 }
 
+/** Marks a tool call finished on the message that asked for it: Pi's result can
+ * reach the client after that message was recorded. */
+export function finishCall(id: string, callId: string, failed: boolean): void {
+  const current = records()[id];
+  if (!current) return;
+  let touched = false;
+  const messages = current.messages.map((message) => {
+    if (!message.calls?.some((call) => call.id === callId && call.running)) return message;
+    touched = true;
+    return {
+      ...message,
+      calls: message.calls!.map((call) =>
+        call.id === callId ? { ...call, running: false, failed } : call,
+      ),
+    };
+  });
+  if (!touched) return;
+  records.set({ ...records(), [id]: { ...current, messages } });
+  revision.update((n) => n + 1);
+}
+
 export function renameThread(id: string, title: string): void {
   const current = records()[id];
   /* T3 Code's rename rule, kept here so every caller shares it: a blank title is
@@ -397,7 +435,14 @@ export function applyAutoSettle(nowMs: number, days = AUTO_SETTLE_AFTER_DAYS): n
  * ------------------------------------------------------------------------ */
 
 /** Pi's message body: content blocks, or one plain string. */
-export type MessageContent = string | Array<{ type?: string; text?: string }>;
+export type MessageContent = string | Array<{
+  type?: string;
+  text?: string;
+  /** A tool call block: Pi's `ToolCall` (docs/message-types.md). */
+  id?: string;
+  name?: string;
+  arguments?: Record<string, unknown>;
+}>;
 
 type PiEvent = {
   type?: string;
@@ -406,8 +451,19 @@ type PiEvent = {
   id?: string;
   success?: boolean;
   aborted?: boolean;
-  message?: { role?: string; content?: MessageContent; stopReason?: string; timestamp?: number };
+  message?: {
+    role?: string;
+    content?: MessageContent;
+    stopReason?: string;
+    timestamp?: number;
+    toolCallId?: string;
+    toolName?: string;
+    isError?: boolean;
+  };
   toolName?: string;
+  toolCallId?: string;
+  args?: unknown;
+  isError?: boolean;
   data?: {
     sessionFile?: string;
     sessionId?: string;
@@ -415,7 +471,14 @@ type PiEvent = {
     model?: { id?: string; name?: string; provider?: string };
     disposition?: string;
     cancelled?: boolean;
-    messages?: Array<{ role?: string; content?: MessageContent; timestamp?: number }>;
+    messages?: Array<{
+      role?: string;
+      content?: MessageContent;
+      timestamp?: number;
+      toolCallId?: string;
+      toolName?: string;
+      isError?: boolean;
+    }>;
   };
 };
 
@@ -435,6 +498,18 @@ export function contentText(content: MessageContent | undefined): string {
     .filter((block) => block.type === "text" && typeof block.text === "string")
     .map((block) => block.text ?? "")
     .join("");
+}
+
+/** The tool calls a message asked for, in source order. */
+export function contentCalls(content: MessageContent | undefined): { id: string; name: string; args: Record<string, unknown> | null }[] {
+  if (typeof content === "string" || !content) return [];
+  return content
+    .filter((block) => block.type === "toolCall" && typeof block.name === "string")
+    .map((block) => ({
+      id: block.id ?? "",
+      name: block.name as string,
+      args: block.arguments && typeof block.arguments === "object" ? block.arguments : null,
+    }));
 }
 
 function messageText(event: PiEvent): string {
@@ -460,17 +535,41 @@ export function applyEvent(seq: number, raw: Record<string, unknown>): void {
 
   if (event.type === "response" && event.command === "get_messages" && event.success) {
     const id = activeId();
-    const mapped = (event.data?.messages ?? [])
+    const stored = event.data?.messages ?? [];
+    /* A tool call's own outcome lives in the `toolResult` message that answers it,
+     * which is not a row of the transcript — it only says how the call ended. */
+    const failedByCall = new Map<string, boolean>();
+    for (const message of stored) {
+      if (message.role === "toolResult" && typeof message.toolCallId === "string") {
+        failedByCall.set(message.toolCallId, message.isError === true);
+      }
+    }
+    const mapped = stored
       .filter((message) => message.role === "user" || message.role === "assistant")
-      .map((message, index) => ({
-        id: `${id ?? "thread"}-${index}`,
-        role: message.role as "user" | "assistant",
-        text: contentText(message.content),
-        /* Pi's message timestamps are Unix ms (docs/message-types.md); a row it
-         * sends without one simply shows no timestamp. */
-        at: typeof message.timestamp === "number" ? message.timestamp : null,
-      }))
-      .filter((message) => message.text !== "");
+      .map((message, index) => {
+        const at = typeof message.timestamp === "number" ? message.timestamp : null;
+        const calls = contentCalls(message.content).map((call) => ({
+          id: call.id,
+          name: call.name,
+          args: call.args,
+          at,
+          failed: failedByCall.get(call.id) === true,
+          /* No `toolResult` for it yet: the run is still inside it, or Pi ended
+           * before one was written. */
+          running: !failedByCall.has(call.id),
+        }));
+        return {
+          id: `${id ?? "thread"}-${index}`,
+          role: message.role as "user" | "assistant",
+          text: contentText(message.content),
+          /* Pi's message timestamps are Unix ms (docs/message-types.md); a row it
+           * sends without one simply shows no timestamp. */
+          at,
+          ...(calls.length > 0 ? { calls } : {}),
+        };
+      })
+      /* A message that asked for tools is a row even when it said nothing. */
+      .filter((message) => message.text !== "" || (message.calls?.length ?? 0) > 0);
     if (id !== null && mapped.length > 0) setMessages(id, mapped);
     return;
   }
@@ -591,9 +690,20 @@ export function recordUserMessage(id: string, text: string, intent?: PromptInten
 }
 
 /** Appends an assistant message (streamed text is folded into one row). */
-export function recordAssistantMessage(id: string, text: string, at?: number): void {
-  if (!text) return;
-  pushMessage(id, { id: `assistant-${Date.now()}-${messageSeq++}`, role: "assistant", text, at: at ?? Date.now() });
+export function recordAssistantMessage(
+  id: string,
+  text: string,
+  at?: number,
+  calls?: ToolCallRow[],
+): void {
+  if (text === "" && (calls?.length ?? 0) === 0) return;
+  pushMessage(id, {
+    id: `assistant-${Date.now()}-${messageSeq++}`,
+    role: "assistant",
+    text,
+    at: at ?? Date.now(),
+    ...(calls && calls.length > 0 ? { calls } : {}),
+  });
 }
 
 /** Keeps a message id unique when two land in the same millisecond. */

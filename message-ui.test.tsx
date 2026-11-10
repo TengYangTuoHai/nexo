@@ -99,6 +99,60 @@ test("the reply: prose on the canvas, and a working row while it runs", async ()
   await app.screenshot("shots/msg-9-assistant-hover.png");
 });
 
+test(
+  "tool calls read as work rows",
+  async () => {
+  const app = await launch();
+  const prompt = "Run exactly these two shell commands, one after the other: `ls`, then `pwd`. Then stop.";
+  await app.type("id:composer-input", prompt);
+  await app.keyboard.press("enter");
+
+  /* While the run is inside them, its calls are one live work row. */
+  await app.waitFor("id:work:streaming", { timeout: 30000 });
+  await app.screenshot("shots/msg-10-work-live.png");
+
+  await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 120000 });
+  await app.wait(400);
+  /* Each call is a line of its own, named by what it was on — the command, not
+   * what it printed. */
+  expect(app.shows("text:ls")).toBe(true);
+  expect(app.shows("text:pwd")).toBe(true);
+  /* What a tool printed is not a row of the transcript. */
+  expect(app.texts().some((text) => text.includes("AGENTS.md"))).toBe(false);
+  await app.screenshot("shots/msg-11-work-rows.png");
+  },
+  120_000,
+);
+
+test(
+  "a group of calls says what the run did, and opens to them",
+  async () => {
+    const app = await launch();
+    await app.type(
+      "id:composer-input",
+      "Call the shell tool twice in the same step, in parallel: `ls` and `pwd`. Then stop.",
+    );
+    await app.keyboard.press("enter");
+    await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 120000 });
+    await app.wait(400);
+
+    /* More than one call in one message is one line, in T3 Code's words. */
+    expect(app.shows("text:Ran 2 commands")).toBe(true);
+    await app.screenshot("shots/msg-12-work-group.png");
+
+    await app.press("label:Ran 2 commands");
+    await app.wait(300);
+    expect(app.shows("text:ls")).toBe(true);
+    expect(app.shows("text:pwd")).toBe(true);
+    await app.screenshot("shots/msg-13-work-open.png");
+
+    await app.press("label:Ran 2 commands");
+    await app.wait(300);
+    expect(app.shows("text:pwd")).toBe(false);
+  },
+  120_000,
+);
+
 test("a long prompt folds until asked to show it", async () => {
   const app = await launch();
   const long =

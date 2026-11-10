@@ -7,10 +7,12 @@ import { PiSession, Workspace } from "nexo/native";
 import {
   activeShell,
   contentText,
+  contentCalls,
   activeThreadId,
   activeThreads,
   applyAutoSettle,
   createThread,
+  finishCall,
   flushStore,
   ingest,
   isExtensionDialog,
@@ -32,7 +34,7 @@ import {
   unsettleThread,
   workingThreads,
 } from "./src/threads";
-import type { MessageContent, PromptIntent, ThreadShell } from "./src/threads";
+import type { MessageContent, PromptIntent, ThreadShell, ToolCallRow } from "./src/threads";
 import {
   intentForMode,
   MAX_PROMPT_CHARS,
@@ -50,11 +52,19 @@ import {
   formatPromptTime,
   formatPromptTimestampTooltip,
   formatWorkingDuration,
+  LIVE_ROW_ID,
   liveTimelineRow,
   showsSteerMarker,
   timelineRows,
+  workRow,
 } from "./src/timeline";
-import type { TimelineRow } from "./src/timeline";
+import type {
+  TimelineRow,
+  ToolAction,
+  TranscriptRow as TranscriptItem,
+  WorkCall,
+  WorkRow,
+} from "./src/timeline";
 import {
   clearedQueue,
   editQueued,
@@ -111,6 +121,11 @@ import panelBottomIcon from "./assets/icons/panel-bottom.svg";
 import panelRightIcon from "./assets/icons/panel-right.svg";
 import pencilIcon from "./assets/icons/pencil.svg";
 import redo2Icon from "./assets/icons/redo-2.svg";
+import brainIcon from "./assets/icons/brain.svg";
+import eyeIcon from "./assets/icons/eye.svg";
+import squarePenIcon from "./assets/icons/square-pen.svg";
+import terminalIcon from "./assets/icons/terminal.svg";
+import wrenchIcon from "./assets/icons/wrench.svg";
 import refreshIcon from "./assets/icons/refresh.svg";
 import searchIcon from "./assets/icons/search.svg";
 import settingsIcon from "./assets/icons/settings.svg";
@@ -157,6 +172,9 @@ type RpcEvent = {
   };
   message?: { role?: string; content?: MessageContent; stopReason?: string; timestamp?: number };
   toolName?: string;
+  toolCallId?: string;
+  args?: unknown;
+  isError?: boolean;
   /** Stamped by the bridge: which Pi process generation an event came from. */
   epoch?: string;
   /* `queue_update` carries both queues at the top level, not under `data`. */
@@ -178,9 +196,18 @@ const draft = signal("");
 const connection = signal("starting");
 const connectionError = signal("");
 const busy = signal(false);
-/** What Pi is inside right now — a tool, thinking — as the working row's second
- * segment. Empty while it is only working, which the row's own label says. */
-const activity = signal("");
+/** The tool calls of the run still going. Pi reported them, and their results have
+ * not all come back; they become part of the assistant message when it ends. */
+const liveCalls = signal<ToolCallRow[]>([]);
+/** Pi is thinking right now, which is what the thinking row shows for. */
+const thinkingActive = signal(false);
+
+/** Drop the run's live rows: the tool calls it made and whether it was thinking.
+ * They belong to the run, not to the thread, and go when the run does. */
+function endLiveActivity(): void {
+  liveCalls.set([]);
+  thinkingActive.set(false);
+}
 const modelLabel = signal("Pi · local agent");
 /** ⌘/Ctrl held on the primary button, which flips steer and queue as T3 Code's does. */
 const alternateModifier = signal(false);
@@ -236,6 +263,9 @@ const copiedRow = signal<string | null>(null);
 const pendingIntents = signal<SentPrompt[]>([]);
 /** Long prompts fold to T3 Code's `max-h-44`; these ids are the ones opened again. */
 const expandedPrompts = signal<string[]>([]);
+/** Which tool-call groups are opened to their individual calls. T3 Code keeps this
+ * per work group in its UI-state store; here it is keyed by the row's id. */
+const expandedWorkGroups = signal<string[]>([]);
 
 /** Slide the sidebar in and out, animating the frames the next commit moves. */
 function toggleSidebar() {
@@ -327,6 +357,28 @@ const ESTIMATED_ROW_HEIGHT = 140;
  * transcript at the end of its content — or within this many points of it —
  * stays there as a reply streams in; scrolled up, it holds what is on screen. */
 const FOLLOW_END_THRESHOLD = 120;
+/** T3 Code's work-log line (`WorkLogLine`): a 24pt row, a 16pt icon in a 24pt box,
+ * 6pt of gap, one truncated line in `--secondary-label`, and 2pt of padding
+ * (`px-0.5 py-0.5`) inside a block that keeps 8pt under it (`pb-2`). */
+const WORK_LINE_HEIGHT = 24;
+const WORK_ICON_SIZE = 16;
+const WORK_GAP = 6;
+const WORK_PADDING_X = 2;
+const WORK_PADDING_Y = 2;
+const WORK_BLOCK_GAP = 8;
+/** `--secondary-label` and `--icon-muted` of T3 Code's dark theme, and the 40%
+ * tool-error tint a failed call's icon takes (`failedToolIconClassName`). */
+const SECONDARY_LABEL = "#8f8f8f";
+const ICON_MUTED = "#a3a3a3";
+const FAILED_TOOL_ICON = "rgba(252,165,165,0.4)";
+/** The glyph each kind of tool call gets, T3 Code's `toolGroupSummaryIconName`. */
+const WORK_ICONS: Record<ToolAction, ImageAsset> = {
+  read: eyeIcon,
+  edit: squarePenIcon,
+  command: terminalIcon,
+  search: searchIcon,
+  other: wrenchIcon,
+};
 
 /** The transcript lane's width, which decides where a grouped turn's actions sit. */
 const laneWidth = signal(CONTENT_MAX_WIDTH);
@@ -376,7 +428,14 @@ const storedRows = computed(() => timelineRows(transcript(), ""));
 const transcriptRows = computed(() => {
   const rows = storedRows();
   const live = streaming();
-  return live === "" ? rows : [...rows, liveTimelineRow(live)];
+  const calls = liveCalls();
+  if (live === "" && calls.length === 0) return rows;
+  const out = [...rows];
+  if (live !== "") out.push(liveTimelineRow(live));
+  /* The calls the run has made so far sit under the reply that asked for them, as
+   * they do once the message is stored. */
+  if (calls.length > 0) out.push(workRow(LIVE_ROW_ID, calls, true));
+  return out;
 });
 
 /** Opens a thread: resumes its Pi session and re-reads its transcript. */
@@ -387,7 +446,7 @@ function openThread(id: string) {
   cancelTitleMenu();
   renaming.set(null);
   streaming.set("");
-  activity.set("");
+  endLiveActivity();
   connectionError.set("");
   forgetQueue();
   if (isThreadWorking(shell, now())) busy.set(true);
@@ -599,6 +658,26 @@ function messageAt(event: RpcEvent): number {
   return typeof at === "number" ? at : Date.now();
 }
 
+/** The tool calls an assistant message asked for, keeping whatever outcome the
+ * live rows already learned for each of them. */
+function messageCalls(
+  event: RpcEvent,
+  at: number,
+  seen: Map<string, ToolCallRow>,
+): ToolCallRow[] {
+  return contentCalls(event.message?.content).map((call) => {
+    const known = seen.get(call.id);
+    return {
+      id: call.id,
+      name: call.name,
+      args: call.args,
+      at,
+      failed: known?.failed ?? false,
+      running: known ? known.running : true,
+    };
+  });
+}
+
 function handlePiEvent(event: RpcEvent) {
   if (event.type === "response") {
     if (event.command === "get_state" && event.success) {
@@ -618,12 +697,12 @@ function handlePiEvent(event: RpcEvent) {
     if (event.command === "prompt" && !event.success) {
       connectionError.set(event.error ?? "Pi rejected the prompt.");
       busy.set(false);
-      activity.set("");
+      endLiveActivity();
       runStartedAt.set(null);
     }
     if (event.command === "prompt" && event.success && event.data?.disposition === "handled") {
       busy.set(false);
-      activity.set("");
+      endLiveActivity();
       runStartedAt.set(null);
     }
     /* Pi hands back what `clear_queue` dropped; its RPC docs put that text back
@@ -700,16 +779,14 @@ function handlePiEvent(event: RpcEvent) {
     connection.set("disconnected");
     connectionError.set("Pi closed the RPC connection. Restart the app to reconnect.");
     busy.set(false);
-    activity.set("");
+    liveCalls.set([]);
+    thinkingActive.set(false);
     runStartedAt.set(null);
     return;
   }
 
   if (event.type === "agent_start") {
     busy.set(true);
-    /* The working row says "Working for …", so the row needs no label until Pi is
-     * inside something: only a tool or thinking gets one. */
-    activity.set("");
     if (runStartedAt() === null) runStartedAt.set(Date.now());
     return;
   }
@@ -718,17 +795,30 @@ function handlePiEvent(event: RpcEvent) {
     const update = event.assistantMessageEvent;
     if (update?.type === "text_delta" && update.delta) {
       streaming.set(streaming() + update.delta);
-      activity.set("");
+      thinkingActive.set(false);
     }
-    if (update?.type === "thinking_delta") activity.set("Thinking…");
+    if (update?.type === "thinking_delta") thinkingActive.set(true);
     return;
   }
 
-  if (event.type === "message_end" && event.message?.role !== "user") {
+  /* Only the assistant's own messages are rows. Pi also ends `toolResult`
+   * messages, whose text is what a tool printed — that belongs to the call's row,
+   * not to the transcript. */
+  if (event.type === "message_end" && event.message?.role === "assistant") {
     const text = messageText(event);
+    const at = messageAt(event);
     const id = activeThreadId();
-    if (text !== "" && id !== null) recordAssistantMessage(id, text, messageAt(event));
+    /* The message carries the calls it asked for. The ones already answered keep
+     * the outcome the live rows learned; the rest are still running. */
+    const seen = new Map(liveCalls().map((call) => [call.id, call]));
+    const calls = messageCalls(event, at, seen);
+    if (id !== null && (text !== "" || calls.length > 0)) {
+      recordAssistantMessage(id, text, at, calls);
+    }
     streaming.set("");
+    /* They are rows of the message now, not of the run. */
+    liveCalls.set(liveCalls().filter((call) => !seen.has(call.id)));
+    thinkingActive.set(false);
     if (event.message?.stopReason === "error") {
       connectionError.set("Pi reported an error. Check its provider login and configuration.");
     }
@@ -736,18 +826,42 @@ function handlePiEvent(event: RpcEvent) {
   }
 
   if (event.type === "tool_execution_start") {
-    activity.set(`Running ${event.toolName ?? "a tool"}…`);
+    thinkingActive.set(false);
+    liveCalls.set([
+      ...liveCalls(),
+      {
+        id: event.toolCallId ?? `call-${liveCalls().length}`,
+        name: event.toolName ?? "a tool",
+        args: event.args && typeof event.args === "object" ? (event.args as Record<string, unknown>) : null,
+        at: Date.now(),
+        failed: false,
+        running: true,
+      },
+    ]);
     return;
   }
 
   if (event.type === "tool_execution_end") {
-    activity.set("Reviewing tool output…");
+    const callId = event.toolCallId ?? "";
+    const failed = event.isError === true;
+    const live = liveCalls();
+    if (live.some((call) => call.id === callId)) {
+      liveCalls.set(
+        live.map((call) => (call.id === callId ? { ...call, running: false, failed } : call)),
+      );
+    } else {
+      /* The message that asked for it is already recorded, so the answer belongs
+       * to that row. */
+      const threadId = activeThreadId();
+      if (threadId !== null) finishCall(threadId, callId, failed);
+    }
     return;
   }
 
   if (event.type === "agent_settled") {
     busy.set(false);
-    activity.set("");
+    liveCalls.set([]);
+    thinkingActive.set(false);
     runStartedAt.set(null);
     return;
   }
@@ -832,14 +946,14 @@ function sendMessage(prompt: string, existingId?: string) {
   historyIndex.set(null);
   connectionError.set("");
   busy.set(true);
-  activity.set("");
+  endLiveActivity();
   if (runStartedAt() === null) runStartedAt.set(Date.now());
 
   const error = pi.send(prompt);
   if (error) {
     connectionError.set(error);
     busy.set(false);
-    activity.set("");
+    endLiveActivity();
     return;
   }
   /* Pi will echo this prompt back as a user message; the transcript already has it. */
@@ -892,7 +1006,7 @@ function startNewThread() {
   pi.refreshState();
   streaming.set("");
   busy.set(false);
-  activity.set("");
+  endLiveActivity();
   runStartedAt.set(null);
   connectionError.set("");
   draft.set("");
@@ -1142,9 +1256,14 @@ function App() {
                 maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW_END_THRESHOLD }}
                 style={{ flex: 1, minHeight: 0 }}
                 contentStyle={{ paddingTop: TIMELINE_INSET, paddingBottom: TIMELINE_INSET }}
-                footer={() => <WorkingRow />}
+                footer={() => (
+                  <>
+                    <ThinkingRow />
+                    <WorkingRow />
+                  </>
+                )}
               >
-                {(item) => <TranscriptRow item={item} />}
+                {(item) => <TimelineCell item={item} />}
               </List>
               <QueuedRuns />
               <Composer />
@@ -1901,10 +2020,14 @@ function CopyPromptButton(props: { row: TimelineRow }) {
  * scrolls away, and its JSX was made once — so the cell re-keys its row: `Each`
  * keeps rows by key, so a new id means a fresh turn. What a turn remembers (hover,
  * fold, copy) lives in the signals keyed by row id, never in the cell. */
-function TranscriptRow(props: { item: () => TimelineRow }) {
+function TimelineCell(props: { item: () => TranscriptItem }) {
   return (
     <Each of={[props.item()]} key={(row) => row.id}>
-      {(row) => (row().role === "user" ? <UserTurn row={row()} /> : <AssistantTurn row={row()} />)}
+      {(row) => {
+        const item = row();
+        if (item.kind === "work") return <WorkRowView row={item} />;
+        return item.role === "user" ? <UserTurn row={item} /> : <AssistantTurn row={item} />;
+      }}
     </Each>
   );
 }
@@ -1917,8 +2040,7 @@ function workingLabel(): string {
 }
 
 /** T3 Code's working row: while a run is going, one line under the transcript
- * says how long it has been at it, over a hairline. The tool Pi is inside is the
- * second segment until tool calls get work rows of their own. */
+ * says how long it has been at it, over a hairline. */
 function WorkingRow() {
   return (
     <If when={busy()}>
@@ -1953,21 +2075,155 @@ function WorkingRow() {
           >
             {workingLabel()}
           </Text>
-          <If when={activity() !== ""}>
-            <Text
-              style={{
-                color: MUTED,
-                fontSize: PROMPT_FONT_SIZE,
-                lineHeight: PROMPT_LINE_HEIGHT,
-                flexShrink: 1,
-              }}
-            >
-              {activity()}
-            </Text>
-          </If>
         </View>
       </View>
     </If>
+  );
+}
+
+/** T3 Code's thinking row: while Pi is thinking, the same work-log line with a
+ * brain and the word "Thinking". */
+function ThinkingRow() {
+  return (
+    <If when={thinkingActive()}>
+      <View style={{ width: "100%", paddingBottom: WORK_BLOCK_GAP }}>
+        <WorkLine
+          icon={brainIcon}
+          label="Thinking"
+          testId="thinking-row"
+          at={null}
+          rowId="thinking"
+        />
+      </View>
+    </If>
+  );
+}
+
+/** One work-log line: a 16pt icon in a 24pt box, 6pt of gap, one truncated line,
+ * and the row's stamp at its end once the pointer is over the row. */
+function WorkLine(props: {
+  icon: ImageAsset;
+  label: string;
+  testId: string;
+  at: number | null;
+  rowId: string;
+  failed?: boolean;
+}) {
+  return (
+    <View
+      style={{
+        minHeight: WORK_LINE_HEIGHT,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: WORK_GAP,
+        paddingHorizontal: WORK_PADDING_X,
+        paddingVertical: WORK_PADDING_Y,
+      }}
+    >
+      <View
+        style={{
+          width: WORK_LINE_HEIGHT,
+          height: WORK_LINE_HEIGHT,
+          flexShrink: 0,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Image
+          src={props.icon}
+          style={{
+            width: WORK_ICON_SIZE,
+            height: WORK_ICON_SIZE,
+            tintColor: props.failed ? FAILED_TOOL_ICON : ICON_MUTED,
+          }}
+        />
+      </View>
+      <Text
+        testID={props.testId}
+        style={{
+          color: SECONDARY_LABEL,
+          fontSize: PROMPT_FONT_SIZE,
+          lineHeight: PROMPT_LINE_HEIGHT,
+          flexShrink: 1,
+          numberOfLines: 1,
+          textOverflow: "ellipsis",
+        }}
+      >
+        {props.label}
+      </Text>
+      <If when={props.at !== null}>
+        <Text
+          style={{
+            color: ICON_MUTED,
+            fontSize: 12,
+            fontVariant: ["tabular-nums"],
+            marginLeft: "auto",
+            flexShrink: 0,
+            opacity: hoveredRow() === props.rowId ? 1 : 0,
+            transitionProperty: "opacity",
+            transitionDuration: ACTIONS_REVEAL_MS,
+          }}
+        >
+          {formatPromptTime(props.at, transcriptDay())}
+        </Text>
+      </If>
+    </View>
+  );
+}
+
+/** A message's tool calls: one line for a single call, a summary line for a group
+ * that opens to its calls when pressed (T3 Code's `work` and `work-toggle` rows). */
+function WorkRowView(props: { row: WorkRow }) {
+  const row = props.row;
+  const group = row.calls.length > 1;
+  const open = () => expandedWorkGroups().includes(row.id);
+  const at = row.calls[0]?.at ?? null;
+  const failed = row.calls.some((call) => call.failed);
+  return (
+    <View
+      style={{ width: "100%", paddingBottom: WORK_BLOCK_GAP }}
+      onMouseEnter={() => hoveredRow.set(row.id)}
+      onMouseLeave={() => {
+        if (hoveredRow() === row.id) hoveredRow.set(null);
+      }}
+    >
+      <View
+        testID={row.id}
+        accessibilityLabel={row.summary}
+        onPress={group ? () => toggleWorkGroup(row.id) : undefined}
+      >
+        <WorkLine
+          icon={WORK_ICONS[row.action]}
+          label={row.summary}
+          testId={`work-label-${row.id}`}
+          at={at}
+          rowId={row.id}
+          failed={failed}
+        />
+      </View>
+      <If when={group && open()}>
+        <Each of={row.calls} key={(call) => call.id}>
+          {(call) => (
+            <WorkLine
+              icon={WORK_ICONS[call().action]}
+              label={call().label}
+              testId={`work-call-${call().id}`}
+              at={at}
+              rowId={row.id}
+              failed={call().failed}
+            />
+          )}
+        </Each>
+      </If>
+    </View>
+  );
+}
+
+/** Open or fold one group of tool calls. */
+function toggleWorkGroup(id: string) {
+  const open = expandedWorkGroups();
+  expandedWorkGroups.set(
+    open.includes(id) ? open.filter((row) => row !== id) : [...open, id],
   );
 }
 

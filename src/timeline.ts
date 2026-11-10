@@ -11,6 +11,7 @@ export const LIVE_ROW_ID = "streaming";
 
 /** One row of the transcript. */
 export type TimelineRow = {
+  kind: "message";
   id: string;
   role: "user" | "assistant";
   text: string;
@@ -45,6 +46,7 @@ export function showsSteerMarker(row: TimelineRow): boolean {
  * the timeline while only its text grows. */
 export function liveTimelineRow(text: string): TimelineRow {
   return {
+    kind: "message",
     id: LIVE_ROW_ID,
     role: "assistant",
     text,
@@ -57,29 +59,229 @@ export function liveTimelineRow(text: string): TimelineRow {
   };
 }
 
+/** What kind of thing a tool call is — T3 Code's `toolGroupAction`, for the tools
+ * Pi has (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, and whatever an
+ * extension adds). It picks the icon and how a group of them is counted. */
+export type ToolAction = "read" | "edit" | "command" | "search" | "other";
+
+/** One tool call as the transcript draws it: an icon, one line, and how it ended. */
+export type WorkCall = {
+  id: string;
+  action: ToolAction;
+  /** The line for the call itself — the command, the path, the pattern — as T3
+   * Code's `workEntryDisplayLabel` settles it. */
+  label: string;
+  failed: boolean;
+  running: boolean;
+};
+
+/** A message's tool calls: one row when there is one call, one summary row for a
+ * group of them (T3 Code's `work` and `work-toggle` rows). */
+export type WorkRow = {
+  kind: "work";
+  id: string;
+  calls: WorkCall[];
+  /** The group's own line, T3 Code's `summarizeToolGroup`. */
+  summary: string;
+  /** The action the row's icon stands for. */
+  action: ToolAction;
+  live: boolean;
+};
+
+/** What the transcript list holds: a turn, or the tool calls one asked for. */
+export type TranscriptRow = TimelineRow | WorkRow;
+
+/** Pi's tool name to the kind of thing it is. */
+export function toolAction(name: string): ToolAction {
+  switch (name) {
+    case "read":
+      return "read";
+    case "edit":
+    case "write":
+      return "edit";
+    case "bash":
+    case "ls":
+      return "command";
+    case "grep":
+    case "find":
+      return "search";
+    default:
+      return "other";
+  }
+}
+
+/** A string argument, when the call carried one. */
+function arg(args: Record<string, unknown> | null, key: string): string {
+  const value = args?.[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** The one line a call gets: what it was on, not what it returned. */
+export function workCallLabel(name: string, action: ToolAction, args: Record<string, unknown> | null): string {
+  if (action === "command") {
+    const command = name === "ls" ? "" : arg(args, "command");
+    if (command !== "") return command.replace(/\s+/g, " ");
+    const path = arg(args, "path");
+    return path === "" ? name : `ls ${path}`;
+  }
+  if (action === "read") {
+    const path = arg(args, "path") || arg(args, "file_path");
+    return path === "" ? "Read file" : `Read ${path}`;
+  }
+  if (action === "edit") {
+    const path = arg(args, "path") || arg(args, "file_path");
+    return path === "" ? name : path;
+  }
+  if (action === "search") {
+    const pattern = arg(args, "pattern") || arg(args, "path");
+    return pattern === "" ? name : `Searched ${pattern}`;
+  }
+  return name;
+}
+
+/** One call, from what Pi reported of it. */
+export function workCall(call: {
+  id: string;
+  name: string;
+  args: Record<string, unknown> | null;
+  failed: boolean;
+  running: boolean;
+}): WorkCall {
+  const action = toolAction(call.name);
+  return {
+    id: call.id,
+    action,
+    label: workCallLabel(call.name, action, call.args),
+    failed: call.failed,
+    running: call.running,
+  };
+}
+
+/** How a group of one action reads, T3 Code's `toolGroupActionLabel`. */
+function workActionLabel(action: ToolAction, count: number): string {
+  const plural = count === 1 ? "" : "s";
+  switch (action) {
+    case "read":
+      return `Read ${count} file${plural}`;
+    case "edit":
+      return `Changed ${count} file${plural}`;
+    case "command":
+      return `Ran ${count} command${plural}`;
+    case "search":
+      return `Searched code ${count} time${plural}`;
+    case "other":
+      return `Used ${count} tool${plural}`;
+  }
+}
+
+/** T3 Code's `summaryActionPriority`: commands and edits lead, everything else
+ * comes after, and unnamed tools last. */
+function workActionPriority(action: ToolAction): number {
+  if (action === "command" || action === "edit") return 0;
+  if (action === "other") return 2;
+  return 1;
+}
+
+/** The group's line, T3 Code's `summarizeToolGroup`: the two most telling kinds of
+ * call, in the order they happened, joined as a sentence, and whatever is left
+ * counted as "performed N other actions". */
+export function workGroupSummary(calls: readonly WorkCall[]): { summary: string; action: ToolAction } {
+  if (calls.length === 0) return { summary: "", action: "other" };
+  const groups: { action: ToolAction; first: number; count: number }[] = [];
+  for (const [index, call] of calls.entries()) {
+    const group = groups.find((candidate) => candidate.action === call.action);
+    if (group) group.count += 1;
+    else groups.push({ action: call.action, first: index, count: 1 });
+  }
+  const picked = [...groups]
+    .sort((a, b) => workActionPriority(a.action) - workActionPriority(b.action) || a.first - b.first)
+    .slice(0, 2)
+    .sort((a, b) => a.first - b.first);
+  const labels = picked.map((group) => workActionLabel(group.action, group.count));
+  const left = calls.length - picked.reduce((total, group) => total + group.count, 0);
+  if (left > 0) labels.push(`performed ${left} other ${left === 1 ? "action" : "actions"}`);
+  const sentence = labels.map((label, index) =>
+    index === 0 ? label : `${label.charAt(0).toLowerCase()}${label.slice(1)}`,
+  );
+  const summary =
+    sentence.length < 3
+      ? sentence.join(" and ")
+      : `${sentence.slice(0, -1).join(", ")}, and ${sentence.at(-1)}`;
+  const lead = [...groups].sort(
+    (a, b) => workActionPriority(a.action) - workActionPriority(b.action) || b.first - a.first,
+  )[0]!;
+  return { summary, action: lead.action };
+}
+
+/** The rows one message's tool calls make: a single call shows what it was on, a
+ * group shows its summary until asked to open it. T3 Code counts a lone edit as a
+ * group too, so it reads "Changed 1 file" rather than a bare path. */
+export function workRow(messageId: string, calls: readonly ToolCallLike[], live: boolean): WorkRow {
+  const mapped = calls.map(workCall);
+  const { summary, action } = workGroupSummary(mapped);
+  return {
+    kind: "work",
+    id: `work:${messageId}`,
+    calls: mapped,
+    summary: mapped.length === 1 && mapped[0]!.action !== "edit" ? mapped[0]!.label : summary,
+    action,
+    live,
+  };
+}
+
+/** What a call needs to become a row: Pi's stored `toolCall` block or the live
+ * `tool_execution_start` event, both reduced to the same three facts. */
+export type ToolCallLike = {
+  id: string;
+  name: string;
+  args: Record<string, unknown> | null;
+  failed: boolean;
+  running: boolean;
+};
+
 /** The rows on screen: the thread's stored messages, then the live reply when Pi
  * is still writing one. */
-export function timelineRows(messages: readonly ChatMessage[], liveText: string): TimelineRow[] {
-  const rows: TimelineRow[] = messages.map((message) => ({
-    id: message.id,
-    role: message.role,
-    text: message.text,
-    at: message.at,
-    ...(message.intent === undefined ? {} : { intent: message.intent }),
-    groupedWithPrevious: false,
-    groupedWithNext: false,
-    continuesSteer: false,
-    collapsible: message.role === "user" && shouldCollapsePrompt(message.text),
-    live: false,
-  }));
+export function timelineRows(
+  messages: readonly (ChatMessage & { calls?: readonly ToolCallLike[] })[],
+  liveText: string,
+): TranscriptRow[] {
+  const rows: TranscriptRow[] = [];
+  for (const message of messages) {
+    const calls = message.calls ?? [];
+    /* A message that only asked for tools is its work row: T3 Code has no prose
+     * row for a tool call, and "(empty response)" is for a reply that said
+     * nothing at all. */
+    if (message.text === "" && message.role === "assistant" && calls.length > 0) {
+      rows.push(workRow(message.id, calls, false));
+      continue;
+    }
+    rows.push({
+      kind: "message",
+      id: message.id,
+      role: message.role,
+      text: message.text,
+      at: message.at,
+      ...(message.intent === undefined ? {} : { intent: message.intent }),
+      groupedWithPrevious: false,
+      groupedWithNext: false,
+      continuesSteer: false,
+      collapsible: message.role === "user" && shouldCollapsePrompt(message.text),
+      live: false,
+    });
+    if (calls.length > 0) rows.push(workRow(message.id, calls, false));
+  }
   if (liveText !== "") rows.push(liveTimelineRow(liveText));
 
-  /* T3 Code groups only the user's own turns; every user row here is one. */
+  /* T3 Code groups only the user's own turns; every user row here is one. A tool
+   * row between two turns is not a turn, so it is skipped when looking for a
+   * neighbour. */
+  const roleOf = (row: TranscriptRow | undefined): "user" | "assistant" | null =>
+    row === undefined || row.kind === "work" ? null : row.role;
   return rows.map((row, index) => {
-    if (row.role !== "user") return row;
+    if (row.kind !== "message" || row.role !== "user") return row;
     const previous = rows[index - 1];
-    const groupedWithPrevious = previous?.role === "user";
-    const groupedWithNext = rows[index + 1]?.role === "user";
+    const groupedWithPrevious = roleOf(previous) === "user";
+    const groupedWithNext = roleOf(rows[index + 1]) === "user";
     if (!groupedWithPrevious && !groupedWithNext) return row;
     return {
       ...row,

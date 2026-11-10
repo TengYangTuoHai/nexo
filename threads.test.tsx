@@ -3,6 +3,7 @@ import {
   applyAutoSettle,
   applyEvent,
   createThread,
+  finishCall,
   flushStore,
   ingest,
   isSettled,
@@ -10,6 +11,7 @@ import {
   loadStore,
   messagesOf,
   projectionCursor,
+  recordAssistantMessage,
   recordUserMessage,
   renameThread,
   setActiveThread,
@@ -171,4 +173,61 @@ test("a transcript row carries when it was sent, and how", () => {
   expect(messagesOf(id).map((message) => message.id)).toEqual(
     Array.from(new Set(messagesOf(id).map((message) => message.id))),
   );
+});
+
+test("a message keeps the tools it called, and how they ended", () => {
+  const id = createThread("nexo");
+  setActiveThread(id);
+  applyEvent(3001, {
+    type: "response",
+    command: "get_messages",
+    success: true,
+    data: {
+      messages: [
+        { role: "user", content: "list them", timestamp: 1 },
+        {
+          role: "assistant",
+          content: [
+            { type: "text", text: "Looking." },
+            { type: "toolCall", id: "c1", name: "bash", arguments: { command: "ls" } },
+            { type: "toolCall", id: "c2", name: "read", arguments: { path: "App.tsx" } },
+          ],
+          timestamp: 2,
+        },
+        {
+          role: "toolResult",
+          toolCallId: "c1",
+          toolName: "bash",
+          content: [{ type: "text", text: "App.tsx" }],
+          isError: false,
+          timestamp: 3,
+        },
+        {
+          role: "toolResult",
+          toolCallId: "c2",
+          toolName: "read",
+          content: [{ type: "text", text: "boom" }],
+          isError: true,
+          timestamp: 4,
+        },
+      ],
+    },
+  });
+  const messages = messagesOf(id);
+  /* The results are not rows of their own; they only say how the calls ended. */
+  expect(messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+  expect(messages[1].calls?.map((call) => [call.name, call.failed, call.running])).toEqual([
+    ["bash", false, false],
+    ["read", true, false],
+  ]);
+
+  /* A call whose result arrives after the message was recorded is marked on it. */
+  recordAssistantMessage(id, "Later.", 5, [
+    { id: "c9", name: "bash", args: { command: "pwd" }, at: 5, failed: false, running: true },
+  ]);
+  finishCall(id, "c9", true);
+  const last = messagesOf(id)[messagesOf(id).length - 1];
+  expect(last.calls?.map((call) => [call.id, call.running, call.failed])).toEqual([
+    ["c9", false, true],
+  ]);
 });
