@@ -1,0 +1,379 @@
+//! Starting, describing and stopping one daemon.
+//!
+//! The binary is a thin CLI over this module, and the integration tests start a
+//! daemon here rather than shelling out: the socket, the ports and the state
+//! directory are all real either way, and an in-process daemon can be asked what
+//! it thinks it holds.
+//!
+//! Startup order is not arbitrary: take the lock, open the store, recover what a
+//! previous process left unfinished, bind, and only then publish the descriptor.
+//! A readable descriptor therefore always names a daemon that is ready to answer
+//! for the state directory.
+
+use crate::hub::Hub;
+use crate::httpd::{self, Outcome, READINESS_PATH};
+use crate::instance;
+use crate::session::{self, Context};
+use crate::tickets::Tickets;
+use crate::CAPABILITIES;
+use nexo_core::env::{
+    Environment, EnvironmentCache, CACHE_SCHEMA_VERSION, read_cache, write_cache,
+};
+use nexo_core::runtime::{MAX_CONCURRENT_RUNTIMES, RuntimeManager};
+use nexo_proto::events::ThreadEvent;
+use nexo_proto::PROTOCOL_VERSION;
+use nexo_service::Service;
+use nexo_store::Store;
+use serde_json::{Value, json};
+use std::io::Write;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// How the daemon was asked to run.
+/// Sessions one daemon will serve at once.
+pub const MAX_CONNECTIONS: usize = 32;
+
+pub struct Config {
+    pub state_dir: PathBuf,
+    /// The user's own choice of Pi program, if they named one.
+    pub pi_binary: Option<String>,
+    /// Extra directories to search for Pi.
+    pub extra_path: Vec<String>,
+    /// Ask a login shell for its PATH after readiness, rather than only using the
+    /// daemon's own. Tests turn this off: a developer's profile must not decide
+    /// whether a test can find a program.
+    pub probe_login_shell: bool,
+    /// Live WebSocket sessions the daemon will serve at once. Each one is two
+    /// threads plus one per subscription; the ceiling is what keeps a client
+    /// that reconnects in a loop from growing this process without limit.
+    pub max_connections: usize,
+}
+
+impl Config {
+    #[must_use]
+    pub fn new(state_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            state_dir: state_dir.into(),
+            pi_binary: None,
+            extra_path: Vec::new(),
+            probe_login_shell: true,
+            max_connections: MAX_CONNECTIONS,
+        }
+    }
+}
+
+/// Why the daemon did not start.
+#[derive(Debug)]
+pub enum StartError {
+    /// Another process holds the lock on this state directory.
+    AlreadyRunning,
+    /// The store could not be opened or recovered.
+    Store(String),
+    /// The state directory could not be prepared or published.
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StartError::AlreadyRunning => write!(f, "another daemon holds this state directory"),
+            StartError::Store(reason) => write!(f, "store: {reason}"),
+            StartError::Io(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+/// A running daemon. Dropping it does not stop it; call [`Daemon::shutdown`].
+pub struct Daemon {
+    pub endpoint: SocketAddr,
+    pub instance_id: String,
+    pub store: Arc<Store>,
+    pub service: Arc<Service>,
+    pub hub: Arc<Hub>,
+    stopping: Arc<AtomicBool>,
+    accept: JoinHandle<()>,
+    _lock: std::fs::File,
+    state_dir: PathBuf,
+}
+
+impl Daemon {
+    /// Stops the daemon: no more connections, every Pi process gone, descriptor
+    /// removed, lock released.
+    pub fn shutdown(self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        // The accept loop blocks in `accept`; a connection is what wakes it, and
+        // the loop closes that connection without handling it.
+        let _ = TcpStream::connect(self.endpoint);
+        let _ = self.accept.join();
+        self.service.shutdown();
+        instance::clear_descriptor(&self.state_dir, &self.instance_id);
+    }
+}
+
+/// Starts a daemon and returns as soon as it is reachable.
+pub fn start(config: Config) -> Result<Daemon, StartError> {
+    let state_dir = config.state_dir.clone();
+    instance::prepare_state_dir(&state_dir).map_err(StartError::Io)?;
+
+    // The lock first: everything after this point assumes this process is the
+    // only one writing to the state directory.
+    let lock = instance::acquire_lock(&state_dir)
+        .map_err(StartError::Io)?
+        .ok_or(StartError::AlreadyRunning)?;
+
+    let store = Arc::new(
+        Store::open(&Service::store_options(&state_dir))
+            .map_err(|error| StartError::Store(error.to_string()))?,
+    );
+
+    let environment = resolve_environment(&state_dir, &config);
+    let service = Arc::new(Service::new(
+        Arc::clone(&store),
+        RuntimeManager::new(environment, MAX_CONCURRENT_RUNTIMES),
+    ));
+
+    // A previous process may have died with runs open and actions in flight.
+    // Both are settled before anyone is allowed to subscribe: an open run is
+    // interrupted, an in-flight action is unknown, and a subscriber sees that.
+    service
+        .hydrate()
+        .and_then(|_| service.recover())
+        .map_err(|error| StartError::Store(error.to_string()))?;
+
+    let hub = Arc::new(Hub::new(store.store_id()));
+    // The store hands every commit here. This is the only path from a commit to a
+    // socket, which is what makes "nothing is published before it is committed"
+    // a property of the code rather than of discipline.
+    let publisher = Arc::clone(&hub);
+    store.set_listener(Arc::new(move |events: &[ThreadEvent]| {
+        publisher.publish(events);
+    }));
+
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(StartError::Io)?;
+    let endpoint = listener.local_addr().map_err(StartError::Io)?;
+
+    let instance_id = instance::hex_random(12);
+    let readiness = Arc::new(json!({
+        "ok": true,
+        "kind": "nexo-environment",
+        "environmentId": "local",
+        "platform": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "daemonVersion": env!("CARGO_PKG_VERSION"),
+        "protocolVersion": PROTOCOL_VERSION,
+        "daemonInstanceId": instance_id,
+        "storeId": store.store_id(),
+        "pid": std::process::id(),
+        "startedAtMs": instance::now_ms(),
+        "capabilities": CAPABILITIES,
+    }));
+    // The descriptor and the readiness answer are the same object: a GUI that
+    // compares them must not find a difference that means nothing.
+    instance::write_descriptor(&state_dir, &readiness, &endpoint.to_string())
+        .map_err(StartError::Io)?;
+
+    let context = Arc::new(Context::new(
+        Arc::clone(&service),
+        Arc::clone(&store),
+        Arc::clone(&hub),
+        env!("CARGO_PKG_VERSION").to_owned(),
+        CAPABILITIES.iter().map(|name| (*name).to_owned()).collect(),
+        config.max_connections,
+    ));
+    let tickets = Arc::new(Tickets::new(Duration::from_secs(
+        nexo_proto::TICKET_TTL_SECONDS,
+    )));
+    let token = instance::ensure_token(&state_dir).map_err(StartError::Io)?;
+    let stopping = Arc::new(AtomicBool::new(false));
+
+    // The login-shell PATH probe can take seconds. It runs after readiness so a
+    // window opening does not wait on a profile it does not control; the runtime
+    // manager gets the better answer as soon as it arrives.
+    if config.probe_login_shell {
+        let service = Arc::clone(&service);
+        let directory = state_dir.clone();
+        thread::spawn(move || refresh_environment(&service, &directory));
+    }
+
+    let accept = spawn_accept_loop(listener, context, tickets, token, readiness, stopping.clone());
+
+    Ok(Daemon {
+        endpoint,
+        instance_id,
+        store,
+        service,
+        hub,
+        stopping,
+        accept,
+        _lock: lock,
+        state_dir,
+    })
+}
+
+fn spawn_accept_loop(
+    listener: TcpListener,
+    context: Arc<Context>,
+    tickets: Arc<Tickets>,
+    token: String,
+    readiness: Arc<Value>,
+    stopping: Arc<AtomicBool>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        // A blocking accept, woken by a connection from `shutdown`. Polling a
+        // non-blocking listener instead would make every accepted socket
+        // non-blocking as well — Rust propagates that flag — and each read would
+        // come back EAGAIN instead of waiting for the client's request.
+        loop {
+            match listener.accept() {
+                Ok((stream, peer)) => {
+                    if stopping.load(Ordering::SeqCst) {
+                        // The wake-up connection. Nobody is behind it.
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        break;
+                    }
+                    let context = Arc::clone(&context);
+                    let tickets = Arc::clone(&tickets);
+                    let token = token.clone();
+                    let readiness = Arc::clone(&readiness);
+                    thread::spawn(move || {
+                        let mut stream = stream;
+                        let head = match httpd::read_head(&mut stream) {
+                            Ok(Some(head)) => head,
+                            Ok(None) => return,
+                            Err(error) => {
+                                log(&format!("request from {peer}: {error}"));
+                                return;
+                            }
+                        };
+                        match httpd::handle(stream, &head, &token, &tickets, &readiness) {
+                            Ok(Outcome::Answered) => {}
+                            Ok(Outcome::Upgraded(socket)) => session::run(socket, context),
+                            Err(error) => log(&format!("connection: {error}")),
+                        }
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    log(&format!("accept failed: {error}"));
+                    break;
+                }
+            }
+        }
+    })
+}
+
+/* ----------------------------------------------------------- environment ---- */
+
+/// Builds the environment children will be started in.
+///
+/// A cached probe is used when it answers the same question — same configured
+/// program, same schema — so a daemon that restarts does not wait on a login
+/// shell it has already asked.
+fn resolve_environment(state_dir: &Path, config: &Config) -> Environment {
+    let environment_config = nexo_core::env::EnvironmentConfig {
+        pi_binary: config.pi_binary.clone(),
+        extra_path: config.extra_path.clone(),
+    };
+    let cache_path = state_dir.join("environment.json");
+    if let Some(cache) = read_cache(&cache_path)
+        && cache.configured_pi == environment_config.pi_binary
+        && cache.schema_version == CACHE_SCHEMA_VERSION
+    {
+        let mut environment = Environment::detect(environment_config);
+        environment.use_cached_path(cache.path, cache.source);
+        return environment;
+    }
+    Environment::detect(environment_config)
+}
+
+/// Asks the login shell for its PATH and hands the result to the runtime manager.
+fn refresh_environment(service: &Arc<Service>, state_dir: &Path) {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_owned());
+    let mut environment = service.environment();
+    match environment.refresh_from_shell(Path::new(&shell)) {
+        Ok(()) => {
+            let cache = EnvironmentCache {
+                schema_version: CACHE_SCHEMA_VERSION,
+                path: environment.path().to_owned(),
+                source: environment.path_source(),
+                configured_pi: environment.configured_pi().map(str::to_owned),
+                probed_at_ms: instance::now_ms(),
+            };
+            if let Err(error) = write_cache(&state_dir.join("environment.json"), &cache) {
+                log(&format!("environment cache: {error}"));
+            }
+            service.set_environment(environment);
+        }
+        Err(reason) => log(&format!("login shell PATH probe: {reason}")),
+    }
+}
+
+/* ------------------------------------------------------------- readiness ---- */
+
+/// Reads readiness straight from the socket.
+///
+/// The descriptor is only an address; the answer comes from the process, which is
+/// why a stale descriptor cannot masquerade as a live daemon.
+pub fn probe(state_dir: &Path) -> Option<Value> {
+    let descriptor = instance::read_descriptor(state_dir)?;
+    let endpoint = descriptor.get("endpoint")?.as_str()?.to_owned();
+    let token = std::fs::read_to_string(state_dir.join(instance::TOKEN_FILE))
+        .ok()?
+        .trim()
+        .to_owned();
+
+    let mut stream = TcpStream::connect(endpoint.as_str()).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let request = format!(
+        "GET {READINESS_PATH} HTTP/1.1\r\nhost: {endpoint}\r\nauthorization: Bearer {token}\r\nconnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while buffer.len() < 16 * 1024 {
+        match std::io::Read::read(&mut stream, &mut chunk) {
+            Ok(0) => break,
+            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+            Err(_) => break,
+        }
+    }
+    let response = String::from_utf8_lossy(&buffer).into_owned();
+    if !response.starts_with("HTTP/1.1 200") {
+        return None;
+    }
+    serde_json::from_str(response.split_once("\r\n\r\n")?.1).ok()
+}
+
+/// Asks the running daemon to stop, and waits for it to stop answering.
+pub fn stop(state_dir: &Path) -> Result<(), String> {
+    let descriptor =
+        instance::read_descriptor(state_dir).ok_or("no daemon descriptor to stop")?;
+    let pid = descriptor
+        .get("pid")
+        .and_then(Value::as_u64)
+        .ok_or("descriptor has no pid")? as i32;
+    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+        return Err(format!("no process {pid} to signal"));
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if probe(state_dir).is_none() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Err(format!("daemon {pid} still answers readiness after 5 s"))
+}
+
+/// The daemon's log line. stdout is redirected to a file in the state directory
+/// when the GUI starts the helper, so this is what a support request reads.
+pub fn log(message: &str) {
+    println!("[nexo-daemon pid={}] {message}", std::process::id());
+}

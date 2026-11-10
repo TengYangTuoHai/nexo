@@ -23,7 +23,9 @@
 //!   is stored.
 //!
 //! What is deliberately *not* here: subscriptions, coalescing and network sends
-//! (T5), the Pi runtime (T4), and the daemon's own lifecycle (T4/T5).
+//! (T5), the Pi runtime (T4), and the daemon's own lifecycle (T4/T5). The store
+//! does not know who is listening — [`Store::set_listener`] is a post-commit
+//! notification, not a subscription.
 
 mod error;
 mod read;
@@ -43,7 +45,11 @@ use nexo_proto::seq::Seq;
 use nexo_proto::subscribe::{Scope, Snapshot};
 use nexo_proto::PROTOCOL_VERSION;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use worker::DbWorker;
+
+/// Who hears about a commit.
+pub type CommitListener = Arc<dyn Fn(&[ThreadEvent]) + Send + Sync>;
 
 /// Where the store keeps itself, and what it should call itself.
 pub struct StoreOptions<'a> {
@@ -62,6 +68,7 @@ pub struct Store {
     state_path: PathBuf,
     store_id: StoreId,
     daemon_version: String,
+    listener: Arc<Mutex<Option<CommitListener>>>,
 }
 
 impl Store {
@@ -83,7 +90,24 @@ impl Store {
             state_path: path,
             store_id,
             daemon_version: options.daemon_version.to_owned(),
+            listener: Arc::new(Mutex::new(None)),
         })
+    }
+
+    /// Says who to tell after a commit. Set once at startup, before anything is
+    /// appended; a store with no listener simply keeps its events to itself, which
+    /// is what the tests and any other embedder want.
+    pub fn set_listener(&self, listener: CommitListener) {
+        *self.listener.lock().expect("listener lock") = Some(listener);
+    }
+
+    /// The listener slot, cloned into the writer's closure so a notification
+    /// happens *inside* the writer thread right after its commit. Notifying on the
+    /// caller's thread instead would let two concurrent appends announce
+    /// themselves out of commit order, and a subscriber coalescing by "last one
+    /// seen" would then keep the older state.
+    fn listener_slot(&self) -> Arc<Mutex<Option<CommitListener>>> {
+        Arc::clone(&self.listener)
     }
 
     /// The database file, for diagnostics and tests.

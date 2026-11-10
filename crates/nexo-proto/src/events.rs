@@ -126,7 +126,10 @@ impl EventBody {
 }
 
 /// The identity an entity update addresses.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Hashable because a subscriber's coalescing window is a map from this to "the
+/// newest state I have not written yet".
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum EntityKey {
     Thread(String),
     Run(String),

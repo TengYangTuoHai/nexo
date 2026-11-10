@@ -182,6 +182,29 @@ impl Service {
             .take_records(thread_id)
     }
 
+    /// The environment children would be started in, for a caller that wants to
+    /// improve it and hand it back.
+    #[must_use]
+    pub fn environment(&self) -> nexo_core::env::Environment {
+        self.runtimes.lock().expect("runtimes lock").environment()
+    }
+
+    /// Replaces the environment used for future spawns. Already-running processes
+    /// keep the one they started with — a Pi process is not re-executed under a
+    /// new PATH behind its own back.
+    pub fn set_environment(&self, environment: nexo_core::env::Environment) {
+        self.runtimes
+            .lock()
+            .expect("runtimes lock")
+            .set_environment(environment);
+    }
+
+    /// Stops every Pi process. Called on the way out, so a daemon that is
+    /// shutting down does not leave children behind.
+    pub fn shutdown(&self) {
+        self.runtimes.lock().expect("runtimes lock").shutdown();
+    }
+
     pub fn close_runtime(&self, thread_id: &str) {
         self.runtimes
             .lock()

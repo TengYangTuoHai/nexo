@@ -1,0 +1,112 @@
+//! The daemon process: a CLI over [`nexo_daemon::serve`].
+//!
+//! ```text
+//! nexo-daemon run   --state-dir DIR [--pi-binary PATH]   start; exits 2 if one runs already
+//! nexo-daemon stop  --state-dir DIR                      SIGTERM the running instance
+//! nexo-daemon probe --state-dir DIR                      print the live instance as JSON
+//! ```
+
+use nexo_daemon::serve::{self, Config};
+use serde_json::json;
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+static TERMINATING: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: i32) {
+    TERMINATING.store(true, Ordering::SeqCst);
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let action = args.first().map(String::as_str).unwrap_or("run");
+    let state_dir = match flag(&args, "--state-dir") {
+        Some(value) => PathBuf::from(value),
+        None => fail("BAD_ARGS", "--state-dir is required", 64),
+    };
+
+    match action {
+        "run" => run(&state_dir, flag(&args, "--pi-binary")),
+        "stop" => match serve::stop(&state_dir) {
+            Ok(()) => out(json!({ "ok": true, "stopped": true })),
+            Err(message) => fail("STOP", &message, 3),
+        },
+        "probe" => match serve::probe(&state_dir) {
+            Some(live) => out(json!({ "ok": true, "live": true, "readiness": live })),
+            None if nexo_daemon::instance::read_descriptor(&state_dir).is_some() => fail(
+                "STALE_DESCRIPTOR",
+                "a descriptor exists but its endpoint does not answer",
+                3,
+            ),
+            None => fail("NOT_RUNNING", "no daemon is running", 3),
+        },
+        other => fail("BAD_ARGS", &format!("unknown action '{other}'"), 64),
+    }
+}
+
+fn run(state_dir: &Path, pi_binary: Option<&str>) -> ! {
+    let mut config = Config::new(state_dir);
+    config.pi_binary = pi_binary.map(str::to_owned);
+
+    let daemon = match serve::start(config) {
+        Ok(daemon) => daemon,
+        Err(serve::StartError::AlreadyRunning) => fail(
+            "ALREADY_RUNNING",
+            "another daemon holds the lock on this state directory",
+            2,
+        ),
+        Err(error) => fail("START", &error.to_string(), 1),
+    };
+
+    install_signal_handlers();
+    serve::log(&format!(
+        "started pid={} instance={} endpoint={} ppid={}",
+        process::id(),
+        daemon.instance_id,
+        daemon.endpoint,
+        unsafe { libc::getppid() }
+    ));
+
+    // A signal handler cannot unwind or clean up, so it only raises the flag and
+    // this loop does the shutdown: Pi processes stopped, descriptor removed, lock
+    // released.
+    while !TERMINATING.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(50));
+    }
+    serve::log("signalled; shutting down");
+    daemon.shutdown();
+    serve::log("stopped");
+    out(json!({ "ok": true, "stopped": true }))
+}
+
+fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter()
+        .position(|arg| arg == name)
+        .and_then(|index| args.get(index + 1))
+        .map(String::as_str)
+}
+
+fn install_signal_handlers() {
+    unsafe {
+        libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
+    }
+}
+
+fn out(payload: serde_json::Value) -> ! {
+    println!("{}", serde_json::to_string(&payload).unwrap_or_default());
+    process::exit(0)
+}
+
+fn fail(code: &str, message: &str, exit_code: i32) -> ! {
+    println!(
+        "{}",
+        serde_json::to_string(&json!({ "ok": false, "code": code, "message": message }))
+            .unwrap_or_default()
+    );
+    process::exit(exit_code)
+}

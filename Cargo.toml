@@ -6,7 +6,8 @@ publish = false
 
 [workspace]
 members = ["crates/nexo-core", "crates/nexo-proto", "crates/nexo-store",
-           "crates/nexo-service"]
+           "crates/nexo-service",
+           "crates/nexo-daemon"]
 
 [dependencies]
 nsh-core = "0.4.0"

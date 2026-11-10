@@ -108,10 +108,12 @@ pub enum Claim {
 impl crate::Store {
     /// Appends a batch in one transaction and returns what it committed.
     pub fn append(&self, append: Append) -> Result<Appended, StoreError> {
+        let listener = self.listener_slot();
         self.worker.call(move |connection| {
             let transaction = connection.unchecked_transaction()?;
             let appended = append_batch(&transaction, &append)?;
             transaction.commit()?;
+            notify(&listener, &appended.events);
             Ok(appended)
         })
     }
@@ -119,13 +121,20 @@ impl crate::Store {
     /// Appends several batches in one transaction, for a caller that produced
     /// them together and must not be half-visible.
     pub fn append_all(&self, batches: Vec<Append>) -> Result<Vec<Appended>, StoreError> {
+        let listener = self.listener_slot();
         self.worker.call(move |connection| {
             let transaction = connection.unchecked_transaction()?;
             let mut out = Vec::with_capacity(batches.len());
+            let mut committed = Vec::new();
             for batch in &batches {
-                out.push(append_batch(&transaction, batch)?);
+                let appended = append_batch(&transaction, batch)?;
+                committed.extend(appended.events.iter().cloned());
+                out.push(appended);
             }
             transaction.commit()?;
+            // One notification for one visible step: a batch that landed as four
+            // appends must not reach a subscriber as four partial views.
+            notify(&listener, &committed);
             Ok(out)
         })
     }
@@ -292,6 +301,7 @@ impl crate::Store {
     /// are recorded as unknown rather than guessed at, in one transaction, so a
     /// client reading the store afterwards sees a consistent picture.
     pub fn recover(&self, at_ms: i64) -> Result<Vec<ThreadEvent>, StoreError> {
+        let listener = self.listener_slot();
         self.worker.call(move |connection| {
             let transaction = connection.unchecked_transaction()?;
 
@@ -355,12 +365,28 @@ impl crate::Store {
             )?;
 
             transaction.commit()?;
+            notify(&listener, &published);
             Ok(published)
         })
     }
 }
 
 /* ------------------------------------------------------------------ internals ---- */
+
+/// Hands a committed batch to whoever is listening.
+///
+/// This runs on the writer thread, after the commit, and must not block and must
+/// not call back into the store. A listener that cannot keep up drops work; it
+/// does not slow a commit down.
+fn notify(slot: &std::sync::Mutex<Option<crate::CommitListener>>, events: &[ThreadEvent]) {
+    if events.is_empty() {
+        return;
+    }
+    let guard = slot.lock().expect("listener lock");
+    if let Some(listener) = guard.as_ref() {
+        listener(events);
+    }
+}
 
 fn append_batch(transaction: &Transaction, append: &Append) -> Result<Appended, StoreError> {
     if let Some(source) = &append.source {

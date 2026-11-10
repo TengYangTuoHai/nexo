@@ -474,6 +474,86 @@ GUI 一行未改，因此没有新截图。
 
 **验收：** 真实 loopback WS 测试：认证失败/票据重用、错误主版本、snapshot/live 竞态、重复与过期 cursor、断线、取消、Unicode 字节边界、长 thread、慢 reader。一个慢 GUI 不能让另一个 GUI 或 Pi ingest 停止；重连恢复结果与 store 相同。
 
+#### T5 结果（已做）
+
+新增 crate `crates/nexo-daemon`：`instance`（状态目录 + flock + token + descriptor）、
+`tickets`（一次性票据）、`ws`（RFC 6455 帧层）、`httpd`（readiness / 票据 / upgrade）、
+`hub`（订阅注册与扇出）、`session`（一条连接的生命周期）、`serve`（启动与停止）、
+`main`（`run` / `stop` / `probe`）。测试 25 单测 + 20 集成。
+
+**与计划不同（要 T6 注意）**：
+
+- **没有 tokio/axum/tungstenite**：全仓没有 async runtime，`Service::execute` 与 `Store` 都是同步
+  阻塞 API（T3b/T4 已定）。daemon 用 std 线程 + std net：每连接 reader + writer 两条线程，每订阅
+  一条 forwarder。WS 帧层自己写（掩码、分片、UTF-8 校验、控制帧、上限），**tungstenite 只做测试
+  客户端**——服务端帧层的 bug 必须由另一个实现发现，不能由写它的那套自证。
+- **没有 `nexo-core::sink`**：合并与直播预算落在 `nexo-daemon::session`（`coalesce` / `take_batch`）。
+  合并键是 (订阅, 实体类型, 实体 id)，预算是每订阅的——它们描述的是“这条连接欠这个客户端多少”，
+  不是 core 的职责。计划写在 core 是因为当时还没定订阅在哪一层。
+- **store 多了 commit listener**（`Store::set_listener`）：提交后在 writer 线程回调，hub 用
+  `try_send` 投递。投递满就把该订阅标 overfull，**绝不在 writer 线程里等**——否则一个不读的 GUI
+  会把 ingest 和所有其他 GUI 一起卡住（`a_slow_subscriber_is_marked_and_never_blocks_the_publisher`）。
+
+**定下来的实现规则**：
+
+- **锁是单实例保证，descriptor 只是公告**：readiness 只由活进程回答。第二个 `run` 撞 flock 就
+  `ALREADY_RUNNING` 退出（exit 2），不猜、不接管。
+- **订阅先注册再取 snapshot**，live 流丢弃 `seq <= snapshot floor` 的事件。这样 snapshot 与 live
+  之间没有洞，重复由“整实体 upsert”吸收（`a_snapshot_and_the_live_stream_leave_no_hole`）。反过来
+  会漏：注册晚于 snapshot 的那段事件永远进不来。
+- **cursor 的三种失败分开答**：早于 oldest → `cursorTooOld`；gap 超过 `RESUME_MAX_GAP` →
+  `gapTooWide`；比 newest 还新 → `storeReplaced`（store 被换过，不是客户端落后）。重放超过
+  `REPLAY_PAYLOAD_BUDGET` → `replayTooLarge`。任何一条都不发半截历史。
+- **慢订阅者**：队列（`MAX_PENDING_UPDATES`）满 → 标 overfull → 发 `resyncRequired`（这一条用阻塞
+  send，保证送达）→ 取消订阅。它不能拖住别的订阅，也不能拖住 store。
+- **合并窗口不额外 sleep**：窗口就是“该订阅后续帧排空”的时间，上限 `COALESCE_WINDOW_MS`。同一实体
+  在窗口内只写最新状态一帧；两个订阅看同一个 thread 也不会合并成一帧。
+- **直播预算按 write pass 算**：一次 pass 不超过 `LIVE_STREAM_MAX_ITEMS` / `LIVE_STREAM_MAX_BYTES`，
+  超出的留在 carry 里下一轮发——不是丢掉，也不让一次 write 持有无界 batch。
+- **帧超过 `MAX_FRAME_BYTES` 直接关连接**（close 1009）；解析不出协议描述的帧也关（1002）。与 TS 侧
+  `protocolCheck.ts` 的严格解码一致：连接中间的未知帧不能“跳过”。
+- **请求不在 reader 线程执行**：`service.execute` 会阻塞到 Pi 答完（30 s），reader 必须继续读
+  close / unsubscribe / ping。请求线程回来后才对新出现的 thread 起 fold。
+- **两层资源上限**：每 daemon `MAX_CONNECTIONS = 32` 条会话（超出后 upgrade 完立刻 close 1001 带
+  原因，不是 reset——GUI 重连逻辑要能区分“被拒”和“网络断了”）；每连接 8 个订阅（超出 close 1008）。
+  每个订阅是一条线程加一条队列，不设上限就等于让一个客户端把 daemon 长到被换出。
+- **票据一次性、30 s TTL、upgrade 时消费**；WS 握手不接受 `Authorization`（浏览器做不到），所以
+  鉴权走 HTTP 票据。HTTP 侧（readiness、发票据）要 bearer token。
+- **环境缓存接上了**：启动时读 `environment.json`（schema 版本与配置的 Pi 路径都对才用），readiness
+  之后在后台线程向 login shell 探一次 PATH，成功就 `set_environment` + 写缓存。探测放在后台是因为
+  一个慢 profile 不该推迟 GUI 连上。
+
+**验证**：
+
+- `cargo test --workspace` 238 个测试全绿（core 46+14+26+16、daemon 25+20、proto 38+5、service 14、
+  store 3+31）；`cargo clippy --workspace --all-targets` 0 warning。
+- web 边界不变：`cargo check -p nexo-nsh -p nexo-core -p nexo-proto --target wasm32-unknown-unknown`
+  通过（store / service / daemon 都是 native-only）。
+- `nsh check` 通过；`nsh test` 123 个：102 通过 / 19 失败（需要 `--target` 的截图测试，与 T5 前一致）/
+  2 跳过；`topbar-ui.test.tsx --target macos` 6/6。GUI 一行未改，因此没有新截图。
+- **真二进制冒烟**（不是进程内测试）：`run` → readiness 200 / 无 token 401 → 发票据 → upgrade 101 →
+  welcome / snapshot / synchronized / pong / `threads.list` → `stop` 干净退出、descriptor 删除、
+  `probe` 报 `NOT_RUNNING`；第二个实例 `ALREADY_RUNNING` exit=2；`environment.json` 写出。
+- **独立客户端**（Python 手写 WS 帧，不是 tungstenite）连上真二进制跑通同一套流程，并确认坏字段名
+  （`at_ms` 而不是 `atMs`）会被拒并干净关闭。帧层不是自洽实现这条才算验过。
+- **nsh WebSocket 上限核实**（nsh-core 0.4.0 `websocket/native.rs`）：单条消息 `LIMIT = 8 MiB`，
+  `max_message_size(Some(LIMIT))`——与 `MAX_FRAME_BYTES` 相等，页面预算 6 MiB 留了余量。另外 nsh 客户端
+  积压 8 条或 8 MiB 未读就停止读网络，daemon 侧的合并 + 有界队列正好对上。
+- **权限写法核实**（`access.rs`）：`allows_websocket` 复用 HTTP grant（`ws:` 按 `http:` 判），host grant
+  的 `port` 省略即任意端口——所以 daemon 的动态 loopback 端口用一条 `capabilities.network.hosts` 就够，
+  不需要 `network.sockets`。T6 加 grant 时按这个写。
+
+**没做/留给后面**：
+
+- GUI 侧还没连：`src/daemonClient.ts`、`nsh.json` 的 `capabilities.network.hosts`、T6 的投影替换。
+- `threads.archive` 仍未决：协议没有归档字段，service 现在返回 `UNSUPPORTED_CAPABILITY`。要么补协议
+  字段并重生成 TS，要么把方法从表里去掉；**T6 前必须定**，因为 GUI 的归档按钮要落到其中一边。
+- 吞吐与 fsync 攒批仍未测：store 还是每条 append 一个事务，T7 的性能验收前需要决定攒批策略。
+- `nsh package --target web` 在这台机器上跑不起来：nsh 自己的 web runtime 要用 `llvm-ar` 编 zstd-sys，
+  环境里没这个工具。与本次改动无关（web 依赖图里没有我们的 crate，native-only 依赖已按 cfg 隔离，
+  `cargo tree --target wasm32-unknown-unknown` 里看不到 store/service/daemon），但这条打包验证没跑成。
+- 远端身份与凭据（P1-7 / T8）未动。
+
 ### T6 — GUI 改为异步投影客户端
 
 **依赖：** T5。

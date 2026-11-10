@@ -235,6 +235,12 @@ impl RuntimeManager {
         }
     }
 
+    /// The environment currently used for spawns.
+    #[must_use]
+    pub fn environment(&self) -> Environment {
+        self.environment.clone()
+    }
+
     /// Replaces the environment used for future spawns. Nothing already running is
     /// restarted: a PATH change does not move a live process.
     pub fn set_environment(&mut self, environment: Environment) {

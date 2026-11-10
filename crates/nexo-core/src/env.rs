@@ -137,6 +137,24 @@ impl Environment {
         &self.path.path
     }
 
+    /// The program the user named, if any.
+    pub fn configured_pi(&self) -> Option<&str> {
+        self.config.pi_binary.as_deref()
+    }
+
+    /// Adopts a PATH a previous probe produced.
+    ///
+    /// The source is kept rather than reset to "inherited": a cached login-shell
+    /// answer and a fresh inherited PATH are different claims about how much the
+    /// daemon has checked, and a user reading the diagnostics should see which.
+    pub fn use_cached_path(&mut self, path: String, source: PathSource) {
+        self.path = PathSnapshot {
+            path,
+            source,
+            failed_at: None,
+        };
+    }
+
     /// Where that PATH came from.
     pub fn path_source(&self) -> PathSource {
         self.path.source

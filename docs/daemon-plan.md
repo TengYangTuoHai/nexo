@@ -29,7 +29,7 @@
 Nexo.app (nsh：UI + 一个 WS 客户端)
         │  ws / wss，JSON 帧，类型化方法表
         ▼
-nexo-daemon (Rust：tokio + axum + tokio-tungstenite)
+nexo-daemon (Rust：std 线程 + std net，帧层自带；不用 tokio/axum)
         ├─ pi --mode rpc 子进程（每个 workspace 一个）
         ├─ SQLite：事件日志 + 投影 + 命令回执（~/.nexo/state.sqlite）
         ├─ git / worktree 操作
@@ -80,7 +80,8 @@ App.tsx           只改连接段（现 1267–1310）
 
 > T4 之后实际落成的边界：store 独立成 `nexo-store`（core 不依赖它），命令/回执/派发的用例层
 > 独立成 `nexo-service`（依赖 core + store + proto）。T5 的 daemon 只需要依赖 `nexo-service`。
-> 计划里写的 `nexo-core::sink`（合并与直播预算）还没做——它属于 T5 的每订阅连接预算。
+> 计划里写的 `nexo-core::sink`（合并与直播预算）落在 `nexo-daemon::session`：合并键是
+> (订阅, 实体类型, 实体 id)，预算是每订阅的，属于连接层而不是 core。
 
 ## 5. 协议
 
@@ -220,7 +221,8 @@ thread 的 worktree 路径挂在 thread 上（对齐 T3 的 `Project.workspaceRo
 
 ### S1 — daemon 化（本机）+ 修当前 bug
 
-- `crates/nexo-daemon`：axum + tokio-tungstenite，方法表、snapshot-then-live、分帧、流预算。
+- `crates/nexo-daemon`：std 线程 + std net，方法表、snapshot-then-live、分帧、流预算（已做，见
+  `docs/daemon-plan-review.md` 的 T5 结果）。
 - `src/daemonClient.ts`：保持与现在 `PiSession` / `Workspace` 相同的方法面，`App.tsx` 只改连接段。
 - 同时做：`nexo-core::env` 的 PATH 补水与 binary 定位、pi 死了 retire + 下次命令重启、错误文案分开、
   Pi binary path 设置项。
@@ -271,6 +273,9 @@ PR review guides、Tailscale serve。这些是 T3 Code 的产品面，不是 Nex
 
 1. nsh 的 WS 客户端需要 `nsh.json` 里 `capabilities.network.hosts` 授权；spawn daemon 需要
    `capabilities.process.execute`。S1 开工前先确认这两项在 nsh 0.4 的确切写法。
+   已核实（nsh-core 0.4.0 `access.rs`）：`allows_websocket` 复用 HTTP grant（`ws:` 按 `http:` 判），
+   host grant 的 `port` 省略即任意端口——所以 daemon 的动态 loopback 端口一条 host grant 就够。
+   消息上限也已核实为 8 MiB（`websocket/native.rs` 的 `LIMIT`），与 `MAX_FRAME_BYTES` 相等。
 2. daemon 的打包与分发：本机由 GUI 带一个二进制；远端由 SSH 脚本装。版本协商（协议版本 + daemon 版本）
    要在 S3 前定死策略。
 3. SQLite 并发：单写多读，写全部串行到一个任务；投影更新与事件 append 同事务。
