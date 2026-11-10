@@ -248,12 +248,17 @@ export class DaemonCommands {
     return this.call("pi.refreshState", { threadId }, readThread);
   }
 
-  /** Pi's configured models. */
+  /** Pi's configured models.
+   *
+   * Unlike `refreshState`, this brings the thread's process up when it is idle:
+   * the catalog has no other source, so refusing to start a process would leave
+   * the picker with nothing to show rather than with an answer. */
   availableModels(threadId: string): Promise<PiDataAnswer> {
     return this.call("pi.availableModels", { threadId }, readPiData);
   }
 
-  /** The thinking levels the current model supports. */
+  /** The thinking levels the current model supports. The levels belong to the
+   * model this thread's session runs with, so this thread's process is asked. */
   availableThinkingLevels(threadId: string): Promise<PiDataAnswer> {
     return this.call("pi.availableThinkingLevels", { threadId }, readPiData);
   }

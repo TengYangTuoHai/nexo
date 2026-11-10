@@ -297,6 +297,9 @@ while IFS= read -r line; do
         get_available_models)
             answer get_available_models ',"data":{"models":[{"id":"fake","provider":"fake","name":"Fake"}]}'
             ;;
+        get_available_thinking_levels)
+            answer get_available_thinking_levels ',"data":{"levels":["off","low","high"]}'
+            ;;
         *)
             answer "$type" ""
             ;;

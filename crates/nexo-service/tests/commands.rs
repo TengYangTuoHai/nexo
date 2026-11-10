@@ -1453,8 +1453,10 @@ fn a_thread_starts_its_process_in_the_project_it_belongs_to() {
 
 #[test]
 fn a_query_about_an_idle_thread_does_not_start_a_process() {
-    // A sidebar of idle threads is read constantly. Answering "what models are
-    // available?" by forking a Pi process each time would be a process per thread.
+    // A sidebar of idle threads is read constantly. Answering "what is in that
+    // thread's queue?" or "stop what it is doing" by forking a Pi process each
+    // time would be a process per thread — and the answer would be a lie either
+    // way, because an idle thread has no queue to clear and nothing to abort.
     let harness = Harness::new("idlequery");
     harness.request(
         "cmd-register",
@@ -1472,7 +1474,6 @@ fn a_query_about_an_idle_thread_does_not_start_a_process() {
         .to_owned();
 
     for (command_id, method) in [
-        ("cmd-models", Method::PiAvailableModels),
         ("cmd-abort", Method::PiAbort),
         ("cmd-clear", Method::PiClearQueue),
         ("cmd-refresh", Method::PiRefreshState),
@@ -1485,6 +1486,68 @@ fn a_query_about_an_idle_thread_does_not_start_a_process() {
         );
     }
     assert!(harness.asked().is_empty(), "{:?}", harness.asked());
+}
+
+#[test]
+fn the_model_catalog_brings_an_idle_thread_up_because_nothing_else_can_answer() {
+    // The two catalog questions are the exception to the rule above, and the
+    // reason is that they have no other source: Pi's configured models live in Pi,
+    // and the thinking levels belong to the model *this* session runs with, so a
+    // row the daemon keeps — or another thread's process — cannot answer them.
+    // They are asked when the user opens the picker for the thread on screen, the
+    // same explicit action that already brings a session up to change its model.
+    let harness = Harness::new("idlecatalog");
+    harness.request(
+        "cmd-register",
+        Method::ProjectsRegister,
+        json!({ "path": harness.workspace, "projectId": "nexo" }),
+    );
+    let created = harness.request(
+        "cmd-create",
+        Method::ThreadsCreate,
+        json!({ "title": "Idle" }),
+    );
+    let thread_id = created.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+    assert!(harness.asked().is_empty(), "{:?}", harness.asked());
+
+    let models = harness.request(
+        "cmd-models",
+        Method::PiAvailableModels,
+        json!({ "threadId": thread_id }),
+    );
+    assert!(models.ok, "{models:?}");
+    assert_eq!(
+        models.data.as_ref().expect("data")["data"]["models"]
+            .as_array()
+            .expect("a list")
+            .len(),
+        1,
+        "Pi's own catalog did not arrive"
+    );
+
+    let levels = harness.request(
+        "cmd-levels",
+        Method::PiAvailableThinkingLevels,
+        json!({ "threadId": thread_id }),
+    );
+    assert!(levels.ok, "{levels:?}");
+    assert!(
+        levels.data.as_ref().expect("data")["data"]
+            .get("levels")
+            .is_some(),
+        "the answer was reshaped on the way through"
+    );
+
+    // One process for both questions, and it is the thread's own.
+    let asked = harness.asked();
+    assert_eq!(
+        asked,
+        vec!["get_state".to_owned(), "get_available_models".to_owned(), "get_available_thinking_levels".to_owned()],
+        "the catalog asked more than it had to"
+    );
 }
 
 #[test]

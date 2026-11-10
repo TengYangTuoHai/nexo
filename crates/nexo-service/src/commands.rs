@@ -868,12 +868,12 @@ impl Service {
             }
             Method::PiAvailableModels => {
                 let thread_id = thread_of(&request.payload)?;
-                let answer = self.ask_live_pi(&thread_id, json!({ "type": "get_available_models" }))?;
+                let answer = self.ask_pi(&thread_id, json!({ "type": "get_available_models" }))?;
                 Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
             }
             Method::PiAvailableThinkingLevels => {
                 let thread_id = thread_of(&request.payload)?;
-                let answer = self.ask_live_pi(
+                let answer = self.ask_pi(
                     &thread_id,
                     json!({ "type": "get_available_thinking_levels" }),
                 )?;
@@ -915,10 +915,17 @@ impl Service {
 
     /// The same question, of a process that has to be running already.
     ///
-    /// This is what a read, or an interrupt, asks: there is no queue to clear and
-    /// nothing to abort when no process is running, and a model list can be had
-    /// from the thread row. Starting a process to answer one of these would let a
-    /// client fork a Pi process for every idle thread it looks at.
+    /// This is what an interrupt, and a read of something only a running process
+    /// can have, asks: there is no queue to clear and nothing to abort when no
+    /// process is running. Starting one to answer these would let a client fork a
+    /// Pi process for every idle thread it looks at.
+    ///
+    /// The two catalog questions are deliberately *not* here. A model list has no
+    /// other source — Pi's configured models live in Pi, not in a row the daemon
+    /// keeps — and the thinking levels belong to the model a session is running
+    /// with, so another thread's process cannot answer for this one. They are
+    /// asked when the user opens the picker for the thread on screen, which is the
+    /// same explicit action that already brings a session up to change its model.
     fn ask_live_pi(&self, thread_id: &str, record: Value) -> Result<Value, ServiceError> {
         self.ask_with(|| self.require_live_runtime(thread_id), record)
     }
