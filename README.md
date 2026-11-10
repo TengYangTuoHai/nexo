@@ -90,6 +90,37 @@ the draft.
 - **Remove** drops one row and leaves the rest in their own queues.
 - A queue longer than two rows collapses behind "Show all N queued".
 
+## Workspaces
+
+A thread carries where it runs — `worktreePath` and `branch` on its shell — and the
+composer's choice is derived from that (`src/workspace.ts`, modelled on T3 Code's
+`BranchToolbar.logic.ts`): a thread already in a checkout is locked to it, so its
+row is quiet text; only a thread without one can aim at a new worktree. The strip
+under the composer card is the control: `Current checkout` / `New worktree` /
+`Worktree`, with `Previous worktree (<branch>)` for reusing a checkout another
+thread made, and `Start from the remote tip` for the base.
+
+**Pi's RPC has no way to move a running process to another working directory**, so
+the process follows the thread: `PiSession::open_for` restarts `pi --mode rpc` in
+the thread's checkout and the app resumes its session file on the new stream. The
+durable log already stamps every event with a per-process `epoch`, so a new
+generation folds in cleanly.
+
+Creating one mirrors T3 Code's `ThreadLaunchService`, in three stages — `fetch`,
+`checkout`, `agent` (nexo has no project setup scripts yet, and a repository with
+no remote skips the fetch rather than failing it):
+
+- The branch is named from the first prompt (`nexo/<slug>`, suffixed when taken);
+  T3 Code asks a model for this, which nexo does not do yet.
+- The checkout is nexo's, not the caller's: `<worktreesDir>/<repo>/<branch-slug>-<hash16>`,
+  under `~/.nexo/worktrees` or `NEXO_WORKTREES_DIR`, so a path is never guessed at.
+- `Workspace::create_worktree` runs on its own thread and republishes the whole
+  snapshot per stage change (T3 Code's tracker publishes snapshots, not deltas), so
+  a long checkout never blocks the UI; the prompt waits in `pendingSend` and goes in
+  once the `agent` stage starts.
+- Removing a checkout follows T3 Code's orphan rule: only the last thread on a path
+  may delete it.
+
 ## Message content
 
 Pi's `message.content` is either a plain string or an array of blocks
@@ -104,4 +135,6 @@ The chat composer streams Pi text responses and supports new sessions, resume, n
 Not wired yet: replies to Pi extension dialogs (`select` / `confirm` / `input` / `editor`
 are recognised as blocking and shown, not answered), model and thinking-level switching,
 project actions, and a Pinned section (the store tracks `pinnedAt`; the list does not
-render it).
+render it). For workspaces: recreating a checkout that vanished from disk (T3 Code's
+`recreateMissingWorktree`), submodules, project setup scripts, and a model-chosen branch
+name — nexo slugs the prompt instead.

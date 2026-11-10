@@ -34,6 +34,8 @@ export type ThreadShell = {
   title: string;
   project: string;
   branch: string | null;
+  /** The managed worktree this thread runs in, null for the project's own checkout. */
+  worktreePath: string | null;
   /** Pi's own session, so a row can be resumed with `switch_session`. */
   sessionFile: string | null;
   sessionId: string | null;
@@ -136,6 +138,7 @@ function newShell(project: string, title: string): ThreadShell {
     title,
     project,
     branch: null,
+    worktreePath: null,
     sessionFile: null,
     sessionId: null,
     status: "idle",
@@ -172,6 +175,29 @@ export function createThread(project: string, title = "New thread"): string {
 
 export function setActiveThread(id: string | null): void {
   activeId.set(id);
+}
+
+/** Records where a thread runs: its branch and, for a managed checkout, its path. */
+export function setThreadWorkspace(
+  id: string,
+  workspace: { branch: string | null; worktreePath: string | null },
+): void {
+  const current = records()[id];
+  if (!current) return;
+  records.set({
+    ...records(),
+    [id]: {
+      ...current,
+      shell: {
+        ...current.shell,
+        branch: workspace.branch,
+        worktreePath: workspace.worktreePath,
+        updatedAt: nowIso(),
+      },
+    },
+  });
+  revision.update((n) => n + 1);
+  scheduleSnapshot();
 }
 
 function updateActive(mutate: (shell: ThreadShell) => ThreadShell): void {
@@ -606,8 +632,17 @@ export async function loadStore(): Promise<{ restored: number; replayed: number 
   }
 
   if (snapshot) {
-    records.set(snapshot.records ?? {});
-    order.set(snapshot.order ?? Object.keys(snapshot.records ?? {}));
+    /* An older snapshot has no workspace fields; read them as unset rather than
+     * letting `undefined` leak into a shell the UI then compares against null. */
+    const restoredRecords: Record<string, ThreadRecord> = {};
+    for (const [id, record] of Object.entries(snapshot.records ?? {})) {
+      restoredRecords[id] = {
+        ...record,
+        shell: { ...record.shell, worktreePath: record.shell.worktreePath ?? null },
+      };
+    }
+    records.set(restoredRecords);
+    order.set(snapshot.order ?? Object.keys(restoredRecords));
     appliedCursor = snapshot.cursor ?? 0;
     const restored = snapshot.activeId ?? null;
     if (restored !== null && (snapshot.records ?? {})[restored]) activeId.set(restored);

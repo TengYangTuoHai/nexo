@@ -2,7 +2,7 @@ import { cleanup, effect, Image, keymap, LayoutAnimation, mount, signal, Scroll,
 import type { ImageAsset, JSX } from "nsh";
 import { Input } from "nsh/base";
 import { isAvailable, titleBar, Window } from "nsh/desktop";
-import { PiSession } from "nexo/native";
+import { PiSession, Workspace } from "nexo/native";
 import {
   activeShell,
   contentText,
@@ -21,8 +21,10 @@ import {
   recordUserMessage,
   renameThread,
   setActiveThread,
+  setThreadWorkspace,
   settledThreads,
   shellOf,
+  threadIds,
   threadsLoaded,
   unsettleThread,
   workingThreads,
@@ -47,8 +49,26 @@ import {
   visibleQueueRows,
 } from "./src/composerQueue";
 import type { QueueRewrite, QueuedPrompt } from "./src/composerQueue";
+import {
+  branchNameFromPrompt,
+  formatWorktreePathForDisplay,
+  orphanedWorktreePath,
+  resolveCurrentWorkspaceLabel,
+  resolveEffectiveEnvMode,
+  resolveEnvModeLabel,
+  resolveLockedWorkspaceLabel,
+  resolvePreviousWorktreeLabel,
+  resolvePreviousWorktreeSeed,
+  setupBlocksSend,
+  setupHeaderLabel,
+  setupSnapshotFromEvent,
+  setupStageLabel,
+} from "./src/workspace";
+import type { EnvMode, SetupSnapshot, SetupStage } from "./src/workspace";
 import piMark from "./assets/pi-mark.svg";
 import nexoIcon from "./assets/nexo-icon.png";
+import folderGitIcon from "./assets/icons/folder-git.svg";
+import folderIcon from "./assets/icons/folder.svg";
 import arrowUpIcon from "./assets/icons/arrow-up.svg";
 import arrowLeftIcon from "./assets/icons/arrow-left.svg";
 import arrowRightIcon from "./assets/icons/arrow-right.svg";
@@ -97,12 +117,19 @@ type RpcEvent = {
   };
   message?: { role?: string; content?: MessageContent; stopReason?: string };
   toolName?: string;
+  /** Stamped by the bridge: which Pi process generation an event came from. */
+  epoch?: string;
   /* `queue_update` carries both queues at the top level, not under `data`. */
   steering?: string[];
   followUp?: string[];
 };
 
 const pi = new PiSession();
+/** The directory the app was launched in: the project's own checkout. A thread
+ * in a worktree moves Pi elsewhere, and a new thread starts back here. */
+const homeDirectory = signal("");
+/** The project's git workspace: its checkout, branch, and managed worktrees. */
+const workspace = new Workspace();
 /** The assistant reply still streaming in; committed to the thread when it ends. */
 const streaming = signal("");
 /** Ticks so the working-exit grace and the row timestamps stay current. */
@@ -127,6 +154,20 @@ const queueBusy = signal(false);
 /** T3 Code collapses a long queue to two rows until you open it. */
 const queueExpanded = signal(false);
 const search = signal("");
+/** Where the next thread runs, as T3 Code's composer choice: the project's own
+ * checkout, or a new managed worktree. A thread already in a worktree is locked. */
+const draftEnvMode = signal<EnvMode>("local");
+const isGitRepo = signal(false);
+const repoRoot = signal("");
+const repoBranch = signal<string | null>(null);
+const knownBranches = signal<string[]>([]);
+/** Start a new checkout from the base branch's remote tip, T3 Code's default. */
+const startFromOrigin = signal(true);
+const workspaceMenuOpen = signal(false);
+/** The worktree setup in flight, as the whole snapshot the native layer last published. */
+const setup = signal<SetupSnapshot | null>(null);
+/** The prompt waiting for its worktree: a send queues behind workspace preparation. */
+const pendingSend = signal<{ threadId: string; prompt: string } | null>(null);
 const projectMenuOpen = signal(false);
 const modelMenuOpen = signal(false);
 const sidebarOpen = signal(true);
@@ -198,11 +239,123 @@ function openThread(id: string) {
   connectionError.set("");
   forgetQueue();
   if (isThreadWorking(shell, now())) busy.set(true);
+  /* A thread in its own checkout runs its own Pi process: Pi's RPC has no way to
+   * move a running process to another working directory, so the process follows
+   * the thread and the session resumes on the new stream. */
+  if (shell.worktreePath !== null && openWorkspaceFor(shell) !== "") return;
   if (shell.sessionFile !== null) {
     const error = pi.switchSession(shell.sessionFile);
     if (error) connectionError.set(error);
     else pi.getMessages();
   }
+}
+
+/** Every thread's shell, for the workspace choices that span threads. */
+function allShells(): ThreadShell[] {
+  const shells: ThreadShell[] = [];
+  for (const id of threadIds()) {
+    const shell = shellOf(id);
+    if (shell !== null) shells.push(shell);
+  }
+  return shells;
+}
+
+type WorkspaceProbe = {
+  isGitRepo: boolean;
+  repoRoot: string;
+  branch: string | null;
+  hasOrigin: boolean;
+  worktrees: Array<{ path: string; branch: string | null }>;
+};
+
+/** Re-reads the repository the active thread runs in: branch, branches, checkouts. */
+function probeWorkspace() {
+  try {
+    const probe = JSON.parse(workspace.probe(pi.directory)) as WorkspaceProbe;
+    isGitRepo.set(probe.isGitRepo === true);
+    repoRoot.set(probe.repoRoot ?? pi.directory);
+    repoBranch.set(probe.branch ?? null);
+    const branches = JSON.parse(workspace.branches(probe.repoRoot ?? pi.directory)) as string[];
+    knownBranches.set(Array.isArray(branches) ? branches : []);
+  } catch {
+    isGitRepo.set(false);
+  }
+}
+
+/** Points Pi at the thread's checkout, restarting the RPC process if it lives in
+ * another one. Returns the error, empty when the process is where it should be. */
+function openWorkspaceFor(shell: ThreadShell): string {
+  const error = pi.openFor(shell.worktreePath ?? "");
+  if (error) connectionError.set(error);
+  else probeWorkspace();
+  return error;
+}
+
+/**
+ * One published stage change. The native layer republishes the whole snapshot,
+ * so the newest sequence wins; a finished one records the workspace on the thread
+ * and releases the prompt that was waiting for it.
+ */
+function handleWorkspaceEvent(event: Record<string, unknown>) {
+  const snapshot = setupSnapshotFromEvent(event);
+  if (snapshot === null) return;
+  const current = setup();
+  if (current !== null && (current.threadId !== snapshot.threadId || snapshot.sequence < current.sequence)) {
+    return;
+  }
+  setup.set(snapshot);
+  if (snapshot.phase === "failed" || snapshot.phase === "cancelled") {
+    connectionError.set(snapshot.error ?? "The worktree could not be created.");
+    pendingSend.set(null);
+    return;
+  }
+  if (snapshot.phase !== "done" || snapshot.worktreePath === null) return;
+
+  setThreadWorkspace(snapshot.threadId, {
+    branch: snapshot.branch,
+    worktreePath: snapshot.worktreePath,
+  });
+  draftEnvMode.set("local");
+  const shell = shellOf(snapshot.threadId);
+  if (shell !== null && openWorkspaceFor(shell) === "") pi.refreshState();
+
+  const waiting = pendingSend();
+  if (waiting !== null && waiting.threadId === snapshot.threadId) {
+    pendingSend.set(null);
+    sendMessage(waiting.prompt, snapshot.threadId);
+  }
+}
+
+/** T3 Code's reuse choice: attach this thread to a checkout another thread made. */
+function usePreviousWorktree() {
+  const id = activeThreadId();
+  const shell = id === null ? null : shellOf(id);
+  if (shell === null) return;
+  const seed = resolvePreviousWorktreeSeed(allShells(), shell.worktreePath);
+  if (seed === null) return;
+  setThreadWorkspace(id!, { branch: seed.branch, worktreePath: seed.worktreePath });
+  openWorkspaceFor(shellOf(id!) ?? shell);
+  pi.refreshState();
+}
+
+/** Removes the active thread's checkout, but only when it is the last one on it. */
+function removeActiveWorktree() {
+  const id = activeThreadId();
+  const shell = id === null ? null : shellOf(id);
+  if (shell === null || shell.worktreePath === null) return;
+  const orphan = orphanedWorktreePath(allShells(), id!);
+  if (orphan === null) {
+    connectionError.set("Another thread is still using that worktree.");
+    return;
+  }
+  const error = workspace.removeWorktree(repoRoot(), orphan);
+  if (error) {
+    connectionError.set(error);
+    return;
+  }
+  setThreadWorkspace(id!, { branch: null, worktreePath: null });
+  openWorkspaceFor(shellOf(id!) ?? shell);
+  pi.refreshState();
 }
 
 function shorten(text: string): string {
@@ -302,6 +455,9 @@ function handlePiEvent(event: RpcEvent) {
   }
 
   if (event.type === "process_exit") {
+    /* Moving a thread to its own checkout restarts Pi on purpose: an old
+     * generation closing is not a disconnect, only the current one's is. */
+    if (event.epoch !== undefined && event.epoch !== pi.epoch) return;
     connection.set("disconnected");
     connectionError.set("Pi closed the RPC connection. Restart the app to reconnect.");
     busy.set(false);
@@ -384,13 +540,38 @@ function dispatchPrompt(alternateModifier = false, text = draft()) {
   historyIndex.set(null);
 }
 
-function sendMessage(prompt: string) {
+function sendMessage(prompt: string, existingId?: string) {
   if (connection() !== "ready") return;
 
   /* Every prompt belongs to a thread; sending into a settled one brings it back. */
-  let id = activeThreadId();
+  let id = existingId ?? activeThreadId();
   if (id === null || shellOf(id) === null) id = createThread(projectName);
   else unsettleThread(id);
+
+  /* A thread aimed at a new worktree cannot send before that checkout exists: the
+   * prompt waits for the setup, the way T3 Code's send queues behind workspace
+   * preparation rather than starting in the wrong directory. */
+  const shell = shellOf(id)!;
+  if (shell.worktreePath === null && draftEnvMode() === "worktree" && isGitRepo()) {
+    const branch = branchNameFromPrompt(prompt, knownBranches());
+    const error = workspace.createWorktree(
+      repoRoot(),
+      repoBranch() ?? "HEAD",
+      branch,
+      startFromOrigin(),
+      id,
+    );
+    if (error) {
+      connectionError.set(error);
+      return;
+    }
+    pendingSend.set({ threadId: id, prompt });
+    draft.set("");
+    historyIndex.set(null);
+    return;
+  }
+  /* Already in a checkout of its own: Pi moves to it before the prompt goes in. */
+  if (shell.worktreePath !== null && openWorkspaceFor(shell) !== "") return;
 
   recordUserMessage(id, prompt);
   if (shellOf(id)?.title === "New thread") {
@@ -438,6 +619,11 @@ function recallPrompt(direction: "backward" | "forward") {
 
 function startNewThread() {
   if (busy()) stopPi();
+  /* A draft thread runs in the project's own checkout, so a thread that had one
+   * of its own does not leave the next one stranded in it. */
+  const moveError = pi.openFor(homeDirectory());
+  if (moveError) connectionError.set(moveError);
+  else probeWorkspace();
   const error = pi.newSession();
   if (error) {
     connectionError.set(error);
@@ -563,6 +749,8 @@ function App() {
     connection.set("disconnected");
     connectionError.set(startupError);
   }
+  homeDirectory.set(pi.directory);
+  probeWorkspace();
 
   const ticker = setInterval(() => now.set(Date.now()), 1000);
   const poller = setInterval(() => {
@@ -570,11 +758,21 @@ function App() {
     try {
       const events = JSON.parse(raw) as RpcEvent[];
       for (const event of events) {
+        /* A restarted process can still have its exit in flight: an event from
+         * another generation must not reach the log or the projection. */
+        if (event.epoch !== undefined && event.epoch !== pi.epoch) continue;
         ingest(pi.epoch, event);
         handlePiEvent(event);
       }
     } catch {
       connectionError.set("Could not read an event from Pi.");
+    }
+    /* Worktree setup runs off the UI thread and reports whole snapshots. */
+    try {
+      const rows = JSON.parse(workspace.poll()) as Array<Record<string, unknown>>;
+      for (const event of rows) handleWorkspaceEvent(event);
+    } catch {
+      connectionError.set("Could not read an event from the workspace.");
     }
   }, 60);
   cleanup(() => {
@@ -1012,6 +1210,9 @@ function Composer() {
 
   return (
     <View class="w-full" style={{ width: "100%" }}>
+      <If when={setupCardVisible()}>
+        <WorktreeSetupCard />
+      </If>
       <View
         testID="composer-card"
         class="w-full flex-col overflow-hidden"
@@ -1148,14 +1349,264 @@ function Composer() {
         </View>
       </View>
 
-      {/* T3 Code's context strip: a bare row under the card naming the project. */}
-      <View class="flex-row items-center w-full" style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: 8, paddingTop: 8, gap: 8 }}>
-        <Image src={gitBranchIcon} style={{ width: 12, height: 12, tintColor: "#a1a1a1", flexShrink: 0 }} />
-        <Text style={{ color: "#a1a1a1", fontSize: 12 }}>{pi.directory.split(/[\\/]/).pop() || "Workspace"}</Text>
-        <If when={activeShell()?.branch !== null && activeShell() !== null}>
-          <Text style={{ color: "#a1a1a1", fontSize: 12 }}>{`· ${activeShell()?.branch}`}</Text>
+      {/* T3 Code's context strip: the workspace the next turn runs in, then the
+          project and the branch it is on. */}
+      <View
+        class="flex-row items-center w-full"
+        style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: 8, paddingTop: 8, gap: 8 }}
+      >
+        <WorkspaceControl />
+        <Text style={{ color: "#6c6c72", fontSize: 12 }}>
+          {(homeDirectory() || pi.directory).split(/[\\/]/).pop() || "Workspace"}
+        </Text>
+        <If when={activeShell() !== null && (activeShell()!.branch !== null || activeShell()!.worktreePath !== null)}>
+          <Text style={{ color: "#a1a1a1", fontSize: 12 }}>
+            {`· ${activeShell()!.branch ?? formatWorktreePathForDisplay(activeShell()!.worktreePath!)}`}
+          </Text>
         </If>
       </View>
+      <If when={workspaceMenuOpen()}>
+        <WorkspaceMenu />
+      </If>
+    </View>
+  );
+}
+
+/**
+ * T3 Code's workspace control: what the next turn runs in. A thread already in a
+ * checkout is locked to it, so the row goes quiet text rather than a menu.
+ *
+ * Every value is read where it is used: a component's body runs once, so a value
+ * held in a local there would never change again.
+ */
+function WorkspaceControl() {
+  const worktreePath = () => activeShell()?.worktreePath ?? null;
+  const preparing = () => {
+    const snapshot = setup();
+    return snapshot !== null && snapshot.phase === "running";
+  };
+  const effective = () =>
+    resolveEffectiveEnvMode({
+      worktreePath: worktreePath(),
+      draftEnvMode: draftEnvMode(),
+      preparingWorktree: preparing(),
+    });
+  const label = () =>
+    worktreePath() !== null
+      ? resolveLockedWorkspaceLabel(worktreePath(), effective())
+      : effective() === "worktree"
+        ? resolveEnvModeLabel("worktree")
+        : resolveCurrentWorkspaceLabel(null);
+  const interactive = () => isGitRepo() && worktreePath() === null;
+  const tint = () => (worktreePath() !== null ? "#6c6c72" : "#a1a1a1");
+  return (
+    <View
+      onPress={() => {
+        if (!interactive()) return;
+        workspaceMenuOpen.set(!workspaceMenuOpen());
+      }}
+      accessibilityLabel="Choose workspace"
+      hoverStyle={{ backgroundColor: interactive() ? "rgba(255,255,255,0.05)" : "transparent" }}
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingHorizontal: 6,
+        paddingVertical: 4,
+        borderRadius: 6,
+        flexShrink: 0,
+      }}
+    >
+      <Image
+        src={effective() === "worktree" ? folderGitIcon : folderIcon}
+        style={{ width: 12, height: 12, tintColor: tint(), flexShrink: 0 }}
+      />
+      <Text style={{ color: tint(), fontSize: 12 }}>{label()}</Text>
+    </View>
+  );
+}
+
+/** The workspace menu: T3 Code's `Workspace` group, plus where a checkout starts from. */
+function WorkspaceMenu() {
+  const shells = allShells();
+  const shell = activeShell();
+  const current = shell?.worktreePath ?? null;
+  const previous = resolvePreviousWorktreeSeed(shells, current);
+  const chosen = () => (draftEnvMode() === "worktree" ? "✓" : undefined);
+  const localChosen = () => (draftEnvMode() === "local" ? "✓" : undefined);
+  return (
+    <View
+      class="absolute z-20 rounded-2xl border border-[#29292b] bg-[#141415] p-2"
+      style={{ position: "absolute", left: 8, bottom: 34, zIndex: 20, width: 300, borderRadius: 16, borderWidth: 1, borderColor: "#29292b", backgroundColor: "#141415", padding: 8 }}
+    >
+      <Text style={{ color: "#6c6c72", fontSize: 11, paddingHorizontal: 8, paddingTop: 4, paddingBottom: 6 }}>WORKSPACE</Text>
+      <MenuRow
+        iconSrc={folderIcon}
+        title={resolveCurrentWorkspaceLabel(null)}
+        trailing={localChosen()}
+        onPress={() => {
+          draftEnvMode.set("local");
+          workspaceMenuOpen.set(false);
+        }}
+      />
+      <MenuRow
+        iconSrc={folderGitIcon}
+        title={resolveEnvModeLabel("worktree")}
+        trailing={chosen()}
+        onPress={() => {
+          draftEnvMode.set("worktree");
+          workspaceMenuOpen.set(false);
+        }}
+      />
+      <If when={previous !== null}>
+        <MenuRow
+          iconSrc={folderGitIcon}
+          title={resolvePreviousWorktreeLabel(previous!)}
+          onPress={() => {
+            workspaceMenuOpen.set(false);
+            usePreviousWorktree();
+          }}
+        />
+      </If>
+      <View style={{ height: 1, backgroundColor: "#262629", marginVertical: 8 }} />
+      <MenuRow
+        icon="↻"
+        title="Start from the remote tip"
+        trailing={startFromOrigin() ? "on" : "off"}
+        onPress={() => startFromOrigin.set(!startFromOrigin())}
+      />
+      <If when={current !== null}>
+        <MenuRow
+          icon={"✕"}
+          title={`Remove ${formatWorktreePathForDisplay(current!)}`}
+          onPress={() => {
+            workspaceMenuOpen.set(false);
+            removeActiveWorktree();
+          }}
+        />
+      </If>
+    </View>
+  );
+}
+
+/**
+ * A finished card is a record of what happened, not a fixture above the composer:
+ * it leaves once read, a failure lingering longer. Timed off the app's own tick
+ * rather than a timer, so it cannot outlive the window that showed it. It belongs
+ * to the thread that started it, so it does not follow that thread's composer.
+ */
+function setupCardVisible(): boolean {
+  const snapshot = setup();
+  if (snapshot === null || snapshot.threadId !== activeThreadId()) return false;
+  if (snapshot.phase === "running") return true;
+  const endedAt = snapshot.endedAtMs ?? snapshot.startedAtMs;
+  return endedAt + (snapshot.phase === "done" ? 6_000 : 15_000) > now();
+}
+
+/**
+ * T3 Code's setup card: the stages of a worktree being created, with the whole
+ * snapshot the native layer publishes rather than a tally of steps.
+ */
+/** So a card whose snapshot has already been cleared still renders empty rows
+ * rather than reading through a null. */
+const EMPTY_SETUP: SetupSnapshot = {
+  threadId: "",
+  phase: "done",
+  startedAtMs: 0,
+  endedAtMs: 0,
+  branch: null,
+  baseRef: null,
+  worktreePath: null,
+  stages: [],
+  error: null,
+  sequence: 0,
+};
+
+function WorktreeSetupCard() {
+  /* Read where used: the body runs once, and the snapshot changes per stage. */
+  const row = () => setup() ?? EMPTY_SETUP;
+  const headerColor = () => (row().phase === "failed" ? "#df6a5f" : "#a1a1a1");
+  const elapsed = () => `${Math.max(0, Math.round(((row().endedAtMs ?? now()) - row().startedAtMs) / 1000))}s`;
+  return (
+    <View
+      testID="worktree-setup"
+      class="w-full flex-col rounded-2xl border border-[#262628] bg-[#101011]"
+      style={{
+        width: "100%",
+        marginBottom: 10,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: "#262628",
+        backgroundColor: "#101011",
+        paddingHorizontal: 14,
+        paddingTop: 10,
+        paddingBottom: 12,
+      }}
+    >
+      <View class="flex-row items-center justify-between" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+        <Text style={{ color: headerColor(), fontSize: 13 }}>{setupHeaderLabel(row())}</Text>
+        <Text style={{ color: "#6c6c72", fontSize: 12 }}>{elapsed()}</Text>
+      </View>
+      <If when={row().branch !== null}>
+        <Text style={{ color: "#6c6c72", fontSize: 12, paddingTop: 2 }}>
+          {`${row().branch}${row().baseRef !== null ? ` ← ${row().baseRef}` : ""}`}
+        </Text>
+      </If>
+      <View class="flex-col" style={{ paddingTop: 8, gap: 4 }}>
+        <Each of={row().stages} key={(stage) => stage.id}>
+          {(stage) => <SetupStageRow stage={stage} />}
+        </Each>
+      </View>
+      <If when={row().error !== null}>
+        <Text style={{ color: "#df6a5f", fontSize: 12, paddingTop: 6 }}>{row().error}</Text>
+      </If>
+      <If when={row().phase !== "running" && row().worktreePath !== null}>
+        <Text style={{ color: "#6c6c72", fontSize: 12, paddingTop: 6 }}>
+          {formatWorktreePathForDisplay(row().worktreePath!)}
+        </Text>
+      </If>
+    </View>
+  );
+}
+
+function SetupStageRow(props: { stage: () => SetupStage }) {
+  const stage = () => props.stage();
+  const glyph = () => {
+    switch (stage().status) {
+      case "done":
+        return "✓";
+      case "failed":
+        return "✕";
+      case "warning":
+        return "!";
+      case "skipped":
+        return "–";
+      case "pending":
+        return "○";
+      case "running":
+        return "";
+    }
+  };
+  const color = () =>
+    stage().status === "failed"
+      ? "#df6a5f"
+      : stage().status === "warning"
+        ? "#d9a13a"
+        : stage().status === "pending"
+          ? "#5c5c62"
+          : "#8b8b91";
+  return (
+    <View class="flex-row items-center" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+      <If when={stage().status === "running"}>
+        <Image src={spinnerIcon} style={{ width: 12, height: 12, tintColor: "#6996d2" }} />
+      </If>
+      <If when={stage().status !== "running"}>
+        <Text style={{ color: color(), fontSize: 12, width: 12, textAlign: "center" }}>{glyph()}</Text>
+      </If>
+      <Text style={{ color: color(), fontSize: 12 }}>{setupStageLabel(stage().id)}</Text>
+      <If when={stage().detail !== null}>
+        <Text style={{ color: "#6c6c72", fontSize: 11, numberOfLines: 1 }}>{stage().detail}</Text>
+      </If>
     </View>
   );
 }

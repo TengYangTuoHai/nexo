@@ -6,6 +6,8 @@ use std::collections::VecDeque;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::{BufRead, BufReader, Write};
 #[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::{Child, ChildStdin, Command, Stdio};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, Mutex};
@@ -21,6 +23,7 @@ type EventQueue = Arc<Mutex<VecDeque<Value>>>;
 #[native_module("nexo/native")]
 fn native(registry: &mut Registry) {
     registry.class::<PiSession>();
+    registry.class::<Workspace>();
 }
 
 /// A local Pi RPC session, driven by the app's TSX interface.
@@ -69,15 +72,53 @@ impl PiSession {
     /// Starts `pi --mode rpc` in the current workspace and probes its state.
     /// Returns an empty string on success, or a user-readable error.
     pub fn start(&mut self) -> String {
+        let cwd = match std::env::current_dir() {
+            Ok(path) => path,
+            Err(error) => return format!("Could not find the workspace directory: {error}"),
+        };
+        self.spawn_at(cwd)
+    }
+
+    /// Points Pi at another checkout, as T3 Code's per-thread workspace does:
+    /// a thread in a worktree runs its own Pi process, because Pi's RPC has no
+    /// way to move a running process to a new working directory. Already there,
+    /// this is a no-op; otherwise the process restarts and the app resumes the
+    /// thread's session file on the new stream, whose events carry a new epoch.
+    pub fn open_for(&mut self, directory: String) -> String {
+        let requested = directory.trim();
+        let cwd = if requested.is_empty() {
+            match std::env::current_dir() {
+                Ok(path) => path,
+                Err(error) => return format!("Could not find the workspace directory: {error}"),
+            }
+        } else {
+            PathBuf::from(requested)
+        };
+        if !cwd.is_dir() {
+            return format!(
+                "That thread's workspace is gone: {}",
+                cwd.to_string_lossy()
+            );
+        }
+        if self.child.is_some() && self.directory == cwd.to_string_lossy() {
+            return String::new();
+        }
+        self.spawn_at(cwd)
+    }
+
+    /// Whether a Pi process is currently running.
+    #[getter]
+    pub fn running(&self) -> bool {
+        self.child.is_some()
+    }
+
+    /// Restarts the Pi RPC process with `cwd` as its working directory.
+    fn spawn_at(&mut self, cwd: PathBuf) -> String {
         self.stop_process();
         if let Ok(mut events) = self.events.lock() {
             events.clear();
         }
 
-        let cwd = match std::env::current_dir() {
-            Ok(path) => path,
-            Err(error) => return format!("Could not find the workspace directory: {error}"),
-        };
         self.directory = cwd.to_string_lossy().into_owned();
 
         let binary = std::env::var("PI_BINARY").unwrap_or_else(|_| "pi".to_owned());
@@ -164,7 +205,10 @@ impl PiSession {
                         }
                     }
                 }
-                push_event(&event_queue, json!({ "type": "process_exit" }));
+                push_event(
+                    &event_queue,
+                    json!({ "type": "process_exit", "epoch": epoch, "seq": seq + 1 }),
+                );
             });
 
         // Drain stderr so a verbose Pi process cannot block on a full pipe.
@@ -356,6 +400,409 @@ fn push_event(queue: &EventQueue, event: Value) {
     }
 }
 
+/* ------------------------------------------------------------------ git ---- */
+
+/// Runs one git command and returns its stdout, or git's own stderr as the error.
+#[cfg(not(target_arch = "wasm32"))]
+fn git_run(cwd: &str, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .output()
+        .map_err(|error| format!("Could not run git: {error}"))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
+    }
+    Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+}
+
+/// The repository root containing `directory`, empty when it is not in one.
+#[cfg(not(target_arch = "wasm32"))]
+fn repo_root(directory: &str) -> Option<String> {
+    git_run(directory, &["rev-parse", "--show-toplevel"])
+        .ok()
+        .filter(|root| !root.is_empty())
+}
+
+/// Where nexo keeps its managed checkouts, mirroring T3 Code's server-owned
+/// `worktrees/` folder rather than a directory inside the repository.
+#[cfg(not(target_arch = "wasm32"))]
+fn worktrees_directory() -> String {
+    if let Ok(custom) = std::env::var("NEXO_WORKTREES_DIR") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".to_owned());
+    PathBuf::from(home).join(".nexo").join("worktrees").to_string_lossy().into_owned()
+}
+
+/// FNV-1a, enough to keep two checkouts of same-named branches apart.
+#[cfg(not(target_arch = "wasm32"))]
+fn fnv1a64(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x1000_0000_01b3);
+    }
+    hash
+}
+
+/// `<worktreesDir>/<repo>/<branch-slug>-<hash16>`, the layout T3 Code uses so a
+/// path is never guessed at by a caller and never collides across repositories.
+#[cfg(not(target_arch = "wasm32"))]
+fn managed_worktree_path(root: &str, branch: &str, common_dir: &str) -> String {
+    let repo_name = PathBuf::from(root)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "repo".to_owned());
+    let slug: String = branch.chars().map(|c| if c == '/' { '-' } else { c }).collect();
+    let slug: String = slug.chars().take(23).collect();
+    let hash = format!("{:016x}", fnv1a64(&format!("{common_dir}\u{0}{branch}")));
+    PathBuf::from(worktrees_directory())
+        .join(repo_name)
+        .join(format!("{slug}-{hash}"))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// `git worktree list --porcelain` into `{path, branch}` rows.
+#[cfg(not(target_arch = "wasm32"))]
+fn list_worktrees(root: &str) -> Vec<Value> {
+    let Ok(text) = git_run(root, &["worktree", "list", "--porcelain"]) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<Value> = Vec::new();
+    let mut path: Option<String> = None;
+    let mut branch: Option<String> = None;
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("worktree ") {
+            if path.is_some() {
+                rows.push(json!({ "path": path.take(), "branch": branch.take() }));
+            }
+            path = Some(value.to_owned());
+            branch = None;
+        } else if let Some(value) = line.strip_prefix("branch ") {
+            branch = Some(value.rsplit('/').next().unwrap_or(value).to_owned());
+        }
+    }
+    if path.is_some() {
+        rows.push(json!({ "path": path.take(), "branch": branch.take() }));
+    }
+    rows
+}
+
+/// One stage of a worktree setup, as T3 Code's `WorktreeSetupStage` is.
+#[cfg(not(target_arch = "wasm32"))]
+fn stage(id: &str, status: &str, detail: Option<String>) -> Value {
+    json!({ "id": id, "status": status, "detail": detail })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis() as f64)
+        .unwrap_or(0.0)
+}
+
+/// nexo has no project setup scripts yet, so it runs T3 Code's three stages that
+/// mean something here: fetch, checkout, agent. A repository with no remote skips
+/// the fetch rather than failing it, as T3 Code's `shouldFetch` does.
+#[cfg(not(target_arch = "wasm32"))]
+fn initial_stages(should_fetch: bool) -> Vec<Value> {
+    vec![
+        stage("fetch", if should_fetch { "running" } else { "skipped" }, None),
+        stage("checkout", "pending", None),
+        stage("agent", "pending", None),
+    ]
+}
+
+/// Git's stderr in the one line a stage row can show: T3 Code clamps a stage's
+/// detail to 200 characters, and a multi-line fatal reads as noise.
+#[cfg(not(target_arch = "wasm32"))]
+fn stage_detail(stderr: &str) -> String {
+    let line = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .trim_end_matches('.');
+    if line.chars().count() <= 200 {
+        return line.to_owned();
+    }
+    line.chars().take(199).collect::<String>() + "…"
+}
+
+/// Publishes one whole setup snapshot, the way T3 Code's tracker republishes the
+/// snapshot rather than deltas, so a late subscriber still sees every stage.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+fn publish_setup(
+    queue: &EventQueue,
+    thread_id: &str,
+    sequence: u64,
+    started_at: f64,
+    phase: &str,
+    stages: Vec<Value>,
+    worktree_path: Option<String>,
+    error: Option<String>,
+    branch: &str,
+    base_ref: &str,
+) {
+    push_event(
+        queue,
+        json!({
+            "type": "worktree_setup",
+            "threadId": thread_id,
+            "sequence": sequence,
+            "phase": phase,
+            "startedAtMs": started_at,
+            "endedAtMs": if phase == "running" { Value::Null } else { json!(now_ms()) },
+            "branch": branch,
+            "baseRef": base_ref,
+            "worktreePath": worktree_path,
+            "stages": stages,
+            "error": error,
+        }),
+    );
+}
+
+/// A thread's git workspace: what checkout it runs in, and the managed
+/// worktrees nexo can create, list and remove. Progress arrives as events, so a
+/// long checkout never blocks the UI, the way T3 Code's setup tracker streams
+/// stages instead of returning once at the end.
+#[cfg(not(target_arch = "wasm32"))]
+#[class]
+pub struct Workspace {
+    events: EventQueue,
+    sequence: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[class]
+impl Workspace {
+    /// Creates a workspace controller; it runs git against the app's own checkout.
+    pub fn new() -> Self {
+        Self {
+            events: Arc::new(Mutex::new(VecDeque::new())),
+            sequence: 0,
+        }
+    }
+
+    /// Describes the workspace of `directory` as JSON: repository root, current
+    /// branch, remote, and the checkouts already registered for it.
+    pub fn probe(&mut self, directory: String) -> String {
+        let directory = directory.trim().to_owned();
+        let directory = if directory.is_empty() {
+            std::env::current_dir()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        } else {
+            directory
+        };
+        let Some(root) = repo_root(&directory) else {
+            return serde_json::to_string(&json!({
+                "isGitRepo": false,
+                "repoRoot": directory,
+                "branch": null,
+                "hasOrigin": false,
+                "worktreesDir": worktrees_directory(),
+                "worktrees": [],
+            }))
+            .unwrap_or_else(|_| "{}".to_owned());
+        };
+        let branch = git_run(&root, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .ok()
+            .filter(|name| name != "HEAD")
+            .filter(|name| !name.is_empty());
+        let has_origin = git_run(&root, &["remote", "get-url", "origin"]).is_ok();
+        let payload = json!({
+            "isGitRepo": true,
+            "repoRoot": root.clone(),
+            "branch": branch,
+            "hasOrigin": has_origin,
+            "worktreesDir": worktrees_directory(),
+            "worktrees": list_worktrees(&root),
+        });
+        serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned())
+    }
+
+    /// Local branch names, for the base-branch picker.
+    pub fn branches(&mut self, directory: String) -> String {
+        let Some(root) = repo_root(directory.trim()).or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .and_then(|path| repo_root(&path.to_string_lossy()))
+        }) else {
+            return "[]".to_owned();
+        };
+        let names = git_run(&root, &["branch", "--format=%(refname:short)"])
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.trim())
+            .filter(|line| !line.is_empty())
+            .map(|line| json!(line))
+            .collect::<Vec<Value>>();
+        serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_owned())
+    }
+
+    /// Creates a worktree of `repo_dir` for `branch`, off `base_ref`, in the
+    /// background. Progress is reported as `worktree_setup` events carrying the
+    /// whole snapshot, the way T3 Code's setup tracker publishes one.
+    pub fn create_worktree(
+        &mut self,
+        repo_dir: String,
+        base_ref: String,
+        branch: String,
+        start_from_origin: bool,
+        thread_id: String,
+    ) -> String {
+        let Some(root) = repo_root(repo_dir.trim()) else {
+            return "That workspace is not a Git repository, so a worktree cannot be created.".to_owned();
+        };
+        let branch = branch.trim().to_owned();
+        if branch.is_empty() {
+            return "A new worktree needs a branch name.".to_owned();
+        }
+        let base_ref = base_ref.trim().to_owned();
+        let common_dir = git_run(&root, &["rev-parse", "--git-common-dir"])
+            .unwrap_or_else(|_| ".git".to_owned());
+        let common_dir = if common_dir.starts_with('/') {
+            common_dir
+        } else {
+            PathBuf::from(&root)
+                .join(&common_dir)
+                .to_string_lossy()
+                .into_owned()
+        };
+        let path = managed_worktree_path(&root, &branch, &common_dir);
+        let should_fetch = start_from_origin
+            && git_run(&root, &["remote", "get-url", "origin"]).is_ok();
+
+        self.sequence += 1;
+        let sequence = self.sequence;
+        let started_at = now_ms();
+        publish_setup(
+            &self.events,
+            &thread_id,
+            sequence,
+            started_at,
+            "running",
+            initial_stages(should_fetch),
+            None,
+            None,
+            &branch,
+            &base_ref,
+        );
+
+        let queue = Arc::clone(&self.events);
+        let result = thread::Builder::new()
+            .name("nexo-worktree-setup".to_owned())
+            .spawn(move || {
+                let publish = |phase: &str,
+                               stages: Vec<Value>,
+                               worktree_path: Option<String>,
+                               error: Option<String>| {
+                    publish_setup(
+                        &queue,
+                        &thread_id,
+                        sequence,
+                        started_at,
+                        phase,
+                        stages,
+                        worktree_path,
+                        error,
+                        &branch,
+                        &base_ref,
+                    );
+                };
+                let mut stages = initial_stages(should_fetch);
+
+                // fetch: start from the base branch's remote tip when asked, so a
+                // new checkout does not begin from a stale local branch.
+                let mut start_ref = base_ref.clone();
+                if should_fetch {
+                    match git_run(&root, &["fetch", "--quiet", "origin", &base_ref]) {
+                        Ok(_) => {
+                            if let Ok(sha) = git_run(&root, &["rev-parse", "FETCH_HEAD"]) {
+                                if !sha.is_empty() {
+                                    start_ref = sha;
+                                }
+                            }
+                            stages[0] = stage("fetch", "done", None);
+                        }
+                        Err(detail) => stages[0] = stage("fetch", "warning", Some(stage_detail(&detail))),
+                    }
+                    publish("running", stages.clone(), None, None);
+                }
+
+                // checkout: a new branch at the start point, or the branch itself
+                // when it already exists.
+                stages[1] = stage("checkout", "running", None);
+                publish("running", stages.clone(), None, None);
+                let exists =
+                    git_run(&root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")]).is_ok();
+                let checkout = if exists {
+                    git_run(&root, &["worktree", "add", "--", &path, &branch])
+                } else {
+                    git_run(&root, &["worktree", "add", "-b", &branch, "--", &path, &start_ref])
+                };
+                if let Err(detail) = checkout {
+                    stages[1] = stage("checkout", "failed", Some(stage_detail(&detail)));
+                    publish("failed", stages, None, Some(stage_detail(&detail)));
+                    return;
+                }
+                stages[1] = stage("checkout", "done", None);
+                publish("running", stages.clone(), Some(path.clone()), None);
+
+                // agent: the app resumes this thread's session in the new checkout.
+                stages[2] = stage("agent", "running", None);
+                publish("running", stages.clone(), Some(path.clone()), None);
+                stages[2] = stage("agent", "done", None);
+                publish("done", stages, Some(path), None);
+            });
+        if let Err(error) = result {
+            return format!("Could not start the worktree setup: {error}");
+        }
+        String::new()
+    }
+
+    /// Removes one managed checkout. The caller decides when a worktree is
+    /// orphaned, as T3 Code does: only the last thread on a path may delete it.
+    pub fn remove_worktree(&mut self, repo_dir: String, path: String) -> String {
+        let Some(root) = repo_root(repo_dir.trim()) else {
+            return "That workspace is not a Git repository.".to_owned();
+        };
+        let path = path.trim().to_owned();
+        if path.is_empty() || path == root {
+            return "That thread has no managed worktree to remove.".to_owned();
+        }
+        match git_run(&root, &["worktree", "remove", "--force", "--", &path]) {
+            Ok(_) => {
+                let _ = git_run(&root, &["worktree", "prune"]);
+                String::new()
+            }
+            Err(detail) => detail,
+        }
+    }
+
+    /// Returns pending workspace events as a JSON array.
+    pub fn poll(&mut self) -> String {
+        let mut batch = Vec::new();
+        if let Ok(mut events) = self.events.lock() {
+            while let Some(event) = events.pop_front() {
+                batch.push(event);
+            }
+        }
+        serde_json::to_string(&batch).unwrap_or_else(|_| "[]".to_owned())
+    }
+}
+
 /// Browser preview placeholder. A browser cannot spawn the local Pi CLI.
 #[cfg(target_arch = "wasm32")]
 #[class]
@@ -434,5 +881,55 @@ impl PiSession {
         "[]".to_owned()
     }
 
+    pub fn open_for(&mut self, _directory: String) -> String {
+        "Pi's local CLI is only available in the desktop host.".to_owned()
+    }
+
+    #[getter]
+    pub fn running(&self) -> bool {
+        false
+    }
+
     pub fn shutdown(&mut self) {}
+}
+
+/// Browser preview placeholder. A browser cannot run git or manage checkouts.
+#[cfg(target_arch = "wasm32")]
+#[class]
+pub struct Workspace {}
+
+#[cfg(target_arch = "wasm32")]
+#[class]
+impl Workspace {
+    /// Creates a workspace controller; a browser cannot run git.
+    pub fn new() -> Self {
+        Self {}
+    }
+
+    pub fn probe(&mut self, _directory: String) -> String {
+        "{\"isGitRepo\":false,\"repoRoot\":\"nexo-nsh\",\"branch\":null,\"hasOrigin\":false,\"worktrees\":[]}".to_owned()
+    }
+
+    pub fn branches(&mut self, _directory: String) -> String {
+        "[]".to_owned()
+    }
+
+    pub fn create_worktree(
+        &mut self,
+        _repo_dir: String,
+        _base_ref: String,
+        _branch: String,
+        _start_from_origin: bool,
+        _thread_id: String,
+    ) -> String {
+        "Worktrees are only available in the desktop host.".to_owned()
+    }
+
+    pub fn remove_worktree(&mut self, _repo_dir: String, _path: String) -> String {
+        "Worktrees are only available in the desktop host.".to_owned()
+    }
+
+    pub fn poll(&mut self) -> String {
+        "[]".to_owned()
+    }
 }
