@@ -19,6 +19,7 @@ import {
   checkClientFrame,
   checkErrorBody,
   checkMessage,
+  checkProject,
   checkQueue,
   checkReceipt,
   checkRequest,
@@ -81,6 +82,7 @@ const decoders: Record<string, (value: unknown) => unknown> = {
   "transcript-page-empty": checkTranscriptPage,
   "transcript-page-truncated": checkTranscriptPage,
   "thread-page": checkThreadPage,
+  project: checkProject,
   "receipt-completed": checkReceipt,
   "receipt-unknown": checkReceipt,
   "event-interrupted": checkThreadEvent,
@@ -127,7 +129,7 @@ describe("the shared fixture batch", () => {
 
   test("the method table is the one the Rust side generated", () => {
     expect([...METHODS]).toEqual(PROTOCOL_METHOD_NAMES);
-    expect(METHODS.length).toBe(33);
+    expect(METHODS.length).toBe(35);
   });
 });
 

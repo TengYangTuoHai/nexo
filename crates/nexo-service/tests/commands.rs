@@ -924,3 +924,81 @@ fn a_thread_with_no_project_lands_in_the_one_the_protocol_names() {
         nexo_proto::DEFAULT_PROJECT_ID
     );
 }
+
+/* --------------------------------------------------------------- projects ---- */
+
+#[test]
+fn registering_a_project_tells_the_daemon_where_its_threads_live() {
+    // A thread row says which project it belongs to; only the project says where
+    // the checkout is. Without this the daemon could not start a process for a
+    // thread it did not create itself.
+    let harness = Harness::new("projects");
+    let answer = harness.request(
+        "cmd-register",
+        Method::ProjectsRegister,
+        json!({ "path": harness.workspace, "projectId": "nexo", "label": "nexo-nsh" }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(
+        answer.data.as_ref().expect("data")["path"],
+        harness.workspace.to_str().expect("a utf-8 path")
+    );
+
+    let listed = harness.request("cmd-list", Method::ProjectsList, json!({}));
+    assert!(listed.ok, "{listed:?}");
+    let projects = listed.data.as_ref().expect("data")["projects"]
+        .as_array()
+        .expect("a list")
+        .clone();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0]["id"], json!("nexo"));
+    assert_eq!(projects[0]["label"], json!("nexo-nsh"));
+}
+
+#[test]
+fn registering_a_project_labels_it_from_the_folder_when_nothing_is_given() {
+    let harness = Harness::new("projectlabel");
+    let answer = harness.request(
+        "cmd-register",
+        Method::ProjectsRegister,
+        json!({ "path": harness.workspace }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let data = answer.data.as_ref().expect("data");
+    let expected = harness
+        .workspace
+        .file_name()
+        .expect("a folder name")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(data["label"], expected.as_str());
+    assert_eq!(data["id"], expected.as_str());
+}
+
+#[test]
+fn registering_a_project_that_is_not_a_folder_is_refused() {
+    // Saying "ok" here would let a thread be created that can never start, and
+    // the failure would surface later as a Pi error with no connection to what
+    // the user typed.
+    let harness = Harness::new("projectmissing");
+    let missing = harness.scratch.path().join("nowhere");
+    let answer = harness.request(
+        "cmd-register",
+        Method::ProjectsRegister,
+        json!({ "path": missing }),
+    );
+    assert!(!answer.ok, "{answer:?}");
+    assert_eq!(
+        answer.error.expect("an error").code,
+        nexo_proto::error::ErrorCode::NotFound
+    );
+    let listed = harness.request("cmd-list", Method::ProjectsList, json!({}));
+    assert_eq!(
+        listed.data.as_ref().expect("data")["projects"]
+            .as_array()
+            .expect("a list")
+            .len(),
+        0
+    );
+}
+

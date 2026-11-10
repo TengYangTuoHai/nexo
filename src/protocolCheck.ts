@@ -32,6 +32,7 @@ import type {
   Method,
   Model,
   PromptIntent,
+  Project,
   Queue,
   QueuedPrompt,
   ReceiptState,
@@ -90,6 +91,8 @@ export const METHODS: readonly Method[] = [
   "threads.archive",
   "threads.pin",
   "threads.messages",
+  "projects.register",
+  "projects.list",
   "workspace.probe",
   "workspace.branches",
   "workspace.createWorktree",
@@ -293,6 +296,16 @@ function checkModel(value: unknown, path: string): Model {
     provider: requiredString(object, "provider", path),
     id: requiredString(object, "id", path),
     name: requiredString(object, "name", path),
+  };
+}
+
+/** A project, which is a checkout the daemon has been told about. */
+export function checkProject(value: unknown, path = "value"): Project {
+  const object = record(value, path);
+  return {
+    id: requiredString(object, "id", path),
+    path: requiredString(object, "path", path),
+    label: requiredString(object, "label", path),
   };
 }
 

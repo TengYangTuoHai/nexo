@@ -821,6 +821,7 @@ pub fn valid() -> Vec<(&'static str, Value)> {
         ("runtime-gone", named(&runtime_gone())),
         ("thread-shell", named(&thread_shell())),
         ("thread-shell-worktree", named(&thread_shell_worktree())),
+        ("project", named(&project())),
         ("transcript-page", named(&transcript_page())),
         ("transcript-page-empty", named(&transcript_page_empty())),
         ("transcript-page-truncated", named(&transcript_page_truncated())),

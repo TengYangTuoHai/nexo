@@ -9,7 +9,7 @@
 use crate::error::ServiceError;
 use crate::Service;
 use nexo_proto::DEFAULT_PROJECT_ID;
-use nexo_proto::entities::{DialogKind, PromptIntent};
+use nexo_proto::entities::{DialogKind, Project, PromptIntent};
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::error::{Error, ErrorCode, Retry};
 use nexo_proto::events::EventBody;
@@ -188,6 +188,7 @@ impl Service {
             )),
             Method::WorkspaceCreateWorktree => self.workspace_create_worktree(request),
             Method::WorkspaceRemoveWorktree => self.workspace_remove_worktree(request),
+            Method::ProjectsRegister => self.projects_register(request),
             Method::SubscribeShell | Method::SubscribeThread | Method::SubscribeCancel => Err(
                 ServiceError::Unsupported(
                     "a subscription is set up as a frame on the socket, not as a request".to_owned(),
@@ -535,6 +536,54 @@ impl Service {
         Ok(json!({ "threadId": thread_id }))
     }
 
+    /* ------------------------------------------------------------- projects ---- */
+
+    /// Says which checkout a project is.
+    ///
+    /// The path has to exist: a project whose checkout is missing would let a
+    /// thread be created that can never start a process, and the failure would
+    /// surface much later as a Pi error the user cannot connect to what they
+    /// typed. A non-Git directory is still a valid project — chatting in a plain
+    /// folder is a thing people do — so this checks the directory, not the repo.
+    fn projects_register(&self, request: &Request) -> Result<Value, ServiceError> {
+        let path = str_field(&request.payload, "path")?;
+        let path = PathBuf::from(&path);
+        if !path.is_dir() {
+            return Err(ServiceError::NotFound(format!(
+                "there is no folder at {}",
+                path.display()
+            )));
+        }
+        let label = request
+            .payload
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| DEFAULT_PROJECT_ID.to_owned());
+        let project_id = request
+            .payload
+            .get("projectId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| label.clone());
+
+        let project = Project {
+            id: project_id,
+            path: path.to_string_lossy().into_owned(),
+            label,
+        };
+        self.store.register_project(&project)?;
+        Ok(serde_json::to_value(project).expect("a project is JSON"))
+    }
+
     /* ------------------------------------------------------------- queries ---- */
 
     fn query(&self, request: &Request) -> Result<Value, ServiceError> {
@@ -583,6 +632,10 @@ impl Service {
                 Ok(serde_json::to_value(info).expect("store info is JSON"))
             }
             Method::EnvironmentPing => Ok(json!({ "atMs": self.now() })),
+            Method::ProjectsList => {
+                let projects = self.store.projects()?;
+                Ok(json!({ "projects": projects }))
+            }
             other => Err(ServiceError::Unsupported(format!(
                 "{} is not carried out by this build",
                 other.as_str()

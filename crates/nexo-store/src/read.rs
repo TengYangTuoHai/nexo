@@ -11,7 +11,7 @@
 
 use crate::error::StoreError;
 use crate::rows;
-use nexo_proto::entities::{Message, Queue, Runtime, ThreadShell, WorktreeSetup};
+use nexo_proto::entities::{Message, Project, Queue, Runtime, ThreadShell, WorktreeSetup};
 use nexo_proto::events::{EventBody, ThreadEvent};
 use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
 use nexo_proto::seq::Seq;
@@ -397,6 +397,34 @@ pub fn read_setup(connection: &Connection, thread_id: &str) -> Result<Option<Wor
         [thread_id],
         rows::read_setup,
     )
+}
+
+/* ---------------------------------------------------------------- projects ---- */
+
+/// The checkout a project names, or `None` when the project has only ever been
+/// mentioned by a thread.
+pub fn read_project(connection: &Connection, project_id: &str) -> Result<Option<Project>, StoreError> {
+    rows::one(
+        connection,
+        &format!("SELECT {} FROM projects WHERE id = ?1", rows::PROJECT_COLUMNS),
+        [project_id],
+        rows::read_project,
+    )
+}
+
+/// Every project the store knows, oldest id first so the list is stable between
+/// reads.
+pub fn all_projects(connection: &Connection) -> Result<Vec<Project>, StoreError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {} FROM projects ORDER BY id",
+        rows::PROJECT_COLUMNS
+    ))?;
+    let mut rows = statement.query([])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(rows::read_project(row)?);
+    }
+    Ok(out)
 }
 
 /* ------------------------------------------------------------------ helpers ---- */

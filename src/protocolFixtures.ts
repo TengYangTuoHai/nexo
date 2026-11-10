@@ -987,6 +987,11 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "updatedAtMs": 1699999970000,
     "worktreePath": "/Users/dev/.nexo/worktrees/nexo-nsh/daemon-transport-0a1b2c3d4e5f6071"
   },
+  "project": {
+    "id": "p-1",
+    "label": "nexo-nsh",
+    "path": "/Volumes/T7-1T/dev/code/nexo-nsh"
+  },
   "transcript-page": {
     "calls": [
       {
@@ -1383,6 +1388,8 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "threads.archive",
   "threads.pin",
   "threads.messages",
+  "projects.register",
+  "projects.list",
   "workspace.probe",
   "workspace.branches",
   "workspace.createWorktree",

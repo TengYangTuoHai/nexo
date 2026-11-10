@@ -7,8 +7,8 @@
 
 use crate::error::StoreError;
 use nexo_proto::entities::{
-    Call, LatestMessage, Message, Model, Queue, QueuedPrompt, Run, RunStatus, Runtime, ThreadShell,
-    WorktreeSetup,
+    Call, LatestMessage, Message, Model, Project, Queue, QueuedPrompt, Run, RunStatus, Runtime,
+    ThreadShell, WorktreeSetup,
 };
 use nexo_proto::seq::Seq;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -105,6 +105,39 @@ fn from_json<T: DeserializeOwned>(text: Option<String>, what: &str) -> Result<T,
 }
 
 /* ------------------------------------------------------------------ threads ---- */
+
+/* ----------------------------------------------------------------- projects ---- */
+
+pub const PROJECT_COLUMNS: &str = "id, path, label";
+
+/// Records which checkout a project is.
+///
+/// This row is not written through the event log, and that is deliberate. A
+/// project is not something a client subscribes to and reconciles by sequence:
+/// the sidebar groups by `projectId`, which travels on the thread row and *is*
+/// in the log. What this table answers is a question only the daemon asks —
+/// "where does this thread's Pi process start?" — and it has to survive a daemon
+/// restart, which is why it is a row rather than something a GUI re-sends.
+pub fn write_project(connection: &Connection, project: &Project) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO projects(id, label, path, updated_at_ms) VALUES(?1, ?2, ?3, 0) \
+         ON CONFLICT(id) DO UPDATE SET label=excluded.label, path=excluded.path",
+        params![project.id, project.label, project.path],
+    )?;
+    Ok(())
+}
+
+pub fn read_project(row: &Row) -> Result<Project, StoreError> {
+    let path: Option<String> = row.get(1)?;
+    Ok(Project {
+        id: row.get(0)?,
+        // A row created by `write_thread` before anyone named its checkout. The
+        // protocol's `Project.path` is not optional, so the answer is the empty
+        // string, which every caller reads as "this project has no path yet".
+        path: path.unwrap_or_default(),
+        label: row.get(2)?,
+    })
+}
 
 pub fn write_thread(connection: &Connection, thread: &ThreadShell) -> Result<(), StoreError> {
     // The row names its project, and a thread can be seen before the project was

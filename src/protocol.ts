@@ -717,6 +717,8 @@ export type Method =
   | "threads.archive"
   | "threads.pin"
   | "threads.messages"
+  | "projects.register"
+  | "projects.list"
   | "workspace.probe"
   | "workspace.branches"
   | "workspace.createWorktree"

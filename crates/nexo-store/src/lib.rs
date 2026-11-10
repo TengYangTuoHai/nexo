@@ -38,7 +38,9 @@ pub use error::StoreError;
 pub use read::Delta;
 pub use write::{Appended, Append, Claim, Source};
 
-use nexo_proto::entities::{Message, Queue, Runtime, StoreId, StoreInfo, ThreadShell, WorktreeSetup};
+use nexo_proto::entities::{
+    Message, Project, Queue, Runtime, StoreId, StoreInfo, ThreadShell, WorktreeSetup,
+};
 use nexo_proto::events::ThreadEvent;
 use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
 use nexo_proto::seq::Seq;
@@ -246,5 +248,29 @@ impl Store {
         let thread_id = thread_id.to_owned();
         self.worker
             .call(move |conn| read::read_setup(conn, &thread_id))
+    }
+
+    /// Says which checkout a project is.
+    ///
+    /// A direct write rather than an event: the daemon is the only reader of this
+    /// row, and a client that groups threads by `projectId` already gets that
+    /// from the thread row in the log. See [`rows::write_project`].
+    pub fn register_project(&self, project: &Project) -> Result<(), StoreError> {
+        let project = project.clone();
+        self.worker
+            .call(move |conn| rows::write_project(conn, &project))
+    }
+
+    /// Every project the store knows, with the checkout path each one names.
+    pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
+        self.worker.call(read::all_projects)
+    }
+
+    /// The checkout one project names, or `None` when only a thread has ever
+    /// mentioned it.
+    pub fn project(&self, project_id: &str) -> Result<Option<Project>, StoreError> {
+        let project_id = project_id.to_owned();
+        self.worker
+            .call(move |conn| read::read_project(conn, &project_id))
     }
 }

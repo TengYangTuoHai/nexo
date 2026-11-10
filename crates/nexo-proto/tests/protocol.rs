@@ -77,6 +77,7 @@ fn parse(dir: &Path, name: &str) {
         }
         "worktree-setup-running" => check::<entities::WorktreeSetup>(value),
         "thread-shell" | "thread-shell-worktree" => check::<entities::ThreadShell>(value),
+        "project" => check::<entities::Project>(value),
         "transcript-page" | "transcript-page-empty" | "transcript-page-truncated" => {
             check::<TranscriptPage>(value)
         }

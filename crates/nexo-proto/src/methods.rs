@@ -40,6 +40,11 @@ pub enum Method {
     ThreadsArchive,
     ThreadsPin,
     ThreadsMessages,
+    /// Names the checkout a project is, so the daemon can start a thread's Pi
+    /// process there. A thread row says which project it belongs to and which
+    /// worktree of it it runs in; only the project says where the rest live.
+    ProjectsRegister,
+    ProjectsList,
     WorkspaceProbe,
     WorkspaceBranches,
     WorkspaceCreateWorktree,
@@ -52,7 +57,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 33] = [
+pub const METHODS: [Method; 35] = [
     Method::PiSend,
     Method::PiSteer,
     Method::PiFollowUp,
@@ -77,6 +82,8 @@ pub const METHODS: [Method; 33] = [
     Method::ThreadsArchive,
     Method::ThreadsPin,
     Method::ThreadsMessages,
+    Method::ProjectsRegister,
+    Method::ProjectsList,
     Method::WorkspaceProbe,
     Method::WorkspaceBranches,
     Method::WorkspaceCreateWorktree,
@@ -116,6 +123,8 @@ impl Method {
             Method::ThreadsArchive => "threads.archive",
             Method::ThreadsPin => "threads.pin",
             Method::ThreadsMessages => "threads.messages",
+            Method::ProjectsRegister => "projects.register",
+            Method::ProjectsList => "projects.list",
             Method::WorkspaceProbe => "workspace.probe",
             Method::WorkspaceBranches => "workspace.branches",
             Method::WorkspaceCreateWorktree => "workspace.createWorktree",
@@ -138,6 +147,7 @@ impl Method {
                 | Method::PiAvailableModels
                 | Method::PiAvailableThinkingLevels
                 | Method::PiGetMessages
+                | Method::ProjectsList
                 | Method::WorkspaceProbe
                 | Method::WorkspaceBranches
                 | Method::EnvironmentInfo
@@ -238,7 +248,7 @@ mod tests {
             assert!(
                 matches!(
                     namespace,
-                    "pi" | "threads" | "workspace" | "subscribe" | "environment"
+                    "pi" | "threads" | "projects" | "workspace" | "subscribe" | "environment"
                 ),
                 "unexpected namespace in {name}"
             );
