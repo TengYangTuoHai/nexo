@@ -162,10 +162,21 @@ impl Service {
             Method::ThreadsRename => self.threads_rename(request),
             Method::ThreadsSettle => self.threads_local(request, LocalChange::Settle),
             Method::ThreadsUnsettle => self.threads_local(request, LocalChange::Unsettle),
-            Method::ThreadsArchive => Err(ServiceError::Unsupported(
-                "threads.archive is in the method table but no thread row can hold an archived \
-                 state yet; the protocol needs a field for it before this build can carry it out"
-                    .to_owned(),
+            // Kept in the table on purpose: the action is decided, the row to hold
+            // it is not. The message is what a GUI should show, so it reads as
+            // "not yet" rather than as a schema complaint; the reason goes in
+            // `details` for whoever reads the log.
+            Method::ThreadsArchive => Err(ServiceError::Refused(
+                Error::new(
+                    ErrorCode::UnsupportedCapability,
+                    "archiving a thread is not implemented yet",
+                    Retry::Never,
+                )
+                .with_details(json!({
+                    "method": "threads.archive",
+                    "reason": "ThreadShell has no archived field; the protocol needs one \
+                               before this can be carried out",
+                })),
             )),
             Method::WorkspaceCreateWorktree => self.workspace_create_worktree(request),
             Method::WorkspaceRemoveWorktree => self.workspace_remove_worktree(request),

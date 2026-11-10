@@ -692,3 +692,42 @@ fn a_worktree_is_prepared_recorded_and_only_then_sent_to() {
     assert_eq!(shell.worktree_path.as_deref(), Some(worktree.as_str()));
     assert_eq!(shell.branch.as_deref(), Some("feature/separate"));
 }
+
+#[test]
+fn a_method_this_build_does_not_carry_out_says_so_in_words_a_user_can_read() {
+    // `threads.archive` stays in the method table while the row to hold it is
+    // undecided, so the answer has to be a message a GUI can show as it stands —
+    // not a schema complaint the user would have to decode.
+    let harness = Harness::new("archive-unsupported");
+
+    let response = harness.request(
+        "cmd-archive",
+        Method::ThreadsArchive,
+        json!({ "threadId": "t-1" }),
+    );
+    assert!(!response.ok, "{response:?}");
+    let error = response.error.expect("an error");
+    assert_eq!(
+        error.code,
+        nexo_proto::error::ErrorCode::UnsupportedCapability
+    );
+    assert_eq!(error.retry, nexo_proto::error::Retry::Never);
+    assert!(
+        error.message.contains("not implemented"),
+        "{}",
+        error.message
+    );
+    for internal in ["ThreadShell", "protocol", "field"] {
+        assert!(
+            !error.message.contains(internal),
+            "the shown message must not be an internal note: {}",
+            error.message
+        );
+    }
+    let details = error.details.expect("the reason belongs in details");
+    assert_eq!(details["method"], "threads.archive");
+    assert!(details["reason"].as_str().expect("a reason").contains("archived"));
+
+    // Refusing is not an action: nothing was recorded to retry.
+    assert_eq!(harness.asked().len(), 0);
+}

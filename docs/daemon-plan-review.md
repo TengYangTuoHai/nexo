@@ -444,9 +444,9 @@ ingest 一跑就炸，store 的单 body 测试测不出来。改成 **`source_re
   起来的路径是错误，不静默换**；`pi` 找到了但它的 shebang 解释器找不到是另一个错误码
   （`InterpreterMissing`），因为"缺 Pi"和"缺 Node"用户能做的事不一样。PATH 是每次 spawn 传的快照，
   多线程 daemon 不 `set_var`。
-- **`threads.archive` 现在返回 `UNSUPPORTED_CAPABILITY`**：方法表里有它，但 `ThreadShell` 没有能
-  表达归档的字段。这是 T2 冻结时留的洞——要么补协议字段，要么把方法从表里去掉，不该由实现层
-  偷偷发明字段。**留给 T5 前决定。**
+- **`threads.archive` 返回 `UNSUPPORTED_CAPABILITY`**：方法表里有它，但 `ThreadShell` 没有能
+  表达归档的字段，实现层不该偷偷发明字段。已定：方法**留着**，daemon 回一句用户能直接看的
+  “还没实现”，原因放 `details`。形状与待办见 §8。
 
 **验证**：`cargo test --workspace` 193 个测试全绿（core 46+14+26+16、proto 38+5、store 3+31、
 service 14）；`cargo clippy --workspace --all-targets` 0 warning；
@@ -546,8 +546,9 @@ GUI 一行未改，因此没有新截图。
 **没做/留给后面**：
 
 - GUI 侧还没连：`src/daemonClient.ts`、`nsh.json` 的 `capabilities.network.hosts`、T6 的投影替换。
-- `threads.archive` 仍未决：协议没有归档字段，service 现在返回 `UNSUPPORTED_CAPABILITY`。要么补协议
-  字段并重生成 TS，要么把方法从表里去掉；**T6 前必须定**，因为 GUI 的归档按钮要落到其中一边。
+- `threads.archive` 已定不删（见 §8）：方法留在表里，daemon 回 `UNSUPPORTED_CAPABILITY` +
+  “archiving a thread is not implemented yet”（`retry: never`，原因在 `details`）。T6 的 GUI 要把这个
+  错误码显示成“功能还没实现”，而不是通用失败提示。
 - 吞吐与 fsync 攒批仍未测：store 还是每条 append 一个事务，T7 的性能验收前需要决定攒批策略。
 - `nsh package --target web` 在这台机器上跑不起来：nsh 自己的 web runtime 要用 `llvm-ar` 编 zstd-sys，
   环境里没这个工具。与本次改动无关（web 依赖图里没有我们的 crate，native-only 依赖已按 cfg 隔离，
@@ -628,3 +629,43 @@ T0–T7 完成后才算“本机 daemon 可发布”，对应修订后的 S1+必
 未运行 `cargo check`、`nsh check/test`、性能测试、打包或 UI 截图；未执行 daemon 生命周期实验、远端安装或真实网络验证。本次没有运行时代码/UI 改动，上述项目已写入后续任务验收，不能视为已经通过。
 
 T0 已按本指引单独执行：生命周期、单实例、跨 GUI 存活、移动 bundle、签名顺序都做了真实验证，`nsh test` 的失败集与改动前一致（19 项：18 条需要 `--target` 的截图测试，1 条驱动真实 Pi 的用例）。结果、复现命令和仍未验证的项见 [daemon-bootstrap.md](daemon-bootstrap.md)。T1（提取 core）也已执行，结论写在上面 T1 小节。
+
+## 8. 暂缓实现的功能（形状已定，等排期）
+
+### threads.archive —— 归档 thread
+
+**当前行为（已实现的部分）**：方法留在协议表里，`nexo-service` 不执行它，回
+`UNSUPPORTED_CAPABILITY` + `message: "archiving a thread is not implemented yet"` +
+`retry: never`，内部原因放 `details.reason`。GUI 拿到后直接显示这句话即可，不要包装成通用失败。
+钉住这个行为的是 `crates/nexo-service/tests/commands.rs` 里的
+`a_method_this_build_does_not_carry_out_says_so_in_words_a_user_can_read`——它同时断言
+message 里不出现 `ThreadShell` / `protocol` / `field` 这类内部词。
+
+**为什么先留着不删**：动作本身是想要的（"眼不见但留档"），缺的只是承载它的字段。删掉方法会让
+以后加回来变成"新增方法"，而保留它 + 一个可选字段是兼容演进。
+
+**实现时要动的地方**（按依赖顺序）：
+
+1. `ThreadShell.archived_at_ms: Option<i64>`（`#[ts(type = "number | null")]`）。**不要**做成
+   `ThreadStatus::Archived` 变体——未知枚举变体必须拒，那是不兼容变更；可选时间戳是兼容的。
+2. `crates/nexo-proto`：加字段 + `threads.unarchive` 方法 + fixtures，然后
+   `cargo run -q -p nexo-proto --bin nexo-protocol-types` 重生成 `src/protocol.ts` /
+   `src/protocolFixtures.ts` / `crates/nexo-proto/fixtures/**`，并同步 `src/protocolCheck.ts` 的字段表。
+3. `welcome.capabilities` 加 `threadArchive`，让旧客户端能提前知道对端有没有这个能力（现在已广告
+   `snapshot/resume/coalesce/commandReceipts/pagedTranscript`）。
+4. `nexo-store`：`threads` 加列；`threads_order` 索引要不要把 archived 排到最后，取决于第 6 条。
+5. `nexo-core::projection`：archive/unarchive 规则，产出整实体 `EventBody::ThreadUpsert`。
+6. **列表语义（最难的一条，先定再写）**：`threads.list` 与 shell snapshot 返回的都是**页**
+   （`MAX_PAGE_ITEMS = 200` / 6 MiB + `next_cursor`），GUI 不会自动拿到全部 shell。归档行若不在查询侧
+   过滤掉，就会占满侧栏第一页。所以要么给 `PageRequest{cursor, limit, max_bytes}` 加 include/filter
+   （这会改 T2 冻结的类型），要么把 archived 排到排序末尾并让 GUI 翻页时停下。
+7. **与现有规则的交叉（产品决定，别在实现时顺手发明）**：
+   - auto-settle（`AUTO_SETTLE_AFTER_DAYS`）要不要跳过已归档的？
+   - prompt 发进 archived thread 要不要自动 un-archive？（settle 是会自动取消的）
+   - pinned 的 thread 能不能 archive？要不要先 un-pin 或明确拒绝？
+   - 已定：archive **不删 worktree**（§4）。那它的 runtime 留不留、Pi 进程要不要停？
+   - 归档 thread 的历史要不要仍可 `threads.messages` 读取？（默认应是可读）
+
+**触发条件**：产品上真出现"归档"这个动作时。它不解决侧栏现在的真实缺口——settled shelf 现在
+`SETTLED_SHELF_LIMIT = 25`，超出只显示 "N older settled threads" 且无法翻页；那是 T6 要接的
+`next_cursor`，跟归档是两件事，别混着做。
