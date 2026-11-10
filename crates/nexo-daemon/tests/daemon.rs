@@ -990,3 +990,36 @@ fn one_connection_cannot_open_subscriptions_without_limit() {
     assert_eq!(saw_close, Some(1008), "policy violation, said plainly");
     harness.shutdown();
 }
+
+/* ------------------------------------------------------- the lock guard ---- */
+
+#[test]
+fn a_daemon_whose_lock_file_was_replaced_stops_itself() {
+    // "I deleted the state directory to start over" is the case: flock guards an
+    // open file, not a name, so without the guard the old daemon keeps running on
+    // an unlinked inode while a new one takes the fresh lock — and both write the
+    // same store.
+    let harness = Harness::new("lock-taken");
+    let lock = harness.state_dir().join("daemon.lock");
+    std::fs::remove_file(&lock).expect("remove the lock file");
+
+    let noticed = nexo_core::testkit::wait_until(|| harness.daemon.is_stopping(), Duration::from_millis(5_000));
+    assert!(
+        noticed,
+        "the daemon must notice its lock is gone within a few checks"
+    );
+
+    // A successor can now take the directory, and the old daemon must not clear
+    // the descriptor that is no longer its own.
+    let second = serve::start(Config::new(harness.state_dir())).expect("the successor starts");
+    let descriptor = nexo_daemon::instance::read_descriptor(harness.state_dir())
+        .expect("a descriptor");
+    assert_eq!(
+        descriptor["daemonInstanceId"].as_str().expect("an id"),
+        second.instance_id,
+        "the live descriptor names the successor"
+    );
+
+    second.shutdown();
+    harness.shutdown();
+}

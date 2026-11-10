@@ -98,15 +98,25 @@ pub struct Daemon {
     pub hub: Arc<Hub>,
     stopping: Arc<AtomicBool>,
     accept: JoinHandle<()>,
-    _lock: std::fs::File,
+    /// Held so the lock outlives `start`; the guard thread watches it.
+    _lock: Arc<std::fs::File>,
+    lock_guard: JoinHandle<()>,
     state_dir: PathBuf,
 }
 
 impl Daemon {
     /// Stops the daemon: no more connections, every Pi process gone, descriptor
     /// removed, lock released.
+    /// Whether this daemon has decided to stop on its own — the lock guard's way
+    /// of telling the process that its single-instance guarantee is gone.
+    #[must_use]
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
     pub fn shutdown(self) {
         self.stopping.store(true, Ordering::SeqCst);
+        let _ = self.lock_guard.join();
         // The accept loop blocks in `accept`; a connection is what wakes it, and
         // the loop closes that connection without handling it.
         let _ = TcpStream::connect(self.endpoint);
@@ -123,9 +133,11 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
 
     // The lock first: everything after this point assumes this process is the
     // only one writing to the state directory.
-    let lock = instance::acquire_lock(&state_dir)
-        .map_err(StartError::Io)?
-        .ok_or(StartError::AlreadyRunning)?;
+    let lock = Arc::new(
+        instance::acquire_lock(&state_dir)
+            .map_err(StartError::Io)?
+            .ok_or(StartError::AlreadyRunning)?,
+    );
 
     let store = Arc::new(
         Store::open(&Service::store_options(&state_dir))
@@ -209,10 +221,49 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
         store,
         service,
         hub,
-        stopping,
+        stopping: Arc::clone(&stopping),
         accept,
-        _lock: lock,
+        _lock: Arc::clone(&lock),
+        lock_guard: spawn_lock_guard(
+            Arc::clone(&lock),
+            state_dir.clone(),
+            endpoint,
+            Arc::clone(&stopping),
+        ),
         state_dir,
+    })
+}
+
+/// How often the running daemon re-checks that its lock still means what it says.
+///
+/// `flock` guards an open file, not a name. Delete the state directory and a
+/// second daemon opens a new `daemon.lock`, flocks it successfully, and this one
+/// keeps running on an unlinked inode — both then write the same store. Nothing
+/// else in the process notices, so this thread compares the inode behind the name
+/// with the inode behind our descriptor and stops the daemon when they part.
+/// Half a second is short enough that the overlap window is smaller than the time
+/// it takes a GUI to reconnect, and cheap enough to run forever.
+const LOCK_CHECK: Duration = Duration::from_millis(500);
+
+fn spawn_lock_guard(
+    lock: Arc<std::fs::File>,
+    state_dir: PathBuf,
+    endpoint: std::net::SocketAddr,
+    stopping: Arc<AtomicBool>,
+) -> JoinHandle<()> {
+    thread::spawn(move || loop {
+        thread::sleep(LOCK_CHECK);
+        if stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        if instance::lock_is_current(&lock, &state_dir) {
+            continue;
+        }
+        log("the instance lock no longer names this process; stopping so one daemon owns the store");
+        stopping.store(true, Ordering::SeqCst);
+        // Same wake-up as `shutdown`: the accept loop is parked in `accept`.
+        let _ = TcpStream::connect(endpoint);
+        return;
     })
 }
 

@@ -73,11 +73,12 @@ fn run(state_dir: &Path, pi_binary: Option<&str>) -> ! {
 
     // A signal handler cannot unwind or clean up, so it only raises the flag and
     // this loop does the shutdown: Pi processes stopped, descriptor removed, lock
-    // released.
-    while !TERMINATING.load(Ordering::SeqCst) {
+    // released. The daemon can also decide to stop by itself — the lock guard does
+    // that when the state directory stops naming this instance.
+    while !TERMINATING.load(Ordering::SeqCst) && !daemon.is_stopping() {
         thread::sleep(Duration::from_millis(50));
     }
-    serve::log("signalled; shutting down");
+    serve::log(if daemon.is_stopping() { "shutting down" } else { "signalled; shutting down" });
     daemon.shutdown();
     serve::log("stopped");
     out(json!({ "ok": true, "stopped": true }))

@@ -594,12 +594,18 @@ denied unless listed”）。app 用 `Clipboard`，所以必须同时写 `"clipb
 7. **GUI 被 kill**：daemon 存活，下一个客户端连上同一个实例（pid 不变）。被 kill 时没有 close 帧，
    daemon 靠 EOF/keepalive 结束那条 session，正常结束不记日志。
 
-**发现的隐患（T7 前要处理，不在 T6 范围）**：
+**发现的隐患（已修）**：
 
 - **删掉状态目录会让单实例保证失效**。flock 锁的是 inode：目录被删后新 daemon 打开新文件、拿到
   新锁，旧 daemon 仍持着已删除 inode 的锁继续跑。实测留下 6 个同时活着的 daemon（同一个
   `--state-dir`、PPID 1），而它们写的是同一个 `store.db`。用户“删 `~/.nexo` 重来”就会踩到。
-  建议：daemon 周期性 `stat` 锁路径并与自己 fd 的 inode 比对，不一致就退出或停止接新连接。
+  现在 daemon 有一条守卫线程：每 500 ms 用 `fstat`/`stat` 比对锁 fd 的 inode 与锁路径的 inode，
+  对不上就记录一行并走正常 shutdown（停 Pi、退出）。`clear_descriptor` 本来就先比对
+  `daemonInstanceId`，所以旧 daemon 不会误删后继者的 descriptor。测试：`instance` 三条（在位 /
+  消失 / 被换）+ 集成一条 `a_daemon_whose_lock_file_was_replaced_stops_itself`（旧实例自己停、
+  后继能接手、descriptor 归后继）。真二进制复现过：删目录 → 旧实例 1.5 s 内日志
+  `the instance lock no longer names this process; stopping so one daemon owns the store` 并退出，
+  新实例起来后只有一个 daemon。
 
 **自己踩的坑（记下来免得再犯）**：`open()` 里先 `await welcome` 再起读循环是死锁——welcome 帧要
 靠读循环送达。第一次跑时 5 个用例全挂在 `the JS function was not called (JS stopped)`，就是这个。

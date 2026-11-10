@@ -52,6 +52,35 @@ pub fn acquire_lock(state_dir: &Path) -> std::io::Result<Option<File>> {
     Ok((held == 0).then_some(file))
 }
 
+/// Whether the lock we hold still describes the file at that name.
+///
+/// `flock` guards an open file, not a name. If the state directory is deleted and
+/// recreated, a second daemon opens a new file, flocks it successfully, and the
+/// first daemon's lock — still held on an unlinked inode — stops meaning
+/// anything: both then write to the same store. That is not hypothetical, it is
+/// what "I deleted ~/.nexo to start over" does. Comparing the inode behind the
+/// name with the inode behind our descriptor is the only way to notice.
+#[must_use]
+pub fn lock_is_current(held: &File, state_dir: &Path) -> bool {
+    let path = state_dir.join(LOCK_FILE);
+    let Ok(c_path) = std::ffi::CString::new(path.to_string_lossy().as_bytes()) else {
+        return false;
+    };
+    // `stat` structures carry padding and OS-specific fields; zero them and let
+    // the call fill what it knows.
+    let mut ours: libc::stat = unsafe { std::mem::zeroed() };
+    let mut on_disk: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(held.as_raw_fd(), &mut ours) } != 0 {
+        // Our own descriptor is gone: nothing about this lock can be trusted.
+        return false;
+    }
+    if unsafe { libc::stat(c_path.as_ptr(), &mut on_disk) } != 0 {
+        // The name is gone, so the next daemon to ask will get a fresh lock.
+        return false;
+    }
+    on_disk.st_ino == ours.st_ino && on_disk.st_dev == ours.st_dev
+}
+
 /// Reads the token, minting one the first time. A token that survives a restart
 /// means a GUI that already knows it does not have to be re-authorised.
 pub fn ensure_token(state_dir: &Path) -> std::io::Result<String> {
@@ -165,6 +194,43 @@ mod tests {
         assert!(acquire_lock(dir.path()).expect("lock").is_none());
         drop(held);
         assert!(acquire_lock(dir.path()).expect("lock").is_some());
+    }
+
+    #[test]
+    fn a_lock_in_place_still_describes_its_own_file() {
+        let dir = TempDir::new("lock-current");
+        prepare_state_dir(dir.path()).expect("state dir");
+        let held = acquire_lock(dir.path()).expect("lock").expect("first holder");
+        assert!(lock_is_current(&held, dir.path()));
+    }
+
+    #[test]
+    fn a_lock_file_that_vanished_is_noticeable() {
+        let dir = TempDir::new("lock-gone");
+        prepare_state_dir(dir.path()).expect("state dir");
+        let held = acquire_lock(dir.path()).expect("lock").expect("first holder");
+        fs::remove_file(dir.path().join(LOCK_FILE)).expect("remove");
+        assert!(
+            !lock_is_current(&held, dir.path()),
+            "a lock whose name is gone cannot keep a second daemon out"
+        );
+    }
+
+    #[test]
+    fn a_lock_file_that_was_replaced_is_noticeable() {
+        // The dangerous case: the name exists again, so an existence check would
+        // say "still ours" while a second daemon holds a different inode. This is
+        // what "I deleted ~/.nexo to start over" does to a running daemon.
+        let dir = TempDir::new("lock-replaced");
+        prepare_state_dir(dir.path()).expect("state dir");
+        let held = acquire_lock(dir.path()).expect("lock").expect("first holder");
+        fs::remove_file(dir.path().join(LOCK_FILE)).expect("remove");
+        let replacement = acquire_lock(dir.path()).expect("lock").expect("second holder");
+        assert!(!lock_is_current(&held, dir.path()), "the old holder must notice");
+        assert!(
+            lock_is_current(&replacement, dir.path()),
+            "the new holder is the current one"
+        );
     }
 
     #[test]
