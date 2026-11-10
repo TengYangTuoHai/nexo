@@ -611,6 +611,60 @@ fn a_result_that_arrives_after_the_message_still_lands_on_the_call() {
 }
 
 #[test]
+fn a_tool_start_after_its_message_leaves_the_call_on_that_row() {
+    // Pi 1.5.0's real order for a turn that only calls a tool: the assistant row
+    // is published first, and `tool_execution_start` / `_end` follow it. The call
+    // belongs to the row that asked for it, so the start must not re-home it onto
+    // a draft opened afterwards — and must not open one, because a draft that
+    // holds nothing else is dropped when the turn ends, and dropping a row takes
+    // its calls with it. That is how a finished call vanished from the transcript.
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "Listing"}}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "toolUse", "content": [
+            {"type": "text", "text": "Listing"},
+            {"type": "toolCall", "id": "c-1", "name": "bash", "arguments": {"command": "ls"}},
+        ]}}),
+    );
+
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_start", "toolCallId": "c-1", "toolName": "bash", "args": {"command": "ls"}}),
+    );
+    assert!(
+        events.is_empty(),
+        "a call already on a row opens no second draft for it"
+    );
+
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_end", "toolCallId": "c-1", "isError": false, "result": {"content": [{"type": "text", "text": "App.tsx\n"}]}}),
+    );
+    let events = fold(&mut projector, &mut clock, json!({"type": "agent_settled"}));
+    assert!(
+        !events.iter().any(|event| matches!(event, EventBody::MessageRemove { .. })),
+        "the turn published its row, so settling has no draft to drop"
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.messages.len(), 1, "the turn is one assistant row");
+    assert_eq!(state.calls.len(), 1);
+    assert_eq!(state.calls[0].state, CallState::Done);
+    assert_eq!(state.calls[0].output.as_deref(), Some("App.tsx\n"));
+    assert_eq!(state.calls[0].message_id, state.messages[0].id);
+}
+
+#[test]
 fn a_tool_result_message_updates_the_call_rather_than_the_transcript() {
     let mut projector = Projector::new();
     let mut clock = open_two(&mut projector);

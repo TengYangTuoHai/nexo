@@ -1282,6 +1282,16 @@ fn apply_tool_start(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<
         .filter(|args| args.is_object())
         .cloned();
 
+    // Pi announces the call twice: in the assistant row that asked for it, and as
+    // the tool starts. Whichever came first owns the call, and the row it names
+    // owns it too. A call already on a row therefore adds nothing here — and must
+    // not open a draft of its own, because a draft that ends up holding nothing
+    // else is dropped when the turn ends, and dropping a row takes its calls with
+    // it. That is how a finished call disappeared from the transcript.
+    if find_call(state, &id).is_some() {
+        return Vec::new();
+    }
+
     let message_id = draft(state, at_ms).id.clone();
     let call = Call {
         id: id.clone(),
@@ -1334,32 +1344,20 @@ fn update_call(
     if call_id.is_empty() {
         return Vec::new();
     }
-    let message_id = state
-        .live
-        .draft
-        .as_ref()
-        .map(|draft| draft.id.clone())
-        .or_else(|| {
-            state
-                .calls
-                .iter()
-                .find(|call| call.id == call_id)
-                .map(|call| call.message_id.clone())
-        })
-        .unwrap_or_default();
-
     let existing = find_call(state, call_id);
+    // The row that asked for the call keeps it. A draft opened afterwards is not
+    // that row, and moving the call onto it would leave the published row without
+    // the work it did — and the draft, if it holds nothing else, is dropped.
+    let message_id = existing
+        .as_ref()
+        .map(|call| call.message_id.clone())
+        .filter(|id| !id.is_empty())
+        .or_else(|| state.live.draft.as_ref().map(|draft| draft.id.clone()))
+        .unwrap_or_default();
     let call = Call {
         id: call_id.to_owned(),
         thread_id: state.shell.id.clone(),
-        message_id: if message_id.is_empty() {
-            existing
-                .as_ref()
-                .map(|call| call.message_id.clone())
-                .unwrap_or_default()
-        } else {
-            message_id
-        },
+        message_id,
         name: existing
             .as_ref()
             .map(|call| call.name.clone())
