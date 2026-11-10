@@ -4,7 +4,7 @@ import { expect, open, test } from "nsh/test";
  * T3 Code `ChatHeader` alignment. Run with
  * `nsh test topbar-ui.test.tsx --target macos --display 2`. */
 async function launch() {
-  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820 });
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820, network: "live" });
   await app.waitFor("id:composer-input");
   await app.wait(900);
   return app;
@@ -19,16 +19,22 @@ async function launchWithThread() {
 }
 
 test("the breadcrumb and its chevron", async () => {
-  const app = await launch();
+  /* A thread of its own: one daemon serves every window, and a window opens on the
+   * thread the daemon lists first, so the header has to be read over a thread this
+   * test started. The lane with no thread at all is what a daemon with no threads
+   * opens on, and there is no way to ask for it once any thread exists. */
+  const app = await launchWithThread();
+
   /* T3 Code's header is the thread's breadcrumb: the project, then the thread. */
   expect(app.shows("id:header-project")).toBe(true);
   expect(app.shows("id:thread-title")).toBe(true);
   await app.screenshot("shots/tb-1-header.png");
 
-  /* A draft has no thread to act on, so its title carries no chevron. */
+  /* The title's chevron is the way into the thread's menu, and it waits for the
+   * pointer. Opening that menu is the next test's subject. */
   await app.hover("id:thread-title");
   await app.wait(200);
-  expect(app.shows("id:thread-title-menu")).toBe(false);
+  expect(app.shows("id:thread-title-menu")).toBe(true);
   await app.screenshot("shots/tb-2-hover.png");
 });
 

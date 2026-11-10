@@ -6,7 +6,7 @@ import { expect, open, test } from "nsh/test";
  *
  * Run with `nsh test model-ui.test.tsx --target macos --display 2`. */
 async function launch() {
-  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820 });
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820, network: "live" });
   await app.waitFor("id:composer-input");
   /* Pi names its model in a `get_state` answer, so the trigger needs a moment
    * before it has a model to show. */

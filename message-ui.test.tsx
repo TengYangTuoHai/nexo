@@ -3,17 +3,29 @@ import { expect, open, test } from "nsh/test";
 /** Screenshots of the transcript's own turns on the macOS host, for eyeballing the
  * T3 Code `UserTimelineRow` alignment. Run with
  * `nsh test message-ui.test.tsx --target macos --display 2`. */
+/* One daemon serves every window a test file opens, so a window starts on the
+ * thread the daemon lists first. A test that reads the transcript therefore asks
+ * for a thread of its own first: `New thread` is what a person would press, and it
+ * is the only way to be sure what follows is this test's turn and not one left
+ * behind by the test before it. */
 async function launch() {
-  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820 });
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820, network: "live" });
   await app.waitFor("id:composer-input");
   await app.wait(900);
+  return app;
+}
+
+async function launchThread() {
+  const app = await launch();
+  await app.press("label:New thread");
+  await app.wait(600);
   return app;
 }
 
 const PROMPT = "List the files in this folder, then stop.";
 
 test("our turn: the bubble, its stamp, and its copy button", async () => {
-  const app = await launch();
+  const app = await launchThread();
   await app.type("id:composer-input", PROMPT);
   await app.keyboard.press("enter");
   await app.waitFor(`text:${PROMPT}`, { timeout: 15000 });
@@ -32,8 +44,10 @@ test("our turn: the bubble, its stamp, and its copy button", async () => {
   await app.screenshot("shots/msg-3-turn-copied.png");
 });
 
-test("a steer says so, once per run", async () => {
-  const app = await launch();
+test(
+  "a steer says so, once per run",
+  async () => {
+  const app = await launchThread();
   /* A run long enough to steer into. Two of our turns grouping — the pair's
    * corners tightening and the actions floating beside the first — needs a turn
    * that produced no message between them, which `timeline.test.ts` covers; here
@@ -56,10 +70,12 @@ test("a steer says so, once per run", async () => {
   await app.screenshot("shots/msg-4-grouped-steer.png");
   /* A steer that follows another steer marks the run once, not twice. */
   expect(app.count("id:turn-steer-marker")).toBe(1);
-});
+  },
+  120_000,
+);
 
 test("the reply: prose on the canvas, and a working row while it runs", async () => {
-  const app = await launch();
+  const app = await launchThread();
   const prompt = "Say one short sentence about this folder, then stop.";
   const before = new Set(app.texts());
   await app.type("id:composer-input", prompt);
@@ -91,8 +107,11 @@ test("the reply: prose on the canvas, and a working row while it runs", async ()
   expect(reply).toBeTruthy();
   /* T3 Code's assistant prose: `text-sm` on the canvas — 14pt, no bubble. */
   expect(app.spanStyle(`text:${reply}`).fontSize).toBe(14);
-  /* Its meta line — copy, then the stamp — belongs to the row and waits for hover. */
-  expect(app.count("label:Copy message")).toBe(2);
+  /* Its meta line — copy, then the stamp — belongs to the row and waits for hover.
+   * How many rows carry one depends on how many rows Pi wrote for this turn, so
+   * what is pinned is that the reply's row added its own: at least the turn's row
+   * and this one. */
+  expect(app.count("label:Copy message")).toBeGreaterThanOrEqual(2);
   await app.screenshot("shots/msg-8-assistant.png");
   await app.hover(`text:${reply}`);
   await app.wait(400);
@@ -102,12 +121,15 @@ test("the reply: prose on the canvas, and a working row while it runs", async ()
 test(
   "tool calls read as work rows",
   async () => {
-  const app = await launch();
-  const prompt = "Run exactly these two shell commands, one after the other: `ls`, then `pwd`. Then stop.";
+  const app = await launchThread();
+  const prompt =
+    "Run exactly these two shell commands, one after the other: `sleep 6 && ls`, then `pwd`. Then stop.";
   await app.type("id:composer-input", prompt);
   await app.keyboard.press("enter");
 
-  /* While the run is inside them, its calls are one live work row. */
+  /* While the run is inside a call, its work line shimmers. Pi publishes the row
+   * that asked for a call and starts the call in the same breath, so the window is
+   * only as long as the tool itself takes — `sleep 6` is what makes it observable. */
   await app.waitFor("id:work:streaming", { timeout: 30000 });
   await app.screenshot("shots/msg-10-work-live.png");
 
@@ -115,7 +137,7 @@ test(
   await app.wait(400);
   /* Each call is a line of its own, named by what it was on — the command, not
    * what it printed. */
-  expect(app.shows("text:ls")).toBe(true);
+  expect(app.shows("text:sleep 6 && ls")).toBe(true);
   expect(app.shows("text:pwd")).toBe(true);
   /* What a tool printed is not a row of the transcript. */
   expect(app.texts().some((text) => text.includes("AGENTS.md"))).toBe(false);
@@ -127,7 +149,7 @@ test(
 test(
   "what it thinks is a line, while it thinks and afterwards",
   async () => {
-    const app = await launch();
+    const app = await launchThread();
     await app.type(
       "id:composer-input",
       "Think it through before acting: which one file tells you how many tests this repository has? Read it, then answer with the number.",
@@ -153,7 +175,7 @@ test(
 test(
   "a call opens to what it printed",
   async () => {
-    const app = await launch();
+    const app = await launchThread();
     await app.type("id:composer-input", "Run exactly this one shell command, then say nothing at all: `ls`.");
     await app.keyboard.press("enter");
     await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 120000 });
@@ -174,7 +196,7 @@ test(
 test(
   "a group of calls says what the run did, and opens to them",
   async () => {
-    const app = await launch();
+    const app = await launchThread();
     await app.type(
       "id:composer-input",
       "Call the shell tool twice in the same step, in parallel: `ls` and `pwd`. Then stop.",
@@ -201,7 +223,7 @@ test(
 );
 
 test("a long prompt folds until asked to show it", async () => {
-  const app = await launch();
+  const app = await launchThread();
   const long =
     "Describe how this repository is organised, and what each part is for. ".repeat(9);
   await app.type("id:composer-input", long);

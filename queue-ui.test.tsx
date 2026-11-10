@@ -3,14 +3,18 @@ import { expect, open, test } from "nsh/test";
 /** Screenshots of Pi's queue inside the composer area, on the macOS host.
  * Run with `nsh test queue-ui.test.tsx --target macos --display 2`. */
 async function launch() {
-  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820 });
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820, network: "live" });
   await app.waitFor("id:composer-input");
   await app.wait(900);
   return app;
 }
 
 test("the queue between the transcript and the composer", async () => {
+  /* A thread of its own: one daemon serves every window, so the rows this test
+   * addresses by position have to be its own queue and nobody else's. */
   const app = await launch();
+  await app.press("label:New thread");
+  await app.wait(600);
   /* Six tool calls, so the run is still going while the queue is worked on. */
   await app.type(
     "id:composer-input",

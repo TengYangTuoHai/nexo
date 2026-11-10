@@ -3,7 +3,7 @@ import { expect, open, test } from "nsh/test";
 /** Screenshots of the composer on the macOS host, for eyeballing the T3 Code
  * alignment. Run with `nsh test composer-ui.test.tsx --target macos --display 2`. */
 async function launch() {
-  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820 });
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820, network: "live" });
   await app.waitFor("id:composer-input");
   await app.wait(900);
   return app;
