@@ -23,6 +23,7 @@ import type {
   Dialog,
   Message,
   PromptIntent as ProtocolPromptIntent,
+  Queue,
   Runtime,
   Snapshot,
   ThreadEvent,
@@ -38,6 +39,8 @@ import type {
 } from "./threads";
 import type { SetupSnapshot } from "./workspace";
 import { setupSnapshotFromProtocol } from "./workspace";
+import type { QueuedPrompt } from "./composerQueue";
+import { queueSnapshot } from "./composerQueue";
 import {
   activeFrom,
   isSettled,
@@ -63,6 +66,10 @@ type Row = {
   /** The worktree setup this thread has in flight, or the last one it finished.
    * `null` means the thread never asked for a checkout, which is an answer. */
   setup: WorktreeSetup | null;
+  /** Pi's two queues for this thread, as the daemon mirrors them. `null` means the
+   * thread's process has reported no queue, which is an empty queue rather than an
+   * unknown one — Pi sends both lists in full whenever either changes. */
+  queue: Queue | null;
 };
 
 const rows = new Map<string, Row>();
@@ -249,6 +256,7 @@ function rowFor(threadId: string): Row {
       messages: [],
       waitingCalls: new Map(),
       setup: null,
+      queue: null,
     };
     rows.set(threadId, row);
     order.push(threadId);
@@ -341,8 +349,11 @@ export function applySnapshot(snapshot: Snapshot): void {
     // it may be holding: `null` means the process is waiting on nothing.
     row.runtime = snapshot.runtime;
     // A thread snapshot answers the setup question too: `null` is "this thread
-    // has never made a checkout", not "no opinion".
+    // has never made a checkout", not "no opinion". The queue is answered the same
+    // way, and a snapshot that carries none is a thread whose process has queued
+    // nothing.
     row.setup = snapshot.setup;
+    row.queue = snapshot.queue;
     if (snapshot.transcript) {
       row.messages = [];
       row.waitingCalls.clear();
@@ -421,6 +432,10 @@ export function applyEvent(event: ThreadEvent): void {
       rowFor(body.runtime.threadId).runtime = body.runtime;
       break;
     case "queueReplace":
+      // Pi reports both queues in full, so the newest one replaces the mirror;
+      // there is no per-item add/remove to apply.
+      rowFor(body.queue.threadId).queue = body.queue;
+      break;
     case "interrupted":
     case "bridgeError":
       // Read by the parts of the UI that show a queue, not by a sidebar row. T6c
@@ -471,6 +486,30 @@ export function projectedSetup(id: string): SetupSnapshot | null {
   revision();
   const setup = rows.get(id)?.setup;
   return setup === null || setup === undefined ? null : setupSnapshotFromProtocol(setup);
+}
+
+/** One thread's queue in the shape the composer draws.
+ *
+ * `composerQueue.queueSnapshot` is the same mapping the old in-process path used,
+ * so the rows on screen do not depend on which route the queue arrived on. The
+ * daemon's item ids are deliberately dropped: the composer addresses a row by its
+ * queue and position, and a queue edit is sent as a whole replacement anyway. */
+export function projectedQueue(id: string): QueuedPrompt[] {
+  revision();
+  const queue = rows.get(id)?.queue;
+  if (queue === null || queue === undefined) return [];
+  return queueSnapshot(
+    queue.steering.map((item) => item.text),
+    queue.followUp.map((item) => item.text),
+  );
+}
+
+/** The queue's revision, the number a replacement has to match. A client that
+ * edits the queue sends this back as `expectedQueueRevision`; if the daemon has
+ * moved on, another window changed it first. */
+export function projectedQueueRevision(id: string): number {
+  revision();
+  return Number(rows.get(id)?.queue?.throughSeq ?? 0);
 }
 
 /** The sidebar's views. Each one is `threads.ts`'s own rule over the projected

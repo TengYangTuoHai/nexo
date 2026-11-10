@@ -22,6 +22,8 @@ import {
   projectedThreadIds,
   projectedWorking,
   projectedSetup,
+  projectedQueue,
+  projectedQueueRevision,
   shellFromProtocol,
 } from "./src/daemonProjection";
 import type {
@@ -29,6 +31,7 @@ import type {
   Dialog,
   EventBody,
   Message,
+  Queue,
   Run,
   Runtime,
   Snapshot,
@@ -173,6 +176,16 @@ function setupRow(overrides: Partial<WorktreeSetup> = {}): WorktreeSetup {
     ],
     error: null,
     throughSeq: 4,
+    ...overrides,
+  };
+}
+
+function queueRow(overrides: Partial<Queue> = {}): Queue {
+  return {
+    threadId: "t-1",
+    steering: [{ id: "q-1", text: "Also count them." }],
+    followUp: [{ id: "q-2", text: "Then write a summary." }],
+    throughSeq: 9,
     ...overrides,
   };
 }
@@ -593,5 +606,91 @@ describe("a question Pi asked reaches the sidebar row", () => {
     expect(pending.title).toBe("Allow dangerous command?");
     expect(pending.options).toEqual(["Allow", "Block"]);
     expect(pending.expiresAt).toBe(new Date(T0 + 8_000 + 10_000).toISOString());
+  });
+});
+
+describe("the projection carries a thread's queue", () => {
+  test("a thread snapshot's queue becomes the composer's rows", () => {
+    clearProjection();
+    const frame = checkServerFrame(PROTOCOL_FIXTURES["frame-snapshot-thread"]);
+    expect(frame.kind).toBe("snapshot");
+    if (frame.kind !== "snapshot") return;
+    applySnapshot(frame.snapshot);
+
+    // Steering first, then follow-up, each addressed by its position — the shape
+    // the composer already draws, whichever route the queue arrived on.
+    expect(projectedQueue("t-1")).toEqual([
+      { kind: "steering", text: "Also count them.", index: 0 },
+      { kind: "followUp", text: "Then write a summary.", index: 0 },
+    ]);
+    expect(projectedQueueRevision("t-1")).toBe(9);
+  });
+
+  test("a queue event replaces the whole mirror, not one item", () => {
+    clearProjection();
+    applyEvent(event({ kind: "queueReplace", queue: queueRow() }, 9));
+    expect(projectedQueue("t-1").map((item) => item.text)).toEqual([
+      "Also count them.",
+      "Then write a summary.",
+    ]);
+
+    // Pi reports both lists in full, so the newest one is the whole answer.
+    applyEvent(
+      event(
+        {
+          kind: "queueReplace",
+          queue: queueRow({
+            steering: [],
+            followUp: [{ id: "q-3", text: "Then summarize." }],
+            throughSeq: 12,
+          }),
+        },
+        12,
+      ),
+    );
+    expect(projectedQueue("t-1")).toEqual([{ kind: "followUp", text: "Then summarize.", index: 0 }]);
+    expect(projectedQueueRevision("t-1")).toBe(12);
+  });
+
+  test("an emptied queue is an answer, not a missing one", () => {
+    clearProjection();
+    applyEvent(event({ kind: "queueReplace", queue: queueRow() }, 9));
+    expect(projectedQueue("t-1")).not.toEqual([]);
+
+    const frame = checkServerFrame(PROTOCOL_FIXTURES["frame-event-queue-empty"]);
+    expect(frame.kind).toBe("event");
+    if (frame.kind !== "event") return;
+    applyEvent(frame.event);
+    expect(projectedQueue("t-1")).toEqual([]);
+    // Esc can put the prompts back in the draft, so the revision still moves.
+    expect(projectedQueueRevision("t-1")).toBe(14);
+  });
+
+  test("a thread with no queue reads as empty, and a snapshot clears a stale one", () => {
+    clearProjection();
+    // Never asked about: empty, and a revision of zero that no replacement can
+    // accidentally match.
+    expect(projectedQueue("t-1")).toEqual([]);
+    expect(projectedQueueRevision("t-1")).toBe(0);
+
+    applyEvent(event({ kind: "queueReplace", queue: queueRow() }, 9));
+    // Reopening the subscription on a thread that has queued nothing must clear
+    // what an earlier one left behind, or the composer keeps drawing stale rows.
+    applySnapshot(threadSnapshot(threadRow(), transcriptPage("t-1", [])));
+    expect(projectedQueue("t-1")).toEqual([]);
+    expect(projectedQueueRevision("t-1")).toBe(0);
+  });
+
+  test("one thread's queue does not move another's", () => {
+    clearProjection();
+    applySnapshot(shellSnapshot([threadRow(), threadRow({ id: "t-2", title: "Another" })]));
+    applyEvent(event({ kind: "queueReplace", queue: queueRow({ threadId: "t-2" }) }, 9, "t-2"));
+
+    expect(projectedQueue("t-2").map((item) => item.text)).toEqual([
+      "Also count them.",
+      "Then write a summary.",
+    ]);
+    expect(projectedQueue("t-1")).toEqual([]);
+    expect(projectedQueueRevision("t-1")).toBe(0);
   });
 });
