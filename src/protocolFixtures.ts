@@ -1385,6 +1385,7 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "threads.rename",
   "threads.settle",
   "threads.unsettle",
+  "threads.replaceQueue",
   "threads.archive",
   "threads.pin",
   "threads.messages",

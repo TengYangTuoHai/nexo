@@ -88,6 +88,7 @@ export const METHODS: readonly Method[] = [
   "threads.rename",
   "threads.settle",
   "threads.unsettle",
+  "threads.replaceQueue",
   "threads.archive",
   "threads.pin",
   "threads.messages",

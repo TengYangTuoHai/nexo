@@ -10,12 +10,13 @@ use crate::error::ServiceError;
 use crate::Service;
 use nexo_core::runtime::RuntimeHandle;
 use nexo_proto::DEFAULT_PROJECT_ID;
-use nexo_proto::entities::{DialogKind, Project, PromptIntent};
+use nexo_proto::entities::{DialogKind, Project, PromptIntent, Queue};
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::error::{Error, ErrorCode, Retry};
 use nexo_proto::events::EventBody;
 use nexo_proto::methods::Method;
 use nexo_proto::pages::PageRequest;
+use nexo_proto::seq::Seq;
 use nexo_proto::receipt::Replay;
 use nexo_store::Claim;
 use serde_json::{Value, json};
@@ -166,6 +167,7 @@ impl Service {
             Method::ThreadsRename => self.threads_rename(request),
             Method::ThreadsSettle => self.threads_local(request, LocalChange::Settle),
             Method::ThreadsUnsettle => self.threads_local(request, LocalChange::Unsettle),
+            Method::ThreadsReplaceQueue => self.threads_replace_queue(request),
             Method::ThreadsPin => self.threads_local(request, LocalChange::Pin),
             // Kept in the table on purpose: the action is decided, the row to hold
             // it is not. The message is what a GUI should show, so it reads as
@@ -275,31 +277,110 @@ impl Service {
             (promoted, rest)
         };
 
-        self.ask_live_pi(&thread_id, json!({ "type": "clear_queue" }))?;
+        self.replace_queue(&thread_id, &[promoted.text], &rest)
+    }
+
+    /// Makes Pi's queue hold exactly what is asked for, and reports what it ended
+    /// up holding.
+    ///
+    /// Pi has no RPC for one queued message, so a new queue is always clear and
+    /// re-send. The order is the safety property, and it is stated once here
+    /// because every queue change needs it: build the whole list before touching
+    /// Pi, clear only then, re-send in order, and if a re-send fails stop at once
+    /// and report the queue Pi actually has. Blindly continuing would duplicate a
+    /// prompt that may already have landed, and clearing before the list is known
+    /// would lose the user's words.
+    fn replace_queue(
+        &self,
+        thread_id: &str,
+        steering: &[String],
+        follow_up: &[String],
+    ) -> Result<Value, ServiceError> {
+        self.ask_live_pi(thread_id, json!({ "type": "clear_queue" }))?;
 
         let mut resent = 0usize;
-        if let Err(error) = self.ask_live_pi(
-            &thread_id,
-            json!({ "type": "steer", "message": promoted.text }),
-        ) {
-            return Err(self.rewrite_failed(&thread_id, resent, Some(promoted.text), error));
+        for text in steering {
+            if let Err(error) = self.ask_live_pi(
+                thread_id,
+                json!({ "type": "steer", "message": text }),
+            ) {
+                return Err(self.rewrite_failed(thread_id, resent, Some(text.clone()), error));
+            }
+            resent += 1;
         }
-        resent += 1;
-
-        for text in rest {
-            if let Err(error) =
-                self.ask_live_pi(&thread_id, json!({ "type": "follow_up", "message": text }))
-            {
-                return Err(self.rewrite_failed(&thread_id, resent, Some(text), error));
+        for text in follow_up {
+            if let Err(error) = self.ask_live_pi(
+                thread_id,
+                json!({ "type": "follow_up", "message": text }),
+            ) {
+                return Err(self.rewrite_failed(thread_id, resent, Some(text.clone()), error));
             }
             resent += 1;
         }
 
         Ok(json!({
             "threadId": thread_id,
-            "queue": self.queue_value(&thread_id),
+            "queue": self.queue_value(thread_id),
             "resent": resent,
         }))
+    }
+
+    /// `threads.replaceQueue`: a client's whole desired queue, guarded by the
+    /// revision it was written from.
+    ///
+    /// The guard is what lets two windows edit the same queue. A client sends the
+    /// `throughSeq` of the queue it saw; if the daemon has moved on, someone else
+    /// changed it and this request is built on a queue that no longer exists, so
+    /// it is refused with the real queue attached rather than applied on top.
+    fn threads_replace_queue(&self, request: &Request) -> Result<Value, ServiceError> {
+        let thread_id = thread_of(&request.payload)?;
+        let steering = string_list(&request.payload, "steering")?;
+        let follow_up = string_list(&request.payload, "followUp")?;
+        if self.store.thread(&thread_id)?.is_none() {
+            return Err(ServiceError::NotFound(format!("no thread {thread_id}")));
+        }
+
+        // A thread that has never had a queue has no row, which is an empty queue
+        // at revision zero rather than a missing thread: replacing the queue of a
+        // thread that has just been created is a normal thing to do.
+        let current = self
+            .store
+            .queue(&thread_id)?
+            .unwrap_or_else(|| Queue {
+                thread_id: thread_id.clone(),
+                steering: Vec::new(),
+                follow_up: Vec::new(),
+                through_seq: Seq::ZERO,
+            });
+        if let Some(expected) = request.payload.get("expectedQueueRevision") {
+            // A sequence number, so the protocol's own bound applies: a client
+            // that misread a cursor must be refused, not compared against.
+            let expected = Seq::new(expected.as_u64().ok_or_else(|| {
+                ServiceError::BadRequest(
+                    "expectedQueueRevision has to be a sequence number".to_owned(),
+                )
+            })?)
+            .map_err(|_| {
+                ServiceError::BadRequest(
+                    "expectedQueueRevision is past what this protocol can carry".to_owned(),
+                )
+            })?;
+            if current.through_seq != expected {
+                let mut error = Error::new(
+                    ErrorCode::Conflict,
+                    "that queue has changed since it was read; the queue attached is what Pi \
+                     holds now",
+                    Retry::NewCommand,
+                );
+                error.details = Some(json!({
+                    "queue": serde_json::to_value(&current).expect("a queue is JSON"),
+                    "revision": current.through_seq.get(),
+                }));
+                return Err(ServiceError::Refused(error));
+            }
+        }
+
+        self.replace_queue(&thread_id, &steering, &follow_up)
     }
 
     /// Empties a thread's queue and hands back what was in it.
@@ -861,6 +942,29 @@ fn str_field(payload: &Value, key: &str) -> Result<String, ServiceError> {
 /// `input` with nothing is an answer, not a malformed request.
 fn payload_string(payload: &Value, key: &str) -> Option<String> {
     payload.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// A list of strings a request has to carry. An empty list is a real answer: it
+/// asks for an empty queue.
+fn string_list(payload: &Value, key: &str) -> Result<Vec<String>, ServiceError> {
+    payload
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    item.as_str().map(str::to_owned).ok_or_else(|| {
+                        ServiceError::BadRequest(format!("{key} has to be a list of strings"))
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            Err(ServiceError::BadRequest(format!(
+                "the request carries no {key} list"
+            )))
+        })
 }
 
 /// A flag that may be left out, meaning false.

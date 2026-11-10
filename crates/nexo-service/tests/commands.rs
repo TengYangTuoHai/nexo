@@ -1232,3 +1232,125 @@ fn clearing_a_queue_hands_back_the_prompts_it_removed() {
     );
 }
 
+/* --------------------------------------------------------- replace queue ---- */
+
+#[test]
+fn replacing_a_queue_sends_the_whole_list_in_order() {
+    let mut harness = Harness::new("replacequeue");
+    let thread_id = harness.open_thread("Rewritten");
+
+    let answer = harness.request(
+        "cmd-replace",
+        Method::ThreadsReplaceQueue,
+        json!({
+            "threadId": thread_id,
+            "steering": ["steer me"],
+            "followUp": ["then this", "then that"],
+            "expectedQueueRevision": 0,
+        }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(answer.data.as_ref().expect("data")["resent"], json!(3));
+
+    let asked = harness.asked();
+    let clear = asked
+        .iter()
+        .position(|type_name| type_name == "clear_queue")
+        .expect("a clear");
+    let steered = asked
+        .iter()
+        .position(|type_name| type_name == "steer")
+        .expect("a steer");
+    assert!(clear < steered, "the clear must precede the re-sends: {asked:?}");
+    assert_eq!(
+        asked.iter().filter(|type_name| **type_name == "follow_up").count(),
+        2
+    );
+
+    assert!(
+        harness.wait_for(|| harness
+            .store
+            .queue(&thread_id)
+            .expect("store")
+            .is_some_and(|queue| queue.steering.len() == 1 && queue.follow_up.len() == 2)),
+        "the replaced queue never reached the projection"
+    );
+}
+
+#[test]
+fn replacing_a_queue_built_on_a_stale_revision_is_refused_with_the_real_queue() {
+    // Two windows, one queue. The second one's edit is based on a queue that no
+    // longer exists; applying it would silently drop what the first one queued.
+    let mut harness = Harness::new("replacequeue2");
+    let thread_id = harness.open_thread("Two windows");
+    let first = harness.request(
+        "cmd-replace-1",
+        Method::ThreadsReplaceQueue,
+        json!({ "threadId": thread_id, "steering": [], "followUp": ["queued by window one"] }),
+    );
+    assert!(first.ok, "{first:?}");
+    assert!(
+        harness.wait_for(|| harness
+            .store
+            .queue(&thread_id)
+            .expect("store")
+            .is_some_and(|queue| !queue.follow_up.is_empty())),
+        "the first rewrite never landed"
+    );
+
+    let second = harness.request(
+        "cmd-replace-2",
+        Method::ThreadsReplaceQueue,
+        json!({
+            "threadId": thread_id,
+            "steering": [],
+            "followUp": ["queued by window two"],
+            "expectedQueueRevision": 0,
+        }),
+    );
+    assert!(!second.ok, "{second:?}");
+    let error = second.error.expect("an error");
+    assert_eq!(error.code, nexo_proto::error::ErrorCode::Conflict);
+    assert_eq!(error.retry, Retry::NewCommand);
+    let details = error.details.expect("the real queue");
+    assert_eq!(details["queue"]["followUp"].as_array().expect("rows").len(), 1);
+
+    // The refused request sent nothing of its own: the only clear is the one the
+    // accepted rewrite did.
+    assert_eq!(
+        harness
+            .asked()
+            .iter()
+            .filter(|type_name| **type_name == "clear_queue")
+            .count(),
+        1,
+        "{:?}",
+        harness.asked()
+    );
+}
+
+#[test]
+fn replacing_a_queue_with_nothing_leaves_pi_holding_nothing() {
+    let mut harness = Harness::new("replacequeue3");
+    let thread_id = harness.open_thread("Emptied");
+    harness.request(
+        "cmd-replace",
+        Method::ThreadsReplaceQueue,
+        json!({ "threadId": thread_id, "steering": ["a"], "followUp": ["b"] }),
+    );
+    let answer = harness.request(
+        "cmd-empty",
+        Method::ThreadsReplaceQueue,
+        json!({ "threadId": thread_id, "steering": [], "followUp": [] }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(answer.data.as_ref().expect("data")["resent"], json!(0));
+    assert!(
+        harness.wait_for(|| harness
+            .store
+            .queue(&thread_id)
+            .expect("store")
+            .is_some_and(|queue| queue.steering.is_empty() && queue.follow_up.is_empty())),
+        "the emptied queue never reached the projection"
+    );
+}

@@ -37,6 +37,11 @@ pub enum Method {
     ThreadsRename,
     ThreadsSettle,
     ThreadsUnsettle,
+    /// Replaces a thread's whole queue, guarded by the revision it was written
+    /// from. Pi has no RPC for one queued message, so this is the only shape a
+    /// queue edit can have; the guard is what keeps two windows from overwriting
+    /// each other.
+    ThreadsReplaceQueue,
     ThreadsArchive,
     ThreadsPin,
     ThreadsMessages,
@@ -57,7 +62,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 35] = [
+pub const METHODS: [Method; 36] = [
     Method::PiSend,
     Method::PiSteer,
     Method::PiFollowUp,
@@ -79,6 +84,7 @@ pub const METHODS: [Method; 35] = [
     Method::ThreadsRename,
     Method::ThreadsSettle,
     Method::ThreadsUnsettle,
+    Method::ThreadsReplaceQueue,
     Method::ThreadsArchive,
     Method::ThreadsPin,
     Method::ThreadsMessages,
@@ -120,6 +126,7 @@ impl Method {
             Method::ThreadsRename => "threads.rename",
             Method::ThreadsSettle => "threads.settle",
             Method::ThreadsUnsettle => "threads.unsettle",
+            Method::ThreadsReplaceQueue => "threads.replaceQueue",
             Method::ThreadsArchive => "threads.archive",
             Method::ThreadsPin => "threads.pin",
             Method::ThreadsMessages => "threads.messages",
