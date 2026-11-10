@@ -84,7 +84,6 @@ import paperclipIcon from "./assets/icons/paperclip.svg";
 import pencilIcon from "./assets/icons/pencil.svg";
 import refreshIcon from "./assets/icons/refresh.svg";
 import searchIcon from "./assets/icons/search.svg";
-import sendIcon from "./assets/icons/send.svg";
 import settingsIcon from "./assets/icons/settings.svg";
 import shieldOffIcon from "./assets/icons/shield-off.svg";
 import sidebarIcon from "./assets/icons/sidebar.svg";
@@ -1342,7 +1341,7 @@ function Composer() {
               }}
             >
               <Image
-                src={running() ? (mode() === "queue" ? listPlusIcon : cornerUpRightIcon) : sendIcon}
+                src={running() ? (mode() === "queue" ? listPlusIcon : cornerUpRightIcon) : arrowUpIcon}
                 style={{ width: running() ? 16 : 14, height: running() ? 16 : 14, tintColor: ready() && hasDraft() ? "#ffffff" : "#a1a1a1" }}
               />
             </View>
