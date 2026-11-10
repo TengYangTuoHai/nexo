@@ -48,6 +48,55 @@ the real Pi session with `switch_session` and re-reads it with `get_messages`. O
 a thread whose run was still active is marked `interrupted` — a run cannot outlive the
 process that ran it.
 
+## Composer
+
+The composer mirrors T3 Code's (`apps/web/src/components/chat/ChatComposer.tsx`), with
+the dispatch rules in `src/composer.ts` so they are testable without a renderer:
+
+- **Dispatch mode** is `resolveDispatchMode`: idle sends a new turn; while Pi is running,
+  Return *steers* (`prompt` with `streamingBehavior: "steer"`) and ⌘/Ctrl+Return *queues*
+  one (`streamingBehavior: "followUp"`). The primary button shows the mode it will use:
+  an up arrow at rest, a red stop square when running with an empty draft, and a
+  corner-up-right arrow (or a list-plus when the modifier is held) when running with text.
+- **Prompt history**: ArrowUp/ArrowDown walk the thread's own user prompts. The bindings
+  are only live while the draft is empty or is itself a recall, so an arrow key still
+  moves the caret inside a typed prompt; editing a recalled prompt drops the recall.
+- **Esc** follows Pi's RPC docs: `clear_queue` first, and the cleared steering and
+  follow-up prompts go back into the draft, then `abort` if the run is still active.
+- **Size**: the editor grows from two lines to T3 Code's `max-h-52` (208pt) and scrolls
+  past that; the content lane is 736pt wide, the same `max-w-[46rem]` the web app uses.
+
+### Queued prompts
+
+T3 Code's `QueuedRunsControl` sits between the transcript and the composer. Pi reports
+its queues with a `queue_update` event that carries both lists in full
+(`{ "steering": [...], "followUp": [...] }`), so the app mirrors that snapshot rather
+than tallying adds and removes — `src/composerQueue.ts` turns it into rows.
+
+Pi has no RPC for one queued message, so every change is sent as `clear_queue` followed
+by re-sends in the queue each row came from (`steer` for steering, `follow_up` for
+follow-ups; `queue_steer` in `src/lib.rs`, because `prompt` with
+`streamingBehavior: "steer"` would *start* a run when Pi is idle). A rewrite is only
+done when a `queue_update` after the re-sends agrees with it — a snapshot from before
+them can match by luck, which would let the clear's own answer drop the text back into
+the draft.
+
+- **Send now** (⌘/Ctrl+Shift+Enter, T3 Code's `thread.steerQueuedMessage`) pulls the
+  first row out of the queue and delivers it: `steer` into the running turn, or a new
+  turn once Pi has settled.
+- **Edit** (⌥↑, `thread.editQueuedMessage`) moves the last row into the composer and
+  keeps showing it with "Editing in the composer" and Cancel; Esc leaves the edit and
+  re-queues the text in the queue it came from.
+- **Remove** drops one row and leaves the rest in their own queues.
+- A queue longer than two rows collapses behind "Show all N queued".
+
+## Message content
+
+Pi's `message.content` is either a plain string or an array of blocks
+(`src/threads.ts:357`); `contentText` flattens both. Assuming the array form used to
+throw on string content, which dropped a whole batch of events and left the run state
+out of sync.
+
 ## Current scope
 
 The chat composer streams Pi text responses and supports new sessions, resume, naming

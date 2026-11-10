@@ -353,6 +353,9 @@ export function applyAutoSettle(nowMs: number, days = AUTO_SETTLE_AFTER_DAYS): n
  * The reducer: one Pi RPC event onto the active thread's shell.
  * ------------------------------------------------------------------------ */
 
+/** Pi's message body: content blocks, or one plain string. */
+export type MessageContent = string | Array<{ type?: string; text?: string }>;
+
 type PiEvent = {
   type?: string;
   command?: string;
@@ -360,7 +363,7 @@ type PiEvent = {
   id?: string;
   success?: boolean;
   aborted?: boolean;
-  message?: { role?: string; content?: Array<{ type?: string; text?: string }>; stopReason?: string };
+  message?: { role?: string; content?: MessageContent; stopReason?: string };
   toolName?: string;
   data?: {
     sessionFile?: string;
@@ -369,7 +372,7 @@ type PiEvent = {
     model?: { id?: string; name?: string; provider?: string };
     disposition?: string;
     cancelled?: boolean;
-    messages?: Array<{ role?: string; content?: Array<{ type?: string; text?: string }> }>;
+    messages?: Array<{ role?: string; content?: MessageContent }>;
   };
 };
 
@@ -380,11 +383,19 @@ export function isExtensionDialog(event: { method?: string }): boolean {
   return DIALOG_METHODS.has(event.method ?? "");
 }
 
-function messageText(event: PiEvent): string {
-  return (event.message?.content ?? [])
+/** A message's text. Pi sends `content` as blocks, but a plain string too
+ * (`docs/json.md`: `{"role":"user","content":"Review this repository"}`), so
+ * reading it as an array alone throws and drops the whole event batch. */
+export function contentText(content: MessageContent | undefined): string {
+  if (typeof content === "string") return content;
+  return (content ?? [])
     .filter((block) => block.type === "text" && typeof block.text === "string")
     .map((block) => block.text ?? "")
     .join("");
+}
+
+function messageText(event: PiEvent): string {
+  return contentText(event.message?.content);
 }
 
 /** Folds one event into the projection. Idempotent for a given `seq`. */
@@ -411,10 +422,7 @@ export function applyEvent(seq: number, raw: Record<string, unknown>): void {
       .map((message, index) => ({
         id: `${id ?? "thread"}-${index}`,
         role: message.role as "user" | "assistant",
-        text: (message.content ?? [])
-          .filter((block) => block.type === "text" && typeof block.text === "string")
-          .map((block) => block.text ?? "")
-          .join(""),
+        text: contentText(message.content),
       }))
       .filter((message) => message.text !== "");
     if (id !== null && mapped.length > 0) setMessages(id, mapped);

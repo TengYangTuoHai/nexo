@@ -245,6 +245,53 @@ impl PiSession {
             .unwrap_or_default()
     }
 
+    /// Queues a message into the running turn: Pi delivers it after the current
+    /// assistant turn finishes its tool calls. Mirrors T3 Code's steer, which
+    /// sends `prompt` with `streamingBehavior: "steer"`.
+    pub fn steer(&mut self, message: String) -> String {
+        if message.trim().is_empty() {
+            return "Enter a message first.".to_owned();
+        }
+        self.write_rpc(json!({
+            "type": "prompt",
+            "message": message,
+            "streamingBehavior": "steer",
+        }))
+        .err()
+        .unwrap_or_default()
+    }
+
+    /// Queues a message for after the agent finishes the whole run.
+    pub fn follow_up(&mut self, message: String) -> String {
+        if message.trim().is_empty() {
+            return "Enter a message first.".to_owned();
+        }
+        self.write_rpc(json!({ "type": "follow_up", "message": message }))
+            .err()
+            .unwrap_or_default()
+    }
+
+    /// Puts a message back in Pi's steering queue without starting anything: Pi's
+    /// own `steer` command queues even while idle, unlike `prompt` with
+    /// `streamingBehavior: "steer"`, which starts a run. Re-sending an edited
+    /// queue uses this, so a rewrite cannot invent a turn.
+    pub fn queue_steer(&mut self, message: String) -> String {
+        if message.trim().is_empty() {
+            return "Enter a message first.".to_owned();
+        }
+        self.write_rpc(json!({ "type": "steer", "message": message }))
+            .err()
+            .unwrap_or_default()
+    }
+
+    /// Drops Pi's queued steering and follow-up messages, as T3 Code does before
+    /// an abort so a Stop does not leave the next turn primed.
+    pub fn clear_queue(&mut self) -> String {
+        self.write_rpc(json!({ "type": "clear_queue" }))
+            .err()
+            .unwrap_or_default()
+    }
+
     /// Returns pending Pi RPC events as a JSON array.
     pub fn poll(&mut self) -> String {
         let mut batch = Vec::new();
@@ -364,6 +411,22 @@ impl PiSession {
     }
 
     pub fn abort(&mut self) -> String {
+        "Pi's local CLI is only available in the desktop host.".to_owned()
+    }
+
+    pub fn steer(&mut self, _message: String) -> String {
+        "Pi's local CLI is only available in the desktop host.".to_owned()
+    }
+
+    pub fn follow_up(&mut self, _message: String) -> String {
+        "Pi's local CLI is only available in the desktop host.".to_owned()
+    }
+
+    pub fn queue_steer(&mut self, _message: String) -> String {
+        "Pi's local CLI is only available in the desktop host.".to_owned()
+    }
+
+    pub fn clear_queue(&mut self) -> String {
         "Pi's local CLI is only available in the desktop host.".to_owned()
     }
 

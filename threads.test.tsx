@@ -109,3 +109,18 @@ test("the snapshot's cursor makes replay a no-op", async () => {
   expect(shellOf(id)!.itemCount).toBe(itemCount);
   expect(projectionCursor()).toBe(second);
 });
+
+test("a message whose content is a plain string still folds in", () => {
+  /* Pi sends `content` as blocks or as one string (docs/json.md); reading it as
+   * an array alone threw and dropped the whole batch of events. */
+  const id = createThread("nexo");
+  setActiveThread(id);
+  applyEvent(901, { type: "agent_start" });
+  applyEvent(902, { type: "message_end", message: { role: "user", content: "Review this repository" } });
+  applyEvent(903, {
+    type: "message_end",
+    message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
+  });
+  expect(shellOf(id)!.itemCount).toBe(2);
+  expect(shellOf(id)!.latestVisibleMessage?.text).toBe("Done.");
+});
