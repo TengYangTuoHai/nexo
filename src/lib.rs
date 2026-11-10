@@ -282,6 +282,49 @@ impl PiSession {
             .unwrap_or_default()
     }
 
+    /// Asks Pi for every model it has configured. The answer comes back on the
+    /// event stream as a `get_available_models` response, so opening the model
+    /// picker never waits on Pi on the UI thread.
+    pub fn available_models(&mut self) -> String {
+        self.write_rpc(json!({ "type": "get_available_models" }))
+            .err()
+            .unwrap_or_default()
+    }
+
+    /// Points the session at one of Pi's models. The thread's shell follows
+    /// Pi's own `set_model` response rather than a guess made here.
+    pub fn set_model(&mut self, provider: String, model_id: String) -> String {
+        if provider.trim().is_empty() || model_id.trim().is_empty() {
+            return "That model carries no provider and id to send.".to_owned();
+        }
+        self.write_rpc(json!({
+            "type": "set_model",
+            "provider": provider,
+            "modelId": model_id,
+        }))
+        .err()
+        .unwrap_or_default()
+    }
+
+    /// Asks Pi which thinking levels the current model supports; the answer
+    /// arrives as a `get_available_thinking_levels` response.
+    pub fn available_thinking_levels(&mut self) -> String {
+        self.write_rpc(json!({ "type": "get_available_thinking_levels" }))
+            .err()
+            .unwrap_or_default()
+    }
+
+    /// Sets the session's thinking level. Pi answers with success alone, so the
+    /// app re-reads `get_state` for the level the session settled on.
+    pub fn set_thinking_level(&mut self, level: String) -> String {
+        if level.trim().is_empty() {
+            return "That thinking level is empty.".to_owned();
+        }
+        self.write_rpc(json!({ "type": "set_thinking_level", "level": level }))
+            .err()
+            .unwrap_or_default()
+    }
+
     /// Stops the current Pi turn and leaves the RPC process available.
     pub fn abort(&mut self) -> String {
         self.write_rpc(json!({ "type": "abort" }))

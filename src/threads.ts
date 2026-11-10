@@ -66,6 +66,14 @@ export type ToolCallRow = {
   output?: string;
 };
 
+/** One model of Pi's, as the session names it. Pi's `Model` object carries more;
+ * only what a row and a trigger have to show is kept. */
+export type ThreadModel = {
+  provider: string;
+  id: string;
+  name: string;
+};
+
 /** One sidebar row: everything the list needs, nothing the detail needs. */
 export type ThreadShell = {
   id: string;
@@ -77,6 +85,12 @@ export type ThreadShell = {
   /** Pi's own session, so a row can be resumed with `switch_session`. */
   sessionFile: string | null;
   sessionId: string | null;
+  /** The model this thread's Pi session answers with, mirrored from Pi's own
+   * `get_state` / `set_model` answers — T3 Code's per-thread `modelSelection`.
+   * Null until Pi has named one. */
+  model: ThreadModel | null;
+  /** Pi's thinking level for that model, mirrored the same way. */
+  thinkingLevel: string | null;
   status: ThreadStatus;
   activityRunStatus: ActivityRunStatus | null;
   activityRunStartedAt: string | null;
@@ -180,6 +194,8 @@ function newShell(project: string, title: string): ThreadShell {
     worktreePath: null,
     sessionFile: null,
     sessionId: null,
+    model: null,
+    thinkingLevel: null,
     status: "idle",
     activityRunStatus: null,
     activityRunStartedAt: null,
@@ -492,6 +508,7 @@ type PiEvent = {
     sessionId?: string;
     sessionName?: string;
     model?: { id?: string; name?: string; provider?: string };
+    thinkingLevel?: string;
     disposition?: string;
     cancelled?: boolean;
     messages?: Array<{
@@ -575,6 +592,19 @@ function messageText(event: PiEvent): string {
   return contentText(event.message?.content);
 }
 
+/** Pi's `Model` object, narrowed to what a shell keeps. A model Pi reports
+ * without a provider or id cannot be aimed at again, so it is not kept. */
+function modelFromPi(raw: unknown): ThreadModel | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const model = raw as { id?: unknown; name?: unknown; provider?: unknown };
+  if (typeof model.id !== "string" || typeof model.provider !== "string") return null;
+  return {
+    provider: model.provider,
+    id: model.id,
+    name: typeof model.name === "string" && model.name !== "" ? model.name : model.id,
+  };
+}
+
 /** Folds one event into the projection. Idempotent for a given `seq`. */
 export function applyEvent(seq: number, raw: Record<string, unknown>): void {
   if (seq <= appliedCursor) return;
@@ -588,7 +618,19 @@ export function applyEvent(seq: number, raw: Record<string, unknown>): void {
       sessionFile: event.data?.sessionFile ?? shell.sessionFile,
       sessionId: event.data?.sessionId ?? shell.sessionId,
       title: event.data?.sessionName && shell.title === "New thread" ? event.data.sessionName : shell.title,
+      /* Pi is the source of truth for what a session runs with, so the shell
+       * mirrors its answer instead of keeping a choice the app made. */
+      model: modelFromPi(event.data?.model) ?? shell.model,
+      thinkingLevel: event.data?.thinkingLevel ?? shell.thinkingLevel,
     }));
+    return;
+  }
+
+  /* Pi answers `set_model` with the model it switched to — the object itself,
+   * not wrapped — which is what the trigger and the details row should show. */
+  if (event.type === "response" && event.command === "set_model" && event.success) {
+    const model = modelFromPi(event.data?.model ?? event.data);
+    if (model !== null) updateActive((shell) => ({ ...shell, model }));
     return;
   }
 
@@ -854,7 +896,14 @@ export async function loadStore(): Promise<{ restored: number; replayed: number 
     for (const [id, record] of Object.entries(snapshot.records ?? {})) {
       restoredRecords[id] = {
         ...record,
-        shell: { ...record.shell, worktreePath: record.shell.worktreePath ?? null },
+        shell: {
+          ...record.shell,
+          worktreePath: record.shell.worktreePath ?? null,
+          /* A snapshot from before the model mirror has no model to restore;
+           * the next `get_state` fills it in. */
+          model: record.shell.model ?? null,
+          thinkingLevel: record.shell.thinkingLevel ?? null,
+        },
       };
     }
     records.set(restoredRecords);

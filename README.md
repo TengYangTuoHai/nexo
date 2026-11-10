@@ -160,6 +160,37 @@ the draft.
 - **Remove** drops one row and leaves the rest in their own queues.
 - A queue longer than two rows collapses behind "Show all N queued".
 
+### Model picker
+
+The composer's model control opens T3 Code's `ProviderModelPicker` (`src/modelPicker.tsx`):
+an `Overlay` anchored to the control itself, `placement="top" align="end"`, so it opens
+above the control right-aligned to it, moves to the other side when the window has no
+room there, and closes on a press outside it or on Esc. Its three columns are T3 Code's
+proportions — a 44pt provider rail with a 3×20pt bar of `--primary` marking one entry, a
+324pt column whose 44pt search row carries the accent underline and whose 34pt rows list
+the model, its provider and the ⌘1…⌘9 that picks it, and a 192pt thinking column with the
+levels of the model the thread runs with. The sheet is `--popover` (#111) with a 1pt
+`#29292b` border and a 12pt radius; the rail and the thinking column sit on
+`bg-muted/30`.
+
+The catalog is Pi's, not the app's: opening asks for `get_available_models` and
+`get_available_thinking_levels`, and the answers arrive on the same event stream as every
+other Pi message, so the popover never waits on the subprocess. `src/modelCatalog.ts`
+mirrors those answers and owns the rules the picker applies — the search (every token has
+to match somewhere in the model's name, id or provider), the rail's providers, and Pi's
+level ids in T3 Code's words (`xhigh` is "Extra High"). Which model a thread runs with is
+the other half and lives on that thread's shell (`model`, `thinkingLevel` in
+`src/threads.ts`), mirrored from Pi's own `get_state` and `set_model` answers, so
+switching threads cannot show another thread's model and a restart cannot invent one.
+A pick sends `set_model` for the thread's session; thinking levels belong to the model,
+so they are re-read after it, and a level Pi accepted comes back through `get_state`
+rather than being assumed. The rail lists Pi's providers and filters the list to one —
+T3 Code's rail switches between provider instances (agents), which Nexo has one of.
+
+While it is open the picker owns the keys: the arrows move the highlight, Return picks the
+row under it, and ⌘1…⌘9 pick by position. Those bindings are made while it renders and
+go away with it, so ⌘2 is a jump key in the popover and nothing outside it.
+
 ## Workspaces
 
 A thread carries where it runs — `worktreePath` and `branch` on its shell — and the
@@ -306,9 +337,10 @@ out of sync.
 ## Current scope
 
 The chat composer streams Pi text responses and supports new sessions, resume, naming
-(`set_session_name`), and abort. Pi's configured model is displayed from `get_state`.
+(`set_session_name`), and abort. Each thread's model and thinking level are mirrored from
+Pi's answers and changed from the model picker (`set_model`, `set_thinking_level`).
 Not wired yet: replies to Pi extension dialogs (`select` / `confirm` / `input` / `editor`
-are recognised as blocking and shown, not answered), model and thinking-level switching,
+are recognised as blocking and shown, not answered),
 project actions, and a Pinned section (the store tracks `pinnedAt`; the list does not
 render it). For workspaces: recreating a checkout that vanished from disk (T3 Code's
 `recreateMissingWorktree`), submodules, project setup scripts, and a model-chosen branch

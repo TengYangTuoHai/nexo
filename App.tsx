@@ -1,9 +1,17 @@
 import { cleanup, Clipboard, computed, createAnimatedValue, Easing, effect, Image, keymap, LayoutAnimation, List, mount, signal, Scroll, Text, View } from "nsh";
-import type { ImageAsset, JSX } from "nsh";
+import type { ImageAsset, JSX, ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import { isAvailable, Menu, titleBar, Window } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { PiSession, Workspace } from "nexo/native";
+import { ModelPicker, beginModelPicker } from "./src/modelPicker";
+import {
+  clearThinkingLevels,
+  noteAvailableModels,
+  noteThinkingLevels,
+  setCatalogFetching,
+  type PiModel,
+} from "./src/modelCatalog";
 import {
   activeShell,
   contentText,
@@ -169,6 +177,9 @@ type RpcEvent = {
     disposition?: string;
     steering?: string[];
     followUp?: string[];
+    /* `get_available_models` answers with the models themselves. */
+    models?: unknown[];
+    levels?: string[];
   };
   assistantMessageEvent?: {
     type?: string;
@@ -218,7 +229,6 @@ function endLiveActivity(): void {
   thinkingActive.set(false);
   liveThought.set("");
 }
-const modelLabel = signal("Pi · local agent");
 /** ⌘/Ctrl held on the primary button, which flips steer and queue as T3 Code's does. */
 const alternateModifier = signal(false);
 /** Which recalled prompt the draft holds (null: the draft is the user's own). */
@@ -248,7 +258,12 @@ const setup = signal<SetupSnapshot | null>(null);
 /** The prompt waiting for its worktree: a send queues behind workspace preparation. */
 const pendingSend = signal<{ threadId: string; prompt: string } | null>(null);
 const projectMenuOpen = signal(false);
+/** The model picker, open or not. T3 Code's popover is placed against the
+ * composer's own control, which hands over its view as its ref. The ref is a
+ * plain variable, not a signal: it arrives during layout, and setting a signal
+ * then would re-render the view that carries it. */
 const modelMenuOpen = signal(false);
+let modelControl: ViewRef | null = null;
 const sidebarOpen = signal(true);
 /** T3 Code's thread details panel, opened from the header's panel controls. */
 const detailsOpen = signal(false);
@@ -496,6 +511,10 @@ function openThread(id: string) {
   streaming.set("");
   endLiveActivity();
   connectionError.set("");
+  /* A model picker belongs to the session it was opened against: its thinking
+   * levels are that model's, and its anchor is the thread that is leaving. */
+  modelMenuOpen.set(false);
+  clearThinkingLevels();
   forgetQueue();
   if (isThreadWorking(shell, now())) busy.set(true);
   runStartedAt.set(shell.activityRunStartedAt === null ? null : Date.parse(shell.activityRunStartedAt));
@@ -508,6 +527,54 @@ function openThread(id: string) {
     if (error) connectionError.set(error);
     else pi.getMessages();
   }
+}
+
+/* The model picker. The catalog is Pi's and the choice is the thread's: opening
+ * asks Pi what it has, and a pick is an RPC the thread's own session answers. */
+
+/** Opens the picker against the composer's control, or closes it again. The
+ * catalog is asked for rather than kept: Pi answers on the event stream, so the
+ * popover never waits on a subprocess. */
+function openModelPicker() {
+  if (modelMenuOpen()) {
+    modelMenuOpen.set(false);
+    return;
+  }
+  beginModelPicker();
+  setCatalogFetching(true);
+  const error = pi.availableModels() || pi.availableThinkingLevels();
+  if (error) {
+    setCatalogFetching(false);
+    connectionError.set(error);
+  }
+  modelMenuOpen.set(true);
+}
+
+/** Points this thread's Pi session at one of Pi's models. The shell follows Pi's
+ * own `set_model` answer, so the trigger changes once Pi has changed. */
+function pickModel(model: PiModel) {
+  const error = pi.setModel(model.provider, model.id);
+  if (error) {
+    connectionError.set(error);
+    return;
+  }
+  /* Thinking levels belong to the model, so the column cannot keep the old
+   * model's, and the level Pi settles on after the switch is its answer to
+   * report, not the one the thread had. */
+  clearThinkingLevels();
+  const levelsError = pi.availableThinkingLevels() || pi.refreshState();
+  if (levelsError) connectionError.set(levelsError);
+}
+
+/** Sets the session's thinking level. Pi answers with success alone, so the
+ * level the shell mirrors comes back from `get_state`. */
+function pickThinkingLevel(level: string) {
+  const error = pi.setThinkingLevel(level);
+  if (error) {
+    connectionError.set(error);
+    return;
+  }
+  pi.refreshState();
 }
 
 /* The header's thread actions, T3 Code's `ChatHeader` menu: a single click on the
@@ -730,16 +797,27 @@ function messageCalls(
 
 function handlePiEvent(event: RpcEvent) {
   if (event.type === "response") {
-    if (event.command === "get_state" && event.success) {
-      connection.set("ready");
-      const model = event.data?.model;
-      if (model?.name || model?.id) {
-        modelLabel.set(`Pi · ${model.name ?? model.id}`);
-      }
-    }
+    if (event.command === "get_state" && event.success) connection.set("ready");
     if (event.command === "get_state" && !event.success) {
       connection.set("disconnected");
       connectionError.set(event.error ?? "Pi could not read its current state.");
+    }
+    /* The model catalog is Pi's, asked for when the picker opens and answered
+     * on this same stream; the picker fills in as it arrives. */
+    if (event.command === "get_available_models") {
+      if (event.success) noteAvailableModels(event.data);
+      else {
+        setCatalogFetching(false);
+        connectionError.set(event.error ?? "Pi could not list its models.");
+      }
+    }
+    if (event.command === "get_available_thinking_levels" && event.success) noteThinkingLevels(event.data);
+    if (event.command === "set_model" && !event.success) {
+      connectionError.set(event.error ?? "Pi could not switch to that model.");
+    }
+    if (event.command === "set_thinking_level") {
+      if (event.success) pi.refreshState();
+      else connectionError.set(event.error ?? "Pi could not change its thinking level.");
     }
     if (event.command === "new_session" && !event.success) {
       connectionError.set(event.error ?? "Pi could not create a new session.");
@@ -1259,6 +1337,10 @@ function App() {
       cancelRename();
       return;
     }
+    if (modelMenuOpen()) {
+      modelMenuOpen.set(false);
+      return;
+    }
     if (editingQueueRow() !== null) {
       cancelQueueEdit();
       return;
@@ -1365,10 +1447,14 @@ function App() {
         </View>
       </If>
       <If when={modelMenuOpen()}>
-        <View class="absolute z-20 rounded-2xl border border-[#29292b] bg-[#141415] p-2" style={{ position: "absolute", right: 140, bottom: 78, zIndex: 20, borderRadius: 16, borderWidth: 1, borderColor: "#29292b", backgroundColor: "#141415", padding: 8 }}>
-          <MenuRow iconSrc={piMark} title={modelLabel()} trailing="Default" onPress={() => modelMenuOpen.set(false)} />
-          <MenuRow icon="◉" title="Pi's configured model" onPress={() => modelMenuOpen.set(false)} />
-        </View>
+        <ModelPicker
+          anchor={modelControl}
+          current={activeShell()?.model ?? null}
+          currentLevel={activeShell()?.thinkingLevel ?? null}
+          onPickModel={pickModel}
+          onPickLevel={pickThinkingLevel}
+          onClose={() => modelMenuOpen.set(false)}
+        />
       </If>
     </View>
   );
@@ -1725,7 +1811,7 @@ function ThreadDetailsCard() {
             {/* Where T3 Code closes with usage and context, Nexo reports the Pi
              * session those numbers would come from. */}
             <DetailsGroup separated={true}>
-              <DetailsRow testID="details-model" icon={piMark} tint={null} label={modelLabel()} />
+              <DetailsRow testID="details-model" icon={piMark} tint={null} label={shell()!.model?.name ?? "Choose model"} />
               <DetailsRow icon={activityIcon} label="Status" trailing={shell()!.activityRunStatus ?? shell()!.status} />
               <DetailsRow icon={messageSquareIcon} label="Messages" trailing={`${shell()!.itemCount}`} />
               <DetailsRow icon={clockIcon} label="Last activity" trailing={relativeTime(lastActivityMs(shell()!))} />
@@ -2749,7 +2835,16 @@ function Composer() {
           </If>
 
           <View class="flex-1 flex-row items-center justify-end" style={{ flexDirection: "row", alignItems: "center", flex: 1, minWidth: 0, justifyContent: "flex-end", gap: 2 }}>
-            <ComposerControl onPress={() => modelMenuOpen.set(!modelMenuOpen())} label={modelLabel()} icon={<PiMark size={16} />} maxWidth={224} />
+            <ComposerControl
+              testID="model-control"
+              ref={(node) => {
+                modelControl = node;
+              }}
+              onPress={openModelPicker}
+              label={activeShell()?.model?.name ?? "Choose model"}
+              icon={<PiMark size={16} />}
+              maxWidth={224}
+            />
             <ComposerControl
               onPress={() => connectionError.set("Pi runs with its own permissions; Nexo cannot change them yet.")}
               label="Full access"
@@ -3084,10 +3179,21 @@ function SetupStageRow(props: { stage: () => SetupStage }) {
 }
 
 /** A footer control of T3 Code's composer: `ComposerControl`, sm and xs. */
-function ComposerControl(props: { label: string; icon: JSX.Element; onPress: () => void; small?: boolean; maxWidth?: number }) {
+function ComposerControl(props: {
+  label: string;
+  icon: JSX.Element;
+  onPress: () => void;
+  small?: boolean;
+  maxWidth?: number;
+  /** The view, for a popover that is placed against it. */
+  ref?: (node: ViewRef) => void;
+  testID?: string;
+}) {
   const height = 28;
   return (
     <View
+      ref={props.ref}
+      testID={props.testID}
       onPress={props.onPress}
       class="flex-row items-center justify-center"
       hoverStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}

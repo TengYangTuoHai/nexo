@@ -1,0 +1,145 @@
+import { expect, open, test } from "nsh/test";
+
+/** The model picker on the macOS host: T3 Code's `ProviderModelPicker` — an
+ * anchored popover with a search, Pi's models, and the thinking levels of the
+ * model the thread runs with.
+ *
+ * Run with `nsh test model-ui.test.tsx --target macos --display 2`. */
+async function launch() {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820 });
+  await app.waitFor("id:composer-input");
+  /* Pi names its model in a `get_state` answer, so the trigger needs a moment
+   * before it has a model to show. */
+  await app.waitFor("id:model-control", { timeout: 15000 });
+  await app.wait(1200);
+  return app;
+}
+
+/** A thread of its own, so the trigger has a session's model to carry. */
+async function launchWithThread() {
+  const app = await launch();
+  await app.press("label:New thread");
+  await app.wait(800);
+  return app;
+}
+
+/** The models the list shows, in order: each row's name is followed by its
+ * provider and its jump key. */
+function listed(texts: string[]): string[] {
+  const names: string[] = [];
+  texts.forEach((text, at) => {
+    if (text.startsWith("⌘")) names.push(texts[at - 2]);
+  });
+  return names;
+}
+
+test("the picker opens against the composer's control", async () => {
+  const app = await launchWithThread();
+  await app.screenshot("shots/model-1-control.png");
+
+  /* The trigger carries the model's own name, which Pi reports for this
+   * thread's session — not a label the app invented. */
+  expect(app.shows("text:Choose model")).toBe(false);
+  expect(app.texts().some((text) => text.startsWith("Pi · "))).toBe(false);
+
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.waitFor("text:Thinking");
+  await app.wait(400);
+  await app.screenshot("shots/model-2-picker.png");
+
+  /* Pi's catalog arrived over the event stream, so the list holds its models and
+   * the search field is what filters them. */
+  expect(app.count("id:model-search")).toBe(1);
+  expect(app.shows("text:No models found")).toBe(false);
+  expect(app.shows("text:Loading models…")).toBe(false);
+
+  /* The arrows move the highlight T3 Code's way: the row under it takes
+   * `bg-accent`, and the row it left goes back to the sheet. */
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.wait(200);
+  await app.screenshot("shots/model-3-keyboard.png");
+
+  await app.type("id:model-search", "zzzzz");
+  await app.wait(250);
+  expect(app.shows("text:No models found")).toBe(true);
+  await app.screenshot("shots/model-4-no-match.png");
+
+  /* The search filters the rows; clearing it brings Pi's list back. */
+  for (let i = 0; i < "zzzzz".length; i += 1) await app.keyboard.press("backspace");
+  await app.wait(250);
+  expect(app.shows("text:No models found")).toBe(false);
+
+  await app.keyboard.press("escape");
+  await app.wait(250);
+  expect(app.shows("id:model-picker")).toBe(false);
+
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.keyboard.press("escape");
+  await app.wait(250);
+  expect(app.shows("id:model-picker")).toBe(false);
+
+  /* The picker's keys go with it: ⌘2 is T3 Code's jump key while it is open, and
+   * must not switch a model once it is closed. */
+  const before = app.texts().join("\n");
+  await app.keyboard.press("mod+2");
+  await app.wait(300);
+  expect(app.texts().join("\n")).toBe(before);
+});
+
+test("the picker closes with the thread it was opened against", async () => {
+  const app = await launchWithThread();
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.wait(300);
+  /* A new thread is a new session: its model is Pi's to name, and the thinking
+   * levels of the old one cannot carry over. */
+  await app.press("label:New thread");
+  await app.wait(400);
+  expect(app.shows("id:model-picker")).toBe(false);
+  expect(app.shows("text:Thinking")).toBe(false);
+  await app.screenshot("shots/model-5-new-thread.png");
+});
+
+test("a pick goes to Pi, and the thread shows what Pi answered", async () => {
+  const app = await launchWithThread();
+  const texts = app.texts();
+  const current = texts[texts.indexOf("Full access") - 1];
+  expect(current).toBeTruthy();
+
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.waitFor("text:Thinking");
+  await app.wait(400);
+  /* The thinking column names the same model the trigger does. */
+  expect(app.texts()[app.texts().indexOf("Thinking") + 1]).toBe(current);
+
+  const rows = listed(app.texts());
+  const other = rows.find((name) => name !== current);
+  expect(other ?? null).not.toBeNull();
+
+  await app.keyboard.press(`mod+${rows.indexOf(other!) + 1}`);
+  await app.wait(700);
+  await app.screenshot("shots/model-6-picked.png");
+
+  /* The trigger and the thinking column both read the thread's shell, which
+   * followed Pi's answer rather than a choice the app assumed. */
+  expect(app.texts().filter((text) => text === other).length).toBeGreaterThanOrEqual(2);
+  await app.keyboard.press("escape");
+  await app.wait(250);
+  expect(app.shows("text:" + other)).toBe(true);
+  await app.screenshot("shots/model-7-trigger.png");
+
+  /* Put the session back the way it was. */
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.type("id:model-search", current);
+  await app.wait(300);
+  await app.keyboard.press("enter");
+  await app.wait(700);
+  await app.keyboard.press("escape");
+  await app.wait(250);
+  expect(app.shows("text:" + current)).toBe(true);
+});
