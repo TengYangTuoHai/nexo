@@ -83,6 +83,9 @@ export type WorkCall = {
 export type WorkRow = {
   kind: "work";
   id: string;
+  /** When the message that asked for them was sent, in Unix ms — the row's own
+   * timestamp, as a thinking row's is; the calls themselves carry none. */
+  at: number | null;
   calls: WorkCall[];
   /** The group's own line, T3 Code's `summarizeToolGroup`. */
   summary: string;
@@ -250,12 +253,18 @@ export function workGroupSummary(calls: readonly WorkCall[]): { summary: string;
 /** The rows one message's tool calls make: a single call shows what it was on, a
  * group shows its summary until asked to open it. T3 Code counts a lone edit as a
  * group too, so it reads "Changed 1 file" rather than a bare path. */
-export function workRow(messageId: string, calls: readonly ToolCallLike[], live: boolean): WorkRow {
+export function workRow(
+  messageId: string,
+  calls: readonly ToolCallLike[],
+  live: boolean,
+  at: number | null = null,
+): WorkRow {
   const mapped = calls.map(workCall);
   const { summary, action } = workGroupSummary(mapped);
   return {
     kind: "work",
     id: `work:${messageId}`,
+    at,
     calls: mapped,
     summary: mapped.length === 1 && mapped[0]!.action !== "edit" ? mapped[0]!.label : summary,
     action,
@@ -275,10 +284,18 @@ export type ToolCallLike = {
   output?: string;
 };
 
+/** A message as the timeline reads it. A stored row already carries its calls as
+ * `ToolCallRow`s, which are `ToolCallLike`s with a timestamp added; the live run
+ * hands them over without one, so the timeline asks only for what a row uses. */
+export type TranscriptMessage = Omit<ChatMessage, "calls"> & {
+  calls?: readonly ToolCallLike[];
+  thoughts?: readonly string[];
+};
+
 /** The rows on screen: the thread's stored messages, then the live reply when Pi
  * is still writing one. */
 export function timelineRows(
-  messages: readonly (ChatMessage & { calls?: readonly ToolCallLike[]; thoughts?: readonly string[] })[],
+  messages: readonly TranscriptMessage[],
   liveText: string,
   /** Calls the run is still inside: the live work row shows them, so the message
    * that asked for them must not show them as well. */
@@ -303,7 +320,7 @@ export function timelineRows(
      * nothing at all. When every call it asked for is still running, the live row
      * is that row and this message has none of its own. */
     if (message.text === "" && message.role === "assistant" && asked.length > 0) {
-      if (calls.length > 0) rows.push(workRow(message.id, calls, false));
+      if (calls.length > 0) rows.push(workRow(message.id, calls, false, message.at));
       continue;
     }
     rows.push({
@@ -319,7 +336,7 @@ export function timelineRows(
       collapsible: message.role === "user" && shouldCollapsePrompt(message.text),
       live: false,
     });
-    if (calls.length > 0) rows.push(workRow(message.id, calls, false));
+    if (calls.length > 0) rows.push(workRow(message.id, calls, false, message.at));
   }
   if (liveText !== "") rows.push(liveTimelineRow(liveText));
 
@@ -328,6 +345,10 @@ export function timelineRows(
    * looking for a neighbour. */
   const roleOf = (row: TranscriptRow | undefined): "user" | "assistant" | null =>
     row === undefined || row.kind !== "message" ? null : row.role;
+  /* The turn before, when there is one: a work or thinking row in between is not
+   * a turn, and carries no intent to compare against. */
+  const userRowOf = (row: TranscriptRow | undefined): TimelineRow | undefined =>
+    row !== undefined && row.kind === "message" && row.role === "user" ? row : undefined;
   return rows.map((row, index) => {
     /* Work rows sit flush against each other and against a thinking row
      * (T3 Code's `WorkLogBlock continues`). */
@@ -343,7 +364,7 @@ export function timelineRows(
       ...row,
       groupedWithPrevious,
       groupedWithNext,
-      continuesSteer: groupedWithPrevious && isSteer(row.intent) && isSteer(previous.intent),
+      continuesSteer: groupedWithPrevious && isSteer(row.intent) && isSteer(userRowOf(previous)?.intent),
     };
   });
 }

@@ -190,6 +190,9 @@ type RpcEvent = {
   toolName?: string;
   toolCallId?: string;
   args?: unknown;
+  /** What a finished tool call printed (`tool_execution_end`), in whatever shape
+   * that tool uses; `resultText` reads them all. */
+  result?: unknown;
   isError?: boolean;
   /** Stamped by the bridge: which Pi process generation an event came from. */
   epoch?: string;
@@ -497,7 +500,7 @@ const transcriptRows = computed(() => {
   if (live !== "") out.push(liveTimelineRow(live));
   /* The calls the run has made so far sit under the reply that asked for them, as
    * they do once the message is stored. */
-  if (calls.length > 0) out.push(workRow(LIVE_ROW_ID, calls, true));
+  if (calls.length > 0) out.push(workRow(LIVE_ROW_ID, calls, true, calls[0]?.at ?? null));
   return out;
 });
 
@@ -2377,7 +2380,7 @@ function WorkRowView(props: { row: WorkRow }) {
   const group = row.calls.length > 1;
   const single = group ? undefined : row.calls[0];
   const open = () => expandedWorkGroups().includes(row.id);
-  const at = row.calls[0]?.at ?? null;
+  const at = row.at;
   const failed = row.calls.some((call) => call.failed);
   return (
     <View
@@ -2409,7 +2412,7 @@ function WorkRowView(props: { row: WorkRow }) {
         />
       </View>
       <If when={!group && single !== undefined && expandedCalls().includes(single.id)}>
-        <CallOutput call={single} />
+        <CallOutput call={single!} />
       </If>
       <If when={group && open()}>
         <Each of={row.calls} key={(call) => call.id}>
