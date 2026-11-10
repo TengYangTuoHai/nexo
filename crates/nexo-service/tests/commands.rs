@@ -701,10 +701,11 @@ impl Harness {
 
 /* --------------------------------------------------------------- worktrees ---- */
 
-#[test]
-fn a_worktree_is_prepared_recorded_and_only_then_sent_to() {
-    let harness = Harness::new("worktree");
-    let repo = harness.scratch.path().join("repo");
+/// A real Git checkout with one commit, for the tests that make and remove a
+/// managed worktree. These run Git rather than fake it: the point of the method is
+/// that the checkout is really gone, and a fake would test the wrong thing.
+fn git_repo(scratch: &Path) -> PathBuf {
+    let repo = scratch.join("repo");
     std::fs::create_dir_all(&repo).expect("repo");
     let git = |args: &[&str]| {
         std::process::Command::new("git")
@@ -717,6 +718,42 @@ fn a_worktree_is_prepared_recorded_and_only_then_sent_to() {
     std::fs::write(repo.join("README.md"), "hello").expect("file");
     git(&["add", "."]);
     git(&["-c", "user.email=nexo@example.com", "-c", "user.name=nexo", "commit", "-qm", "start"]);
+    repo
+}
+
+/// Creates a thread and gives it a managed worktree, returning both.
+fn thread_with_worktree(harness: &mut Harness, tag: &str, repo: &Path) -> (String, String) {
+    let created = harness.request(
+        "cmd-create",
+        Method::ThreadsCreate,
+        json!({ "title": format!("In a worktree {tag}") }),
+    );
+    let thread_id = created.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+    let answer = harness.request(
+        "cmd-worktree",
+        Method::WorkspaceCreateWorktree,
+        json!({
+            "threadId": thread_id,
+            "workspace": repo,
+            "branch": format!("feature/{tag}"),
+            "baseRef": "main",
+        }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let worktree = answer.data.expect("data")["worktreePath"]
+        .as_str()
+        .expect("a path")
+        .to_owned();
+    (thread_id, worktree)
+}
+
+#[test]
+fn a_worktree_is_prepared_recorded_and_only_then_sent_to() {
+    let harness = Harness::new("worktree");
+    let repo = git_repo(harness.scratch.path());
 
     let created = harness.request(
         "cmd-create",
@@ -762,6 +799,145 @@ fn a_worktree_is_prepared_recorded_and_only_then_sent_to() {
         .expect("a thread");
     assert_eq!(shell.worktree_path.as_deref(), Some(worktree.as_str()));
     assert_eq!(shell.branch.as_deref(), Some("feature/separate"));
+}
+
+#[test]
+fn removing_a_worktree_takes_the_thread_off_it() {
+    // The row is part of the answer: a thread still pointing at a deleted checkout
+    // would start Pi in a directory that is gone, and the sidebar would keep
+    // offering a checkout the user already removed.
+    let mut harness = Harness::new("worktree-remove");
+    let repo = git_repo(harness.scratch.path());
+    let (thread_id, worktree) = thread_with_worktree(&mut harness, "remove", &repo);
+    assert!(Path::new(&worktree).is_dir());
+
+    let answer = harness.request(
+        "cmd-remove",
+        Method::WorkspaceRemoveWorktree,
+        json!({ "threadId": thread_id, "workspace": repo, "path": worktree }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    assert!(
+        !Path::new(&worktree).exists(),
+        "the checkout is still on disk"
+    );
+
+    let row = harness
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("a thread");
+    assert_eq!(row.worktree_path, None, "the row still names the checkout");
+    assert_eq!(row.branch, None, "and still names its branch");
+
+    // The clear is a committed event, so a subscriber sees it rather than having to
+    // re-read the row.
+    let events = harness
+        .store
+        .events_after(
+            &nexo_proto::subscribe::Scope::Thread {
+                thread_id: thread_id.clone(),
+            },
+            nexo_proto::seq::Seq::ZERO,
+            50,
+            nexo_proto::REPLAY_PAYLOAD_BUDGET,
+        )
+        .expect("events")
+        .0;
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.body,
+            nexo_proto::events::EventBody::ThreadUpsert { thread }
+                if thread.worktree_path.is_none()
+        )),
+        "the cleared row was never published"
+    );
+}
+
+#[test]
+fn removing_a_worktree_another_thread_is_using_is_refused_and_deletes_nothing() {
+    // The rule is the daemon's, because it is the one that has the rows: a client
+    // that counted wrong would delete a checkout out from under a running thread.
+    let mut harness = Harness::new("worktree-shared");
+    let repo = git_repo(harness.scratch.path());
+    let (first, worktree) = thread_with_worktree(&mut harness, "shared", &repo);
+
+    // A second thread on the same checkout. The daemon records it the way a client
+    // would after a probe: the row is what the rule reads.
+    let second = harness.request(
+        "cmd-create-2",
+        Method::ThreadsCreate,
+        json!({ "title": "Also here" }),
+    );
+    let second_id = second.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+    harness
+        .store
+        .append(nexo_store::Append::new(
+            second_id.clone(),
+            1_700_000_000_900,
+            vec![nexo_proto::events::EventBody::ThreadUpsert {
+                thread: {
+                    let mut row = harness
+                        .store
+                        .thread(&second_id)
+                        .expect("store")
+                        .expect("the second thread");
+                    row.worktree_path = Some(worktree.clone());
+                    Box::new(row)
+                },
+            }],
+        ))
+        .expect("record the shared checkout");
+
+    let answer = harness.request(
+        "cmd-remove",
+        Method::WorkspaceRemoveWorktree,
+        json!({ "threadId": first, "workspace": repo, "path": worktree }),
+    );
+    assert!(!answer.ok, "{answer:?}");
+    let error = answer.error.expect("an error");
+    assert_eq!(error.code, nexo_proto::error::ErrorCode::Conflict);
+    assert_eq!(error.retry, Retry::NewCommand);
+    assert_eq!(
+        error.details.expect("who else is on it")["threadId"].as_str(),
+        Some(second_id.as_str())
+    );
+    assert!(
+        Path::new(&worktree).is_dir(),
+        "a refused removal still deleted the checkout"
+    );
+}
+
+#[test]
+fn removing_a_worktree_the_thread_does_not_own_is_refused() {
+    // Without this, a client could name any checkout in the repo and have the
+    // daemon delete it while asking about an unrelated thread.
+    let mut harness = Harness::new("worktree-notmine");
+    let repo = git_repo(harness.scratch.path());
+    let (thread_id, _) = thread_with_worktree(&mut harness, "mine", &repo);
+
+    let answer = harness.request(
+        "cmd-remove",
+        Method::WorkspaceRemoveWorktree,
+        json!({ "threadId": thread_id, "workspace": repo, "path": "/somewhere/else" }),
+    );
+    assert!(!answer.ok, "{answer:?}");
+    assert_eq!(
+        answer.error.expect("an error").code,
+        nexo_proto::error::ErrorCode::BadRequest
+    );
+    let row = harness
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("a thread");
+    assert!(
+        row.worktree_path.is_some(),
+        "the thread lost its own checkout anyway"
+    );
 }
 
 #[test]

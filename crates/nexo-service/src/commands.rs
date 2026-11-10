@@ -631,10 +631,55 @@ impl Service {
         Ok(json!({ "threadId": thread_id, "worktreePath": worktree_path }))
     }
 
+    /// `workspace.removeWorktree`: deletes one managed checkout and takes the
+    /// thread's row off it.
+    ///
+    /// The row is part of the answer. A thread that still points at a deleted
+    /// checkout is worse than one that never had it: the next command would start
+    /// Pi in a directory that is gone, and the sidebar would keep offering a
+    /// checkout the user already removed. So the row is cleared in the same command,
+    /// after the deletion succeeded — clearing it first would leave a thread whose
+    /// checkout exists but is no longer recorded, which is the same lie the other
+    /// way round if Git refuses.
+    ///
+    /// Two questions are answered from the daemon's own rows rather than from what
+    /// the client claims, because both decide what gets deleted:
+    ///
+    /// * is this path actually this thread's checkout? Without that, a client could
+    ///   name any checkout in the repo and have the daemon remove it.
+    /// * is this the last thread on it? A second thread running in the same checkout
+    ///   would lose its working directory under it.
     fn workspace_remove_worktree(&self, request: &Request) -> Result<Value, ServiceError> {
         let thread_id = thread_of(&request.payload)?;
         let repo = str_field(&request.payload, "workspace")?;
         let path = str_field(&request.payload, "path")?;
+
+        let shell = self
+            .store
+            .thread(&thread_id)?
+            .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+        if shell.worktree_path.as_deref() != Some(path.as_str()) {
+            return Err(ServiceError::BadRequest(format!(
+                "that thread has no managed worktree at {path}"
+            )));
+        }
+        let other = self
+            .store
+            .threads()?
+            .into_iter()
+            .find(|row| {
+                row.id != thread_id && row.worktree_path.as_deref() == Some(path.as_str())
+            })
+            .map(|row| row.id);
+        if let Some(other) = other {
+            let mut error = Error::new(
+                ErrorCode::Conflict,
+                "another thread is still using that worktree",
+                Retry::NewCommand,
+            );
+            error.details = Some(json!({ "threadId": other, "path": path }));
+            return Err(ServiceError::Refused(error));
+        }
 
         // The runtime goes first: removing a checkout under a running Pi leaves a
         // process whose working directory no longer exists.
@@ -645,7 +690,14 @@ impl Service {
                 .remove_worktree(&repo, &path)
                 .map_err(ServiceError::BadRequest)?;
         }
-        Ok(json!({ "threadId": thread_id }))
+
+        let at_ms = self.now();
+        let bodies = {
+            let mut projector = self.projector_lock();
+            projector.set_workspace(&thread_id, None, None, at_ms)
+        };
+        self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+        Ok(json!({ "threadId": thread_id, "removedPath": path }))
     }
 
     /* ------------------------------------------------------------- projects ---- */
