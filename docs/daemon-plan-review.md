@@ -692,6 +692,9 @@ model-ui 3、queue-ui 1、topbar-ui 5，全是需要 `--target` 的截图用例�
   GUI 现在没有任何 archive 调用点，daemon 那句 `archiving a thread is not implemented yet` 已经够直白
   （`a_method_this_build_does_not_carry_out_says_so_in_words_a_user_can_read` 钉住它不含内部词），
   接线时直接显示 `error.message` 即可，不要包装成通用失败。
+  → **已按此处理**：GUI 仍然没有 archive 调用点，`DaemonCommands` 的 `reportFailure` 直接把
+  `error.message` 显示出来，不包装成通用失败。§8 那条设计（加 `archived_at_ms` 而不是加枚举变体）
+  仍然成立，等排期。
 
 #### 缺口 3 结果（回答 Pi 的提问，已做）
 
@@ -821,6 +824,71 @@ schema 一条（v3 → v4 保住旧 message 行且读回为"已写完"）。TS �
 `nsh check` 通过；`protocol.test.tsx` 27、`daemon-projection.test.tsx` 25 全绿。
 **未跑**：GUI 界面未改（`streaming` 仍由旧的 `handlePiEvent` 喂），无新截图；真 Pi 端到端未跑。
 
+#### T6c 结果（App.tsx 切到 daemon，旧 fold 与旧 Pi 路径删除，已做）
+
+分三个提交，顺序是"先切、再验、最后删"，反过来做会先制造双实现开关，而 T7 明确禁止最后留着它。
+
+**读路径（`9fe1c72`）**：`busy` / `queue` / `setup` / `runStartedAt` / `liveRow` / `thinkingNow` 全部
+变成读投影的 `computed`，`transcript` 与四个 shelf 读 `projectedRows()`。`connect()` 是
+`bootstrap.ensure()`（async，不在 UI 线程等 daemon ready）→ `DaemonClient` → `projects.register` →
+`subscribe(SHELL_SUBSCRIPTION)`；`openThread` 先 unsubscribe 再订 `THREAD_SUBSCRIPTION`，一个窗口
+同一时刻只订一个线程。删掉 60 ms 的 `pi.poll()` / `workspace.poll()`：轮询是"客户端自己猜状态"的
+形状，投影推整实体之后它没有存在理由，而且它每秒重扫 transcript 正是 AGENTS.md 要防的那类开销。
+
+**写路径**：全部走 `DaemonCommands`。因此删掉三处客户端记账——`pendingLocalUserMessages`（乐观插入
+自己的话）、`pendingIntents`（intent 记账，`ec6727c` 已在 daemon）、两阶段 `queueRewrite`（等
+`queue_update` 确认才提交）。三份都是同一条规则的第二份权威，且都只在单窗口下才对。
+
+**答题框**：`RuntimeDialogCard` 画 `pendingRuntimeRequest` 的四种 kind（confirm → Cancel/Confirm，
+select → 每个 option 一个按钮，input/editor → 输入框 + Answer），testID `runtime-dialog` /
+`runtime-dialog-answer` / `runtime-dialog-cancel|confirm|answer`，并显示 Pi 自己的 deadline
+（`answering itself in Ns`）。Esc 的顺序改成"按人想撤销的东西一层层退"：rename → model menu →
+正在编辑的队列行 → **待答的问题（Esc 就是 Pi 的 cancelled）** → 才是停 run。
+
+**一处性能判定要写清**：live 行上"哪些调用还在跑"改成 `runningCalls()`——扫已发布的行加流式行里
+`running` 的调用，**故意不读 `busy()`**。`busy()` 跟着 1 s ticker 变，把它接进 transcript 会让每秒
+重扫一遍行；调用是否在跑这件事本来就写在行上，不需要问时钟。
+
+**删除（`9ef6bb5`）**：`src/lib.rs` 363 行 → 只剩 `Bootstrap` 一个 native class（core 的 `pi.rs` /
+`workspace.rs` 不动，daemon 在用）；`src/threads.ts` 900 → 235 行，留 types、两个常量、把行列表变成
+三个 shelf 的纯函数、和本窗口的 `activeThread`，删掉 snapshot+游标、事件日志、整个 fold、
+`record*` / `content*` / `isExtensionDialog`；`src/composer.ts` 删 intent 记账；`src/workspace.ts` 删
+`setupSnapshotFromEvent`（native 事件路由没了）与 `orphanedWorktreePath`（orphan 规则归 daemon，
+`removing_a_worktree_another_thread_is_using_is_refused_and_deletes_nothing` 已锁）。README 是这次删除
+的连带文档：开头、Session state、Esc、队列、model picker、Workspaces、Message content 都还在写
+`PiSession`、native `Workspace`、`Storage` 里的 snapshot+日志、"dialog 显示但不能回答"。
+
+**为什么这一步值得单独做**：接线过程中那个"工具开始把调用挪到后开的草稿行上"的真 bug（`56be1c4`）
+之所以存在，就是因为 GUI 的 fold 与 daemon 的 projector 对同一件事各有一套写法。留着两份实现不是
+多一条退路，是留着那个 bug 的成因。
+
+**测试跟着改，不是删掉就算**：`threads.test.tsx` 从"测旧 fold"重写成 8 条纯选择器用例（exit grace、
+blocked 既不算 working 也不算 active、settled 压过 grace、shelf 排序按 `latestUserAuthoredMessageAt`
+而不是行的 `updatedAt`、settled 分页计数、pinned、`lastActivityMs`、activeThread 是窗口自己的）；
+模型归属那 3 条从 `model.test.tsx` 迁到 `daemon-projection.test.tsx`，测的是"投影发来的行"而不是
+"客户端记的状态"；`workspace.test.tsx` 的 setup 三条改走 `setupSnapshotFromProtocol`，并补
+`setupStageLabel` 对未知 stage id 落在开放 id 上（stage id 由 daemon 定）。
+
+**五组截图用例接上真 daemon（`02c56a5`）**：五个文件都改成 `network: "live"`，读 transcript 的用例先
+`press("label:New thread")`——一个 daemon 服务所有窗口，窗口默认开在 daemon 列表的第一行，不新建就会
+读到别的用例留下的线程。断言只钉与模型输出无关的部分：copy 按钮从 `=== 2` 放宽成
+`toBeGreaterThanOrEqual(2)`；"tool calls read as work rows" 的 prompt 换成 `sleep 6 && ls`；
+topbar 的 breadcrumb 那条改成 `launchWithThread()` 并断 hover 后 `id:thread-title-menu` **为 true**
+（原来断的是"没有菜单"，那是窗口开在空列表上的假象）。
+
+**验证**：`nsh check` 通过；`cargo test --workspace` 294 全绿；`cargo clippy --workspace --all-targets`
+0 warning；`cargo check -p nexo-nsh -p nexo-core -p nexo-proto --target wasm32-unknown-unknown` 通过；
+`nsh test` 176 条：147 passed / 20 failed / 9 skipped。20 个失败恰好是那五个截图文件
+（composer-ui 2、message-ui 8、model-ui 3、queue-ui 1、topbar-ui 6），headless 下报
+`no helper binary; tried .nsh/rust/target/debug/nexo-daemon…`——它们需要 `--target`，不是回归
+（旧基线 19，topbar 当时 5 条、现在 6 条）。带 `NEXO_STATE_DIR=$(mktemp -d)` + `NEXO_HELPER_PATH`
+重跑：composer-ui 2/2、queue-ui 1/1、topbar-ui 6/6、model-ui 3/3、message-ui 8/8 全绿。答题框用
+testkit 的假 Pi 跑通并截了真图：卡片"Allow dangerous command?" + Allow/Block + Cancel、侧栏
+`waiting`；答完卡片消失、Pi 接着输出、侧栏 `completed`。
+**未跑**：真 socket 的 `daemon-client.test.tsx` 7 条本轮未重跑（headless 下自动 skip，T6b 时 7/7）；
+真 Pi 的端到端（要模型与网络），所以"真 Pi 的 `extension_ui_request` 字段名与 `docs/rpc.md` 一致"
+仍只有文档与假 Pi 作依据；性能压测属 T7，未做。
+
 ### T7 — 真实发布链路与性能验收
 
 **依赖：** T0、T6。
@@ -834,6 +902,8 @@ schema 一条（v3 → v4 保住旧 message 行且读回为"已写完"）。TS �
 性能用固定 fake Pi 流量与真实 Pi 启动分别测：1000 与 10000 个事件、长 thread 多页历史、多个 thread、慢 GUI，记录吞吐、端到端延迟、DB 批次策略、队列峰值与 RSS。重连 `<100 ms` 必须标明 payload 大小、是否命中 resume、是否含渲染和 p50/p95；不只用 tiny 1000-event 单样本宣称达标。
 
 T0–T7 完成后才算“本机 daemon 可发布”，对应修订后的 S1+必要 S2。确认没有 GUI 权威业务状态或第二条旧 Pi 路径后，删除迁移过程中未使用的旧模块；不要长期保留双实现开关。
+—— **旧模块已删**（`9ef6bb5`，见上面 T6c 结果）：GUI 侧不再有 fold、事件日志、`PiSession` / `Workspace`
+的 native 暴露，也没有双实现开关。T7 剩下的就是发布链路与性能验收本身。
 
 ### T8 — 远端环境与 SSH
 
