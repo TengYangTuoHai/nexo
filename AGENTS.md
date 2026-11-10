@@ -1,57 +1,71 @@
 # AGENTS.md
 
-本文件适用于整个仓库。所有代码变更都必须遵守以下标准。
+These instructions apply to the entire repository. All code changes must follow them.
 
-## 核心标准
+## Core Standards
 
-始终以整洁、模块化、架构合理、职责分离为前提实现需求。功能必须自然融入项目现有设计，不能只因为用户提出了需求，就把逻辑硬塞进现有代码。
+Build every change with clean code, cohesive modules, sound architecture, and clear separation of concerns. Features must fit naturally into the project's design; never bolt on functionality simply because it was requested.
 
-如果无法在现有结构下找到自然、清晰的实现方式，并且需要先重构才能保持整体设计整洁，必须在开始实现前停下来，说明原因并提出重构建议，等待用户确定方向。不要先做临时补丁，再建议以后重构。
+High performance is a foundational requirement of this project. Design for a responsive UI, efficient processing, and predictable resource usage from the outset, rather than treating performance as a later improvement.
 
-## 实现前
+If there is no straightforward, clean way to implement a feature within the current structure, and a refactor is needed to keep the overall design sound, stop before implementing it. Explain the limitation, recommend a refactor, and wait for the user to agree on the direction. Do not implement a temporary patch first and suggest refactoring later.
 
-- 阅读相关代码和项目说明，理解当前的数据流、状态归属、模块边界和已有约定。
-- 确定新行为应该由哪个模块负责，以及它会影响哪些调用方。
-- 优先复用现有机制；如现有机制不适用，先判断应扩展当前抽象还是引入职责明确的新模块。
-- 根据已知需求选择最简单且完整的设计，不为假想需求添加抽象、配置或框架。
+## Before Implementation
 
-## 架构与职责
+- Read the relevant code and project documentation to understand data flow, state ownership, module boundaries, and existing conventions.
+- Identify which module should own the new behavior and which callers it will affect.
+- Prefer existing mechanisms. If they do not fit, decide whether to extend an existing abstraction or introduce a module with a clear responsibility.
+- Choose the simplest complete design for known requirements. Do not introduce abstractions, configuration, or frameworks for hypothetical needs.
+- Consider the performance cost of the proposed design, especially in rendering, streaming event handling, persistence, and subprocess communication.
 
-- 每个模块应有明确、内聚的职责，接口应清晰表达输入、输出和失败情况。
-- UI 负责展示与交互；业务规则、状态转换、持久化和外部进程通信应放在各自所属的层中。
-- 状态应有明确的权威来源。能够从现有状态推导出的值，优先按需计算，避免维护多份可能失去同步的数据。
-- 依赖关系应清晰、单向，避免循环依赖、隐式全局状态，以及跨层访问内部实现。
-- 共享逻辑应归属到合适的模块，避免通过复制代码或增加特殊分支来重复实现同一规则。
-- 不要为了减少改动文件数而把不相关的职责堆进同一个文件，也不要为了拆分而制造只有转发作用的层级。
+## Architecture and Responsibilities
 
-## 本仓库的职责边界
+- Give each module a clear, cohesive responsibility. Interfaces should communicate inputs, outputs, and failure cases explicitly.
+- Keep presentation and interaction in the UI layer. Place business rules, state transitions, persistence, and external process communication in their respective layers.
+- Give state an explicit source of truth. Prefer deriving values from existing state over maintaining duplicate data that can fall out of sync. Cache derived values only when justified, with explicit invalidation rules.
+- Keep dependencies clear and directional. Avoid circular dependencies, implicit global state, and access to another layer's implementation details.
+- Place shared logic in the appropriate module. Do not duplicate a rule through copied code or additional special cases.
+- Do not combine unrelated responsibilities just to reduce the number of changed files, or introduce layers that only forward calls without adding a meaningful boundary.
 
-沿用现有职责划分；新增逻辑应放在语义匹配的模块中：
+## Performance Requirements
 
-- `App.tsx`：界面组合、渲染和交互接线。
-- `src/composer.ts`、`src/composerQueue.ts`：输入框与提示队列的行为规则。
-- `src/threads.ts`：线程状态、事件应用、持久化与派生状态。
-- `src/workspace.ts`：工作区相关的状态与决策规则。
-- `src/lib.rs`：Pi 子进程、RPC 协议和本机 Git／工作区操作。
+- Keep blocking I/O, subprocess waits, and expensive computation off the UI thread and out of render paths.
+- Design for growing thread counts, transcript lengths, and event volumes. Avoid repeated full-history scans, unnecessary serialization, and copying entire collections in frequently executed paths.
+- Update only affected state and UI where practical. Batch or coalesce frequent updates when doing so preserves event ordering, correctness, and responsiveness.
+- Keep memory use, pending work, and concurrency under control. Release resources when they are no longer needed, and avoid unbounded transient buffers or background tasks.
+- Use profiling or focused benchmarks when changing performance-critical paths. Check representative workloads and relevant latency, throughput, or memory use rather than assuming an optimization helps.
+- Preserve correctness and architectural boundaries when optimizing. Do not use speculative micro-optimizations or hidden coupling as substitutes for an efficient design.
 
-这些边界用于指导归属，不要求把所有新增代码塞进上述文件。如果模块开始承担独立的新职责，应评估是否需要拆分；如果这意味着必须先做更广泛的重构，按下文流程暂停。
+## Repository Boundaries
 
-## 必须暂停的情况
+Follow the existing division of responsibilities and place new logic where it belongs:
 
-如果实现需求必须依赖以下做法，且无法通过职责清晰的局部变更解决，应先停止实现：
+- `App.tsx`: UI composition, rendering, and interaction wiring.
+- `src/composer.ts`, `src/composerQueue.ts`: composer behavior and prompt queue rules.
+- `src/threads.ts`: thread state, event application, persistence, and derived state.
+- `src/workspace.ts`: workspace state and decision rules.
+- `src/lib.rs`: Pi subprocesses, the RPC protocol, and local Git and workspace operations.
 
-- 绕过已有模块边界，直接操作其他层的内部状态。
-- 在多个位置重复维护同一业务规则或同一份权威状态。
-- 通过不断增加特殊条件、临时开关或补偿逻辑来掩盖结构问题。
-- 为了接入一个功能，必须先重新划分模块职责、依赖方向或状态所有权。
+These boundaries guide ownership; they do not require all new code to fit into these files. If a module starts taking on an independent responsibility, consider extracting it. If that requires a broader refactor first, follow the stop conditions below.
 
-暂停时应说明：现有结构的具体限制、直接实现会造成的问题、建议的重构范围，以及重构后功能应如何接入。不要擅自开展大范围重构。
+## When to Stop
 
-## 完成标准
+Stop before implementation if a requirement depends on any of the following and cannot be addressed through a clean, localized change:
 
-- 实现应完整覆盖已确定的需求，包括相关错误处理和必要的资源清理。
-- 变更保持聚焦；允许职责明确、范围有限的局部整理，避免顺手修改无关部分。
-- 对行为变化运行相关测试和检查。新增测试应验证可观察行为或关键边界，避免仅复述实现细节。
-- 修改接口、状态模型或使用方式时，同步更新受影响的调用方、测试和文档。
-- 如果修改了 UI（包括布局、样式、组件或交互状态），必须运行修改后的应用，截取与改动相关的实际界面，并在任务结束时提供截图及简短说明。截图应覆盖受影响的界面和关键状态；不能用设计稿或旧截图代替。若环境限制导致无法运行或截图，必须明确说明原因及尚未完成的视觉验证。
-- 交付时简要说明改动内容、设计归属、验证结果，以及尚未解决的限制；未执行的检查应如实说明。
+- Bypassing module boundaries to manipulate another layer's internal state.
+- Maintaining the same business rule or authoritative state in multiple places.
+- Accumulating special cases, temporary switches, or compensating logic to hide a structural problem.
+- Redefining module responsibilities, dependency direction, or state ownership before a feature can fit.
+- Introducing a known performance bottleneck that requires a structural refactor to avoid.
+
+Explain the specific structural limitation, the problems a direct implementation would cause, the proposed refactor scope, and how the feature would fit afterward. Do not undertake a broad refactor without the user's agreement.
+
+## Completion Criteria
+
+- Fully implement the agreed requirements, including relevant error handling and necessary resource cleanup.
+- Keep changes focused. Small, well-scoped structural improvements are allowed; unrelated changes are not.
+- Run relevant tests and checks for behavior changes. New tests should verify observable behavior or meaningful boundaries rather than restating the implementation.
+- Validate the performance impact of changes to critical paths and report the evidence and any remaining uncertainty.
+- Update affected callers, tests, and documentation when changing interfaces, state models, or usage.
+- If the UI changes, including layout, styling, components, or interaction states, run the updated application and provide screenshots of the relevant interfaces and key states with a brief explanation at the end of the task. Use actual screenshots of the updated application, not mockups or old screenshots. If environment limitations prevent running the application or taking screenshots, state the reason and identify the visual verification that remains incomplete.
+- At handoff, briefly explain what changed, where the behavior belongs, validation results, and unresolved limitations. Explicitly state which checks were not run.
