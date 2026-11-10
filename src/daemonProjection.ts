@@ -17,6 +17,7 @@
  */
 
 import { signal } from "nsh";
+import { DEFAULT_PROJECT_ID } from "./protocol";
 import type {
   Call,
   Dialog,
@@ -260,7 +261,9 @@ function emptyShell(threadId: string): ThreadShell {
   return {
     id: threadId,
     title: "",
-    project: "local",
+    // A row the daemon has not described yet. The project is the protocol's own
+    // default, so a placeholder and the row that replaces it cannot disagree.
+    project: DEFAULT_PROJECT_ID,
     branch: null,
     worktreePath: null,
     sessionFile: null,

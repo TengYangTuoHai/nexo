@@ -726,3 +726,8 @@ export type Method =
   | "subscribe.cancel"
   | "environment.info"
   | "environment.ping";
+
+/** The project a thread belongs to when nobody named one. Both sides read
+ * this: it decides which project a row is grouped under, so it cannot be a
+ * default each side invents. */
+export const DEFAULT_PROJECT_ID = "nexo";

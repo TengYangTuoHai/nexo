@@ -878,3 +878,49 @@ fn an_answer_for_a_question_that_is_not_being_asked_writes_nothing() {
     assert!(answers_in(&harness.workspace).is_empty(), "a stale answer was written");
     assert!(dialog_of(&harness.store, &thread_id).is_some(), "the question was dropped");
 }
+
+#[test]
+fn a_thread_with_no_project_lands_in_the_one_the_protocol_names() {
+    // The default is a protocol constant, not a local one: a GUI that creates a
+    // thread without naming a project and a daemon that fills one in have to agree
+    // which project the sidebar groups it under, or the same app ends up showing
+    // two projects whose names differ only by which side wrote the row.
+    let harness = Harness::new("defaultproject");
+    let created = harness.request(
+        "cmd-default",
+        Method::ThreadsCreate,
+        json!({ "title": "No project named" }),
+    );
+    assert!(created.ok, "{created:?}");
+    let thread_id = created.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+
+    let shell = harness
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("a thread");
+    assert_eq!(shell.project_id, nexo_proto::DEFAULT_PROJECT_ID);
+
+    // Naming one still wins, and blank is the same as not naming one.
+    let named = harness.request(
+        "cmd-named",
+        Method::ThreadsCreate,
+        json!({ "title": "Named", "projectId": "  " }),
+    );
+    let named_id = named.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+    assert_eq!(
+        harness
+            .store
+            .thread(&named_id)
+            .expect("store")
+            .expect("a thread")
+            .project_id,
+        nexo_proto::DEFAULT_PROJECT_ID
+    );
+}

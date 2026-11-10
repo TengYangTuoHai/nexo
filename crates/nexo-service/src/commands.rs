@@ -8,6 +8,7 @@
 
 use crate::error::ServiceError;
 use crate::Service;
+use nexo_proto::DEFAULT_PROJECT_ID;
 use nexo_proto::entities::{DialogKind, PromptIntent};
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::error::{Error, ErrorCode, Retry};
@@ -328,7 +329,7 @@ impl Service {
             .get("projectId")
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
-            .unwrap_or("default")
+            .unwrap_or(DEFAULT_PROJECT_ID)
             .to_owned();
         let workspace = request
             .payload

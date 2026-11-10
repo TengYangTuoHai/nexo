@@ -66,6 +66,15 @@ pub const LIVE_STREAM_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// How long a one-time WebSocket ticket stays valid.
 pub const TICKET_TTL_SECONDS: u64 = 30;
 
+/// The project a thread belongs to when nobody named one.
+///
+/// This is in the protocol rather than in each side because it is a rule about
+/// what a row means, not a local default: a GUI that creates a thread without a
+/// project and a daemon that fills one in must agree which project the sidebar
+/// groups it under, or the same app shows two projects whose names differ only by
+/// which side wrote the row first.
+pub const DEFAULT_PROJECT_ID: &str = "nexo";
+
 pub mod entities;
 pub mod envelope;
 pub mod export;

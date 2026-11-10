@@ -683,8 +683,15 @@ model-ui 3、queue-ui 1、topbar-ui 5，全是需要 `--target` 的截图用例�
    → **已补**（`df76880`）：`WorktreeSetup` 成为协议实体，每次 stage 变化整份替换，thread 订阅的
    snapshot 直接带上它，中途订阅也能补齐看过的 stage。
 
-顺带两处要对齐：`projectId` 现在 GUI 写 `"nexo"`、daemon 缺省 `"default"`，切换时要统一；
-`threads.archive` 的 `UNSUPPORTED_CAPABILITY` 要显示成"功能还没实现"（§8 那条），这条是纯 UI 文案。
+顺带两处要对齐：
+- `projectId` 现在 GUI 写 `"nexo"`、daemon 缺省 `"default"` —— **已对齐**：`nexo_proto::DEFAULT_PROJECT_ID`
+  进协议，生成到 `src/protocol.ts` 的 `DEFAULT_PROJECT_ID`，daemon 的 `threads.create` 缺省、GUI 的
+  `projectName`、投影的 `emptyShell` 三处都读它。同一条规则不该两边各写一份：谁先写行，侧栏就按谁的
+  名字分组，会出现两个只差名字的 project。测试钉住缺省与"空白等于没命名"。
+- `threads.archive` 的 `UNSUPPORTED_CAPABILITY` 要显示成"功能还没实现"（§8 那条）—— **仍是 T6c 的活**：
+  GUI 现在没有任何 archive 调用点，daemon 那句 `archiving a thread is not implemented yet` 已经够直白
+  （`a_method_this_build_does_not_carry_out_says_so_in_words_a_user_can_read` 钉住它不含内部词），
+  接线时直接显示 `error.message` 即可，不要包装成通用失败。
 
 #### 缺口 3 结果（回答 Pi 的提问，已做）
 

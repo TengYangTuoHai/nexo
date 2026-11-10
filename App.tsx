@@ -149,6 +149,7 @@ import spinnerIcon from "./assets/icons/spinner.svg";
 import squareMenuIcon from "./assets/icons/square-menu.svg";
 import stopIcon from "./assets/icons/stop.svg";
 import xIcon from "./assets/icons/x.svg";
+import { DEFAULT_PROJECT_ID } from "./src/protocol";
 
 /** The app draws its own title bar, so the system's bar goes away; the window
  * controls stay in the area `titleBar()` reports. T3 Code's `--workspace-topbar-
@@ -332,7 +333,10 @@ function toggleDetails() {
   detailsOpen.set(!detailsOpen());
 }
 
-const projectName = "nexo";
+/* The project a thread belongs to when none is named. The daemon fills in the
+ * same constant, so a row cannot be grouped under one name here and another
+ * there. */
+const projectName = DEFAULT_PROJECT_ID;
 
 /* The editor's box, from T3 Code's `max-h-52 min-h-[calc(2lh+8px)] leading-relaxed`
  * at its 14px prompt size: 4px of padding either side, two lines at rest. */
