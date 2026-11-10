@@ -230,6 +230,10 @@ while IFS= read -r line; do
             # agent settles.
             printf '{"type":"queue_update","steering":[],"followUp":[]}\n'
             printf '{"type":"agent_start"}\n'
+            # Pi echoes the prompt back as its own user message before the assistant
+            # speaks, which is what makes the daemon's dedup of its own prompts a
+            # path a test can actually reach.
+            printf '{"type":"message_end","message":{"role":"user","content":"%s"}}\n' "$message"
             if [ -f .dialog ]; then
                 # A question a person has to answer. Pi blocks here: the turn does
                 # not continue until an `extension_ui_response` carrying this id
@@ -247,6 +251,16 @@ while IFS= read -r line; do
             fi
             printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hello"}}\n'
             printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]}}\n'
+            # What the queue was holding is delivered during the run, and Pi echoes
+            # each one as it enters — that echo is the only place their text reaches
+            # the transcript.
+            if [ -s .queue ]; then
+                while IFS='	' read -r queued_kind queued_text; do
+                    printf '{"type":"message_end","message":{"role":"user","content":"%s"}}\n' "$queued_text"
+                done < .queue
+                : > .queue
+                printf '{"type":"queue_update","steering":[],"followUp":[]}\n'
+            fi
             printf '{"type":"agent_settled"}\n'
             ;;
         steer)

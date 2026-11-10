@@ -169,22 +169,21 @@ fn a_record_for_a_thread_that_is_not_there_changes_nothing() {
 /* ------------------------------------------------------------- prompts ---- */
 
 #[test]
-fn a_prompt_this_client_sent_is_not_recorded_twice() {
+fn a_prompt_already_on_screen_is_not_recorded_twice() {
     let mut projector = Projector::new();
     let mut clock = open_two(&mut projector);
 
     projector.record_prompt(T1, "List the files", Some(PromptIntent::TurnStart), clock.at(100));
-    projector.expect_prompt(T1, "Also count them", PromptIntent::Steer);
     fold(
         &mut projector,
         &mut clock,
-        json!({"type": "message_end", "message": {"role": "user", "content": "Also count them"}}),
+        json!({"type": "message_end", "message": {"role": "user", "content": "List the files"}}),
     );
     // A prompt the user genuinely sent twice stays two rows.
     fold(
         &mut projector,
         &mut clock,
-        json!({"type": "message_end", "message": {"role": "user", "content": "Also count them"}}),
+        json!({"type": "message_end", "message": {"role": "user", "content": "List the files"}}),
     );
 
     let state = projector.thread(T1).expect("thread");
@@ -197,9 +196,89 @@ fn a_prompt_this_client_sent_is_not_recorded_twice() {
             MessageContent::Blocks(_) => "",
         })
         .collect();
-    assert_eq!(prompts, vec!["List the files", "Also count them"]);
+    assert_eq!(prompts, vec!["List the files", "List the files"]);
     assert_eq!(state.messages[0].intent, Some(PromptIntent::TurnStart));
+    // The second row is a prompt the user really sent again, so nothing this daemon
+    // remembers is spent on it.
+    assert_eq!(state.messages[1].intent, None);
     assert_eq!(state.shell.message_count, 2);
+    assert!(state.pending_prompts.is_empty());
+}
+
+#[test]
+fn a_prompt_pi_was_holding_appears_with_the_intent_it_went_out_with() {
+    // A queued prompt has no row of its own — the queue card is what shows it — so
+    // Pi's echo is the row, and it has to say which queue it came from. Without the
+    // intent the transcript cannot mark a promoted prompt "Steer".
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    projector.expect_prompt(T1, "note the largest one", PromptIntent::Steer);
+    projector.expect_prompt(T1, "and then summarise", PromptIntent::QueuedTurn);
+    projector.expect_prompt(T1, "actually do this instead", PromptIntent::PromotedQueuedToSteer);
+    // Delivered in Pi's order, which is not the order they were sent in.
+    for text in [
+        "actually do this instead",
+        "note the largest one",
+        "and then summarise",
+    ] {
+        fold(
+            &mut projector,
+            &mut clock,
+            json!({"type": "message_end", "message": {"role": "user", "content": text}}),
+        );
+    }
+
+    let state = projector.thread(T1).expect("thread");
+    let intents: Vec<Option<PromptIntent>> = state
+        .messages
+        .iter()
+        .map(|message| message.intent)
+        .collect();
+    assert_eq!(
+        intents,
+        vec![
+            Some(PromptIntent::PromotedQueuedToSteer),
+            Some(PromptIntent::Steer),
+            Some(PromptIntent::QueuedTurn),
+        ]
+    );
+    assert!(state.pending_prompts.is_empty());
+}
+
+#[test]
+fn a_prompt_whose_echo_never_comes_is_let_go() {
+    // Pi consumed the prompt itself, or refused it, or the queue holding it was
+    // cleared. Whatever the reason, a stranded memory answers the *next* prompt's
+    // echo, so the next row is the one that goes wrong.
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    projector.record_prompt(T1, "/a command of Pi's", Some(PromptIntent::TurnStart), clock.at(100));
+    projector.forget_prompt(T1, "/a command of Pi's");
+    projector.expect_prompt(T1, "queued, then dropped", PromptIntent::QueuedTurn);
+    projector.forget_queued_prompts(T1);
+
+    // A prompt that goes out after all that keeps its own intent.
+    projector.record_prompt(T1, "the next one", Some(PromptIntent::TurnStart), clock.at(100));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "user", "content": "the next one"}}),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    let prompts: Vec<&str> = state
+        .messages
+        .iter()
+        .filter(|message| message.role == nexo_proto::entities::MessageRole::User)
+        .map(|message| match &message.content {
+            MessageContent::Text(text) => text.as_str(),
+            MessageContent::Blocks(_) => "",
+        })
+        .collect();
+    assert_eq!(prompts, vec!["/a command of Pi's", "the next one"]);
+    assert_eq!(state.messages[1].intent, Some(PromptIntent::TurnStart));
     assert!(state.pending_prompts.is_empty());
 }
 
@@ -616,6 +695,28 @@ fn a_process_that_went_away_interrupts_the_run_and_says_so() {
         })
         .expect("an interrupted event");
     assert_eq!(interrupted.1, Some(run.id.clone()));
+}
+
+#[test]
+fn a_process_that_went_away_takes_its_unanswered_echoes_with_it() {
+    // Pi's queue is not part of the session file, and a prompt it accepted but has
+    // not written is not coming back. A remembered prompt makes the runtime read as
+    // "a turn about to start", which is one the daemon will not reclaim — so an echo
+    // that will never arrive would strand the thread's process for good.
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    projector.record_prompt(T1, "a turn that never started", Some(PromptIntent::TurnStart), clock.at(100));
+    projector.expect_prompt(T1, "queued with the process", PromptIntent::QueuedTurn);
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "process_exit", "epoch": "4211-1700000000000"}),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    assert!(state.pending_prompts.is_empty(), "an echo that can never arrive was kept");
+    // The row the user typed is not lost with the process.
+    assert_eq!(state.messages.len(), 1);
 }
 
 #[test]

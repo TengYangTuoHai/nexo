@@ -156,6 +156,31 @@ impl Harness {
             .unwrap_or_default()
     }
 
+    /// The transcript's user rows, as text and the intent their row carries.
+    fn prompts(&self, thread_id: &str) -> Vec<(String, Option<String>)> {
+        self.transcript(thread_id)
+            .iter()
+            .filter(|message| message["role"].as_str() == Some("user"))
+            .map(|message| {
+                let content = &message["content"];
+                let text = match content.as_str() {
+                    Some(text) => text.to_owned(),
+                    None => content
+                        .as_array()
+                        .map(|blocks| {
+                            blocks
+                                .iter()
+                                .filter_map(|block| block["text"].as_str())
+                                .collect::<Vec<_>>()
+                                .join("")
+                        })
+                        .unwrap_or_default(),
+                };
+                (text, message["intent"].as_str().map(str::to_owned))
+            })
+            .collect()
+    }
+
     fn texts(&self, thread_id: &str) -> Vec<String> {
         self.transcript(thread_id)
             .iter()
@@ -239,6 +264,57 @@ fn a_prompt_records_the_users_own_words_and_pis_reply_arrives() {
     let settled = harness.wait_for(|| harness.texts(&thread_id).len() >= 2);
     assert!(settled, "Pi's reply never reached the transcript");
     assert_eq!(harness.texts(&thread_id)[1], "hello");
+}
+
+#[test]
+fn a_queued_prompt_reaches_the_transcript_once_with_its_intent() {
+    // A queued prompt has no row of its own — the queue card is what shows it — so
+    // Pi's echo is its row, and that row has to say which queue it came from. A turn
+    // the daemon started is the other case: its row is written immediately, so Pi's
+    // echo of it must not add a second one.
+    let mut harness = Harness::new("echo");
+    let thread_id = harness.open_thread("Queue and send");
+
+    let queued = harness.request(
+        "cmd-follow-up",
+        Method::PiFollowUp,
+        json!({ "threadId": thread_id, "text": "also check the tests" }),
+    );
+    assert!(queued.ok, "{queued:?}");
+    assert!(
+        harness.wait_for(|| harness
+            .store
+            .queue(&thread_id)
+            .expect("store")
+            .is_some_and(|queue| !queue.follow_up.is_empty())),
+        "the queued prompt never reached the projection"
+    );
+    // Nothing has been delivered yet, so the queue's words are not in the transcript.
+    assert_eq!(harness.texts(&thread_id), Vec::<String>::new());
+
+    let sent = harness.request(
+        "cmd-send",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "what is in here?" }),
+    );
+    assert!(sent.ok, "{sent:?}");
+
+    // The run delivers the queued prompt and echoes the one that started it.
+    let settled = harness.wait_for(|| harness.prompts(&thread_id).len() >= 2);
+    assert!(settled, "the two prompts never both reached the transcript: {:?}", harness.prompts(&thread_id));
+    assert_eq!(
+        harness.prompts(&thread_id),
+        vec![
+            (
+                "what is in here?".to_owned(),
+                Some("turnStart".to_owned())
+            ),
+            (
+                "also check the tests".to_owned(),
+                Some("queuedTurn".to_owned())
+            ),
+        ]
+    );
 }
 
 #[test]
@@ -463,6 +539,59 @@ fn a_queue_rewrite_re_sends_everything_in_order() {
     let queue = harness.queue_of(&thread_id);
     assert_eq!(queue["steering"][0]["text"], json!("second queued"));
     assert_eq!(queue["followUp"][0]["text"], json!("first queued"));
+}
+
+#[test]
+fn a_prompt_promoted_out_of_the_queue_is_marked_as_a_steer() {
+    // The row for a promoted prompt has to say it steered, not that it came from the
+    // queue it left — that is what T3 Code's transcript marks once per run.
+    let mut harness = Harness::new("promote");
+    let thread_id = harness.open_thread("Promote");
+    harness.request(
+        "cmd-f1",
+        Method::PiFollowUp,
+        json!({ "threadId": thread_id, "text": "first queued" }),
+    );
+    harness.request(
+        "cmd-f2",
+        Method::PiFollowUp,
+        json!({ "threadId": thread_id, "text": "second queued" }),
+    );
+    assert!(
+        harness.wait_for(|| harness
+            .queue_of(&thread_id)["followUp"]
+            .as_array()
+            .is_some_and(|items| items.len() == 2)),
+        "the queue never appeared in the projection"
+    );
+
+    let promoted = harness.request(
+        "cmd-promote",
+        Method::PiQueueSteer,
+        json!({ "threadId": thread_id, "itemId": format!("{thread_id}-qf1") }),
+    );
+    assert!(promoted.ok, "{promoted:?}");
+
+    // The next turn delivers what the queue held.
+    let sent = harness.request(
+        "cmd-send",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "go on" }),
+    );
+    assert!(sent.ok, "{sent:?}");
+    let settled = harness.wait_for(|| harness.prompts(&thread_id).len() >= 3);
+    assert!(settled, "the queue was never delivered: {:?}", harness.prompts(&thread_id));
+    let intents = harness.prompts(&thread_id);
+    assert_eq!(
+        intents.iter().find(|(text, _)| text == "second queued"),
+        Some(&("second queued".to_owned(), Some("promotedQueuedToSteer".to_owned()))),
+        "the promoted row lost the intent it went out with"
+    );
+    assert_eq!(
+        intents.iter().find(|(text, _)| text == "first queued"),
+        Some(&("first queued".to_owned(), Some("queuedTurn".to_owned()))),
+        "the prompt left in the queue keeps its own intent"
+    );
 }
 
 #[test]

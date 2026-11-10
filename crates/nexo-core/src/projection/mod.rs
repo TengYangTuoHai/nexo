@@ -64,10 +64,12 @@ fn dialog_kind(method: &str) -> Option<DialogKind> {
     }
 }
 
-/// A prompt this client sent and Pi has not echoed back yet. The echo is the same
-/// message Pi would show any client, so the transcript must not record it twice;
-/// counting them rather than matching text keeps a prompt the user genuinely sent
-/// twice as two rows.
+/// A prompt this daemon sent and Pi has not echoed back yet.
+///
+/// The `intent` says what to do with the echo. `None` means the prompt is already
+/// on screen as its own row, so Pi's copy is the duplicate to skip. `Some(intent)`
+/// means the prompt is waiting in Pi's queue and has not been shown at all, so the
+/// echo *is* its row, marked with the intent it went out with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingPrompt {
     pub text: String,
@@ -290,6 +292,8 @@ impl Projector {
             return Vec::new();
         };
         let message = push_message(state, MessageRole::User, MessageContent::Text(text.to_owned()), at_ms, intent, None);
+        // The row is on screen now, so the echo has nothing left to add.
+        remember(state, text, None);
         // A settled thread a user just wrote into is not settled any more.
         let mut events = vec![EventBody::MessageUpsert { message }];
         if state.shell.settled_at_ms.is_some() {
@@ -301,20 +305,44 @@ impl Projector {
         events
     }
 
-    /// Remembers a prompt sent through the queue, whose echo will come back later
-    /// carrying no intent of its own.
+    /// Remembers a prompt Pi is holding in its queue and has not shown yet. The
+    /// echo is the row: it appears when the prompt is delivered, marked with the
+    /// intent it went out with.
     pub fn expect_prompt(&mut self, thread_id: &str, text: &str, intent: PromptIntent) {
         let Some(state) = self.threads.get_mut(thread_id) else {
             return;
         };
-        state.pending_prompts.push(PendingPrompt {
-            text: text.to_owned(),
-            intent: Some(intent),
-        });
-        if state.pending_prompts.len() > PENDING_PROMPTS_MAX {
-            let excess = state.pending_prompts.len() - PENDING_PROMPTS_MAX;
-            state.pending_prompts.drain(0..excess);
+        remember(state, text, Some(intent));
+    }
+
+    /// Drops the memory of a prompt whose echo will never come, because Pi
+    /// consumed the prompt itself (`disposition: "handled"`) instead of running it.
+    /// The row the user typed stays; only the expected echo goes.
+    pub fn forget_prompt(&mut self, thread_id: &str, text: &str) {
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return;
+        };
+        if let Some(index) = state
+            .pending_prompts
+            .iter()
+            .position(|pending| pending.text == text)
+        {
+            state.pending_prompts.remove(index);
         }
+    }
+
+    /// Drops the memory of every prompt Pi's *queue* was holding.
+    ///
+    /// A queue change reaches Pi as clear-and-re-send, and a process that dies
+    /// takes its queue with it, so the prompts remembered for the queue it had will
+    /// never echo. Leaving them behind would let a later echo be answered by a
+    /// prompt that is no longer queued. Prompts already on screen are not the
+    /// queue's, so they stay.
+    pub fn forget_queued_prompts(&mut self, thread_id: &str) {
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return;
+        };
+        forget_queued(state);
     }
 
     pub fn set_workspace(
@@ -650,6 +678,42 @@ fn run_for(state: &mut ThreadState, at_ms: i64) -> &mut Run {
 fn next_message_id(state: &mut ThreadState, thread_id: &str) -> String {
     state.next_message += 1;
     format!("{thread_id}-m{}", state.next_message)
+}
+
+/// Remembers a prompt whose echo from Pi has not arrived yet.
+fn remember(state: &mut ThreadState, text: &str, intent: Option<PromptIntent>) {
+    state.pending_prompts.push(PendingPrompt {
+        text: text.to_owned(),
+        intent,
+    });
+    if state.pending_prompts.len() > PENDING_PROMPTS_MAX {
+        let excess = state.pending_prompts.len() - PENDING_PROMPTS_MAX;
+        state.pending_prompts.drain(0..excess);
+    }
+}
+
+/// Answers one echoed user message with what this daemon remembers sending.
+///
+/// `Some(None)` says the echo duplicates a row already on screen; `Some(Some(_))`
+/// says the echo *is* the row and carries the intent it was queued with; `None`
+/// says this daemon never sent the prompt, so the row is Pi's to show unmarked.
+///
+/// Matching is by text rather than by position because Pi delivers a steer before
+/// a follow-up sent earlier: position would mark each row with the other one's
+/// intent. A prompt whose text Pi changed — a skill command or template is expanded
+/// before it is sent — is therefore not recognised, and its row is shown unmarked
+/// rather than given an intent this daemon cannot point at.
+fn take_pending(state: &mut ThreadState, text: &str) -> Option<Option<PromptIntent>> {
+    let index = state
+        .pending_prompts
+        .iter()
+        .position(|pending| pending.text == text)?;
+    Some(state.pending_prompts.remove(index).intent)
+}
+
+/// Drops the memory of every prompt Pi's queue was holding.
+fn forget_queued(state: &mut ThreadState) {
+    state.pending_prompts.retain(|pending| pending.intent.is_none());
 }
 
 /// Adds a row to the transcript, keeping only the most recent window.
@@ -1076,16 +1140,27 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
     match role.unwrap_or("") {
         "user" => {
             let text = raw::content_text(message.and_then(|m| m.get("content")));
-            // A prompt this client sent is already in the transcript; Pi's copy of
-            // it is the one to skip.
-            if !state.pending_prompts.is_empty() {
-                state.pending_prompts.remove(0);
-                return Vec::new();
-            }
             if text.is_empty() {
                 return Vec::new();
             }
-            let row = push_message(state, MessageRole::User, MessageContent::Text(text), at_ms, None, None);
+            // Pi echoes every prompt it takes, including the ones this daemon sent
+            // and the ones it only queued. What the echo means depends on which:
+            // a prompt already on screen echoes as a duplicate to skip, and a
+            // prompt Pi was holding appears now, carrying the intent it went out
+            // with. Counting them rather than matching text keeps a prompt the user
+            // genuinely sent twice as two rows.
+            let remembered = take_pending(state, &text);
+            if matches!(remembered, Some(None)) {
+                return Vec::new();
+            }
+            let row = push_message(
+                state,
+                MessageRole::User,
+                MessageContent::Text(text),
+                at_ms,
+                remembered.flatten(),
+                None,
+            );
             touch(state, at_ms);
             vec![
                 EventBody::MessageUpsert { message: row },
@@ -1345,6 +1420,13 @@ fn apply_agent_settled(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
 }
 
 fn apply_process_exit(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
+    // Whatever this process was going to echo dies with it: Pi's queue is not part
+    // of the session file, and a prompt it had accepted but not written is not
+    // coming back. They are dropped rather than kept, because a runtime with a
+    // remembered prompt is one the daemon will not reclaim — it reads as a turn
+    // about to start — and an echo that never arrives would leave it that way for
+    // good.
+    state.pending_prompts.clear();
     // Two different things reach here. The daemon may have retired an idle
     // runtime to make room for another thread, which is a decision: nothing was
     // interrupted, nothing went wrong, and the next command resumes the same

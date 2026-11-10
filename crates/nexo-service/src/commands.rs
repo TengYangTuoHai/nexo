@@ -23,6 +23,13 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// One prompt a queue rewrite re-sends, with the intent its transcript row should
+/// carry when Pi echoes it back.
+struct Rewritten {
+    text: String,
+    intent: PromptIntent,
+}
+
 /// How long a worktree checkout is allowed to take before the daemon gives up on
 /// it. The setup keeps running either way; this only bounds how long the command
 /// that started it stays open.
@@ -101,9 +108,9 @@ impl Service {
     fn action(&self, request: &Request) -> Result<Value, ServiceError> {
         match request.method {
             Method::PiSend => self.pi_send(request),
-            Method::PiSteer => self.pi_send_kind(request, "steer", PromptIntent::Steer),
+            Method::PiSteer => self.pi_queue_prompt(request, "steer", PromptIntent::Steer),
             Method::PiFollowUp => {
-                self.pi_send_kind(request, "follow_up", PromptIntent::QueuedTurn)
+                self.pi_queue_prompt(request, "follow_up", PromptIntent::QueuedTurn)
             }
             Method::PiQueueSteer => self.pi_queue_steer(request),
             Method::PiClearQueue => self.pi_clear_queue(request),
@@ -200,45 +207,113 @@ impl Service {
         }
     }
 
-    /// Sends a prompt, and the user's own copy of it, in that order.
+    /// Sends a prompt, and shows the user their own copy of it.
     ///
-    /// The local copy is appended first so the transcript does not wait on Pi, and
-    /// Pi's echo of the same words is suppressed by the projector's pending-prompt
-    /// list rather than by a client-side guess.
+    /// What the transcript does with the prompt depends on where it goes. A prompt
+    /// that starts a turn is appended immediately — the user should not wait on Pi —
+    /// and Pi's echo of the same words is then suppressed by the projector's
+    /// pending-prompt list rather than by a client-side guess. A prompt that goes
+    /// into Pi's queue has no row yet: the queue card is what shows it, and its
+    /// transcript row is Pi's own echo, which the projector marks with the intent it
+    /// went out with. Recording a row for a queued prompt as well would put the same
+    /// words in the transcript twice.
     fn pi_send(&self, request: &Request) -> Result<Value, ServiceError> {
-        self.pi_send_kind(request, "prompt", PromptIntent::TurnStart)
+        let thread_id = thread_of(&request.payload)?;
+        let text = prompt_of(&request.payload)?;
+        let answer = self.send_turn_prompt(&thread_id, &text, &request.command_id)?;
+        Ok(json!({ "threadId": thread_id, "disposition": disposition_of(&answer) }))
     }
 
-    fn pi_send_kind(
-        self: &Service,
+    /// Queues one prompt with Pi, as steering or as a follow-up.
+    fn pi_queue_prompt(
+        &self,
         request: &Request,
         kind: &str,
         intent: PromptIntent,
     ) -> Result<Value, ServiceError> {
         let thread_id = thread_of(&request.payload)?;
-        let text = str_field(&request.payload, "text")?;
-        if text.trim().is_empty() {
-            return Err(ServiceError::BadRequest(
-                "there is nothing to send; enter a message first".to_owned(),
-            ));
-        }
+        let text = prompt_of(&request.payload)?;
+
+        // The prompt is remembered *before* Pi is asked. The fold runs on its own
+        // thread, so Pi's echo can reach the projector before this call's answer
+        // does; expecting it afterwards would let the echo through as a row with no
+        // intent of its own.
         let handle = self.runtime(&thread_id)?;
+        self.projector_lock()
+            .expect_prompt(&thread_id, &text, intent);
+        let answer = self.ask_handle(&handle, json!({ "type": kind, "message": text }))?;
+        if answer.get("success").and_then(Value::as_bool) != Some(true) {
+            // Pi never took the prompt, so its echo is never coming.
+            self.forget_echo(&thread_id, &text);
+            return Err(ServiceError::Pi(pi_text(&answer)));
+        }
+        self.forget_handled_echo(&thread_id, &answer, &text);
+        Ok(json!({ "threadId": thread_id, "disposition": disposition_of(&answer) }))
+    }
+
+    /// Sends one prompt that starts a turn, showing the user their own copy of it
+    /// before Pi has answered.
+    ///
+    /// One place carries the rule, because three commands send a first prompt:
+    /// `pi.send`, `threads.create`, and `workspace.createWorktree`. The row goes in
+    /// first so the transcript does not wait on Pi, and the projector then expects
+    /// Pi's echo of the same words and skips it.
+    fn send_turn_prompt(
+        &self,
+        thread_id: &str,
+        text: &str,
+        command_id: &str,
+    ) -> Result<Value, ServiceError> {
+        let handle = self.runtime(thread_id)?;
 
         let at_ms = self.now();
         let bodies = {
             let mut projector = self.projector_lock();
-            projector.record_prompt(&thread_id, &text, Some(intent), at_ms)
+            projector.record_prompt(thread_id, text, Some(PromptIntent::TurnStart), at_ms)
         };
-        self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+        self.append_local(thread_id, at_ms, command_id, bodies)?;
 
-        let answer = handle.request(json!({ "type": kind, "message": text }), self.request_timeout())?;
+        let answer = self.ask_handle(&handle, json!({ "type": "prompt", "message": text }))?;
         if answer.get("success").and_then(Value::as_bool) != Some(true) {
+            self.forget_echo(thread_id, text);
             return Err(ServiceError::Pi(pi_text(&answer)));
         }
-        Ok(json!({
-            "threadId": thread_id,
-            "disposition": answer.get("data").and_then(|data| data.get("disposition")),
-        }))
+        self.forget_handled_echo(thread_id, &answer, text);
+        Ok(answer)
+    }
+
+    /// Asks a process this command already has a handle for.
+    fn ask_handle(&self, handle: &RuntimeHandle, record: Value) -> Result<Value, ServiceError> {
+        let answer = handle
+            .request(record, self.request_timeout())
+            .map_err(ServiceError::Runtime)?;
+        Ok(answer)
+    }
+
+    /// Lets go of the echo the projector is waiting for, once it is known that Pi
+    /// will not send one.
+    ///
+    /// Two answers mean that. Pi refused the prompt, so it was never queued; or Pi
+    /// consumed it itself (`disposition: "handled"` — an extension command or an
+    /// input handler took it), so no run is coming and no echo with it. Either way
+    /// the row the user typed stays and the *echo* has to be released, or the next
+    /// prompt's echo would be answered by this one.
+    ///
+    /// This is the service's job rather than the fold's because only the caller
+    /// still has the text: Pi's response names the command, not the message.
+    fn forget_echo(&self, thread_id: &str, text: &str) {
+        self.projector_lock().forget_prompt(thread_id, text);
+    }
+
+    fn forget_handled_echo(&self, thread_id: &str, answer: &Value, text: &str) {
+        if answer
+            .get("data")
+            .and_then(|data| data.get("disposition"))
+            .and_then(Value::as_str)
+            == Some("handled")
+        {
+            self.forget_echo(thread_id, text);
+        }
     }
 
     /// Promotes a queued prompt to steering by rewriting Pi's queue.
@@ -277,7 +352,21 @@ impl Service {
             (promoted, rest)
         };
 
-        self.replace_queue(&thread_id, &[promoted.text], &rest)
+        // The promoted prompt is the one whose row says "Steer": it left the queue
+        // to be delivered into the running turn. Everything else keeps the intent of
+        // the queue it ends up in.
+        let promoted = Rewritten {
+            text: promoted.text,
+            intent: PromptIntent::PromotedQueuedToSteer,
+        };
+        let rest = rest
+            .into_iter()
+            .map(|text| Rewritten {
+                text,
+                intent: PromptIntent::QueuedTurn,
+            })
+            .collect::<Vec<_>>();
+        self.replace_queue(&thread_id, &[promoted], &rest)
     }
 
     /// Makes Pi's queue hold exactly what is asked for, and reports what it ended
@@ -293,28 +382,33 @@ impl Service {
     fn replace_queue(
         &self,
         thread_id: &str,
-        steering: &[String],
-        follow_up: &[String],
+        steering: &[Rewritten],
+        follow_up: &[Rewritten],
     ) -> Result<Value, ServiceError> {
         self.ask_live_pi(thread_id, json!({ "type": "clear_queue" }))?;
+        // The clear ends the prompts Pi was holding: their echoes will never come,
+        // and a remembered prompt whose echo never comes answers the *next* echo
+        // with the wrong intent.
+        self.projector_lock().forget_queued_prompts(thread_id);
 
         let mut resent = 0usize;
-        for text in steering {
+        for item in steering.iter().chain(follow_up.iter()) {
+            let kind = if item.intent == PromptIntent::QueuedTurn {
+                "follow_up"
+            } else {
+                "steer"
+            };
             if let Err(error) = self.ask_live_pi(
                 thread_id,
-                json!({ "type": "steer", "message": text }),
+                json!({ "type": kind, "message": &item.text }),
             ) {
-                return Err(self.rewrite_failed(thread_id, resent, Some(text.clone()), error));
+                return Err(self.rewrite_failed(thread_id, resent, Some(item.text.clone()), error));
             }
-            resent += 1;
-        }
-        for text in follow_up {
-            if let Err(error) = self.ask_live_pi(
-                thread_id,
-                json!({ "type": "follow_up", "message": text }),
-            ) {
-                return Err(self.rewrite_failed(thread_id, resent, Some(text.clone()), error));
-            }
+            // Each accepted prompt has an echo coming, marked with the queue it went
+            // into — which is what lets the transcript mark a row "Steer" once the
+            // prompt is delivered.
+            self.projector_lock()
+                .expect_prompt(thread_id, &item.text, item.intent);
             resent += 1;
         }
 
@@ -380,7 +474,23 @@ impl Service {
             }
         }
 
-        self.replace_queue(&thread_id, &steering, &follow_up)
+        // A client's desired queue says what each prompt is: the steering list is
+        // delivered into the run, the follow-up list after it.
+        let steer = steering
+            .into_iter()
+            .map(|text| Rewritten {
+                text,
+                intent: PromptIntent::Steer,
+            })
+            .collect::<Vec<_>>();
+        let later = follow_up
+            .into_iter()
+            .map(|text| Rewritten {
+                text,
+                intent: PromptIntent::QueuedTurn,
+            })
+            .collect::<Vec<_>>();
+        self.replace_queue(&thread_id, &steer, &later)
     }
 
     /// Empties a thread's queue and hands back what was in it.
@@ -396,6 +506,7 @@ impl Service {
         let thread_id = thread_of(&request.payload)?;
         let cleared = self.queued_texts(&thread_id);
         self.ask_live_pi(&thread_id, json!({ "type": "clear_queue" }))?;
+        self.projector_lock().forget_queued_prompts(&thread_id);
         Ok(json!({ "threadId": thread_id, "cleared": cleared }))
     }
 
@@ -483,17 +594,7 @@ impl Service {
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
         {
-            let handle = self.runtime(&thread_id)?;
-            let at_ms = self.now();
-            let bodies = {
-                let mut projector = self.projector_lock();
-                projector.record_prompt(&thread_id, text, Some(PromptIntent::TurnStart), at_ms)
-            };
-            self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
-            let answer = handle.request(json!({ "type": "prompt", "message": text }), self.request_timeout())?;
-            if answer.get("success").and_then(Value::as_bool) != Some(true) {
-                return Err(ServiceError::Pi(pi_text(&answer)));
-            }
+            self.send_turn_prompt(&thread_id, text, &request.command_id)?;
         }
 
         let shell = self.store.thread(&thread_id)?;
@@ -615,17 +716,7 @@ impl Service {
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
         {
-            let handle = self.runtime(&thread_id)?;
-            let at_ms = self.now();
-            let bodies = {
-                let mut projector = self.projector_lock();
-                projector.record_prompt(&thread_id, text, Some(PromptIntent::TurnStart), at_ms)
-            };
-            self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
-            let answer = handle.request(json!({ "type": "prompt", "message": text }), self.request_timeout())?;
-            if answer.get("success").and_then(Value::as_bool) != Some(true) {
-                return Err(ServiceError::Pi(pi_text(&answer)));
-            }
+            self.send_turn_prompt(&thread_id, text, &request.command_id)?;
         }
 
         Ok(json!({ "threadId": thread_id, "worktreePath": worktree_path }))
@@ -990,6 +1081,19 @@ fn str_field(payload: &Value, key: &str) -> Result<String, ServiceError> {
         .ok_or_else(|| ServiceError::BadRequest(format!("the request carries no {key}")))
 }
 
+/// The prompt a send, steer or follow-up request carries. Pi's own limit is checked
+/// by the caller that has a thread to refuse; this only rejects an empty one, which
+/// would otherwise reach Pi as a turn with nothing in it.
+fn prompt_of(payload: &Value) -> Result<String, ServiceError> {
+    let text = str_field(payload, "text")?;
+    if text.trim().is_empty() {
+        return Err(ServiceError::BadRequest(
+            "there is nothing to send; enter a message first".to_owned(),
+        ));
+    }
+    Ok(text)
+}
+
 /// A string that may legitimately be empty, unlike [`str_field`]. Answering an
 /// `input` with nothing is an answer, not a malformed request.
 fn payload_string(payload: &Value, key: &str) -> Option<String> {
@@ -1042,6 +1146,14 @@ fn pi_text(answer: &Value) -> String {
         .filter(|text| !text.is_empty())
         .unwrap_or("Pi refused the request")
         .to_owned()
+}
+
+/// What Pi did with a prompt: `"handled"`, `"queued"` or `"started"`.
+fn disposition_of(answer: &Value) -> Option<&str> {
+    answer
+        .get("data")
+        .and_then(|data| data.get("disposition"))
+        .and_then(Value::as_str)
 }
 
 /// What a repeated command id is answered with.
