@@ -57,7 +57,7 @@ pub fn thread_shell() -> ThreadShell {
             name: "GPT-6-Luna".to_owned(),
         }),
         thinking_level: Some("high".to_owned()),
-        status: RunStatus::Running,
+        status: ThreadStatus::Running,
         run: Some(Run {
             id: "run-1".to_owned(),
             thread_id: "t-1".to_owned(),
@@ -77,6 +77,7 @@ pub fn thread_shell() -> ThreadShell {
         created_at_ms: AT - 60_000,
         updated_at_ms: AT + 1_200,
         settled_at_ms: None,
+        unsettled_at_ms: None,
         pinned_at_ms: None,
         through_seq: seq(12),
     }
@@ -96,7 +97,7 @@ pub fn thread_shell_worktree() -> ThreadShell {
         session_id: None,
         model: None,
         thinking_level: None,
-        status: RunStatus::Interrupted,
+        status: ThreadStatus::Interrupted,
         run: Some(Run {
             id: "run-2".to_owned(),
             thread_id: "t-2".to_owned(),
@@ -111,6 +112,7 @@ pub fn thread_shell_worktree() -> ThreadShell {
         created_at_ms: AT - 120_000,
         updated_at_ms: AT - 30_000,
         settled_at_ms: Some(AT - 30_000),
+        unsettled_at_ms: None,
         pinned_at_ms: None,
         through_seq: seq(4),
     }
@@ -124,6 +126,7 @@ pub fn runtime_running() -> Runtime {
         epoch: Some("4211-1700000000000".to_owned()),
         started_at_ms: Some(AT),
         last_error: None,
+        through_seq: seq(10),
     }
 }
 
@@ -136,6 +139,7 @@ pub fn runtime_gone() -> Runtime {
         epoch: Some("3120-1699999900000".to_owned()),
         started_at_ms: Some(AT - 90_000),
         last_error: Some("the daemon restarted; the Pi process did not survive it".to_owned()),
+        through_seq: seq(20),
     }
 }
 

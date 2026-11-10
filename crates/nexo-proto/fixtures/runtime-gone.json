@@ -4,5 +4,6 @@
   "lastError": "the daemon restarted; the Pi process did not survive it",
   "startedAtMs": 1699999910000,
   "state": "gone",
-  "threadId": "t-2"
+  "threadId": "t-2",
+  "throughSeq": 20
 }

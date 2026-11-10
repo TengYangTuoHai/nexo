@@ -32,6 +32,7 @@
   "thinkingLevel": "high",
   "throughSeq": 12,
   "title": "List the files in this folder",
+  "unsettledAtMs": null,
   "updatedAtMs": 1700000001200,
   "worktreePath": null
 }

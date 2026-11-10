@@ -51,6 +51,18 @@ export type RunStatus = "preparing"
   | "cancelled"
   | "rolledBack";
 
+export type ThreadStatus = "idle"
+  | "preparing"
+  | "queued"
+  | "starting"
+  | "running"
+  | "waiting"
+  | "completed"
+  | "interrupted"
+  | "failed"
+  | "cancelled"
+  | "rolledBack";
+
 export type PromptIntent = "turnStart"
   | "queuedTurn"
   | "steer"
@@ -93,7 +105,7 @@ export type ThreadShell = {
   sessionId: string | null,
   model: Model | null,
   thinkingLevel: string | null,
-  status: RunStatus,
+  status: ThreadStatus,
   /**
    * The run the row is currently about, `null` when the thread is idle.
    */
@@ -106,6 +118,12 @@ export type ThreadShell = {
   createdAtMs: number,
   updatedAtMs: number,
   settledAtMs: number | null,
+  /**
+   * When someone brought a settled thread back. A thread that was settled and
+   * then opened by hand is not a candidate for settling itself again, and
+   * `settled_at_ms` returning to `null` does not remember that.
+   */
+  unsettledAtMs: number | null,
   pinnedAtMs: number | null,
   /**
    * The highest event sequence this row already reflects. A client that only
@@ -135,6 +153,12 @@ export type Runtime = {
    * this instead of a spinner that never ends.
    */
   lastError: string | null,
+  /**
+   * The highest event sequence this runtime reflects. A snapshot carries a
+   * runtime, and a client reconciling a snapshot has to know which position its
+   * runtime row was read at.
+   */
+  throughSeq: Seq,
 };
 
 export type MessageRole = "user"

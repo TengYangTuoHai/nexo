@@ -32,4 +32,6 @@ pub mod events;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pi;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod projection;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod workspace;

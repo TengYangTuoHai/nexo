@@ -23,7 +23,8 @@
       "lastError": null,
       "startedAtMs": 1700000000000,
       "state": "running",
-      "threadId": "t-1"
+      "threadId": "t-1",
+      "throughSeq": 10
     },
     "scope": {
       "kind": "thread",
@@ -67,6 +68,7 @@
           "thinkingLevel": "high",
           "throughSeq": 12,
           "title": "List the files in this folder",
+          "unsettledAtMs": null,
           "updatedAtMs": 1700000001200,
           "worktreePath": null
         }

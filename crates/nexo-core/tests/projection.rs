@@ -1,0 +1,788 @@
+//! The projector's behaviour, from the records Pi actually sends.
+//!
+//! These are the acceptance tests for moving the projection out of the GUI: the
+//! same records folded live and folded again on replay must agree; two threads
+//! interleaved must not bleed into each other; a prompt the client sent must not
+//! appear twice; a tool result must land on its call whether it arrives before or
+//! after the message that asked for it; and a run that ends must leave no live
+//! state behind.
+
+use nexo_core::projection::{MESSAGES_PER_THREAD, Projector, raw};
+use nexo_proto::entities::{CallState, MessageContent, PromptIntent, RuntimeState, ThreadStatus};
+use nexo_proto::events::EventBody;
+use serde_json::{Value, json};
+
+const T1: &str = "t-1";
+const T2: &str = "t-2";
+
+/// A clock the tests drive by hand, so a fold's timestamps are part of the
+/// assertion rather than a race with the machine.
+struct Clock(i64);
+
+impl Clock {
+    fn at(&mut self, step: i64) -> i64 {
+        self.0 += step;
+        self.0
+    }
+}
+
+/// Folds one record, routing it by the `threadId` the tests add (Pi's own records
+/// name no thread; the daemon knows which session a record came from).
+fn fold(projector: &mut Projector, clock: &mut Clock, record: Value) -> Vec<EventBody> {
+    let thread = record
+        .get("threadId")
+        .and_then(Value::as_str)
+        .unwrap_or(T1)
+        .to_owned();
+    projector.apply(&thread, &record, clock.at(100))
+}
+
+fn open_two(projector: &mut Projector) -> Clock {
+    let clock = Clock(1_700_000_000_000i64);
+    projector.open(T1, "nexo-nsh", "List the files", clock.0);
+    projector.open(T2, "nexo-nsh", "Add the transport", clock.0);
+    clock
+}
+
+/* ------------------------------------------------------------- determinism ---- */
+
+#[test]
+fn the_same_records_fold_to_the_same_state_twice() {
+    let records = transcript_records();
+
+    let mut live = Projector::new();
+    let mut clock = open_two(&mut live);
+    for record in &records {
+        fold(&mut live, &mut clock, record.clone());
+    }
+
+    let mut replay = Projector::new();
+    let mut clock = open_two(&mut replay);
+    for record in &records {
+        fold(&mut replay, &mut clock, record.clone());
+    }
+
+    assert_eq!(
+        live.thread(T1).expect("thread"),
+        replay.thread(T1).expect("thread"),
+        "replay did not reproduce the live projection"
+    );
+    assert_eq!(
+        live.thread(T2).expect("thread"),
+        replay.thread(T2).expect("thread")
+    );
+}
+
+#[test]
+fn ids_are_minted_from_the_fold_not_from_the_clock() {
+    // The same records applied at different times must produce the same ids, or a
+    // snapshot and a replay would describe the same row under two names.
+    let records = transcript_records();
+
+    let mut first = Projector::new();
+    let mut clock = open_two(&mut first);
+    for record in &records {
+        fold(&mut first, &mut clock, record.clone());
+    }
+
+    let mut second = Projector::new();
+    let mut clock = Clock(1_800_000_000_000i64);
+    second.open(T1, "nexo-nsh", "List the files", clock.0);
+    second.open(T2, "nexo-nsh", "Add the transport", clock.0);
+    for record in &records {
+        fold(&mut second, &mut clock, record.clone());
+    }
+
+    let ids = |projector: &Projector| -> Vec<String> {
+        projector
+            .thread(T1)
+            .expect("thread")
+            .messages
+            .iter()
+            .map(|message| message.id.clone())
+            .collect()
+    };
+    assert_eq!(ids(&first), ids(&second));
+    assert!(!ids(&first).is_empty());
+}
+
+/* ------------------------------------------------------------- isolation ---- */
+
+#[test]
+fn interleaved_threads_do_not_bleed_into_each_other() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"threadId": T2, "type": "agent_start"}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "message_update",
+            "assistantMessageEvent": {"type": "text_delta", "delta": "one"},
+        }),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T2,
+            "type": "message_update",
+            "assistantMessageEvent": {"type": "text_delta", "delta": "two"},
+        }),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"threadId": T2, "type": "queue_update", "steering": ["queued for two"], "followUp": []}),
+    );
+
+    let one = projector.thread(T1).expect("thread");
+    let two = projector.thread(T2).expect("thread");
+    assert_eq!(text_of(&one.live), "one");
+    assert_eq!(text_of(&two.live), "two");
+    assert_eq!(two.queue.steering.len(), 1);
+    assert!(one.queue.steering.is_empty());
+    assert_eq!(two.queue.steering[0].id, format!("{T2}-qs0"));
+}
+
+#[test]
+fn a_record_for_a_thread_that_is_not_there_changes_nothing() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    let events = projector.apply(
+        "t-nope",
+        &json!({"type": "agent_start"}),
+        clock.at(100),
+    );
+    assert!(events.is_empty());
+    assert!(projector.thread("t-nope").is_none());
+}
+
+/* ------------------------------------------------------------- prompts ---- */
+
+#[test]
+fn a_prompt_this_client_sent_is_not_recorded_twice() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    projector.record_prompt(T1, "List the files", Some(PromptIntent::TurnStart), clock.at(100));
+    projector.expect_prompt(T1, "Also count them", PromptIntent::Steer);
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "user", "content": "Also count them"}}),
+    );
+    // A prompt the user genuinely sent twice stays two rows.
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "user", "content": "Also count them"}}),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    let prompts: Vec<&str> = state
+        .messages
+        .iter()
+        .filter(|message| message.role == nexo_proto::entities::MessageRole::User)
+        .map(|message| match &message.content {
+            MessageContent::Text(text) => text.as_str(),
+            MessageContent::Blocks(_) => "",
+        })
+        .collect();
+    assert_eq!(prompts, vec!["List the files", "Also count them"]);
+    assert_eq!(state.messages[0].intent, Some(PromptIntent::TurnStart));
+    assert_eq!(state.shell.message_count, 2);
+    assert!(state.pending_prompts.is_empty());
+}
+
+#[test]
+fn writing_into_a_settled_thread_opens_it_again() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    projector.settle(T1, clock.at(100));
+    assert!(projector.thread(T1).expect("thread").shell.settled_at_ms.is_some());
+
+    projector.record_prompt(T1, "One more thing", None, clock.at(100));
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.shell.settled_at_ms, None);
+    assert!(state.shell.unsettled_at_ms.is_some());
+}
+
+/* ------------------------------------------------------------- streaming ---- */
+
+#[test]
+fn streamed_text_accumulates_into_one_row() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    for delta in ["Listing", " them", " now."] {
+        fold(
+            &mut projector,
+            &mut clock,
+            json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": delta}}),
+        );
+    }
+
+    let state = projector.thread(T1).expect("thread");
+    let draft = state.live.draft.as_ref().expect("a draft while streaming");
+    assert_eq!(text_of(&state.live), "Listing them now.");
+    // One row, one id, however many deltas built it.
+    let draft_id = draft.id.clone();
+
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "Listing them now."}], "timestamp": 1_700_000_000_500i64}}),
+    );
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.messages.len(), 1);
+    assert_eq!(state.messages[0].id, draft_id, "the row kept the streaming id");
+    assert!(state.live.draft.is_none());
+}
+
+#[test]
+fn thinking_and_a_tool_call_keep_their_own_blocks() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "one shell is enough"}}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "Listing"}}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_start", "toolCallId": "c-1", "toolName": "bash", "args": {"command": "ls"}}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": " them"}}),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    let draft = state.live.draft.as_ref().expect("a draft");
+    let kinds: Vec<&str> = draft
+        .content
+        .blocks()
+        .expect("blocks")
+        .iter()
+        .map(|block| match block {
+            nexo_proto::entities::ContentBlock::Text { .. } => "text",
+            nexo_proto::entities::ContentBlock::Thinking { .. } => "thinking",
+            nexo_proto::entities::ContentBlock::ToolCall { .. } => "toolCall",
+            nexo_proto::entities::ContentBlock::ToolResult { .. } => "toolResult",
+        })
+        .collect();
+    assert_eq!(kinds, vec!["thinking", "text", "toolCall", "text"]);
+    assert_eq!(state.calls.len(), 1);
+    assert_eq!(state.calls[0].state, CallState::Running);
+}
+
+/* ------------------------------------------------------------- tool calls ---- */
+
+#[test]
+fn a_result_that_arrives_before_the_message_still_lands_on_the_call() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_start", "toolCallId": "c-1", "toolName": "bash", "args": {"command": "ls"}}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_end", "toolCallId": "c-1", "isError": false, "result": {"content": [{"type": "text", "text": "App.tsx\n"}]}}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "Here."},
+            {"type": "toolCall", "id": "c-1", "name": "bash", "arguments": {"command": "ls"}},
+        ]}}),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.calls.len(), 1);
+    let call = &state.calls[0];
+    assert_eq!(call.state, CallState::Done);
+    assert_eq!(call.output.as_deref(), Some("App.tsx\n"));
+    assert_eq!(call.message_id, state.messages[0].id);
+}
+
+#[test]
+fn a_result_that_arrives_after_the_message_still_lands_on_the_call() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_start", "toolCallId": "c-1", "toolName": "bash"}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "assistant", "content": [
+            {"type": "toolCall", "id": "c-1", "name": "bash"},
+        ]}}),
+    );
+    assert_eq!(projector.thread(T1).expect("thread").calls[0].state, CallState::Running);
+
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_end", "toolCallId": "c-1", "isError": true, "result": "ls: nope"}),
+    );
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.calls[0].state, CallState::Failed);
+    assert_eq!(state.calls[0].output.as_deref(), Some("ls: nope"));
+    assert_eq!(state.calls[0].message_id, state.messages[0].id);
+}
+
+#[test]
+fn a_tool_result_message_updates_the_call_rather_than_the_transcript() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_start", "toolCallId": "c-1", "toolName": "bash"}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "done"}]}}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "toolResult", "toolCallId": "c-1", "toolName": "bash", "isError": false, "content": [{"type": "text", "text": "App.tsx\n"}]}}),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.messages.len(), 1, "a tool result is not a row");
+    assert_eq!(state.calls[0].state, CallState::Done);
+    assert_eq!(state.calls[0].output.as_deref(), Some("App.tsx\n"));
+}
+
+/* ------------------------------------------------------------- run state ---- */
+
+#[test]
+fn a_finished_run_leaves_nothing_live() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "half a sentence"}}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_start", "toolCallId": "c-1", "toolName": "bash"}),
+    );
+    fold(&mut projector, &mut clock, json!({"type": "agent_settled"}));
+
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.live, nexo_core::projection::LiveTurn::default());
+    assert_eq!(state.shell.status, ThreadStatus::Completed);
+    assert_eq!(
+        state.shell.run.as_ref().expect("a run").status,
+        nexo_proto::entities::RunStatus::Completed
+    );
+    // What the user had already read stays in the transcript.
+    assert_eq!(state.messages.len(), 1);
+}
+
+#[test]
+fn a_process_that_went_away_interrupts_the_run_and_says_so() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "process_exit", "epoch": "4211-1700000000000"}),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    assert!(state.live.draft.is_none());
+    assert_eq!(state.shell.status, ThreadStatus::Interrupted);
+    let run = state.shell.run.as_ref().expect("a run");
+    assert_eq!(run.status, nexo_proto::entities::RunStatus::Interrupted);
+    assert!(run.outcome_unknown, "the daemon cannot say how it ended");
+    assert_eq!(state.runtime.state, RuntimeState::Gone);
+    assert!(state.runtime.last_error.is_some());
+
+    let interrupted = events
+        .iter()
+        .find_map(|event| match event {
+            EventBody::Interrupted { reason, run_id, .. } => Some((reason.clone(), run_id.clone())),
+            _ => None,
+        })
+        .expect("an interrupted event");
+    assert_eq!(interrupted.1, Some(run.id.clone()));
+}
+
+#[test]
+fn recovering_marks_open_runs_and_leaves_finished_ones_alone() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"threadId": T1, "type": "agent_start"}));
+    fold(&mut projector, &mut clock, json!({"threadId": T2, "type": "agent_start"}));
+    fold(&mut projector, &mut clock, json!({"threadId": T2, "type": "agent_settled"}));
+
+    let recovered = projector.recover(clock.at(100));
+    let recovered_ids: Vec<&str> = recovered.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(recovered_ids, vec![T1]);
+
+    let one = projector.thread(T1).expect("thread");
+    assert_eq!(one.shell.status, ThreadStatus::Interrupted);
+    assert_eq!(one.runtime.state, RuntimeState::Gone);
+    let two = projector.thread(T2).expect("thread");
+    assert_eq!(two.shell.status, ThreadStatus::Completed);
+    assert_eq!(two.runtime.state, RuntimeState::Running);
+}
+
+#[test]
+fn an_abort_cancels_the_run() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(&mut projector, &mut clock, json!({"type": "response", "command": "abort", "aborted": true}));
+
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.shell.status, ThreadStatus::Cancelled);
+    assert_eq!(
+        state.shell.run.as_ref().expect("a run").status,
+        nexo_proto::entities::RunStatus::Cancelled
+    );
+}
+
+#[test]
+fn a_dialog_blocks_the_run_until_it_is_answered() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "extension_ui_request", "method": "confirm", "id": "d-1"}),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.shell.status, ThreadStatus::Waiting);
+    assert_eq!(state.runtime.state, RuntimeState::Waiting);
+    assert_eq!(state.pending_dialog.as_ref().expect("a dialog").id, "d-1");
+
+    // A notification on the extension channel is not a dialog and does not block.
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "extension_ui_request", "method": "notify", "id": "d-2"}),
+    );
+    assert_eq!(projector.thread(T1).expect("thread").shell.status, ThreadStatus::Waiting);
+
+    fold(&mut projector, &mut clock, json!({"type": "extension_ui_response"}));
+    let state = projector.thread(T1).expect("thread");
+    assert!(state.pending_dialog.is_none());
+    assert_eq!(state.shell.status, ThreadStatus::Running);
+}
+
+/* ------------------------------------------------------------- mirrors ---- */
+
+#[test]
+fn get_state_mirrors_the_session_and_the_model() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "response", "command": "get_state", "success": true, "data": {
+            "sessionFile": "/sessions/one.jsonl",
+            "sessionId": "session-1",
+            "sessionName": "Renamed by Pi",
+            "model": {"id": "gpt", "provider": "codex", "name": "GPT"},
+            "thinkingLevel": "high",
+        }}),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.shell.session_file.as_deref(), Some("/sessions/one.jsonl"));
+    assert_eq!(state.shell.model.as_ref().expect("model").id, "gpt");
+    assert_eq!(state.shell.thinking_level.as_deref(), Some("high"));
+    assert!(matches!(events[0], EventBody::ThreadUpsert { .. }));
+
+    // A thread the user named keeps its name.
+    projector.rename(T2, "My own title", clock.at(100));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"threadId": T2, "type": "response", "command": "get_state", "success": true, "data": {"sessionName": "Renamed by Pi"}}),
+    );
+    assert_eq!(projector.thread(T2).expect("thread").shell.title, "My own title");
+
+    // A thread nobody named takes Pi's session name.
+    projector.open("t-new", "nexo-nsh", "New thread", clock.0);
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"threadId": "t-new", "type": "response", "command": "get_state", "success": true, "data": {"sessionName": "Renamed by Pi"}}),
+    );
+    assert_eq!(projector.thread("t-new").expect("thread").shell.title, "Renamed by Pi");
+}
+
+#[test]
+fn a_rename_rejects_a_blank_and_leaves_an_unchanged_title_alone() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    let updated = projector.thread(T1).expect("thread").shell.updated_at_ms;
+
+    assert!(projector.rename(T1, "   ", clock.at(100)).is_empty());
+    assert!(projector.rename(T1, "List the files", clock.at(100)).is_empty());
+
+    let events = projector.rename(T1, "  New title  ", clock.at(100));
+    assert_eq!(events.len(), 1);
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.shell.title, "New title");
+    assert!(state.shell.updated_at_ms > updated);
+}
+
+#[test]
+fn a_queue_update_replaces_the_whole_queue() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "queue_update", "steering": ["a"], "followUp": ["b", "c"]}),
+    );
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.queue.steering.len(), 1);
+    assert_eq!(state.queue.follow_up.len(), 2);
+
+    fold(&mut projector, &mut clock, json!({"type": "queue_update", "steering": [], "followUp": []}));
+    let state = projector.thread(T1).expect("thread");
+    assert!(state.queue.steering.is_empty());
+    assert!(state.queue.follow_up.is_empty());
+    // An empty queue is still an answer, not an absence.
+    assert_eq!(state.queue.thread_id, T1);
+}
+
+#[test]
+fn history_read_back_carries_each_call_its_outcome() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "response", "command": "get_messages", "success": true, "data": {"messages": [
+            {"role": "user", "content": "List the files", "timestamp": 1_700_000_000_000i64},
+            {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "one shell"},
+                {"type": "text", "text": "Listing"},
+                {"type": "toolCall", "id": "c-1", "name": "bash", "arguments": {"command": "ls"}},
+            ], "timestamp": 1_700_000_000_100i64, "stopReason": "toolUse"},
+            {"role": "toolResult", "toolCallId": "c-1", "toolName": "bash", "isError": false, "content": [{"type": "text", "text": "App.tsx\n"}], "timestamp": 1_700_000_000_200i64},
+            {"role": "assistant", "content": [{"type": "toolCall", "id": "c-2", "name": "read"}], "timestamp": 1_700_000_000_300i64},
+            {"role": "assistant", "content": [], "timestamp": 1_700_000_000_400i64},
+        ]}}),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.messages.len(), 3, "an empty row with nothing in it is not a row");
+    assert_eq!(state.messages[0].thread_id, T1);
+    assert_eq!(state.messages[1].thinking, vec!["one shell"]);
+    assert_eq!(state.messages[1].stop_reason.as_deref(), Some("toolUse"));
+    assert_eq!(state.calls.len(), 2);
+    assert_eq!(state.calls[0].state, CallState::Done);
+    assert_eq!(state.calls[0].output.as_deref(), Some("App.tsx\n"));
+    assert_eq!(state.calls[1].state, CallState::Running, "no result came back for it");
+    assert_eq!(state.shell.message_count, 3);
+    assert_eq!(state.shell.latest_message.as_ref().expect("preview").id, state.messages[2].id);
+}
+
+#[test]
+fn a_prompt_response_queues_the_thread_until_a_run_starts() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "response", "command": "prompt", "success": true, "data": {"disposition": "queued"}}),
+    );
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.shell.status, ThreadStatus::Queued);
+    assert!(
+        state.shell.run.as_ref().expect("a run").requested_at_ms.is_some(),
+        "the row knows when the run was asked for"
+    );
+}
+
+#[test]
+fn a_bridge_error_is_reported_and_the_live_turn_is_dropped() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "partial"}}),
+    );
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "bridge_error", "error": "Pi returned an invalid RPC record."}),
+    );
+
+    assert!(matches!(
+        events.as_slice(),
+        [EventBody::BridgeError { message }] if message == "Pi returned an invalid RPC record."
+    ));
+    let state = projector.thread(T1).expect("thread");
+    assert!(state.live.draft.is_none());
+}
+
+#[test]
+fn an_unreadable_record_is_ignored_rather_than_fatal() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    for record in [
+        json!({"type": "some_future_notification"}),
+        json!({"type": "message_end"}),
+        json!({"type": "message_update", "assistantMessageEvent": {"type": "other"}}),
+        json!({"type": "response"}),
+        json!(null),
+    ] {
+        assert!(fold(&mut projector, &mut clock, record).is_empty());
+    }
+    assert_eq!(projector.thread(T1).expect("thread").messages.len(), 0);
+}
+
+#[test]
+fn the_transcript_keeps_only_the_recent_window() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    for index in 0..(MESSAGES_PER_THREAD + 50) {
+        projector.record_prompt(T1, &format!("prompt {index}"), None, clock.at(1));
+    }
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.messages.len(), MESSAGES_PER_THREAD);
+    assert_eq!(state.shell.message_count, MESSAGES_PER_THREAD as u64);
+    let first = state.messages.first().expect("a row");
+    assert!(
+        matches!(&first.content, MessageContent::Text(text) if text == "prompt 50"),
+        "the oldest rows are the ones dropped"
+    );
+}
+
+#[test]
+fn every_entity_an_event_names_is_the_one_it_changed() {
+    // The coalescer trusts `entity_key`; a body that reports the wrong key would
+    // overwrite a different row.
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    let mut events = projector.record_prompt(T1, "List the files", None, clock.at(100));
+    events.extend(fold(&mut projector, &mut clock, json!({"type": "agent_start"})));
+    events.extend(fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_start", "toolCallId": "c-1", "toolName": "bash"}),
+    ));
+
+    let state = projector.thread(T1).expect("thread");
+    for event in &events {
+        match event {
+            EventBody::ThreadUpsert { thread } => assert_eq!(thread.id, state.shell.id),
+            EventBody::MessageUpsert { message } => {
+                assert_eq!(message.thread_id, state.shell.id);
+                assert!(
+                    state.messages.iter().any(|row| row.id == message.id)
+                        || state.live.draft.as_ref().is_some_and(|draft| draft.id == message.id)
+                );
+            }
+            EventBody::CallUpsert { call } => {
+                assert_eq!(call.thread_id, state.shell.id);
+                assert!(state.calls.iter().any(|row| row.id == call.id));
+            }
+            EventBody::RuntimeUpsert { runtime } => assert_eq!(runtime.thread_id, state.shell.id),
+            EventBody::RunUpsert { run } => assert_eq!(run.thread_id, state.shell.id),
+            _ => {}
+        }
+    }
+    assert!(events.iter().any(|event| event.is_entity_update()));
+}
+
+/* ---------------------------------------------------------------- fixtures ---- */
+
+fn text_of(live: &nexo_core::projection::LiveTurn) -> String {
+    live.draft
+        .as_ref()
+        .and_then(|draft| draft.content.blocks())
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter_map(|block| match block {
+                    nexo_proto::entities::ContentBlock::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<&str>>()
+                .join("")
+        })
+        .unwrap_or_default()
+}
+
+/// A short but complete turn: a prompt, a run, a streamed reply with a tool call,
+/// its result, and the settle.
+fn transcript_records() -> Vec<Value> {
+    vec![
+        json!({"type": "response", "command": "get_state", "success": true, "data": {
+            "sessionFile": "/sessions/one.jsonl", "sessionId": "session-1",
+            "model": {"id": "gpt", "provider": "codex", "name": "GPT"}, "thinkingLevel": "high",
+        }}),
+        json!({"type": "response", "command": "prompt", "success": true, "data": {"disposition": "queued"}}),
+        json!({"type": "agent_start"}),
+        json!({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": "one shell is enough"}}),
+        json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "Listing them now."}}),
+        json!({"type": "tool_execution_start", "toolCallId": "c-1", "toolName": "bash", "args": {"command": "ls"}}),
+        json!({"type": "tool_execution_end", "toolCallId": "c-1", "isError": false, "result": {"content": [{"type": "text", "text": "App.tsx\n"}]}}),
+        json!({"type": "message_end", "message": {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "one shell is enough"},
+            {"type": "text", "text": "Listing them now."},
+            {"type": "toolCall", "id": "c-1", "name": "bash", "arguments": {"command": "ls"}},
+        ], "timestamp": 1_700_000_001_000i64, "stopReason": "endTurn"}}),
+        json!({"type": "queue_update", "steering": ["Also count them"], "followUp": []}),
+        json!({"type": "agent_settled"}),
+        json!({"threadId": T2, "type": "agent_start"}),
+        json!({"threadId": T2, "type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "Working on it"}}),
+        json!({"threadId": T2, "type": "process_exit", "epoch": "3120-1699999900000"}),
+    ]
+}
+
+#[test]
+fn the_raw_readers_survive_pi_looser_than_its_docs() {
+    // Kept here so the fold's tests and the readers' agree on what a body is.
+    assert_eq!(
+        raw::content_text(Some(&json!("one plain string"))),
+        "one plain string"
+    );
+    assert_eq!(raw::result_text(Some(&json!("plain"))), "plain");
+}

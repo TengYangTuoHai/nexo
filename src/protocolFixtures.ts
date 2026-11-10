@@ -189,7 +189,8 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "lastError": null,
         "startedAtMs": 1700000000000,
         "state": "running",
-        "threadId": "t-1"
+        "threadId": "t-1",
+        "throughSeq": 10
       },
       "scope": {
         "kind": "thread",
@@ -233,6 +234,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
             "thinkingLevel": "high",
             "throughSeq": 12,
             "title": "List the files in this folder",
+            "unsettledAtMs": null,
             "updatedAtMs": 1700000001200,
             "worktreePath": null
           }
@@ -360,6 +362,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
             "thinkingLevel": "high",
             "throughSeq": 12,
             "title": "List the files in this folder",
+            "unsettledAtMs": null,
             "updatedAtMs": 1700000001200,
             "worktreePath": null
           },
@@ -388,6 +391,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
             "thinkingLevel": null,
             "throughSeq": 4,
             "title": "Add the daemon transport",
+            "unsettledAtMs": null,
             "updatedAtMs": 1699999970000,
             "worktreePath": "/Users/dev/.nexo/worktrees/nexo-nsh/daemon-transport-0a1b2c3d4e5f6071"
           }
@@ -415,7 +419,8 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
               "lastError": null,
               "startedAtMs": 1700000000000,
               "state": "running",
-              "threadId": "t-1"
+              "threadId": "t-1",
+              "throughSeq": 10
             }
           },
           "commandId": null,
@@ -766,7 +771,8 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "lastError": null,
     "startedAtMs": 1700000000000,
     "state": "running",
-    "threadId": "t-1"
+    "threadId": "t-1",
+    "throughSeq": 10
   },
   "runtime-gone": {
     "epoch": "3120-1699999900000",
@@ -774,7 +780,8 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "lastError": "the daemon restarted; the Pi process did not survive it",
     "startedAtMs": 1699999910000,
     "state": "gone",
-    "threadId": "t-2"
+    "threadId": "t-2",
+    "throughSeq": 20
   },
   "thread-shell": {
     "branch": "main",
@@ -810,6 +817,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "thinkingLevel": "high",
     "throughSeq": 12,
     "title": "List the files in this folder",
+    "unsettledAtMs": null,
     "updatedAtMs": 1700000001200,
     "worktreePath": null
   },
@@ -838,6 +846,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "thinkingLevel": null,
     "throughSeq": 4,
     "title": "Add the daemon transport",
+    "unsettledAtMs": null,
     "updatedAtMs": 1699999970000,
     "worktreePath": "/Users/dev/.nexo/worktrees/nexo-nsh/daemon-transport-0a1b2c3d4e5f6071"
   },
@@ -976,6 +985,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "thinkingLevel": "high",
         "throughSeq": 12,
         "title": "List the files in this folder",
+        "unsettledAtMs": null,
         "updatedAtMs": 1700000001200,
         "worktreePath": null
       },
@@ -1004,6 +1014,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "thinkingLevel": null,
         "throughSeq": 4,
         "title": "Add the daemon transport",
+        "unsettledAtMs": null,
         "updatedAtMs": 1699999970000,
         "worktreePath": "/Users/dev/.nexo/worktrees/nexo-nsh/daemon-transport-0a1b2c3d4e5f6071"
       }

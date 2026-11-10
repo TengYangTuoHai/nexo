@@ -73,6 +73,42 @@ pub enum RunStatus {
     RolledBack,
 }
 
+/// A thread's status: what its last run ended as, or `idle` when it has never
+/// had one. The sidebar badges read this; whether a thread is *working* is
+/// derived from [`Run`], not from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ThreadStatus {
+    Idle,
+    Preparing,
+    Queued,
+    Starting,
+    Running,
+    Waiting,
+    Completed,
+    Interrupted,
+    Failed,
+    Cancelled,
+    RolledBack,
+}
+
+impl From<RunStatus> for ThreadStatus {
+    fn from(status: RunStatus) -> Self {
+        match status {
+            RunStatus::Preparing => ThreadStatus::Preparing,
+            RunStatus::Queued => ThreadStatus::Queued,
+            RunStatus::Starting => ThreadStatus::Starting,
+            RunStatus::Running => ThreadStatus::Running,
+            RunStatus::Waiting => ThreadStatus::Waiting,
+            RunStatus::Completed => ThreadStatus::Completed,
+            RunStatus::Interrupted => ThreadStatus::Interrupted,
+            RunStatus::Failed => ThreadStatus::Failed,
+            RunStatus::Cancelled => ThreadStatus::Cancelled,
+            RunStatus::RolledBack => ThreadStatus::RolledBack,
+        }
+    }
+}
+
 /// How a user prompt reached the agent, in T3 Code's words (`inputIntent`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -98,7 +134,7 @@ pub struct ThreadShell {
     pub session_id: Option<String>,
     pub model: Option<Model>,
     pub thinking_level: Option<String>,
-    pub status: RunStatus,
+    pub status: ThreadStatus,
     /// The run the row is currently about, `null` when the thread is idle.
     pub run: Option<Run>,
     /// The last message in the transcript, so a page of shells needs no transcript.
@@ -111,6 +147,11 @@ pub struct ThreadShell {
     pub updated_at_ms: i64,
     #[ts(type = "number | null")]
     pub settled_at_ms: Option<i64>,
+    /// When someone brought a settled thread back. A thread that was settled and
+    /// then opened by hand is not a candidate for settling itself again, and
+    /// `settled_at_ms` returning to `null` does not remember that.
+    #[ts(type = "number | null")]
+    pub unsettled_at_ms: Option<i64>,
     #[ts(type = "number | null")]
     pub pinned_at_ms: Option<i64>,
     /// The highest event sequence this row already reflects. A client that only
@@ -179,6 +220,10 @@ pub struct Runtime {
     /// What went wrong, when the runtime refused to start or died. A client shows
     /// this instead of a spinner that never ends.
     pub last_error: Option<String>,
+    /// The highest event sequence this runtime reflects. A snapshot carries a
+    /// runtime, and a client reconciling a snapshot has to know which position its
+    /// runtime row was read at.
+    pub through_seq: Seq,
 }
 
 /// Where that Pi process is. `gone` is a state, not an absence: after the daemon
@@ -257,6 +302,16 @@ pub enum ContentBlock {
         is_error: bool,
         result: Value,
     },
+}
+
+impl MessageContent {
+    /// The blocks, when the body is blocks rather than one plain string.
+    pub fn blocks(&self) -> Option<&Vec<ContentBlock>> {
+        match self {
+            MessageContent::Text(_) => None,
+            MessageContent::Blocks(blocks) => Some(blocks),
+        }
+    }
 }
 
 /// One tool call, as an entity in its own right: its result arrives later than

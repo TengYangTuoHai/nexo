@@ -1,0 +1,1271 @@
+//! The projector: Pi's RPC records in, thread state and entity updates out.
+//!
+//! This is the fold the daemon will own. It replaces the two half-projections the
+//! GUI carries today — `src/threads.ts` folding records into sidebar rows, and
+//! `App.tsx`'s `handlePiEvent` folding the same records into the transcript —
+//! which is why the same event can be applied twice from two places and why a
+//! record for a background thread used to land on whichever thread was selected.
+//!
+//! Three rules make the fold usable as a source of truth:
+//!
+//! * **Every call names the thread it is about.** Nothing here reads a "currently
+//!   selected" thread; a record for one thread can never change another.
+//! * **Ids are minted, not guessed.** Pi's `message_end` carries no message id, so
+//!   the projector mints one from a per-thread counter. The counter advances only
+//!   as records are folded, so replaying the same records produces the same ids —
+//!   which is what lets a snapshot and a replay agree.
+//! * **The output is whole entities.** Each fold returns [`EventBody`]s describing
+//!   the entities it changed. The store stamps them with a sequence; a subscriber
+//!   never has to apply a delta.
+//!
+//! What is *not* here: reading Pi's process (that is [`crate::pi`]), the durable
+//! log and sequence numbers (T3b), and the transport (T5).
+
+pub mod raw;
+
+use nexo_proto::entities::{
+    Call, CallState, ContentBlock, LatestMessage, Message, MessageContent, MessageRole, Model,
+    PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState, ThreadShell,
+    ThreadStatus,
+};
+use nexo_proto::events::EventBody;
+use nexo_proto::seq::Seq;
+use serde_json::Value;
+use std::collections::HashMap;
+
+/// How many transcript rows a thread keeps. Older rows stay in the store; they are
+/// simply not held in the live projection.
+pub const MESSAGES_PER_THREAD: usize = 200;
+/// How much of a tool's output a row keeps. Pi hands the whole thing back when the
+/// thread is read again.
+pub const OUTPUT_CHARS: usize = 2_000;
+/// How much of a thought a row keeps, for the same reason.
+pub const THOUGHT_CHARS: usize = 4_000;
+/// How much of a message the sidebar row previews.
+pub const PREVIEW_CHARS: usize = 200;
+/// How many locally-sent prompts are remembered for echo suppression. A prompt
+/// that never echoes (dropped from the queue) leaves one stranded, so the list is
+/// kept short rather than exhaustive.
+pub const PENDING_PROMPTS_MAX: usize = 32;
+
+/// The Pi requests that block until the client answers. Everything else Pi sends
+/// over the extension channel is a notification.
+const DIALOG_METHODS: [&str; 4] = ["select", "confirm", "input", "editor"];
+
+/// A prompt this client sent and Pi has not echoed back yet. The echo is the same
+/// message Pi would show any client, so the transcript must not record it twice;
+/// counting them rather than matching text keeps a prompt the user genuinely sent
+/// twice as two rows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingPrompt {
+    pub text: String,
+    pub intent: Option<PromptIntent>,
+}
+
+/// A request Pi is blocked on. The daemon holds it so the answer can be routed
+/// back; answering is T4's, and the protocol field for it comes with that.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingDialog {
+    pub id: String,
+    pub kind: String,
+    pub created_at_ms: i64,
+}
+
+/// The turn in progress: the assistant message being written, the calls that have
+/// started, and when the turn began. None of it is a transcript row until Pi ends
+/// the message; all of it has to survive a reconnect, which is why it lives in the
+/// projection rather than in a component's state.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LiveTurn {
+    pub draft: Option<Message>,
+    pub live_calls: Vec<Call>,
+    pub started_at_ms: Option<i64>,
+}
+
+/// One thread as the projection holds it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreadState {
+    pub shell: ThreadShell,
+    pub messages: Vec<Message>,
+    /// Every call this thread has made, in the order it was first seen. A call is
+    /// an entity in its own right because its result can arrive before or after
+    /// the message that asked for it.
+    pub calls: Vec<Call>,
+    pub queue: Queue,
+    pub runtime: Runtime,
+    pub live: LiveTurn,
+    pub pending_prompts: Vec<PendingPrompt>,
+    pub pending_dialog: Option<PendingDialog>,
+    next_message: u64,
+    next_run: u64,
+    next_call: u64,
+}
+
+impl ThreadState {
+    fn new(id: &str, project: &str, title: &str, at_ms: i64) -> Self {
+        ThreadState {
+            shell: ThreadShell {
+                id: id.to_owned(),
+                project_id: project.to_owned(),
+                title: title.to_owned(),
+                branch: None,
+                worktree_path: None,
+                session_file: None,
+                session_id: None,
+                model: None,
+                thinking_level: None,
+                status: ThreadStatus::Idle,
+                run: None,
+                latest_message: None,
+                message_count: 0,
+                created_at_ms: at_ms,
+                updated_at_ms: at_ms,
+                settled_at_ms: None,
+                unsettled_at_ms: None,
+                pinned_at_ms: None,
+                through_seq: Seq::ZERO,
+            },
+            messages: Vec::new(),
+            calls: Vec::new(),
+            queue: Queue {
+                thread_id: id.to_owned(),
+                steering: Vec::new(),
+                follow_up: Vec::new(),
+                through_seq: Seq::ZERO,
+            },
+            runtime: Runtime {
+                id: format!("{id}-rt"),
+                thread_id: id.to_owned(),
+                state: RuntimeState::Absent,
+                epoch: None,
+                started_at_ms: None,
+                last_error: None,
+                through_seq: Seq::ZERO,
+            },
+            live: LiveTurn::default(),
+            pending_prompts: Vec::new(),
+            pending_dialog: None,
+            next_message: 0,
+            next_run: 0,
+            next_call: 0,
+        }
+    }
+}
+
+/// The projection over every thread the daemon knows.
+#[derive(Debug, Default)]
+pub struct Projector {
+    threads: HashMap<String, ThreadState>,
+    order: Vec<String>,
+}
+
+impl Projector {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a thread. Returns the row to publish.
+    pub fn open(&mut self, thread_id: &str, project: &str, title: &str, at_ms: i64) {
+        if self.threads.contains_key(thread_id) {
+            return;
+        }
+        self.threads
+            .insert(thread_id.to_owned(), ThreadState::new(thread_id, project, title, at_ms));
+        self.order.push(thread_id.to_owned());
+    }
+
+    /// Threads in the order they were opened.
+    pub fn ids(&self) -> &[String] {
+        &self.order
+    }
+
+    pub fn thread(&self, thread_id: &str) -> Option<&ThreadState> {
+        self.threads.get(thread_id)
+    }
+
+    /// Folds one Pi record. Unknown record types are ignored rather than
+    /// fatal: Pi adds notifications, and an unreadable one must not stop a thread.
+    pub fn apply(&mut self, thread_id: &str, record: &Value, at_ms: i64) -> Vec<EventBody> {
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return Vec::new();
+        };
+        match record.get("type").and_then(Value::as_str).unwrap_or("") {
+            "response" => apply_response(state, record, at_ms),
+            "queue_update" => apply_queue_update(state, record),
+            "message_update" => apply_message_update(state, record),
+            "message_end" => apply_message_end(state, record, at_ms),
+            "tool_execution_start" => apply_tool_start(state, record, at_ms),
+            "tool_execution_end" => apply_tool_end(state, record, at_ms),
+            "agent_start" => apply_agent_start(state, at_ms),
+            "agent_settled" => apply_agent_settled(state, at_ms),
+            "process_exit" => apply_process_exit(state, record, at_ms),
+            "bridge_error" => apply_bridge_error(state, record),
+            "extension_ui_request" => apply_ui_request(state, record, at_ms),
+            "extension_ui_response" => apply_ui_response(state, at_ms),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Records a prompt this client is sending, before Pi has seen it. The user
+    /// should see their own words immediately; Pi's echo of them is suppressed.
+    pub fn record_prompt(
+        &mut self,
+        thread_id: &str,
+        text: &str,
+        intent: Option<PromptIntent>,
+        at_ms: i64,
+    ) -> Vec<EventBody> {
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return Vec::new();
+        };
+        let message = push_message(state, MessageRole::User, MessageContent::Text(text.to_owned()), at_ms, intent, None);
+        // A settled thread a user just wrote into is not settled any more.
+        let mut events = vec![EventBody::MessageUpsert { message }];
+        if state.shell.settled_at_ms.is_some() {
+            state.shell.settled_at_ms = None;
+            state.shell.unsettled_at_ms = Some(at_ms);
+        }
+        touch(state, at_ms);
+        events.push(thread_upsert(state));
+        events
+    }
+
+    /// Remembers a prompt sent through the queue, whose echo will come back later
+    /// carrying no intent of its own.
+    pub fn expect_prompt(&mut self, thread_id: &str, text: &str, intent: PromptIntent) {
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return;
+        };
+        state.pending_prompts.push(PendingPrompt {
+            text: text.to_owned(),
+            intent: Some(intent),
+        });
+        if state.pending_prompts.len() > PENDING_PROMPTS_MAX {
+            let excess = state.pending_prompts.len() - PENDING_PROMPTS_MAX;
+            state.pending_prompts.drain(0..excess);
+        }
+    }
+
+    pub fn set_workspace(
+        &mut self,
+        thread_id: &str,
+        branch: Option<String>,
+        worktree_path: Option<String>,
+        at_ms: i64,
+    ) -> Vec<EventBody> {
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return Vec::new();
+        };
+        state.shell.branch = branch;
+        state.shell.worktree_path = worktree_path;
+        touch(state, at_ms);
+        vec![thread_upsert(state)]
+    }
+
+    /// T3 Code's rename rule, kept so every caller shares it: a blank title is
+    /// rejected, and an unchanged one is a no-op rather than a fresh `updatedAt`.
+    pub fn rename(&mut self, thread_id: &str, title: &str, at_ms: i64) -> Vec<EventBody> {
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return Vec::new();
+        };
+        let next = title.trim();
+        if next.is_empty() || state.shell.title == next {
+            return Vec::new();
+        }
+        state.shell.title = next.to_owned();
+        touch(state, at_ms);
+        vec![thread_upsert(state)]
+    }
+
+    pub fn set_model(&mut self, thread_id: &str, model: Model, at_ms: i64) -> Vec<EventBody> {
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return Vec::new();
+        };
+        state.shell.model = Some(model);
+        touch(state, at_ms);
+        vec![thread_upsert(state)]
+    }
+
+    pub fn set_thinking_level(
+        &mut self,
+        thread_id: &str,
+        level: &str,
+        at_ms: i64,
+    ) -> Vec<EventBody> {
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return Vec::new();
+        };
+        state.shell.thinking_level = Some(level.to_owned());
+        touch(state, at_ms);
+        vec![thread_upsert(state)]
+    }
+
+    pub fn settle(&mut self, thread_id: &str, at_ms: i64) -> Vec<EventBody> {
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return Vec::new();
+        };
+        if state.shell.settled_at_ms.is_some() {
+            return Vec::new();
+        }
+        state.shell.settled_at_ms = Some(at_ms);
+        touch(state, at_ms);
+        vec![thread_upsert(state)]
+    }
+
+    pub fn unsettle(&mut self, thread_id: &str, at_ms: i64) -> Vec<EventBody> {
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return Vec::new();
+        };
+        if state.shell.settled_at_ms.is_none() {
+            return Vec::new();
+        }
+        state.shell.settled_at_ms = None;
+        state.shell.unsettled_at_ms = Some(at_ms);
+        touch(state, at_ms);
+        vec![thread_upsert(state)]
+    }
+
+    /// Pins a thread, or unpins it if it was pinned.
+    pub fn toggle_pin(&mut self, thread_id: &str, at_ms: i64) -> Vec<EventBody> {
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return Vec::new();
+        };
+        state.shell.pinned_at_ms = if state.shell.pinned_at_ms.is_some() {
+            None
+        } else {
+            Some(at_ms)
+        };
+        touch(state, at_ms);
+        vec![thread_upsert(state)]
+    }
+
+    /// Marks every run that was going when the daemon stopped as interrupted. A
+    /// run cannot outlive the process that ran it, and the daemon must not pretend
+    /// it can still tell how it ended.
+    pub fn recover(&mut self, at_ms: i64) -> Vec<(String, Vec<EventBody>)> {
+        let mut out = Vec::new();
+        for thread_id in self.order.clone() {
+            let Some(state) = self.threads.get_mut(&thread_id) else {
+                continue;
+            };
+            let Some(run) = state.shell.run.clone() else {
+                continue;
+            };
+            if !is_open(run.status) {
+                continue;
+            }
+            let mut events = Vec::new();
+            finalize_draft(state, at_ms, &mut events);
+            state.live = LiveTurn::default();
+            let run_id = run.id.clone();
+            if let Some(run) = state.shell.run.as_mut() {
+                run.status = RunStatus::Interrupted;
+                run.completed_at_ms = Some(at_ms);
+                run.outcome_unknown = true;
+            }
+            state.shell.status = ThreadStatus::Interrupted;
+            state.runtime.state = RuntimeState::Gone;
+            state.runtime.last_error = Some("the daemon restarted; the Pi process did not survive it".to_owned());
+            touch(state, at_ms);
+            events.push(EventBody::Interrupted {
+                runtime_id: state.runtime.id.clone(),
+                run_id: Some(run_id),
+                reason: "the daemon restarted while this run was going".to_owned(),
+            });
+            events.push(thread_upsert(state));
+            events.push(EventBody::RuntimeUpsert {
+                runtime: state.runtime.clone(),
+            });
+            out.push((thread_id, events));
+        }
+        out
+    }
+}
+
+/* ------------------------------------------------------------------ helpers ---- */
+
+fn thread_upsert(state: &ThreadState) -> EventBody {
+    EventBody::ThreadUpsert {
+        thread: Box::new(state.shell.clone()),
+    }
+}
+
+fn run_upsert(state: &ThreadState) -> Option<EventBody> {
+    state.shell.run.clone().map(|run| EventBody::RunUpsert { run })
+}
+
+fn runtime_upsert(state: &ThreadState) -> EventBody {
+    EventBody::RuntimeUpsert {
+        runtime: state.runtime.clone(),
+    }
+}
+
+fn touch(state: &mut ThreadState, at_ms: i64) {
+    state.shell.updated_at_ms = at_ms;
+    refresh_shell(state);
+}
+
+/// Keeps the row's derived columns in step with the transcript, so a page of rows
+/// needs no transcript of its own.
+fn refresh_shell(state: &mut ThreadState) {
+    state.shell.message_count = state.messages.len() as u64;
+    state.shell.latest_message = state.messages.last().map(|message| LatestMessage {
+        id: message.id.clone(),
+        role: message.role,
+        text: preview(&message_text(message), PREVIEW_CHARS),
+        at_ms: message.at_ms,
+    });
+}
+
+fn message_text(message: &Message) -> String {
+    match &message.content {
+        MessageContent::Text(text) => text.clone(),
+        MessageContent::Blocks(blocks) => blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<&str>>()
+            .join(""),
+    }
+}
+
+fn preview(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    text.chars().take(max_chars).collect()
+}
+
+fn is_open(status: RunStatus) -> bool {
+    matches!(
+        status,
+        RunStatus::Preparing
+            | RunStatus::Queued
+            | RunStatus::Starting
+            | RunStatus::Running
+            | RunStatus::Waiting
+    )
+}
+
+/// The run a record belongs to: the open one if there is one, otherwise a new one.
+/// Ids come from a per-thread counter, so replaying the same records mints the
+/// same run.
+fn run_for(state: &mut ThreadState, at_ms: i64) -> &mut Run {
+    let open = state.shell.run.as_ref().is_some_and(|run| is_open(run.status));
+    if !open {
+        state.next_run += 1;
+        state.shell.run = Some(Run {
+            id: format!("{}-r{}", state.shell.id, state.next_run),
+            thread_id: state.shell.id.clone(),
+            status: RunStatus::Queued,
+            requested_at_ms: Some(at_ms),
+            started_at_ms: None,
+            completed_at_ms: None,
+            outcome_unknown: false,
+        });
+    }
+    state.shell.run.as_mut().expect("set just above or already open")
+}
+
+fn next_message_id(state: &mut ThreadState, thread_id: &str) -> String {
+    state.next_message += 1;
+    format!("{thread_id}-m{}", state.next_message)
+}
+
+/// Adds a row to the transcript, keeping only the most recent window.
+fn push_message(
+    state: &mut ThreadState,
+    role: MessageRole,
+    content: MessageContent,
+    at_ms: i64,
+    intent: Option<PromptIntent>,
+    stop_reason: Option<String>,
+) -> Message {
+    let id = next_message_id(state, &state.shell.id.clone());
+    let message = Message {
+        id,
+        thread_id: state.shell.id.clone(),
+        run_id: state.shell.run.as_ref().map(|run| run.id.clone()),
+        role,
+        content,
+        thinking: Vec::new(),
+        at_ms: Some(at_ms),
+        intent,
+        stop_reason,
+        through_seq: Seq::ZERO,
+    };
+    state.messages.push(message.clone());
+    if state.messages.len() > MESSAGES_PER_THREAD {
+        let excess = state.messages.len() - MESSAGES_PER_THREAD;
+        state.messages.drain(0..excess);
+    }
+    refresh_shell(state);
+    message
+}
+
+/// The assistant row being written. Created on the first thing it says, and given
+/// the id it will keep when Pi ends it.
+fn draft(state: &mut ThreadState, at_ms: i64) -> &mut Message {
+    if state.live.draft.is_none() {
+        let id = next_message_id(state, &state.shell.id.clone());
+        state.live.draft = Some(Message {
+            id,
+            thread_id: state.shell.id.clone(),
+            run_id: state.shell.run.as_ref().map(|run| run.id.clone()),
+            role: MessageRole::Assistant,
+            content: MessageContent::Blocks(Vec::new()),
+            thinking: Vec::new(),
+            at_ms: Some(at_ms),
+            intent: None,
+            stop_reason: None,
+            through_seq: Seq::ZERO,
+        });
+    }
+    state.live.draft.as_mut().expect("set just above")
+}
+
+/// Appends streamed text to the draft's last text block, opening a new one when
+/// the previous block was something else (a tool call, a thought).
+fn append_block(state: &mut ThreadState, block: ContentBlock, at_ms: i64) {
+    let draft = draft(state, at_ms);
+    let MessageContent::Blocks(blocks) = &mut draft.content else {
+        return;
+    };
+    let mergeable = matches!(
+        (&block, blocks.last()),
+        (
+            ContentBlock::Text { .. },
+            Some(ContentBlock::Text { .. })
+        ) | (
+            ContentBlock::Thinking { .. },
+            Some(ContentBlock::Thinking { .. })
+        )
+    );
+    if mergeable {
+        match (block, blocks.last_mut().expect("non-empty")) {
+            (ContentBlock::Text { text }, ContentBlock::Text { text: existing }) => {
+                existing.push_str(&text);
+            }
+            (
+                ContentBlock::Thinking { thinking },
+                ContentBlock::Thinking { thinking: existing },
+            ) => {
+                existing.push_str(&thinking);
+                *existing = raw::clip(existing, THOUGHT_CHARS);
+            }
+            _ => {}
+        }
+    } else {
+        blocks.push(block);
+    }
+}
+
+fn upsert_call(state: &mut ThreadState, call: &Call) {
+    match state.calls.iter_mut().position(|existing| existing.id == call.id) {
+        Some(index) => state.calls[index] = call.clone(),
+        None => state.calls.push(call.clone()),
+    }
+}
+
+fn find_call(state: &mut ThreadState, call_id: &str) -> Option<Call> {
+    state.calls.iter().find(|call| call.id == call_id).cloned()
+}
+
+/* ------------------------------------------------------------- record folds ---- */
+
+fn apply_response(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
+    let command = record.get("command").and_then(Value::as_str).unwrap_or("");
+    let succeeded = record.get("success").and_then(Value::as_bool).unwrap_or(false);
+    let data = record.get("data");
+
+    match command {
+        "get_state" if succeeded => {
+            if let Some(file) = data.and_then(|d| d.get("sessionFile")).and_then(Value::as_str) {
+                state.shell.session_file = Some(file.to_owned());
+            }
+            if let Some(id) = data.and_then(|d| d.get("sessionId")).and_then(Value::as_str) {
+                state.shell.session_id = Some(id.to_owned());
+            }
+            // A thread still called "New thread" takes Pi's own session name.
+            let session_name = data
+                .and_then(|d| d.get("sessionName"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if state.shell.title == "New thread" && !session_name.is_empty() {
+                state.shell.title = session_name.to_owned();
+            }
+            // Pi is the source of truth for what a session runs with, so the row
+            // mirrors its answer rather than keeping a choice the client made.
+            if let Some(model) = raw::model_from_pi(data.and_then(|d| d.get("model"))) {
+                state.shell.model = Some(model);
+            }
+            if let Some(level) = data.and_then(|d| d.get("thinkingLevel")).and_then(Value::as_str) {
+                state.shell.thinking_level = Some(level.to_owned());
+            }
+            touch(state, at_ms);
+            vec![thread_upsert(state)]
+        }
+        "set_model" if succeeded => {
+            let model = raw::model_from_pi(
+                data.and_then(|d| d.get("model")).or(data),
+            );
+            match model {
+                Some(model) => {
+                    state.shell.model = Some(model);
+                    touch(state, at_ms);
+                    vec![thread_upsert(state)]
+                }
+                None => Vec::new(),
+            }
+        }
+        "prompt" if succeeded => {
+            let handled = data
+                .and_then(|d| d.get("disposition"))
+                .and_then(Value::as_str)
+                == Some("handled");
+            if handled {
+                // Pi consumed the prompt itself; no run is coming, so whatever the
+                // live turn had accumulated is finished.
+                let mut events = Vec::new();
+                finalize_draft(state, at_ms, &mut events);
+                state.live = LiveTurn::default();
+                return events;
+            }
+            let run = run_for(state, at_ms);
+            if run.requested_at_ms.is_none() {
+                run.requested_at_ms = Some(at_ms);
+            }
+            state.shell.status = ThreadStatus::Queued;
+            touch(state, at_ms);
+            vec![thread_upsert(state)]
+        }
+        "prompt" if !succeeded => {
+            // The turn never started; nothing it had begun should stay on screen.
+            state.live = LiveTurn::default();
+            Vec::new()
+        }
+        "abort" => {
+            let aborted = record.get("aborted").and_then(Value::as_bool).unwrap_or(false);
+            if !aborted {
+                return Vec::new();
+            }
+            let mut events = Vec::new();
+            finalize_draft(state, at_ms, &mut events);
+            state.live = LiveTurn::default();
+            if let Some(run) = state.shell.run.as_mut() {
+                run.status = RunStatus::Cancelled;
+                run.completed_at_ms = Some(at_ms);
+            }
+            state.shell.status = ThreadStatus::Cancelled;
+            touch(state, at_ms);
+            events.extend(run_upsert(state));
+            events.push(thread_upsert(state));
+            events
+        }
+        "get_messages" if succeeded => apply_get_messages(state, data, at_ms),
+        _ => Vec::new(),
+    }
+}
+
+/// Pi's history read: the transcript, with each call's outcome taken from the
+/// `toolResult` message that answers it rather than from a row of its own.
+fn apply_get_messages(state: &mut ThreadState, data: Option<&Value>, at_ms: i64) -> Vec<EventBody> {
+    let messages = data
+        .and_then(|d| d.get("messages"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut results = Vec::new();
+    for message in &messages {
+        if message.get("role").and_then(Value::as_str) != Some("toolResult") {
+            continue;
+        }
+        let Some(call_id) = message.get("toolCallId").and_then(Value::as_str) else {
+            continue;
+        };
+        results.push((
+            call_id.to_owned(),
+            (
+                message.get("isError").and_then(Value::as_bool).unwrap_or(false),
+                raw::clip(&raw::result_text(message.get("content")), OUTPUT_CHARS),
+            ),
+        ));
+    }
+    let results: HashMap<String, (bool, String)> = results.into_iter().collect();
+
+    state.messages.clear();
+    state.calls.clear();
+    state.next_message = 0;
+
+    let mut events = Vec::new();
+    for message in &messages {
+        let role = match message.get("role").and_then(Value::as_str) {
+            Some("user") => MessageRole::User,
+            Some("assistant") => MessageRole::Assistant,
+            _ => continue,
+        };
+        let content = message.get("content");
+        let at = message.get("timestamp").and_then(Value::as_i64);
+        let calls = raw::content_calls(content);
+        let thoughts = raw::content_thoughts(content);
+
+        let mut row = push_message(
+            state,
+            role,
+            blocks_from_content(content),
+            at.unwrap_or(at_ms),
+            None,
+            message.get("stopReason").and_then(Value::as_str).map(str::to_owned),
+        );
+        // A row that asked for tools is a row even when it said nothing.
+        let text_is_empty = message_text(&row).is_empty();
+        if text_is_empty && calls.is_empty() && thoughts.is_empty() {
+            if let Some(index) = state.messages.iter().rposition(|m| m.id == row.id) {
+                state.messages.remove(index);
+            }
+            refresh_shell(state);
+            continue;
+        }
+
+        for spec in &calls {
+            let result = results.get(&spec.id);
+            let call = Call {
+                id: spec.id.clone(),
+                thread_id: state.shell.id.clone(),
+                message_id: row.id.clone(),
+                name: spec.name.clone(),
+                arguments: spec.arguments.clone(),
+                state: match result {
+                    Some((true, _)) => CallState::Failed,
+                    Some((false, _)) => CallState::Done,
+                    // No result yet: the run is still inside it, or Pi ended
+                    // before one was written.
+                    None => CallState::Running,
+                },
+                output: result.map(|(_, output)| output.clone()).filter(|output| output != &String::new()),
+                started_at_ms: at,
+                ended_at_ms: at,
+                through_seq: Seq::ZERO,
+            };
+            upsert_call(state, &call);
+            events.push(EventBody::CallUpsert { call });
+        }
+
+        // The thoughts Pi kept in its history are part of the row, not a separate
+        // one, so they have to be written back where the row lives.
+        let thinking: Vec<String> = thoughts
+            .iter()
+            .map(|thought| raw::clip(thought, THOUGHT_CHARS))
+            .collect();
+        if let Some(stored) = state.messages.iter_mut().find(|stored| stored.id == row.id) {
+            stored.thinking = thinking.clone();
+        }
+        row.thinking = thinking;
+        events.push(EventBody::MessageUpsert { message: row });
+    }
+
+    touch(state, at_ms);
+    events.push(thread_upsert(state));
+    events
+}
+
+/// Pi's content blocks, read as protocol blocks. A block of a kind this
+/// projection does not know is dropped rather than guessed at.
+fn blocks_from_content(content: Option<&Value>) -> MessageContent {
+    let Some(value) = content else {
+        return MessageContent::Text(String::new());
+    };
+    if let Value::String(text) = value {
+        return MessageContent::Text(text.clone());
+    }
+    let Value::Array(blocks) = value else {
+        return MessageContent::Text(String::new());
+    };
+    let mut out = Vec::new();
+    for block in blocks {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => out.push(ContentBlock::Text {
+                text: block.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            }),
+            Some("thinking") => out.push(ContentBlock::Thinking {
+                thinking: block
+                    .get("thinking")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            }),
+            Some("toolCall") => out.push(ContentBlock::ToolCall {
+                id: block.get("id").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                name: block.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                arguments: block.get("arguments").cloned().unwrap_or(Value::Null),
+            }),
+            Some("toolResult") => out.push(ContentBlock::ToolResult {
+                tool_call_id: block
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                tool_name: block
+                    .get("toolName")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                is_error: block.get("isError").and_then(Value::as_bool).unwrap_or(false),
+                result: block.get("result").cloned().unwrap_or(Value::Null),
+            }),
+            _ => {}
+        }
+    }
+    MessageContent::Blocks(out)
+}
+
+fn apply_queue_update(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
+    // Pi reports its queues in full, so the mirror is a snapshot, not a tally.
+    let steering = read_queue(record, "steering", "s", &state.shell.id);
+    let follow_up = read_queue(record, "followUp", "f", &state.shell.id);
+    state.queue.steering = steering;
+    state.queue.follow_up = follow_up;
+    let queue = state.queue.clone();
+    vec![EventBody::QueueReplace { queue }]
+}
+
+/// One of Pi's two queues, as rows. Pi reports the whole queue each time, so the
+/// ids are positional: they only have to be stable within one snapshot, which is
+/// the only thing a client compares them across.
+fn read_queue(record: &Value, key: &str, kind: &str, thread_id: &str) -> Vec<QueuedPrompt> {
+    record
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| {
+                    item.as_str().map(|text| QueuedPrompt {
+                        id: format!("{thread_id}-q{kind}{index}"),
+                        text: text.to_owned(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn apply_message_update(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
+    let update = record.get("assistantMessageEvent");
+    let kind = update.and_then(|u| u.get("type")).and_then(Value::as_str);
+    let delta = update.and_then(|u| u.get("delta")).and_then(Value::as_str);
+    let (Some(kind), Some(delta)) = (kind, delta) else {
+        return Vec::new();
+    };
+    let at_ms = state
+        .live
+        .draft
+        .as_ref()
+        .and_then(|draft| draft.at_ms)
+        .unwrap_or(state.shell.updated_at_ms);
+    match kind {
+        "text_delta" => {
+            append_block(state, ContentBlock::Text { text: delta.to_owned() }, at_ms);
+        }
+        "thinking_delta" => {
+            append_block(state, ContentBlock::Thinking { thinking: delta.to_owned() }, at_ms);
+        }
+        _ => return Vec::new(),
+    }
+    state.live.draft.clone().map_or(Vec::new(), |message| {
+        vec![EventBody::MessageUpsert { message }]
+    })
+}
+
+fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
+    let message = record.get("message");
+    let role = message.and_then(|m| m.get("role")).and_then(Value::as_str);
+    match role.unwrap_or("") {
+        "user" => {
+            let text = raw::content_text(message.and_then(|m| m.get("content")));
+            // A prompt this client sent is already in the transcript; Pi's copy of
+            // it is the one to skip.
+            if !state.pending_prompts.is_empty() {
+                state.pending_prompts.remove(0);
+                return Vec::new();
+            }
+            if text.is_empty() {
+                return Vec::new();
+            }
+            let row = push_message(state, MessageRole::User, MessageContent::Text(text), at_ms, None, None);
+            touch(state, at_ms);
+            vec![
+                EventBody::MessageUpsert { message: row },
+                thread_upsert(state),
+            ]
+        }
+        "assistant" => {
+            let content = message.and_then(|m| m.get("content"));
+            let text = raw::content_text(content);
+            let calls = raw::content_calls(content);
+            let thoughts = raw::content_thoughts(content);
+            let at = message.and_then(|m| m.get("timestamp")).and_then(Value::as_i64);
+            let stop_reason = message
+                .and_then(|m| m.get("stopReason"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+
+            if text.is_empty() && calls.is_empty() && thoughts.is_empty() {
+                // Nothing to show. A draft that said something is still dropped:
+                // Pi's own final content is the authority on this message.
+                state.live.draft = None;
+                return Vec::new();
+            }
+
+            // The draft keeps its id, so the rows a client already has for the
+            // streaming text are updated rather than duplicated.
+            let id = match state.live.draft.take() {
+                Some(draft) => draft.id,
+                None => next_message_id(state, &state.shell.id.clone()),
+            };
+            let row = Message {
+                id: id.clone(),
+                thread_id: state.shell.id.clone(),
+                run_id: state.shell.run.as_ref().map(|run| run.id.clone()),
+                role: MessageRole::Assistant,
+                content: blocks_from_content(content),
+                thinking: thoughts
+                    .iter()
+                    .map(|thought| raw::clip(thought, THOUGHT_CHARS))
+                    .collect(),
+                at_ms: Some(at.unwrap_or(at_ms)),
+                intent: None,
+                stop_reason,
+                through_seq: Seq::ZERO,
+            };
+            state.messages.push(row.clone());
+            if state.messages.len() > MESSAGES_PER_THREAD {
+                let excess = state.messages.len() - MESSAGES_PER_THREAD;
+                state.messages.drain(0..excess);
+            }
+
+            let mut events = Vec::new();
+            // The message carries the calls it asked for. Ones already answered
+            // keep the outcome the live rows learned; the rest are still running.
+            for spec in &calls {
+                let known = find_call(state, &spec.id);
+                let call = Call {
+                    id: spec.id.clone(),
+                    thread_id: state.shell.id.clone(),
+                    message_id: id.clone(),
+                    name: spec.name.clone(),
+                    arguments: spec.arguments.clone(),
+                    state: known.as_ref().map(|call| call.state).unwrap_or(CallState::Running),
+                    output: known.as_ref().and_then(|call| call.output.clone()),
+                    started_at_ms: known
+                        .as_ref()
+                        .and_then(|call| call.started_at_ms)
+                        .or(Some(at.unwrap_or(at_ms))),
+                    ended_at_ms: known.as_ref().and_then(|call| call.ended_at_ms),
+                    through_seq: Seq::ZERO,
+                };
+                upsert_call(state, &call);
+                events.push(EventBody::CallUpsert { call });
+            }
+            state.live.live_calls.retain(|call| {
+                !calls.iter().any(|spec| spec.id == call.id)
+            });
+            touch(state, at_ms);
+            events.push(EventBody::MessageUpsert { message: row });
+            events.push(thread_upsert(state));
+            events
+        }
+        // A tool result is not a transcript row: it says how a call ended.
+        "toolResult" => {
+            let Some(call_id) = message.and_then(|m| m.get("toolCallId")).and_then(Value::as_str) else {
+                return Vec::new();
+            };
+            let failed = message
+                .and_then(|m| m.get("isError"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let output = raw::clip(
+                &raw::result_text(message.and_then(|m| m.get("content"))),
+                OUTPUT_CHARS,
+            );
+            update_call(state, call_id, failed, &output, at_ms)
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn apply_tool_start(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
+    state.next_call += 1;
+    let id = record
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{}-call{}", state.shell.id, state.next_call));
+    let name = record
+        .get("toolName")
+        .and_then(Value::as_str)
+        .unwrap_or("a tool")
+        .to_owned();
+    let arguments = record
+        .get("args")
+        .filter(|args| args.is_object())
+        .cloned();
+
+    let message_id = draft(state, at_ms).id.clone();
+    let call = Call {
+        id: id.clone(),
+        thread_id: state.shell.id.clone(),
+        message_id,
+        name,
+        arguments: arguments.clone(),
+        state: CallState::Running,
+        output: None,
+        started_at_ms: Some(at_ms),
+        ended_at_ms: None,
+        through_seq: Seq::ZERO,
+    };
+    upsert_call(state, &call);
+    state.live.live_calls.push(call.clone());
+    append_block(
+        state,
+        ContentBlock::ToolCall {
+            id,
+            name: call.name.clone(),
+            arguments: arguments.unwrap_or(Value::Null),
+        },
+        at_ms,
+    );
+    vec![
+        EventBody::CallUpsert { call },
+        EventBody::MessageUpsert {
+            message: state.live.draft.clone().expect("draft opened above"),
+        },
+    ]
+}
+
+fn apply_tool_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
+    let call_id = record.get("toolCallId").and_then(Value::as_str).unwrap_or("");
+    let failed = record.get("isError").and_then(Value::as_bool).unwrap_or(false);
+    let output = raw::clip(&raw::result_text(record.get("result")), OUTPUT_CHARS);
+    update_call(state, call_id, failed, &output, at_ms)
+}
+
+/// Records how a call ended. The answer belongs to the live row while the run is
+/// inside the call and to the message that asked for it once that message is
+/// recorded — which of the two came first is Pi's business, so both are told.
+fn update_call(
+    state: &mut ThreadState,
+    call_id: &str,
+    failed: bool,
+    output: &str,
+    at_ms: i64,
+) -> Vec<EventBody> {
+    if call_id.is_empty() {
+        return Vec::new();
+    }
+    let message_id = state
+        .live
+        .draft
+        .as_ref()
+        .map(|draft| draft.id.clone())
+        .or_else(|| {
+            state
+                .calls
+                .iter()
+                .find(|call| call.id == call_id)
+                .map(|call| call.message_id.clone())
+        })
+        .unwrap_or_default();
+
+    let existing = find_call(state, call_id);
+    let call = Call {
+        id: call_id.to_owned(),
+        thread_id: state.shell.id.clone(),
+        message_id: if message_id.is_empty() {
+            existing
+                .as_ref()
+                .map(|call| call.message_id.clone())
+                .unwrap_or_default()
+        } else {
+            message_id
+        },
+        name: existing
+            .as_ref()
+            .map(|call| call.name.clone())
+            .unwrap_or_else(|| "a tool".to_owned()),
+        arguments: existing.as_ref().and_then(|call| call.arguments.clone()),
+        state: if failed { CallState::Failed } else { CallState::Done },
+        output: if output.is_empty() {
+            existing.as_ref().and_then(|call| call.output.clone())
+        } else {
+            Some(output.to_owned())
+        },
+        started_at_ms: existing.as_ref().and_then(|call| call.started_at_ms).or(Some(at_ms)),
+        ended_at_ms: Some(at_ms),
+        through_seq: Seq::ZERO,
+    };
+    upsert_call(state, &call);
+    for live in state.live.live_calls.iter_mut() {
+        if live.id == call_id {
+            *live = call.clone();
+        }
+    }
+    vec![EventBody::CallUpsert { call }]
+}
+
+fn apply_agent_start(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
+    {
+        let run = run_for(state, at_ms);
+        run.status = RunStatus::Running;
+        run.started_at_ms.get_or_insert(at_ms);
+        run.completed_at_ms = None;
+    }
+    state.shell.status = ThreadStatus::Running;
+    state.runtime.state = RuntimeState::Running;
+    state.runtime.started_at_ms.get_or_insert(at_ms);
+    state.live.started_at_ms.get_or_insert(at_ms);
+    touch(state, at_ms);
+    let mut events = Vec::new();
+    events.extend(run_upsert(state));
+    events.push(thread_upsert(state));
+    events.push(runtime_upsert(state));
+    events
+}
+
+fn apply_agent_settled(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
+    let mut events = Vec::new();
+    finalize_draft(state, at_ms, &mut events);
+    state.live = LiveTurn::default();
+    if let Some(run) = state.shell.run.as_mut() {
+        run.status = RunStatus::Completed;
+        run.completed_at_ms = Some(at_ms);
+    }
+    state.shell.status = ThreadStatus::Completed;
+    state.runtime.state = RuntimeState::Running;
+    touch(state, at_ms);
+    events.extend(run_upsert(state));
+    events.push(thread_upsert(state));
+    events
+}
+
+fn apply_process_exit(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
+    let mut events = Vec::new();
+    finalize_draft(state, at_ms, &mut events);
+    state.live = LiveTurn::default();
+    state.pending_dialog = None;
+    let run_id = state.shell.run.as_ref().map(|run| run.id.clone());
+    if let Some(run) = state.shell.run.as_mut() {
+        run.status = RunStatus::Interrupted;
+        run.completed_at_ms = Some(at_ms);
+        run.outcome_unknown = true;
+    }
+    state.shell.status = ThreadStatus::Interrupted;
+    state.runtime.state = RuntimeState::Gone;
+    state.runtime.epoch = record.get("epoch").and_then(Value::as_str).map(str::to_owned);
+    state.runtime.last_error =
+        Some("Pi closed the RPC connection. Restart the app to reconnect.".to_owned());
+    touch(state, at_ms);
+    events.push(EventBody::Interrupted {
+        runtime_id: state.runtime.id.clone(),
+        run_id,
+        reason: "Pi closed the RPC connection.".to_owned(),
+    });
+    events.extend(run_upsert(state));
+    events.push(thread_upsert(state));
+    events.push(runtime_upsert(state));
+    events
+}
+
+fn apply_bridge_error(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
+    state.live = LiveTurn::default();
+    vec![EventBody::BridgeError {
+        message: record
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Pi's RPC stream returned an error.")
+            .to_owned(),
+    }]
+}
+
+fn apply_ui_request(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
+    let method = record.get("method").and_then(Value::as_str).unwrap_or("");
+    if !DIALOG_METHODS.contains(&method) {
+        return Vec::new();
+    }
+    state.pending_dialog = Some(PendingDialog {
+        id: record
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("dialog")
+            .to_owned(),
+        kind: method.to_owned(),
+        created_at_ms: at_ms,
+    });
+    {
+        let run = run_for(state, at_ms);
+        run.status = RunStatus::Waiting;
+    }
+    state.shell.status = ThreadStatus::Waiting;
+    state.runtime.state = RuntimeState::Waiting;
+    touch(state, at_ms);
+    let mut events = Vec::new();
+    events.extend(run_upsert(state));
+    events.push(thread_upsert(state));
+    events.push(runtime_upsert(state));
+    events
+}
+
+fn apply_ui_response(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
+    if state.pending_dialog.is_none() {
+        return Vec::new();
+    }
+    state.pending_dialog = None;
+    let was_waiting = state
+        .shell
+        .run
+        .as_ref()
+        .is_some_and(|run| run.status == RunStatus::Waiting);
+    if was_waiting {
+        if let Some(run) = state.shell.run.as_mut() {
+            run.status = RunStatus::Running;
+        }
+        state.shell.status = ThreadStatus::Running;
+        state.runtime.state = RuntimeState::Running;
+    }
+    touch(state, at_ms);
+    let mut events = Vec::new();
+    events.extend(run_upsert(state));
+    events.push(thread_upsert(state));
+    events.push(runtime_upsert(state));
+    events
+}
+
+/// Ends the assistant row that was being written, if anything was said. Pi's
+/// `message_end` normally does this; when a turn is cut short instead, the text a
+/// user already read stays in the transcript rather than vanishing with the run.
+fn finalize_draft(state: &mut ThreadState, at_ms: i64, events: &mut Vec<EventBody>) {
+    let Some(draft) = state.live.draft.take() else {
+        return;
+    };
+    let has_content = !message_text(&draft).is_empty()
+        || draft
+            .content
+            .blocks()
+            .is_some_and(|blocks| !blocks.is_empty());
+    if !has_content {
+        return;
+    }
+    state.messages.push(draft.clone());
+    if state.messages.len() > MESSAGES_PER_THREAD {
+        let excess = state.messages.len() - MESSAGES_PER_THREAD;
+        state.messages.drain(0..excess);
+    }
+    refresh_shell(state);
+    events.push(EventBody::MessageUpsert { message: draft });
+    let _ = at_ms;
+}

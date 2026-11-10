@@ -12,7 +12,8 @@
             "lastError": null,
             "startedAtMs": 1700000000000,
             "state": "running",
-            "threadId": "t-1"
+            "threadId": "t-1",
+            "throughSeq": 10
           }
         },
         "commandId": null,

@@ -91,6 +91,25 @@ impl EventBody {
         )
     }
 
+    /// Points this body's entities at the sequence they were written under. The
+    /// projector leaves them at zero; the store stamps them as it appends the
+    /// event, so an entity always names the position it was read at. A `Run` has
+    /// no field of its own: it travels inside a shell or under an event envelope,
+    /// both of which carry the position.
+    pub fn set_through_seq(&mut self, seq: Seq) {
+        match self {
+            EventBody::ThreadUpsert { thread } => thread.through_seq = seq,
+            EventBody::RuntimeUpsert { runtime } => runtime.through_seq = seq,
+            EventBody::MessageUpsert { message } => message.through_seq = seq,
+            EventBody::CallUpsert { call } => call.through_seq = seq,
+            EventBody::QueueReplace { queue } => queue.through_seq = seq,
+            EventBody::RunUpsert { .. }
+            | EventBody::MessageRemove { .. }
+            | EventBody::Interrupted { .. }
+            | EventBody::BridgeError { .. } => {}
+        }
+    }
+
     /// What the event addresses, so a coalescer can tell two updates about the
     /// same row from two updates about different rows.
     pub fn entity_key(&self) -> Option<EntityKey> {
@@ -136,6 +155,39 @@ mod tests {
             stop_reason: None,
             through_seq: Seq::new(seq).unwrap(),
         }
+    }
+
+    #[test]
+    fn stamping_points_every_entity_in_the_body_at_one_position() {
+        let mut bodies = vec![
+            EventBody::MessageUpsert {
+                message: message("m-1", "half a sentence", 0),
+            },
+            EventBody::QueueReplace {
+                queue: Queue {
+                    thread_id: "t-1".to_owned(),
+                    steering: vec![],
+                    follow_up: vec![],
+                    through_seq: Seq::new(0).unwrap(),
+                },
+            },
+            EventBody::BridgeError {
+                message: "Pi sent a record that did not parse.".to_owned(),
+            },
+        ];
+        for body in &mut bodies {
+            body.set_through_seq(Seq::new(41).unwrap());
+        }
+        match &bodies[0] {
+            EventBody::MessageUpsert { message } => assert_eq!(message.through_seq.get(), 41),
+            _ => panic!("wrong body"),
+        }
+        match &bodies[1] {
+            EventBody::QueueReplace { queue } => assert_eq!(queue.through_seq.get(), 41),
+            _ => panic!("wrong body"),
+        }
+        // A body with no entity of its own has nothing to point.
+        assert!(bodies[2].entity_key().is_none());
     }
 
     #[test]

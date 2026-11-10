@@ -179,6 +179,7 @@ pub fn typescript_types() -> String {
         decl::<entities::Model>(),
         decl::<entities::ModelChoice>(),
         decl::<entities::RunStatus>(),
+        decl::<entities::ThreadStatus>(),
         decl::<entities::PromptIntent>(),
         decl::<entities::Run>(),
         decl::<entities::LatestMessage>(),

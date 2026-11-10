@@ -39,6 +39,7 @@ import type {
   Run,
   RunStatus,
   Runtime,
+  ThreadStatus,
   RuntimeState,
   Scope,
   ServerFrame,
@@ -227,6 +228,20 @@ const RUN_STATUSES = [
 ] as const;
 
 const PROMPT_INTENTS = ["turnStart", "queuedTurn", "steer", "promotedQueuedToSteer"] as const;
+const THREAD_STATUSES = [
+  "idle",
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+  "completed",
+  "interrupted",
+  "failed",
+  "cancelled",
+  "rolledBack",
+] as const;
+
 const RUNTIME_STATES = ["absent", "starting", "running", "waiting", "stopping", "gone"] as const;
 const MESSAGE_ROLES = ["user", "assistant"] as const;
 const CALL_STATES = ["running", "done", "failed"] as const;
@@ -301,13 +316,14 @@ export function checkThreadShell(value: unknown, path = "value"): ThreadShell {
     sessionId: optionalString(object, "sessionId", path),
     model: model === null ? null : checkModel(model, `${path}.model`),
     thinkingLevel: optionalString(object, "thinkingLevel", path),
-    status: enumValue(field(object, "status", path), RUN_STATUSES, `${path}.status`),
+    status: enumValue(field(object, "status", path), THREAD_STATUSES, `${path}.status`) as ThreadStatus,
     run: run === null ? null : checkRun(run, `${path}.run`),
     latestMessage: latest === null ? null : checkLatestMessage(latest, `${path}.latestMessage`),
     messageCount: number(object, "messageCount", path),
     createdAtMs: number(object, "createdAtMs", path),
     updatedAtMs: number(object, "updatedAtMs", path),
     settledAtMs: optionalNumber(object, "settledAtMs", path),
+    unsettledAtMs: optionalNumber(object, "unsettledAtMs", path),
     pinnedAtMs: optionalNumber(object, "pinnedAtMs", path),
     throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
   };
@@ -322,6 +338,7 @@ export function checkRuntime(value: unknown, path = "value"): Runtime {
     epoch: optionalString(object, "epoch", path),
     startedAtMs: optionalNumber(object, "startedAtMs", path),
     lastError: optionalString(object, "lastError", path),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
   };
 }
 

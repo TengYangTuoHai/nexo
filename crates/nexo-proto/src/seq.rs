@@ -19,6 +19,10 @@ use std::fmt;
 pub struct Seq(u64);
 
 impl Seq {
+    /// The position of an entity that has not been written to a log yet. The store
+    /// replaces it as it appends the event that carries the entity.
+    pub const ZERO: Seq = Seq(0);
+
     /// The largest value a `Seq` can hold.
     pub const MAX: Seq = Seq(MAX_SAFE_SEQ);
 
