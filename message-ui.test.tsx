@@ -38,7 +38,7 @@ test("a steer says so, once per run", async () => {
    * corners tightening and the actions floating beside the first — needs a turn
    * that produced no message between them, which `timeline.test.ts` covers; here
    * Pi answers, so the marker is what this screenshot is for. */
-  const first = "Run exactly these three commands one after another, then say nothing: `sleep 4 && ls`, `sleep 4 && ls src`, `sleep 4 && ls assets`.";
+  const first = "Run exactly this one shell command, then say nothing at all: `sleep 8`.";
   await app.type("id:composer-input", first);
   await app.keyboard.press("enter");
   await app.waitFor("id:composer-stop", { timeout: 15000 });
