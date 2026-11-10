@@ -25,6 +25,7 @@ import type {
   ResyncReason,
   Response,
   Scope,
+  Snapshot,
   ThreadEvent,
   Welcome,
 } from "./protocol";
@@ -40,13 +41,33 @@ export type ConnectionState = "idle" | "connecting" | "live" | "reconnecting" | 
 
 export type DaemonEvent = (event: ThreadEvent) => void;
 
+/** A snapshot, handed over whole rather than as a stream of upserts. It answers
+ * one scope at one position, and only the caller that owns the rows can decide
+ * what that means — a thread scope replaces a transcript, a shell scope replaces
+ * a list. Re-labelling its entities as events would invent sequences and epochs
+ * the log never gave them. */
+export type DaemonSnapshot = (snapshot: Snapshot) => void;
+
 export type DaemonResync = (subscriptionId: string, reason: ResyncReason) => void;
 
 export type DaemonStateChange = (state: ConnectionState, detail: string) => void;
 
+/** Opens a socket. The app uses nsh's `websocket.connect`; a test can hand in
+ * something that answers frames without a network, which is what lets the UI
+ * tests drive the protocol deterministically. */
+export type SocketOpener = (endpoint: string, ticket: string) => Promise<WebSocketConnection>;
+
+/** How often one subscription may be told to resync before the call gives up. A
+ * refusal is answered by asking for a whole snapshot; a second refusal means the
+ * store, not our position, is the problem. */
+const MAX_RESYNC_ATTEMPTS = 2;
+
 export interface DaemonClientOptions {
   ticket: TicketSource;
+  /** Defaults to nsh's own WebSocket client. */
+  open?: SocketOpener;
   onEvent?: DaemonEvent;
+  onSnapshot?: DaemonSnapshot;
   onResync?: DaemonResync;
   onState?: DaemonStateChange;
   /** How long a request may wait for its answer. The daemon's own Pi timeout is
@@ -84,6 +105,10 @@ type Subscription = {
    * the daemon replays only what was missed. */
   cursor: number | null;
   settled: boolean;
+  /** Refusals in a row. A resync is answered by re-subscribing for a whole
+   * snapshot; if that is refused again something is wrong with the store, not
+   * with our position, and retrying forever would spin the socket. */
+  resyncs: number;
   resolve: () => void;
   reject: (error: Error) => void;
 };
@@ -164,6 +189,7 @@ export class DaemonClient {
       scope,
       cursor: null,
       settled: false,
+      resyncs: 0,
       resolve: settle,
       reject: fail,
     });
@@ -217,7 +243,9 @@ export class DaemonClient {
   private async open(): Promise<Welcome> {
     this.setState("connecting", "asking for a ticket");
     const { endpoint, ticket } = await this.options.ticket();
-    const connection = await connect(`ws://${endpoint}/ws?ticket=${encodeURIComponent(ticket)}`);
+    const connection = this.options.open
+      ? await this.options.open(endpoint, ticket)
+      : await connect(`ws://${endpoint}/ws?ticket=${encodeURIComponent(ticket)}`);
     this.connection = connection;
     this.writeTail = Promise.resolve();
 
@@ -341,17 +369,9 @@ export class DaemonClient {
         const subscription = this.subscriptions.get(frame.snapshot.subscriptionId);
         if (!subscription) break;
         subscription.cursor = frame.snapshot.throughSeq;
-        for (const shell of frame.snapshot.threads.items) {
-          this.options.onEvent?.({
-            seq: frame.snapshot.throughSeq,
-            epoch: null,
-            epochSeq: null,
-            threadId: shell.id,
-            atMs: shell.updatedAtMs,
-            commandId: null,
-            body: { kind: "threadUpsert", thread: shell },
-          });
-        }
+        /* The whole snapshot goes to the caller as it arrived. Anything after it
+         * comes as replay or live events, which the caller applies on top. */
+        this.options.onSnapshot?.(frame.snapshot);
         break;
       }
       case "replay": {
@@ -365,6 +385,7 @@ export class DaemonClient {
         const subscription = this.subscriptions.get(frame.synchronized.subscriptionId);
         if (!subscription || subscription.settled) break;
         subscription.settled = true;
+        subscription.resyncs = 0;
         subscription.cursor = frame.synchronized.throughSeq;
         subscription.resolve();
         break;
@@ -373,10 +394,23 @@ export class DaemonClient {
         const subscription = this.subscriptions.get(frame.resyncRequired.subscriptionId);
         if (!subscription) break;
         /* The cursor is dropped on purpose: the next attempt asks for a whole
-         * snapshot instead of replaying from a point the daemon will not honour. */
+         * snapshot instead of replaying from a point the daemon will not honour.
+         * The daemon has already dropped the subscription, so asking again is the
+         * only way the caller's `subscribe` can still complete. */
         subscription.cursor = null;
         subscription.settled = false;
         this.options.onResync?.(frame.resyncRequired.subscriptionId, frame.resyncRequired.reason);
+        subscription.resyncs += 1;
+        if (subscription.resyncs > MAX_RESYNC_ATTEMPTS) {
+          this.subscriptions.delete(frame.resyncRequired.subscriptionId);
+          subscription.reject(
+            new Error(`the daemon refused this subscription ${MAX_RESYNC_ATTEMPTS} times`),
+          );
+          break;
+        }
+        void this.sendSubscribe(frame.resyncRequired.subscriptionId).catch((error: unknown) => {
+          subscription.reject(error instanceof Error ? error : new Error(String(error)));
+        });
         break;
       }
       case "event": {

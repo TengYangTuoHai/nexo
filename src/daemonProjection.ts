@@ -1,0 +1,415 @@
+/**
+ * The GUI's copy of the daemon's projection.
+ *
+ * The daemon sends whole entities, not diffs: a `ThreadEvent` says "this thread
+ * now looks like this", and the client replaces its row. That makes this module
+ * small — there is no fold, no ordering of partial updates to get right, no
+ * replay logic — but it does mean every field the sidebar and the transcript read
+ * has to come from a protocol row. Where the protocol has no answer, this file
+ * says so rather than inventing one.
+ *
+ * Two things are deliberately not here:
+ *   - the rules for what counts as working, settled or pinned. Those live in
+ *     `threads.ts` and are reused, so the sidebar cannot read one rule while a
+ *     test checks another.
+ *   - any transport. Events arrive from `daemonClient`; tests hand them over by
+ *     hand.
+ */
+
+import { signal } from "nsh";
+import type {
+  Call,
+  Message,
+  PromptIntent as ProtocolPromptIntent,
+  Snapshot,
+  ThreadEvent,
+  ThreadShell as ProtocolThreadShell,
+} from "./protocol";
+import type { ChatMessage, ThreadModel, ThreadShell, ToolCallRow } from "./threads";
+import {
+  activeFrom,
+  isSettled,
+  isThreadWorking,
+  lastActivityMs,
+  pinnedFrom,
+  settledFrom,
+  workingFrom,
+} from "./threads";
+
+/** One thread's row and transcript, as the UI wants them. */
+type Row = {
+  shell: ThreadShell;
+  messages: ChatMessage[];
+  /** Calls whose message has not arrived yet. A call is its own entity, so it can
+   * legitimately reach the client first; dropping it would lose a tool call from
+   * the transcript for good. */
+  waitingCalls: Map<string, Call>;
+};
+
+const rows = new Map<string, Row>();
+const order: string[] = [];
+
+/** Bumped on every change so `computed` selectors re-run. The map itself is not a
+ * signal: a UI that re-read a whole transcript on each keystroke would pay for a
+ * copy it does not need. */
+const revision = signal(0);
+
+/* ------------------------------------------------------------------ mapping ---- */
+
+const iso = (ms: number | null): string | null => (ms === null ? null : new Date(ms).toISOString());
+
+const requiredIso = (ms: number): string => new Date(ms).toISOString();
+
+/** The protocol spells a terminal status `rolledBack`; the app's own vocabulary,
+ * and its stored history, use `rolled_back`. One translation, in one place. */
+function statusFromProtocol(status: string): ThreadShell["status"] {
+  return status === "rolledBack" ? "rolled_back" : (status as ThreadShell["status"]);
+}
+
+/* A run is "still going" to the sidebar while it is preparing, starting or
+ * running. `waiting` is deliberately not one of them: the daemon uses it for a run
+ * blocked on a person, and the sidebar's rule is that a thread waiting on the user
+ * is not working — it belongs in Active, where it can be picked up. */
+const ACTIVE_RUN = new Set(["preparing", "starting", "running"]);
+/** A run that has finished, however it finished. `waiting` is not one of these
+ * either: it is paused, not over, so it must not start the exit grace. */
+const ENDED_RUN = new Set(["completed", "interrupted", "failed", "cancelled", "rolledBack"]);
+
+function modelFromProtocol(model: { provider: string; id: string; name: string } | null): ThreadModel | null {
+  return model === null ? null : { provider: model.provider, id: model.id, name: model.name };
+}
+
+/** One protocol row into one sidebar row.
+ *
+ * `settledOverride` is how the sidebar decides shelf membership, and the daemon's
+ * answer to that question is `settledAtMs`: set means settled, null means not.
+ * The old GUI kept its own override because it also ran auto-settle locally; with
+ * the daemon owning the row, the timestamp is the whole story.
+ */
+export function shellFromProtocol(row: ProtocolThreadShell): ThreadShell {
+  const run = row.run;
+  const runStatus = run === null ? null : statusFromProtocol(run.status);
+  const active = run !== null && ACTIVE_RUN.has(run.status);
+  const settled = row.settledAtMs !== null;
+  const ended = run !== null && ENDED_RUN.has(run.status) ? run.completedAtMs ?? run.startedAtMs : null;
+
+  return {
+    id: row.id,
+    title: row.title,
+    project: row.projectId,
+    branch: row.branch,
+    worktreePath: row.worktreePath,
+    sessionFile: row.sessionFile,
+    sessionId: row.sessionId,
+    model: modelFromProtocol(row.model),
+    thinkingLevel: row.thinkingLevel,
+    status: runStatus ?? "idle",
+    activityRunStatus: active ? (runStatus as ThreadShell["activityRunStatus"]) : null,
+    activityRunStartedAt: run === null ? null : iso(run.startedAtMs),
+    latestRunId: run === null ? null : run.id,
+    latestRunRequestedAt: run === null ? null : iso(run.requestedAtMs),
+    latestRunStartedAt: run === null ? null : iso(run.startedAtMs),
+    latestRunCompletedAt: run === null ? null : iso(run.completedAtMs),
+    runEndedAt: iso(ended),
+    // The protocol has no row for "Pi is waiting on a dialog this window has not
+    // answered"; a run in `waiting` is the closest it says. Filled by the command
+    // path in T6c, not guessed at here.
+    pendingRuntimeRequest: null,
+    latestVisibleMessage:
+      row.latestMessage === null
+        ? null
+        : {
+            role: row.latestMessage.role,
+            text: row.latestMessage.text,
+            updatedAt: iso(row.latestMessage.atMs) ?? requiredIso(row.updatedAtMs),
+          },
+    latestUserAuthoredMessageAt:
+      row.latestMessage !== null && row.latestMessage.role === "user"
+        ? iso(row.latestMessage.atMs)
+        : null,
+    itemCount: Number(row.messageCount),
+    settledOverride: settled ? "settled" : null,
+    settledAt: iso(row.settledAtMs),
+    unsettledAt: iso(row.unsettledAtMs),
+    pinnedAt: iso(row.pinnedAtMs),
+    createdAt: requiredIso(row.createdAtMs),
+    updatedAt: requiredIso(row.updatedAtMs),
+  };
+}
+
+/** The protocol spells an intent `promotedQueuedToSteer`; the app's own words, and
+ * its stored history, use `promoted_queued_to_steer`. */
+function intentFromProtocol(intent: ProtocolPromptIntent | null): ChatMessage["intent"] {
+  if (intent === null) return undefined;
+  return INTENTS[intent];
+}
+
+const INTENTS: Record<ProtocolPromptIntent, ChatMessage["intent"]> = {
+  turnStart: "turn_start",
+  queuedTurn: "queued_turn",
+  steer: "steer",
+  promotedQueuedToSteer: "promoted_queued_to_steer",
+};
+
+function textOf(message: Message): string {
+  if (typeof message.content === "string") return message.content;
+  let text = "";
+  for (const block of message.content) {
+    // Thinking and tool calls are their own parts of a row; only prose joins.
+    if (block.type === "text") text += block.text;
+  }
+  return text;
+}
+
+function callFromProtocol(call: Call): ToolCallRow {
+  return {
+    id: call.id,
+    name: call.name,
+    args: call.arguments === null || typeof call.arguments !== "object" ? null : (call.arguments as Record<string, unknown>),
+    at: call.startedAtMs,
+    failed: call.state === "failed",
+    running: call.state === "running",
+    output: call.output ?? undefined,
+  };
+}
+
+/** One protocol message into one transcript row, keeping any calls already held
+ * for it. */
+export function messageFromProtocol(message: Message, carried: ToolCallRow[] = []): ChatMessage {
+  return {
+    id: message.id,
+    role: message.role,
+    text: textOf(message),
+    at: message.atMs,
+    intent: intentFromProtocol(message.intent),
+    calls: carried,
+    thoughts: message.thinking,
+  };
+}
+
+/* ------------------------------------------------------------------ applying ---- */
+
+function rowFor(threadId: string): Row {
+  let row = rows.get(threadId);
+  if (!row) {
+    row = { shell: emptyShell(threadId), messages: [], waitingCalls: new Map() };
+    rows.set(threadId, row);
+    order.push(threadId);
+  }
+  return row;
+}
+
+function emptyShell(threadId: string): ThreadShell {
+  const now = requiredIso(Date.now());
+  return {
+    id: threadId,
+    title: "",
+    project: "local",
+    branch: null,
+    worktreePath: null,
+    sessionFile: null,
+    sessionId: null,
+    model: null,
+    thinkingLevel: null,
+    status: "idle",
+    activityRunStatus: null,
+    activityRunStartedAt: null,
+    latestRunId: null,
+    latestRunRequestedAt: null,
+    latestRunStartedAt: null,
+    latestRunCompletedAt: null,
+    runEndedAt: null,
+    pendingRuntimeRequest: null,
+    latestVisibleMessage: null,
+    latestUserAuthoredMessageAt: null,
+    itemCount: 0,
+    settledOverride: null,
+    settledAt: null,
+    unsettledAt: null,
+    pinnedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function flushWaitingCalls(row: Row, messageId: string): ToolCallRow[] {
+  const carried = [...row.waitingCalls.values()].filter((call) => call.messageId === messageId);
+  for (const call of carried) row.waitingCalls.delete(call.id);
+  return carried.map(callFromProtocol);
+}
+
+function upsertMessage(row: Row, message: Message): void {
+  const existing = row.messages.findIndex((entry) => entry.id === message.id);
+  const carried =
+    existing === -1
+      ? flushWaitingCalls(row, message.id)
+      : (row.messages[existing].calls ?? []).concat(flushWaitingCalls(row, message.id));
+  const next = messageFromProtocol(message, carried);
+  if (existing === -1) row.messages.push(next);
+  else row.messages[existing] = next;
+}
+
+function upsertCall(row: Row, call: Call): void {
+  const rendered = callFromProtocol(call);
+  const existing = row.messages.find((entry) => entry.calls?.some((entry2) => entry2.id === call.id));
+  if (existing) {
+    existing.calls = (existing.calls ?? []).map((entry) => (entry.id === call.id ? rendered : entry));
+    return;
+  }
+  const message = row.messages.find((entry) => entry.id === call.messageId);
+  if (message) {
+    message.calls = [...(message.calls ?? []), rendered];
+    return;
+  }
+  row.waitingCalls.set(call.id, call);
+}
+
+/** Replaces what the snapshot's scope answers, at the position the snapshot names.
+ *
+ * A thread scope is that thread's whole story: its row and its entire transcript,
+ * so anything it does not carry is gone. A shell scope lists rows only — it never
+ * carries a transcript — so it must not empty the transcript of the thread the
+ * window has open, and a page cut by a limit is not the whole list, so rows it
+ * does not name stay.
+ */
+export function applySnapshot(snapshot: Snapshot): void {
+  if (snapshot.scope.kind === "thread") {
+    const id = snapshot.scope.threadId;
+    const shell = snapshot.threads.items.find((entry) => entry.id === id);
+    const row = rowFor(id);
+    if (shell) row.shell = shellFromProtocol(shell);
+    if (snapshot.transcript) {
+      row.messages = [];
+      row.waitingCalls.clear();
+      for (const message of snapshot.transcript.messages) upsertMessage(row, message);
+      for (const call of snapshot.transcript.calls ?? []) upsertCall(row, call);
+    }
+    revision.set(revision() + 1);
+    return;
+  }
+
+  for (const shell of snapshot.threads.items) {
+    rowFor(shell.id).shell = shellFromProtocol(shell);
+  }
+  if (snapshot.threads.nextCursor === null && !snapshot.threads.truncated) {
+    const listed = new Set(snapshot.threads.items.map((shell) => shell.id));
+    for (const id of [...order]) {
+      if (listed.has(id)) continue;
+      rows.delete(id);
+      order.splice(order.indexOf(id), 1);
+    }
+  }
+  revision.set(revision() + 1);
+}
+
+/** Applies one entity update. Whole rows, so order between events does not matter
+ * beyond a call waiting for the message it belongs to. */
+export function applyEvent(event: ThreadEvent): void {
+  const body = event.body;
+  switch (body.kind) {
+    case "threadUpsert": {
+      rowFor(body.thread.id).shell = shellFromProtocol(body.thread);
+      break;
+    }
+    case "messageUpsert": {
+      upsertMessage(rowFor(body.message.threadId), body.message);
+      break;
+    }
+    case "callUpsert": {
+      upsertCall(rowFor(body.call.threadId), body.call);
+      break;
+    }
+    case "messageRemove": {
+      // The event names a message; the thread it belongs to is the envelope's.
+      const row = rowFor(event.threadId);
+      row.messages = row.messages.filter((entry) => entry.id !== body.messageId);
+      for (const [id, call] of row.waitingCalls) {
+        if (call.messageId === body.messageId) row.waitingCalls.delete(id);
+      }
+      break;
+    }
+    case "runUpsert": {
+      // A run is part of its thread's row; the thread row carries it. A run event
+      // on its own updates the same fields without touching the rest.
+      const row = rowFor(body.run.threadId);
+      const shell = row.shell;
+      const active = ACTIVE_RUN.has(body.run.status);
+      const endedAt = ENDED_RUN.has(body.run.status)
+        ? body.run.completedAtMs ?? body.run.startedAtMs
+        : null;
+      row.shell = {
+        ...shell,
+        status: statusFromProtocol(body.run.status),
+        activityRunStatus: active ? (statusFromProtocol(body.run.status) as ThreadShell["activityRunStatus"]) : null,
+        latestRunId: body.run.id,
+        latestRunRequestedAt: iso(body.run.requestedAtMs),
+        latestRunStartedAt: iso(body.run.startedAtMs),
+        latestRunCompletedAt: iso(body.run.completedAtMs),
+        runEndedAt: iso(endedAt),
+      };
+      break;
+    }
+    case "runtimeUpsert":
+    case "queueReplace":
+    case "interrupted":
+    case "bridgeError":
+      // Read by the parts of the UI that show a runtime's state and a queue, not
+      // by a sidebar row. T6c wires those to their own signals; a sidebar row must
+      // not pretend to carry what the protocol keeps separate.
+      break;
+  }
+  revision.set(revision() + 1);
+}
+
+export function clearProjection(): void {
+  rows.clear();
+  order.length = 0;
+  revision.set(revision() + 1);
+}
+
+/* ---------------------------------------------------------------- selectors ---- */
+
+/** Reads the revision so a `computed` over these re-runs on a change. */
+export function projectionRevision(): number {
+  return revision();
+}
+
+export function projectedThreadIds(): string[] {
+  revision();
+  return [...order];
+}
+
+export function projectedShell(id: string): ThreadShell | null {
+  revision();
+  return rows.get(id)?.shell ?? null;
+}
+
+export function projectedMessages(id: string): ChatMessage[] {
+  revision();
+  return [...(rows.get(id)?.messages ?? [])];
+}
+
+/** The sidebar's views. Each one is `threads.ts`'s own rule over the projected
+ * rows, so the shelf, the Working list and the pin test cannot drift apart. */
+export function projectedWorking(nowMs: number): ThreadShell[] {
+  return workingFrom(projectedRows(), nowMs);
+}
+
+export function projectedActive(nowMs: number = Date.now()): ThreadShell[] {
+  return activeFrom(projectedRows(), nowMs);
+}
+
+export function projectedSettled(limit?: number): { listed: ThreadShell[]; olderCount: number } {
+  return settledFrom(projectedRows(), limit);
+}
+
+export function projectedPinned(): ThreadShell[] {
+  return pinnedFrom(projectedRows());
+}
+
+function projectedRows(): ThreadShell[] {
+  revision();
+  return order.map((id) => rows.get(id)!.shell);
+}
+
+export { isSettled, isThreadWorking, lastActivityMs };

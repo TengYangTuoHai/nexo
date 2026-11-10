@@ -412,28 +412,40 @@ export function lastActivityMs(shell: ThreadShell): number {
   );
 }
 
-export function workingThreads(nowMs: number): ThreadShell[] {
-  return threadIds()
-    .map((id) => shellOf(id))
-    .filter((shell): shell is ThreadShell => shell !== null && !isSettled(shell) && isThreadWorking(shell, nowMs))
+/* The four sidebar views are pure over a list of shells, with a thin wrapper that
+ * reads this module's own records. The daemon-fed projection (`daemonProjection`)
+ * passes its own list, so both paths sort and filter by the same rule. */
+
+export function workingFrom(shells: ThreadShell[], nowMs: number): ThreadShell[] {
+  return shells
+    .filter((shell) => !isSettled(shell) && isThreadWorking(shell, nowMs))
     .sort((left, right) => sendTimeMs(right) - sendTimeMs(left) || left.id.localeCompare(right.id));
+}
+
+export function workingThreads(nowMs: number): ThreadShell[] {
+  return workingFrom(listedShells(), nowMs);
 }
 
 /** Neither working nor settled: idle threads waiting to be picked up again.
  * `nowMs` is a parameter, not `Date.now()`, so callers keep the grace period
  * live: a component that reads a ticking clock re-runs this as it expires. */
-export function activeThreads(nowMs: number = Date.now()): ThreadShell[] {
-  return threadIds()
-    .map((id) => shellOf(id))
-    .filter((shell): shell is ThreadShell => shell !== null && !isSettled(shell) && !isThreadWorking(shell, nowMs))
+export function activeFrom(shells: ThreadShell[], nowMs: number = Date.now()): ThreadShell[] {
+  return shells
+    .filter((shell) => !isSettled(shell) && !isThreadWorking(shell, nowMs))
     .sort((left, right) => sendTimeMs(right) - sendTimeMs(left) || left.id.localeCompare(right.id));
 }
 
-/** Threads the Settled shelf lists; `olderSettledCount` is what it leaves out. */
-export function settledThreads(limit = SETTLED_SHELF_LIMIT): { listed: ThreadShell[]; olderCount: number } {
-  const settled = threadIds()
-    .map((id) => shellOf(id))
-    .filter((shell): shell is ThreadShell => shell !== null && isSettled(shell))
+export function activeThreads(nowMs: number = Date.now()): ThreadShell[] {
+  return activeFrom(listedShells(), nowMs);
+}
+
+/** Threads the Settled shelf lists; `olderCount` is what it leaves out. */
+export function settledFrom(
+  shells: ThreadShell[],
+  limit = SETTLED_SHELF_LIMIT,
+): { listed: ThreadShell[]; olderCount: number } {
+  const settled = shells
+    .filter((shell) => isSettled(shell))
     .sort(
       (left, right) =>
         (Date.parse(right.settledAt ?? right.updatedAt) || 0) -
@@ -442,10 +454,22 @@ export function settledThreads(limit = SETTLED_SHELF_LIMIT): { listed: ThreadShe
   return { listed: settled.slice(0, limit), olderCount: Math.max(0, settled.length - limit) };
 }
 
+export function settledThreads(limit = SETTLED_SHELF_LIMIT): { listed: ThreadShell[]; olderCount: number } {
+  return settledFrom(listedShells(), limit);
+}
+
+export function pinnedFrom(shells: ThreadShell[]): ThreadShell[] {
+  return shells.filter((shell) => shell.pinnedAt !== null);
+}
+
 export function pinnedThreads(): ThreadShell[] {
+  return pinnedFrom(listedShells());
+}
+
+function listedShells(): ThreadShell[] {
   return threadIds()
     .map((id) => shellOf(id))
-    .filter((shell): shell is ThreadShell => shell !== null && shell.pinnedAt !== null);
+    .filter((shell): shell is ThreadShell => shell !== null);
 }
 
 /** Mirrors the server-side candidate filter: never settle something pinned,

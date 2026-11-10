@@ -618,6 +618,72 @@ GUI 被 kill 后 daemon 存活并被下一个客户端复用。
 **没做**：UI 状态仍来自旧的 GUI fold，`daemonClient` 的事件没接到任何 signal（App.tsx 里那段接线是
 `NEXO_DAEMON_SPIKE=1` 下的诊断，只为观察 reload/exit），旧 Pi 路径一行未删。
 
+#### T6b 结果（读路径的投影层，已做；App.tsx 的切换未做）
+
+新增 `src/daemonProjection.ts`：daemon 的协议实体 → 侧栏行与 transcript 行。它只做映射与
+缓存，不做业务规则——Working / Active / Settled / Pinned 四个视图仍是 `threads.ts` 的规则，
+为此把那四个函数拆成"纯函数 + 读自己 records 的薄包装"（`workingFrom` / `activeFrom` /
+`settledFrom` / `pinnedFrom`），两条路径共用同一判定，测试与 UI 不可能各用一套。
+
+**映射层定下来的事**：
+
+- `settledOverride` 由 `settledAtMs` 决定：有时间戳就是 settled，没有就不是。GUI 不再自己
+  记 override，因为 auto-settle 的判定权在 daemon（`threads.settle` / `threads.unsettle`）。
+- run `waiting` **不算 working**，也不算"已结束"。daemon 用它表示"卡在等人"，侧栏的既有规则
+  是"等人时不 working"（进 Active，能被重新拿起）；把它当活动状态会让线程一直挂在 Working，
+  把它当结束又会错误地启动 exit grace。所以 `ACTIVE_RUN` 只含 preparing/starting/running，
+  另有一张 `ENDED_RUN` 表决定 `runEndedAt`。
+- 词汇只翻译一次：`rolledBack` → `rolled_back`，`promotedQueuedToSteer` →
+  `promoted_queued_to_steer`。app 自己的历史与 UI 用 snake_case，protocol 用 camelCase。
+- **snapshot 按 scope 分别处理**（这是第一版写错的地方）：thread scope 是"这个线程的全部"，
+  整份 transcript 替换；shell scope 只列行、永远不带 transcript，所以它**不能**清空正在看的
+  线程的消息，且分页被 limit 截断时不能删掉它没列出的行。
+- `messageRemove` 只带 `messageId`，线程来自事件信封的 `threadId`。用 messageId 去查行会删错线程。
+- **snapshot 整份交给调用方**（`onSnapshot`），不再拆成伪造的 `ThreadEvent`。拆开会编造日志里
+  不存在的 seq/epoch，而且第一版只投递了 shells，thread 订阅的 transcript / queue / runtime
+  被读出来丢掉——表现是"打开一个线程，消息是空的，直到下一个 live 事件"。
+- **resync 必须重新订阅**：daemon 发完 `resyncRequired` 就把订阅摘掉（`session.rs`
+  `tell_resync` 后 `hub.remove`），客户端只清 cursor 的话 `subscribe()` 的 promise 永不 resolve。
+  现在清 cursor 后重发 subscribe，连续两次被拒才失败（`MAX_RESYNC_ATTEMPTS`），避免 store 有问题时无限自旋。
+- `pendingRuntimeRequest` 在投影里恒为 `null`：protocol 没有"Pi 在等这个窗口回答"这一行，
+  最接近的是 run `waiting`（见上）。真正的应答路径是缺口，见下。
+
+**测试**：`daemon-projection.test.tsx` 12 条（不连网，手工造协议实体；两处直接用 Rust 生成的
+fixtures，避免两端 fake 自洽）——快照填侧栏、thread 快照带 transcript、shell 快照不清 transcript、
+完整/截断页对旧行的不同处理、exit grace、waiting 不算 working、call 先到 message 后到、
+messageRemove 走信封线程、thread 快照替换而非追加、pin/settled、clear、词汇翻译。
+`daemon-client-transport.test.tsx` 5 条走**可注入 transport**（review 要求的确定性 UI 测试前提）：
+`DaemonClient` 新增 `open?: SocketOpener`，默认仍是 nsh 的 `websocket.connect`。覆盖 snapshot 整份
+交付、resync 后重发 subscribe、连续被拒会失败、请求超时是"结果未知"、帧按请求顺序发出。
+
+**验证**：`nsh check` 通过；`nsh test` 147：119 通过 / 19 失败（composer-ui 2、message-ui 8、
+model-ui 3、queue-ui 1、topbar-ui 5，全是需要 `--target` 的截图用例，与 T6a 同一批）/ 9 跳过；
+`cargo test --workspace` 243 全绿；clippy 0 warning；wasm 边界不变。GUI 一行未改，无新截图。
+带一次性状态目录（`mktemp -d /tmp/nexo-t6-XXXX` + `NEXO_HELPER_PATH`）重跑 T6a 的 7 条真 socket
+用例仍 7/7，连接层改动没有破坏真协议；测后用 `nexo-daemon stop` 收尾，`pgrep` 只剩 0 个。
+
+**App.tsx 的读路径切换：未做，卡在三个协议缺口**（按 AGENTS.md 的停止条件，先说清楚再动手）：
+
+1. **没有 `threads.pin`**。`Method` 表里没有 pin，`ThreadShell.pinnedAtMs` 只能由投影自己写。
+   切到 daemon 投影后，GUI 本地改 `pinnedAt` 会在下一个 `threadUpsert` 被覆盖——同一条规则两处
+   各存一份，正是"权威状态放两个地方"。要么加 `threads.pin` 方法（proto + service + 前端），
+   要么明确 pin 是本机每窗口的显示偏好并换个字段存。
+2. **没有"回答 Pi 的提问"的方法**。daemon 的投影已经存了 `PendingDialog` 并把 run 置成
+   `waiting`，但 31 个方法里没有 `pi.answerDialog` 之类，GUI 无法把答案送回去。现在 GUI 直连 Pi
+   时也只是显示"这个客户端还不能回答"（`App.tsx` 的 `extension_ui_request` 分支），所以不是回归，
+   但删掉旧 Pi 路径之前必须补，否则"等人"的线程永远解不开。
+3. **worktree setup 进度没有协议事件**。`workspace.createWorktree` 在 daemon 里
+   `wait_for_setup(120 s)` 同步等完才回，`worktree_setup` 的整份快照不会流到客户端。GUI 现在靠
+   `workspace.poll()` 的 stage 快照渲染进度条（`workspace.test.tsx` 那几条断言），切过去就没有进度、
+   只有一个最长 120 s 的请求。需要一条 setup 进度的事件（或让该方法先回执、进度走订阅）。
+
+顺带两处要对齐：`projectId` 现在 GUI 写 `"nexo"`、daemon 缺省 `"default"`，切换时要统一；
+`threads.archive` 的 `UNSUPPORTED_CAPABILITY` 要显示成"功能还没实现"（§8 那条），这条是纯 UI 文案。
+
+**建议的下一步**：先补 1、2、3 三个方法/事件（proto → service → daemon → TS 解码 → fixtures），
+再一次性把 App.tsx 的读路径切到投影、删掉 60 ms poll 与旧 fold。反过来做会先制造双实现开关，
+而 T7 明确要求最后不能留。
+
 ### T7 — 真实发布链路与性能验收
 
 **依赖：** T0、T6。

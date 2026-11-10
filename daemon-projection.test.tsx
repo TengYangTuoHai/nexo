@@ -1,0 +1,383 @@
+/**
+ * T6b: the GUI's copy of the daemon's projection.
+ *
+ * No socket here. The protocol entities are built by hand — and, for two cases,
+ * taken from the fixtures the Rust side generates — and handed to the projection
+ * the way `daemonClient` would hand them over. What is under test is the mapping
+ * from a protocol row to the fields the sidebar and transcript read, and which
+ * shelf a thread lands in once the daemon, not the GUI, owns the run.
+ */
+import { describe, expect, test } from "nsh/test";
+import { PROTOCOL_FIXTURES } from "./src/protocolFixtures";
+import { checkServerFrame } from "./src/protocolCheck";
+import {
+  applyEvent,
+  applySnapshot,
+  clearProjection,
+  projectedActive,
+  projectedMessages,
+  projectedPinned,
+  projectedSettled,
+  projectedShell,
+  projectedThreadIds,
+  projectedWorking,
+  shellFromProtocol,
+} from "./src/daemonProjection";
+import type {
+  Call,
+  EventBody,
+  Message,
+  Run,
+  Snapshot,
+  ThreadEvent,
+  ThreadShell,
+  TranscriptPage,
+} from "./src/protocol";
+
+const T0 = 1_700_000_000_000;
+const SECOND = 1_000;
+
+function threadRow(overrides: Partial<ThreadShell> = {}): ThreadShell {
+  return {
+    id: "t-1",
+    projectId: "p-1",
+    title: "A thread",
+    branch: "main",
+    worktreePath: null,
+    sessionFile: null,
+    sessionId: null,
+    model: null,
+    thinkingLevel: null,
+    status: "idle",
+    run: null,
+    latestMessage: null,
+    messageCount: 0,
+    createdAtMs: T0 - 60_000,
+    updatedAtMs: T0,
+    settledAtMs: null,
+    unsettledAtMs: null,
+    pinnedAtMs: null,
+    throughSeq: 1,
+    ...overrides,
+  };
+}
+
+function runRow(overrides: Partial<Run> = {}): Run {
+  return {
+    id: "run-1",
+    threadId: "t-1",
+    status: "running",
+    requestedAtMs: T0,
+    startedAtMs: T0 + 400,
+    completedAtMs: null,
+    outcomeUnknown: false,
+    ...overrides,
+  };
+}
+
+function messageRow(overrides: Partial<Message> = {}): Message {
+  return {
+    id: "m-1",
+    threadId: "t-1",
+    runId: "run-1",
+    role: "user",
+    content: "List the files, then stop.",
+    thinking: [],
+    atMs: T0,
+    intent: "turnStart",
+    stopReason: null,
+    throughSeq: 2,
+    ...overrides,
+  };
+}
+
+function callRow(overrides: Partial<Call> = {}): Call {
+  return {
+    id: "call-1",
+    threadId: "t-1",
+    messageId: "m-2",
+    name: "bash",
+    arguments: { command: "ls" },
+    state: "running",
+    output: null,
+    startedAtMs: T0 + SECOND,
+    endedAtMs: null,
+    throughSeq: 3,
+    ...overrides,
+  };
+}
+
+function event(body: EventBody, seq = 1, threadId = "t-1"): ThreadEvent {
+  return { seq, epoch: null, epochSeq: null, threadId, atMs: T0, commandId: null, body };
+}
+
+function transcriptPage(threadId: string, messages: Message[], calls: Call[] = []): TranscriptPage {
+  return {
+    threadId,
+    messages,
+    calls,
+    nextCursor: null,
+    throughSeq: 12,
+    truncated: false,
+    totalMessages: messages.length,
+  };
+}
+
+/** A shell subscription's answer: rows only, never a transcript. */
+function shellSnapshot(items: ThreadShell[], throughSeq = 12): Snapshot {
+  return {
+    subscriptionId: "s-shell",
+    scope: { kind: "shell", projectId: null },
+    storeId: "store-7f3a2c",
+    throughSeq,
+    threads: { items, nextCursor: null, throughSeq, truncated: false, total: items.length },
+    transcript: null,
+    queue: null,
+    runtime: null,
+  };
+}
+
+/** A thread subscription's answer: the row plus its whole transcript. */
+function threadSnapshot(shell: ThreadShell, transcript: TranscriptPage, throughSeq = 12): Snapshot {
+  return {
+    subscriptionId: "s-thread",
+    scope: { kind: "thread", threadId: shell.id },
+    storeId: "store-7f3a2c",
+    throughSeq,
+    threads: { items: [shell], nextCursor: null, throughSeq, truncated: false, total: 1 },
+    transcript,
+    queue: null,
+    runtime: null,
+  };
+}
+
+describe("the daemon projection fills the sidebar", () => {
+  test("a shell snapshot's rows become sidebar rows, field by field", () => {
+    clearProjection();
+    const frame = checkServerFrame(PROTOCOL_FIXTURES["frame-snapshot-shell"]);
+    expect(frame.kind).toBe("snapshot");
+    if (frame.kind !== "snapshot") return;
+    applySnapshot(frame.snapshot);
+
+    expect(projectedThreadIds()).toEqual(["t-1", "t-2"]);
+
+    const running = projectedShell("t-1")!;
+    expect(running.title).toBe("List the files in this folder");
+    expect(running.project).toBe("p-1");
+    expect(running.model).toEqual({ provider: "codex", id: "gpt-6-luna", name: "GPT-6-Luna" });
+    expect(running.itemCount).toBe(2);
+    expect(running.activityRunStatus).toBe("running");
+    expect(running.latestRunId).toBe("run-1");
+    expect(running.latestRunRequestedAt).toBe(new Date(T0).toISOString());
+    expect(running.latestVisibleMessage).toEqual({
+      role: "assistant",
+      text: "Listing them now.",
+      updatedAt: new Date(T0 + 1200).toISOString(),
+    });
+
+    /* The settled shelf is the daemon's answer, not a local override: a row with
+     * a settle timestamp is settled, and one without is not. */
+    const interrupted = projectedShell("t-2")!;
+    expect(interrupted.settledOverride).toBe("settled");
+    expect(interrupted.worktreePath).toContain("daemon-transport");
+    expect(projectedSettled().listed.map((shell) => shell.id)).toEqual(["t-2"]);
+    expect(projectedSettled().olderCount).toBe(0);
+  });
+
+  test("a thread snapshot carries its transcript, blocks split the way the UI wants", () => {
+    clearProjection();
+    const frame = checkServerFrame(PROTOCOL_FIXTURES["frame-snapshot-thread"]);
+    expect(frame.kind).toBe("snapshot");
+    if (frame.kind !== "snapshot") return;
+    applySnapshot(frame.snapshot);
+
+    const rows = projectedMessages("t-1");
+    expect(rows.map((row) => row.role)).toEqual(["user", "assistant"]);
+    /* Prose only: the thinking block and the tool call are their own parts of the
+     * row, so they must not be folded into the text. */
+    expect(rows[1].text).toBe("Listing them now.");
+    expect(rows[1].thoughts).toEqual(["The user wants a listing; one shell call is enough."]);
+    expect(rows[1].calls).toEqual([
+      {
+        id: "toolu_01AbCdEf",
+        name: "bash",
+        args: { command: "ls" },
+        at: T0 + 1300,
+        failed: false,
+        running: false,
+        output: "AGENTS.md\nApp.tsx\nCargo.toml\nREADME.md\nsrc\n",
+      },
+    ]);
+    expect(rows[0].intent).toBe("turn_start");
+  });
+
+  test("a shell snapshot does not empty the transcript of the thread on screen", () => {
+    clearProjection();
+    applySnapshot(
+      threadSnapshot(threadRow(), transcriptPage("t-1", [messageRow(), messageRow({ id: "m-2", role: "assistant", content: "Done." })])),
+    );
+    expect(projectedMessages("t-1").length).toBe(2);
+
+    /* The sidebar refreshes while the thread stays open. The shell scope lists
+     * rows and says nothing about a transcript, so the transcript survives. */
+    applySnapshot(shellSnapshot([threadRow({ title: "Renamed" })]));
+    expect(projectedShell("t-1")!.title).toBe("Renamed");
+    expect(projectedMessages("t-1").length).toBe(2);
+  });
+
+  test("a complete shell list drops rows the daemon no longer has; a cut page does not", () => {
+    clearProjection();
+    applySnapshot(shellSnapshot([threadRow(), threadRow({ id: "t-2" })]));
+    expect(projectedThreadIds()).toEqual(["t-1", "t-2"]);
+
+    applySnapshot(shellSnapshot([threadRow()]));
+    expect(projectedThreadIds()).toEqual(["t-1"]);
+
+    applySnapshot(shellSnapshot([threadRow(), threadRow({ id: "t-2" })]));
+    const cut = shellSnapshot([threadRow()]);
+    cut.threads.nextCursor = "t-1;12";
+    cut.threads.truncated = true;
+    applySnapshot(cut);
+    expect(projectedThreadIds()).toEqual(["t-1", "t-2"]);
+  });
+});
+
+describe("the daemon projection follows live events", () => {
+  test("a run that ends leaves the working list only after the grace", () => {
+    clearProjection();
+    applySnapshot(shellSnapshot([threadRow({ status: "running", run: runRow() })]));
+    expect(projectedWorking(T0 + SECOND).map((shell) => shell.id)).toEqual(["t-1"]);
+
+    applyEvent(
+      event({
+        kind: "threadUpsert",
+        thread: threadRow({
+          status: "completed",
+          run: runRow({ status: "completed", completedAtMs: T0 + SECOND }),
+        }),
+      }),
+    );
+    // Still working a moment later, so the row does not flicker out of Working.
+    expect(projectedWorking(T0 + SECOND + 1_000).map((shell) => shell.id)).toEqual(["t-1"]);
+    expect(projectedWorking(T0 + SECOND + 5_000).map((shell) => shell.id)).toEqual([]);
+    expect(projectedActive(T0 + SECOND + 5_000).map((shell) => shell.id)).toEqual(["t-1"]);
+  });
+
+  test("a run blocked on the user is not working, and a bare run event keeps that", () => {
+    clearProjection();
+    applySnapshot(shellSnapshot([threadRow({ status: "waiting", run: runRow({ status: "waiting" }) })]));
+    expect(projectedWorking(T0).map((shell) => shell.id)).toEqual([]);
+    expect(projectedActive(T0).map((shell) => shell.id)).toEqual(["t-1"]);
+    /* `waiting` is paused, not over: it must not start the exit grace either. */
+    expect(projectedShell("t-1")!.runEndedAt).toBeNull();
+
+    applyEvent(event({ kind: "runUpsert", run: runRow({ status: "running", completedAtMs: null }) }));
+    expect(projectedShell("t-1")!.activityRunStatus).toBe("running");
+    expect(projectedWorking(T0).map((shell) => shell.id)).toEqual(["t-1"]);
+
+    applyEvent(
+      event({ kind: "runUpsert", run: runRow({ status: "interrupted", completedAtMs: T0 + 2 * SECOND }) }),
+    );
+    expect(projectedShell("t-1")!.activityRunStatus).toBeNull();
+    expect(projectedShell("t-1")!.runEndedAt).toBe(new Date(T0 + 2 * SECOND).toISOString());
+  });
+
+  test("a call that arrives before its message is kept, then attached", () => {
+    clearProjection();
+    applySnapshot(shellSnapshot([threadRow()]));
+    applyEvent(event({ kind: "callUpsert", call: callRow() }));
+    expect(projectedMessages("t-1")).toEqual([]);
+
+    applyEvent(event({ kind: "messageUpsert", message: messageRow({ id: "m-2", role: "assistant", content: "Looking." }) }));
+    const rows = projectedMessages("t-1");
+    expect(rows.length).toBe(1);
+    expect(rows[0].calls?.map((call) => [call.id, call.running])).toEqual([["call-1", true]]);
+
+    applyEvent(event({ kind: "callUpsert", call: callRow({ state: "done", output: "App.tsx\n" }) }));
+    expect(projectedMessages("t-1")[0].calls).toEqual([
+      {
+        id: "call-1",
+        name: "bash",
+        args: { command: "ls" },
+        at: T0 + SECOND,
+        failed: false,
+        running: false,
+        output: "App.tsx\n",
+      },
+    ]);
+  });
+
+  test("a messageRemove finds its thread through the event, not the message id", () => {
+    clearProjection();
+    applySnapshot(
+      shellSnapshot([threadRow(), threadRow({ id: "t-2" })]),
+    );
+    applyEvent(event({ kind: "messageUpsert", message: messageRow({ threadId: "t-2" }) }, 4, "t-2"));
+    expect(projectedMessages("t-2").length).toBe(1);
+    expect(projectedMessages("t-1").length).toBe(0);
+
+    applyEvent(event({ kind: "messageRemove", messageId: "m-1" }, 5, "t-2"));
+    expect(projectedMessages("t-2")).toEqual([]);
+  });
+
+  test("a thread snapshot replaces a transcript instead of adding to it", () => {
+    clearProjection();
+    applySnapshot(threadSnapshot(threadRow(), transcriptPage("t-1", [messageRow()])));
+    expect(projectedMessages("t-1").map((row) => row.id)).toEqual(["m-1"]);
+
+    applySnapshot(
+      threadSnapshot(threadRow(), transcriptPage("t-1", [messageRow({ id: "m-9" })])),
+    );
+    expect(projectedMessages("t-1").map((row) => row.id)).toEqual(["m-9"]);
+  });
+
+  test("pins come from the row, and a settled thread stays out of Working", () => {
+    clearProjection();
+    applySnapshot(
+      shellSnapshot([
+        threadRow({ pinnedAtMs: T0, status: "running", run: runRow() }),
+        threadRow({ id: "t-2", settledAtMs: T0, run: runRow({ status: "completed", completedAtMs: T0 }) }),
+      ]),
+    );
+    expect(projectedPinned().map((shell) => shell.id)).toEqual(["t-1"]);
+    expect(projectedSettled().listed.map((shell) => shell.id)).toEqual(["t-2"]);
+    /* The settled row's run only just ended, so the grace would otherwise put it
+     * in Working: the shelf is what keeps it out. */
+    expect(projectedWorking(T0).map((shell) => shell.id)).toEqual(["t-1"]);
+  });
+
+  test("clearProjection empties it, so a store swap cannot leave rows behind", () => {
+    clearProjection();
+    applySnapshot(shellSnapshot([threadRow()]));
+    clearProjection();
+    expect(projectedThreadIds()).toEqual([]);
+    expect(projectedShell("t-1")).toBeNull();
+  });
+});
+
+describe("the mapping keeps its vocabulary honest", () => {
+  test("the protocol's camelCase status and intent reach the app's own words", () => {
+    const shell = shellFromProtocol(
+      threadRow({ status: "rolledBack", run: runRow({ status: "rolledBack", completedAtMs: T0 }) }),
+    );
+    expect(shell.status).toBe("rolled_back");
+    expect(shell.runEndedAt).toBe(new Date(T0).toISOString());
+
+    clearProjection();
+    applySnapshot(
+      threadSnapshot(
+        threadRow(),
+        transcriptPage("t-1", [
+          messageRow({ id: "m-3", intent: "promotedQueuedToSteer" }),
+          messageRow({ id: "m-4", intent: "steer" }),
+          messageRow({ id: "m-5", intent: null }),
+        ]),
+      ),
+    );
+    expect(projectedMessages("t-1").map((row) => row.intent)).toEqual([
+      "promoted_queued_to_steer",
+      "steer",
+      undefined,
+    ]);
+  });
+});
