@@ -266,6 +266,7 @@ describe("the calls send what the daemon's method table asks for", () => {
       workspace: "/repo",
       branch: "nexo/feature",
       baseRef: "main",
+      startFromOrigin: false,
       prompt: "start here",
     });
     const sent = transport.only();
@@ -278,6 +279,7 @@ describe("the calls send what the daemon's method table asks for", () => {
       workspace: "/repo",
       branch: "nexo/feature",
       baseRef: "main",
+      startFromOrigin: false,
       prompt: "start here",
     });
     expect(answer.worktreePath).toBe("/tmp/wt");

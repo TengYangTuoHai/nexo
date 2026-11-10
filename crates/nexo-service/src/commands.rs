@@ -670,6 +670,13 @@ impl Service {
             .get("baseRef")
             .and_then(Value::as_str)
             .unwrap_or("");
+        // Whether the checkout starts at the base branch's remote tip. Left out, it
+        // means yes — the product's default, and the safer one to guess wrong about:
+        // a new checkout off a stale local branch starts from code the user has
+        // already seen. A repository with no `origin` skips the fetch either way, and
+        // the setup's own stage list says which happened, so a client is never left
+        // wondering whether the network was used.
+        let start_from_origin = boolean_field(&request.payload, "startFromOrigin").unwrap_or(true);
 
         // The setup is started and then waited for on its own handle, not by
         // reading the progress queue: the snapshots belong to every subscriber,
@@ -678,7 +685,7 @@ impl Service {
         let worktree_path = {
             let mut workspace = self.workspace_lock();
             workspace
-                .create_worktree(&repo, base_ref, &branch, false, &thread_id)
+                .create_worktree(&repo, base_ref, &branch, start_from_origin, &thread_id)
                 .map_err(ServiceError::BadRequest)?
         }
         .wait(SETUP_TIMEOUT);

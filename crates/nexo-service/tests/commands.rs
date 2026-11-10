@@ -931,6 +931,84 @@ fn a_worktree_is_prepared_recorded_and_only_then_sent_to() {
 }
 
 #[test]
+fn a_worktree_can_start_from_the_local_branch_instead_of_the_remote_tip() {
+    // Whether to fetch is the user's decision, not the daemon's guess: fetching is
+    // what keeps a new checkout off stale code, and skipping it is what makes the
+    // checkout work offline. Either way the setup's own stage list says which
+    // happened, so a client never has to infer it — and the default is the one that
+    // was already the product's.
+    let harness = Harness::new("worktreeorigin");
+    let repo = git_repo_with_origin(harness.scratch.path());
+
+    for (tag, start_from_origin, expected) in [
+        ("default", None, nexo_proto::entities::SetupStageStatus::Done),
+        (
+            "local",
+            Some(false),
+            nexo_proto::entities::SetupStageStatus::Skipped,
+        ),
+    ] {
+        let created = harness.request(
+            &format!("cmd-create-{tag}"),
+            Method::ThreadsCreate,
+            json!({ "title": format!("Worktree {tag}") }),
+        );
+        let thread_id = created.data.as_ref().expect("data")["threadId"]
+            .as_str()
+            .expect("a thread id")
+            .to_owned();
+
+        let mut payload = json!({
+            "threadId": thread_id,
+            "workspace": repo,
+            "branch": format!("feature/{tag}"),
+            "baseRef": "main",
+        });
+        if let Some(start_from_origin) = start_from_origin {
+            payload["startFromOrigin"] = json!(start_from_origin);
+        }
+
+        let answer = harness.request(&format!("cmd-worktree-{tag}"), Method::WorkspaceCreateWorktree, payload);
+        assert!(answer.ok, "{answer:?}");
+
+        let setup = harness
+            .store
+            .setup(&thread_id)
+            .expect("store")
+            .expect("a setup was recorded");
+        let fetch = setup
+            .stages
+            .iter()
+            .find(|stage| stage.id == "fetch")
+            .expect("the fetch stage");
+        assert_eq!(fetch.status, expected, "{tag} chose the wrong start point");
+    }
+}
+
+/// A checkout with a real remote, so the fetch has something to fetch from and a
+/// skipped fetch is distinguishable from one that failed.
+fn git_repo_with_origin(scratch: &Path) -> PathBuf {
+    let origin = scratch.join("origin.git");
+    std::fs::create_dir_all(&origin).expect("origin directory");
+    std::process::Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .current_dir(&origin)
+        .output()
+        .expect("bare repository");
+    let repo = git_repo(scratch);
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .expect("git");
+    };
+    git(&["remote", "add", "origin", &origin.to_string_lossy()]);
+    git(&["push", "-q", "origin", "main"]);
+    repo
+}
+
+#[test]
 fn removing_a_worktree_takes_the_thread_off_it() {
     // The row is part of the answer: a thread still pointing at a deleted checkout
     // would start Pi in a directory that is gone, and the sidebar would keep

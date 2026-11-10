@@ -364,6 +364,10 @@ export class DaemonCommands {
     workspace: string;
     branch: string;
     baseRef?: string;
+    /** Start the checkout at the base branch's remote tip. Left out, the daemon
+     * reads it as yes; a repository with no remote skips the fetch either way, and
+     * the setup's stage list says which happened. */
+    startFromOrigin?: boolean;
     prompt?: string;
   }): Promise<WorktreeAnswer> {
     return this.call(
