@@ -1186,3 +1186,49 @@ fn a_thread_with_work_queued_is_not_reclaimed() {
     );
     assert!(again.ok, "{again:?}");
 }
+
+#[test]
+fn clearing_a_queue_hands_back_the_prompts_it_removed() {
+    // Esc means "put those words back where I was typing", and only Pi was holding
+    // them. An answer of "cleared" with no text loses them.
+    let mut harness = Harness::new("clearqueue");
+    let thread_id = harness.open_thread("Queued");
+    for (command_id, text) in [("cmd-q1", "first queued"), ("cmd-q2", "second queued")] {
+        let queued = harness.request(
+            command_id,
+            Method::PiFollowUp,
+            json!({ "threadId": thread_id, "text": text }),
+        );
+        assert!(queued.ok, "{queued:?}");
+    }
+    assert!(
+        harness.wait_for(|| harness
+            .store
+            .queue(&thread_id)
+            .expect("store")
+            .is_some_and(|queue| queue.follow_up.len() == 2)),
+        "the queue never reached the projection"
+    );
+
+    let cleared = harness.request(
+        "cmd-clear",
+        Method::PiClearQueue,
+        json!({ "threadId": thread_id }),
+    );
+    assert!(cleared.ok, "{cleared:?}");
+    assert_eq!(
+        cleared.data.as_ref().expect("data")["cleared"],
+        json!(["first queued", "second queued"])
+    );
+
+    // And Pi really has nothing left, so the answer is not a guess.
+    assert!(
+        harness.wait_for(|| harness
+            .store
+            .queue(&thread_id)
+            .expect("store")
+            .is_some_and(|queue| queue.steering.is_empty() && queue.follow_up.is_empty())),
+        "the queue was never emptied"
+    );
+}
+

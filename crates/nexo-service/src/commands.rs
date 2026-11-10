@@ -105,11 +105,7 @@ impl Service {
                 self.pi_send_kind(request, "follow_up", PromptIntent::QueuedTurn)
             }
             Method::PiQueueSteer => self.pi_queue_steer(request),
-            Method::PiClearQueue => {
-                let thread_id = thread_of(&request.payload)?;
-                self.ask_live_pi(&thread_id, json!({ "type": "clear_queue" }))?;
-                Ok(json!({ "threadId": thread_id }))
-            }
+            Method::PiClearQueue => self.pi_clear_queue(request),
             Method::PiAnswerDialog => self.pi_answer_dialog(request),
             Method::PiAbort => {
                 let thread_id = thread_of(&request.payload)?;
@@ -291,7 +287,8 @@ impl Service {
         resent += 1;
 
         for text in rest {
-            if let Err(error) = self.ask_live_pi(&thread_id, json!({ "type": "follow_up", "message": text }))
+            if let Err(error) =
+                self.ask_live_pi(&thread_id, json!({ "type": "follow_up", "message": text }))
             {
                 return Err(self.rewrite_failed(&thread_id, resent, Some(text), error));
             }
@@ -303,6 +300,38 @@ impl Service {
             "queue": self.queue_value(&thread_id),
             "resent": resent,
         }))
+    }
+
+    /// Empties a thread's queue and hands back what was in it.
+    ///
+    /// The texts are the point of the call: a person who hits Esc wants the
+    /// prompts they had queued where their own draft was, and a daemon that
+    /// answers "cleared, here is nothing" loses words that only Pi was holding.
+    /// They are read *before* Pi is asked, because the queue arrives through the
+    /// fold — reading afterwards would race the very record the clear produces.
+    /// What is returned is therefore the queue as the daemon last knew it, which
+    /// is also what every subscriber was shown.
+    fn pi_clear_queue(&self, request: &Request) -> Result<Value, ServiceError> {
+        let thread_id = thread_of(&request.payload)?;
+        let cleared = self.queued_texts(&thread_id);
+        self.ask_live_pi(&thread_id, json!({ "type": "clear_queue" }))?;
+        Ok(json!({ "threadId": thread_id, "cleared": cleared }))
+    }
+
+    /// The queue's text, steering first, in the order Pi would run it.
+    fn queued_texts(&self, thread_id: &str) -> Vec<String> {
+        self.projector_lock()
+            .thread(thread_id)
+            .map(|state| {
+                state
+                    .queue
+                    .steering
+                    .iter()
+                    .chain(state.queue.follow_up.iter())
+                    .map(|item| item.text.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Turns a half-finished rewrite into an error that carries the real queue.
