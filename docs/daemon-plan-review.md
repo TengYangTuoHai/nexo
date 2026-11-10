@@ -1,0 +1,409 @@
+# Daemon 计划审查与实施指引
+
+审查结论：**方向可行，原计划需要修订后再交给实现模型。** 当前版本是架构草案，还不是可逐项执行的规格。主要缺口涉及进程生命周期、线程状态归属、异步接口、恢复协议和外部命令的一致性。
+
+本次只审核与补充设计，没有实施 daemon，也没有批准在当前代码中直接展开大规模重构。下面给出推荐实施基线和顺序；采纳本指引后，按任务逐个交给实现模型，不要一次要求完成 S0–S4。
+
+原文：[daemon-plan.md](daemon-plan.md)。本指引中的修订优先于原文中对应的描述。
+
+## 1. 审查依据与事实修正
+
+已核对本仓库的 `Cargo.toml`、`nsh.json`、`src/lib.rs`、`src/threads.ts`、`src/workspace.ts`、`App.tsx` 及相关现有测试，也抽查了原文引用的本地 T3 实现。
+
+| 原文表述 | 当前代码或依赖的实际情况 | 实施含义 |
+| --- | --- | --- |
+| PATH 问题是结构性的，必须靠 daemon 修复 | `src/lib.rs:119` 直接用 `PI_BINARY` / `pi` 启动；定位 executable 和为子进程设置 PATH 可以独立修复 | daemon 的理由是任务生命周期、状态归属和远端接入；不要把“拆 daemon”当作修 PATH 的唯一方法 |
+| `process.spawn` 只有固定环境变量子集 | `.nsh/types/process.d.ts:57` 还明确允许 `capabilities.process.env` 授权的名称，但没有 per-spawn 自定义 env 参数 | 补全环境的逻辑仍应属于 core；“不能传自定义 env”不等于“不能继承额外变量” |
+| GUI 用 `process.spawn` 启动独立 daemon | nsh-core 0.4.0 的 `src/runtime/process.rs:1–10` 明确说 VM 消失时杀掉所有子进程；`spawn` 还注册了 cleanup kill | 单纯换子进程名字不能实现 daemon 跨 GUI 热重载存活，必须改变启动方式 |
+| S2 用 `nexo.threads.*` 泛称旧 Storage 键 | 当前 `src/threads.ts:127–128` 实际使用 `nexo.threads.snapshot.v1` / `nexo.threads.log.v1`；原文 §6 也列出了这两个确切名称 | 清理逻辑以实际常量为准，不能把阶段描述中的泛称当成可直接删除的键名 |
+| fold 在 `src/threads.ts` | `App.tsx:801` 的 `handlePiEvent` 还负责文本增量、工具结果、队列、prompt 去重、intent 等 | 只翻译 `applyEvent` 会丢掉当前会话的主要行为 |
+| 现有 epoch / seq 模型已经可以恢复 | `ingest` 自行生成新 seq，不按 `(epoch, 原始 seq)` 去重；`applyEvent` 读取当前 `activeId` | 可参考概念，不能原样移到多 runtime daemon |
+| 事件不再裁剪 | 当前还有 `LOG_CAP=400`、`MESSAGES_PER_THREAD=200`，工具输出和思考分别有预览长度限制 | 区分完整持久化、分页读取、UI 预览和流缓冲；不能仅替换 Storage |
+| `App.tsx` 只改连接段 | 调用方广泛依赖同步返回错误字符串，例如 `workspace.probe` 的 JSON 字符串与 `pi.availableModels() || pi.availableThinkingLevels()` | 所有受影响的调用链都要显式改成异步，不能靠兼容 facade 掩盖 |
+
+T3 引用只用于学习具体机制。不要复制其产品功能、框架依赖或常数后宣称具有同样的保证。源码行号会变动，实施时按符号定位。
+
+## 2. 必须先解决的问题
+
+### P0-1：daemon 仍会被 GUI 清理
+
+原计划 §8 采用的 nsh `process.spawn` 会把 daemon 继续放在 VM 的子进程监管下。热重载或退出时，nsh 会杀进程组。这直接破坏本次改造的核心验收。
+
+推荐 S1 保留一层很薄的 Rust native bootstrap：定位 bundled daemon、确保本机实例存在、返回连接信息。由它通过独立于 VM 的启动机制启动 daemon。S1 的 macOS 实现采用 native `Command` 启动，并建立独立 session / process group，stdin 置空、stdout/stderr 写受限日志，不注册 VM cleanup kill；回收 child 的等待工作在线程中执行。bootstrap 的 Drop 不终止 daemon。
+
+bootstrap 只拥有“发现/启动”的职责，不持有 Pi，不实现 WS RPC，不成为第二个 runtime manager。GUI cleanup 只关自己的连接、定时器和订阅。CLI 显式 stop / OS 终止才关闭 daemon，daemon 负责终止并回收自己的 Pi 进程树。
+
+必须先做真实热重载、关闭 GUI、重新打开的验证。仅用 `cargo run nexo-daemon` 留在终端里，再证明 GUI 能连上，不算通过。若这种 native 启动方式在实际包中不能成立，停止实现并给出具体的 service/launcher 替代方案，不要临时换回 nsh spawn。
+
+### P0-2：runtime 的归属互相冲突
+
+原计划的“一 workspace 一个 Pi”与线程级状态、多个 GUI 和后台任务没有配套规则。同一个 Pi 只有一个当前 session，多个 thread 共用时，`switch_session` 会改变后续无 threadId 的事件属于谁。
+
+推荐基线：**一个活动 thread 对应一个独立 Pi runtime，按需启动。** 相同 checkout 可以有多个 thread，但不能共享一个当前 session。是否允许在同一目录同时修改文件属于产品约束，不通过共享 Pi 进程解决。
+
+- `RuntimeManager` 以 `threadId` 索引 runtime；每个 runtime 拥有不可变的 `threadId`、`runtimeId/epoch` 和 workspace 路径。
+- 每个 runtime 的命令串行下发，RPC `id` 映射到 `{commandId, threadId, runtimeId}`；不能只凭 response 的 `command` 字段配对。
+- reader 在读到事件时就附上归属；投影不读取 GUI 的 `activeThreadId`。
+- 切换选中的 thread 只改变 UI 订阅，不停止或切换另一个 thread 的 runtime。
+- GUI 重连不能把仍在 daemon 里运行的 thread 标成 interrupted；这只在 daemon 恢复时发现旧 runtime 已不存在，或真实进程异常退出时发生。
+- S1 先设一个明确的运行进程上限（建议 `MAX_PI_RUNTIMES=4`）。达到上限时仅回收没有运行、队列、待回复对话或在途命令的空闲 runtime；没有可回收项就返回 `RUNTIME_LIMIT_REACHED`。不要静默中断任务，也不要无界启动进程。
+- 回收后保留 session 文件和投影；下一次使用先恢复 session，再执行命令。
+
+如果产品最终选择 workspace 级串行 runtime，需要重新设计 session 切换、后台运行和 busy 拒绝规则，不能让实现模型在代码中自行二选一。
+
+### P0-3：权威状态迁移范围不足
+
+原计划把持久化和 Rust 投影推迟到 S2，却在 S1 要求 snapshot/live、GUI 重载后续跑和可靠重连。没有 daemon 端的完整状态，S1 很难独立交付这些保证。
+
+推荐将**最小完整投影、SQLite 和命令回执提前为本机 daemon 可发布的前提**。不用在中间维持 TS/Rust 两套业务规则。crate 提取与协议开发可以独立合并，但不是每个内部任务都可以独立发布。
+
+状态所有权按下表执行：
+
+| 状态 | 权威拥有者 | GUI 的职责 |
+| --- | --- | --- |
+| project 根路径、thread 与 session/worktree 的关系、标题、settle/pin/archive | core service + SQLite | 发命令，显示投影 |
+| run 状态、消息、streaming 文本、思考、工具调用及结果、Pi 队列、pending dialog | core projector，来自 Pi 事件与 daemon 命令 | 应用实体替换/删除，渲染 |
+| prompt 发送记录、intent、Pi echo 去重、队列 clear/re-send 协调、待工作树完成后的发送 | core command/runtime 层 | 发一个完整用户意图，显示结果 |
+| active thread、搜索词、草稿、弹层、hover、展开状态、队列文本编辑草稿 | GUI 本地状态 | 自己管理，不写进全局 thread 投影 |
+| 时间相关的纯显示，如 Working 宽限期、相对时间 | 从 daemon 时间戳派生 | 保留纯显示 selector；不改写业务状态 |
+
+对 `App.tsx` 的迁移必须覆盖 `handlePiEvent`、`sendMessage`、`pendingLocalUserMessages`、`pendingIntents`、`queueRewrite`、`pendingSend`、`handleWorkspaceEvent`。模型目录属于响应缓存，不需要把整个目录当成 thread 持久状态；所选 model/thinking level 仍从 Pi 的确认结果更新。
+
+旧 `loadStore()` 的“加载时把所有运行标 interrupted”规则必须删除。daemon 启动恢复才有权做这种状态转换。
+
+### P0-4：快照恢复流程会重复应用，且可能漏并发事件
+
+原计划 §5.3 的“先发当前快照，再重放旧 cursor 之后的事件”不正确。若快照已经包含这些事件，客户端会重复处理。T3 实际也区分 replay 与 snapshot 两条路径。
+
+推荐协议明确分两条：
+
+1. **首次订阅、客户端没有基线、storeId 不匹配、cursor 超前或重放超预算**：返回序号为 H 的一致快照，随后只发 `seq > H` 的事件。
+2. **客户端保留了匹配 cursor 的投影基线，且可恢复**：不发快照，只补 `(cursor, H]` 引起的实体差量，然后接 `seq > H` 的 live。
+
+推荐差量恢复包采用 `{fromSeq, throughSeq, upserts, deletions}`：从事件日志查出区间内受影响的稳定实体 id，在同一个一致性读视图中读取它们截至 H 的最终值/删除状态。这样客户端仍只应用实体更新，不处理原始 Pi delta；数据库也不用逐 token 持久化越来越长的全文替换。事件记录需要保留可查询的 affected-entity 信息。恢复差量超过事件扫描、实体数或编码字节预算时直接换快照。不要用“读取当前 H 的全文，却给它标旧事件 seq”的办法伪造逐事件 replay。
+
+取快照或恢复差量之前，必须先建立可保留并发发布的订阅；H 与快照/差量内容必须来自同一个一致性视图。发送初始化数据后，排除已涵盖的缓冲事件，再接 live。缓冲超预算则明确要求 resync，不能掉事件后继续。
+
+每个订阅都有 `subscriptionId` 与自己的 `{storeId, seq}` cursor。`storeId` 标识持久化数据库，不是每次 daemon 启动更换的 runtime epoch；数据库重建才换。过滤后的流中 seq 可以有空洞，不能用 `H-cursor` 代替相关事件数量，也不能用 thread A 的 cursor 推进 thread B。
+
+`synchronized {throughSeq:H}` 表示初始化覆盖到哪里，即使没有相关事件也可推进该订阅的 watermark；它必须在这批初始化数据之后。GUI 只有在完整快照/一批更新成功应用后才推进 cursor。同一 seq 在一个订阅内的所有实体变化放在一个原子更新包中；若分成多页，整批完成后才能提交 throughSeq，不能收到同 seq 的第一条变化就丢掉其余变化。只存 cursor、重启后没有对应投影基线时，必须重新取快照。
+
+需要用可控并发测试覆盖：取快照时恰好到达事件、replay 与 live 交界、旧订阅的迟到帧、两个 thread 交错发布、数据库更换、超预算 resync。
+
+### P0-5：回执无法保证 Pi 副作用 exactly once
+
+SQLite 与 Pi stdin 不是同一个事务。Pi 接收了 prompt，daemon 在落回执前崩溃时，仅靠 `commandId → receipt` 不能判断是否已执行。Pi 的 RPC `id` 用于响应关联，当前桥接没有提供持久幂等能力。
+
+实施保证应写成：**同一 daemon 的重复请求不重复派发；跨崩溃的不确定副作用不自动重发。**
+
+- 将 request/attempt 的 `requestId` 与稳定用户操作的 `commandId` 分开。重连时更换 requestId，保持 commandId。
+- SQLite 先登记命令与规范化 payload 的 fingerprint，同 commandId 不同 payload 返回 `COMMAND_ID_CONFLICT`；并发重复通过唯一约束和原子认领合并。
+- 状态至少区分 `received → dispatching → completed | failed | unknown`。`completed` 表示这次 RPC/业务命令得到确定结果，不表示整个 agent run 已结束。
+- 在写入 Pi 前持久化 `dispatching`。只有仍是 `received` 的命令可以在恢复后安全认领；崩溃时留下的 `dispatching` 保守标 `unknown`。
+- RPC 超时、写入后失去响应等路径不能返回“确定未执行”。read-only 查询可以重试，mutation 的未知结果必须查询回执/刷新 Pi 状态并向 UI 说明。
+- GUI 断线时保留未决 mutation 的 commandId；同一次 GUI 生命周期内重连后查询/附着这条命令，不生成新 ID 盲目再发。GUI 整体重启后先读取 daemon 的命令状态，不重建一个待发送 prompt。
+- 只影响 SQLite 的 rename/settle 等命令，其事件、投影和终态回执可同事务提交。Pi 派发不能宣称同样的原子性。
+- `clear_queue + re-send` 和 worktree 创建同样存在外部副作用窗口。部分失败后刷新真实状态，标明 partial/unknown，不自动把整个组合命令重跑。
+
+“accepted”如果保留，必须明确只是已持久接收；业务拒绝和最终状态另行通知。不能把 socket write 成功当作 Pi 执行成功。
+
+## 3. 其他需要纳入实施规格的缺口
+
+### P1-1：网络接口必须显式异步
+
+统一使用 `Promise<Result<T, DaemonError>>`，以判别联合区分成功和失败。所有发命令的调用方必须处理结果、异常和连接取消；不要继续返回空错误字符串，也不要返回假成功后等全局横幅报错。
+
+重点改这些有顺序约束的调用链：
+
+- 创建 thread → 获取/创建其 Pi session → 确认 get_state → 允许发送。
+- 恢复 runtime → switch_session 成功 → get_messages/get_state → 后续命令。
+- set_model 成功 → 重读 thinking levels/state；结果只更新发起请求的 thread/picker。
+- stop 的 clear_queue → abort；队列 rewrite 的 clear 成功 → 顺序 re-send → 确认真实队列。
+- worktree 准备成功 → 记录 checkout → 启动/恢复正确 runtime → 发送等待中的 prompt。当前 `agent` stage 立即标 done 的实现不能作为实际 Pi ready 的证据。
+
+前端每次打开 thread/picker 都记录目标身份或 generation；迟到的旧响应不得覆盖新选中的 UI。只对同一在途用户操作禁用重复提交，不要锁住整个 UI。
+
+### P1-2：不能把原始 Pi delta 当成可覆盖事件
+
+当前 `App.tsx:923` 对 `text_delta` / `thinking_delta` 做 append。若只保留最后一个 delta，文本会丢失。T3 coalescer 合并的却是完整实体状态。
+
+数据流固定为：
+
+```text
+Pi JSONL → 带身份的输入事件 → 串行 ingest/持久化/投影
+                                  ↓ 提交成功
+                         完整实体更新 → 有界订阅队列 → GUI
+```
+
+- 先按原顺序应用所有 delta，再把同一实体的完整替换更新合并到 50 ms 窗口。
+- 不跨 thread/runtime/run/entity 合并，不越过创建、删除、完成、错误、queue 确认或 synchronized 边界；保留幸存更新原有 seq 和相对顺序。包含多个实体变化的原子包，只有在全部变化都被安全覆盖时才能整包丢弃，不能只根据其中的文本更新去重。
+- 合并只减少网络/UI 更新，不减少持久化中已承诺保存的事件。
+- `events` 明确存带版本的紧凑输入/领域事件，不能与 wire 实体替换混为同一种 payload；两者通过 committed seq 关联。对同时携带整份 message 和 delta 的 Pi 记录，应规范化为足够确定重放的增量/终态信息，不逐 token 重复落盘整个增长中的 message。
+
+SQLite 提交前不广播。可以做有界批次事务减少逐 token 事务开销，但要测延迟与吞吐，不能为了去掉 UI 轮询而增加数百次 fsync/s。
+
+### P1-3：需要端到端的资源上限
+
+8 MiB 是 nsh 单条 WS 消息的上限；网络协议层的 fragmentation 通常仍会被接收方重组为一个消息，不会绕开这个限制。T3 的 `splitLargeSocketFrames` 是应用层拆分，并有对应的 client joiner，不能只抄服务端函数。
+
+推荐 S1 采用更简单的有界消息与分页：
+
+- wire JSON 单条 UTF-8 编码后不超过 1 MiB；shell 列表、thread 历史、长正文和工具输出分别分页/分段读取。
+- thread 首次快照只带最近一个窗口及 live 状态，历史用稳定消息顺序游标读取；完整正文超过页面预算时返回 body 引用与分段读取接口。不要先构建整个历史 JSON 再切字符串。
+- 每个订阅队列同时限条目与字节，每个连接限制订阅数，并设置连接级总预算，避免“每条流 8 MiB × 无限订阅”。
+- 慢客户端超限或发送超时：只终止相应连接/订阅，使其恢复；不能阻塞 Pi ingest、SQLite writer 或其他 GUI。
+- 客户端一次只执行一个 WS read loop；write 串行化，pending requests 有上限与超时；断线/cleanup 后清理全部回调、订阅、退避 timer。
+- 原 `MAX_QUEUED_EVENTS=2000` 的 pop_front 丢事件策略不能进入新 daemon；上游通道也要有界，持续饱和时明确使 runtime 失败并报告，不能无限积压或静默截断。
+- `BufRead::lines()` 在检查长度前已经读入整行。Pi reader、stderr 和 shell probe 要使用有上限的读取，stderr 保留受限尾部用于诊断；检查“行长度 <= 8 MiB”本身不能证明内存有界。
+
+如果坚持使用应用层 chunk，必须先定义 chunkId/index/结束标记、UTF-8 规则、接收重组总量上限与超时，以及丢片/断线清理；完整重组成功前不更新 cursor。两种方案不要同时半做。
+
+### P1-4：SQLite 规格与恢复规则不完整
+
+推荐最小 schema 至少覆盖：
+
+- `metadata(store_id, schema_version)`；migration 用明确的版本机制和事务执行。
+- `projects(id, environment_id, workspace_root, ...)` 与 thread→project 的关系。当前 `project` 只是显示名，不能拿它当目录。
+- `threads` / thread shell 投影、messages/live/queue 等投影，避免每次事件把整条历史 JSON 重写。
+- `events(seq PRIMARY KEY, thread_id, runtime_id, source_seq, type, schema_version, payload_json, occurred_at, command_id)`；Pi 来源的 `(runtime_id, source_seq)` 有去重唯一约束，daemon 本地产生的事件允许没有 source_seq。另以 `event_entities(seq, entity_kind, entity_id)` 或等价结构索引受影响实体，为 §2 的差量恢复服务。
+- `command_receipts(command_id PRIMARY KEY, fingerprint, thread_id, status, result/error, ...)`。
+- 查询索引至少覆盖 `(thread_id, seq)` 与历史消息分页键。
+
+`occurred_at`/消息 timestamp 和稳定 message/call/run id 在首次摄入时确定；replay 不得重新 `Date.now()` 或 `Math.random()`。重放必须确定性地重建投影，不能继续依赖 activeId、当前时间或 UI 累计计数。
+
+SQLite 由专用 DB worker 管理同步 rusqlite，写入串行；不在 UI 或 Tokio async worker 里直接跑同步 SQL、git、wait 或 shell。短事务包含 append 与投影更新；读走分页请求，长 replay/导出不能占住 writer 做网络发送。明确 WAL、busy timeout 和持久性设置，吞吐测试需要连同事务批次策略一起报告。
+
+旧 Storage 不迁移的既定范围保留，但只在新服务初始化并成功返回可用投影后，执行一次有记录、可重试的清理。清理上述实际键名，只有确认发布过的历史版本使用其他键时才补清理；不调用 Storage.clear，不删除 Pi session 文件、worktree 或整个 `~/.nexo`。SQLite 迁移失败时不要删除旧数据，也不要创建空库遮盖故障。
+
+完整历史放在磁盘不等于全量载入内存。去掉旧 LOG_CAP/MESSAGES_PER_THREAD 的持久化截断，同时保留读取窗口和 UI 预览限制。
+
+### P1-5：本机实例发现、鉴权和版本还没形成闭环
+
+推荐本机 daemon 每个用户、每个 state directory 只有一个，服务独立于 GUI 窗口：
+
+- daemon 持有 OS 文件锁；GUI 并发启动时只有一个实例取得锁。锁文件是否存在不代表锁已持有，不靠 PID 文件决定杀进程。
+- 先拿锁，再绑定 `127.0.0.1:0`，初始化 store/token，最后原子写 descriptor。descriptor 包含 endpoint、daemonInstanceId、storeId、daemonVersion/protocolVersion；readiness 失败不能当作成功。
+- state 目录 0700，token/descriptor/环境缓存等敏感文件 0600。token 在首次创建时生成，重用同一 state 下的 token，不能每次 GUI 启动轮换；日志不能打印长期 token。
+- GUI 读 descriptor 后认证并校验实例/版本；旧 descriptor、端口被其他服务占用、token 不一致分别处理。不能向任意 readiness URL 发送本机 token。
+- HTTP readiness 只证明 daemon 可服务；thread 的 Pi 是否 ready 是另一层状态。UI 分别呈现连接中、daemon ready、thread starting/error，不能统一叫 disconnected。
+- nsh WS 接口禁止 Authorization/Cookie handshake headers，浏览器版也不支持任意 headers。统一由 HTTP Authorization 换一次性短效 WS ticket；ticket 用后失效、绑定目标服务，URL 中不放长期 token。`x-nexo-protocol` 可作为 native 客户端附加信息，版本协商本身应支持 query/hello，避免 web 客户端无法连接。
+- S1 明确支持一个协议主版本。不兼容就返回可操作的 `PROTOCOL_MISMATCH`，不要笼统承诺所有旧客户端自动降级；capabilities 只能处理已经定义好的可选功能。
+- 发现旧 daemon 有活动任务且不兼容时报告版本冲突，不自动杀掉它做升级。
+
+默认只监听 loopback。S3 先通过 SSH 隧道访问远端 loopback，不同时引入公网监听/TLS。CORS、Origin 检查和 ticket 路由都需限制到支持的 GUI/web 来源，不能把本机命令服务开放给任意网页。
+
+启动失败 3 次后停止的是**本次自动启动序列**；网络重连、Pi 懒恢复是不同状态机。GUI 消失以后，GUI supervisor 不会继续运行；daemon 自身被杀时，其 Pi 任务不保证继续，恢复后标 interrupted/unknown，不能把“GUI 退出可续跑”扩大成“daemon 崩溃也不中断”。
+
+### P1-6：PATH、工作目录与 Pi 退出要做完整
+
+- binary 优先级固定为：用户非空 Pi binary path 设置 → daemon 继承的非空 `PI_BINARY` → `pi` 名称查找；显式无效路径应报配置错误，不静默改用另一份 Pi。
+- 路径/名字作为单个 executable 参数传入，不经 shell 拼接，不把包含空格的路径拆成参数。
+- PATH 是每次 spawn 的环境快照，通过 `Command.env` 传给 Pi 和 Git；不要在多线程 daemon 中修改全局 `std::env::set_var`。
+- `pi` 常是 `#!/usr/bin/env node` 脚本。解析到绝对 Pi 路径后，仍必须把可找到 Node 的 PATH 传给子进程；测试区分 Pi 不存在与 Node 缺失。
+- shell PATH 探测保留 marker、超时、进程树清理、输出上限、非零退出处理。按 shell 类型选择支持的参数；探测失败仍保留可用 inherited PATH，不使用空结果覆盖缓存。
+- 缓存命中先尝试启动，后台刷新；缓存无效导致找不到可执行文件或解释器时，强制一次新探测再给最终错误。路径设置变更要使相关缓存失效；失败缓存不能让用户安装完后仍固定等 30 s。
+- 环境缓存只保存约定的非敏感字段；不能把完整 shell env/API keys 序列化进去。对于 provider env、SSH agent、代理/证书配置，明确支持哪些继承来源；仅 PATH 补全不等于恢复所有终端配置。
+- project 必须显式持有绝对 workspaceRoot，thread 的 cwd 由 project/worktree 派生。Finder 首次启动没有 project 时进入选择目录状态；不能继续把 `/` 当工作区。
+- 实际 child wait/退出状态由 runtime supervisor 管理，stdout EOF 只是信号之一；旧 runtime 的迟到退出不影响新 runtime。retire 要关闭 pipes、回收 reader/writer、终止子进程树并取消/解决全部在途请求。
+- 缺 binary、启动失败、进程异常退出、workspace 不存在、当前未启动要有不同 error code；恢复 ready 后清除已解决的连接错误，不能被后续“Pi is not running”覆盖原始诊断。
+
+原文 300 ms 的数字应当作为测量目标，而不是尚未测过的验收事实。分别量 descriptor 连接、daemon ready、缓存 PATH 解析、Pi get_state ready；Node/Pi 的冷启动不完全受本仓库控制。记录硬件、样本数和 p50/p95。
+
+### P1-7：远端身份和凭据不能留到最后补
+
+S1 即给 project/thread identity 预留稳定的 `environmentId`，先只有 local。S3 接远端之前完成 environment-aware 的索引、请求路由和订阅隔离；S4 只能延后视觉完善，不能延后正确性。
+
+推荐 GUI 直接连接目标环境。远端 endpoint 列表和 token 由**本机 native config/credential adapter** 持有，不放在被连接的远端 SQLite 里，也不以“本机 daemon 存 token”暗中引入代理网关。GUI 需要连接时通过窄接口读取凭据，不把秘密放普通 thread Storage、日志或长期 URL。
+
+SSH 必须复用用户已有配置与 host-key 校验；使用 `-N -T -L`、`ExitOnForwardFailure` 和保活参数。禁止自动接受未知 host key。安装脚本要有明确版本、os/arch 检测、校验与原子安装，不覆盖仍在运行的版本；本机本地转发端口只绑定 loopback。隧道重建后重新换 ticket、重新订阅，不能复用过期 ticket。
+
+S3 优先实现粘贴配对地址；终端 QR 只是同一配对数据的呈现。nsh 当前没有已核实的扫码接口，不把“GUI 扫码”写成已有能力。配对地址不能使用 `0.0.0.0` 或把远端 `127.0.0.1` 当作本机可直达地址。
+
+### P2：contracts、crate 和依赖要收窄
+
+- 根 crate 目前有自己的 `[workspace]`；将 `crates/*` 纳入这里的 members，保留 root package。`.nsh/rust` 是另一份自动生成的 workspace，不能手改，也不能让 core 反向依赖它。
+- root 的 native-only 依赖使用 target cfg；S0 保留现有 wasm stub 和 web 编译行为。S1 web 只连接显式配置的 daemon，不能启动本机进程。
+- 选定 `nexo-proto` 的 Rust serde 类型为契约真源，生成提交的 TS 类型（推荐 ts-rs），用共享 JSON fixtures 验证 discriminator、camelCase、null/optional、错误结构和版本。不要手写第二套形似的 TS interface 后叫“类型化协议”。
+- axum `ws` feature 已提供服务端 WS upgrade；除非有明确的 Rust WS 客户端需求，不额外直接使用 tokio-tungstenite 搭第二套服务端 WS。
+- 宏观目录可保留，但 `pi_bridge`、runtime、projection、store、workspace service 要有清楚边界；不要把所有代码复制到一个新的大 `lib.rs`。
+
+## 4. 给实现模型的固定接口要求
+
+不要保留“当前会话”这一隐式远端状态。以下是方法职责；最终 payload/返回值应在协议任务中逐一形成可编译类型与示例。
+
+| 方法组 | 必须覆盖的现有行为/约束 |
+| --- | --- |
+| `projects.register/list` | 显式 workspaceRoot、environmentId，非 Git 目录仍可聊天；根路径缺失明确报错 |
+| `threads.create/rename/setSettled/setPinned/archive` | title 空白/不变规则、自动取消 settled、pin 与 auto-settle；archive 不自动删 worktree |
+| `threads.sendPrompt` | 显式 threadId、稳定 commandId、intent；保留 send / steer / followUp 的不同语义 |
+| `threads.stop` | clear_queue 后 abort，返回被清掉的文本供发起 GUI 放回草稿；其他 GUI 不应被动覆盖自己的草稿 |
+| `threads.replaceQueue` | 带 expectedQueueRevision，拒绝另一 GUI 已修改的旧版本；clear/re-send 和确认在 core 内完成；失败返回真实队列及确定/未知状态 |
+| `threads.availableModels/availableThinkingLevels/setModel/setThinkingLevel/refresh` | 显式 thread 归属，匹配 Pi RPC id，超时与进程退出解决请求；UI 不推测 Pi 接受的模型 |
+| `workspace.probe/branches/createWorktree/removeWorktree` | 全部异步；长作业有可查询 operationId 与 threadId；创建结果和继续发送不依赖某个 GUI 在线 |
+| `subscribe.shell/subscribe.thread/unsubscribe` | 两条恢复路径、subscriptionId、storeId/cursor、synchronized、resync；断开和取消释放缓冲 |
+| `threads.history/readBody` | 分页、字节预算、稳定 message/call id；不一次返回完整历史或工具输出 |
+| `commands.get` | 重连附着原 commandId，区分 pending/completed/failed/unknown |
+| `environment.info/ping` + HTTP readiness/ticket | 版本能力、认证、连接可用与 thread ready 分离 |
+
+`PiSession::new_session/switch_session/get_messages/queue_steer` 可以作为 core 内部桥接操作；GUI 的 openThread 只选择/订阅 thread，不能公开操作另一线程的进程内部 session。
+
+worktree 删除的“最后引用者”“受管路径”“正在运行/准备中的 runtime”都由 daemon 检查；不能信任 GUI 当前拿到的线程列表。创建/删除对同一 repo 的并发修改需要串行化，命令不能在 Tokio async worker 上同步等待 Git。保留现有工作树命名、已有分支和无 origin 的规则，不借本次迁移加入新的 Git 产品行为。
+
+## 5. 推荐派工顺序
+
+每次只给实现模型一项任务，并附上 AGENTS.md、本指引、它依赖的上一项接口。发现前置接口缺失时明确报告，不靠空实现、全局单例或返回假成功绕过。下表中的依赖是实施顺序，不表示要求同时派多个模型。
+
+### T0 — 先验证独立进程与打包边界
+
+**结果：通过。** 实测记录、复现命令与未验证项见 [daemon-bootstrap.md](daemon-bootstrap.md)。它给后续任务加了三条原计划没有的约束：helper 不能靠 nsh 的 `assets/` 进包（`nsh package` 只带可识别的资源类型，实测无扩展名、`.bin`、`.dat`、`.txt` 都被跳过），必须由发布脚本在 `nsh package` 之后放进 `Contents/Resources/` 并按「先签 helper、再签 bundle」的顺序重签；单实例的保证是 flock 而不是 descriptor 文件，descriptor 缺失时 GUI 侧会发现不到活着的 daemon（T5 要补重发布或按锁判定）；nsh 会复用 `./target` 里旧的 host / describe 二进制，改完 Rust 可能出现「代码里有、包里没」，构建脚本要强制刷新。native 启动不吃 capabilities，JS 侧 WS 与 fetch 走 `capabilities.network.hosts`，handshake 拒绝 credentials 头 —— 原计划的 ticket 路线成立。
+
+**范围：** 小型可运行生命周期验证、native bootstrap 方案、实际 `.app` helper 定位/打包方式，记录在 `docs/daemon-bootstrap.md`。
+
+**要求：** 使用当前 nsh 0.4 和实际 macOS 包，证明辅助进程跨热重载和 GUI 退出存活，GUI 重新打开能复用；证明两 GUI 同时启动不会起两个实例。检查 helper 架构、可执行权限、签名顺序、移动包后相对定位，以及 stdout/stderr 不依赖已关闭 GUI pipes。开发和测试使用独立 state directory，不碰真实 `~/.nexo`。
+
+**验收：** 有可复现命令、PID/instanceId 证据和清理办法。不允许留下自动登录启动项或要求修改 nsh 源码来让验证成立。失败则提交具体阻碍和推荐替代方案，先不继续 transport 实现。
+
+### T1 — 提取 core，保持当前行为
+
+**结果：通过，行为未变。** 根 `Cargo.toml` 现在是 workspace：`nexo-nsh`（只有 nsh 绑定）+ `crates/nexo-core`（`events` / `pi` / `workspace` / `bootstrap` 四个模块）。core 不依赖 nsh，只依赖 `serde_json` 与（非 wasm）`libc`；`src/lib.rs` 只剩把 core 的返回值编成 TSX 现在解析的字符串（命令：空串或可读错误；批量：JSON 数组；描述：JSON 对象）和 wasm 占位类。core 的接口形状是 `Result<(), String>` / `Vec<Value>` / `Value`，字符串编码不在 core 里。生成的 TS 声明除 T0 新增的 `Bootstrap` 与成员顺序外与重构前一致。
+
+明确保留、不在本项修的旧行为（均在代码里标了位置）：事件队列超 2000 静默丢旧记录；Pi 随拥有者退出并补一条合成 `process_exit`；队列规则仍分在 `src/composerQueue.ts` 与 `queue_steer`；bootstrap 阻塞等 readiness、`stop` 从 GUI 调用；spawn lock 3 s 短于 readiness 5 s。它们分别归 T3a/T5、T4、T7。
+
+新增一条对 T4 的硬约束（实测得到）：fork→exec 的窗口内，正在启动子进程的线程会短暂持有它打开的 lock fd，直到 exec 时 close-on-exec 生效。所以 daemon 的实例锁 fd 必须保持 CLOEXEC（std 默认如此），否则它启动的 Pi 会替它持有实例锁；同理，“释放后立即可重新获取”不是瞬时保证，相关测试只能断言“最终可获取”。
+
+验证：`cargo check --workspace`（native 与 `wasm32-unknown-unknown` 均无 warning，web target 不拉入 native 依赖）、`cargo test --workspace` 25 项 core 测试（含用真 git 仓库跑 worktree 阶段序列、用假 Pi 脚本跑 RPC 读写 / 错误记录 / 退出记录）、`cargo clippy --workspace --all-targets` 0 warning、`nsh check`、`nsh test` 98 项：77 通过 / 19 失败（全部是“screenshot needs a real platform”的环境性失败，与重构前同一集合）/ 2 跳过（T0 探针，无 spike 环境变量时自动 skip）；真实 macOS target 下重跑 message-ui 8、model-ui 3、queue-ui 1、composer-ui 2、topbar-ui 6 全通过（这些走真实 Pi 与真实 git）。改 Rust 后仍需先删 `./target` 里旧的 host / describe 二进制（T0 发现 F7）。
+
+**原范围：** 根 `Cargo.toml`、`crates/nexo-core`、root `src/lib.rs` 薄 binding。
+
+**依赖：** T0 的启动边界结论；具体 bootstrap 接入留到 T7。
+
+**范围：** 根 `Cargo.toml`、`crates/nexo-core`、root `src/lib.rs` 薄 binding。
+
+**要求：** 从 native 宏中分离 Pi/Git 业务实现，保留当前同步 binding 与 wasm stub；不改变默认 runtime 数量、不修改 UI、不接 WS、不趁机移动业务规则。core 不依赖 nsh。提取过程中显式保留需要在后续修复的旧队列/退出行为，不能在这一项声称已完成可靠性。
+
+**验收：** `cargo check --workspace`、core Rust 测试、`nsh check`、适用的现有 `nsh test`；记录需要真实 Pi/图形环境的测试。如果 web target 是支持项，验证它不拉入 native-only 依赖。此项可单独合并。
+
+### T2 — 冻结 protocol v1 与数据模型
+
+**依赖：** T1。
+
+**范围：** `crates/nexo-proto`、生成的 TS 类型、共享 fixtures 与方法清单。
+
+**要求：** 定义 Project/Thread/Runtime/Message/Call/Queue/Command/Subscription 的稳定身份；请求响应、receipt 状态、错误码、两种 subscribe 路径及原子更新包、分页与字节上限、版本不兼容响应。seq 在线上统一使用 JSON 安全整数，Rust 侧生成/编码时校验不超过 `2^53-1`，TS 侧校验非负安全整数；禁止无检查地将任意 u64 转 JS number。
+
+**验收：** Rust/TS 能消费同一批真实形状的 fixture；至少覆盖 string/array message content、空队列、toolResult、失败响应、snapshot/resume/unknown。生成类型检查无未提交漂移。不要开始连接生产 Pi。
+
+### T3a — 迁移完整 projector
+
+**依赖：** T2。
+
+**范围：** `nexo-core::projection` 及纯 Rust 行为测试；旧 UI 此时仍可用，尚不切换生产权威状态。
+
+**要求：** 盘点 `threads.ts` 与 `handlePiEvent` 的全部业务行为。建立显式 `apply(threadId, eventWithStableTimeAndIds)`，不依赖选中 thread；包含 streaming、工具结果、思考、session/model、queue、pending dialog 和完整状态恢复。
+
+**验收：** 同一事件序列 live 与 replay 结果一致；两个 thread 交错事件不串；prompt echo 不重复；工具结果早晚于 message_end 都正确；完成/退出后 live 状态清理。迁移现有 `threads.test.tsx`、`model.test.tsx`、`composer-queue.test.tsx` 的业务断言，完成前不要删除旧测试或旧生产路径。
+
+### T3b — SQLite 与命令状态存储
+
+**依赖：** T3a。
+
+**范围：** store worker、migrations、projections/receipts 的事务边界。
+
+**要求：** 实现 §3 的最小 schema、source 去重、单写、分页、提交后事件输出与 affected-entity 索引；差量恢复包的实体内容与 throughSeq 来自同一读视图。异常启动恢复把失去 runtime 的运行态与 dispatching 命令转换成 interrupted/unknown。测试全部用临时 state directory。
+
+**验收：** 重复来源事件不重复计数；append/投影失败整体回滚；提交前不会向订阅暴露事件；进程重启后序号/storeId/投影一致；migration 失败不会重置数据库；分页查询走所需索引。此时仍不删除 GUI Storage。
+
+### T4 — runtime manager、环境解析与完整用户命令
+
+**依赖：** T3b。
+
+**范围：** `runtime`、`pi_bridge`、`env`、workspace service、command service。
+
+**要求：** 一 thread 一 runtime、资源上限、串行派发、RPC id 关联与超时、显式 cwd、Pi binary/PATH、进程树 cleanup。将 queue rewrite、worktree→prompt、发送 intent/echo 匹配移入 service。暴露 typed async service API 供 daemon 使用。
+
+**验收：** 用 fake Pi executable 做真实进程/pipe 测试：延迟/乱序响应、进程退出、坏 JSON、超长记录、stderr 洪泛、缺 Pi、缺 Node、带空格 binary 路径、慢 shell、缓存失效；kill Pi 后下一次操作恢复原 session。通过故障注入验证 dispatch 前后崩溃的 unknown 规则；同 commandId 并发只派发一次，不同 payload 冲突；队列部分失败不丢文本或盲重发。不要依赖收费模型或外网做这些测试。
+
+### T5 — daemon HTTP/WS 与一致订阅
+
+**依赖：** T4。
+
+**范围：** `crates/nexo-daemon` 的路由、方法表、认证、订阅与有界发送；业务逻辑调用 core service。
+
+**要求：** 实现锁/descriptor/readiness/ticket、两条恢复路径、分页、每连接预算与慢客户端隔离。无需静态网页托管，不添加未使用的 commandOutput 订阅。
+
+**验收：** 真实 loopback WS 测试：认证失败/票据重用、错误主版本、snapshot/live 竞态、重复与过期 cursor、断线、取消、Unicode 字节边界、长 thread、慢 reader。一个慢 GUI 不能让另一个 GUI 或 Pi ingest 停止；重连恢复结果与 store 相同。
+
+### T6 — GUI 改为异步投影客户端
+
+**依赖：** T5。
+
+**范围：** `src/daemonClient.ts`、`src/threads.ts` 客户端投影缓存、`App.tsx` 所有受影响调用方、相关测试。
+
+**要求：** 客户端只维护连接状态、请求配对、订阅/cursor、投影信号；业务状态不再通过 raw Pi event 在 GUI fold。保留 composer/timeline 的纯展示逻辑。移除 Pi/Workspace 60 ms poll、GUI shutdown Pi、旧自动 interrupted、旧持久化写路径；在新服务可用后按 §3 清理旧 Storage。draft、编辑器和 UI 展开状态仍本地拥有。
+
+**验收：** 用可注入的 client/transport 做确定性 UI 测试，不要求 `nsh test` 的 headless VM 直接连真实网络。保留 composer、queue、model、workspace、timeline 的用户行为断言；覆盖延迟响应时切 thread、重复点击、重连后仍在运行、未知命令结果。fake transport 外，还保留 T5 的真实协议测试，避免两端 fake 自洽。bootstrap 调用接入 T7。
+
+### T7 — 真实发布链路与性能验收
+
+**依赖：** T0、T6。
+
+**范围：** root native bootstrap、daemon bundle/build 脚本、`nsh.json` 的确切权限、Pi binary path 设置、README 与真实截图。
+
+**要求：** 用 T0 已验证机制接入；只授予实际使用的 network/fs/native 能力，不为了套原计划强加 `process.execute`。包内 helper 路径相对于实际 executable/bundle 定位；开发模式显式配置，不猜 cwd。使用 native async 返回方式，不在 UI 线程等待 daemon readiness。
+
+**验收：** 双击实际 `.app`，包括精简 PATH、从不同目录启动、移动包、两个 GUI、GUI 重载/退出后 reopen、kill Pi、kill daemon、token/descriptor 失效、版本不兼容。提供实际更新应用截图：连接中/正常聊天/错误与恢复/Pi binary path 设置；记录环境无法验证的项。
+
+性能用固定 fake Pi 流量与真实 Pi 启动分别测：1000 与 10000 个事件、长 thread 多页历史、多个 thread、慢 GUI，记录吞吐、端到端延迟、DB 批次策略、队列峰值与 RSS。重连 `<100 ms` 必须标明 payload 大小、是否命中 resume、是否含渲染和 p50/p95；不只用 tiny 1000-event 单样本宣称达标。
+
+T0–T7 完成后才算“本机 daemon 可发布”，对应修订后的 S1+必要 S2。确认没有 GUI 权威业务状态或第二条旧 Pi 路径后，删除迁移过程中未使用的旧模块；不要长期保留双实现开关。
+
+### T8 — 远端环境与 SSH
+
+**依赖：** 本机发布验收通过。
+
+**范围：** 本机环境/凭据 adapter、environment-aware 客户端与 UI、SSH tunnel/远端 install/start、配对。
+
+**要求：** 先打通 endpoint 切换和身份隔离，再接 SSH 安装/隧道，再做 QR/外观完善。切环境不销毁目标 daemon 的任务；不让一个环境的同名 thread 覆盖另一个。
+
+**验收：** 两个环境使用相同本地 thread id 仍不串数据；本机 daemon 不在线时仍能读取本机配置并直连远端；隧道断开/端口变化后重新认证和 resume；凭据失效不无限重试；安装失败保留原版本。跨机器真实验证和 UI 截图单独报告。
+
+## 6. 每项任务统一交付格式
+
+实现模型交付时必须提供：
+
+1. 改了哪些模块，以及新的状态/资源归属。
+2. 完成了哪些验收，给出实际命令和结果；明确哪些没运行及原因。
+3. 新增/改变的接口、错误码、fixture 和调用方。
+4. 异常与取消路径如何释放进程、通道、订阅与 pending requests。
+5. 性能关键路径的实测证据；没有测的不要宣称性能达标。
+6. UI 变化的真实应用截图。只改契约/内部实现而未改变 UI 的任务不要求另造截图。
+
+不得靠删除断言、增加任意 sleep、吞错误、返回空数组/假 ready 或扩大队列为无界来使验收通过。每项完成后先审核，再给下一项。
+
+首轮可直接发送给实现模型的提示词：
+
+```text
+阅读仓库 AGENTS.md、docs/daemon-plan.md 和 docs/daemon-plan-review.md。
+以审查指引中的修订为实施基线，本轮只执行 T0：验证独立进程与打包边界。
+先查看当前 nsh 0.4 的实际进程生命周期和打包接口，再做最小可运行验证。
+验证采用 Rust native bootstrap 启动独立 helper；不得用 nsh process.spawn
+作为长期 daemon 的启动方式，不得通过修改 nsh 源码或保留终端进程绕过验证。
+使用独立临时 state directory，不接生产 Pi，不修改真实 ~/.nexo 数据。
+必须验证热重载、GUI 退出后存活、重新打开复用、并发启动单实例，以及移动 .app 后定位。
+记录实际命令、instanceId/PID、打包与签名方式、日志/管道处理和清理步骤，
+把结论写入 docs/daemon-bootstrap.md；未能验证的项明确列出。
+本轮不执行 T1 及之后的任务，不迁移 UI 状态、不实现业务 WS、不删除旧 Storage。
+如发现 native 启动或 helper 打包不能成立，报告具体证据和替代设计后停止，
+不要临时换方案并继续实现。
+交付按审查指引第 6 节列出改动、验证结果、资源清理与剩余问题。
+```
+
+## 7. 本次审查的验证边界
+
+本次为文档审查：核对了当前源码、生成的 nsh API 类型、安装的 nsh-core 0.4.0 runtime 实现，以及 T3 的 `ThreadLiveEventCoalescer`、`CommandReceiptStore`、WS snapshot/replay 分支、`socketFrameParts`、环境解析实现；检查了 `nsh` 与 `nsh package` 的 CLI 帮助。
+
+已完成两份文档的本地链接、代码块配对、尾随空白与任务编号顺序校验；`git diff --check` 无报错。
+
+未运行 `cargo check`、`nsh check/test`、性能测试、打包或 UI 截图；未执行 daemon 生命周期实验、远端安装或真实网络验证。本次没有运行时代码/UI 改动，上述项目已写入后续任务验收，不能视为已经通过。
+
+T0 已按本指引单独执行：生命周期、单实例、跨 GUI 存活、移动 bundle、签名顺序都做了真实验证，`nsh test` 的失败集与改动前一致（19 项：18 条需要 `--target` 的截图测试，1 条驱动真实 Pi 的用例）。结果、复现命令和仍未验证的项见 [daemon-bootstrap.md](daemon-bootstrap.md)。T1（提取 core）也已执行，结论写在上面 T1 小节。
