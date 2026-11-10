@@ -632,9 +632,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexo-core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "nexo-nsh"
 version = "0.1.0"
 dependencies = [
+ "nexo-core",
  "nsh-core",
  "serde_json",
 ]

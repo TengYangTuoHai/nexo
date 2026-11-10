@@ -3,7 +3,7 @@ import type { ImageAsset, JSX, ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import { isAvailable, Menu, titleBar, Window } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
-import { PiSession, Workspace } from "nexo/native";
+import { Bootstrap, PiSession, Workspace } from "nexo/native";
 import { ModelPicker, beginModelPicker } from "./src/modelPicker";
 import {
   clearThinkingLevels,
@@ -202,6 +202,9 @@ type RpcEvent = {
 };
 
 const pi = new PiSession();
+/** T0 spike: the thin daemon bootstrap under validation. Inert unless
+ * NEXO_DAEMON_SPIKE=1; T7 replaces this call site with the real one. */
+const bootstrap = new Bootstrap();
 /** The directory the app was launched in: the project's own checkout. A thread
  * in a worktree moves Pi elsewhere, and a new thread starts back here. */
 const homeDirectory = signal("");
@@ -1267,6 +1270,14 @@ function App() {
   void loadStore().then(() => {
     applyAutoSettle(Date.now());
   });
+
+  /* T0 spike: prove a helper process outlives this window. Each call leaves a
+   * line in the state directory's bootstrap.log, which is how a hot reload or a
+   * reopened window is checked. */
+  if (bootstrap.spikeEnabled()) {
+    const report = JSON.parse(bootstrap.ensure()) as { ok?: boolean; code?: string };
+    if (!report.ok) console.error("[t0] daemon bootstrap failed: " + (report.code ?? "unknown"));
+  }
 
   const startupError = pi.start();
   if (startupError) {

@@ -1,0 +1,575 @@
+//! Finding and starting the local daemon.
+//!
+//! This is the T0 spike, kept as the shape the shipped bootstrap will have: it
+//! locates the helper next to the running executable, starts it in its own
+//! session so it does not die with the GUI, waits for it to answer readiness, and
+//! reports where it is. It never holds the daemon, never speaks its protocol, and
+//! never stops it — the daemon's lifetime is its own.
+//!
+//! `nsh`'s `process.spawn` is deliberately not used: nsh-core supervises the VM's
+//! children as a `Local` and kills every one of them when the VM goes, which is
+//! exactly the behaviour the daemon has to escape.
+//!
+//! Carried over on purpose, for T7 to replace: `ensure` blocks until the daemon
+//! answers, so it must not be called on the UI thread; and stopping comes from
+//! here rather than from a CLI a user can run when the GUI is gone.
+
+use crate::now_ms;
+use serde_json::{Value, json};
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// The daemon's readiness route, answered before it accepts any protocol call.
+pub const READINESS_PATH: &str = "/.well-known/nexo/environment";
+const READINESS_TIMEOUT_MS: u64 = 5_000;
+const SPAWN_LOCK_TIMEOUT_MS: u64 = 3_000;
+
+/// A bootstrap handle. It owns no process: the daemon it starts outlives it.
+pub struct Bootstrap;
+
+impl Default for Bootstrap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Bootstrap {
+    pub fn new() -> Self {
+        Self {}
+    }
+
+    /// Whether the spike is switched on (`NEXO_DAEMON_SPIKE=1`). Nothing in the
+    /// app touches the daemon until the environment says so.
+    pub fn spike_enabled(&self) -> bool {
+        matches!(std::env::var("NEXO_DAEMON_SPIKE").as_deref(), Ok("1") | Ok("true"))
+    }
+
+    /// Where the state directory and the helper binary would be.
+    pub fn paths(&mut self) -> Value {
+        let state = bootstrap_state_dir();
+        json!({
+            "stateDir": state.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+            "helper": helper_path().map(|path| path.to_string_lossy().into_owned()),
+            "helperCandidates": helper_candidates().iter().map(|path| path.to_string_lossy().into_owned()).collect::<Vec<String>>(),
+            "currentExe": std::env::current_exe().ok().map(|path| path.to_string_lossy().into_owned()),
+        })
+    }
+
+    /// Reports the daemon that is already running, without starting one.
+    pub fn probe(&mut self) -> Value {
+        let state = match bootstrap_state_dir() {
+            Ok(state) => state,
+            Err(error) => return error_payload("BAD_STATE_DIR", &error),
+        };
+        let outcome = match live_daemon(&state) {
+            Some(live) => json!({ "ok": true, "live": true, "daemon": live, "stateDir": state }),
+            None => json!({
+                "ok": true,
+                "live": false,
+                "reason": if read_descriptor(&state).is_some() { "STALE_DESCRIPTOR" } else { "NOT_RUNNING" },
+                "stateDir": state,
+            }),
+        };
+        log(&state, &format!("probe {}", compact(&outcome)));
+        outcome
+    }
+
+    /// Makes sure one local daemon is running and returns its connection
+    /// descriptor: endpoint, instance id, store id, versions and pid. Blocks until
+    /// the daemon answers readiness or the wait runs out — a spike limitation; the
+    /// shipped bootstrap must not wait on the UI thread.
+    pub fn ensure(&mut self) -> Value {
+        let started = Instant::now();
+        let state = match bootstrap_state_dir() {
+            Ok(state) => state,
+            Err(error) => return error_payload("BAD_STATE_DIR", &error),
+        };
+        if let Some(live) = live_daemon(&state) {
+            let outcome = json!({
+                "ok": true, "launched": false, "daemon": live, "stateDir": state,
+                "elapsedMs": started.elapsed().as_millis(),
+            });
+            log(&state, &format!("reuse {compact}", compact = compact(&outcome)));
+            return outcome;
+        }
+
+        // Serialize starts across GUIs, then look again: another window may have
+        // won the race while this one waited.
+        let Some(_spawn_guard) = acquire_spawn_lock(&state) else {
+            return log_failure(&state, "SPAWN_LOCK_TIMEOUT", "another GUI is starting the daemon");
+        };
+        if let Some(live) = live_daemon(&state) {
+            let outcome = json!({
+                "ok": true, "launched": false, "waitedForOther": true, "daemon": live, "stateDir": state,
+                "elapsedMs": started.elapsed().as_millis(),
+            });
+            log(&state, &format!("reuse {compact}", compact = compact(&outcome)));
+            return outcome;
+        }
+
+        let helper = match helper_path() {
+            Some(path) => path,
+            None => {
+                return log_failure(
+                    &state,
+                    "HELPER_NOT_FOUND",
+                    &format!(
+                        "no helper binary; tried {}",
+                        helper_candidates()
+                            .iter()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .collect::<Vec<String>>()
+                            .join(", ")
+                    ),
+                );
+            }
+        };
+        // A packaged app ships its helper as a sealed, non-executable asset, so it
+        // is staged into the state directory once and run from there.
+        let helper = match stage_helper(&state, &helper) {
+            Ok(path) => path,
+            Err(error) => return log_failure(&state, "STAGE_FAILED", &error),
+        };
+        if let Err(error) = start_detached(&state, &helper) {
+            return log_failure(&state, "START_FAILED", &error);
+        }
+
+        let deadline = Instant::now() + Duration::from_millis(READINESS_TIMEOUT_MS);
+        loop {
+            if let Some(live) = live_daemon(&state) {
+                let outcome = json!({
+                    "ok": true, "launched": true, "daemon": live, "stateDir": state,
+                    "helperPath": helper.to_string_lossy(),
+                    "elapsedMs": started.elapsed().as_millis(),
+                });
+                log(&state, &format!("launch {compact}", compact = compact(&outcome)));
+                return outcome;
+            }
+            if Instant::now() > deadline {
+                return log_failure(
+                    &state,
+                    "NOT_READY",
+                    &format!("{helper:?} did not answer readiness within {READINESS_TIMEOUT_MS} ms"),
+                );
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Asks the running daemon to stop. Spike cleanup only: the shipped design
+    /// stops the daemon from a CLI, not from the GUI.
+    pub fn stop(&mut self) -> Value {
+        let state = match bootstrap_state_dir() {
+            Ok(state) => state,
+            Err(error) => return error_payload("BAD_STATE_DIR", &error),
+        };
+        let Some(descriptor) = read_descriptor(&state) else {
+            return log_failure(&state, "NOT_RUNNING", "no daemon descriptor");
+        };
+        let Some(pid) = descriptor.get("pid").and_then(Value::as_u64) else {
+            return log_failure(&state, "BAD_DESCRIPTOR", "the descriptor has no pid");
+        };
+        let sent = unsafe { libc::kill(pid as i32, libc::SIGTERM) } == 0;
+        let outcome = json!({ "ok": sent, "stopped": sent, "pid": pid, "stateDir": state });
+        log(&state, &format!("stop {}", compact(&outcome)));
+        outcome
+    }
+}
+
+/// The daemon never dies with the GUI, so nothing here keeps a handle to it. The
+/// child is reaped on a thread so it cannot become a zombie while the GUI lives.
+fn start_detached(state: &Path, helper: &Path) -> Result<(), String> {
+    let log_directory = state.join("logs");
+    std::fs::create_dir_all(&log_directory)
+        .map_err(|error| format!("could not create {}: {error}", log_directory.display()))?;
+    std::fs::set_permissions(&log_directory, std::fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("could not protect {}: {error}", log_directory.display()))?;
+    let log_file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(log_directory.join("daemon.log"))
+        .map_err(|error| format!("could not open the daemon log: {error}"))?;
+
+    let mut command = Command::new(helper);
+    command
+        .arg("run")
+        .arg("--state-dir")
+        .arg(state)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_file.try_clone().map_err(|error| format!("log pipe: {error}"))?))
+        .stderr(Stdio::from(log_file));
+    // A new session: no controlling terminal, so a closed terminal or a killed
+    // GUI cannot signal it. `setsid` is async-signal-safe, which `pre_exec` needs.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("could not start {}: {error}", helper.display()))?;
+    let state = state.to_path_buf();
+    thread::spawn(move || {
+        let status = child.wait();
+        log(&state, &format!("daemon process exited: {status:?}"));
+    });
+    Ok(())
+}
+
+/// Reads the descriptor and asks the endpoint whether it is really live. A
+/// descriptor alone proves nothing: a stale one looks identical to a running one.
+fn live_daemon(state: &Path) -> Option<Value> {
+    let descriptor = read_descriptor(state)?;
+    let endpoint = descriptor
+        .get("endpoint")?
+        .as_str()?
+        .parse::<std::net::SocketAddr>()
+        .ok()?;
+    let token = std::fs::read_to_string(state.join("token")).ok()?.trim().to_owned();
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&endpoint, Duration::from_millis(400)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_millis(800))).ok()?;
+    let request = format!(
+        "GET {READINESS_PATH} HTTP/1.1\r\nhost: {endpoint}\r\nauthorization: Bearer {token}\r\nconnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    stream.flush().ok()?;
+
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while buffer.len() < 8 * 1024 {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+            Err(_) => break,
+        }
+    }
+    let response = String::from_utf8_lossy(&buffer).into_owned();
+    if !response.starts_with("HTTP/1.1 200") {
+        return None;
+    }
+    let body = response.split_once("\r\n\r\n")?.1;
+    let readiness: Value = serde_json::from_str(body).ok()?;
+    // The descriptor and the answer must name the same instance, or a port that
+    // another process took over would be read as ours.
+    if readiness.get("daemonInstanceId") != descriptor.get("daemonInstanceId") {
+        return None;
+    }
+    Some(json!({
+        "endpoint": descriptor.get("endpoint"),
+        "daemonInstanceId": descriptor.get("daemonInstanceId"),
+        "storeId": descriptor.get("storeId"),
+        "daemonVersion": descriptor.get("daemonVersion"),
+        "protocolVersion": descriptor.get("protocolVersion"),
+        "pid": descriptor.get("pid"),
+        "readiness": readiness,
+    }))
+}
+
+fn read_descriptor(state: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(state.join("daemon.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// The state directory, 0700: it holds the token and the descriptor.
+fn bootstrap_state_dir() -> Result<PathBuf, String> {
+    let home = std::env::var("HOME").ok();
+    let state = state_dir_from(home.as_deref(), std::env::var("NEXO_STATE_DIR").ok().as_deref())?;
+    std::fs::create_dir_all(&state)
+        .map_err(|error| format!("could not create {}: {error}", state.display()))?;
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("could not protect {}: {error}", state.display()))?;
+    Ok(state)
+}
+
+/// The state folder for a `HOME` and an optional `NEXO_STATE_DIR` override.
+fn state_dir_from(home: Option<&str>, configured: Option<&str>) -> Result<PathBuf, String> {
+    let configured = configured.unwrap_or_default();
+    if !configured.trim().is_empty() {
+        return Ok(PathBuf::from(configured));
+    }
+    let home = home.ok_or("HOME is not set, so there is no state directory")?;
+    Ok(PathBuf::from(home).join(".nexo"))
+}
+
+/// An explicit `NEXO_HELPER_PATH` is honoured or reported: falling back to a
+/// different binary would run a daemon the user did not ask for.
+fn helper_path() -> Option<PathBuf> {
+    let configured = std::env::var("NEXO_HELPER_PATH").unwrap_or_default();
+    if !configured.trim().is_empty() {
+        let path = PathBuf::from(&configured);
+        return is_executable(&path).then_some(path);
+    }
+    helper_candidates()
+        .into_iter()
+        .find(|path| is_executable(path))
+}
+
+/// Where a helper could sit, relative to this executable.
+fn helper_candidates() -> Vec<PathBuf> {
+    match std::env::current_exe() {
+        Ok(executable) => helper_candidates_for(&executable),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// The same list for a given executable: beside it, and at the places a packaged
+/// `.app` puts its shipped files.
+fn helper_candidates_for(executable: &Path) -> Vec<PathBuf> {
+    let Some(directory) = executable.parent() else {
+        return Vec::new();
+    };
+    vec![
+        directory.join("nexo-daemon"),
+        // A macOS `.app`: Contents/MacOS/<host> beside Contents/Resources/.
+        directory.join("../Resources/nexo-daemon"),
+        // What `nsh package` really produces: the helper as a shipped asset.
+        directory.join("../Resources/nsh/assets/nexo-daemon"),
+        directory.join("../../nexo-daemon"),
+    ]
+}
+
+/// Runs the helper where it is when it can execute; otherwise stages it into the
+/// state directory. A packaged app's assets are sealed and 0644, so the shipped
+/// helper cannot be exec'd in place, and writing into a signed bundle is not an
+/// option either.
+fn stage_helper(state: &Path, source: &Path) -> Result<PathBuf, String> {
+    if is_executable(source) {
+        return Ok(source.to_path_buf());
+    }
+    let directory = state.join("bin");
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("could not protect {}: {error}", directory.display()))?;
+    let staged = directory.join("nexo-daemon");
+    let temp = directory.join(format!("nexo-daemon.tmp.{}", std::process::id()));
+    std::fs::copy(source, &temp).map_err(|error| format!("could not stage the helper: {error}"))?;
+    std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("could not protect the staged helper: {error}"))?;
+    std::fs::rename(&temp, &staged).map_err(|error| format!("could not publish the helper: {error}"))?;
+    Ok(staged)
+}
+
+fn is_executable(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+/// Holds off other GUIs while one is starting the daemon. The daemon itself holds
+/// the real instance lock; this only avoids a burst of losing spawns.
+///
+/// Carried over: this wait (3s) is shorter than the readiness wait (5s), so a
+/// slow GUI can still spawn a helper that loses the daemon's own lock and exits.
+/// T4 makes the wait at least as long as readiness and treats that exit as a win
+/// for the other GUI rather than as a failure here.
+fn acquire_spawn_lock(state: &Path) -> Option<std::fs::File> {
+    let deadline = Instant::now() + Duration::from_millis(SPAWN_LOCK_TIMEOUT_MS);
+    loop {
+        if let Some(file) = lock_exclusive(&state.join("spawn.lock")) {
+            return Some(file);
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn lock_exclusive(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::io::AsRawFd;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .ok()?;
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(file)
+}
+
+/// Every bootstrap call leaves one line, so a hot reload or a reopened window
+/// leaves evidence of which instance it found.
+fn log(state: &Path, line: &str) {
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(state.join("bootstrap.log"))
+    {
+        let _ = writeln!(file, "{} pid={} {line}", now_ms(), std::process::id());
+    }
+}
+
+fn log_failure(state: &Path, code: &str, message: &str) -> Value {
+    log(state, &format!("fail code={code} message={message}"));
+    error_payload(code, message)
+}
+
+fn error_payload(code: &str, message: &str) -> Value {
+    json!({ "ok": false, "code": code, "message": message })
+}
+
+/// One line per field, for the log; the readiness body is left out because it
+/// repeats what the descriptor already says.
+fn compact(payload: &Value) -> String {
+    payload
+        .as_object()
+        .map(|object| {
+            object
+                .iter()
+                .filter(|(key, _)| *key != "readiness")
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<String>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_state_dir_override_beats_home() {
+        assert_eq!(
+            state_dir_from(Some("/home/dev"), Some("/tmp/nexo-t0-x")).unwrap(),
+            PathBuf::from("/tmp/nexo-t0-x")
+        );
+        assert_eq!(
+            state_dir_from(Some("/home/dev"), Some("   ")).unwrap(),
+            PathBuf::from("/home/dev/.nexo")
+        );
+        assert_eq!(
+            state_dir_from(None, None).err(),
+            Some("HOME is not set, so there is no state directory".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_packaged_app_finds_its_helper_beside_its_resources() {
+        let app = Path::new("/tmp/nexo-t0-pkg/Nexo.app/Contents/MacOS/Nexo");
+        let candidates = helper_candidates_for(app)
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<String>>();
+
+        assert_eq!(
+            candidates,
+            vec![
+                "/tmp/nexo-t0-pkg/Nexo.app/Contents/MacOS/nexo-daemon",
+                "/tmp/nexo-t0-pkg/Nexo.app/Contents/MacOS/../Resources/nexo-daemon",
+                "/tmp/nexo-t0-pkg/Nexo.app/Contents/MacOS/../Resources/nsh/assets/nexo-daemon",
+                "/tmp/nexo-t0-pkg/Nexo.app/Contents/MacOS/../../nexo-daemon",
+            ],
+            "a candidate is tried as written, so the log names the path it looked at"
+        );
+    }
+
+    #[test]
+    fn a_plain_binary_looks_next_to_itself() {
+        let candidates = helper_candidates_for(Path::new("/usr/local/bin/nexo-nsh"));
+        assert_eq!(
+            candidates.first().unwrap().to_string_lossy(),
+            "/usr/local/bin/nexo-daemon"
+        );
+    }
+
+    #[test]
+    fn a_sealed_helper_is_staged_once_and_left_executable() {
+        let scratch = std::env::temp_dir().join(format!("nexo-stage-test-{}", std::process::id()));
+        let state = scratch.join("state");
+        let bundle = scratch.join("Nexo.app/Contents/Resources");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&bundle).unwrap();
+
+        let shipped = bundle.join("nexo-daemon");
+        std::fs::write(&shipped, b"#!/bin/sh\necho helper\n").unwrap();
+        std::fs::set_permissions(&shipped, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable(&shipped), "a sealed asset is not executable");
+
+        let staged = stage_helper(&state, &shipped).unwrap();
+        assert_eq!(staged, state.join("bin/nexo-daemon"));
+        assert!(is_executable(&staged));
+        assert_eq!(
+            std::fs::metadata(&staged).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert!(
+            std::fs::read_dir(state.join("bin"))
+                .unwrap()
+                .all(|entry| entry.unwrap().file_name().to_string_lossy() == "nexo-daemon"),
+            "no partial staging file is left behind"
+        );
+
+        // A helper that can already run is used where it is.
+        assert_eq!(stage_helper(&state, &staged).unwrap(), staged);
+
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn a_missing_helper_is_a_missing_helper() {
+        let missing = std::env::temp_dir().join(format!("nexo-no-helper-{}", std::process::id()));
+        assert!(!is_executable(&missing));
+        assert!(!is_executable(&std::env::temp_dir()));
+    }
+
+    #[test]
+    fn one_daemon_per_state_dir_even_across_processes() {
+        let scratch = scratch_dir("lock");
+        let lock = scratch.join("spawn.lock");
+
+        let held = lock_exclusive(&lock).expect("the first lock");
+        assert!(
+            lock_exclusive(&lock).is_none(),
+            "a second starter waits rather than spawning"
+        );
+        drop(held);
+
+        // The lock is free again once its holder is gone. The wait is not the
+        // point, but it is real: a thread that is forking a subprocess at this
+        // instant has a copy of the descriptor until it execs, which is when the
+        // close-on-exec flag takes effect.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if lock_exclusive(&lock).is_some() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the lock stayed held after its holder was dropped"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// A scratch folder that no other test, or a leftover from an earlier run,
+    /// can be holding anything in.
+    fn scratch_dir(name: &str) -> PathBuf {
+        let unique = format!(
+            "nexo-{}-test-{}-{}",
+            name,
+            std::process::id(),
+            crate::now_ms() as u64
+        );
+        let path = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+}

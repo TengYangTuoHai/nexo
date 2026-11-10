@@ -1,0 +1,35 @@
+//! nexo's native side, without nsh.
+//!
+//! This crate owns the work the app's native classes used to inline: starting and
+//! talking to a Pi RPC process, running git for managed worktrees, and finding or
+//! starting the local daemon. It knows nothing about nsh — no classes, no
+//! registry, no JS marshalling. The app crate (`src/lib.rs`) keeps the thin
+//! `#[class]` bindings and the wasm placeholders, and is the only place that
+//! turns these results into the strings the TSX side parses.
+//!
+//! T1 moved code; it did not change behaviour. Two known weaknesses are carried
+//! over on purpose, each marked where it lives, and are fixed by the task that
+//! owns them rather than here:
+//!
+//! * the event queue drops its oldest records past [`events::MAX_QUEUED_EVENTS`]
+//!   instead of reporting loss (T3a/T5 replace this with a durable, sequenced store);
+//! * a Pi process dies with the object that owns it, and its exit is reported as a
+//!   synthetic `process_exit` record (T4 moves the process under the daemon).
+
+/// Milliseconds since the epoch, the clock every nexo timestamp uses.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis() as f64)
+        .unwrap_or(0.0)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod bootstrap;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod events;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pi;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod workspace;
