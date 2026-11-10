@@ -8,7 +8,9 @@ import {
   isSettled,
   isThreadWorking,
   loadStore,
+  messagesOf,
   projectionCursor,
+  recordUserMessage,
   renameThread,
   setActiveThread,
   settleThread,
@@ -136,4 +138,37 @@ test("a message whose content is a plain string still folds in", () => {
   });
   expect(shellOf(id)!.itemCount).toBe(2);
   expect(shellOf(id)!.latestVisibleMessage?.text).toBe("Done.");
+});
+
+test("a transcript row carries when it was sent, and how", () => {
+  const id = createThread("nexo");
+  setActiveThread(id);
+  /* Pi's own timestamps survive the read-back, so an old turn still says when it
+   * happened; a message it sends without one shows no stamp rather than a wrong one. */
+  applyEvent(1001, {
+    type: "response",
+    command: "get_messages",
+    success: true,
+    data: {
+      messages: [
+        { role: "user", content: "one", timestamp: 1_700_000_000_000 },
+        { role: "assistant", content: [{ type: "text", text: "two" }], timestamp: 1_700_000_005_000 },
+        { role: "user", content: "three" },
+      ],
+    },
+  });
+  expect(messagesOf(id).map((message) => [message.role, message.text, message.at])).toEqual([
+    ["user", "one", 1_700_000_000_000],
+    ["assistant", "two", 1_700_000_005_000],
+    ["user", "three", null],
+  ]);
+
+  /* A prompt recorded here is stamped now, and keeps the intent it went out as. */
+  recordUserMessage(id, "four", "steer");
+  const last = messagesOf(id)[messagesOf(id).length - 1];
+  expect([last.text, last.intent]).toEqual(["four", "steer"]);
+  expect(last.at! > 1_700_000_005_000).toBe(true);
+  expect(messagesOf(id).map((message) => message.id)).toEqual(
+    Array.from(new Set(messagesOf(id).map((message) => message.id))),
+  );
 });

@@ -191,6 +191,51 @@ no remote skips the fetch rather than failing it):
 - Removing a checkout follows T3 Code's orphan rule: only the last thread on a path
   may delete it.
 
+## Message flow
+
+The transcript is T3 Code's timeline (`MessagesTimeline.tsx`, `TimelineUserMessageRow.tsx`)
+row by row, for the rows nexo has. `src/timeline.ts` owns the rules — which rows a
+thread's messages make, how they group, what folds, how a turn stamps itself — so
+`App.tsx` only draws them (`UserTurn`, `AssistantTurn`). This step aligned our own turn:
+
+- **Rows carry their own spacing**: 16pt under a row (`pb-4`), 4pt between two of our
+  turns that group, and 16pt above the first and below the last (`h-4`).
+- **Our turn** sits right-aligned, its bubble at most 80% of the lane (`max-w-[80%]`),
+  on `--message-surface` — neutral-950 at 92% with white, `#1e1e1e` — with a 16pt radius
+  (`rounded-2xl`), 12pt of padding (`p-3`), and 6pt corners (`rounded-md`) where two of
+  our turns meet. Its text is `text-sm leading-relaxed`: 14pt at 22.75pt leading, at 90%
+  of the foreground, the colour `--contrast-message-foreground` settles to.
+- **Its actions** — the day-aware stamp and the copy button — sit right under the bubble
+  (`pe-1`), transparent until the row is under the pointer (200ms, T3 Code's
+  `ACTIONS_REVEAL_CLASS_NAME`), and move to the bubble's left, vertically centred and 8pt
+  off it, when the turn groups with the next one and the lane reaches T3 Code's 37rem
+  container query (they take 20% of it less that 8pt). The stamp is T3 Code's
+  `formatDayAwareTimestamp`: the time alone today, "yesterday at …" for yesterday, a
+  numeric date before that, and the year when the year differs; its tooltip spells the
+  day out ("10:40 AM, 5th November 2025"). T3 Code's `Edit from here` and prompt link are
+  left out — nexo has no checkpoints to rewind to and no host to link a prompt to.
+- **A long prompt folds** at T3 Code's thresholds — over 600 characters or 8 lines of
+  visible text, a markdown link counted as its label — to 176pt (`max-h-44`) with its
+  last 1.75rem fading into the bubble, and a ghost `xs` button opens it again
+  ("Show full message" / "Show less"). T3 Code masks the text out; nsh paints the bubble's
+  own surface back over it, which on a flat bubble is the same picture.
+- **A steer says so.** The intent a prompt went out with rides on the row, in T3 Code's
+  words (`inputIntent`), and a turn that steered the running one carries the marker above
+  its bubble — once per run, since a steer that follows another continues the mark. Pi's
+  echoed user message carries no intent, so the composer remembers the intent of what it
+  sent until the echo takes it back, matched by text: a steer reaches Pi before a
+  follow-up sent earlier, so position would tag the wrong row.
+- **Timestamps** come from Pi's own `message.timestamp` (Unix ms) when a message is read
+  back, and from the local clock when the row is recorded here; a message Pi sends without
+  one shows no stamp rather than a wrong one.
+
+The assistant turn keeps what nexo already drew. Aligning it is the next step of the
+flow: markdown prose at the same 14pt, the meta line under it, and the tool activity T3
+Code folds into its `work` rows rather than a line of status text. What our turn still
+cannot show is waiting on data, not layout: attachments and media, agent and automation
+attribution, and the per-message status badge (`projectedItem.item.status`), which needs
+a status nexo does not keep per message.
+
 ## Message content
 
 Pi's `message.content` is either a plain string or an array of blocks
@@ -211,4 +256,8 @@ name — nexo slugs the prompt instead. Of the header's three panel controls, th
 terminal drawer and the right panel have no Nexo feature behind them yet, so they
 render disabled. The thread details card is the same story in miniature: the rows it
 shows are complete for the data Nexo has, and the ones it leaves out are listed under
-*Thread details: rows waiting on data*.
+*Thread details: rows waiting on data*. In the transcript, only our own turn is aligned
+so far; the assistant turn still draws as before, the scroll view neither follows the
+bottom while Pi streams (T3 Code's `maintainScrollAtEnd`) nor virtualises its rows (T3
+Code's `LegendList`), so a thread shows all of its stored messages at once — up to 200,
+which is the store's cap.

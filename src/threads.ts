@@ -26,7 +26,21 @@ export type RunStatus =
 export type ActivityRunStatus = "preparing" | "starting" | "running" | "waiting";
 export type ThreadStatus = "idle" | RunStatus;
 
-export type ChatMessage = { id: string; role: "user" | "assistant"; text: string };
+/** How a user prompt reached Pi, in T3 Code's words (`inputIntent`): a turn of
+ * its own, one that waited in the queue, one that steered the running turn, or
+ * one pulled out of the queue to steer it. */
+export type PromptIntent = "turn_start" | "queued_turn" | "steer" | "promoted_queued_to_steer";
+
+export type ChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  /** When it was sent, in Unix ms — Pi's own `timestamp` for a message it sent,
+   * the local clock for one we recorded. Null for a row stored before this existed. */
+  at: number | null;
+  /** Only a user prompt has one; history read back from Pi carries none. */
+  intent?: PromptIntent;
+};
 
 /** One sidebar row: everything the list needs, nothing the detail needs. */
 export type ThreadShell = {
@@ -392,7 +406,7 @@ type PiEvent = {
   id?: string;
   success?: boolean;
   aborted?: boolean;
-  message?: { role?: string; content?: MessageContent; stopReason?: string };
+  message?: { role?: string; content?: MessageContent; stopReason?: string; timestamp?: number };
   toolName?: string;
   data?: {
     sessionFile?: string;
@@ -401,7 +415,7 @@ type PiEvent = {
     model?: { id?: string; name?: string; provider?: string };
     disposition?: string;
     cancelled?: boolean;
-    messages?: Array<{ role?: string; content?: MessageContent }>;
+    messages?: Array<{ role?: string; content?: MessageContent; timestamp?: number }>;
   };
 };
 
@@ -452,6 +466,9 @@ export function applyEvent(seq: number, raw: Record<string, unknown>): void {
         id: `${id ?? "thread"}-${index}`,
         role: message.role as "user" | "assistant",
         text: contentText(message.content),
+        /* Pi's message timestamps are Unix ms (docs/message-types.md); a row it
+         * sends without one simply shows no timestamp. */
+        at: typeof message.timestamp === "number" ? message.timestamp : null,
       }))
       .filter((message) => message.text !== "");
     if (id !== null && mapped.length > 0) setMessages(id, mapped);
@@ -541,10 +558,18 @@ export function applyEvent(seq: number, raw: Record<string, unknown>): void {
   }
 }
 
-/** Records a user prompt in the transcript and on the shell. */
-export function recordUserMessage(id: string, text: string): void {
-  const at = nowIso();
-  pushMessage(id, { id: `user-${at}`, role: "user", text });
+/** Records a user prompt in the transcript and on the shell. `intent` is what
+ * the composer sent it as; an echo from Pi that this client did not send has none. */
+export function recordUserMessage(id: string, text: string, intent?: PromptIntent): void {
+  const atMs = Date.now();
+  const at = new Date(atMs).toISOString();
+  pushMessage(id, {
+    id: `user-${at}-${messageSeq++}`,
+    role: "user",
+    text,
+    at: atMs,
+    ...(intent === undefined ? {} : { intent }),
+  });
   const current = records()[id];
   if (!current) return;
   records.set({
@@ -566,10 +591,13 @@ export function recordUserMessage(id: string, text: string): void {
 }
 
 /** Appends an assistant message (streamed text is folded into one row). */
-export function recordAssistantMessage(id: string, text: string): void {
+export function recordAssistantMessage(id: string, text: string, at?: number): void {
   if (!text) return;
-  pushMessage(id, { id: `assistant-${Date.now()}`, role: "assistant", text });
+  pushMessage(id, { id: `assistant-${Date.now()}-${messageSeq++}`, role: "assistant", text, at: at ?? Date.now() });
 }
+
+/** Keeps a message id unique when two land in the same millisecond. */
+let messageSeq = 0;
 
 /* --------------------------------------------------------------------------
  * Durability: log first, snapshot behind it.

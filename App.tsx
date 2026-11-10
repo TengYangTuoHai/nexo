@@ -32,14 +32,27 @@ import {
   unsettleThread,
   workingThreads,
 } from "./src/threads";
-import type { MessageContent, ThreadShell } from "./src/threads";
+import type { MessageContent, PromptIntent, ThreadShell } from "./src/threads";
 import {
+  intentForMode,
   MAX_PROMPT_CHARS,
   promptHistoryEntries,
   promptLengthError,
   resolveDispatchMode,
   stepPromptHistory,
+  takeSentPromptIntent,
 } from "./src/composer";
+import type { SentPrompt } from "./src/composer";
+import {
+  COLLAPSED_BODY_HEIGHT,
+  COLLAPSED_FADE_HEIGHT,
+  dayStartMs,
+  formatPromptTime,
+  formatPromptTimestampTooltip,
+  showsSteerMarker,
+  timelineRows,
+} from "./src/timeline";
+import type { TimelineRow } from "./src/timeline";
 import {
   clearedQueue,
   editQueued,
@@ -80,8 +93,10 @@ import arrowRightIcon from "./assets/icons/arrow-right.svg";
 import calendarClockIcon from "./assets/icons/calendar-clock.svg";
 import chartIcon from "./assets/icons/chart.svg";
 import chevronDownIcon from "./assets/icons/chevron-down.svg";
+import checkIcon from "./assets/icons/check.svg";
 import clockIcon from "./assets/icons/clock.svg";
 import composeIcon from "./assets/icons/compose.svg";
+import copyIcon from "./assets/icons/copy.svg";
 import cornerUpRightIcon from "./assets/icons/corner-up-right.svg";
 import filterIcon from "./assets/icons/filter.svg";
 import fileTextIcon from "./assets/icons/file-text.svg";
@@ -93,6 +108,7 @@ import paperclipIcon from "./assets/icons/paperclip.svg";
 import panelBottomIcon from "./assets/icons/panel-bottom.svg";
 import panelRightIcon from "./assets/icons/panel-right.svg";
 import pencilIcon from "./assets/icons/pencil.svg";
+import redo2Icon from "./assets/icons/redo-2.svg";
 import refreshIcon from "./assets/icons/refresh.svg";
 import searchIcon from "./assets/icons/search.svg";
 import settingsIcon from "./assets/icons/settings.svg";
@@ -137,7 +153,7 @@ type RpcEvent = {
     delta?: string;
     content?: string;
   };
-  message?: { role?: string; content?: MessageContent; stopReason?: string };
+  message?: { role?: string; content?: MessageContent; stopReason?: string; timestamp?: number };
   toolName?: string;
   /** Stamped by the bridge: which Pi process generation an event came from. */
   epoch?: string;
@@ -203,6 +219,16 @@ const titleHover = signal(false);
 /** T3 keeps Working and Settled as bottom shelves, collapsed until you open them. */
 const workingShelfOpen = signal(false);
 const settledShelfOpen = signal(false);
+/** The transcript row under the pointer: T3 Code reveals a turn's timestamp and
+ * copy button on the row's hover, and hides them again once it has left. */
+const hoveredRow = signal<string | null>(null);
+/** The turn whose prompt was just copied; its button keeps the check a moment. */
+const copiedRow = signal<string | null>(null);
+/** Prompts sent through the queue, with the intent Pi's echo of them does not
+ * carry: each is taken back when its echo arrives. */
+const pendingIntents = signal<SentPrompt[]>([]);
+/** Long prompts fold to T3 Code's `max-h-44`; these ids are the ones opened again. */
+const expandedPrompts = signal<string[]>([]);
 
 /** Slide the sidebar in and out, animating the frames the next commit moves. */
 function toggleSidebar() {
@@ -236,6 +262,49 @@ const MAX_EDITOR_HEIGHT = 208;
 /* T3 Code's `--chat-content-max-width`: 46rem of transcript and composer. */
 const CONTENT_MAX_WIDTH = 736;
 
+/* T3 Code's user turn (`TimelineUserMessageRow.tsx`): the bubble is
+ * `--message-surface` — neutral-950 at 92% with white — with a 16pt radius
+ * (`rounded-2xl`), 12pt of padding (`p-3`), and 6pt corners (`rounded-md`) on the
+ * sides two of our own turns meet. Its text is `text-sm leading-relaxed` at 90% of
+ * the foreground, the colour `--contrast-message-foreground` settles to. */
+const MESSAGE_SURFACE = "#1e1e1e";
+const MESSAGE_FOREGROUND = "rgba(245,245,245,0.9)";
+const BUBBLE_RADIUS = 16;
+const BUBBLE_JOINT_RADIUS = 6;
+const BUBBLE_PADDING = 12;
+/** The bubble and the actions under it take 80% of the lane (`max-w-[80%]`). */
+const TURN_MAX_WIDTH = "80%" as const;
+const PROMPT_FONT_SIZE = 14;
+const PROMPT_LINE_HEIGHT = 22.75;
+/** A row carries its own spacing: T3 Code's `pb-4`, or `pb-1` between two turns
+ * that group; the timeline itself opens and closes with 16pt (`h-4`). */
+const ROW_GAP = 16;
+const ROW_JOINT_GAP = 4;
+const TIMELINE_INSET = 16;
+/** T3 Code puts a grouped turn's actions beside the bubble, not under it, once its
+ * `@container` reaches 37rem; they take 20% of it less the 8pt that holds them off
+ * the bubble (`me-2`, `max-w-[calc(20cqw-0.5rem)]`). */
+const ACTIONS_FLOAT_MIN_LANE = 592;
+const ACTIONS_FLOAT_MARGIN = 8;
+/** T3 Code's `ACTIONS_REVEAL_CLASS_NAME`: the actions fade in over 200ms. */
+const ACTIONS_REVEAL_MS = 200;
+/** The fold's fade, T3 Code's `COLLAPSED_USER_MESSAGE_FADE_HEIGHT_REM`: its last
+ * 1.75rem fades into the bubble's own surface, saying the text goes on. T3 Code
+ * masks the text out; nsh paints the surface back over it, which on a flat bubble
+ * is the same picture. */
+const COLLAPSED_FADE_OVERLAY = `linear-gradient(to bottom, rgba(30,30,30,0), ${MESSAGE_SURFACE})`;
+/** How long a copy button keeps its check (T3 Code's `ANCHORED_COPY_TOAST_TIMEOUT_MS`). */
+const COPY_FEEDBACK_MS = 1000;
+/** Prompts whose intent Pi's echo will not carry, held until it does. */
+const PENDING_INTENTS_MAX = 32;
+
+/** The transcript lane's width, which decides where a grouped turn's actions sit. */
+const laneWidth = signal(CONTENT_MAX_WIDTH);
+/** The start of the current day. A turn's stamp is day-aware, so it changes when the
+ * day does — not on every tick of the clock that keeps the sidebar's relative times
+ * current, which would re-render every row's stamp once a second. */
+const transcriptDay = signal(dayStartMs(Date.now()));
+
 /** A row's letter badge, coloured per project. */
 function badgeFor(project: string): { text: string; color: string; bg: string } {
   const letters = project
@@ -261,12 +330,17 @@ function relativeTime(atMs: number): string {
   return `${Math.round(hours / 24)}d`;
 }
 
-/** The conversation on screen: the thread's stored messages plus the live reply. */
+/** The conversation on screen: the thread's stored messages. The reply still
+ * streaming is not one of them, so `timelineRowsFor` adds it as a row of its own. */
 function transcript() {
   const id = activeThreadId();
-  const stored = id === null ? [] : messagesOf(id);
-  const live = streaming();
-  return live === "" ? stored : [...stored, { id: "streaming", role: "assistant" as const, text: live }];
+  return id === null ? [] : messagesOf(id);
+}
+
+/** That conversation as the timeline lays it out: grouping, folds, and the row
+ * still being written. */
+function timelineRowsFor(): TimelineRow[] {
+  return timelineRows(transcript(), streaming());
 }
 
 /** Opens a thread: resumes its Pi session and re-reads its transcript. */
@@ -482,6 +556,12 @@ function messageText(event: RpcEvent): string {
   return contentText(event.message?.content);
 }
 
+/** When Pi sent a message, in Unix ms; 0 when it said nothing. */
+function messageAt(event: RpcEvent): number {
+  const at = event.message?.timestamp;
+  return typeof at === "number" ? at : Date.now();
+}
+
 function handlePiEvent(event: RpcEvent) {
   if (event.type === "response") {
     if (event.command === "get_state" && event.success) {
@@ -559,7 +639,12 @@ function handlePiEvent(event: RpcEvent) {
     }
     const id = activeThreadId();
     const text = messageText(event);
-    if (id !== null && text !== "") recordUserMessage(id, text);
+    if (id !== null && text !== "") {
+      /* A prompt this client queued or steered keeps the intent it went out with. */
+      const tagged = takeSentPromptIntent(pendingIntents(), text);
+      pendingIntents.set(tagged.rest);
+      recordUserMessage(id, text, tagged.intent);
+    }
     return;
   }
 
@@ -599,7 +684,7 @@ function handlePiEvent(event: RpcEvent) {
   if (event.type === "message_end" && event.message?.role !== "user") {
     const text = messageText(event);
     const id = activeThreadId();
-    if (text !== "" && id !== null) recordAssistantMessage(id, text);
+    if (text !== "" && id !== null) recordAssistantMessage(id, text, messageAt(event));
     streaming.set("");
     if (event.message?.stopReason === "error") {
       connectionError.set("Pi reported an error. Check its provider login and configuration.");
@@ -651,6 +736,9 @@ function dispatchPrompt(alternateModifier = false, text = draft()) {
     connectionError.set(error);
     return;
   }
+  /* Pi's echo of a prompt it took from a queue carries no intent, so the one this
+   * dispatch used is held until that echo comes back for it. */
+  rememberSentPrompt(prompt, intentForMode(mode));
   draft.set("");
   historyIndex.set(null);
 }
@@ -688,7 +776,7 @@ function sendMessage(prompt: string, existingId?: string) {
   /* Already in a checkout of its own: Pi moves to it before the prompt goes in. */
   if (shell.worktreePath !== null && openWorkspaceFor(shell) !== "") return;
 
-  recordUserMessage(id, prompt);
+  recordUserMessage(id, prompt, "turn_start");
   if (shellOf(id)?.title === "New thread") {
     const title = shorten(prompt);
     renameThread(id, title);
@@ -716,6 +804,14 @@ function sendMessage(prompt: string, existingId?: string) {
 /** Prompts this client sent into the active session, whose echo from Pi should
  * not be recorded a second time. */
 let pendingLocalUserMessages = 0;
+
+/** Hold the intent a queued or steered prompt went out with, until its echo from
+ * Pi takes it back. A prompt dropped from the queue never echoes, so the list is
+ * kept short; it is cleared with the queue itself. */
+function rememberSentPrompt(text: string, intent: PromptIntent) {
+  const kept = [...pendingIntents(), { text, intent }];
+  pendingIntents.set(kept.slice(-PENDING_INTENTS_MAX));
+}
 
 /** ArrowUp/ArrowDown through the prompts already sent. */
 function recallPrompt(direction: "backward" | "forward") {
@@ -840,6 +936,13 @@ function sendQueuedNow(row: QueuedPrompt) {
     if (busy()) {
       const error = pi.steer(promoted.text);
       if (error) connectionError.set(error);
+      else {
+        /* It left the queue to steer: re-tag it, so the transcript marks the row
+         * T3 Code's `promoted_queued_to_steer` and not the queue it came from. */
+        const dropped = takeSentPromptIntent(pendingIntents(), promoted.text);
+        pendingIntents.set(dropped.rest);
+        rememberSentPrompt(promoted.text, "promoted_queued_to_steer");
+      }
       return;
     }
     sendMessage(promoted.text);
@@ -850,6 +953,7 @@ function sendQueuedNow(row: QueuedPrompt) {
 function forgetQueue() {
   finishQueueRewrite();
   pendingLocalUserMessages = 0;
+  pendingIntents.set([]);
   queue.set([]);
   editingQueueRow.set(null);
   queueExpanded.set(false);
@@ -869,7 +973,11 @@ function App() {
   homeDirectory.set(pi.directory);
   probeWorkspace();
 
-  const ticker = setInterval(() => now.set(Date.now()), 1000);
+  const ticker = setInterval(() => {
+    now.set(Date.now());
+    const day = dayStartMs(Date.now());
+    if (day !== transcriptDay()) transcriptDay.set(day);
+  }, 1000);
   const poller = setInterval(() => {
     const raw = pi.poll();
     try {
@@ -971,26 +1079,17 @@ function App() {
             </View>
           </If>
           <If when={transcript().length > 0}>
-            <View class="w-full flex-1 min-h-0 justify-end" style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH, flex: 1, minHeight: 0 }}>
-              <Scroll class="flex-1" style={{ flex: 1, minHeight: 0 }}>
-                <View class="gap-7 py-8" style={{ gap: 28, paddingTop: 32, paddingBottom: 28 }}>
-                  <Each of={transcript()} key={(message) => message.id}>
-                    {(message) => (
-                      <View
-                        class="rounded-2xl px-5 py-4"
-                        style={{
-                          alignSelf: message().role === "user" ? "flex-end" : "flex-start",
-                          paddingHorizontal: 20,
-                          paddingVertical: 14,
-                          borderRadius: 18,
-                          backgroundColor: message().role === "user" ? "#171719" : "transparent",
-                        }}
-                      >
-                        <Text style={{ color: "#ededee", fontSize: 16, lineHeight: 25 }}>
-                          {message().text || (busy() ? " " : "")}
-                        </Text>
-                      </View>
-                    )}
+            <View
+              class="w-full flex-1 min-h-0 justify-end"
+              style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH, flex: 1, minHeight: 0 }}
+              onLayout={(event) => laneWidth.set(event.bounds.size.width)}
+            >
+              <Scroll testID="transcript" class="flex-1" style={{ flex: 1, minHeight: 0 }}>
+                {/* T3 Code's timeline: every row carries its own spacing, and the
+                 * list opens and closes with 16pt of its own (`h-4`). */}
+                <View style={{ paddingTop: TIMELINE_INSET, paddingBottom: TIMELINE_INSET }}>
+                  <Each of={timelineRowsFor()} key={(row) => row.id}>
+                    {(row) => (row().role === "user" ? <UserTurn row={row()} /> : <AssistantTurn row={row()} />)}
                   </Each>
                   <If when={activity().length > 0}>
                     <Text style={{ color: "#85858b", fontSize: 13 }}>{activity()}</Text>
@@ -1529,6 +1628,249 @@ function HeaderToggle(props: {
       <Image src={props.src} style={{ width: 16, height: 16, tintColor: off ? "#6f6f75" : "#c6c6ca" }} />
     </View>
   );
+}
+
+/* The message flow: T3 Code's `MessagesTimeline` rows. A turn carries its own
+ * spacing, and the rules that decide what it shows live in `src/timeline.ts`. */
+
+/** T3 Code's `UserTimelineRow`: our own turn, right-aligned in the lane, its bubble
+ * 80% of the lane at most, and its timestamp and copy button revealed by the row's
+ * hover. The parts of that row waiting on data nexo does not collect — attachments
+ * and media, agent and automation attribution, checkpoints to revert to — are left
+ * out rather than drawn empty. */
+function UserTurn(props: { row: TimelineRow }) {
+  const row = props.row;
+  /** A turn followed by another of ours puts its actions beside it, so the pair
+   * stays one block; narrow lanes have no room, and keep them underneath. */
+  const floats = () => row.groupedWithNext && laneWidth() >= ACTIONS_FLOAT_MIN_LANE;
+  const revealed = () => (hoveredRow() === row.id ? 1 : 0);
+  return (
+    <View
+      testID={`turn-user-${row.id}`}
+      style={{
+        flexDirection: "column",
+        alignItems: "flex-end",
+        gap: 4,
+        paddingBottom: row.groupedWithNext ? ROW_JOINT_GAP : ROW_GAP,
+      }}
+      onMouseEnter={() => hoveredRow.set(row.id)}
+      onMouseLeave={() => {
+        if (hoveredRow() === row.id) hoveredRow.set(null);
+      }}
+    >
+      <If when={showsSteerMarker(row)}>
+        <SteerMarker />
+      </If>
+      <View
+        style={{
+          position: "relative",
+          minWidth: 0,
+          maxWidth: TURN_MAX_WIDTH,
+          padding: BUBBLE_PADDING,
+          backgroundColor: MESSAGE_SURFACE,
+          borderRadius: BUBBLE_RADIUS,
+          /* The corner where two of our turns meet takes the joint's 6pt, so the
+           * pair reads as one stack of bubbles. */
+          borderTopRightRadius: row.groupedWithPrevious ? BUBBLE_JOINT_RADIUS : BUBBLE_RADIUS,
+          borderBottomRightRadius: row.groupedWithNext ? BUBBLE_JOINT_RADIUS : BUBBLE_RADIUS,
+        }}
+      >
+        <PromptBody row={row} />
+        <If when={row.collapsible}>
+          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 6 }}>
+            <PromptFoldToggle row={row} />
+          </View>
+        </If>
+        <If when={floats()}>
+          <View
+            style={{
+              position: "absolute",
+              right: "100%",
+              top: "50%",
+              transform: "translateY(-50%)",
+              marginRight: ACTIONS_FLOAT_MARGIN,
+              width: "max-content",
+              maxWidth: laneWidth() * 0.2 - ACTIONS_FLOAT_MARGIN,
+              opacity: revealed(),
+              transitionProperty: "opacity",
+              transitionDuration: ACTIONS_REVEAL_MS,
+            }}
+          >
+            <TurnActions row={row} />
+          </View>
+        </If>
+      </View>
+      <If when={!floats()}>
+        <View
+          style={{
+            width: "100%",
+            maxWidth: TURN_MAX_WIDTH,
+            flexDirection: "row",
+            justifyContent: "flex-end",
+            paddingRight: 4,
+            opacity: revealed(),
+            transitionProperty: "opacity",
+            transitionDuration: ACTIONS_REVEAL_MS,
+          }}
+        >
+          <TurnActions row={row} />
+        </View>
+      </If>
+    </View>
+  );
+}
+
+/** T3 Code's `UserMessageIntentMarker`: a prompt that steered the running turn
+ * says so above its bubble, once per run. */
+function SteerMarker() {
+  return (
+    <View
+      testID="turn-steer-marker"
+      tooltip="Steered the active turn"
+      style={{ flexDirection: "row", alignItems: "center", gap: 4, marginRight: 4 }}
+    >
+      <Image src={redo2Icon} style={{ width: 12, height: 12, tintColor: "#a3a3a3" }} />
+      <Text style={{ color: "#a3a3a3", fontSize: 12 }}>Steer</Text>
+    </View>
+  );
+}
+
+/** The prompt itself: 14pt at 1.625 leading, the colour T3 Code's markdown body
+ * settles to on the message surface. A prompt over 600 characters or 8 lines folds
+ * to `max-h-44`, its last 28pt fading out behind a mask. */
+function PromptBody(props: { row: TimelineRow }) {
+  const folded = () => props.row.collapsible && !expandedPrompts().includes(props.row.id);
+  return (
+    <View
+      style={{
+        position: "relative",
+        ...(folded() ? { maxHeight: COLLAPSED_BODY_HEIGHT, overflow: "hidden" as const } : {}),
+      }}
+    >
+      <Text
+        style={{
+          color: MESSAGE_FOREGROUND,
+          fontSize: PROMPT_FONT_SIZE,
+          lineHeight: PROMPT_LINE_HEIGHT,
+          fontVariant: ["tabular-nums"],
+        }}
+      >
+        {props.row.text}
+      </Text>
+      <If when={folded()}>
+        <View
+          style={{
+            position: "absolute",
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: COLLAPSED_FADE_HEIGHT,
+            backgroundImage: COLLAPSED_FADE_OVERLAY,
+          }}
+        />
+      </If>
+    </View>
+  );
+}
+
+/** T3 Code's `Show full message` / `Show less`: a ghost-muted `xs` button, 24pt
+ * tall, pulled 4pt left of the row's right edge. */
+function PromptFoldToggle(props: { row: TimelineRow }) {
+  const open = () => expandedPrompts().includes(props.row.id);
+  return (
+    <View
+      testID={`turn-fold-${props.row.id}`}
+      onPress={() => togglePromptFold(props.row.id)}
+      accessibilityLabel={open() ? "Show less" : "Show full message"}
+      hoverStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
+      style={{
+        height: 24,
+        marginLeft: -4,
+        paddingHorizontal: 7,
+        borderRadius: 6,
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      <Text style={{ color: "#a3a3a3", fontSize: 12 }}>{open() ? "Show less" : "Show full message"}</Text>
+    </View>
+  );
+}
+
+/** What a turn offers: when it was sent, and its text on the clipboard. T3 Code
+ * adds `Edit from here` and a prompt link; nexo has no checkpoints to rewind to and
+ * no host to link a prompt to, so neither is faked. */
+function TurnActions(props: { row: TimelineRow }) {
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+      <If when={props.row.at !== null}>
+        <Text
+          testID={`turn-time-${props.row.id}`}
+          tooltip={formatPromptTimestampTooltip(props.row.at)}
+          style={{ color: "#a3a3a3", fontSize: 12, fontVariant: ["tabular-nums"] }}
+        >
+          {formatPromptTime(props.row.at, transcriptDay())}
+        </Text>
+      </If>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+        <CopyPromptButton row={props.row} />
+      </View>
+    </View>
+  );
+}
+
+/** T3 Code's `MessageCopyButton`: a 24pt ghost button whose icon turns to a check
+ * while the copy is acknowledged. */
+function CopyPromptButton(props: { row: TimelineRow }) {
+  const copied = () => copiedRow() === props.row.id;
+  return (
+    <View
+      testID={`turn-copy-${props.row.id}`}
+      onPress={() => copyPrompt(props.row.id, props.row.text)}
+      accessibilityLabel="Copy message"
+      tooltip={copied() ? "Copied" : "Copy message"}
+      hoverStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
+      style={{
+        width: 24,
+        height: 24,
+        flexShrink: 0,
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: 6,
+      }}
+    >
+      <Image
+        src={copied() ? checkIcon : copyIcon}
+        style={{ width: 12, height: 12, tintColor: copied() ? "#c6c6ca" : "#a3a3a3" }}
+      />
+    </View>
+  );
+}
+
+/** An assistant turn. T3 Code renders it as markdown on the canvas, with no bubble
+ * and no width cap; its prose, meta line and tool groups are the next step of the
+ * message flow, so it keeps what nexo already draws. */
+function AssistantTurn(props: { row: TimelineRow }) {
+  return (
+    <View style={{ width: "100%", paddingBottom: ROW_GAP }}>
+      <Text style={{ color: "#ededee", fontSize: 16, lineHeight: 25 }}>{props.row.text}</Text>
+    </View>
+  );
+}
+
+/** Open or fold one long prompt; the fold is per row, as T3 Code's is. */
+function togglePromptFold(id: string) {
+  const open = expandedPrompts();
+  expandedPrompts.set(open.includes(id) ? open.filter((row) => row !== id) : [...open, id]);
+}
+
+function copyPrompt(id: string, text: string) {
+  void Clipboard.writeText(text).then(() => {
+    copiedRow.set(id);
+    setTimeout(() => {
+      if (copiedRow() === id) copiedRow.set(null);
+    }, COPY_FEEDBACK_MS);
+  });
 }
 
 /* T3 Code's `QueuedRunsControl`: queued prompts wear their sent form with a
