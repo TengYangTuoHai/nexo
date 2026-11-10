@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, computed, effect, Image, keymap, LayoutAnimation, List, mount, signal, Scroll, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, createAnimatedValue, Easing, effect, Image, keymap, LayoutAnimation, List, mount, signal, Scroll, Text, View } from "nsh";
 import type { ImageAsset, JSX } from "nsh";
 import { Input } from "nsh/base";
 import { isAvailable, Menu, titleBar, Window } from "nsh/desktop";
@@ -8,6 +8,7 @@ import {
   activeShell,
   contentText,
   contentCalls,
+  contentThoughts,
   activeThreadId,
   activeThreads,
   applyAutoSettle,
@@ -24,6 +25,7 @@ import {
   recordAssistantMessage,
   recordUserMessage,
   renameThread,
+  resultText,
   setActiveThread,
   setThreadWorkspace,
   settleThread,
@@ -53,12 +55,15 @@ import {
   formatPromptTimestampTooltip,
   formatWorkingDuration,
   LIVE_ROW_ID,
+  liveThoughtLine,
   liveTimelineRow,
   showsSteerMarker,
+  thoughtLabel,
   timelineRows,
   workRow,
 } from "./src/timeline";
 import type {
+  ThoughtRow,
   TimelineRow,
   ToolAction,
   TranscriptRow as TranscriptItem,
@@ -201,12 +206,17 @@ const busy = signal(false);
 const liveCalls = signal<ToolCallRow[]>([]);
 /** Pi is thinking right now, which is what the thinking row shows for. */
 const thinkingActive = signal(false);
+/** How far the thinking has streamed: the row shows its first line, as T3 Code's
+ * `liveThoughtLine` picks it. Only the start is kept — the row never shows more.
+ */
+const liveThought = signal("");
 
 /** Drop the run's live rows: the tool calls it made and whether it was thinking.
  * They belong to the run, not to the thread, and go when the run does. */
 function endLiveActivity(): void {
   liveCalls.set([]);
   thinkingActive.set(false);
+  liveThought.set("");
 }
 const modelLabel = signal("Pi · local agent");
 /** ⌘/Ctrl held on the primary button, which flips steer and queue as T3 Code's does. */
@@ -266,6 +276,17 @@ const expandedPrompts = signal<string[]>([]);
 /** Which tool-call groups are opened to their individual calls. T3 Code keeps this
  * per work group in its UI-state store; here it is keyed by the row's id. */
 const expandedWorkGroups = signal<string[]>([]);
+/** Which tool call's output is open, and which message's thinking is. T3 Code
+ * keeps both per row in its UI-state store; here they are keyed by id. */
+const expandedCalls = signal<string[]>([]);
+const expandedThoughts = signal<string[]>([]);
+
+/** Open or fold one of those: the same rule for a group, a call's output and a
+ * message's thinking. */
+function toggleOpen(list: () => string[], write: (ids: string[]) => void, id: string): void {
+  const open = list();
+  write(open.includes(id) ? open.filter((item) => item !== id) : [...open, id]);
+}
 
 /** Slide the sidebar in and out, animating the frames the next commit moves. */
 function toggleSidebar() {
@@ -379,6 +400,30 @@ const WORK_ICONS: Record<ToolAction, ImageAsset> = {
   search: searchIcon,
   other: wrenchIcon,
 };
+/** T3 Code's `WorkLogDetails`: what a work row opens to, indented past the icon
+ * (`ms-7`), scrollable, and capped in height (`max-h-96`, `max-h-64` for a tool's
+ * own output). */
+const DETAILS_INDENT = 28;
+const DETAILS_GAP = 12;
+const OUTPUT_MAX_HEIGHT = 256;
+const THOUGHT_MAX_HEIGHT = 384;
+/** `--text-2xs` at `leading-relaxed`: the code face a tool's output is read in. */
+const CODE_FONT_SIZE = 11;
+const CODE_LINE_HEIGHT = 16.5;
+/** T3 Code's live shimmer (`live-activity-focus`): a 4.5rem band, the label's own
+ * text in the full-strength colour, swept across the muted line in 2.2s. */
+const SHIMMER_BAND = 72;
+const SHIMMER_MS = 2200;
+const SHIMMER_MASK =
+  "linear-gradient(to right," +
+  " rgba(0,0,0,0) 0," +
+  " rgba(0,0,0,0.12) 10.8," +
+  " rgba(0,0,0,0.55) 25.2," +
+  " rgba(0,0,0,1) 36," +
+  " rgba(0,0,0,0.55) 46.8," +
+  " rgba(0,0,0,0.12) 61.2," +
+  " rgba(0,0,0,0) 72," +
+  " rgba(0,0,0,0) 100%)";
 
 /** The transcript lane's width, which decides where a grouped turn's actions sit. */
 const laneWidth = signal(CONTENT_MAX_WIDTH);
@@ -420,8 +465,11 @@ function transcript() {
 }
 
 /** The stored messages' rows: grouping, folds and stamps. Recomputed when the
- * transcript changes, not on every streamed token — those only move the live row. */
-const storedRows = computed(() => timelineRows(transcript(), ""));
+ * transcript changes, not on every streamed token — those only move the live row.
+ * A call the run is still inside belongs to the live row, not to both. */
+const storedRows = computed(() =>
+  timelineRows(transcript(), "", new Set(liveCalls().map((call) => call.id))),
+);
 
 /** The transcript as the list shows it: those rows, then the reply still being
  * written (T3 Code keeps one row for a streaming message while only its text grows). */
@@ -674,6 +722,8 @@ function messageCalls(
       at,
       failed: known?.failed ?? false,
       running: known ? known.running : true,
+      /* The result may have come back while the message was being written. */
+      ...(known?.output ? { output: known.output } : {}),
     };
   });
 }
@@ -797,7 +847,11 @@ function handlePiEvent(event: RpcEvent) {
       streaming.set(streaming() + update.delta);
       thinkingActive.set(false);
     }
-    if (update?.type === "thinking_delta") thinkingActive.set(true);
+    if (update?.type === "thinking_delta" && update.delta) {
+      thinkingActive.set(true);
+      /* Only the start of a thought is ever shown, so only the start is kept. */
+      if (liveThought().length < 1200) liveThought.set(liveThought() + update.delta);
+    }
     return;
   }
 
@@ -812,13 +866,15 @@ function handlePiEvent(event: RpcEvent) {
      * the outcome the live rows learned; the rest are still running. */
     const seen = new Map(liveCalls().map((call) => [call.id, call]));
     const calls = messageCalls(event, at, seen);
-    if (id !== null && (text !== "" || calls.length > 0)) {
-      recordAssistantMessage(id, text, at, calls);
+    const thoughts = contentThoughts(event.message?.content);
+    if (id !== null && (text !== "" || calls.length > 0 || thoughts.length > 0)) {
+      recordAssistantMessage(id, text, at, calls, thoughts);
     }
     streaming.set("");
     /* They are rows of the message now, not of the run. */
     liveCalls.set(liveCalls().filter((call) => !seen.has(call.id)));
     thinkingActive.set(false);
+    liveThought.set("");
     if (event.message?.stopReason === "error") {
       connectionError.set("Pi reported an error. Check its provider login and configuration.");
     }
@@ -844,17 +900,22 @@ function handlePiEvent(event: RpcEvent) {
   if (event.type === "tool_execution_end") {
     const callId = event.toolCallId ?? "";
     const failed = event.isError === true;
+    const output = resultText(event.result);
+    /* The answer belongs to the live row while the run is inside the call, and to
+     * the message that asked for it once that message is recorded — which of the
+     * two came first is Pi's business, so both are told. */
     const live = liveCalls();
     if (live.some((call) => call.id === callId)) {
       liveCalls.set(
-        live.map((call) => (call.id === callId ? { ...call, running: false, failed } : call)),
+        live.map((call) =>
+          call.id === callId
+            ? { ...call, running: false, failed, ...(output !== "" ? { output } : {}) }
+            : call,
+        ),
       );
-    } else {
-      /* The message that asked for it is already recorded, so the answer belongs
-       * to that row. */
-      const threadId = activeThreadId();
-      if (threadId !== null) finishCall(threadId, callId, failed);
     }
+    const threadId = activeThreadId();
+    if (threadId !== null) finishCall(threadId, callId, failed, output);
     return;
   }
 
@@ -862,6 +923,7 @@ function handlePiEvent(event: RpcEvent) {
     busy.set(false);
     liveCalls.set([]);
     thinkingActive.set(false);
+    liveThought.set("");
     runStartedAt.set(null);
     return;
   }
@@ -2026,6 +2088,7 @@ function TimelineCell(props: { item: () => TranscriptItem }) {
       {(row) => {
         const item = row();
         if (item.kind === "work") return <WorkRowView row={item} />;
+        if (item.kind === "thought") return <ThoughtRowView row={item} />;
         return item.role === "user" ? <UserTurn row={item} /> : <AssistantTurn row={item} />;
       }}
     </Each>
@@ -2063,39 +2126,82 @@ function WorkingRow() {
             overflow: "hidden",
           }}
         >
-          <Text
-            testID="working-row"
-            style={{
-              color: MUTED,
-              fontSize: PROMPT_FONT_SIZE,
-              lineHeight: PROMPT_LINE_HEIGHT,
-              fontVariant: ["tabular-nums"],
-              flexShrink: 0,
-            }}
-          >
-            {workingLabel()}
-          </Text>
+          <LiveLabel label={workingLabel()} testId="working-row" />
         </View>
       </View>
     </If>
   );
 }
 
-/** T3 Code's thinking row: while Pi is thinking, the same work-log line with a
- * brain and the word "Thinking". */
+/** T3 Code's thinking row: while Pi is thinking, the work-log line saying what it
+ * is thinking about — the first line of it, `liveThoughtLine`, or the plain word
+ * before there is anything to say. */
 function ThinkingRow() {
   return (
     <If when={thinkingActive()}>
       <View style={{ width: "100%", paddingBottom: WORK_BLOCK_GAP }}>
         <WorkLine
           icon={brainIcon}
-          label="Thinking"
+          label={liveThoughtLine(liveThought()) || "Thinking"}
           testId="thinking-row"
           at={null}
           rowId="thinking"
+          shimmer
         />
       </View>
     </If>
+  );
+}
+
+/** T3 Code's thinking row for a message that is already stored: one line saying
+ * there was thinking, opened to what the model wrote. */
+function ThoughtRowView(props: { row: ThoughtRow }) {
+  const row = props.row;
+  const label = thoughtLabel(row.texts.length);
+  const open = () => expandedThoughts().includes(row.id);
+  return (
+    <View
+      style={{ width: "100%", paddingBottom: row.continuesWorkLog ? 0 : WORK_BLOCK_GAP }}
+      onMouseEnter={() => hoveredRow.set(row.id)}
+      onMouseLeave={() => {
+        if (hoveredRow() === row.id) hoveredRow.set(null);
+      }}
+    >
+      <View
+        testID={row.id}
+        accessibilityLabel={label}
+        onPress={() => toggleOpen(expandedThoughts, (ids) => expandedThoughts.set(ids), row.id)}
+      >
+        <WorkLine
+          icon={brainIcon}
+          label={label}
+          testId={`thought-label-${row.id}`}
+          at={row.at}
+          rowId={row.id}
+        />
+      </View>
+      <If when={open()}>
+        <Scroll
+          testID={`thought-details-${row.id}`}
+          style={{ marginLeft: DETAILS_INDENT, paddingRight: DETAILS_INDENT, maxHeight: THOUGHT_MAX_HEIGHT }}
+        >
+          <Each of={row.texts} key={(_text, index) => index}>
+            {(text) => (
+              <Text
+                style={{
+                  color: MESSAGE_FOREGROUND,
+                  fontSize: PROMPT_FONT_SIZE,
+                  lineHeight: PROMPT_LINE_HEIGHT,
+                  marginBottom: DETAILS_GAP,
+                }}
+              >
+                {text()}
+              </Text>
+            )}
+          </Each>
+        </Scroll>
+      </If>
+    </View>
   );
 }
 
@@ -2108,6 +2214,7 @@ function WorkLine(props: {
   at: number | null;
   rowId: string;
   failed?: boolean;
+  shimmer?: boolean;
 }) {
   return (
     <View
@@ -2138,19 +2245,24 @@ function WorkLine(props: {
           }}
         />
       </View>
-      <Text
-        testID={props.testId}
-        style={{
-          color: SECONDARY_LABEL,
-          fontSize: PROMPT_FONT_SIZE,
-          lineHeight: PROMPT_LINE_HEIGHT,
-          flexShrink: 1,
-          numberOfLines: 1,
-          textOverflow: "ellipsis",
-        }}
-      >
-        {props.label}
-      </Text>
+      <If when={props.shimmer}>
+        <LiveLabel label={props.label} testId={props.testId} />
+      </If>
+      <If when={!props.shimmer}>
+        <Text
+          testID={props.testId}
+          style={{
+            color: SECONDARY_LABEL,
+            fontSize: PROMPT_FONT_SIZE,
+            lineHeight: PROMPT_LINE_HEIGHT,
+            flexShrink: 1,
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+          }}
+        >
+          {props.label}
+        </Text>
+      </If>
       <If when={props.at !== null}>
         <Text
           style={{
@@ -2172,16 +2284,18 @@ function WorkLine(props: {
 }
 
 /** A message's tool calls: one line for a single call, a summary line for a group
- * that opens to its calls when pressed (T3 Code's `work` and `work-toggle` rows). */
+ * that opens to its calls when pressed (T3 Code's `work` and `work-toggle` rows).
+ * A call opens again, one step further, to what it printed (`WorkLogDetails`). */
 function WorkRowView(props: { row: WorkRow }) {
   const row = props.row;
   const group = row.calls.length > 1;
+  const single = group ? undefined : row.calls[0];
   const open = () => expandedWorkGroups().includes(row.id);
   const at = row.calls[0]?.at ?? null;
   const failed = row.calls.some((call) => call.failed);
   return (
     <View
-      style={{ width: "100%", paddingBottom: WORK_BLOCK_GAP }}
+      style={{ width: "100%", paddingBottom: row.continuesWorkLog ? 0 : WORK_BLOCK_GAP }}
       onMouseEnter={() => hoveredRow.set(row.id)}
       onMouseLeave={() => {
         if (hoveredRow() === row.id) hoveredRow.set(null);
@@ -2190,7 +2304,13 @@ function WorkRowView(props: { row: WorkRow }) {
       <View
         testID={row.id}
         accessibilityLabel={row.summary}
-        onPress={group ? () => toggleWorkGroup(row.id) : undefined}
+        onPress={() => {
+          if (group) {
+            toggleOpen(expandedWorkGroups, (ids) => expandedWorkGroups.set(ids), row.id);
+          } else if (single !== undefined) {
+            toggleOpen(expandedCalls, (ids) => expandedCalls.set(ids), single.id);
+          }
+        }}
       >
         <WorkLine
           icon={WORK_ICONS[row.action]}
@@ -2199,19 +2319,33 @@ function WorkRowView(props: { row: WorkRow }) {
           at={at}
           rowId={row.id}
           failed={failed}
+          shimmer={row.live}
         />
       </View>
+      <If when={!group && single !== undefined && expandedCalls().includes(single.id)}>
+        <CallOutput call={single} />
+      </If>
       <If when={group && open()}>
         <Each of={row.calls} key={(call) => call.id}>
           {(call) => (
-            <WorkLine
-              icon={WORK_ICONS[call().action]}
-              label={call().label}
-              testId={`work-call-${call().id}`}
-              at={at}
-              rowId={row.id}
-              failed={call().failed}
-            />
+            <>
+              <View
+                accessibilityLabel={call().label}
+                onPress={() => toggleOpen(expandedCalls, (ids) => expandedCalls.set(ids), call().id)}
+              >
+                <WorkLine
+                  icon={WORK_ICONS[call().action]}
+                  label={call().label}
+                  testId={`work-call-${call().id}`}
+                  at={at}
+                  rowId={row.id}
+                  failed={call().failed}
+                />
+              </View>
+              <If when={expandedCalls().includes(call().id)}>
+                <CallOutput call={call()} />
+              </If>
+            </>
           )}
         </Each>
       </If>
@@ -2219,11 +2353,106 @@ function WorkRowView(props: { row: WorkRow }) {
   );
 }
 
-/** Open or fold one group of tool calls. */
-function toggleWorkGroup(id: string) {
-  const open = expandedWorkGroups();
-  expandedWorkGroups.set(
-    open.includes(id) ? open.filter((row) => row !== id) : [...open, id],
+/** What a call printed, under it: T3 Code's `WorkLogDetails` around the tool
+ * output — indented past the icon, scrollable, in the code face. */function CallOutput(props: { call: WorkCall }) {
+  const call = props.call;
+  return (
+    <Scroll
+      testID={`work-details-${call.id}`}
+      style={{
+        marginLeft: DETAILS_INDENT,
+        paddingRight: DETAILS_INDENT,
+        maxHeight: OUTPUT_MAX_HEIGHT,
+      }}
+    >
+      <Text
+        style={{
+          color: SECONDARY_LABEL,
+          fontFamily: "monospace",
+          fontSize: CODE_FONT_SIZE,
+          lineHeight: CODE_LINE_HEIGHT,
+        }}
+      >
+        {call.output ?? (call.running ? "Still running." : "(no output)")}
+      </Text>
+    </Scroll>
+  );
+}
+
+/** A line of a run that is still going: T3 Code's `live-activity-focus` — the same
+ * text, in the full-strength colour, swept across the muted line by a band 4.5rem
+ * wide. The band rides a copy of the line that is moved aside and moved back, so
+ * the bright text stays exactly over the muted one. */
+function LiveLabel(props: { label: string; testId: string }) {
+  const slide = createAnimatedValue(0);
+  let sweeping = false;
+  /* The band starts clear of the line and ends past it, so the sweep is one
+   * crossing of it, over and over. A line that changes length mid-run — the
+   * working timer — keeps the sweep it started with. */
+  const sweep = (width: number) => {
+    if (sweeping || width <= 0) return;
+    sweeping = true;
+    void slide.keyframes([0, width + SHIMMER_BAND], {
+      duration: SHIMMER_MS,
+      easing: Easing.linear,
+      iterations: "infinite",
+    });
+  };
+  /* A row that goes away stops its sweep; nothing animates off screen. */
+  effect(() => () => void slide.stop());
+  return (
+    <View
+      style={{ position: "relative", flexShrink: 1, minWidth: 0, overflow: "hidden" }}
+      onLayout={(event) => {
+        const width = event.bounds.size.width;
+        if (width > 0) sweep(width);
+      }}
+    >
+      <Text
+        testID={props.testId}
+        style={{
+          color: SECONDARY_LABEL,
+          fontSize: PROMPT_FONT_SIZE,
+          lineHeight: PROMPT_LINE_HEIGHT,
+          numberOfLines: 1,
+          textOverflow: "ellipsis",
+        }}
+      >
+        {props.label}
+      </Text>
+      <View
+        style={{
+          position: "absolute",
+          top: 0,
+          bottom: 0,
+          left: -SHIMMER_BAND,
+          right: -SHIMMER_BAND,
+          maskImage: SHIMMER_MASK,
+          transform: [{ translateX: slide }],
+        }}
+      >
+        <View
+          style={{
+            /* The overlay starts a band clear of the line, so the copy starts a
+             * band back into it: the two lands exactly over the muted line. */
+            marginLeft: SHIMMER_BAND,
+            transform: [{ translateX: slide.mul(-1) }],
+          }}
+        >
+          <Text
+            style={{
+              color: MESSAGE_FOREGROUND,
+              fontSize: PROMPT_FONT_SIZE,
+              lineHeight: PROMPT_LINE_HEIGHT,
+              numberOfLines: 1,
+              textOverflow: "ellipsis",
+            }}
+          >
+            {props.label}
+          </Text>
+        </View>
+      </View>
+    </View>
   );
 }
 

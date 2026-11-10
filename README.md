@@ -225,9 +225,6 @@ thread's messages make, how they group, what folds, how a turn stamps itself —
   echoed user message carries no intent, so the composer remembers the intent of what it
   sent until the echo takes it back, matched by text: a steer reaches Pi before a
   follow-up sent earlier, so position would tag the wrong row.
-- **Timestamps** come from Pi's own `message.timestamp` (Unix ms) when a message is read
-  back, and from the local clock when the row is recorded here; a message Pi sends without
-  one shows no stamp rather than a wrong one.
 
 - **Timestamps** come from Pi's own `message.timestamp` (Unix ms) when a message is read
   back, and from the local clock when the row is recorded here; a message Pi sends without
@@ -245,9 +242,8 @@ thread's messages make, how they group, what folds, how a turn stamps itself —
 - **While a run is going** the transcript ends with T3 Code's working row: a 24pt line
   (`h-6`) over a hairline of `--border`, `pt-1 pb-2`, reading "Working for 12s" in the
   same 14pt muted text with tabular figures — whole seconds under a minute, then only the
-  non-zero `h` / `m` / `s` parts. What Pi is inside ("Running bash…", "Thinking…") follows
-  as a second segment; T3 Code gives tool calls rows of their own, which is where nexo's
-  flow goes next.
+  non-zero `h` / `m` / `s` parts. It says that alone: what Pi is inside has rows of its
+  own now, a work row per call and a thinking row.
 - **The list is virtualised and follows the end.** nsh's `List` recycles the rows near the
   viewport (T3 Code's `LegendList`) and its `maintainVisibleContentPosition` /
   `autoscrollToBottomThreshold` is `maintainScrollAtEnd`: a transcript at the end of its
@@ -265,17 +261,40 @@ thread's messages make, how they group, what folds, how a turn stamps itself —
   "Ran 2 commands", "Read 1 file and ran 2 commands", the two most telling kinds first by
   priority and said in the order they happened, with "performed N other actions" for the
   rest — and pressing it opens the group to its calls. A message that only asked for
-  tools is its work row, with no empty prose row above it.
-- **Thinking has its own line**, the same work-log line with a brain and the word
-  "Thinking", while Pi is thinking.
+  tools is its work row, with no empty prose row above it, and a message whose every call
+  is still running has no row yet: the live row is it, so a call is never shown twice.
+  Work rows sit flush against each other and against a thinking row (`WorkLogBlock
+  continues`, `pb-0`), and 8pt apart from anything else (`pb-2`).
+- **A call opens to what it printed** — T3 Code's `WorkLogDetails`: 28pt in past the icon
+  (`ms-7`), scrollable to 256pt (`max-h-64`), in the code face at 11pt / 16.5pt
+  (`text-2xs leading-relaxed`) in `--secondary-label`. A group's calls open the same way
+  once the group is open.
+- **Thinking is a line too.** While Pi thinks, the work-log line says what it is thinking
+  about — the first heading or sentence of the thought, markdown stripped, T3 Code's
+  `liveThoughtLine` — or the word "Thinking" before there is anything to say. Afterwards
+  the thought is a row of its own before what it said, "Thought" or "Thought (×N)"
+  (`summarizeToolGroup` of a group that is all reasoning), opened to what the model wrote.
+  T3 Code renders that as markdown; nexo shows it as text, as it shows every prose row.
 - **What a tool printed is not a row.** Pi's `toolResult` messages carry the outcome of a
-  call — whether it failed — and nothing else; their text stays out of the transcript, and
-  a call whose result has not come back is still running.
+  call — whether it failed, and what it printed — and nothing else; their text stays out of
+  the transcript until a call is opened. A row keeps the first 2000 characters of a tool's
+  output and the first 4000 of a thought, and the output is not written to disk: it is the
+  bulk of a transcript's bytes, it is only read when a row is opened, and Pi hands it back
+  in the `toolResult` message when the thread is opened again.
+- **A row of a run that is still going shimmers**, as T3 Code's `live-activity-focus`
+  does: the same line again in the full-strength foreground, masked to a band 4.5rem wide,
+  swept across the muted line in 2.2s. The band rides a copy of the line that is moved
+  aside and moved back by the same amount, so the bright text stays exactly over the muted
+  one. A row that leaves the screen stops its sweep.
 
 What the rows still cannot show is waiting on data, not layout: attachments and media,
 agent and automation attribution, and the per-message status badge
-(`projectedItem.item.status`). T3 Code also opens a call to its output and shimmers the
-row it is still inside; nexo has neither yet.
+(`projectedItem.item.status`). T3 Code's remaining row kinds are all the same story —
+`turn-fold` and `attempt-fold` group work it deferred to another run, `context-compaction`
+and `worktree-setup` mark things nexo's Pi RPC does not report, and `event`,
+`proposed-plan`, `html-render` and `mcp-app` carry payloads nexo does not have. There is
+no divider between runs to copy: the one hairline in T3 Code's timeline is the working
+row's, and nexo draws it.
 
 ## Message content
 
@@ -298,6 +317,7 @@ terminal drawer and the right panel have no Nexo feature behind them yet, so the
 render disabled. The thread details card is the same story in miniature: the rows it
 shows are complete for the data Nexo has, and the ones it leaves out are listed under
 *Thread details: rows waiting on data*. In the transcript, our own turn, the assistant's,
-the working row and the tool calls' work rows are aligned; what it does not have yet is
-T3 Code's thinking rows kept from history, its turn folds and the dividers it puts between
-runs.
+the working row, the tool calls' work rows (opened to what a call printed), the thinking
+rows and the shimmer over a live row are aligned. What is left is blocked on data, not on
+layout: attachments and media, attribution, the per-message status badge, and T3 Code's
+rows for work it deferred to another run.

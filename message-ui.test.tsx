@@ -125,6 +125,53 @@ test(
 );
 
 test(
+  "what it thinks is a line, while it thinks and afterwards",
+  async () => {
+    const app = await launch();
+    await app.type(
+      "id:composer-input",
+      "Think it through before acting: which one file tells you how many tests this repository has? Read it, then answer with the number.",
+    );
+    await app.keyboard.press("enter");
+    /* While it thinks, the line says what it is thinking about. */
+    await app.waitFor("id:thinking-row", { timeout: 60000 });
+    await app.screenshot("shots/msg-15-thinking-live.png");
+
+    await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 120000 });
+    await app.wait(400);
+    /* Afterwards the thought is a row of its own, before what it said. */
+    expect(app.shows("text:Thought")).toBe(true);
+    const before = new Set(app.texts());
+    await app.press("label:Thought >> nth=0");
+    await app.wait(400);
+    expect(app.texts().some((text) => !before.has(text))).toBe(true);
+    await app.screenshot("shots/msg-16-thinking-open.png");
+  },
+  180_000,
+);
+
+test(
+  "a call opens to what it printed",
+  async () => {
+    const app = await launch();
+    await app.type("id:composer-input", "Run exactly this one shell command, then say nothing at all: `ls`.");
+    await app.keyboard.press("enter");
+    await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 120000 });
+    await app.wait(400);
+    /* Closed, the transcript is the call, not its output. */
+    expect(app.texts().some((text) => text.includes("AGENTS.md"))).toBe(false);
+    await app.press("label:ls");
+    await app.wait(400);
+    expect(app.texts().some((text) => text.includes("AGENTS.md"))).toBe(true);
+    await app.screenshot("shots/msg-14-call-output.png");
+    await app.press("label:ls");
+    await app.wait(400);
+    expect(app.texts().some((text) => text.includes("AGENTS.md"))).toBe(false);
+  },
+  120_000,
+);
+
+test(
   "a group of calls says what the run did, and opens to them",
   async () => {
     const app = await launch();

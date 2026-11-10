@@ -73,6 +73,9 @@ export type WorkCall = {
   label: string;
   failed: boolean;
   running: boolean;
+  /** What the tool printed, when it has printed something: what T3 Code's
+   * `WorkLogDetails` opens to. */
+  output?: string;
 };
 
 /** A message's tool calls: one row when there is one call, one summary row for a
@@ -86,10 +89,46 @@ export type WorkRow = {
   /** The action the row's icon stands for. */
   action: ToolAction;
   live: boolean;
+  /** The row above was a work row too, so there is no gap between them
+   * (T3 Code's `WorkLogBlock continues`). */
+  continuesWorkLog: boolean;
 };
 
-/** What the transcript list holds: a turn, or the tool calls one asked for. */
-export type TranscriptRow = TimelineRow | WorkRow;
+/** What a message's thinking blocks add to the transcript: one line, opened to
+ * what the model wrote (T3 Code's reasoning entries in the work log). */
+export type ThoughtRow = {
+  kind: "thought";
+  id: string;
+  at: number | null;
+  texts: string[];
+  continuesWorkLog: boolean;
+};
+
+/** What the transcript list holds: a turn, the tool calls one asked for, or what
+ * it thought first. */
+export type TranscriptRow = TimelineRow | WorkRow | ThoughtRow;
+
+/** T3 Code's `summarizeToolGroup` for a group that is all reasoning. */
+export function thoughtLabel(count: number): string {
+  return count === 1 ? "Thought" : `Thought (×${count})`;
+}
+
+/** The live thinking line: T3 Code's `liveThoughtLine` — the first heading, or
+ * the first sentence, of what the model has thought so far, with the markdown
+ * stripped. */
+export function liveThoughtLine(markdown: string): string {
+  const heading = /^\s*\*\*([^*\r\n]+)\*\*[ \t]*\r?(?:\n|$)/.exec(markdown)?.[1];
+  const text = (heading ?? markdown)
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+/gm, "")
+    .replace(/`+|\*\*|~~/g, "")
+    .replace(/(^|[^\w*])[*_]([^*_\n]+)[*_](?![\w*])/g, "$1$2")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (heading !== undefined) return text;
+  const end = /[.?!]["'”’)]?(?=\s)/.exec(text);
+  return end ? text.slice(0, end.index + end[0].length) : text;
+}
 
 /** Pi's tool name to the kind of thing it is. */
 export function toolAction(name: string): ToolAction {
@@ -140,13 +179,7 @@ export function workCallLabel(name: string, action: ToolAction, args: Record<str
 }
 
 /** One call, from what Pi reported of it. */
-export function workCall(call: {
-  id: string;
-  name: string;
-  args: Record<string, unknown> | null;
-  failed: boolean;
-  running: boolean;
-}): WorkCall {
+export function workCall(call: ToolCallLike): WorkCall {
   const action = toolAction(call.name);
   return {
     id: call.id,
@@ -154,6 +187,7 @@ export function workCall(call: {
     label: workCallLabel(call.name, action, call.args),
     failed: call.failed,
     running: call.running,
+    ...(call.output ? { output: call.output } : {}),
   };
 }
 
@@ -226,6 +260,7 @@ export function workRow(messageId: string, calls: readonly ToolCallLike[], live:
     summary: mapped.length === 1 && mapped[0]!.action !== "edit" ? mapped[0]!.label : summary,
     action,
     live,
+    continuesWorkLog: false,
   };
 }
 
@@ -237,22 +272,38 @@ export type ToolCallLike = {
   args: Record<string, unknown> | null;
   failed: boolean;
   running: boolean;
+  output?: string;
 };
 
 /** The rows on screen: the thread's stored messages, then the live reply when Pi
  * is still writing one. */
 export function timelineRows(
-  messages: readonly (ChatMessage & { calls?: readonly ToolCallLike[] })[],
+  messages: readonly (ChatMessage & { calls?: readonly ToolCallLike[]; thoughts?: readonly string[] })[],
   liveText: string,
+  /** Calls the run is still inside: the live work row shows them, so the message
+   * that asked for them must not show them as well. */
+  liveCallIds?: ReadonlySet<string>,
 ): TranscriptRow[] {
   const rows: TranscriptRow[] = [];
   for (const message of messages) {
-    const calls = message.calls ?? [];
+    const asked = message.calls ?? [];
+    const calls = asked.filter((call) => !liveCallIds?.has(call.id));
+    const thoughts = message.thoughts ?? [];
+    if (thoughts.length > 0) {
+      rows.push({
+        kind: "thought",
+        id: `thought:${message.id}`,
+        at: message.at,
+        texts: [...thoughts],
+        continuesWorkLog: false,
+      });
+    }
     /* A message that only asked for tools is its work row: T3 Code has no prose
      * row for a tool call, and "(empty response)" is for a reply that said
-     * nothing at all. */
-    if (message.text === "" && message.role === "assistant" && calls.length > 0) {
-      rows.push(workRow(message.id, calls, false));
+     * nothing at all. When every call it asked for is still running, the live row
+     * is that row and this message has none of its own. */
+    if (message.text === "" && message.role === "assistant" && asked.length > 0) {
+      if (calls.length > 0) rows.push(workRow(message.id, calls, false));
       continue;
     }
     rows.push({
@@ -273,12 +324,17 @@ export function timelineRows(
   if (liveText !== "") rows.push(liveTimelineRow(liveText));
 
   /* T3 Code groups only the user's own turns; every user row here is one. A tool
-   * row between two turns is not a turn, so it is skipped when looking for a
-   * neighbour. */
+   * or thinking row between two turns is not a turn, so it is skipped when
+   * looking for a neighbour. */
   const roleOf = (row: TranscriptRow | undefined): "user" | "assistant" | null =>
-    row === undefined || row.kind === "work" ? null : row.role;
+    row === undefined || row.kind !== "message" ? null : row.role;
   return rows.map((row, index) => {
-    if (row.kind !== "message" || row.role !== "user") return row;
+    /* Work rows sit flush against each other and against a thinking row
+     * (T3 Code's `WorkLogBlock continues`). */
+    if (row.kind !== "message") {
+      return isWorkLogRow(rows[index - 1]) ? { ...row, continuesWorkLog: true } : row;
+    }
+    if (row.role !== "user") return row;
     const previous = rows[index - 1];
     const groupedWithPrevious = roleOf(previous) === "user";
     const groupedWithNext = roleOf(rows[index + 1]) === "user";
@@ -290,6 +346,11 @@ export function timelineRows(
       continuesSteer: groupedWithPrevious && isSteer(row.intent) && isSteer(previous.intent),
     };
   });
+}
+
+/** A row of the work log: a tool call, a group of them, or a thought. */
+export function isWorkLogRow(row: TranscriptRow | undefined): boolean {
+  return row !== undefined && row.kind !== "message";
 }
 
 /** T3 Code's `MAX_COLLAPSED_USER_MESSAGE_LINES` and `..._LENGTH`: a prompt longer

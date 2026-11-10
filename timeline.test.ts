@@ -10,6 +10,8 @@ import {
   workCall,
   workCallLabel,
   workGroupSummary,
+  liveThoughtLine,
+  thoughtLabel,
   workRow,
 } from "./src/timeline";
 import type { WorkCall } from "./src/timeline";
@@ -246,5 +248,63 @@ describe("the tool rows", () => {
       "",
     );
     expect(rows.map((row) => row.kind)).toEqual(["work"]);
+  });
+});
+
+describe("the thinking rows", () => {
+  test("what it thought is a line of its own, before what it said", () => {
+    const rows = timelineRows([{ ...assistant("a1", "Two files."), thoughts: ["First the tests."] }], "");
+    expect(rows.map((row) => row.kind)).toEqual(["thought", "message"]);
+    expect(rows[0]).toMatchObject({ id: "thought:a1", texts: ["First the tests."] });
+  });
+
+  test("one thought says so; several are counted (T3 Code's words)", () => {
+    expect(thoughtLabel(1)).toBe("Thought");
+    expect(thoughtLabel(3)).toBe("Thought (\u00d73)");
+  });
+
+  test("the live line is the first sentence of the thought, without its markdown", () => {
+    expect(liveThoughtLine("**Plan**\nRead the tests first. Then fix them.")).toBe("Plan");
+    expect(liveThoughtLine("I should `read` the tests first. Then fix them.")).toBe(
+      "I should read the tests first.",
+    );
+    expect(liveThoughtLine("still going")).toBe("still going");
+  });
+});
+
+describe("the live run", () => {
+  test("a call the run is still inside is shown once, by the live row", () => {
+    const message = {
+      ...assistant("a1", ""),
+      calls: [
+        { id: "c1", name: "bash", args: { command: "ls" }, failed: false, running: false },
+        { id: "c2", name: "bash", args: { command: "pwd" }, failed: false, running: true },
+      ],
+    };
+    const settled = timelineRows([message], "");
+    expect((settled[0] as { calls: unknown[] }).calls).toHaveLength(2);
+
+    const rows = timelineRows([message], "", new Set(["c2"]));
+    expect(rows).toHaveLength(1);
+    expect((rows[0] as { calls: WorkCall[] }).calls.map((call) => call.id)).toEqual(["c1"]);
+
+    /* Every call still running: the message has no row of its own yet. */
+    expect(timelineRows([message], "", new Set(["c1", "c2"]))).toEqual([]);
+  });
+
+  test("work rows sit flush against each other, and apart from a turn", () => {
+    const rows = timelineRows(
+      [{ ...assistant("a1", ""), thoughts: ["Thinking."], calls: [{ id: "c1", name: "bash", args: null, failed: false, running: false }] }],
+      "",
+    );
+    expect(rows.map((row) => ("continuesWorkLog" in row ? row.continuesWorkLog : null))).toEqual([
+      false,
+      true,
+    ]);
+    const apart = timelineRows([user("u1", "go"), { ...assistant("a1", ""), calls: [{ id: "c1", name: "bash", args: null, failed: false, running: false }] }], "");
+    expect(apart.map((row) => ("continuesWorkLog" in row ? row.continuesWorkLog : null))).toEqual([
+      null,
+      false,
+    ]);
   });
 });

@@ -44,6 +44,9 @@ export type ChatMessage = {
    * are part of the message, not separate rows: their results only say how each
    * one ended. */
   calls?: ToolCallRow[];
+  /** What the model thought before it said this, clipped to `THOUGHT_CHARS`.
+   * Pi keeps it in the message, so it survives a reload. */
+  thoughts?: string[];
 };
 
 /** One tool call, as the transcript shows it. `name` and `args` come from the
@@ -57,6 +60,10 @@ export type ToolCallRow = {
   at: number | null;
   failed: boolean;
   running: boolean;
+  /** What the tool printed, clipped to `OUTPUT_CHARS`. Kept in memory only: Pi
+   * hands the same text back in the `toolResult` message when the thread is read
+   * again, so it is not worth writing to disk. */
+  output?: string;
 };
 
 /** One sidebar row: everything the list needs, nothing the detail needs. */
@@ -102,7 +109,8 @@ type Snapshot = {
   records: Record<string, ThreadRecord>;
 };
 
-const SNAPSHOT_KEY = "nexo.threads.snapshot.v1";
+/** Exported for the test that checks what does and does not reach disk. */
+export const SNAPSHOT_KEY = "nexo.threads.snapshot.v1";
 const LOG_KEY = "nexo.threads.log.v1";
 const SNAPSHOT_VERSION = 1;
 const LOG_CAP = 400;
@@ -260,7 +268,12 @@ export function setMessages(id: string, messages: ChatMessage[]): void {
 
 /** Marks a tool call finished on the message that asked for it: Pi's result can
  * reach the client after that message was recorded. */
-export function finishCall(id: string, callId: string, failed: boolean): void {
+export function finishCall(
+  id: string,
+  callId: string,
+  failed: boolean,
+  output?: string,
+): void {
   const current = records()[id];
   if (!current) return;
   let touched = false;
@@ -270,7 +283,14 @@ export function finishCall(id: string, callId: string, failed: boolean): void {
     return {
       ...message,
       calls: message.calls!.map((call) =>
-        call.id === callId ? { ...call, running: false, failed } : call,
+        call.id === callId
+          ? {
+              ...call,
+              running: false,
+              failed,
+              ...(output ? { output: clip(output, OUTPUT_CHARS) } : {}),
+            }
+          : call,
       ),
     };
   });
@@ -438,6 +458,8 @@ export function applyAutoSettle(nowMs: number, days = AUTO_SETTLE_AFTER_DAYS): n
 export type MessageContent = string | Array<{
   type?: string;
   text?: string;
+  /** A thinking block: Pi's `ThinkingContent` (docs/message-types.md). */
+  thinking?: string;
   /** A tool call block: Pi's `ToolCall` (docs/message-types.md). */
   id?: string;
   name?: string;
@@ -464,6 +486,7 @@ type PiEvent = {
   toolCallId?: string;
   args?: unknown;
   isError?: boolean;
+  result?: unknown;
   data?: {
     sessionFile?: string;
     sessionId?: string;
@@ -512,6 +535,42 @@ export function contentCalls(content: MessageContent | undefined): { id: string;
     }));
 }
 
+/** What a model thought before it spoke, in source order. */
+export function contentThoughts(content: MessageContent | undefined): string[] {
+  if (typeof content === "string" || !content) return [];
+  return content
+    .filter((block) => block.type === "thinking" && typeof block.thinking === "string")
+    .map((block) => (block.thinking as string).trim())
+    .filter((text) => text !== "");
+}
+
+/** How much of a tool's output and of a thought a row keeps. Both are only ever
+ * read on demand, one at a time, and Pi can hand either back when the thread is
+ * read again — so a row holds the start of them, not all of them. */
+const OUTPUT_CHARS = 2000;
+const THOUGHT_CHARS = 4000;
+
+function clip(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}\n…`;
+}
+
+/** A tool result as text: Pi's result is `{ content }` of blocks, but a bare
+ * string or an unknown shape can come through an extension's tool. */
+export function resultText(result: unknown): string {
+  if (typeof result === "string") return result;
+  if (Array.isArray(result)) return result.map(resultText).join("");
+  if (result && typeof result === "object") {
+    const content = (result as { content?: unknown }).content;
+    if (content !== undefined) return contentText(content as MessageContent);
+    try {
+      return JSON.stringify(result) ?? "";
+    } catch {
+      return "";
+    }
+  }
+  return result === undefined || result === null ? "" : String(result);
+}
+
 function messageText(event: PiEvent): string {
   return contentText(event.message?.content);
 }
@@ -537,27 +596,36 @@ export function applyEvent(seq: number, raw: Record<string, unknown>): void {
     const id = activeId();
     const stored = event.data?.messages ?? [];
     /* A tool call's own outcome lives in the `toolResult` message that answers it,
-     * which is not a row of the transcript — it only says how the call ended. */
-    const failedByCall = new Map<string, boolean>();
+     * which is not a row of the transcript — it only says how the call ended and
+     * what it printed. */
+    const resultByCall = new Map<string, { failed: boolean; output: string }>();
     for (const message of stored) {
       if (message.role === "toolResult" && typeof message.toolCallId === "string") {
-        failedByCall.set(message.toolCallId, message.isError === true);
+        resultByCall.set(message.toolCallId, {
+          failed: message.isError === true,
+          output: clip(contentText(message.content), OUTPUT_CHARS),
+        });
       }
     }
     const mapped = stored
       .filter((message) => message.role === "user" || message.role === "assistant")
       .map((message, index) => {
         const at = typeof message.timestamp === "number" ? message.timestamp : null;
-        const calls = contentCalls(message.content).map((call) => ({
-          id: call.id,
-          name: call.name,
-          args: call.args,
-          at,
-          failed: failedByCall.get(call.id) === true,
-          /* No `toolResult` for it yet: the run is still inside it, or Pi ended
-           * before one was written. */
-          running: !failedByCall.has(call.id),
-        }));
+        const calls = contentCalls(message.content).map((call) => {
+          const result = resultByCall.get(call.id);
+          return {
+            id: call.id,
+            name: call.name,
+            args: call.args,
+            at,
+            failed: result?.failed === true,
+            /* No `toolResult` for it yet: the run is still inside it, or Pi ended
+             * before one was written. */
+            running: !resultByCall.has(call.id),
+            ...(result && result.output !== "" ? { output: result.output } : {}),
+          };
+        });
+        const thoughts = contentThoughts(message.content).map((text) => clip(text, THOUGHT_CHARS));
         return {
           id: `${id ?? "thread"}-${index}`,
           role: message.role as "user" | "assistant",
@@ -566,6 +634,7 @@ export function applyEvent(seq: number, raw: Record<string, unknown>): void {
            * sends without one simply shows no timestamp. */
           at,
           ...(calls.length > 0 ? { calls } : {}),
+          ...(thoughts.length > 0 ? { thoughts } : {}),
         };
       })
       /* A message that asked for tools is a row even when it said nothing. */
@@ -695,20 +764,23 @@ export function recordAssistantMessage(
   text: string,
   at?: number,
   calls?: ToolCallRow[],
+  thoughts?: string[],
 ): void {
-  if (text === "" && (calls?.length ?? 0) === 0) return;
+  if (text === "" && (calls?.length ?? 0) === 0 && (thoughts?.length ?? 0) === 0) return;
   pushMessage(id, {
     id: `assistant-${Date.now()}-${messageSeq++}`,
     role: "assistant",
     text,
     at: at ?? Date.now(),
     ...(calls && calls.length > 0 ? { calls } : {}),
+    ...(thoughts && thoughts.length > 0
+      ? { thoughts: thoughts.map((thought) => clip(thought, THOUGHT_CHARS)) }
+      : {}),
   });
 }
 
 /** Keeps a message id unique when two land in the same millisecond. */
 let messageSeq = 0;
-
 /* --------------------------------------------------------------------------
  * Durability: log first, snapshot behind it.
  * ------------------------------------------------------------------------ */
@@ -736,7 +808,10 @@ export async function saveSnapshot(): Promise<void> {
     savedAt: nowIso(),
     activeId: activeId(),
     order: order(),
-    records: records(),
+    /* What a tool printed stays out of the snapshot: it is the bulk of a
+     * transcript's bytes, it is only read when a row is opened, and Pi hands it
+     * back in the `toolResult` message when the thread is opened again. */
+    records: withoutToolOutput(records()),
   };
   try {
     await Storage.setItem(SNAPSHOT_KEY, JSON.stringify(snapshot));
@@ -839,6 +914,26 @@ export function ingest(epoch: string, event: Record<string, unknown>): number {
   scheduleLog();
   scheduleSnapshot();
   return seq;
+}
+
+/** Drops what the tools printed from a copy of the records, for disk. */
+function withoutToolOutput(all: Record<string, ThreadRecord>): Record<string, ThreadRecord> {
+  return Object.fromEntries(
+    Object.entries(all).map(([id, record]) => [
+      id,
+      {
+        ...record,
+        messages: record.messages.map((message) =>
+          message.calls
+            ? {
+                ...message,
+                calls: message.calls.map(({ output: _output, ...call }) => call),
+              }
+            : message,
+        ),
+      },
+    ]),
+  );
 }
 
 /** The snapshot's own cursor: what the projection already contains. */

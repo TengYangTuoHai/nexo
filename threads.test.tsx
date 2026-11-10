@@ -202,6 +202,15 @@ test("a message keeps the tools it called, and how they ended", () => {
           isError: false,
           timestamp: 3,
         },
+        /* What the model thought is part of the message that said this. */
+        {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: " Read the tests first. " },
+            { type: "text", text: "Reading." },
+          ],
+          timestamp: 5,
+        },
         {
           role: "toolResult",
           toolCallId: "c2",
@@ -214,20 +223,49 @@ test("a message keeps the tools it called, and how they ended", () => {
     },
   });
   const messages = messagesOf(id);
-  /* The results are not rows of their own; they only say how the calls ended. */
-  expect(messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+  /* The results are not rows of their own; they only say how the calls ended and
+   * what they printed. */
+  expect(messages.map((message) => message.role)).toEqual(["user", "assistant", "assistant"]);
   expect(messages[1].calls?.map((call) => [call.name, call.failed, call.running])).toEqual([
     ["bash", false, false],
     ["read", true, false],
   ]);
+  expect(messages[1].calls?.[0].output).toBe("App.tsx");
+  expect(messages[2].thoughts).toEqual(["Read the tests first."]);
 
   /* A call whose result arrives after the message was recorded is marked on it. */
   recordAssistantMessage(id, "Later.", 5, [
     { id: "c9", name: "bash", args: { command: "pwd" }, at: 5, failed: false, running: true },
   ]);
-  finishCall(id, "c9", true);
+  finishCall(id, "c9", true, "/Volumes/T7-1T/dev/code/nexo-nsh");
   const last = messagesOf(id)[messagesOf(id).length - 1];
   expect(last.calls?.map((call) => [call.id, call.running, call.failed])).toEqual([
     ["c9", false, true],
   ]);
+  expect(last.calls?.[0].output).toBe("/Volumes/T7-1T/dev/code/nexo-nsh");
+});
+
+test("what a tool printed is not written to disk", async () => {
+  const id = createThread("nexo");
+  setActiveThread(id);
+  recordAssistantMessage(id, "Ran.", 1, [
+    {
+      id: "c1",
+      name: "bash",
+      args: { command: "ls" },
+      at: 1,
+      failed: false,
+      running: false,
+      output: "App.tsx".repeat(400),
+    },
+  ]);
+  const kept = messagesOf(id)[0].calls?.[0].output;
+  await flushStore();
+  /* Read back what disk holds: the call is there, what it printed is not. Pi
+   * hands that text back when the thread is opened again. */
+  await loadStore();
+  const restored = messagesOf(id)[0].calls?.[0];
+  expect(kept).toContain("App.tsx");
+  expect(restored?.name).toBe("bash");
+  expect(restored?.output).toBeUndefined();
 });
