@@ -863,6 +863,97 @@ fn a_restarted_daemon_answers_readiness_and_keeps_the_store() {
     let _ = std::fs::remove_dir_all(&state_dir);
 }
 
+/* ------------------------------------------------------------ Pi program ---- */
+
+#[test]
+fn a_pi_program_set_in_the_settings_survives_a_restart_and_beats_the_flag() {
+    // The setting is the user's, not the launcher's. A daemon started by a double
+    // click, a script, or a test passes no flag at all, and one that does pass
+    // `--pi-binary` must not silently undo what the settings panel says.
+    let harness = Harness::new("piprogram-restart");
+    let alt = harness
+        .scratch
+        .write("pi-alt", "#!/bin/sh\nexit 0\n")
+        .to_string_lossy()
+        .into_owned();
+    let mut client = harness.client();
+    let set = request(
+        &mut client,
+        "c-set",
+        Method::EnvironmentSetPiProgram,
+        json!({ "program": alt }),
+    );
+    assert!(set.ok, "{set:?}");
+    assert_eq!(set.data.as_ref().expect("data")["resolved"], json!(alt));
+    drop(client);
+
+    let (daemon, state_dir) = harness.release_scratch();
+    daemon.shutdown();
+
+    // The successor is started with no flag at all: the row is the only source it
+    // has, and it has to be enough.
+    let mut config = Config::new(&state_dir);
+    config.probe_login_shell = false;
+    let restarted = serve::start(config).expect("restart");
+    assert_eq!(
+        restarted.store.pi_program().expect("store").as_deref(),
+        Some(alt.as_str()),
+        "the setting outlived the daemon that wrote it"
+    );
+    assert_eq!(
+        restarted.service.environment().configured_pi(),
+        Some(alt.as_str()),
+        "and the runtime manager started from it"
+    );
+    restarted.shutdown();
+    let _ = std::fs::remove_dir_all(&state_dir);
+}
+
+#[test]
+fn a_launch_flag_seeds_the_setting_only_when_nothing_is_set_yet() {
+    // The flag is how a first run names a Pi, so it has to reach the row — and it
+    // must not overwrite one. Both halves matter: a flag that never seeded would
+    // be forgotten on the next start, and a flag that always won would let a
+    // launcher undo the user's choice.
+    let harness = Harness::new("piprogram-seed");
+    let seeded = fake_pi_path(harness.state_dir());
+    assert_eq!(
+        harness.store().pi_program().expect("store").as_deref(),
+        Some(seeded.as_str()),
+        "the flag this daemon was started with became the setting"
+    );
+
+    let alt = harness
+        .scratch
+        .write("pi-alt", "#!/bin/sh\nexit 0\n")
+        .to_string_lossy()
+        .into_owned();
+    let mut client = harness.client();
+    let set = request(
+        &mut client,
+        "c-set",
+        Method::EnvironmentSetPiProgram,
+        json!({ "program": alt }),
+    );
+    assert!(set.ok, "{set:?}");
+    drop(client);
+
+    let (daemon, state_dir) = harness.release_scratch();
+    daemon.shutdown();
+
+    let mut config = Config::new(&state_dir);
+    config.pi_binary = Some(seeded.clone());
+    config.probe_login_shell = false;
+    let restarted = serve::start(config).expect("restart");
+    assert_eq!(
+        restarted.store.pi_program().expect("store").as_deref(),
+        Some(alt.as_str()),
+        "a launch flag overwrote a setting the user made"
+    );
+    restarted.shutdown();
+    let _ = std::fs::remove_dir_all(&state_dir);
+}
+
 /* ------------------------------------------------------------- auto-settle ---- */
 
 #[test]

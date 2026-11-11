@@ -78,6 +78,7 @@ fn parse(dir: &Path, name: &str) {
         "worktree-setup-running" => check::<entities::WorktreeSetup>(value),
         "thread-shell" | "thread-shell-worktree" => check::<entities::ThreadShell>(value),
         "project" => check::<entities::Project>(value),
+        "pi-program-named" | "pi-program-searched" => check::<entities::PiProgram>(value),
         "transcript-page" | "transcript-page-empty" | "transcript-page-truncated" => {
             check::<TranscriptPage>(value)
         }
@@ -190,6 +191,9 @@ fn every_invalid_fixture_is_refused() {
             }
             "runtime-dialog-unknown-kind" => {
                 serde_json::from_value::<entities::Runtime>(value).is_err()
+            }
+            "pi-program-unknown-path-source" => {
+                serde_json::from_value::<entities::PiProgram>(value).is_err()
             }
             other => panic!("no type is mapped for the invalid fixture {other}"),
         };

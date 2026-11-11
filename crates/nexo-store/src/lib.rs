@@ -273,4 +273,18 @@ impl Store {
         self.worker
             .call(move |conn| read::read_project(conn, &project_id))
     }
+
+    /// Names (or clears) the Pi program the daemon starts.
+    pub fn set_pi_program(&self, program: Option<&str>) -> Result<(), StoreError> {
+        let program = program.map(str::to_owned);
+        self.worker.call(move |conn| {
+            rows::write_setting(conn, rows::PI_PROGRAM_KEY, program.as_deref())
+        })
+    }
+
+    /// The Pi program the user named, or `None` when the setting is empty.
+    pub fn pi_program(&self) -> Result<Option<String>, StoreError> {
+        self.worker
+            .call(|conn| read::setting(conn, rows::PI_PROGRAM_KEY))
+    }
 }

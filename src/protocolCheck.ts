@@ -62,6 +62,8 @@ import type {
   SetupStage,
   SetupStageStatus,
   WorktreeSetup,
+  PathSource,
+  PiProgram,
 } from "./protocol";
 
 /** The method table, as the wire spells it. Kept here so a decode can refuse a
@@ -104,6 +106,8 @@ export const METHODS: readonly Method[] = [
   "subscribe.cancel",
   "environment.info",
   "environment.ping",
+  "environment.piProgram",
+  "environment.setPiProgram",
 ];
 
 /** The largest integer JavaScript represents exactly; a sequence past it is a
@@ -286,6 +290,7 @@ const SETUP_STAGE_STATUSES = [
   "failed",
 ] as const;
 const RECEIPT_STATES = ["dispatched", "unknown", "completed", "failed"] as const;
+const PATH_SOURCES = ["inherited", "loginShell"] as const;
 const RESYNC_REASONS = ["cursorTooOld", "gapTooWide", "replayTooLarge", "storeReplaced"] as const;
 const RETRIES = ["never", "sameCommand", "newCommand"] as const;
 
@@ -326,6 +331,33 @@ export function checkProject(value: unknown, path = "value"): Project {
     path: requiredString(object, "path", path),
     label: requiredString(object, "label", path),
   };
+}
+
+/** Where the PATH the daemon searches came from. */
+export function checkPathSource(value: unknown, path = "pathSource"): PathSource {
+  return enumValue(value, PATH_SOURCES, path);
+}
+
+/** Which Pi the daemon would start.
+ *
+ * `resolved` and `problem` are checked as a pair: a value that names a program
+ * and also explains why there is none is a daemon contradicting itself, and the
+ * settings panel would have to guess which half to draw. */
+export function checkPiProgram(value: unknown, path = "value"): PiProgram {
+  const object = record(value, path);
+  const program = {
+    configured: optionalString(object, "configured", path),
+    resolved: optionalString(object, "resolved", path),
+    problem: optionalString(object, "problem", path),
+    pathSource: checkPathSource(field(object, "pathSource", path), `${path}.pathSource`),
+  };
+  if (program.resolved === null && program.problem === null) {
+    fail(path, "a reason why there is no Pi program to start");
+  }
+  if (program.resolved !== null && program.problem !== null) {
+    fail(path, "not both a Pi program to start and a reason there is none");
+  }
+  return program;
 }
 
 function checkRun(value: unknown, path: string): Run {

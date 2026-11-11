@@ -176,6 +176,8 @@ pub fn typescript_types() -> String {
         // identities and entities
         decl::<entities::Project>(),
         decl::<entities::StoreInfo>(),
+        decl::<entities::PiProgram>(),
+        decl::<entities::PathSource>(),
         decl::<entities::Model>(),
         decl::<entities::ModelChoice>(),
         decl::<entities::RunStatus>(),

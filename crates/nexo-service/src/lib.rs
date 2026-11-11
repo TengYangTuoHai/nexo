@@ -21,9 +21,9 @@ pub mod error;
 use nexo_core::bridge::{Record, REQUEST_TIMEOUT};
 use nexo_core::projection::Projector;
 use nexo_core::runtime::{RuntimeHandle, RuntimeError, RuntimeManager, RuntimeSpec};
-use nexo_proto::entities::{IdCounters, ThreadShell};
+use nexo_proto::entities::{IdCounters, PiProgram, ThreadShell};
 use nexo_proto::envelope::{Request, Response};
-use nexo_store::{Append, Store, StoreOptions};
+use nexo_store::{Append, Store, StoreError, StoreOptions};
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
@@ -321,6 +321,39 @@ impl Service {
             .lock()
             .expect("runtimes lock")
             .set_environment(environment);
+    }
+
+    /// Which Pi the daemon would start for a new thread, and why if it cannot.
+    ///
+    /// The two halves come from different owners on purpose. `configured` is the
+    /// setting, and the store owns it — it has to outlive this process. `resolved`
+    /// is what the runtime manager would exec, because that is the state a spawn
+    /// actually reads. Resolving them separately is what keeps the answer honest:
+    /// a value that named a program the daemon would not exec would send a user
+    /// editing the wrong setting. The daemon keeps the two in step — it seeds the
+    /// row at startup and `environment.setPiProgram` writes both — so a client
+    /// that sees them disagree is looking at a bug worth reporting.
+    ///
+    /// Resolving is cheap (a few `stat` calls) and happens only when a client asks,
+    /// never in a render path.
+    pub fn pi_program(&self) -> Result<PiProgram, StoreError> {
+        let configured = self.store.pi_program()?;
+        let environment = self.environment();
+        let resolved = environment.resolve_pi();
+        Ok(match resolved {
+            Ok(launch) => PiProgram {
+                configured,
+                resolved: Some(launch.program.to_string_lossy().into_owned()),
+                problem: None,
+                path_source: launch.path_source,
+            },
+            Err(reason) => PiProgram {
+                configured,
+                resolved: None,
+                problem: Some(reason.to_string()),
+                path_source: environment.path_source(),
+            },
+        })
     }
 
     /// Stops every Pi process. Called on the way out, so a daemon that is

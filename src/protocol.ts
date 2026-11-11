@@ -29,6 +29,34 @@ export type StoreInfo = {
   newestSeq: Seq,
 };
 
+export type PiProgram = {
+  /**
+   * The path the user named. Null means "find `pi` on the PATH", which is the
+   * same as having no setting at all.
+   */
+  configured: string | null,
+  /**
+   * The program the daemon would exec for a new thread right now, or null when
+   * there is none to exec. `problem` says which case it is.
+   */
+  resolved: string | null,
+  /**
+   * Why there is no Pi to start, in words a user can act on — "no pi program
+   * was found on the PATH", "the program you set is not an executable file".
+   * Null when `resolved` names something.
+   */
+  problem: string | null,
+  /**
+   * Where the PATH the daemon searches came from. A login-shell answer and the
+   * daemon's own environment are different claims about how much has been
+   * checked, and a person fixing a missing Pi needs to know which they have.
+   */
+  pathSource: PathSource,
+};
+
+export type PathSource = "inherited"
+  | "loginShell";
+
 export type Model = {
   provider: string,
   id: string,
@@ -743,7 +771,9 @@ export type Method =
   | "subscribe.thread"
   | "subscribe.cancel"
   | "environment.info"
-  | "environment.ping";
+  | "environment.ping"
+  | "environment.piProgram"
+  | "environment.setPiProgram";
 
 /** The project a thread belongs to when nobody named one. Both sides read
  * this: it decides which project a row is grouped under, so it cannot be a

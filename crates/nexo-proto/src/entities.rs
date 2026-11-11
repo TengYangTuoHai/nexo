@@ -492,6 +492,45 @@ pub struct StoreInfo {
     pub newest_seq: Seq,
 }
 
+/// Which Pi program the daemon starts, and what it would actually exec.
+///
+/// The setting belongs to the daemon, not to a window: two windows that disagreed
+/// about the binary would start two different builds of Pi and neither would know.
+/// So a client reads and writes this row rather than keeping its own copy, and the
+/// answer carries the *resolved* program too — a named path and the `pi` found on
+/// the PATH are different facts, and the settings UI has to be able to show which
+/// one is in force.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PiProgram {
+    /// The path the user named. Null means "find `pi` on the PATH", which is the
+    /// same as having no setting at all.
+    pub configured: Option<String>,
+    /// The program the daemon would exec for a new thread right now, or null when
+    /// there is none to exec. `problem` says which case it is.
+    pub resolved: Option<String>,
+    /// Why there is no Pi to start, in words a user can act on — "no pi program
+    /// was found on the PATH", "the program you set is not an executable file".
+    /// Null when `resolved` names something.
+    pub problem: Option<String>,
+    /// Where the PATH the daemon searches came from. A login-shell answer and the
+    /// daemon's own environment are different claims about how much has been
+    /// checked, and a person fixing a missing Pi needs to know which they have.
+    pub path_source: PathSource,
+}
+
+/// How the daemon came to know the PATH it hands to Pi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PathSource {
+    /// The daemon's own environment, plus any configured additions. What a
+    /// double-clicked app has before anything has been probed.
+    Inherited,
+    /// A login shell was asked and answered, so a Pi installed by a version
+    /// manager is reachable.
+    LoginShell,
+}
+
 /// How far a managed worktree has got. The setup runs on its own thread, so this
 /// is the only way a client learns about it: the daemon republishes the **whole**
 /// snapshot at every stage change, the way T3 Code's setup tracker does, so a

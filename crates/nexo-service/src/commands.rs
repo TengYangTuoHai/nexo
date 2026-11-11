@@ -20,7 +20,7 @@ use nexo_proto::seq::Seq;
 use nexo_proto::receipt::Replay;
 use nexo_store::Claim;
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// One prompt a queue rewrite re-sends, with the intent its transcript row should
@@ -196,6 +196,7 @@ impl Service {
             Method::WorkspaceRemoveWorktree => self.workspace_remove_worktree(request),
             Method::WorkspaceAttachWorktree => self.workspace_attach_worktree(request),
             Method::ProjectsRegister => self.projects_register(request),
+            Method::EnvironmentSetPiProgram => self.environment_set_pi_program(request),
             Method::SubscribeShell | Method::SubscribeThread | Method::SubscribeCancel => Err(
                 ServiceError::Unsupported(
                     "a subscription is set up as a frame on the socket, not as a request".to_owned(),
@@ -935,6 +936,44 @@ impl Service {
         Ok(serde_json::to_value(project).expect("a project is JSON"))
     }
 
+    /// Names (or clears) the Pi program the daemon starts.
+    ///
+    /// A path that is not an executable file is refused here rather than
+    /// remembered: a setting that cannot work only surfaces later as "Pi will not
+    /// start", far from the field that caused it. An empty value clears the
+    /// setting, which means "find `pi` on the PATH" — the same as never having set
+    /// it. The interpreter a named `pi` needs is *not* checked here: the login-shell
+    /// PATH probe may not have run yet, and refusing a real program because the
+    /// probe is pending would be the daemon lying about the user's own file.
+    fn environment_set_pi_program(&self, request: &Request) -> Result<Value, ServiceError> {
+        let named = match request.payload.get("program") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_str().ok_or_else(|| {
+                ServiceError::BadRequest("program has to be a path, or null to clear it".to_owned())
+            })?),
+        };
+        let trimmed = named.unwrap_or_default().trim();
+        if !trimmed.is_empty() && !nexo_core::env::is_executable(Path::new(trimmed)) {
+            return Err(ServiceError::BadRequest(format!(
+                "there is no executable file at {trimmed}"
+            )));
+        }
+        let setting = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        self.store.set_pi_program(setting.as_deref())?;
+
+        // The runtime manager's environment is the mirror of that row, not a second
+        // answer: it decides what the *next* process execs, and a setting that only
+        // reached the store would sit unused until the daemon restarted. Processes
+        // already running keep the program they started with — replacing a Pi under
+        // a thread that is mid-turn is not what "change the setting" means.
+        let mut environment = self.environment();
+        environment.set_configured_pi(setting.as_deref());
+        self.set_environment(environment);
+
+        let program = self.pi_program()?;
+        Ok(serde_json::to_value(program).expect("a Pi program is JSON"))
+    }
+
     /* ------------------------------------------------------------- queries ---- */
 
     fn query(&self, request: &Request) -> Result<Value, ServiceError> {
@@ -983,6 +1022,10 @@ impl Service {
                 Ok(serde_json::to_value(info).expect("store info is JSON"))
             }
             Method::EnvironmentPing => Ok(json!({ "atMs": self.now() })),
+            Method::EnvironmentPiProgram => {
+                let program = self.pi_program()?;
+                Ok(serde_json::to_value(program).expect("a Pi program is JSON"))
+            }
             Method::ProjectsList => {
                 let projects = self.store.projects()?;
                 Ok(json!({ "projects": projects }))

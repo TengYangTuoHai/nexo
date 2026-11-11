@@ -31,6 +31,7 @@ import {
   checkThreadPage,
   checkTranscriptPage,
   checkWorktreeSetup,
+  checkPiProgram,
   decodeServerFrame,
   sequence,
 } from "./src/protocolCheck";
@@ -83,6 +84,8 @@ const decoders: Record<string, (value: unknown) => unknown> = {
   "transcript-page-truncated": checkTranscriptPage,
   "thread-page": checkThreadPage,
   project: checkProject,
+  "pi-program-named": checkPiProgram,
+  "pi-program-searched": checkPiProgram,
   "receipt-completed": checkReceipt,
   "receipt-unknown": checkReceipt,
   "event-interrupted": checkThreadEvent,
@@ -129,7 +132,7 @@ describe("the shared fixture batch", () => {
 
   test("the method table is the one the Rust side generated", () => {
     expect([...METHODS]).toEqual(PROTOCOL_METHOD_NAMES);
-    expect(METHODS.length).toBe(37);
+    expect(METHODS.length).toBe(39);
   });
 });
 
@@ -283,6 +286,7 @@ describe("what the decoder refuses", () => {
       "unknown-error-code": checkErrorBody,
       "message-without-content": checkMessage,
       "runtime-dialog-unknown-kind": checkRuntime,
+      "pi-program-unknown-path-source": checkPiProgram,
     };
     for (const [name, value] of Object.entries(PROTOCOL_BAD_FIXTURES)) {
       const decoder = decodersForBad[name];
@@ -324,6 +328,25 @@ describe("what the decoder refuses", () => {
     );
     expect(failure?.code).toBe("PROTOCOL_UNKNOWN_KIND");
     expect(failure?.message).toContain("pi.sends");
+  });
+
+  test("a Pi program answer has to say either what runs or why nothing does", () => {
+    const named = checkPiProgram(PROTOCOL_FIXTURES["pi-program-named"]);
+    expect(named.configured).toBe(named.resolved);
+    expect(named.pathSource).toBe("loginShell");
+
+    // No setting and a found `pi` is the common case, and it is not a problem.
+    const searched = checkPiProgram(PROTOCOL_FIXTURES["pi-program-searched"]);
+    expect(searched.configured).toBeNull();
+    expect(searched.problem).toBeNull();
+
+    const silent = JSON.parse(JSON.stringify(PROTOCOL_FIXTURES["pi-program-searched"]));
+    silent.resolved = null;
+    expect(violation(() => checkPiProgram(silent))?.code).toBe("PROTOCOL_BAD_VALUE");
+
+    const contradictory = JSON.parse(JSON.stringify(PROTOCOL_FIXTURES["pi-program-named"]));
+    contradictory.problem = "no pi program was found";
+    expect(violation(() => checkPiProgram(contradictory))?.code).toBe("PROTOCOL_BAD_VALUE");
   });
 
   test("a streaming flag that is not a boolean is refused", () => {

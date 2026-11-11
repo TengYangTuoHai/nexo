@@ -34,6 +34,7 @@
 import type { DaemonClient } from "./daemonClient";
 import { DaemonTimeout } from "./daemonClient";
 import {
+  checkPiProgram,
   checkProject,
   checkThreadShell,
   checkThreadPage,
@@ -42,6 +43,7 @@ import {
 import type {
   JsonValue,
   Method,
+  PiProgram,
   Project,
   Response,
   Retry,
@@ -349,6 +351,28 @@ export class DaemonCommands {
 
   listProjects(): Promise<ProjectsAnswer> {
     return this.call("projects.list", {}, readProjects);
+  }
+
+  /* -------------------------------------------------------- environment ---- */
+
+  /** Which Pi the daemon would start for a new thread.
+   *
+   * Read rather than remembered: the setting is the daemon's, and the answer also
+   * says what it would actually exec and why, if nothing, so the settings panel
+   * shows one truth instead of the path this window happens to have. */
+  piProgram(): Promise<PiProgram> {
+    return this.call("environment.piProgram", {}, (value) => checkPiProgram(value, "answer"));
+  }
+
+  /** Names the Pi program the daemon starts, or clears the setting with null.
+   *
+   * The answer is the same shape as a read, which is what the panel wants: a path
+   * the daemon accepted still has to be resolved, and a resolved path is how the
+   * user learns the setting took effect. */
+  setPiProgram(program: string | null): Promise<PiProgram> {
+    return this.call("environment.setPiProgram", { program }, (value) =>
+      checkPiProgram(value, "answer"),
+    );
   }
 
   /* ---------------------------------------------------------- workspace ---- */

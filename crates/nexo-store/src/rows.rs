@@ -139,6 +139,33 @@ pub fn read_project(row: &Row) -> Result<Project, StoreError> {
     })
 }
 
+/* ---------------------------------------------------------------- settings ---- */
+
+/// The setting key for the Pi program the user named.
+pub const PI_PROGRAM_KEY: &str = "pi_program";
+
+/// Names the Pi program the daemon should start, or clears the setting.
+///
+/// Like `projects`, this is a direct write and not an event: no client reconciles
+/// it by sequence, and it has to outlive the daemon that wrote it. It lives in
+/// `metadata` rather than its own table because it is one string with no rows to
+/// query — a second table for one key would be a place to forget a migration.
+pub fn write_setting(
+    connection: &Connection,
+    key: &str,
+    value: Option<&str>,
+) -> Result<(), StoreError> {
+    match value {
+        Some(value) => connection.execute(
+            "INSERT INTO metadata(key, value) VALUES(?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?,
+        None => connection.execute("DELETE FROM metadata WHERE key = ?1", [key])?,
+    };
+    Ok(())
+}
+
 pub fn write_thread(connection: &Connection, thread: &ThreadShell) -> Result<(), StoreError> {
     // The row names its project, and a thread can be seen before the project was
     // ever described, so the project is created on the way with what is known.

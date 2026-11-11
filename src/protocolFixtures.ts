@@ -1204,6 +1204,18 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "threadId": "t-1",
     "updatedAtMs": 1700000060000
   },
+  "pi-program-named": {
+    "configured": "/Users/dev/.local/bin/pi",
+    "pathSource": "loginShell",
+    "problem": null,
+    "resolved": "/Users/dev/.local/bin/pi"
+  },
+  "pi-program-searched": {
+    "configured": null,
+    "pathSource": "inherited",
+    "problem": null,
+    "resolved": "/opt/homebrew/bin/pi"
+  },
   "event-interrupted": {
     "atMs": 1700000005000,
     "body": {
@@ -1371,6 +1383,13 @@ export const PROTOCOL_BAD_FIXTURES: Record<string, unknown> = {
     "threadId": "t-1",
     "throughSeq": 1
   },
+  // a Pi program answer that claims a PATH the protocol does not name
+  "pi-program-unknown-path-source": {
+    "configured": null,
+    "pathSource": "telepathy",
+    "problem": null,
+    "resolved": "/opt/homebrew/bin/pi"
+  },
 };
 
 /** The method table, as the wire spells it. */
@@ -1412,4 +1431,6 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "subscribe.cancel",
   "environment.info",
   "environment.ping",
+  "environment.piProgram",
+  "environment.setPiProgram",
 ];

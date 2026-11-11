@@ -439,6 +439,31 @@ pub fn event_bridge_error() -> ThreadEvent {
     )
 }
 
+/// The Pi program setting with a path the user named, and a PATH that came from a
+/// login shell — the state a settings panel has to be able to show: what was set,
+/// what would actually run, and how much the daemon has checked.
+pub fn pi_program_named() -> PiProgram {
+    PiProgram {
+        configured: Some("/Users/dev/.local/bin/pi".to_owned()),
+        resolved: Some("/Users/dev/.local/bin/pi".to_owned()),
+        problem: None,
+        path_source: PathSource::LoginShell,
+    }
+}
+
+/// No setting at all: the daemon found `pi` on its own PATH and has not asked a
+/// login shell. `configured` being null and `resolved` naming something is the
+/// common case, and a client that conflated the two would show an empty field for
+/// a working install.
+pub fn pi_program_searched() -> PiProgram {
+    PiProgram {
+        configured: None,
+        resolved: Some("/opt/homebrew/bin/pi".to_owned()),
+        problem: None,
+        path_source: PathSource::Inherited,
+    }
+}
+
 /// A worktree setup halfway through: the checkout exists, the agent stage has not
 /// started, and the fetch could not reach the remote — which is why a stage can be
 /// a warning without the setup having failed.
@@ -836,6 +861,8 @@ pub fn valid() -> Vec<(&'static str, Value)> {
         ("thread-page", named(&thread_page())),
         ("receipt-completed", named(&receipt_completed())),
         ("receipt-unknown", named(&receipt_unknown())),
+        ("pi-program-named", named(&pi_program_named())),
+        ("pi-program-searched", named(&pi_program_searched())),
         ("event-interrupted", named(&event_interrupted())),
         ("worktree-setup-running", named(&worktree_setup_running())),
         ("event-worktree-setup", named(&event_worktree_setup())),
@@ -901,6 +928,14 @@ pub fn invalid() -> Vec<(&'static str, &'static str, Value)> {
                     "askedAtMs": 0,
                 },
                 "throughSeq": 1,
+            }),
+        ),
+        (
+            "pi-program-unknown-path-source",
+            "a Pi program answer that claims a PATH the protocol does not name",
+            json!({
+                "configured": null, "resolved": "/opt/homebrew/bin/pi", "problem": null,
+                "pathSource": "telepathy",
             }),
         ),
     ]

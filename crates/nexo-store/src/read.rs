@@ -427,6 +427,21 @@ pub fn all_projects(connection: &Connection) -> Result<Vec<Project>, StoreError>
     Ok(out)
 }
 
+/* ---------------------------------------------------------------- settings ---- */
+
+/// One value from the `metadata` table, or `None` when nobody has written it.
+///
+/// Settings are read rather than subscribed to: a client asks for the Pi program
+/// when it opens the settings, and the answer has to outlive the daemon that was
+/// asked.
+pub fn setting(connection: &Connection, key: &str) -> Result<Option<String>, StoreError> {
+    Ok(connection
+        .query_row("SELECT value FROM metadata WHERE key = ?1", [key], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()?)
+}
+
 /* ------------------------------------------------------------------ helpers ---- */
 
 fn parse_event(text: &str) -> Result<ThreadEvent, StoreError> {

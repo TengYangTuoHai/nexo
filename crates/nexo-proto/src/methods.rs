@@ -64,10 +64,17 @@ pub enum Method {
     SubscribeCancel,
     EnvironmentInfo,
     EnvironmentPing,
+    /// Reads which Pi program the daemon starts. The setting is the daemon's: a
+    /// window that kept its own copy would be a second answer to the same question.
+    EnvironmentPiProgram,
+    /// Names (or clears) the Pi program the daemon starts. A path that is not an
+    /// executable is refused rather than remembered, because a setting that cannot
+    /// work only shows up later as a Pi that will not start.
+    EnvironmentSetPiProgram,
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 37] = [
+pub const METHODS: [Method; 39] = [
     Method::PiSend,
     Method::PiSteer,
     Method::PiFollowUp,
@@ -105,6 +112,8 @@ pub const METHODS: [Method; 37] = [
     Method::SubscribeCancel,
     Method::EnvironmentInfo,
     Method::EnvironmentPing,
+    Method::EnvironmentPiProgram,
+    Method::EnvironmentSetPiProgram,
 ];
 
 impl Method {
@@ -148,6 +157,8 @@ impl Method {
             Method::SubscribeCancel => "subscribe.cancel",
             Method::EnvironmentInfo => "environment.info",
             Method::EnvironmentPing => "environment.ping",
+            Method::EnvironmentPiProgram => "environment.piProgram",
+            Method::EnvironmentSetPiProgram => "environment.setPiProgram",
         }
     }
 
@@ -166,6 +177,7 @@ impl Method {
                 | Method::WorkspaceBranches
                 | Method::EnvironmentInfo
                 | Method::EnvironmentPing
+                | Method::EnvironmentPiProgram
                 | Method::SubscribeShell
                 | Method::SubscribeThread
                 | Method::SubscribeCancel

@@ -2018,3 +2018,135 @@ fn replacing_a_queue_with_nothing_leaves_pi_holding_nothing() {
         "the emptied queue never reached the projection"
     );
 }
+
+/* ------------------------------------------------------- the Pi program ---- */
+
+#[test]
+fn the_pi_program_setting_names_the_program_the_daemon_will_start() {
+    // The settings panel has to answer one question with one answer: "which Pi runs
+    // here?" A read before anything is set reports what the PATH search found and
+    // no setting; naming a path makes that path both the setting and the answer.
+    let harness = Harness::new("piprogram");
+    let fake = fake_pi(&harness.scratch).to_string_lossy().into_owned();
+
+    let before = harness.request("cmd-read-1", Method::EnvironmentPiProgram, json!({}));
+    assert!(before.ok, "{before:?}");
+    assert_eq!(before.data.as_ref().expect("data")["configured"], json!(null));
+
+    let set = harness.request(
+        "cmd-set",
+        Method::EnvironmentSetPiProgram,
+        json!({ "program": fake }),
+    );
+    assert!(set.ok, "{set:?}");
+    let answer = set.data.as_ref().expect("data");
+    assert_eq!(answer["configured"], json!(fake));
+    assert_eq!(answer["resolved"], json!(fake));
+    assert_eq!(answer["problem"], json!(null));
+
+    // And the read agrees, which is what a second window sees.
+    let after = harness.request("cmd-read-2", Method::EnvironmentPiProgram, json!({}));
+    assert_eq!(
+        after.data.as_ref().expect("data"),
+        answer,
+        "the write and the read answer the same question"
+    );
+}
+
+#[test]
+fn a_pi_program_that_is_not_an_executable_file_is_refused_and_changes_nothing() {
+    // A setting that cannot work only shows up later, as a Pi that will not start,
+    // far from the field that caused it. So the daemon checks the file it was given
+    // and refuses, leaving the working setting in place.
+    let harness = Harness::new("piprogrambad");
+    let fake = fake_pi(&harness.scratch).to_string_lossy().into_owned();
+    harness.request(
+        "cmd-set",
+        Method::EnvironmentSetPiProgram,
+        json!({ "program": fake }),
+    );
+
+    let missing = harness.scratch.path().join("not-here");
+    // A file that exists but nobody could exec: `Scratch::write` chmods 755, so this
+    // one is made by hand.
+    let not_executable = harness.scratch.path().join("notes.txt");
+    std::fs::write(&not_executable, "a plain file").expect("a plain file");
+    std::fs::set_permissions(
+        &not_executable,
+        std::os::unix::fs::PermissionsExt::from_mode(0o644),
+    )
+    .expect("not executable");
+    for program in [
+        missing.to_string_lossy().into_owned(),
+        not_executable.to_string_lossy().into_owned(),
+        "pi-nightly".to_owned(),
+    ] {
+        let answer = harness.request(
+            &format!("cmd-bad-{program}"),
+            Method::EnvironmentSetPiProgram,
+            json!({ "program": program }),
+        );
+        assert!(!answer.ok, "{answer:?}");
+        assert_eq!(
+            answer.error.expect("an error").code,
+            nexo_proto::error::ErrorCode::BadRequest,
+            "{program} was accepted"
+        );
+    }
+
+    let read = harness.request("cmd-read", Method::EnvironmentPiProgram, json!({}));
+    assert_eq!(
+        read.data.as_ref().expect("data")["configured"],
+        json!(fake),
+        "a refused write left the setting alone"
+    );
+}
+
+#[test]
+fn clearing_the_pi_program_setting_stops_naming_a_program() {
+    // Clearing means "find `pi` on the PATH", the same as never having set it, so
+    // the row has to go rather than hold an empty string — and the runtime manager
+    // has to stop using the path it was handed.
+    let harness = Harness::new("piprogramclear");
+    let fake = fake_pi(&harness.scratch).to_string_lossy().into_owned();
+    harness.request(
+        "cmd-set",
+        Method::EnvironmentSetPiProgram,
+        json!({ "program": fake }),
+    );
+
+    let cleared = harness.request(
+        "cmd-clear",
+        Method::EnvironmentSetPiProgram,
+        json!({ "program": null }),
+    );
+    assert!(cleared.ok, "{cleared:?}");
+    assert_eq!(cleared.data.as_ref().expect("data")["configured"], json!(null));
+    assert_eq!(harness.store.pi_program().expect("store"), None);
+    assert_eq!(harness.service.environment().configured_pi(), None);
+
+    // A blank string reads as the same thing as null, because a text field that is
+    // emptied arrives as spaces.
+    harness.request(
+        "cmd-set-again",
+        Method::EnvironmentSetPiProgram,
+        json!({ "program": fake }),
+    );
+    let blank = harness.request(
+        "cmd-blank",
+        Method::EnvironmentSetPiProgram,
+        json!({ "program": "   " }),
+    );
+    assert!(blank.ok, "{blank:?}");
+    assert_eq!(harness.store.pi_program().expect("store"), None);
+
+    // And the answer no longer names the program that had been set.
+    let read = harness.request("cmd-read", Method::EnvironmentPiProgram, json!({}));
+    let answer = read.data.as_ref().expect("data");
+    assert_eq!(answer["configured"], json!(null));
+    assert_ne!(
+        answer["resolved"],
+        json!(fake),
+        "a cleared setting still decides what runs"
+    );
+}

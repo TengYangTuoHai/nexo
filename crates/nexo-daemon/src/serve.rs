@@ -23,7 +23,7 @@ use nexo_core::runtime::{MAX_CONCURRENT_RUNTIMES, RuntimeManager};
 use nexo_proto::events::ThreadEvent;
 use nexo_proto::PROTOCOL_VERSION;
 use nexo_service::Service;
-use nexo_store::Store;
+use nexo_store::{Store, StoreError};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -151,7 +151,13 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
             .map_err(|error| StartError::Store(error.to_string()))?,
     );
 
-    let environment = resolve_environment(&state_dir, &config);
+    // The setting the user made in the UI outranks the flag this process was
+    // started with, and it is the row that decides: `--pi-binary` only seeds an
+    // unset store, so a daemon launched by a script cannot silently undo what the
+    // settings panel says.
+    let configured_pi = seed_pi_program(&store, config.pi_binary.as_deref())
+        .map_err(|error| StartError::Store(error.to_string()))?;
+    let environment = resolve_environment(&state_dir, &config, configured_pi.as_deref());
     let service = Arc::new(Service::new(
         Arc::clone(&store),
         RuntimeManager::new(environment, MAX_CONCURRENT_RUNTIMES),
@@ -364,14 +370,36 @@ fn spawn_accept_loop(
 
 /* ----------------------------------------------------------- environment ---- */
 
+/// Seeds the Pi program setting from `--pi-binary` when nothing is set yet.
+///
+/// The store is the authority: a setting made in the settings panel has to survive
+/// a daemon restart, which means a launch flag cannot overwrite it. Seeding only
+/// an empty row keeps both uses honest — the flag is how a first run or a test
+/// names a Pi, and the row is what later runs remember.
+fn seed_pi_program(store: &Store, from_flag: Option<&str>) -> Result<Option<String>, StoreError> {
+    let named = from_flag.map(str::trim).filter(|value| !value.is_empty());
+    let setting = store.pi_program()?;
+    if setting.is_none()
+        && let Some(named) = named
+    {
+        store.set_pi_program(Some(named))?;
+        return Ok(Some(named.to_owned()));
+    }
+    Ok(setting)
+}
+
 /// Builds the environment children will be started in.
 ///
 /// A cached probe is used when it answers the same question — same configured
 /// program, same schema — so a daemon that restarts does not wait on a login
 /// shell it has already asked.
-fn resolve_environment(state_dir: &Path, config: &Config) -> Environment {
+fn resolve_environment(
+    state_dir: &Path,
+    config: &Config,
+    configured_pi: Option<&str>,
+) -> Environment {
     let environment_config = nexo_core::env::EnvironmentConfig {
-        pi_binary: config.pi_binary.clone(),
+        pi_binary: configured_pi.map(str::to_owned),
         extra_path: config.extra_path.clone(),
     };
     let cache_path = state_dir.join("environment.json");

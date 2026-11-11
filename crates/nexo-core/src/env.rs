@@ -91,13 +91,11 @@ pub struct PiLaunch {
     pub path_source: PathSource,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PathSource {
-    /// The daemon's own environment, plus any configured additions.
-    Inherited,
-    /// A login shell was asked, and answered.
-    LoginShell,
-}
+/// Where the PATH a child gets came from. The protocol owns this name: the same
+/// fact is shown in the settings UI (`PiProgram.pathSource`) and cached in
+/// `environment.json`, and two spellings of it would be two answers to one
+/// question.
+pub use nexo_proto::entities::PathSource;
 
 /// The PATH the daemon will hand to a child, and the cached shell probe behind it.
 #[derive(Debug, Clone)]
@@ -140,6 +138,18 @@ impl Environment {
     /// The program the user named, if any.
     pub fn configured_pi(&self) -> Option<&str> {
         self.config.pi_binary.as_deref()
+    }
+
+    /// Names (or clears) the program the user chose, keeping the PATH already
+    /// probed.
+    ///
+    /// Changing which Pi to run is not a reason to forget a login shell's PATH:
+    /// that probe is about where *any* program lives, and re-running it costs a
+    /// shell startup. An empty or blank value means "no setting", which is how a
+    /// client clears it.
+    pub fn set_configured_pi(&mut self, program: Option<&str>) {
+        let named = program.unwrap_or_default().trim();
+        self.config.pi_binary = (!named.is_empty()).then(|| named.to_owned());
     }
 
     /// Adopts a PATH a previous probe produced.
@@ -305,7 +315,11 @@ fn merge_path(primary: &str, extra: &[String]) -> String {
     seen.join(":")
 }
 
-fn is_executable(path: &Path) -> bool {
+/// Whether a path names a file this process could exec. Public because the
+/// service checks a *named* setting with the same rule it starts children with —
+/// two notions of "usable path" would accept a file the daemon then refuses.
+#[must_use]
+pub fn is_executable(path: &Path) -> bool {
     if !path.is_file() {
         return false;
     }

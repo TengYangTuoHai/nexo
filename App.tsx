@@ -26,6 +26,16 @@ import {
 } from "./src/daemonProjection";
 import { ModelPicker, beginModelPicker } from "./src/modelPicker";
 import {
+  beginSettings,
+  notePiDraft,
+  notePiProgram,
+  notePiRefusal,
+  notePiSaving,
+  piDraft,
+  piSaving,
+  SettingsPanel,
+} from "./src/settingsPanel";
+import {
   clearThinkingLevels,
   noteAvailableModels,
   noteThinkingLevels,
@@ -227,6 +237,11 @@ const projectMenuOpen = signal(false);
  * then would re-render the view that carries it. */
 const modelMenuOpen = signal(false);
 let modelControl: ViewRef | null = null;
+/** Whether the settings panel is open, and the control it is placed against. What
+ * the panel *shows* lives with it (`src/settingsPanel.tsx`): an overlay draws from
+ * its own root, so a value handed to it as a prop would be the one it opened with. */
+const settingsOpen = signal(false);
+let settingsControl: ViewRef | null = null;
 const sidebarOpen = signal(true);
 /** T3 Code's thread details panel, opened from the header's panel controls. */
 const detailsOpen = signal(false);
@@ -622,6 +637,59 @@ function pickThinkingLevel(level: string) {
     .setThinkingLevel(id, level)
     .then(() => daemon.refreshState(id))
     .catch((error: unknown) => reportFailure("pi.setThinkingLevel", error));
+}
+
+/* The settings panel. One setting lives here: which Pi the daemon starts. It is
+ * the daemon's row, read when the panel opens and written back through a command,
+ * so two windows cannot end up running two different builds of Pi. */
+
+/** Opens the panel against the sidebar's control, or closes it again.
+ *
+ * The read happens on open rather than at startup: the answer is a couple of `stat`
+ * calls the daemon makes, not something worth doing before the transcript is on
+ * screen, and a panel that opened with a stale path would show a program the daemon
+ * had stopped using. */
+function openSettings() {
+  if (settingsOpen()) {
+    settingsOpen.set(false);
+    return;
+  }
+  const daemon = commands;
+  if (daemon === null) {
+    connectionError.set("There is no daemon to read settings from.");
+    return;
+  }
+  beginSettings();
+  settingsOpen.set(true);
+  void daemon
+    .piProgram()
+    .then((program) => notePiProgram(program))
+    .catch((error: unknown) => reportFailure("environment.piProgram", error));
+}
+
+/** Names the Pi in the field, or clears the setting when the field is empty.
+ *
+ * The panel stays open on a refusal and shows the daemon's words: a rejected path is
+ * something to fix and retry, and closing would throw away both the draft and the
+ * reason. On success the panel redraws from the answer, which is the daemon saying
+ * what it would exec now — not what this window typed into it. */
+function savePiProgram() {
+  const daemon = commands;
+  if (daemon === null || piSaving()) return;
+  const named = piDraft().trim();
+  notePiSaving(true);
+  notePiRefusal(null);
+  void daemon
+    .setPiProgram(named === "" ? null : named)
+    .then((program) => notePiProgram(program))
+    .catch((error: unknown) =>
+      notePiRefusal(
+        error instanceof DaemonFailure
+          ? error.message
+          : `environment.setPiProgram could not be carried out: ${error instanceof Error ? error.message : String(error)}`,
+      ),
+    )
+    .finally(() => notePiSaving(false));
 }
 
 /* The header's thread actions, T3 Code's `ChatHeader` menu: a single click on the
@@ -1241,6 +1309,10 @@ function App() {
       modelMenuOpen.set(false);
       return;
     }
+    if (settingsOpen()) {
+      settingsOpen.set(false);
+      return;
+    }
     if (editingQueueRow() !== null) {
       cancelQueueEdit();
       return;
@@ -1351,6 +1423,17 @@ function App() {
           <View style={{ height: 1, backgroundColor: "#262629", marginVertical: 8 }} />
           <MenuRow icon="⑂" title="Initialize Git" onPress={() => projectMenuOpen.set(false)} />
         </View>
+      </If>
+      <If when={settingsOpen()}>
+        <SettingsPanel
+          anchor={settingsControl}
+          onSave={savePiProgram}
+          onClear={() => {
+            notePiDraft("");
+            savePiProgram();
+          }}
+          onClose={() => settingsOpen.set(false)}
+        />
       </If>
       <If when={modelMenuOpen()}>
         <ModelPicker
@@ -1475,7 +1558,15 @@ function Sidebar() {
           }}
         >
           <View class="flex-row items-center gap-2" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <IconGlyph src={settingsIcon} />
+            <IconButton
+              src={settingsIcon}
+              label="Settings"
+              testID="sidebar-settings"
+              ref={(node) => {
+                settingsControl = node;
+              }}
+              onPress={openSettings}
+            />
             <IconGlyph src={gitBranchIcon} />
             <IconGlyph src={chartIcon} />
           </View>
@@ -3386,9 +3477,17 @@ function PiMark(props: { size: number; src?: ImageAsset; tint?: string }) {
   );
 }
 
-function IconButton(props: { src: ImageAsset; label: string; tint?: string; onPress: () => void }) {
+function IconButton(props: {
+  src: ImageAsset;
+  label: string;
+  tint?: string;
+  onPress: () => void;
+  testID?: string;
+  /** The view, for a popover that is placed against it. */
+  ref?: (node: ViewRef) => void;
+}) {
   return (
-    <View onPress={props.onPress} accessibilityLabel={props.label} class="h-8 w-8 shrink-0 items-center justify-center rounded-lg active:bg-[#202022]" style={{ width: 32, height: 32, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 8 }}>
+    <View ref={props.ref} testID={props.testID} onPress={props.onPress} accessibilityLabel={props.label} class="h-8 w-8 shrink-0 items-center justify-center rounded-lg active:bg-[#202022]" style={{ width: 32, height: 32, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 8 }}>
       <Image src={props.src} style={{ width: 17, height: 17, tintColor: props.tint ?? "#939399" }} />
     </View>
   );
