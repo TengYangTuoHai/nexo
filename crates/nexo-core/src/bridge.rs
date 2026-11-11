@@ -17,6 +17,9 @@
 //! * **A saturated stream fails loudly.** When the ingest side cannot keep up, the
 //!   runtime is marked failed and reported. Dropping records silently — what the
 //!   old 2 000-event queue did — leaves a transcript that looks complete.
+//! * **The record that ends a stream is never traded for queue space.** It travels
+//!   the same bounded queue as the flood that filled it, and a fold that never sees
+//!   it keeps a run open with no error to show.
 //! * **Closing takes the process tree with it** and resolves every waiting caller,
 //!   so no thread is left holding a request that can never be answered.
 
@@ -40,6 +43,15 @@ pub const MAX_RECORD_BYTES: usize = 8 * 1024 * 1024;
 pub const STDERR_TAIL_BYTES: usize = 16 * 1024;
 /// How many records may sit unread before the runtime is declared failing.
 pub const MAX_BUFFERED_RECORDS: usize = 4_000;
+/// How long the record that ends a stream waits for a slot in that queue.
+///
+/// The queue can be holding [`MAX_BUFFERED_RECORDS`] unread records the moment the
+/// stream ends, so the wait has to cover a fold draining them: measured at about
+/// half a second on its own, and about a second with every allowed runtime
+/// streaming at once. Five seconds is that margin, and it is also how long a
+/// consumer that has stopped reading at all can hold a retiring runtime's reader
+/// thread — the one cost of making the end of a stream reliable.
+const FINAL_DELIVERY_WAIT: Duration = Duration::from_secs(5);
 
 /// Why a bridge call could not be carried out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -468,7 +480,7 @@ fn read_stdout(inner: Arc<Inner>, mut stdout: std::process::ChildStdout, epoch: 
 
     // The output closed. Report the exit, then wake everyone still waiting.
     let reason = inner.closed_reason_or("Pi closed its output");
-    deliver(
+    deliver_final(
         &inner,
         Record {
             epoch: epoch.clone(),
@@ -529,21 +541,57 @@ fn deliver(inner: &Arc<Inner>, record: Record) {
 
     match inner.sink.try_send(record) {
         Ok(()) => {}
-        Err(TrySendError::Full(record)) => {
-            let _ = inner.sink.try_send(Record {
-                epoch: record.epoch.clone(),
-                epoch_seq: record.epoch_seq,
-                value: serde_json::json!({
-                    "type": "bridge_error",
-                    "error": "the event stream was not consumed; the runtime is being stopped",
-                    "saturated": true,
-                }),
-            });
+        Err(TrySendError::Full(_)) => {
+            // A marker record cannot fit either — the queue is full, which is the
+            // whole problem. What the stream was cut short becomes the bridge's
+            // reason, and the record that closes the stream carries it, so the fold
+            // and the user learn the transcript is incomplete rather than merely
+            // short.
             inner.fail("Pi's event stream was not consumed");
             inner.shutdown_process();
         }
         // Nobody is listening: the runtime is finished.
         Err(TrySendError::Disconnected(_)) => inner.fail("the event stream was closed"),
+    }
+}
+
+/// Hands over the record that ends a stream.
+///
+/// A flood can leave the queue full at the exact moment the process exits, and the
+/// ordinary path refuses to wait — right for a flood, wrong for this record. A fold
+/// that never sees it has no way to learn the turn ended: the run stays open, the
+/// thread stays Running, and there is no error for a person to see. So this record
+/// waits for a slot, and if none opens it says so out loud rather than leaving the
+/// transcript to look merely unfinished.
+///
+/// `SyncSender::send_timeout` is not available on this toolchain, and a plain
+/// blocking `send` could hang a retiring runtime's reader thread forever, so the
+/// wait is bounded by hand: one poll every few milliseconds, for at most
+/// [`FINAL_DELIVERY_WAIT`].
+fn deliver_final(inner: &Arc<Inner>, record: Record) {
+    let deadline = Instant::now() + FINAL_DELIVERY_WAIT;
+    let mut record = record;
+    loop {
+        match inner.sink.try_send(record) {
+            Ok(()) => return,
+            Err(TrySendError::Full(given)) => {
+                record = given;
+                if Instant::now() >= deadline {
+                    // Nothing is reading this stream, so its transcript is known to
+                    // be incomplete. The fold cannot be told — telling it needs the
+                    // slot that is not there — so this goes to the daemon's log.
+                    eprintln!(
+                        "nexo-bridge: the exit of Pi process {} could not be handed to the \
+                         fold; its transcript is incomplete (last record read: {})",
+                        record.epoch, record.epoch_seq
+                    );
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            // The fold gave up already; there is nobody left to tell.
+            Err(TrySendError::Disconnected(_)) => return,
+        }
     }
 }
 

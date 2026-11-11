@@ -4,7 +4,7 @@
 //! test are produced on cue and no model or network is involved.
 
 use nexo_core::testkit::{Scratch, child_pid_in, fake_pi, process_alive, wait_until};
-use nexo_core::bridge::{Bridge, BridgeConfig, BridgeError, STDERR_TAIL_BYTES};
+use nexo_core::bridge::{Bridge, BridgeConfig, BridgeError, MAX_BUFFERED_RECORDS, STDERR_TAIL_BYTES};
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -297,3 +297,39 @@ fn collect(
     seen
 }
 
+
+#[test]
+fn a_flood_that_fills_the_queue_still_reports_the_exit() {
+    let scratch = Scratch::new("floodexit");
+    let (bridge, records) = Bridge::start(&config(&scratch, fake_pi(&scratch)), 1).expect("start");
+
+    // Far more records than the queue holds, and nobody reads for a moment, which
+    // is the case that used to swallow the end of the stream.
+    let _ = bridge.write(json!({ "type": "get_state", "mode": "saturate" }));
+    std::thread::sleep(Duration::from_millis(500));
+
+    // Reading everything that comes: the exit record is what tells the fold the
+    // stream is over, and it arrives after the queue's whole capacity.
+    let mut exit = None;
+    let mut read = 0usize;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while exit.is_none() && std::time::Instant::now() < deadline {
+        match records.recv_timeout(Duration::from_millis(500)) {
+            Ok(record) => {
+                read += 1;
+                if record.value["type"] == json!("process_exit") {
+                    exit = Some(record.value);
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    let exit = exit.expect("the record that ends the stream reaches the fold");
+    assert!(read >= MAX_BUFFERED_RECORDS, "the queue was filled first: read {read}");
+    // The stream was cut short, and the exit says so rather than looking like a
+    // clean close: a transcript that stops mid-turn has to be known to be partial.
+    assert_eq!(bridge.closed_reason().as_deref(), Some("Pi's event stream was not consumed"));
+    assert_eq!(exit["reason"], json!("Pi's event stream was not consumed"));
+}
