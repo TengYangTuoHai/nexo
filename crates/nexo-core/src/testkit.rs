@@ -126,8 +126,10 @@ pub fn child_pid_in(workspace: &Path) -> Option<u32> {
 ///
 /// A file in the working directory changes what the normal commands do: `.refuse`
 /// makes every answer a failure, `.slow_prompt` makes a prompt take two seconds,
-/// `.fail_steer` makes steering be refused, and `.queue` holds the queue Pi
-/// reports back after a queue-changing command.
+/// `.fail_steer` makes steering be refused, `.queue` holds the queue Pi reports
+/// back after a queue-changing command, and `.stream` — holding `<deltas>
+/// <width>` — replaces the one-line answer with a streamed one of that size, so a
+/// benchmark can ask for ten thousand deltas without a second fake to keep in step.
 pub fn fake_pi(scratch: &Scratch) -> PathBuf {
     scratch.write(
         "pi",
@@ -251,6 +253,19 @@ while IFS= read -r line; do
             fi
             printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hello"}}\n'
             printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]}}\n'
+            if [ -f .stream ]; then
+                # A streamed answer of the size the caller asked for. A real model
+                # does produce this many deltas; the count is a fixture parameter,
+                # so a benchmark measures the pipeline rather than a made-up sample.
+                read -r count width < .stream
+                delta=$(printf "%${width}s" '' | tr ' ' 'x')
+                i=0
+                while [ "$i" -lt "$count" ]; do
+                    printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"%s"}}\n' "$delta"
+                    i=$((i + 1))
+                done
+                printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"streamed"}]}}\n'
+            fi
             # What the queue was holding is delivered during the run, and Pi echoes
             # each one as it enters — that echo is the only place their text reaches
             # the transcript.
