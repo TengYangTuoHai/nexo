@@ -38,6 +38,9 @@ impl Store {
             if let Some(cursor) = cursor {
                 // Global sequences have holes in filtered scopes. Bound the
                 // number of relevant events scanned, never H minus cursor.
+                // A deleted thread's events stay in its project's replay: the
+                // tombstone is how a resuming subscriber learns the row is gone.
+                // Reads filter deleted threads out; the log does not.
                 let predicate = "v.seq > ?1 AND v.seq <= ?2 \
                     AND (?3 IS NULL OR v.thread_id = ?3) \
                     AND (?4 = 0 OR v.kind = 'threadUpsert') \

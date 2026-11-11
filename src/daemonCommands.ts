@@ -304,6 +304,24 @@ export class DaemonCommands {
     return this.call("threads.pin", { threadId, ...(pinned === undefined ? {} : { pinned }) }, readThread);
   }
 
+  /** Moves a thread out of the sidebar's list. Reversible — `unarchiveThread` is
+   * the way back, which is the whole difference from deleting one. */
+  archiveThread(threadId: string): Promise<ThreadAnswer> {
+    return this.call("threads.archive", { threadId }, readThread);
+  }
+
+  unarchiveThread(threadId: string): Promise<ThreadAnswer> {
+    return this.call("threads.unarchive", { threadId }, readThread);
+  }
+
+  /** Ends a thread. There is no undo: the daemon keeps the row only so the log
+   * that names it stays readable, and every read that offers an action on it
+   * stops answering. The checkout is left where it is — removing that is
+   * `removeWorktree`'s decision, with its own "last thread on this path" rule. */
+  deleteThread(threadId: string): Promise<ThreadAnswer> {
+    return this.call("threads.delete", { threadId }, readThread);
+  }
+
   /** Makes Pi's queue hold exactly these prompts.
    *
    * `expectedQueueRevision` is the `throughSeq` of the queue the caller read. It

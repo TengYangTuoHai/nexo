@@ -166,9 +166,49 @@ pub struct ThreadShell {
     pub unsettled_at_ms: Option<i64>,
     #[ts(type = "number | null")]
     pub pinned_at_ms: Option<i64>,
+    /// When the thread was archived, `null` while it is not.
+    ///
+    /// An archived thread is still a thread: its transcript stays readable and its
+    /// row keeps its identity. What changes is where the sidebar shows it, which is
+    /// why this is a field on the row rather than a `ThreadStatus` variant — the
+    /// status answers "what did its last run end as", and archiving says nothing
+    /// about that.
+    ///
+    /// `serde(default)` because the event log keeps whole payloads: an event
+    /// written before this field existed still has to be replayable.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub archived_at_ms: Option<i64>,
+    /// When the thread was deleted. Terminal: nothing brings the row back, and
+    /// every read that lists threads leaves these out.
+    ///
+    /// The row is kept rather than removed because the log outlives it —
+    /// `events.thread_id` is a foreign key to `threads`, and a deleted thread's
+    /// history is what a client behind on its cursor replays. So the way a client
+    /// learns a row is gone is an update that says so, not a missing row: a client
+    /// that is behind gets the tombstone in its replay, and a client that resyncs
+    /// gets a snapshot that never mentions it.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub deleted_at_ms: Option<i64>,
     /// The highest event sequence this row already reflects. A client that only
     /// has shells can ask for what it missed without opening the transcript.
     pub through_seq: Seq,
+}
+
+impl ThreadShell {
+    /// Whether someone has archived this thread out of the sidebar's list.
+    #[must_use]
+    pub fn is_archived(&self) -> bool {
+        self.archived_at_ms.is_some()
+    }
+
+    /// Whether someone has deleted this thread. A deleted row answers no question
+    /// a person can act on, so every layer that offers an action asks this first.
+    #[must_use]
+    pub fn is_deleted(&self) -> bool {
+        self.deleted_at_ms.is_some()
+    }
 }
 
 /// One run of the agent: the unit a Stop button, a queue promotion and a

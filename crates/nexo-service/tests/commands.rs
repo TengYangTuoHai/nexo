@@ -1542,47 +1542,152 @@ fn attaching_to_a_path_that_is_not_a_checkout_of_the_repo_is_refused() {
 }
 
 #[test]
-fn a_method_this_build_does_not_carry_out_says_so_in_words_a_user_can_read() {
-    // `threads.archive` stays in the method table while the row to hold it is
-    // undecided, so the answer has to be a message a GUI can show as it stands —
-    // not a schema complaint the user would have to decode.
-    let harness = Harness::new("archive-unsupported");
+fn archiving_a_thread_moves_it_and_unarchiving_puts_it_back() {
+    let harness = Harness::new("archive");
+    let thread_id = dormant_thread(&harness);
 
-    let response = harness.request(
+    let answer = harness.request(
         "cmd-archive",
         Method::ThreadsArchive,
-        json!({ "threadId": "t-1" }),
+        json!({ "threadId": thread_id }),
     );
-    assert!(!response.ok, "{response:?}");
-    let error = response.error.expect("an error");
-    assert_eq!(
-        error.code,
-        nexo_proto::error::ErrorCode::UnsupportedCapability
-    );
-    assert_eq!(error.retry, nexo_proto::error::Retry::Never);
+    assert!(answer.ok, "{answer:?}");
+    let shell = harness
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("an archived thread is still a thread");
     assert!(
-        error.message.contains("not implemented"),
-        "{}",
-        error.message
-    );
-    for internal in ["ThreadShell", "protocol", "field"] {
-        assert!(
-            !error.message.contains(internal),
-            "the shown message must not be an internal note: {}",
-            error.message
-        );
-    }
-    let details = error.details.expect("the reason belongs in details");
-    assert_eq!(details["method"], "threads.archive");
-    assert!(
-        details["reason"]
-            .as_str()
-            .expect("a reason")
-            .contains("archived")
+        shell.archived_at_ms.is_some(),
+        "archiving stamped a time, which is what the sidebar shelves by"
     );
 
-    // Refusing is not an action: nothing was recorded to retry.
+    // The row stays in the daemon's list on purpose. Leaving it out of the page
+    // would make the archived shelf a second query with its own cursor, and a
+    // client that pages one list cannot page two; the sidebar partitions the rows
+    // it already has.
+    assert!(
+        harness
+            .store
+            .threads()
+            .expect("store")
+            .iter()
+            .any(|thread| thread.id == thread_id),
+        "archiving hid the row from the list rather than from the sidebar"
+    );
+
+    let answer = harness.request(
+        "cmd-unarchive",
+        Method::ThreadsUnarchive,
+        json!({ "threadId": thread_id }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(
+        harness
+            .store
+            .thread(&thread_id)
+            .expect("store")
+            .expect("a thread")
+            .archived_at_ms,
+        None,
+        "unarchiving cleared the stamp rather than adding a second one"
+    );
+
+    // Archiving is a decision about a row, not a prompt: Pi never hears about it.
     assert_eq!(harness.asked().len(), 0);
+}
+
+#[test]
+fn deleting_a_thread_retires_the_row_and_keeps_the_log_that_names_it() {
+    let harness = Harness::new("delete");
+    let thread_id = dormant_thread(&harness);
+    assert!(
+        harness
+            .request(
+                "cmd-rename",
+                Method::ThreadsRename,
+                json!({ "threadId": &thread_id, "title": "Worth keeping" })
+            )
+            .ok
+    );
+
+    let answer = harness.request(
+        "cmd-delete",
+        Method::ThreadsDelete,
+        json!({ "threadId": &thread_id }),
+    );
+    assert!(answer.ok, "{answer:?}");
+
+    // Gone from every read that offers an action on it.
+    assert!(
+        harness.store.thread(&thread_id).expect("store").is_none(),
+        "a deleted thread still answered the read behind every command"
+    );
+    assert!(
+        !harness
+            .store
+            .threads()
+            .expect("store")
+            .iter()
+            .any(|thread| thread.id == thread_id),
+        "a deleted thread still reached a restarted daemon's projection"
+    );
+    let page = harness
+        .store
+        .thread_page(PageRequest {
+            cursor: None,
+            limit: None,
+            max_bytes: None,
+        })
+        .expect("a page");
+    assert!(
+        page.items.iter().all(|thread| thread.id != thread_id),
+        "a deleted thread still reached the sidebar's first page"
+    );
+
+    // Still answerable from the log, which is how a client behind on its cursor
+    // learns the row is gone: the tombstone arrives in its replay, and the
+    // transcript it wrote along the way is not thrown away to hide a row.
+    let (events, _) = harness
+        .store
+        .events_after(
+            &nexo_proto::subscribe::Scope::Thread {
+                thread_id: thread_id.clone(),
+            },
+            nexo_proto::seq::Seq::ZERO,
+            100,
+            usize::MAX,
+        )
+        .expect("the log of a deleted thread");
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.body,
+            nexo_proto::events::EventBody::ThreadUpsert { thread } if thread.deleted_at_ms.is_some()
+        )),
+        "nothing in the log says the thread was deleted"
+    );
+
+    // A second delete, and every other command, answers the way a thread the
+    // daemon never had does. There is no undelete to reach for.
+    for method in [
+        Method::ThreadsDelete,
+        Method::ThreadsSettle,
+        Method::ThreadsPin,
+        Method::ThreadsArchive,
+        Method::PiSend,
+    ] {
+        let answer = harness.request(
+            &format!("after-{}", method.as_str()),
+            method,
+            json!({ "threadId": &thread_id, "text": "still there?" }),
+        );
+        assert!(!answer.ok, "{method:?} still reached a deleted thread");
+        assert_eq!(
+            answer.error.expect("an error").code,
+            nexo_proto::error::ErrorCode::NotFound,
+            "{method:?} should answer that the thread is not there"
+        );
+    }
 }
 
 /* ---------------------------------------------------------------- dialogs ---- */

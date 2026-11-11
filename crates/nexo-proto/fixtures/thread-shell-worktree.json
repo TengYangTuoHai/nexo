@@ -1,6 +1,8 @@
 {
+  "archivedAtMs": null,
   "branch": "daemon/transport",
   "createdAtMs": 1699999880000,
+  "deletedAtMs": null,
   "id": "t-2",
   "latestMessage": null,
   "messageCount": 0,

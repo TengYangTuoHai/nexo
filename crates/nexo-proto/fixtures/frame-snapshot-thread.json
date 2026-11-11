@@ -65,8 +65,10 @@
     "threads": {
       "items": [
         {
+          "archivedAtMs": null,
           "branch": "main",
           "createdAtMs": 1699999940000,
+          "deletedAtMs": null,
           "id": "t-1",
           "latestMessage": {
             "atMs": 1700000001200,

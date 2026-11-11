@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -128,6 +128,17 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
         6 => connection.execute_batch("UPDATE command_receipts SET state = 'dispatching' WHERE state = 'dispatched'")
             .map_err(|error| StoreError::Migration(error.to_string())),
         7 => connection.execute_batch("CREATE INDEX projects_path ON projects(path); DROP INDEX threads_order; CREATE INDEX threads_order ON threads(COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id DESC)")
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // A thread's lifecycle: archived out of the sidebar, and deleted for good.
+        // Both are nullable timestamps on the row rather than a status variant or a
+        // second table, because the row is what the log points at —
+        // `events.thread_id` is a foreign key — so a thread that is no longer
+        // showable still has to exist for its own history to be replayable. The
+        // sidebar's order index becomes a partial one for the same reason: every
+        // query that lists threads now asks for the live ones, and an index that
+        // already leaves the rest out is what keeps that an index walk rather than
+        // a scan that throws rows away.
+        8 => connection.execute_batch("ALTER TABLE threads ADD COLUMN archived_at_ms INTEGER; ALTER TABLE threads ADD COLUMN deleted_at_ms INTEGER; DROP INDEX threads_order; CREATE INDEX threads_live ON threads(COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id DESC) WHERE deleted_at_ms IS NULL")
             .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(
             "no migration is defined for schema {other}"
@@ -379,6 +390,56 @@ mod tests {
             .expect("update");
         let error = migrate(&connection).expect_err("a newer schema must not be read");
         assert!(matches!(error, StoreError::Corrupt(_)), "{error}");
+    }
+
+    #[test]
+    fn a_v7_store_gains_the_lifecycle_columns_with_every_thread_still_live() {
+        // The upgrade from the build before this one. Both columns arrive NULL,
+        // which reads as live, so nobody's sidebar empties on the way up. The
+        // index that ordered the page is replaced by a partial one over the live
+        // rows, which is what keeps the page an index walk afterwards rather than
+        // a scan that throws the retired rows away.
+        let connection = memory();
+        for target in 1..=7 {
+            apply(&connection, target).expect("schema step");
+            set_version(&connection, target).expect("stamp the step");
+        }
+        connection
+            .execute(
+                "INSERT INTO threads(id, project_id, title, status, created_at_ms, updated_at_ms, \
+                 through_seq) VALUES('t-1', 'nexo', 'keep me', 'idle', 1, 1, 1)",
+                [],
+            )
+            .expect("seed a thread");
+
+        migrate(&connection).expect("v7 to v8");
+
+        let live: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM threads \
+                 WHERE deleted_at_ms IS NULL AND archived_at_ms IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the new columns are there");
+        assert_eq!(live, 1, "a thread written before the change was not left live");
+
+        let mut statement = connection
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT id FROM threads WHERE deleted_at_ms IS NULL \
+                 ORDER BY COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id LIMIT 5",
+            )
+            .expect("a plan");
+        let plan = statement
+            .query_map([], |row| row.get::<_, String>(3))
+            .expect("a plan")
+            .collect::<Result<Vec<String>, _>>()
+            .expect("its rows")
+            .join("\n");
+        assert!(
+            plan.contains("threads_live"),
+            "the migrated store no longer walks an index for the sidebar page: {plan}"
+        );
     }
 
     #[test]

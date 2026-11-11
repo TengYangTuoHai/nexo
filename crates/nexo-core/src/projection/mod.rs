@@ -132,6 +132,8 @@ impl ThreadState {
                 settled_at_ms: None,
                 unsettled_at_ms: None,
                 pinned_at_ms: None,
+                archived_at_ms: None,
+                deleted_at_ms: None,
                 through_seq: Seq::ZERO,
             },
             messages: Arc::default(),
@@ -491,6 +493,55 @@ impl Projector {
         vec![thread_upsert(state)]
     }
 
+    /// Moves a thread out of, or back into, the sidebar's list.
+    ///
+    /// Idempotent for the same reason pinning is: a menu can outlive another
+    /// window's change, and a second archive must not rewrite `archivedAtMs` or
+    /// publish a row that says the same thing twice. A deleted thread has no
+    /// archive state to change — deletion is the end of what can be done to it.
+    pub fn set_archived(&mut self, thread_id: &str, archived: bool, at_ms: i64) -> Vec<EventBody> {
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return Vec::new();
+        };
+        if state.shell.is_deleted() || state.shell.is_archived() == archived {
+            return Vec::new();
+        }
+        state.shell.archived_at_ms = if archived { Some(at_ms) } else { None };
+        touch(state, at_ms);
+        vec![thread_upsert(state)]
+    }
+
+    /// Ends a thread.
+    ///
+    /// The row is not removed: it gains a timestamp saying when it stopped being a
+    /// thread, because the event log points at it (`events.thread_id` is a foreign
+    /// key) and that update is the only thing a client behind on its cursor can
+    /// replay to learn the row is gone. Removing the row would remove the answer.
+    ///
+    /// A run still going is closed as cancelled in the same batch. The daemon's
+    /// recovery sweep and the sidebar's Working shelf both key on a run being open,
+    /// so a deleted thread that left one behind would keep reading as work in
+    /// progress that nobody can reach.
+    pub fn remove(&mut self, thread_id: &str, at_ms: i64) -> Vec<EventBody> {
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return Vec::new();
+        };
+        if state.shell.is_deleted() {
+            return Vec::new();
+        }
+        let mut bodies = Vec::new();
+        if let Some(run) = state.shell.run.as_mut().filter(|run| run.is_open()) {
+            run.status = RunStatus::Cancelled;
+            run.completed_at_ms = Some(at_ms);
+            state.shell.status = ThreadStatus::Cancelled;
+            bodies.push(EventBody::RunUpsert { run: run.clone() });
+        }
+        state.shell.deleted_at_ms = Some(at_ms);
+        touch(state, at_ms);
+        bodies.push(thread_upsert(state));
+        bodies
+    }
+
     /// Records that a dialog was answered, and returns what to publish.
     ///
     /// `None` means there is nothing to answer: the thread is unknown, or it is
@@ -620,6 +671,11 @@ impl Projector {
 
 /// Whether a thread is due to be settled by itself. See [`Projector::auto_settle`].
 fn is_auto_settle_candidate(state: &ThreadState, cutoff: i64) -> bool {
+    // A deleted thread has no shelf to be settled into, and writing a row nobody
+    // can read again is work with no reader.
+    if state.shell.is_deleted() {
+        return false;
+    }
     if state.shell.pinned_at_ms.is_some() || state.shell.settled_at_ms.is_some() {
         return false;
     }

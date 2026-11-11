@@ -213,12 +213,16 @@ prevents overlapping state changes on one thread and reports failures. Sidebar
 partitioning remains in `src/sidebar.ts`, with deterministic creation-time ordering
 for pins that have no user-defined order key, matching T3's fallback.
 
-**Archive thread** and **Delete** are disabled: the current daemon explicitly
-refuses archiving and has no delete operation. Snooze, auto-settle overrides,
+**Archive thread** moves the row to an Archived shelf, and **Unarchive thread**
+puts it back. It is reversible, it says only where the row shows, and it leaves
+the thread's last run, its checkout and its log alone. **Delete** ends the thread.
+It asks first, because the conversation is not coming back, and it takes the row
+out of every list the daemon answers while keeping the log that names it: the
+events a thread produced stay readable even though nothing can be asked of the
+thread again. Its checkout is left on disk — `workspace.removeWorktree` owns that
+decision, including the last thread on a path. Snooze, auto-settle overrides,
 regenerate title, unread markers, shareable thread references, project settings
 and branch-preserving creation are not exposed without their supporting services.
-Completing archive/deletion requires a durable lifecycle model, log semantics and
-subscriber removal events; hiding a row only in this window would be incorrect.
 
 ```sh
 python3 scripts/test-sidebar-context-menu.py
@@ -228,7 +232,8 @@ The acceptance runs against isolated state and a fake Pi, first headlessly and t
 in real macOS windows. It exercises background-row actions, the copy submenu,
 rename commit/cancel/no-op behavior, pin/settle transitions under a branch filter,
 project filtering, live updates in a second window, a fresh window reading saved
-state and settling the current session advancing to its neighbor. It also
+state, settling the current session advancing to its neighbor, archiving a row
+into its own shelf and back, and delete asked, cancelled, then answered. It also
 checks SQLite for the saved title and final settled state, unchanged thread count,
 and no accidental
 run from a rename shortcut. Logs, screenshots and database evidence go under

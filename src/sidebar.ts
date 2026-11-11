@@ -1,6 +1,6 @@
 /** Window-local sidebar decisions. Project and thread entities stay daemon-owned. */
 import type { Project } from "./protocol";
-import { activeFrom, isSettled, pinnedFrom, settledFrom, workingFrom } from "./threads";
+import { activeFrom, archivedFrom, isSettled, pinnedFrom, settledFrom, workingFrom } from "./threads";
 import type { ThreadShell } from "./threads";
 
 export function matchingProjects(projects: readonly Project[], query: string): Project[] {
@@ -30,7 +30,10 @@ export function newThreadProject(
   return scoped.length === 1 ? scoped[0] : null;
 }
 
-export function nextThreadAfterSettle(view: ReturnType<typeof sidebarThreads>, id: string): string | null {
+/** The row to show when the one on screen leaves the list you are looking at —
+ * settled out of the shelves, or deleted from the list altogether. Null means
+ * there is nobody else to show. */
+export function nextThreadAfterClose(view: ReturnType<typeof sidebarThreads>, id: string): string | null {
   const ordered = [...view.pinned, ...view.active, ...view.working];
   const index = ordered.findIndex((shell) => shell.id === id);
   if (index < 0 || ordered.length < 2) return null;
@@ -52,10 +55,18 @@ export function sidebarThreads(
     (needle === "" || `${projects[shell.project]?.label ?? shell.project} ${shell.title} ${shell.branch ?? ""}`
       .toLowerCase().includes(needle)),
   );
+  // An archived thread is in none of the other shelves: archiving is where the row
+  // shows, not what its last run ended as, so a row cannot be both Active and
+  // Archived. Partitioning before the shelves keeps that one rule in one place.
+  const archived: ThreadShell[] = [];
+  const visible: ThreadShell[] = [];
+  for (const shell of filtered) {
+    (shell.archivedAt === null ? visible : archived).push(shell);
+  }
   // T3 keeps pins above the inbox; settling takes precedence over pinning.
   const pinned: ThreadShell[] = [];
   const inbox: ThreadShell[] = [];
-  for (const shell of filtered) {
+  for (const shell of visible) {
     (shell.pinnedAt !== null && !isSettled(shell) ? pinned : inbox).push(shell);
   }
   return {
@@ -63,6 +74,7 @@ export function sidebarThreads(
     active: activeFrom(inbox, nowMs),
     working: workingFrom(inbox, nowMs),
     settled: settledFrom(inbox),
+    archived: archivedFrom(archived),
     total: filtered.length,
   };
 }

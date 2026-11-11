@@ -94,6 +94,8 @@ export const METHODS: readonly Method[] = [
   "threads.unsettle",
   "threads.replaceQueue",
   "threads.archive",
+  "threads.unarchive",
+  "threads.delete",
   "threads.pin",
   "threads.messages",
   "projects.register",
@@ -410,6 +412,8 @@ export function checkThreadShell(value: unknown, path = "value"): ThreadShell {
     settledAtMs: optionalNumber(object, "settledAtMs", path),
     unsettledAtMs: optionalNumber(object, "unsettledAtMs", path),
     pinnedAtMs: optionalNumber(object, "pinnedAtMs", path),
+    archivedAtMs: optionalNumber(object, "archivedAtMs", path),
+    deletedAtMs: optionalNumber(object, "deletedAtMs", path),
     throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
   };
 }

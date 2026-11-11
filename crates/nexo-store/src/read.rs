@@ -51,6 +51,11 @@ pub fn oldest_seq(connection: &Connection, thread_id: Option<&str>) -> Result<Se
 /// ones, so a cursor never has to compare against a null.
 const THREAD_ORDER: &str = "COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id DESC";
 
+/// The rows a listing read returns. A deleted thread is not a thread the sidebar
+/// can act on, and it is left out here rather than in each caller so no read can
+/// forget it — the row itself stays, because the event log points at it.
+const THREADS_LIVE: &str = "deleted_at_ms IS NULL";
+
 pub fn thread_page(
     connection: &Connection,
     request: &PageRequest,
@@ -67,7 +72,7 @@ pub fn thread_page_in_project(
     let max_bytes = bounded_bytes(request.max_bytes)?;
     let through_seq = newest_seq(connection)?;
     let total = connection.query_row(
-        "SELECT count(*) FROM threads WHERE (?1 IS NULL OR project_id = ?1)",
+        &format!("SELECT count(*) FROM threads WHERE {THREADS_LIVE} AND (?1 IS NULL OR project_id = ?1)"),
         [project],
         |row| row.get::<_, i64>(0),
     )?;
@@ -81,12 +86,12 @@ pub fn thread_page_in_project(
     let sql = match cursor {
         Some(_) => format!(
             "SELECT {}, rowid FROM threads \
-             WHERE (COALESCE(pinned_at_ms, 0), updated_at_ms, id) < (?1, ?2, ?3) AND (?4 IS NULL OR project_id = ?4) \
+             WHERE {THREADS_LIVE} AND (COALESCE(pinned_at_ms, 0), updated_at_ms, id) < (?1, ?2, ?3) AND (?4 IS NULL OR project_id = ?4) \
              ORDER BY {THREAD_ORDER}",
             rows::THREAD_COLUMNS
         ),
         None => format!(
-            "SELECT {}, rowid FROM threads WHERE (?1 IS NULL OR project_id = ?1) ORDER BY {THREAD_ORDER}",
+            "SELECT {}, rowid FROM threads WHERE {THREADS_LIVE} AND (?1 IS NULL OR project_id = ?1) ORDER BY {THREAD_ORDER}",
             rows::THREAD_COLUMNS
         ),
     };
@@ -134,11 +139,13 @@ pub fn thread_page_in_project(
     })
 }
 
-/// Every thread row, for a daemon that is starting up and needs its projection
-/// back in memory.
+/// Every thread a daemon still has to account for, so a restarted daemon folds
+/// into the rows it wrote before. A deleted thread is deliberately not among them:
+/// nothing will ever speak about it again, and a projection holding it would be a
+/// row the sidebar cannot reach but the sweeps can.
 pub fn all_threads(connection: &Connection) -> Result<Vec<ThreadShell>, StoreError> {
     let mut statement = connection.prepare(&format!(
-        "SELECT {} FROM threads ORDER BY {THREAD_ORDER}",
+        "SELECT {} FROM threads WHERE {THREADS_LIVE} ORDER BY {THREAD_ORDER}",
         rows::THREAD_COLUMNS
     ))?;
     let mut rows = statement.query([])?;
@@ -611,13 +618,21 @@ impl TranscriptCursor {
 }
 
 /// Reads one thread row, for callers that have a [`Row`] in hand.
+///
+/// A deleted thread answers `None`: this is the read behind "does this thread
+/// exist?" for every command that acts on one, and a deleted thread is one no
+/// command may act on. The row is still in the table — the log points at it — and
+/// [`all_threads`] is the read that walks every live row.
 pub fn thread_by_id(
     connection: &Connection,
     thread_id: &str,
 ) -> Result<Option<ThreadShell>, StoreError> {
     rows::one(
         connection,
-        &format!("SELECT {} FROM threads WHERE id = ?1", rows::THREAD_COLUMNS),
+        &format!(
+            "SELECT {} FROM threads WHERE id = ?1 AND {THREADS_LIVE}",
+            rows::THREAD_COLUMNS
+        ),
         [thread_id],
         |row| rows::read_thread(row, connection),
     )

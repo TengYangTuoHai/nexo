@@ -20,7 +20,7 @@ pub const THREAD_COLUMNS: &str = "id, project_id, title, branch, worktree_path, 
      session_id, model_provider, model_id, model_name, thinking_level, status, run_id, \
      latest_message_id, latest_message_role, latest_message_text, latest_message_at_ms, \
      message_count, created_at_ms, updated_at_ms, settled_at_ms, unsettled_at_ms, pinned_at_ms, \
-     through_seq";
+     archived_at_ms, deleted_at_ms, through_seq";
 pub const MESSAGE_COLUMNS: &str = "id, thread_id, run_id, role, content_json, thinking_json, \
      at_ms, intent, stop_reason, streaming, through_seq";
 pub const CALL_COLUMNS: &str = "id, thread_id, message_id, name, arguments_json, state, output, \
@@ -182,8 +182,8 @@ pub fn write_thread(connection: &Connection, thread: &ThreadShell) -> Result<(),
              model_provider, model_id, model_name, thinking_level, status, run_id, \
              latest_message_id, latest_message_role, latest_message_text, latest_message_at_ms, \
              message_count, created_at_ms, updated_at_ms, settled_at_ms, unsettled_at_ms, \
-             pinned_at_ms, through_seq) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24) \
+             pinned_at_ms, archived_at_ms, deleted_at_ms, through_seq) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26) \
          ON CONFLICT(id) DO UPDATE SET \
              project_id=excluded.project_id, title=excluded.title, branch=excluded.branch, \
              worktree_path=excluded.worktree_path, session_file=excluded.session_file, \
@@ -195,6 +195,7 @@ pub fn write_thread(connection: &Connection, thread: &ThreadShell) -> Result<(),
              message_count=excluded.message_count, created_at_ms=excluded.created_at_ms, \
              updated_at_ms=excluded.updated_at_ms, settled_at_ms=excluded.settled_at_ms, \
              unsettled_at_ms=excluded.unsettled_at_ms, pinned_at_ms=excluded.pinned_at_ms, \
+             archived_at_ms=excluded.archived_at_ms, deleted_at_ms=excluded.deleted_at_ms, \
              through_seq=excluded.through_seq",
         params![
             thread.id,
@@ -224,6 +225,8 @@ pub fn write_thread(connection: &Connection, thread: &ThreadShell) -> Result<(),
             thread.settled_at_ms,
             thread.unsettled_at_ms,
             thread.pinned_at_ms,
+            thread.archived_at_ms,
+            thread.deleted_at_ms,
             seq_to_i64(thread.through_seq),
         ],
     )?;
@@ -273,7 +276,9 @@ pub fn read_thread(row: &Row, connection: &Connection) -> Result<ThreadShell, St
         settled_at_ms: row.get(20)?,
         unsettled_at_ms: row.get(21)?,
         pinned_at_ms: row.get(22)?,
-        through_seq: seq_from_row(row, 23)?,
+        archived_at_ms: row.get(23)?,
+        deleted_at_ms: row.get(24)?,
+        through_seq: seq_from_row(row, 25)?,
     })
 }
 

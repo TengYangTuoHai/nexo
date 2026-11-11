@@ -79,6 +79,8 @@ pub fn thread_shell() -> ThreadShell {
         settled_at_ms: None,
         unsettled_at_ms: None,
         pinned_at_ms: None,
+        archived_at_ms: None,
+        deleted_at_ms: None,
         through_seq: seq(12),
     }
 }
@@ -114,6 +116,8 @@ pub fn thread_shell_worktree() -> ThreadShell {
         settled_at_ms: Some(AT - 30_000),
         unsettled_at_ms: None,
         pinned_at_ms: None,
+        archived_at_ms: None,
+        deleted_at_ms: None,
         through_seq: seq(4),
     }
 }

@@ -4,7 +4,7 @@ import type { Project } from "./protocol";
 import { isSettled } from "./threads";
 import type { ThreadShell } from "./threads";
 
-export type SidebarThreadAction = "pin" | "unpin" | "settle" | "unsettle" | "rename" | "filter-by-project" | "copy-path" | "copy-branch" | "copy-thread-id";
+export type SidebarThreadAction = "pin" | "unpin" | "settle" | "unsettle" | "rename" | "archive" | "unarchive" | "delete" | "filter-by-project" | "copy-path" | "copy-branch" | "copy-thread-id";
 
 /** Built only when a menu opens. The callback resolves the row again on selection. */
 export function sidebarThreadMenu(input: {
@@ -12,9 +12,11 @@ export function sidebarThreadMenu(input: {
   project: Project | undefined;
   scope: readonly string[];
   canMutate: boolean;
+  /** Whether this thread's run is going right now, as the sidebar draws it. */
+  working: boolean;
   onAction: (action: SidebarThreadAction) => void;
 }): MenuItem[] {
-  const { shell, project, scope, canMutate, onAction } = input;
+  const { shell, project, scope, canMutate, working, onAction } = input;
   const item = (label: string, action: SidebarThreadAction, disabled = false): MenuItem => ({
     label, disabled, onSelect: () => onAction(action),
   });
@@ -38,8 +40,14 @@ export function sidebarThreadMenu(input: {
       ],
     },
     { type: "separator" },
-    // The daemon explicitly refuses archive; deletion has no protocol operation.
-    { label: "Archive thread", disabled: true },
-    { label: "Delete", disabled: true },
+    // Not offered while a run is going: the row would leave the list with work
+    // still attached to it. The daemon does not refuse archiving a working thread
+    // — a menu can outlive the run it was built for — so this is the offer being
+    // honest, not the rule about what a row may hold.
+    shell.archivedAt === null
+      ? item("Archive thread", "archive", !canMutate || working)
+      : item("Unarchive thread", "unarchive", !canMutate),
+    // Deletion has no undo, so it asks first; see `App.tsx`'s confirm.
+    item("Delete", "delete", !canMutate),
   ];
 }

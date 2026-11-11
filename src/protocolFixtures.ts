@@ -240,8 +240,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
       "threads": {
         "items": [
           {
+            "archivedAtMs": null,
             "branch": "main",
             "createdAtMs": 1699999940000,
+            "deletedAtMs": null,
             "id": "t-1",
             "latestMessage": {
               "atMs": 1700000001200,
@@ -371,8 +373,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
       "threads": {
         "items": [
           {
+            "archivedAtMs": null,
             "branch": "main",
             "createdAtMs": 1699999940000,
+            "deletedAtMs": null,
             "id": "t-1",
             "latestMessage": {
               "atMs": 1700000001200,
@@ -409,8 +413,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
             "worktreePath": null
           },
           {
+            "archivedAtMs": null,
             "branch": "daemon/transport",
             "createdAtMs": 1699999880000,
+            "deletedAtMs": null,
             "id": "t-2",
             "latestMessage": null,
             "messageCount": 0,
@@ -981,8 +987,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "throughSeq": 20
   },
   "thread-shell": {
+    "archivedAtMs": null,
     "branch": "main",
     "createdAtMs": 1699999940000,
+    "deletedAtMs": null,
     "id": "t-1",
     "latestMessage": {
       "atMs": 1700000001200,
@@ -1019,8 +1027,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "worktreePath": null
   },
   "thread-shell-worktree": {
+    "archivedAtMs": null,
     "branch": "daemon/transport",
     "createdAtMs": 1699999880000,
+    "deletedAtMs": null,
     "id": "t-2",
     "latestMessage": null,
     "messageCount": 0,
@@ -1157,8 +1167,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
   "thread-page": {
     "items": [
       {
+        "archivedAtMs": null,
         "branch": "main",
         "createdAtMs": 1699999940000,
+        "deletedAtMs": null,
         "id": "t-1",
         "latestMessage": {
           "atMs": 1700000001200,
@@ -1195,8 +1207,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "worktreePath": null
       },
       {
+        "archivedAtMs": null,
         "branch": "daemon/transport",
         "createdAtMs": 1699999880000,
+        "deletedAtMs": null,
         "id": "t-2",
         "latestMessage": null,
         "messageCount": 0,
@@ -1471,6 +1485,8 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "threads.unsettle",
   "threads.replaceQueue",
   "threads.archive",
+  "threads.unarchive",
+  "threads.delete",
   "threads.pin",
   "threads.messages",
   "projects.register",

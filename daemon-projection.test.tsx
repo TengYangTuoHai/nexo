@@ -82,6 +82,33 @@ test("older pages cannot overwrite live rows, resurrect tombstones, or clear the
   expect(projectedMessages("t-1").map(row => row.text)).toEqual(["History"]);
 });
 
+test("a deleted thread leaves the projection, and nothing older puts it back", () => {
+  clearProjection();
+  applySnapshot(shellSnapshot([threadRow({ throughSeq: 10 })], 10));
+  expect(projectedShell("t-1")).not.toBeNull();
+
+  // The daemon's delete commits the same row with `deletedAtMs` set: the log keeps
+  // saying what the thread was, and the row stops being one you can act on.
+  applyEvent(event({ kind: "threadUpsert", thread: { ...threadRow({ throughSeq: 11 }), deletedAtMs: T0 } }, 11));
+  expect(projectedShell("t-1")).toBeNull();
+  expect(projectedThreadIds()).not.toContain("t-1");
+
+  // A row update from before the delete — an event replayed late, or a page that
+  // was already on its way — arrives with a lower sequence and is refused. The
+  // retired thread keeps its shell version key for exactly this.
+  applyEvent(event({ kind: "threadUpsert", thread: threadRow({ throughSeq: 9 }) }, 9));
+  expect(projectedShell("t-1")).toBeNull();
+
+  // A thread scope is that thread's whole story, so a snapshot that names one and
+  // carries no row is the daemon's answer that the thread is gone.
+  applySnapshot(threadSnapshot(threadRow({ throughSeq: 12 }), transcriptPage("t-1", []), 12));
+  expect(projectedShell("t-1")).not.toBeNull();
+  applySnapshot({ ...threadSnapshot(threadRow({ throughSeq: 13 }), transcriptPage("t-1", []), 13), threads: {
+    items: [], nextCursor: null, throughSeq: 13, truncated: false, total: 0,
+  } });
+  expect(projectedShell("t-1")).toBeNull();
+});
+
 function threadRow(overrides: Partial<ThreadShell> = {}): ThreadShell {
   return {
     id: "t-1",
@@ -102,6 +129,8 @@ function threadRow(overrides: Partial<ThreadShell> = {}): ThreadShell {
     settledAtMs: null,
     unsettledAtMs: null,
     pinnedAtMs: null,
+    archivedAtMs: null,
+    deletedAtMs: null,
     throughSeq: ++nextSequence,
     ...overrides,
   };

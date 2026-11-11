@@ -48,8 +48,10 @@ export async function verifySidebarContextMenu(entry: string, workspace: string,
     "Pin thread", "Settle thread", "Rename thread", "Filter by Recovery workspace",
     "Copy > Path", "Copy > Branch", "Copy > Thread ID", "Archive thread", "Delete",
   ]);
-  expect(menu.find((item) => item.label === "Archive thread")?.disabled).toBe(true);
-  expect(menu.find((item) => item.label === "Delete")?.disabled).toBe(true);
+  // Both are carried by the daemon now, so both are offered. Delete asks before it
+  // ends anything, which is what the end of this script answers.
+  expect(menu.find((item) => item.label === "Archive thread")?.disabled).toBeFalsy();
+  expect(menu.find((item) => item.label === "Delete")?.disabled).toBeFalsy();
   unchangedConversation(app);
   if (screenshots) { await app.wait(150); await app.screenshot("shots/thread-context-01-background-target.png"); }
   await app.closeMenu();
@@ -171,5 +173,52 @@ export async function verifySidebarContextMenu(entry: string, workspace: string,
   await reopened.press(row);
   await choose(reopened, "Settle thread");
   await reopened.waitFor("id:thread-title >> text:Recovery QA");
-  console.log("sidebar context acceptance: background target, native copy submenu, inline rename/Return/blur/Escape, no-op edits, pins, settle/unsettle, project filtering, two-window updates, reopen and settle-and-advance passed");
+
+  // Archiving takes the row out of the shelves and into a shelf of its own, in
+  // both windows, and leaves the conversation on screen alone: it says where a
+  // row shows, not what its last run did. The menu then offers the way back.
+  // The row is settled, so this window's Settled shelf is opened to see it — and
+  // the branch filter is typed here too, because a fresh window lists all 206
+  // rows and the shelf at the bottom of the list is out of view until it is short.
+  await reopened.type("id:thread-search", "feature/sidebar-actions");
+  await reopened.press("id:sidebar-section-settled");
+  await reopened.waitFor(row);
+  await reopened.rightClick(row);
+  await reopened.chooseMenuItem("Archive thread");
+  await reopened.waitFor(row, { state: "gone" });
+  await reopened.waitFor("id:sidebar-section-archived");
+  await reopened.press("id:sidebar-section-archived");
+  await reopened.waitFor(row);
+  await app.waitFor("id:sidebar-section-archived");
+  expect(app.shows("id:sidebar-section-archived >> text:1")).toBe(true);
+  await reopened.rightClick(row);
+  expect((reopened.menu() ?? []).map((item) => item.label)).toContain("Unarchive thread");
+  if (screenshots) { await reopened.wait(150); await reopened.screenshot("shots/thread-context-04-archived.png"); }
+  await reopened.closeMenu();
+  unchangedConversation(app);
+  await choose(reopened, "Unarchive thread");
+  await reopened.waitFor("id:sidebar-section-settled");
+  await reopened.waitFor(row);
+  await app.waitFor("id:sidebar-section-archived", { state: "gone" });
+
+  // Deleting asks first, in the window that asked: the other window keeps its row
+  // until the answer, and loses it once there is one.
+  await reopened.rightClick(row);
+  await reopened.chooseMenuItem("Delete");
+  await reopened.waitFor("id:delete-thread-dialog");
+  expect(app.shows("id:delete-thread-dialog")).toBe(false);
+  expect(app.shows(row)).toBe(true);
+  if (screenshots) { await reopened.wait(150); await reopened.screenshot("shots/thread-context-05-delete.png"); }
+  await reopened.press("id:delete-thread-cancel");
+  await reopened.waitFor("id:delete-thread-dialog", { state: "gone" });
+  expect(app.shows(row)).toBe(true);
+  await reopened.rightClick(row);
+  await reopened.chooseMenuItem("Delete");
+  await reopened.waitFor("id:delete-thread-dialog");
+  await reopened.press("id:delete-thread-delete");
+  await reopened.waitFor("id:delete-thread-dialog", { state: "gone" });
+  await reopened.waitFor(row, { state: "gone" });
+  await app.waitFor(row, { state: "gone" });
+  unchangedConversation(app);
+  console.log("sidebar context acceptance: background target, native copy submenu, inline rename/Return/blur/Escape, no-op edits, pins, settle/unsettle, project filtering, two-window updates, reopen and settle-and-advance, archive and unarchive, and delete asked then answered passed");
 }

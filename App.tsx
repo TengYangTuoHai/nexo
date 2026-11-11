@@ -1,12 +1,13 @@
-import { cleanup, Clipboard, computed, createAnimatedValue, Easing, effect, Image, keymap, LayoutAnimation, List, mount, signal, Scroll, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, createAnimatedValue, Easing, effect, Image, keymap, LayoutAnimation, List, mount, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ListRef, PressEvent, ViewRef } from "nsh";
-import { Input } from "nsh/base";
+import { Dialog, Input } from "nsh/base";
 import { isAvailable, Menu, titleBar, Window } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap, ProjectFolders } from "nexo/native";
 import { DaemonClient, ticketFromBootstrap } from "./src/daemonClient";
 import type { ConnectionState } from "./src/daemonClient";
 import { DaemonCommands, DaemonFailure } from "./src/daemonCommands";
+import { DEFAULT_PROJECT_ID } from "./src/protocol";
 import type { Project } from "./src/protocol";
 import { startupProblem } from "./src/startupProblem";
 import type { StartupProblem } from "./src/startupProblem";
@@ -29,7 +30,7 @@ import {
   projectedStreaming,
   projectedThreadIds,
 } from "./src/daemonProjection";
-import { newThreadProject, nextThreadAfterSettle, selectProjectScope, sidebarThreads } from "./src/sidebar";
+import { newThreadProject, nextThreadAfterClose, selectProjectScope, sidebarThreads } from "./src/sidebar";
 import { sidebarThreadMenu } from "./src/sidebarThreadMenu";
 import type { SidebarThreadAction } from "./src/sidebarThreadMenu";
 import { SidebarThreadRename } from "./src/sidebarThreadRename";
@@ -275,6 +276,11 @@ const titleHover = signal(false);
 /** T3 keeps Working and Settled as bottom shelves, collapsed until you open them. */
 const workingShelfOpen = signal(false);
 const settledShelfOpen = signal(false);
+const archivedShelfOpen = signal(false);
+/** The thread whose deletion this window is asking about, by its id: the dialog
+ * reads the row from the projection rather than holding a copy of it, so what it
+ * names is what the sidebar shows at the moment the question is asked. */
+const deletingThread = signal<string | null>(null);
 /** The transcript row under the pointer: T3 Code reveals a turn's timestamp and
  * copy button on the row's hover, and hides them again once it has left. */
 const hoveredRow = signal<string | null>(null);
@@ -912,6 +918,7 @@ function openSidebarThreadMenu(id: string, at: { x: number; y: number }): void {
   const items = sidebarThreadMenu({
     shell, project: projects()[shell.project], scope: projectScope(),
     canMutate: connection() === "ready" && !pendingThreadActions().includes(id),
+    working: isThreadWorking(shell, now()),
     onAction: (action) => runSidebarThreadAction(id, action),
   });
   void Menu.popup(items, at).catch((error: unknown) => reportFailure("thread menu", error));
@@ -931,10 +938,11 @@ function runSidebarThreadAction(id: string, action: SidebarThreadAction): void {
     case "copy-branch": copied = shell.branch; break;
     case "copy-thread-id": copied = id; break;
     case "rename": startRename(id, "sidebar"); return;
+    case "delete": askDeleteThread(id); return;
     case "settle": {
       const wasCurrent = activeThreadId() === id;
       const next = wasCurrent
-        ? nextThreadAfterSettle(sidebarThreads(allShells(), projects(), projectScope(), search(), now()), id)
+        ? nextThreadAfterClose(sidebarThreads(allShells(), projects(), projectScope(), search(), now()), id)
         : null;
       runThreadCommand(id, "threads.settle", async (daemon) => {
         await daemon.settleThread(id);
@@ -949,6 +957,35 @@ function runSidebarThreadAction(id: string, action: SidebarThreadAction): void {
   if (copied !== null) {
     void Clipboard.writeText(copied).catch((error: unknown) => reportFailure("copy", error));
   }
+}
+
+/** Asks before deleting. The row is read again when the answer comes, because a
+ * native menu can outlive the thread it was opened on. */
+function askDeleteThread(id: string): void {
+  if (connection() !== "ready" || pendingThreadActions().includes(id)) return;
+  if (projectedShell(id) === null) return;
+  deletingThread.set(id);
+}
+
+/** Ends a thread.
+ *
+ * Deleting takes the row out of every list the daemon answers, so a window left
+ * looking at it would be showing a conversation with nothing to send it to: the
+ * next row in the sidebar takes the screen, and an empty sidebar starts a new
+ * thread the way settling out of the last one does. */
+function confirmDeleteThread(id: string): void {
+  deletingThread.set(null);
+  const wasCurrent = activeThreadId() === id;
+  const next = wasCurrent
+    ? nextThreadAfterClose(sidebarThreads(allShells(), projects(), projectScope(), search(), now()), id)
+    : null;
+  const project = projectedShell(id)?.project ?? DEFAULT_PROJECT_ID;
+  runThreadCommand(id, "threads.delete", async (daemon) => {
+    await daemon.deleteThread(id);
+    if (!wasCurrent || commands !== daemon || activeThreadId() !== id) return;
+    if (next !== null) openThread(next);
+    else startNewThread(project);
+  });
 }
 
 /** The title being renamed, only while it is the header of the thread on screen. */
@@ -985,11 +1022,17 @@ function runThreadCommand(id: string, method: string, action: (daemon: DaemonCom
 }
 
 /** Publish no optimistic state: every shelf follows the daemon's committed row. */
-function changeThreadState(id: string, action: "pin" | "unpin" | "settle" | "unsettle"): void {
+function changeThreadState(
+  id: string,
+  action: "pin" | "unpin" | "settle" | "unsettle" | "archive" | "unarchive",
+): void {
   const method = action === "pin" || action === "unpin" ? "threads.pin" : `threads.${action}`;
-  runThreadCommand(id, method, (daemon) => action === "pin" || action === "unpin"
-    ? daemon.pinThread(id, action === "pin")
-    : action === "settle" ? daemon.settleThread(id) : daemon.unsettleThread(id));
+  runThreadCommand(id, method, (daemon) => {
+    if (action === "pin" || action === "unpin") return daemon.pinThread(id, action === "pin");
+    if (action === "archive") return daemon.archiveThread(id);
+    if (action === "unarchive") return daemon.unarchiveThread(id);
+    return action === "settle" ? daemon.settleThread(id) : daemon.unsettleThread(id);
+  });
 }
 
 function settle(threadId: string, toSettled: boolean) {
@@ -1792,6 +1835,7 @@ function App() {
           onClose={() => modelMenuOpen.set(false)}
         />
       </If>
+      <DeleteThreadDialog />
     </View>
   );
 }
@@ -1804,11 +1848,14 @@ function Sidebar() {
   const idle = () => view().active;
   const settled = () => view().settled;
   const settledListed = () => settled().listed;
+  const archived = () => view().archived;
   /** A collapsed shelf still shows the thread you are looking at. */
   const routeRow = (shells: ThreadShell[]) => shells.filter((shell) => shell.id === activeThreadId());
   const workingRows = () => (workingShelfOpen() ? working() : routeRow(working()));
   const settledRows = () => (settledShelfOpen() ? settledListed() : routeRow(settledListed()));
-  const hasShelf = () => working().length > 0 || settled().listed.length > 0;
+  const archivedRows = () => (archivedShelfOpen() ? archived().listed : routeRow(archived().listed));
+  const hasShelf = () =>
+    working().length > 0 || settled().listed.length > 0 || archived().listed.length > 0;
 
   return (
     <View class="shrink-0 flex-col border-r border-[#1c1c1e] bg-black" style={{ width: 350, flexGrow: 1, flexShrink: 0, borderRightWidth: 1, borderRightColor: "#1c1c1e", backgroundColor: "#050505" }}>
@@ -1902,6 +1949,24 @@ function Sidebar() {
             <If when={settledShelfOpen() && settled().olderCount > 0}>
               <Text style={{ color: "#6c6c72", fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
                 {`${settled().olderCount} older settled threads`}
+              </Text>
+            </If>
+          </If>
+          {/* Archived is a shelf of its own, not a fourth state: an archived row is
+              in none of the others, and unarchiving puts it back where it was. */}
+          <If when={archived().listed.length > 0}>
+            <SectionHeader
+              label="Archived"
+              count={archived().listed.length + archived().olderCount}
+              expanded={archivedShelfOpen()}
+              onToggle={() => archivedShelfOpen.set(!archivedShelfOpen())}
+            />
+            <Each of={archivedRows()} key={(shell) => shell.id}>
+              {(shell) => <ThreadRow shell={shell} working={false} />}
+            </Each>
+            <If when={archivedShelfOpen() && archived().olderCount > 0}>
+              <Text style={{ color: "#6c6c72", fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
+                {`${archived().olderCount} older archived threads`}
               </Text>
             </If>
           </If>
@@ -3568,22 +3633,28 @@ function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
   );
 }
 
-/** One answer to Pi's question: a `size="xs"` ghost, or the filled one for the
- * answer the question is really asking for. */
+/** One answer to a question: a ghost, or the filled one for the answer the
+ * question is really asking for. `destructive` fills it in the colour this app
+ * already uses for something that went wrong, so an ending reads as the damage it
+ * does rather than as a routine confirmation. */
 function DialogAction(props: {
   label: string;
   primary?: boolean;
+  destructive?: boolean;
   disabled: () => boolean;
   onPress: () => void;
+  /** Defaults to the runtime dialog's own, which is what most of these answer. */
+  testID?: string;
 }) {
   const off = () => props.disabled();
+  const fill = () => (props.destructive ? "#c8493f" : "#346bf1");
   return (
     <View
-      testID={`runtime-dialog-${props.label.toLowerCase()}`}
+      testID={props.testID ?? `runtime-dialog-${props.label.toLowerCase()}`}
       onPress={props.onPress}
       accessibilityLabel={props.label}
       class="flex-row items-center"
-      hoverStyle={{ backgroundColor: props.primary ? "#2f60d9" : "rgba(255,255,255,0.06)" }}
+      hoverStyle={{ backgroundColor: props.primary ? (props.destructive ? "#d5544a" : "#2f60d9") : "rgba(255,255,255,0.06)" }}
       style={{
         height: 28,
         flexShrink: 0,
@@ -3592,7 +3663,7 @@ function DialogAction(props: {
         gap: 4,
         paddingHorizontal: 10,
         borderRadius: 8,
-        backgroundColor: props.primary && !off() ? "#346bf1" : "transparent",
+        backgroundColor: props.primary && !off() ? fill() : "transparent",
         borderWidth: props.primary ? 0 : 1,
         borderColor: "rgba(255,255,255,0.08)",
       }}
@@ -3601,6 +3672,58 @@ function DialogAction(props: {
         {props.label}
       </Text>
     </View>
+  );
+}
+
+/** The one action in this app that cannot be taken back, asked in words first.
+ *
+ * The daemon keeps a deleted thread's row so the log that names it stays readable,
+ * but nothing can be asked of the thread again — so the dialog says what goes (the
+ * conversation) and what does not (the checkout, which has its own control and its
+ * own rule about the last thread on a path). The row is read from the projection
+ * rather than remembered, so the title it names is the one on screen. */
+function DeleteThreadDialog() {
+  const shell = () => {
+    const id = deletingThread();
+    return id === null ? null : projectedShell(id);
+  };
+  return (
+    <If when={shell() !== null}>
+      <Dialog
+        testID="delete-thread-dialog"
+        animation="none"
+        backdropTestID="delete-thread-backdrop"
+        backdropStyle={{ backgroundColor: "#00000080" }}
+        onOpenChange={(event) => { if (!event.open) deletingThread.set(null); }}
+        style={{ position: "absolute", top: Math.max(80, windowSize().height * 0.22), alignSelf: "center", width: 430, maxWidth: "92%", borderRadius: 16, borderWidth: 1, borderColor: "#343438", backgroundColor: "#171719", padding: 18, gap: 9 }}
+      >
+        <Text testID="delete-thread-title" style={{ color: "#ededf0", fontSize: 15, lineHeight: 21 }}>
+          {`Delete "${shell()?.title ?? ""}"?`}
+        </Text>
+        <Text testID="delete-thread-detail" style={{ color: "#9a9aa2", fontSize: 13, lineHeight: 19 }}>
+          This ends the thread and clears its whole conversation. There is no undo.
+        </Text>
+        <If when={shell()?.worktreePath !== null && shell()?.worktreePath !== undefined}>
+          <Text style={{ color: "#7f7f88", fontSize: 12, lineHeight: 18 }}>
+            Its checkout stays on disk; remove it from the workspace when you want it gone.
+          </Text>
+        </If>
+        <View class="flex-row items-center justify-end" style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6, paddingTop: 6 }}>
+          <DialogAction testID="delete-thread-cancel" label="Cancel" disabled={() => false} onPress={() => deletingThread.set(null)} />
+          <DialogAction
+            testID="delete-thread-delete"
+            label="Delete"
+            primary
+            destructive
+            disabled={() => false}
+            onPress={() => {
+              const id = deletingThread();
+              if (id !== null) confirmDeleteThread(id);
+            }}
+          />
+        </View>
+      </Dialog>
+    </If>
   );
 }
 

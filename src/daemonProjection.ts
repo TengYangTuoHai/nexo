@@ -104,6 +104,19 @@ function forgetVersions(threadId: string, keepShell = false): void {
     if (key.startsWith(prefix) && (!keepShell || key !== `${prefix}shell`)) versions.delete(key);
   }
 }
+/** Takes a thread out of this window's projection for good.
+ *
+ * The shell's version key is left behind on purpose: it is what makes a row update
+ * older than the deletion arrive and be refused rather than put the row back.
+ * Everything else the thread owned — its transcript, its runtime, its queue — goes
+ * with it, because a deleted thread has no screen that can show them.
+ */
+function retireThread(threadId: string): void {
+  forgetVersions(threadId, true);
+  if (!rows.delete(threadId)) return;
+  const at = order.indexOf(threadId);
+  if (at >= 0) order.splice(at, 1);
+}
 function reindex(row: Row): void {
   row.messageIndex.clear();
   row.messages.forEach((message, index) => row.messageIndex.set(message.id, index));
@@ -230,6 +243,7 @@ export function shellFromProtocol(row: ProtocolThreadShell): ThreadShell {
     settledAt: iso(row.settledAtMs),
     unsettledAt: iso(row.unsettledAtMs),
     pinnedAt: iso(row.pinnedAtMs),
+    archivedAt: iso(row.archivedAtMs),
     createdAt: requiredIso(row.createdAtMs),
     updatedAt: requiredIso(row.updatedAtMs),
   };
@@ -351,6 +365,7 @@ function emptyShell(threadId: string): ThreadShell {
     settledAt: null,
     unsettledAt: null,
     pinnedAt: null,
+    archivedAt: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -405,10 +420,18 @@ export function applySnapshot(snapshot: Snapshot): void {
     const shell = snapshot.threads.items.find((entry) => entry.id === id);
     const row = rowFor(id);
     if (snapshot.throughSeq < row.snapshotSeq) return;
+    if (!shell) {
+      // A thread scope is that thread's whole story, so a snapshot that names one
+      // and carries no row for it is the daemon's answer that the thread is gone —
+      // a deleted thread is left out of every read that offers an action on it.
+      retireThread(id);
+      revision.set(revision() + 1);
+      return;
+    }
     row.snapshotSeq = snapshot.throughSeq;
     row.generation = ++nextGeneration;
     row.nextCursor = snapshot.transcript?.nextCursor ?? null;
-    if (shell && accept(id, "shell", snapshot.throughSeq)) row.shell = shellFromProtocol(shell);
+    if (accept(id, "shell", snapshot.throughSeq)) row.shell = shellFromProtocol(shell);
     // The runtime row is part of a thread scope's answer, and so is the question
     // it may be holding: `null` means the process is waiting on nothing.
     forgetVersions(id, true);
@@ -507,6 +530,13 @@ export function applyEvent(event: ThreadEvent, notify = true): void {
   if (!accept(event.threadId, entity, event.seq)) return;
   switch (body.kind) {
     case "threadUpsert": {
+      if (body.thread.deletedAtMs !== null) {
+        // The daemon keeps a deleted thread's row because its log points at it, so
+        // this update is how a window that was behind learns the row is gone: not a
+        // missing row, which it could not tell from a page it was never given.
+        retireThread(body.thread.id);
+        break;
+      }
       rowFor(body.thread.id).shell = shellFromProtocol(body.thread);
       break;
     }

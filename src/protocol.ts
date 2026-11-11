@@ -154,6 +154,31 @@ export type ThreadShell = {
   unsettledAtMs: number | null,
   pinnedAtMs: number | null,
   /**
+   * When the thread was archived, `null` while it is not.
+   *
+   * An archived thread is still a thread: its transcript stays readable and its
+   * row keeps its identity. What changes is where the sidebar shows it, which is
+   * why this is a field on the row rather than a `ThreadStatus` variant — the
+   * status answers "what did its last run end as", and archiving says nothing
+   * about that.
+   *
+   * `serde(default)` because the event log keeps whole payloads: an event
+   * written before this field existed still has to be replayable.
+   */
+  archivedAtMs: number | null,
+  /**
+   * When the thread was deleted. Terminal: nothing brings the row back, and
+   * every read that lists threads leaves these out.
+   *
+   * The row is kept rather than removed because the log outlives it —
+   * `events.thread_id` is a foreign key to `threads`, and a deleted thread's
+   * history is what a client behind on its cursor replays. So the way a client
+   * learns a row is gone is an update that says so, not a missing row: a client
+   * that is behind gets the tombstone in its replay, and a client that resyncs
+   * gets a snapshot that never mentions it.
+   */
+  deletedAtMs: number | null,
+  /**
    * The highest event sequence this row already reflects. A client that only
    * has shells can ask for what it missed without opening the transcript.
    */
@@ -752,7 +777,7 @@ export type ServerFrame = {
 };
 
 export const PROTOCOL_VERSION = 2 as const;
-export const ACTION_METHODS: readonly Method[] = ["pi.send", "pi.steer", "pi.followUp", "pi.queueSteer", "pi.clearQueue", "pi.answerDialog", "pi.abort", "pi.newSession", "pi.switchSession", "pi.setSessionName", "pi.setModel", "pi.setThinkingLevel", "pi.refreshState", "threads.create", "threads.rename", "threads.settle", "threads.unsettle", "threads.replaceQueue", "threads.archive", "threads.pin", "projects.register", "workspace.createWorktree", "workspace.removeWorktree", "workspace.attachWorktree", "environment.setPiProgram"];
+export const ACTION_METHODS: readonly Method[] = ["pi.send", "pi.steer", "pi.followUp", "pi.queueSteer", "pi.clearQueue", "pi.answerDialog", "pi.abort", "pi.newSession", "pi.switchSession", "pi.setSessionName", "pi.setModel", "pi.setThinkingLevel", "pi.refreshState", "threads.create", "threads.rename", "threads.settle", "threads.unsettle", "threads.replaceQueue", "threads.archive", "threads.unarchive", "threads.delete", "threads.pin", "projects.register", "workspace.createWorktree", "workspace.removeWorktree", "workspace.attachWorktree", "environment.setPiProgram"];
 
 /** Every method this protocol accepts. */
 export type Method =
@@ -780,6 +805,8 @@ export type Method =
   | "threads.unsettle"
   | "threads.replaceQueue"
   | "threads.archive"
+  | "threads.unarchive"
+  | "threads.delete"
   | "threads.pin"
   | "threads.messages"
   | "projects.register"

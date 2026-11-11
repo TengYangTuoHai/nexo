@@ -176,6 +176,8 @@ pub fn shell(thread_id: &str, title: &str) -> nexo_proto::entities::ThreadShell 
         settled_at_ms: None,
         unsettled_at_ms: None,
         pinned_at_ms: None,
+        archived_at_ms: None,
+        deleted_at_ms: None,
         through_seq: Seq::ZERO,
     }
 }

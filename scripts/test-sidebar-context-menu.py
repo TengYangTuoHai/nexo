@@ -21,7 +21,7 @@ def main():
             mode = "macos" if native else "headless"
             (shots / f"thread-context-{mode}-state.json").unlink(missing_ok=True)
             if native:
-                for name in ("01-background-target", "02-rename", "03-pinned"):
+                for name in ("01-background-target", "02-rename", "03-pinned", "04-archived", "05-delete"):
                     (shots / f"thread-context-{name}.png").unlink(missing_ok=True)
             with tempfile.TemporaryDirectory(prefix="nexo-r3-qa-context-") as temporary:
                 state = Path(temporary).resolve()

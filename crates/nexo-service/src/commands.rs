@@ -191,22 +191,9 @@ impl Service {
             Method::ThreadsUnsettle => self.threads_local(request, LocalChange::Unsettle),
             Method::ThreadsReplaceQueue => self.threads_replace_queue(request),
             Method::ThreadsPin => self.threads_local(request, LocalChange::Pin),
-            // Kept in the table on purpose: the action is decided, the row to hold
-            // it is not. The message is what a GUI should show, so it reads as
-            // "not yet" rather than as a schema complaint; the reason goes in
-            // `details` for whoever reads the log.
-            Method::ThreadsArchive => Err(ServiceError::Refused(
-                Error::new(
-                    ErrorCode::UnsupportedCapability,
-                    "archiving a thread is not implemented yet",
-                    Retry::Never,
-                )
-                .with_details(json!({
-                    "method": "threads.archive",
-                    "reason": "ThreadShell has no archived field; the protocol needs one \
-                               before this can be carried out",
-                })),
-            )),
+            Method::ThreadsArchive => self.threads_local(request, LocalChange::Archive),
+            Method::ThreadsUnarchive => self.threads_local(request, LocalChange::Unarchive),
+            Method::ThreadsDelete => self.threads_delete(request),
             Method::WorkspaceCreateWorktree => self.workspace_create_worktree(request),
             Method::WorkspaceRemoveWorktree => self.workspace_remove_worktree(request),
             Method::WorkspaceAttachWorktree => self.workspace_attach_worktree(request),
@@ -690,8 +677,13 @@ impl Service {
             |projector| {
                 // A thread the projector has never heard of is a thread the daemon
                 // does not have: answering "ok" would let a client believe its pin or
-                // settle took, and the sidebar would disagree on the next read.
-                if projector.thread(&thread_id).is_none() {
+                // settle took, and the sidebar would disagree on the next read. A
+                // deleted thread is the same kind of answer — the row is still there
+                // for its history, but nothing may be done to it.
+                if projector
+                    .thread(&thread_id)
+                    .is_none_or(|state| state.shell.is_deleted())
+                {
                     return Err(ServiceError::NotFound(format!("no thread {thread_id}")));
                 }
                 Ok(match change {
@@ -701,9 +693,45 @@ impl Service {
                         Some(pinned) => projector.set_pinned(&thread_id, pinned, at_ms),
                         None => projector.toggle_pin(&thread_id, at_ms),
                     },
+                    LocalChange::Archive => projector.set_archived(&thread_id, true, at_ms),
+                    LocalChange::Unarchive => projector.set_archived(&thread_id, false, at_ms),
                 })
             },
         )?;
+        Ok(json!({ "threadId": thread_id }))
+    }
+
+    /// Ends a thread for good.
+    ///
+    /// The order is the whole care here. The row is retired in the store first, so
+    /// a failure leaves a thread that still works rather than a process killed for
+    /// nothing; the Pi process is retired after that, and a failure there costs a
+    /// child the daemon stops on its way out, not a thread the user has lost.
+    ///
+    /// The checkout is deliberately left alone. Another thread may be working in it,
+    /// and deleting a directory is a separate decision with its own rules — that is
+    /// what `workspace.removeWorktree` and its "last thread on this path" check are
+    /// for, and a delete that quietly removed a checkout would be two answers to the
+    /// same question.
+    fn threads_delete(&self, request: &Request) -> Result<Value, ServiceError> {
+        let thread_id = thread_of(&request.payload)?;
+        let at_ms = self.now();
+        self.mutate(
+            &thread_id,
+            at_ms,
+            Some(&request.command_id),
+            None,
+            |projector| {
+                if projector
+                    .thread(&thread_id)
+                    .is_none_or(|state| state.shell.is_deleted())
+                {
+                    return Err(ServiceError::NotFound(format!("no thread {thread_id}")));
+                }
+                Ok(projector.remove(&thread_id, at_ms))
+            },
+        )?;
+        self.close_runtime(&thread_id);
         Ok(json!({ "threadId": thread_id }))
     }
 
@@ -1247,6 +1275,8 @@ enum LocalChange {
     Settle,
     Unsettle,
     Pin,
+    Archive,
+    Unarchive,
 }
 
 /* ------------------------------------------------------------------ helpers ---- */

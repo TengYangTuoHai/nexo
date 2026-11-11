@@ -134,6 +134,10 @@ export type ThreadShell = {
   settledAt: string | null;
   unsettledAt: string | null;
   pinnedAt: string | null;
+  /** When the thread was archived out of the list, null while it is not.
+   * Reversible, and it says nothing about the run: a thread keeps its status.
+   * A deleted thread never appears here at all — the projection drops its row. */
+  archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -144,6 +148,8 @@ export type ThreadShell = {
 export const WORKING_EXIT_GRACE_MS = 2_000;
 /** Rows the Settled shelf holds; the rest are counted, not listed. */
 export const SETTLED_SHELF_LIMIT = 25;
+/** Rows the Archived shelf holds; the rest are counted, not listed. */
+export const ARCHIVED_SHELF_LIMIT = 25;
 
 /* --------------------------------------------------------------------------
  * Working / Settled: derived vs. explicit.
@@ -214,6 +220,22 @@ export function settledFrom(
 
 export function pinnedFrom(shells: ThreadShell[]): ThreadShell[] {
   return newestFirst(shells.filter((shell) => shell.pinnedAt !== null), (shell) => Date.parse(shell.createdAt) || 0);
+}
+
+/** The Archived shelf, most recently archived first. Same shape as `settledFrom`
+ * because the sidebar draws it the same way: a limit, and a count of what the
+ * limit left out. Archiving is a shelf, not a status — an archived thread keeps
+ * whatever its last run left it as, so it is not counted in Active, Working or
+ * Settled as well. */
+export function archivedFrom(
+  shells: ThreadShell[],
+  limit = ARCHIVED_SHELF_LIMIT,
+): { listed: ThreadShell[]; olderCount: number } {
+  const archived = newestFirst(
+    shells.filter((shell) => shell.archivedAt !== null),
+    (shell) => Date.parse(shell.archivedAt ?? shell.updatedAt) || 0,
+  );
+  return { listed: archived.slice(0, limit), olderCount: Math.max(0, archived.length - limit) };
 }
 
 /* --------------------------------------------------------------------------

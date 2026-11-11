@@ -352,7 +352,8 @@ impl crate::Store {
             let open = rows::open_run_statuses()?;
             let placeholders = open.iter().map(|_| "?").collect::<Vec<&str>>().join(",");
             let mut statement = transaction.prepare(&format!(
-                "SELECT id FROM threads WHERE run_id IS NOT NULL AND status IN ({placeholders})"
+                "SELECT id FROM threads \
+                 WHERE deleted_at_ms IS NULL AND run_id IS NOT NULL AND status IN ({placeholders})"
             ))?;
             let interrupted_threads: Vec<String> = statement
                 .query_map(rusqlite::params_from_iter(open.iter()), |row| row.get(0))?

@@ -44,6 +44,10 @@ pub enum Method {
     /// each other.
     ThreadsReplaceQueue,
     ThreadsArchive,
+    ThreadsUnarchive,
+    /// Ends a thread for good. The row survives as a tombstone so the log that
+    /// names it stays readable; see [`crate::entities::ThreadShell::deleted_at_ms`].
+    ThreadsDelete,
     ThreadsPin,
     ThreadsMessages,
     /// Names the checkout a project is, so the daemon can start a thread's Pi
@@ -75,7 +79,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 40] = [
+pub const METHODS: [Method; 42] = [
     Method::CommandsGet,
     Method::PiSend,
     Method::PiSteer,
@@ -100,6 +104,8 @@ pub const METHODS: [Method; 40] = [
     Method::ThreadsUnsettle,
     Method::ThreadsReplaceQueue,
     Method::ThreadsArchive,
+    Method::ThreadsUnarchive,
+    Method::ThreadsDelete,
     Method::ThreadsPin,
     Method::ThreadsMessages,
     Method::ProjectsRegister,
@@ -146,6 +152,8 @@ impl Method {
             Method::ThreadsUnsettle => "threads.unsettle",
             Method::ThreadsReplaceQueue => "threads.replaceQueue",
             Method::ThreadsArchive => "threads.archive",
+            Method::ThreadsUnarchive => "threads.unarchive",
+            Method::ThreadsDelete => "threads.delete",
             Method::ThreadsPin => "threads.pin",
             Method::ThreadsMessages => "threads.messages",
             Method::ProjectsRegister => "projects.register",

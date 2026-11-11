@@ -295,8 +295,108 @@ fn writing_into_a_settled_thread_opens_it_again() {
     assert!(state.shell.unsettled_at_ms.is_some());
 }
 
-/* ---------------------------------------------------------- auto-settle ---- */
+/* ----------------------------------------------------------- lifecycle ---- */
 
+#[test]
+fn archiving_a_thread_moves_it_without_saying_anything_about_its_last_run() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"threadId": T1, "type": "agent_start"}));
+    fold(&mut projector, &mut clock, json!({"threadId": T1, "type": "agent_settled"}));
+    let ended_as = projector.thread(T1).expect("thread").shell.status;
+
+    projector.set_archived(T1, true, clock.at(100));
+    let state = projector.thread(T1).expect("thread");
+    assert!(state.shell.is_archived());
+    assert_eq!(
+        state.shell.status, ended_as,
+        "archiving decides where the row shows, not how the run ended"
+    );
+
+    // A second archive must not restamp the row: two windows can both offer it,
+    // and a client that re-ordered its archived shelf on every click would be
+    // reacting to a change that did not happen.
+    let stamped = state.shell.archived_at_ms;
+    assert!(
+        projector.set_archived(T1, true, clock.at(100)).is_empty(),
+        "archiving an archived thread records nothing"
+    );
+    assert_eq!(projector.thread(T1).expect("thread").shell.archived_at_ms, stamped);
+
+    // And it is reversible, which is the whole difference from deleting.
+    projector.set_archived(T1, false, clock.at(100));
+    assert_eq!(
+        projector.thread(T1).expect("thread").shell.archived_at_ms,
+        None
+    );
+}
+
+#[test]
+fn deleting_a_thread_retires_the_row_and_closes_a_run_still_going() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"threadId": T1, "type": "agent_start"}));
+    assert!(
+        projector
+            .thread(T1)
+            .expect("thread")
+            .shell
+            .run
+            .as_ref()
+            .is_some_and(|run| run.is_open()),
+        "the test needs a run that has not ended"
+    );
+
+    let events = projector.remove(T1, clock.at(100));
+    // The run is closed in the same batch as the row is retired, so there is no
+    // moment in the log where a deleted thread leaves work in progress behind:
+    // the recovery sweep and the sidebar's Working shelf both read that state.
+    assert!(
+        matches!(
+            events.as_slice(),
+            [EventBody::RunUpsert { .. }, EventBody::ThreadUpsert { .. }]
+        ),
+        "{events:?}"
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    assert!(state.shell.is_deleted());
+    assert_eq!(state.shell.status, ThreadStatus::Cancelled);
+    assert!(
+        state
+            .shell
+            .run
+            .as_ref()
+            .is_some_and(|run| !run.is_open()),
+        "the run outlived the thread that started it"
+    );
+
+    // Deleting twice records nothing, and a deleted row has no other state to
+    // change: the tombstone is the end of what can be done to it.
+    assert!(projector.remove(T1, clock.at(100)).is_empty());
+    assert!(projector.set_archived(T1, true, clock.at(100)).is_empty());
+}
+
+#[test]
+fn auto_settle_leaves_a_deleted_thread_alone() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    for thread_id in [T1, T2] {
+        fold(&mut projector, &mut clock, json!({"threadId": thread_id, "type": "agent_start"}));
+        fold(&mut projector, &mut clock, json!({"threadId": thread_id, "type": "agent_settled"}));
+    }
+    projector.remove(T1, clock.at(100));
+
+    let now = clock.0 + days(nexo_proto::AUTO_SETTLE_AFTER_DAYS) + 60_000;
+    let settled = projector.auto_settle(now);
+    assert_eq!(settled.iter().map(|(id, _)| id.as_str()).collect::<Vec<&str>>(), vec![T2]);
+    assert!(
+        projector.thread(T1).expect("thread").shell.settled_at_ms.is_none(),
+        "a row nobody can read again should not be written to"
+    );
+}
+
+/* ---------------------------------------------------------- auto-settle ---- */
 /// A thread whose last activity is `ago` milliseconds before `now`.
 fn days(ago: i64) -> i64 {
     ago * 24 * 60 * 60 * 1000

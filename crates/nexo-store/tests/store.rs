@@ -84,6 +84,8 @@ fn shell(at_ms: i64) -> ThreadShell {
         settled_at_ms: None,
         unsettled_at_ms: None,
         pinned_at_ms: None,
+        archived_at_ms: None,
+        deleted_at_ms: None,
         through_seq: Seq::ZERO,
     }
 }
@@ -342,6 +344,115 @@ fn an_append_writes_the_log_and_the_projection_in_one_step() {
     assert_eq!(transcript.messages.len(), 1);
     assert_eq!(transcript.messages[0].through_seq.get(), 2);
     assert_eq!(transcript.total_messages, 1);
+}
+
+#[test]
+fn a_deleted_thread_leaves_every_listing_and_keeps_its_own_log() {
+    let dir = TempDir::new("tombstone");
+    let store = dir.open();
+    open_thread(&store, START);
+    store
+        .append(Append::new(
+            THREAD,
+            START + 10,
+            vec![EventBody::MessageUpsert {
+                message: message("m-1", "keep me", START + 10),
+            }],
+        ))
+        .expect("a transcript row");
+
+    // Retiring a thread is an update to its row, not a removal of it. The log
+    // names the row — `events.thread_id` is a foreign key to `threads` — so the
+    // row has to stay for the log to mean anything at all.
+    let retired = ThreadShell {
+        deleted_at_ms: Some(START + 20),
+        ..shell(START)
+    };
+    store
+        .append(Append::new(
+            THREAD,
+            START + 20,
+            vec![EventBody::ThreadUpsert {
+                thread: Box::new(retired),
+            }],
+        ))
+        .expect("retire the thread");
+
+    // Gone from every read that offers an action on it.
+    assert!(
+        store.thread(THREAD).expect("store").is_none(),
+        "a deleted thread still answered the read behind every command"
+    );
+    assert!(
+        store.threads().expect("store").is_empty(),
+        "a deleted thread still reached a restarted daemon's projection"
+    );
+    let listed = store.thread_page(page(5)).expect("a page");
+    assert!(
+        listed.items.is_empty() && listed.total == 0,
+        "a deleted thread still reached the sidebar's first page"
+    );
+
+    // Still readable from the log, which is how a client behind on its cursor
+    // learns the row is gone: it replays an update that says so, instead of
+    // finding a hole where its transcript used to be.
+    let (events, _) = store
+        .events_after(
+            &Scope::Thread {
+                thread_id: THREAD.to_owned(),
+            },
+            Seq::ZERO,
+            100,
+            usize::MAX,
+        )
+        .expect("the log of a deleted thread");
+    assert_eq!(
+        events.len(),
+        3,
+        "the log was cut short along with the thread: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.body,
+            EventBody::ThreadUpsert { thread } if thread.deleted_at_ms.is_some()
+        )),
+        "nothing in the log says the thread was deleted"
+    );
+    assert_eq!(
+        store
+            .transcript_page(THREAD, page(5))
+            .expect("a transcript")
+            .messages
+            .len(),
+        1,
+        "the transcript went away with the row that named it"
+    );
+
+    // A window that was behind catches up by replay rather than by snapshot, and
+    // the tombstone is in that replay. Reads leave a deleted thread out; the log
+    // does not, or the catching-up window would keep showing a row that every
+    // command against it now answers "not found" for.
+    let nexo_store::InitialView::Replay(replay) = store
+        .initialize(nexo_proto::subscribe::Subscribe {
+            subscription_id: "behind".into(),
+            store_id: Some(store.store_id()),
+            cursor: Some(Seq::ZERO),
+            scope: Scope::Shell {
+                project_id: Some(PROJECT.to_owned()),
+            },
+        })
+        .expect("a project subscriber catching up")
+    else {
+        panic!("a gap this small replays")
+    };
+    assert!(
+        replay.events.iter().any(|event| matches!(
+            &event.body,
+            EventBody::ThreadUpsert { thread } if thread.deleted_at_ms.is_some()
+        )),
+        "a window catching up was never told the row is gone: {:?}",
+        replay.events.iter().map(|event| &event.body).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -643,10 +754,11 @@ fn a_page_of_rows_walks_the_index_it_was_given() {
     open_thread(&store, START);
     let plan = plan(
         dir.path(),
-        "SELECT id FROM threads ORDER BY COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id LIMIT 5",
+        "SELECT id FROM threads WHERE deleted_at_ms IS NULL \
+         ORDER BY COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id LIMIT 5",
     );
     assert!(
-        plan.contains("threads_order"),
+        plan.contains("threads_live"),
         "the sidebar page must not sort every row: {plan}"
     );
     assert_eq!(store.thread_page(page(5)).expect("page").items.len(), 1);

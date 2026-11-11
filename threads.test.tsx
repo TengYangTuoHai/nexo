@@ -2,6 +2,7 @@ import { expect, test } from "nsh/test";
 import {
   activeFrom,
   activeThreadId,
+  archivedFrom,
   isSettled,
   isThreadWorking,
   lastActivityMs,
@@ -42,6 +43,7 @@ function shell(overrides: Partial<ThreadShell> = {}): ThreadShell {
     settledAt: null,
     unsettledAt: null,
     pinnedAt: null,
+    archivedAt: null,
     createdAt: "2023-11-14T22:12:20.000Z",
     updatedAt: "2023-11-14T22:13:20.000Z",
     ...overrides,
@@ -134,6 +136,17 @@ test("the Settled shelf lists the recent ones and counts the rest", () => {
   expect(shelf.listed.map((row) => row.id)).toEqual(["t-0", "t-1"]);
   expect(shelf.olderCount).toBe(1);
   expect(settledFrom([shell()]).listed).toEqual([]);
+});
+
+test("the Archived shelf lists the recent ones and counts the rest", () => {
+  const rows = [0, 1, 2].map((index) =>
+    shell({ id: `t-${index}`, archivedAt: new Date(T0 - index * 60_000).toISOString() }),
+  );
+  const shelf = archivedFrom(rows, 2);
+  expect(shelf.listed.map((row) => row.id)).toEqual(["t-0", "t-1"]);
+  expect(shelf.olderCount).toBe(1);
+  /* A row that was never archived is in no archived shelf at all. */
+  expect(archivedFrom([shell()]).listed).toEqual([]);
 });
 
 test("pins come from the row, and only the pinned ones are pulled out", () => {
