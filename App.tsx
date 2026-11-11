@@ -1,9 +1,9 @@
 import { cleanup, Clipboard, computed, createAnimatedValue, Easing, effect, Image, keymap, LayoutAnimation, List, mount, signal, Scroll, Text, View } from "nsh";
-import type { ImageAsset, JSX, ListRef, ViewRef } from "nsh";
+import type { ImageAsset, JSX, ListRef, PressEvent, ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import { isAvailable, Menu, titleBar, Window } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
-import { Bootstrap } from "nexo/native";
+import { Bootstrap, ProjectFolders } from "nexo/native";
 import { DaemonClient, ticketFromBootstrap } from "./src/daemonClient";
 import type { ConnectionState } from "./src/daemonClient";
 import { DaemonCommands, DaemonFailure } from "./src/daemonCommands";
@@ -21,17 +21,18 @@ import {
   isSettled,
   isThreadWorking,
   lastActivityMs,
-  projectedActive,
   projectedQueue,
   projectedQueueRevision,
   projectedMessages,
-  projectedSettled,
   projectedSetup,
   projectedShell,
   projectedStreaming,
   projectedThreadIds,
-  projectedWorking,
 } from "./src/daemonProjection";
+import { newThreadProject, selectProjectScope, sidebarThreads } from "./src/sidebar";
+import { AddProjectDialog } from "./src/addProjectDialog";
+import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
+import type { SidebarPanelMode } from "./src/sidebarProjectPanel";
 import { ModelPicker, beginModelPicker } from "./src/modelPicker";
 import {
   beginSettings,
@@ -241,7 +242,12 @@ const setup = computed(() => {
   const id = activeThreadId();
   return id === null ? null : projectedSetup(id);
 });
-const projectMenuOpen = signal(false);
+const sidebarPanel = signal<SidebarPanelMode | "add" | null>(null);
+const projectScope = signal<string[]>([]);
+const projectActionBusy = signal(false);
+const projectActionError = signal("");
+let projectFilterControl: ViewRef | null = null;
+let newThreadControl: ViewRef | null = null;
 /** The model picker, open or not. T3 Code's popover is placed against the
  * composer's own control, which hands over its view as its ref. The ref is a
  * plain variable, not a signal: it arrives during layout, and setting a signal
@@ -352,6 +358,93 @@ async function refreshProjects(daemon: DaemonCommands): Promise<void> {
   if (generation !== projectGeneration || commands !== daemon) return;
   projects.set(Object.fromEntries(known.projects.map(project => [project.id, project])));
   probeWorkspace();
+}
+
+/** Opening a picker refreshes project metadata, including folders another window added. */
+function openSidebarPanel(mode: SidebarPanelMode | "add"): void {
+  if (projectActionBusy()) return;
+  modelMenuOpen.set(false);
+  settingsOpen.set(false);
+  sidebarPanel.set(null);
+  projectActionError.set("");
+  sidebarPanel.set(mode);
+  const daemon = commands;
+  if (daemon !== null) {
+    void refreshProjects(daemon).catch((error: unknown) => reportFailure("projects.list", error));
+  }
+}
+
+function closeSidebarPanel(): void {
+  sidebarPanel.set(null);
+}
+
+function selectSidebarProject(id: string | null, multiple: boolean): void {
+  if (projectActionBusy()) return;
+  if (sidebarPanel() === "filter") {
+    projectScope.set(selectProjectScope(projectScope(), id, multiple));
+    if (!multiple) closeSidebarPanel();
+  } else if (id !== null) {
+    startNewThread(id);
+  }
+}
+
+function newThreadFromSidebar(useCurrent = false): void {
+  if (connection() !== "ready" || projectActionBusy()) return;
+  const target = newThreadProject(
+    Object.values(projects()), projectScope(), currentShell()?.project ?? projectId(), useCurrent,
+  );
+  if (target !== null) startNewThread(target.id);
+  else openSidebarPanel(Object.keys(projects()).length === 0 ? "add" : "new");
+}
+
+/** Both sidebar creation paths use the same project checkout and UI transition. */
+async function createProjectThread(daemon: DaemonCommands, project: Project): Promise<void> {
+  const created = await daemon.createThread({
+    title: "New thread", projectId: project.id, workspace: project.path,
+  });
+  if (commands !== daemon) return;
+  if (projectScope().length > 0 && !projectScope().includes(project.id)) projectScope.set([project.id]);
+  search.set("");
+  draft.set("");
+  historyIndex.set(null);
+  draftEnvMode.set("local");
+  closeSidebarPanel();
+  openThread(created.threadId);
+}
+
+/** Ask the window's native chooser first. Cancellation never reaches the daemon.
+ * Re-adding a folder keeps its identity and opens its latest unsettled thread. */
+async function chooseSidebarProject(): Promise<void> {
+  const daemon = commands;
+  if (daemon === null || connection() !== "ready" || projectActionBusy()) return;
+  projectActionBusy.set(true);
+  projectActionError.set("");
+  try {
+    const path = await new ProjectFolders().choose();
+    if (path === null || commands !== daemon) return;
+    const project = await daemon.registerProject({ path });
+    if (commands !== daemon) return;
+    ++projectGeneration;
+    projects.set({ ...projects(), [project.id]: project });
+    // Keep a deliberate scope, but reveal the project that was just opened.
+    if (projectScope().length > 0) projectScope.set([project.id]);
+    search.set("");
+    const latest = allShells()
+      .filter((shell) => shell.project === project.id && !isSettled(shell))
+      .sort((left, right) => lastActivityMs(right) - lastActivityMs(left))[0];
+    if (latest) {
+      closeSidebarPanel();
+      openThread(latest.id);
+    } else {
+      await createProjectThread(daemon, project);
+    }
+  } catch (error: unknown) {
+    if (commands === daemon) {
+      projectActionError.set(error instanceof Error ? error.message : String(error));
+    }
+  } finally {
+    projectActionBusy.set(false);
+  }
 }
 const loadingThreads = signal(false);
 const loadingMessages = signal(false);
@@ -955,7 +1048,7 @@ function reportFailure(method: string, error: unknown): void {
  * idle, steering into the running one, or a queue for after it (⌘/Ctrl held). */
 function dispatchPrompt(alternateModifier = false, text = draft()) {
   const prompt = text.trim();
-  if (!prompt || connection() !== "ready") return;
+  if (!prompt || connection() !== "ready" || projectActionBusy()) return;
 
   const tooLong = promptLengthError(text);
   if (tooLong !== null) {
@@ -1112,27 +1205,32 @@ function recallPrompt(direction: "backward" | "forward") {
  * The daemon starts its process in the project's own checkout, so a thread that had
  * one of its own does not leave the next one stranded in it, and its session is
  * Pi's to begin. */
-function startNewThread() {
+function startNewThread(targetProjectId?: string) {
   const daemon = commands;
-  if (daemon === null) return;
+  if (daemon === null || connection() !== "ready" || projectActionBusy()) return;
+  const target = projects()[targetProjectId ?? currentShell()?.project ?? projectId() ?? ""];
+  if (!target) {
+    openSidebarPanel("new");
+    return;
+  }
+  projectActionBusy.set(true);
+  projectActionError.set("");
   cancelTitleMenu();
   renaming.set(null);
   connectionError.set("");
-  draft.set("");
   modelMenuOpen.set(false);
   editingQueueRow.set(null);
   queueExpanded.set(false);
-  const directory = projectDirectory();
   void (async () => {
     try {
-      const created = await daemon.createThread({
-        title: "New thread",
-        projectId: await currentProject(daemon),
-        workspace: directory,
-      });
-      openThread(created.threadId);
+      await createProjectThread(daemon, target);
     } catch (error: unknown) {
-      reportFailure("threads.create", error);
+      if (commands === daemon) {
+        projectActionError.set(error instanceof Error ? error.message : String(error));
+        reportFailure("threads.create", error);
+      }
+    } finally {
+      projectActionBusy.set(false);
     }
   })();
 }
@@ -1330,6 +1428,8 @@ async function connect(): Promise<void> {
       ++projectGeneration;
       ++workspaceProbeGeneration;
       projects.set({});
+      projectScope.set([]);
+      closeSidebarPanel();
       setActiveThread(null);
       projectId.set(null);
       registration = null;
@@ -1422,11 +1522,14 @@ function App() {
   });
 
   keymap.bind("mod+b", toggleSidebar);
+  keymap.bind("mod+n", () => newThreadFromSidebar(), { when: "always" });
+  keymap.bind("mod+shift+n", () => newThreadFromSidebar(true), { when: "always" });
 
   /* A bound keystroke is taken from the input, so ArrowUp/ArrowDown are bound
    * only while a recall can actually happen: an empty draft, or one still
    * holding a recalled prompt. Otherwise the caret keeps moving normally. */
   effect(() => {
+    if (sidebarPanel() !== null) return;
     const id = activeThreadId();
     const entries = promptHistoryEntries(id === null ? [] : projectedMessages(id));
     if (entries.length === 0) return;
@@ -1443,10 +1546,15 @@ function App() {
 
   /* ⌘/Ctrl+Return is T3 Code's `composer.sendAlternate`: the other dispatch.
    * `when: "always"` because the composer's input takes Return itself. */
-  keymap.bind("mod+enter", () => dispatchPrompt(true), { when: "always" });
+  keymap.bind("mod+enter", () => { if (sidebarPanel() === null) dispatchPrompt(true); }, { when: "always" });
   /* Esc: a rename in the header is what Esc leaves first; then a queued prompt
    * being edited; then Pi's RPC docs: clear the queue, abort, give the text back. */
   keymap.bind("escape", () => {
+    if (sidebarPanel() !== null) {
+      if (sidebarPanel() === "add" && projectActionBusy()) return;
+      closeSidebarPanel();
+      return;
+    }
     if (renamingTitle() !== null) {
       cancelRename();
       return;
@@ -1578,15 +1686,27 @@ function App() {
           </View>
         </If>
       </View>
-      <If when={projectMenuOpen()}>
-        <View class="absolute right-5 z-20 w-[390px] rounded-3xl border border-[#29292b] bg-[#101011] p-4" style={{ position: "absolute", right: 20, top: barHeight() + 8, zIndex: 20, width: 390, borderRadius: 24, borderWidth: 1, borderColor: "#29292b", backgroundColor: "#101011", padding: 16 }}>
-          <MenuRow icon="▣" title="This Mac" trailing="⌄" onPress={() => projectMenuOpen.set(false)} />
-          <MenuRow icon="↗" title="Open in Zed" trailing="⌄" onPress={() => projectMenuOpen.set(false)} />
-          <MenuRow icon="＋" title="Add project script" onPress={() => projectMenuOpen.set(false)} />
-          <View style={{ height: 1, backgroundColor: "#262629", marginVertical: 8 }} />
-          <MenuRow icon="⑂" title="Initialize Git" onPress={() => projectMenuOpen.set(false)} />
-        </View>
+      <If when={sidebarPanel() === "add"}>
+        <AddProjectDialog
+          busy={() => projectActionBusy()}
+          error={() => projectActionError()}
+          onChooseFolder={() => { void chooseSidebarProject(); }}
+          onClose={closeSidebarPanel}
+        />
       </If>
+      <Each of={sidebarPanel() === "filter" || sidebarPanel() === "new" ? [sidebarPanel() as SidebarPanelMode] : []} key={(mode) => mode}>
+        {(mode) => <SidebarProjectPanel
+          anchor={mode() === "filter" ? projectFilterControl : newThreadControl}
+          mode={mode()}
+          projects={() => Object.values(projects())}
+          scope={() => projectScope()}
+          busy={() => projectActionBusy()}
+          error={() => projectActionError()}
+          onSelect={selectSidebarProject}
+          onAddProject={() => openSidebarPanel("add")}
+          onClose={closeSidebarPanel}
+        />}
+      </Each>
       <If when={settingsOpen()}>
         <SettingsPanel
           anchor={settingsControl}
@@ -1618,14 +1738,12 @@ function App() {
 }
 
 function Sidebar() {
-  const query = () => search().trim().toLowerCase();
-  const matches = (shell: ThreadShell) =>
-    query() === "" || `${projectTitle(shell.project)} ${shell.title}`.toLowerCase().includes(query());
-  const working = () => projectedWorking(now()).filter(matches);
-  const idle = () => projectedActive(now()).filter(matches);
-  const settled = () => projectedSettled();
-  const settledListed = () => settled().listed.filter(matches);
-  const active = () => currentShell();
+  const shells = computed(allShells);
+  const view = computed(() => sidebarThreads(shells(), projects(), projectScope(), search(), now()));
+  const working = () => view().working;
+  const idle = () => view().active;
+  const settled = () => view().settled;
+  const settledListed = () => settled().listed;
   /** A collapsed shelf still shows the thread you are looking at. */
   const routeRow = (shells: ThreadShell[]) => shells.filter((shell) => shell.id === activeThreadId());
   const workingRows = () => (workingShelfOpen() ? working() : routeRow(working()));
@@ -1663,10 +1781,23 @@ function Sidebar() {
           placeholder="Search"
           style={{ flex: 1, height: 34, color: "#c4c4c8", fontSize: 15, backgroundColor: "transparent", padding: 0, borderWidth: 0 }}
         />
-        <IconButton src={filterIcon} label="Filter" onPress={() => search.set(search() ? "" : "nexo")} />
-        <IconButton src={folderPlusIcon} label="Projects" onPress={() => projectMenuOpen.set(!projectMenuOpen())} />
-        <IconButton src={composeIcon} label="New thread" onPress={startNewThread} />
+        <If when={search().length > 0}>
+          <IconButton src={xIcon} label="Clear search" testID="sidebar-clear-search" onPress={() => search.set("")} />
+        </If>
+        <IconButton src={filterIcon} label="Filter" testID="sidebar-filter" ref={(node) => { projectFilterControl = node; }} tint={projectScope().length > 0 ? "#8caff5" : undefined} onPress={() => sidebarPanel() === "filter" ? closeSidebarPanel() : openSidebarPanel("filter")} />
+        <IconButton src={folderPlusIcon} label="Add project" testID="sidebar-add-project" disabled={connection() !== "ready" || projectActionBusy()} onPress={() => sidebarPanel() === "add" ? closeSidebarPanel() : openSidebarPanel("add")} />
+        <IconButton src={composeIcon} label="New thread" testID="sidebar-new-thread" ref={(node) => { newThreadControl = node; }} disabled={connection() !== "ready" || projectActionBusy()} onPress={(event) => newThreadFromSidebar(event.modifiers.shift)} />
       </View>
+      <If when={projectScope().length > 0}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 22, paddingBottom: 8 }}>
+          <Text testID="sidebar-project-scope" style={{ flex: 1, color: "#a4bbec", fontSize: 12, numberOfLines: 1 }}>
+            {projectScope().map(projectTitle).join(", ")}
+          </Text>
+          <View testID="sidebar-clear-scope" accessibilityLabel="Show all projects" onPress={() => projectScope.set([])} style={{ padding: 4 }}>
+            <Text style={{ color: "#99999f", fontSize: 13 }}>×</Text>
+          </View>
+        </View>
+      </If>
       <Scroll testID="thread-sidebar" class="flex-1" style={{ flex: 1 }}>
         <View class="gap-1 px-3" style={{ gap: 4, paddingHorizontal: 12, flexGrow: 1 }}>
           <If when={idle().length > 0}>
@@ -1711,9 +1842,9 @@ function Sidebar() {
               <Text style={{ color: "#a1a1aa", fontSize: 13 }}>{loadingThreads() ? "Loading threads…" : "Load more threads"}</Text>
             </View>
           </If>
-          <If when={connection() === "ready" && projectedThreadIds().length === 0}>
+          <If when={connection() === "ready" && view().total === 0}>
             <Text style={{ color: "#6c6c72", fontSize: 13, paddingHorizontal: 10, paddingTop: 14, lineHeight: 20 }}>
-              No threads yet. Send a prompt to start one.
+              {projectedThreadIds().length === 0 ? "No threads yet. Create a thread or send a prompt." : "No threads match the current filters."}
             </Text>
           </If>
         </View>
@@ -1787,7 +1918,7 @@ function TopBar() {
       >
         <View
           testID="header-project"
-          onPress={startNewThread}
+          onPress={() => startNewThread()}
           tooltip={`New thread in ${(currentShell() ? projectTitle(currentShell()!.project) : projectLabel())}`}
           class="flex-row items-center"
           style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}
@@ -2961,6 +3092,7 @@ function Composer() {
         <View class="w-full" style={{ width: "100%", paddingHorizontal: 16, paddingTop: 14, paddingBottom: 8 }}>
           <Input
             testID="composer-input"
+            readonly={projectActionBusy()}
             value={draft()}
             onChange={(event) => {
               draft.set(event.value);
@@ -3055,6 +3187,7 @@ function Composer() {
           <If when={!showStop()}>
             <View
               testID="composer-send"
+              disabled={projectActionBusy()}
               onPress={() => dispatchPrompt(alternateModifier())}
               onPressDown={(event) => alternateModifier.set(event.modifiers.platform || event.modifiers.control)}
               onPressUp={() => alternateModifier.set(false)}
@@ -3593,18 +3726,20 @@ function SectionHeader(props: { label: string; count: number; expanded?: boolean
 
 function ThreadRow(props: { shell: () => ThreadShell; working: boolean }) {
   const shell = () => props.shell();
-  const badge = badgeFor(projectTitle(shell().project));
-  const selected = shell().id === activeThreadId();
+  const badge = () => badgeFor(projectTitle(shell().project));
+  const selected = () => shell().id === activeThreadId();
   return (
     <View
+      testID={`sidebar-thread-${shell().id}`}
+      accessibilityLabel={shell().title}
       onPress={() => openThread(shell().id)}
       class="rounded-xl px-3 py-3 active:bg-[#1d1d1f]"
-      style={{ borderRadius: 12, paddingHorizontal: 12, paddingVertical: 12, backgroundColor: selected ? "#151517" : "transparent" }}
+      style={{ borderRadius: 12, paddingHorizontal: 12, paddingVertical: 12, backgroundColor: selected() ? "#151517" : "transparent" }}
     >
       <View class="flex-row items-center justify-between" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
         <View class="flex-row items-center gap-2" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <View class="rounded px-1" style={{ borderRadius: 4, backgroundColor: badge.bg, paddingHorizontal: 4 }}>
-            <Text style={{ color: badge.color, fontSize: 9, fontWeight: "700" }}>{badge.text}</Text>
+          <View class="rounded px-1" style={{ borderRadius: 4, backgroundColor: badge().bg, paddingHorizontal: 4 }}>
+            <Text style={{ color: badge().color, fontSize: 9, fontWeight: "700" }}>{badge().text}</Text>
           </View>
           <Text style={{ color: "#94949a", fontSize: 13 }}>{projectTitle(shell().project)}</Text>
         </View>
@@ -3655,13 +3790,14 @@ function IconButton(props: {
   src: ImageAsset;
   label: string;
   tint?: string;
-  onPress: () => void;
+  onPress: (event: PressEvent) => void;
   testID?: string;
+  disabled?: boolean;
   /** The view, for a popover that is placed against it. */
   ref?: (node: ViewRef) => void;
 }) {
   return (
-    <View ref={props.ref} testID={props.testID} onPress={props.onPress} accessibilityLabel={props.label} class="h-8 w-8 shrink-0 items-center justify-center rounded-lg active:bg-[#202022]" style={{ width: 32, height: 32, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 8 }}>
+    <View ref={props.ref} testID={props.testID} onPress={props.onPress} disabled={props.disabled} tooltip={props.label} accessibilityLabel={props.label} class="h-8 w-8 shrink-0 items-center justify-center rounded-lg active:bg-[#202022]" style={{ width: 32, height: 32, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 8, opacity: props.disabled ? 0.4 : 1 }}>
       <Image src={props.src} style={{ width: 17, height: 17, tintColor: props.tint ?? "#939399" }} />
     </View>
   );

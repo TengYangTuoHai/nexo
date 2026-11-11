@@ -12,6 +12,10 @@ members = ["crates/nexo-core", "crates/nexo-proto", "crates/nexo-store",
 [dependencies]
 nsh-core = "0.4.0"
 
+[dev-dependencies]
+nsh-engine = { version = "0.4.0", default-features = false }
+nsh-testing = { version = "0.4.0", default-features = false }
+
 # The web target keeps its placeholder classes, so it never compiles the native
 # crate — and cannot pull in the process, file and JSON APIs it uses.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

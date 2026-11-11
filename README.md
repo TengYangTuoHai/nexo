@@ -1,6 +1,6 @@
 # Nexo
 
-A dark, T3 Code-inspired coding-agent UI built with NSH TSX and Tailwind classes. Pi runs as a local subprocess in RPC mode (`pi --mode rpc`), but the window never talks to it: a per-machine **daemon** owns the Pi processes, the event log, and the projection of every thread, and the window is one of its subscribers. `src/lib.rs` only bootstraps that daemon; everything else the window reads or sends goes over the daemon's socket.
+A dark, T3 Code-inspired coding-agent UI built with NSH TSX and Tailwind classes. Pi runs as a local subprocess in RPC mode (`pi --mode rpc`), but the window never talks to it: a per-machine **daemon** owns the Pi processes, the event log, and the projection of every thread, and the window is one of its subscribers. `src/lib.rs` bootstraps that daemon and exposes the window's native folder chooser; project and thread reads and writes go over the daemon's socket.
 
 ## Requirements
 
@@ -118,6 +118,68 @@ visible message, item count, and the pin/settle fields. Opening a row is a
 `subscribe` plus, on the daemon's side, `switch_session` and `get_messages` against
 that thread's Pi process. A run that was going when the daemon stopped is marked
 `interrupted` at recovery — a run cannot outlive the process that ran it.
+
+## Sidebar project controls
+
+The three controls beside Search follow T3 Code's `SidebarThreadHeader`,
+project-scope combobox, and `handleNewThreadClick` (reference checkout:
+`/Volumes/T7-1T/dev/github/t3code`, revision `b8c2cfad6b`):
+
+- **Filter** opens a searchable project picker. Click a project to select it;
+  Shift+click or Shift+Return toggles additional projects and keeps the picker
+  open. **All projects**, or the × beside the scope label, clears the project
+  scope. Project search accepts a name or path and shows paths to distinguish
+  folders with the same name. The main search remains independent and matches
+  project labels, thread titles and branches. Its × clears only the search.
+- **Add project** opens a centered, searchable **Sources** palette, following
+  T3 Code's `CommandPalette.buildAddProjectSourceGroups`. Choosing **Local folder**
+  opens the system directory chooser (macOS's Finder-style `NSOpenPanel`), with
+  one folder per selection. Cancelling returns to Sources without creating a
+  project or changing the composer draft. The daemon validates and canonicalizes
+  the selected directory, persists its identity and opens a thread there.
+  Adding a known folder reuses its latest loaded unsettled thread when available.
+  Chooser and registration failures stay in the palette for retry. The palette
+  disables repeat actions while opening a project. Repository sources are shown
+  as unavailable until Nexo supports cloning.
+- **New thread** opens a searchable project picker when more than one project
+  is in scope, and directly creates a thread when exactly one is in scope.
+  Shift+click creates in the project on screen. ⌘/Ctrl+N and ⌘/Ctrl+Shift+N
+  provide the same two actions; clicking the chat header's project starts there
+  directly. A new thread always uses the project's own checkout. Controls stay
+  disabled until connected and while a creation is pending, and a refusal
+  preserves the current composer draft.
+
+The filter and picker are window-local UI state; project identities, session
+creation, directory validation, and subprocess ownership remain in the daemon.
+`src/sidebar.ts` holds the pure scope/search/target decisions,
+`src/sidebarProjectPanel.tsx` renders the project scope and new-thread pickers;
+`src/addProjectDialog.tsx` owns the source palette. `src/project_folders.rs`
+bridges NSH's asynchronous platform directory chooser to TSX, while `App.tsx`
+wires the selection to the existing `DaemonCommands`. The shelf definitions and ordering
+stay in `src/threads.ts`. Scope and title search apply before the Settled shelf's
+25-row limit and count. They operate on loaded shell pages; **Load more threads**
+remains available to bring older sessions into the list. They never load
+transcripts to filter rows.
+
+Verification:
+
+```sh
+nsh test sidebar.test.tsx
+nsh test threads.test.tsx
+cargo test -p nexo-nsh --lib
+python3 scripts/test-sidebar-macos.py
+```
+
+The native acceptance uses isolated SQLite state and a fake Pi, opens real
+macOS windows, checks the source palette, native directory selection and
+cancellation, project selection, session creation, sending, settled search,
+re-adding a project, and a second window. The native chooser automation requires
+an unlocked macOS desktop and Accessibility access for the test runner. On a
+locked screen, the script still verifies source-menu rendering, search, closing,
+compact layout and chooser-error recovery; it explicitly records that native
+folder selection was skipped in `shots/sidebar-native-chooser.json`.
+On the full path it verifies persisted project/thread identity and that Pi started in the added
+directory, and writes screenshots and evidence under `shots/sidebar-*`.
 
 ## Header
 

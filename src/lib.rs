@@ -8,9 +8,13 @@
 
 use nsh_core::prelude::*;
 
+mod project_folders;
+use project_folders::ProjectFolders;
+
 #[native_module("nexo/native")]
 fn native(registry: &mut Registry) {
     registry.class::<Bootstrap>();
+    registry.class::<ProjectFolders>();
 }
 
 /// The local daemon's bootstrap: find it, start it if it is not running, and

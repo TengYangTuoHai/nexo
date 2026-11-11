@@ -180,19 +180,24 @@ export function lastActivityMs(shell: ThreadShell): number {
 /* The four sidebar views are pure over a list of shells: the daemon-fed projection
  * passes its own list, so what a test pins and what the window draws is one rule. */
 
-export function workingFrom(shells: ThreadShell[], nowMs: number): ThreadShell[] {
+/** Parse each row's timestamp once per selection, rather than on every sort
+ * comparison. Keys live only for this call, so updates cannot leave stale order. */
+function newestFirst(shells: ThreadShell[], time: (shell: ThreadShell) => number): ThreadShell[] {
   return shells
-    .filter((shell) => !isSettled(shell) && isThreadWorking(shell, nowMs))
-    .sort((left, right) => sendTimeMs(right) - sendTimeMs(left) || left.id.localeCompare(right.id));
+    .map((shell) => ({ shell, at: time(shell) }))
+    .sort((left, right) => right.at - left.at || left.shell.id.localeCompare(right.shell.id))
+    .map((entry) => entry.shell);
+}
+
+export function workingFrom(shells: ThreadShell[], nowMs: number): ThreadShell[] {
+  return newestFirst(shells.filter((shell) => !isSettled(shell) && isThreadWorking(shell, nowMs)), sendTimeMs);
 }
 
 /** Neither working nor settled: idle threads waiting to be picked up again.
  * `nowMs` is a parameter, not `Date.now()`, so callers keep the grace period
  * live: a component that reads a ticking clock re-runs this as it expires. */
 export function activeFrom(shells: ThreadShell[], nowMs: number = Date.now()): ThreadShell[] {
-  return shells
-    .filter((shell) => !isSettled(shell) && !isThreadWorking(shell, nowMs))
-    .sort((left, right) => sendTimeMs(right) - sendTimeMs(left) || left.id.localeCompare(right.id));
+  return newestFirst(shells.filter((shell) => !isSettled(shell) && !isThreadWorking(shell, nowMs)), sendTimeMs);
 }
 
 /** Threads the Settled shelf lists; `olderCount` is what it leaves out. */
@@ -200,13 +205,10 @@ export function settledFrom(
   shells: ThreadShell[],
   limit = SETTLED_SHELF_LIMIT,
 ): { listed: ThreadShell[]; olderCount: number } {
-  const settled = shells
-    .filter((shell) => isSettled(shell))
-    .sort(
-      (left, right) =>
-        (Date.parse(right.settledAt ?? right.updatedAt) || 0) -
-          (Date.parse(left.settledAt ?? left.updatedAt) || 0) || left.id.localeCompare(right.id),
-    );
+  const settled = newestFirst(
+    shells.filter((shell) => isSettled(shell)),
+    (shell) => Date.parse(shell.settledAt ?? shell.updatedAt) || 0,
+  );
   return { listed: settled.slice(0, limit), olderCount: Math.max(0, settled.length - limit) };
 }
 
