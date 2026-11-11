@@ -135,8 +135,54 @@ if [[ -z "${probe:-}" ]]; then
   exit 1
 fi
 echo "  $probe"
+# The endpoint the daemon reports is in its descriptor, not in the readiness
+# answer: the descriptor is what the GUI reads to find the port.
+endpoint=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['endpoint'])" "$state/daemon.json")
 "$helper" stop --state-dir "$state"
 wait "$daemon_pid" 2>/dev/null || true
+
+# The GUI reaches the daemon through nsh's WebSocket client, which is gated by
+# `capabilities.network.hosts`; the bootstrap's readiness call is native and is
+# not gated at all. So a bundle whose nsh.json does not grant the address the
+# daemon binds passes every check above: the daemon starts and the GUI never
+# connects. The host is taken from the descriptor the daemon wrote for the GUI
+# rather than repeated here as a second bind address, so the two cannot drift.
+step "Checking the bundle grants the daemon's address"
+grant=$(python3 - "$endpoint" "$BUNDLE/Contents/Resources/nsh/capabilities.json" <<'PY'
+import json, sys
+
+endpoint = sys.argv[1]
+host, _, port = endpoint.rpartition(":")
+patterns = json.load(open(sys.argv[2])).get("network", {}).get("hosts", [])
+host = host.lower()
+
+
+# nsh-core's `HostPattern::matches`: `*` grants everything, `*.suffix` needs the
+# host to end in `.suffix` with something in front of the dot, anything else is
+# an exact host. Patterns are stored lower-cased.
+def grants(pattern, host):
+    pattern = pattern.lower()
+    if pattern == "*":
+        return True
+    if pattern.startswith("*."):
+        suffix = pattern[2:]
+        return (
+            len(host) > len(suffix) + 1
+            and host.endswith(suffix)
+            and host[len(host) - len(suffix) - 1] == "."
+        )
+    return pattern == host
+
+
+if not any(grants(pattern, host) for pattern in patterns):
+    sys.exit(
+        f"the daemon listens on {host} (port {port}) but capabilities.network"
+        f".hosts grants {patterns}: the GUI's WebSocket would be refused"
+    )
+print(f"{host} is granted by capabilities.network.hosts")
+PY
+) || exit 1
+echo "  $grant"
 
 printf '\n\033[1m==> %s\033[0m\n' "Packaged $BUNDLE"
 codesign -dvv "$BUNDLE" 2>&1 | grep -E '^(Identifier|Format|Signature|Sealed Resources version)' | sed 's/^/  /'
