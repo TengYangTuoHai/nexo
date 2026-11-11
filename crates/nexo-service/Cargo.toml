@@ -10,3 +10,6 @@ nexo-proto = { path = "../nexo-proto" }
 nexo-store = { path = "../nexo-store" }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+rusqlite = { version = "0.41", features = ["bundled"] }

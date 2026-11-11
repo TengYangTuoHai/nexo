@@ -22,7 +22,7 @@ use nexo_daemon::serve::{self, Config};
 use nexo_proto::envelope::{ClientFrame, Hello, ServerFrame};
 use nexo_proto::events::EventBody;
 use nexo_proto::methods::Method;
-use nexo_proto::subscribe::{ResyncReason, Scope, Subscribe};
+use nexo_proto::subscribe::{Scope, Subscribe};
 use nexo_proto::{MAX_FRAME_BYTES, MAX_PENDING_UPDATES, PROTOCOL_VERSION};
 use nexo_store::Append;
 use serde_json::{Value, json};
@@ -31,6 +31,78 @@ use std::time::{Duration, Instant};
 use tungstenite::protocol::Message;
 
 /* ------------------------------------------------------------------- tests ---- */
+
+#[test]
+fn two_windows_may_use_the_same_subscription_id_without_stealing_updates() {
+    let harness = Harness::new("window-subscriptions");
+    let mut first = harness.client();
+    let mut second = harness.client();
+    for client in [&mut first, &mut second] {
+        client.subscribe("s-shell", Scope::Shell { project_id: None }, None);
+        expect(client, &|frame| {
+            matches!(frame, ServerFrame::Synchronized { .. })
+        });
+        client.set_timeout(Duration::from_millis(500));
+    }
+    let count = harness.daemon.hub.subscription_count();
+    harness.open_thread("t-both");
+    let first_event = first.read();
+    let second_event = second.read();
+
+    // Unsubscribing one window must leave the other registration alive.
+    first.send(&ClientFrame::Unsubscribe {
+        subscription_id: "s-shell".to_owned(),
+    });
+    first.ping();
+    expect(&mut first, &|frame| {
+        matches!(frame, ServerFrame::Pong { .. })
+    });
+    harness.open_thread("t-second");
+    let remaining_event = second.read();
+    drop(first);
+    drop(second);
+    harness.shutdown();
+
+    assert_eq!(count, 2, "subscription ids are local to each connection");
+    for frame in [first_event, second_event] {
+        assert!(
+            matches!(frame, Some(ServerFrame::Update { update }) if update.events[0].thread_id == "t-both")
+        );
+    }
+    assert!(
+        matches!(remaining_event, Some(ServerFrame::Update { update }) if update.events[0].thread_id == "t-second")
+    );
+}
+
+#[test]
+fn replacing_and_closing_a_subscription_releases_its_hub_registration() {
+    let harness = Harness::new("subscription-cleanup");
+    let mut client = harness.client();
+    for _ in 0..3 {
+        client.subscribe(
+            "s-thread",
+            Scope::Thread {
+                thread_id: "t-1".to_owned(),
+            },
+            None,
+        );
+        expect(&mut client, &|frame| {
+            matches!(frame, ServerFrame::Synchronized { .. })
+        });
+        assert_eq!(harness.daemon.hub.subscription_count(), 1);
+    }
+    drop(client);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while harness.daemon.hub.subscription_count() != 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let remaining = harness.daemon.hub.subscription_count();
+    harness.shutdown();
+    assert_eq!(
+        remaining, 0,
+        "disconnect must release the last subscription"
+    );
+}
 
 #[test]
 fn readiness_is_answered_only_to_a_bearer_token() {
@@ -43,7 +115,12 @@ fn readiness_is_answered_only_to_a_bearer_token() {
     let (anonymous, _) = http_status(&harness, "GET", nexo_daemon::httpd::READINESS_PATH, None);
     assert_eq!(anonymous, 401, "loopback is not the same as authorised");
 
-    let (allowed, body) = http_status(&harness, "GET", nexo_daemon::httpd::READINESS_PATH, Some(&token));
+    let (allowed, body) = http_status(
+        &harness,
+        "GET",
+        nexo_daemon::httpd::READINESS_PATH,
+        Some(&token),
+    );
     assert_eq!(allowed, 200);
     let payload: Value = serde_json::from_str(&body).expect("readiness json");
     assert_eq!(payload["protocolVersion"], PROTOCOL_VERSION);
@@ -113,7 +190,10 @@ fn a_protocol_this_daemon_does_not_serve_is_refused_with_a_frame() {
         other => panic!("expected versionUnsupported, got {other:?}"),
     }
     // Nothing else follows on the socket.
-    assert!(client.read().is_none(), "the socket is finished after the refusal");
+    assert!(
+        client.read().is_none(),
+        "the socket is finished after the refusal"
+    );
     harness.shutdown();
 }
 
@@ -124,7 +204,13 @@ fn a_fresh_subscription_gets_a_snapshot_and_then_is_live() {
     harness.append_messages("t-1", 3);
 
     let mut client = harness.client();
-    client.subscribe("s-1", Scope::Thread { thread_id: "t-1".to_owned() }, None);
+    client.subscribe(
+        "s-1",
+        Scope::Thread {
+            thread_id: "t-1".to_owned(),
+        },
+        None,
+    );
 
     let snapshot = client.read().expect("snapshot");
     let snapshot = match snapshot {
@@ -132,10 +218,19 @@ fn a_fresh_subscription_gets_a_snapshot_and_then_is_live() {
         other => panic!("expected a snapshot, got {other:?}"),
     };
     assert_eq!(
-        snapshot.transcript.as_ref().expect("transcript").messages.len(),
+        snapshot
+            .transcript
+            .as_ref()
+            .expect("transcript")
+            .messages
+            .len(),
         3
     );
-    assert_eq!(snapshot.through_seq.get(), 4, "one shell row and three messages");
+    assert_eq!(
+        snapshot.through_seq.get(),
+        4,
+        "one shell row and three messages"
+    );
 
     let done = client.read().expect("synchronized");
     match done {
@@ -148,8 +243,11 @@ fn a_fresh_subscription_gets_a_snapshot_and_then_is_live() {
 
     // Live from here.
     harness.append_range("t-1", 4, 5);
-    let event = client.until(&|frame| matches!(frame, ServerFrame::Event { .. }));
-    assert!(event.is_some(), "a commit after synchronized arrives unprompted");
+    let event = client.until(&|frame| matches!(frame, ServerFrame::Update { .. }));
+    assert!(
+        event.is_some(),
+        "a commit after synchronized arrives unprompted"
+    );
     harness.shutdown();
 }
 
@@ -161,17 +259,23 @@ fn a_reconnect_with_a_cursor_gets_the_events_it_missed() {
 
     let mut client = harness.client();
     // The client holds everything up to sequence 3.
-    client.subscribe("s-1", Scope::Thread { thread_id: "t-1".to_owned() }, Some(3));
+    client.subscribe(
+        "s-1",
+        Scope::Thread {
+            thread_id: "t-1".to_owned(),
+        },
+        Some(3),
+    );
 
-    let snapshot = client.read().expect("snapshot");
-    let through = match snapshot {
-        ServerFrame::Snapshot { snapshot } => snapshot.through_seq,
-        other => panic!("expected a snapshot, got {other:?}"),
-    };
+    let through = harness.store().newest_seq().unwrap();
     let replay = client.read().expect("replay");
     match replay {
         ServerFrame::Replay { replay } => {
-            assert_eq!(replay.from_seq.get(), 4, "the first thing it had not seen");
+            assert_eq!(
+                replay.from_seq.get(),
+                3,
+                "the exclusive cursor the client supplied"
+            );
             assert_eq!(replay.through_seq, through);
             // The thread has six events: one shell row and five messages. A
             // cursor at 3 owes 4, 5 and 6.
@@ -189,21 +293,21 @@ fn a_reconnect_with_a_cursor_gets_the_events_it_missed() {
 }
 
 #[test]
-fn a_cursor_older_than_the_store_is_told_to_start_again() {
-    let harness = Harness::new("cursor-too-old");
+fn cursor_zero_is_a_valid_empty_baseline_before_the_first_event() {
+    let harness = Harness::new("cursor-zero");
     harness.open_thread("t-1");
     harness.append_messages("t-1", 3);
-
     let mut client = harness.client();
-    // Sequence 0 is before the first event the store holds.
-    client.subscribe("s-1", Scope::Thread { thread_id: "t-1".to_owned() }, Some(0));
-    let frame = client.read().expect("a decision, not a partial history");
-    match frame {
-        ServerFrame::ResyncRequired { resync_required } => {
-            assert_eq!(resync_required.reason, ResyncReason::CursorTooOld);
-        }
-        other => panic!("expected resyncRequired, got {other:?}"),
-    }
+    client.subscribe(
+        "s-1",
+        Scope::Thread {
+            thread_id: "t-1".to_owned(),
+        },
+        Some(0),
+    );
+    assert!(
+        matches!(client.read(), Some(ServerFrame::Replay { replay }) if replay.events.len() == 4)
+    );
     harness.shutdown();
 }
 
@@ -216,16 +320,16 @@ fn a_cursor_ahead_of_this_store_means_the_store_was_replaced() {
     let mut client = harness.client();
     client.subscribe(
         "s-1",
-        Scope::Thread { thread_id: "t-1".to_owned() },
+        Scope::Thread {
+            thread_id: "t-1".to_owned(),
+        },
         Some(9_000),
     );
     let frame = client.read().expect("a decision");
-    match frame {
-        ServerFrame::ResyncRequired { resync_required } => {
-            assert_eq!(resync_required.reason, ResyncReason::StoreReplaced);
-        }
-        other => panic!("expected resyncRequired, got {other:?}"),
-    }
+    assert!(
+        matches!(frame, ServerFrame::Snapshot { .. }),
+        "invalid/bounded cursors get one fresh baseline"
+    );
     harness.shutdown();
 }
 
@@ -236,14 +340,18 @@ fn a_gap_wider_than_the_resume_limit_is_told_to_start_again() {
     harness.append_messages("t-1", 1_002);
 
     let mut client = harness.client();
-    client.subscribe("s-1", Scope::Thread { thread_id: "t-1".to_owned() }, Some(1));
+    client.subscribe(
+        "s-1",
+        Scope::Thread {
+            thread_id: "t-1".to_owned(),
+        },
+        Some(1),
+    );
     let frame = client.read().expect("a decision");
-    match frame {
-        ServerFrame::ResyncRequired { resync_required } => {
-            assert_eq!(resync_required.reason, ResyncReason::GapTooWide);
-        }
-        other => panic!("expected resyncRequired, got {other:?}"),
-    }
+    assert!(
+        matches!(frame, ServerFrame::Snapshot { .. }),
+        "invalid/bounded cursors get one fresh baseline"
+    );
     harness.shutdown();
 }
 
@@ -252,23 +360,41 @@ fn a_prompt_reaches_pi_and_the_transcript_comes_back_as_events() {
     let harness = Harness::new("live");
     let mut client = harness.client();
 
-    let created = request(&mut client, "c-1", Method::ThreadsCreate, json!({
-        "title": "a thread",
-        "workspace": harness.workspace,
-    }));
+    let created = request(
+        &mut client,
+        "c-1",
+        Method::ThreadsCreate,
+        json!({
+            "title": "a thread",
+            "workspace": harness.workspace,
+        }),
+    );
     assert!(created.ok, "{created:?}");
     let thread_id = created.data.expect("data")["threadId"]
         .as_str()
         .expect("threadId")
         .to_owned();
 
-    client.subscribe("s-1", Scope::Thread { thread_id: thread_id.clone() }, None);
-    expect(&mut client, &|frame| matches!(frame, ServerFrame::Synchronized { .. }));
+    client.subscribe(
+        "s-1",
+        Scope::Thread {
+            thread_id: thread_id.clone(),
+        },
+        None,
+    );
+    expect(&mut client, &|frame| {
+        matches!(frame, ServerFrame::Synchronized { .. })
+    });
 
-    let sent = request(&mut client, "c-2", Method::PiSend, json!({
-        "threadId": thread_id,
-        "text": "say hello",
-    }));
+    let sent = request(
+        &mut client,
+        "c-2",
+        Method::PiSend,
+        json!({
+            "threadId": thread_id,
+            "text": "say hello",
+        }),
+    );
     assert!(sent.ok, "{sent:?}");
 
     // The fold turns Pi's records into entity updates; the subscription carries
@@ -276,14 +402,20 @@ fn a_prompt_reaches_pi_and_the_transcript_comes_back_as_events() {
     let mut saw_assistant_text = false;
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline && !saw_assistant_text {
-        if let Some(ServerFrame::Event { event }) = client.read()
-            && let EventBody::MessageUpsert { message } = &event.body
+        if let Some(ServerFrame::Update { update }) = client.read()
+            && let Some(message) = update.events.iter().find_map(|event| match &event.body {
+                EventBody::MessageUpsert { message } => Some(message),
+                _ => None,
+            })
             && message.role == nexo_proto::entities::MessageRole::Assistant
         {
             saw_assistant_text = true;
         }
     }
-    assert!(saw_assistant_text, "the assistant's reply arrived as an event");
+    assert!(
+        saw_assistant_text,
+        "the assistant's reply arrived as an event"
+    );
 
     // And the store holds the same transcript a client would read on reconnect.
     let page = harness
@@ -331,20 +463,28 @@ fn a_snapshot_and_the_live_stream_leave_no_hole() {
     });
 
     let mut client = harness.client();
-    client.subscribe("s-1", Scope::Thread { thread_id: "t-1".to_owned() }, None);
+    client.subscribe(
+        "s-1",
+        Scope::Thread {
+            thread_id: "t-1".to_owned(),
+        },
+        None,
+    );
     let snapshot = match client.read().expect("snapshot") {
         ServerFrame::Snapshot { snapshot } => snapshot,
         other => panic!("expected a snapshot, got {other:?}"),
     };
-    expect(&mut client, &|frame| matches!(frame, ServerFrame::Synchronized { .. }));
+    expect(&mut client, &|frame| {
+        matches!(frame, ServerFrame::Synchronized { .. })
+    });
 
     writer.join().expect("writer");
     client.set_timeout(Duration::from_millis(1_500));
 
     let mut seen: Vec<u64> = Vec::new();
     while let Some(frame) = client.read() {
-        if let ServerFrame::Event { event } = frame {
-            seen.push(event.seq.get());
+        if let ServerFrame::Update { update } = frame {
+            seen.extend(update.events.iter().map(|event| event.seq.get()));
         }
     }
     let newest = harness.store().newest_seq().expect("newest").get();
@@ -362,26 +502,45 @@ fn a_slow_subscriber_is_told_to_resync_and_does_not_stop_another_one() {
     harness.open_thread("t-1");
 
     let mut slow = harness.client();
-    slow.subscribe("s-slow", Scope::Shell { project_id: None }, None);
-    expect(&mut slow, &|frame| matches!(frame, ServerFrame::Synchronized { .. }));
+    slow.subscribe(
+        "s-slow",
+        Scope::Thread {
+            thread_id: "t-1".to_owned(),
+        },
+        None,
+    );
+    expect(&mut slow, &|frame| {
+        matches!(frame, ServerFrame::Synchronized { .. })
+    });
 
     let mut fast = harness.client();
-    fast.subscribe("s-fast", Scope::Shell { project_id: None }, None);
-    expect(&mut fast, &|frame| matches!(frame, ServerFrame::Synchronized { .. }));
+    fast.subscribe(
+        "s-fast",
+        Scope::Thread {
+            thread_id: "t-1".to_owned(),
+        },
+        None,
+    );
+    expect(&mut fast, &|frame| {
+        matches!(frame, ServerFrame::Synchronized { .. })
+    });
 
     // Enough commits to overflow both queues while `slow` is not reading.
     harness.append_messages("t-1", MAX_PENDING_UPDATES * 6);
 
     // The reader that keeps up is unaffected.
     let mut received = 0usize;
-    while let Some(ServerFrame::Event { .. }) = fast.read() {
+    while let Some(ServerFrame::Update { .. }) = fast.read() {
         received += 1;
     }
     assert!(received > 0, "the fast client kept receiving");
 
     // The one that did not is told, not left with a quietly wrong view.
     let told = slow.until(&|frame| matches!(frame, ServerFrame::ResyncRequired { .. }));
-    assert!(told.is_some(), "a subscriber that fell behind is told to resync");
+    assert!(
+        told.is_some(),
+        "a subscriber that fell behind is told to resync"
+    );
 
     // And the daemon is still answering for everyone.
     let pong = request(&mut fast, "c-ping", Method::EnvironmentPing, json!({}));
@@ -396,7 +555,9 @@ fn unsubscribing_stops_the_flow() {
 
     let mut client = harness.client();
     client.subscribe("s-1", Scope::Shell { project_id: None }, None);
-    expect(&mut client, &|frame| matches!(frame, ServerFrame::Synchronized { .. }));
+    expect(&mut client, &|frame| {
+        matches!(frame, ServerFrame::Synchronized { .. })
+    });
     client.send(&ClientFrame::Unsubscribe {
         subscription_id: "s-1".to_owned(),
     });
@@ -469,9 +630,7 @@ fn a_frame_past_the_protocol_bound_ends_the_connection() {
                 break;
             }
             Ok(_) => continue,
-            Err(tungstenite::Error::Io(error))
-                if error.kind() == std::io::ErrorKind::TimedOut =>
-            {
+            Err(tungstenite::Error::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut => {
                 break;
             }
             Err(_) => break,
@@ -638,7 +797,8 @@ fn a_thread_left_stale_settles_when_the_daemon_starts() {
     // which is why the sweep runs at startup rather than only on a timer.
     let harness = Harness::new("stale-sweep");
     let stale_at = instance_now() - (nexo_proto::AUTO_SETTLE_AFTER_DAYS + 2) * DAY_MS;
-    harness.store()
+    harness
+        .store()
         .append(Append::new(
             "t-old",
             stale_at,
@@ -668,7 +828,15 @@ fn a_thread_left_stale_settles_when_the_daemon_starts() {
 
     // A subscriber sees the settled row, not the one from before the sweep: the
     // settle is an ordinary committed event, so the snapshot carries it.
-    let snapshot = restarted.store.snapshot("s-1", &Scope::Thread { thread_id: "t-old".to_owned() }).expect("snapshot");
+    let snapshot = restarted
+        .store
+        .snapshot(
+            "s-1",
+            &Scope::Thread {
+                thread_id: "t-old".to_owned(),
+            },
+        )
+        .expect("snapshot");
     assert_eq!(snapshot.through_seq.get(), 2, "the row and the settle");
     restarted.shutdown();
     let _ = std::fs::remove_dir_all(&state_dir);
@@ -680,7 +848,8 @@ fn a_thread_that_is_not_stale_is_left_alone_by_the_startup_sweep() {
     // off the sidebar that the person is still looking at.
     let harness = Harness::new("fresh-sweep");
     let touched = instance_now() - 60_000;
-    harness.store()
+    harness
+        .store()
         .append(Append::new(
             "t-1",
             touched,
@@ -697,8 +866,15 @@ fn a_thread_that_is_not_stale_is_left_alone_by_the_startup_sweep() {
     config.pi_binary = Some(pi);
     config.probe_login_shell = false;
     let restarted = serve::start(config).expect("restart");
-    let row = restarted.store.thread("t-1").expect("store").expect("the thread");
-    assert_eq!(row.settled_at_ms, None, "a thread with recent activity stays");
+    let row = restarted
+        .store
+        .thread("t-1")
+        .expect("store")
+        .expect("the thread");
+    assert_eq!(
+        row.settled_at_ms, None,
+        "a thread with recent activity stays"
+    );
     assert_eq!(
         restarted.store.newest_seq().expect("newest").get(),
         1,
@@ -806,6 +982,7 @@ fn one_connection_cannot_open_subscriptions_without_limit() {
     for index in 0..9 {
         client.send(&ClientFrame::Subscribe {
             subscribe: Subscribe {
+                store_id: None,
                 subscription_id: format!("s-{index}"),
                 scope: Scope::Shell { project_id: None },
                 cursor: None,
@@ -827,6 +1004,24 @@ fn one_connection_cannot_open_subscriptions_without_limit() {
 /* ------------------------------------------------------- the lock guard ---- */
 
 #[test]
+fn deleting_only_the_descriptor_keeps_the_same_daemon_reachable() {
+    let harness = Harness::new("descriptor-lost");
+    let instance_id = harness.daemon.instance_id.clone();
+    let mut client = harness.client();
+    std::fs::remove_file(harness.state_dir().join("daemon.json")).expect("remove descriptor");
+    assert!(nexo_core::testkit::wait_until(
+        || nexo_daemon::instance::read_descriptor(harness.state_dir()).is_some(),
+        Duration::from_secs(5),
+    ));
+    let descriptor = nexo_daemon::instance::read_descriptor(harness.state_dir()).unwrap();
+    assert_eq!(descriptor["daemonInstanceId"], instance_id);
+    assert!(!harness.daemon.is_stopping());
+    client.request("still-live", Method::EnvironmentPing, json!({}));
+    assert!(matches!(client.read(), Some(ServerFrame::Response { .. })));
+    harness.shutdown();
+}
+
+#[test]
 fn a_daemon_whose_lock_file_was_replaced_stops_itself() {
     // "I deleted the state directory to start over" is the case: flock guards an
     // open file, not a name, so without the guard the old daemon keeps running on
@@ -836,7 +1031,10 @@ fn a_daemon_whose_lock_file_was_replaced_stops_itself() {
     let lock = harness.state_dir().join("daemon.lock");
     std::fs::remove_file(&lock).expect("remove the lock file");
 
-    let noticed = nexo_core::testkit::wait_until(|| harness.daemon.is_stopping(), Duration::from_millis(5_000));
+    let noticed = nexo_core::testkit::wait_until(
+        || harness.daemon.is_stopping(),
+        Duration::from_millis(5_000),
+    );
     assert!(
         noticed,
         "the daemon must notice its lock is gone within a few checks"
@@ -845,8 +1043,8 @@ fn a_daemon_whose_lock_file_was_replaced_stops_itself() {
     // A successor can now take the directory, and the old daemon must not clear
     // the descriptor that is no longer its own.
     let second = serve::start(Config::new(harness.state_dir())).expect("the successor starts");
-    let descriptor = nexo_daemon::instance::read_descriptor(harness.state_dir())
-        .expect("a descriptor");
+    let descriptor =
+        nexo_daemon::instance::read_descriptor(harness.state_dir()).expect("a descriptor");
     assert_eq!(
         descriptor["daemonInstanceId"].as_str().expect("an id"),
         second.instance_id,

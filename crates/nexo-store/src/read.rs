@@ -21,9 +21,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 /// The highest sequence in the log. A store that has never written is at zero,
 /// which is an answer rather than an absence.
 pub fn newest_seq(connection: &Connection) -> Result<Seq, StoreError> {
-    let newest: i64 = connection.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
-        row.get(0)
-    })?;
+    let newest: i64 =
+        connection.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
+            row.get(0)
+        })?;
     to_seq(newest)
 }
 
@@ -48,15 +49,28 @@ pub fn oldest_seq(connection: &Connection, thread_id: Option<&str>) -> Result<Se
 /// The order the sidebar pages in: pinned first, then most recently touched.
 /// `COALESCE` puts unpinned rows on the same side of the ordering key as pinned
 /// ones, so a cursor never has to compare against a null.
-const THREAD_ORDER: &str = "COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id";
+const THREAD_ORDER: &str = "COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id DESC";
 
-pub fn thread_page(connection: &Connection, request: &PageRequest) -> Result<ThreadPage, StoreError> {
+pub fn thread_page(
+    connection: &Connection,
+    request: &PageRequest,
+) -> Result<ThreadPage, StoreError> {
+    thread_page_in_project(connection, request, None)
+}
+
+pub fn thread_page_in_project(
+    connection: &Connection,
+    request: &PageRequest,
+    project: Option<&str>,
+) -> Result<ThreadPage, StoreError> {
     let limit = bounded_limit(request.limit)?;
     let max_bytes = bounded_bytes(request.max_bytes)?;
     let through_seq = newest_seq(connection)?;
-    let total = connection.query_row("SELECT count(*) FROM threads", [], |row| {
-        row.get::<_, i64>(0)
-    })?;
+    let total = connection.query_row(
+        "SELECT count(*) FROM threads WHERE (?1 IS NULL OR project_id = ?1)",
+        [project],
+        |row| row.get::<_, i64>(0),
+    )?;
 
     let cursor = request
         .cursor
@@ -67,12 +81,12 @@ pub fn thread_page(connection: &Connection, request: &PageRequest) -> Result<Thr
     let sql = match cursor {
         Some(_) => format!(
             "SELECT {}, rowid FROM threads \
-             WHERE (COALESCE(pinned_at_ms, 0), updated_at_ms, id) < (?1, ?2, ?3) \
+             WHERE (COALESCE(pinned_at_ms, 0), updated_at_ms, id) < (?1, ?2, ?3) AND (?4 IS NULL OR project_id = ?4) \
              ORDER BY {THREAD_ORDER}",
             rows::THREAD_COLUMNS
         ),
         None => format!(
-            "SELECT {}, rowid FROM threads ORDER BY {THREAD_ORDER}",
+            "SELECT {}, rowid FROM threads WHERE (?1 IS NULL OR project_id = ?1) ORDER BY {THREAD_ORDER}",
             rows::THREAD_COLUMNS
         ),
     };
@@ -83,9 +97,13 @@ pub fn thread_page(connection: &Connection, request: &PageRequest) -> Result<Thr
 
     let mut statement = connection.prepare(&sql)?;
     let mut rows = match &cursor {
-        Some(cursor) => statement
-            .query(params![cursor.sort_key, cursor.updated_at_ms, cursor.id])?,
-        None => statement.query([])?,
+        Some(cursor) => statement.query(params![
+            cursor.sort_key,
+            cursor.updated_at_ms,
+            cursor.id,
+            project
+        ])?,
+        None => statement.query([project])?,
     };
     while let Some(row) = rows.next()? {
         let thread = rows::read_thread(row, connection)?;
@@ -102,7 +120,10 @@ pub fn thread_page(connection: &Connection, request: &PageRequest) -> Result<Thr
 
     Ok(ThreadPage {
         next_cursor: if truncated {
-            items.last().map(SortCursor::from_thread).map(|cursor| cursor.encode())
+            items
+                .last()
+                .map(SortCursor::from_thread)
+                .map(|cursor| cursor.encode())
         } else {
             None
         },
@@ -138,22 +159,22 @@ pub fn transcript_page(
     let limit = bounded_limit(request.limit)?;
     let max_bytes = bounded_bytes(request.max_bytes)?;
     let through_seq = newest_seq(connection)?;
-    let after_rowid = match request.cursor.as_deref() {
+    let before_rowid = match request.cursor.as_deref() {
         Some(cursor) => TranscriptCursor::parse(cursor, thread_id)?.rowid,
-        None => 0,
+        None => i64::MAX,
     };
 
     let mut messages: Vec<Message> = Vec::new();
     let mut used_bytes = 0usize;
     let mut truncated = false;
-    let mut last_rowid = after_rowid;
+    let mut last_rowid = before_rowid;
 
     {
         let mut statement = connection.prepare(&format!(
-            "SELECT {}, rowid FROM messages WHERE thread_id = ?1 AND rowid > ?2 ORDER BY rowid",
+            "SELECT {}, rowid FROM messages WHERE thread_id = ?1 AND rowid < ?2 ORDER BY rowid DESC",
             rows::MESSAGE_COLUMNS
         ))?;
-        let mut rows = statement.query(params![thread_id, after_rowid])?;
+        let mut rows = statement.query(params![thread_id, before_rowid])?;
         while let Some(row) = rows.next()? {
             let rowid: i64 = row.get("rowid")?;
             let message = rows::read_message(row)?;
@@ -168,11 +189,17 @@ pub fn transcript_page(
         }
     }
 
+    messages.reverse();
+
     // The calls belonging to the messages on this page, so a page cannot end
     // between a call and its result.
     let mut calls = Vec::new();
     if !messages.is_empty() {
-        let placeholders = messages.iter().map(|_| "?").collect::<Vec<&str>>().join(",");
+        let placeholders = messages
+            .iter()
+            .map(|_| "?")
+            .collect::<Vec<&str>>()
+            .join(",");
         let mut statement = connection.prepare(&format!(
             "SELECT {} FROM calls WHERE message_id IN ({placeholders}) ORDER BY rowid",
             rows::CALL_COLUMNS
@@ -217,10 +244,10 @@ pub fn events_after(
     max_bytes: usize,
 ) -> Result<(Vec<ThreadEvent>, bool), StoreError> {
     let sql = match scope {
-        Scope::Thread { .. } =>
-            "SELECT payload_json FROM events WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq",
-        Scope::Shell { .. } =>
-            "SELECT payload_json FROM events WHERE seq > ?1 ORDER BY seq",
+        Scope::Thread { .. } => {
+            "SELECT payload_json FROM events WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq"
+        }
+        Scope::Shell { .. } => "SELECT payload_json FROM events WHERE seq > ?1 ORDER BY seq",
     };
 
     let mut events = Vec::new();
@@ -230,12 +257,15 @@ pub fn events_after(
     {
         let mut statement = connection.prepare(sql)?;
         let mut rows = match scope {
-            Scope::Thread { thread_id } => statement.query(params![thread_id, seq_to_i64(after)])?,
+            Scope::Thread { thread_id } => {
+                statement.query(params![thread_id, seq_to_i64(after)])?
+            }
             Scope::Shell { .. } => statement.query(params![seq_to_i64(after)])?,
         };
         while let Some(row) = rows.next()? {
             let text: String = row.get(0)?;
-            if !events.is_empty() && (events.len() >= limit || used_bytes + text.len() > max_bytes) {
+            if !events.is_empty() && (events.len() >= limit || used_bytes + text.len() > max_bytes)
+            {
                 truncated = true;
                 break;
             }
@@ -284,7 +314,8 @@ pub fn delta(
                AND e.entity_kind <> 'queue' \
              ORDER BY e.entity_kind, e.entity_id",
         )?;
-        let mut rows = statement.query(params![seq_to_i64(from), seq_to_i64(through), thread_id])?;
+        let mut rows =
+            statement.query(params![seq_to_i64(from), seq_to_i64(through), thread_id])?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             out.push((row.get::<_, String>(0)?, row.get::<_, String>(1)?));
@@ -344,7 +375,21 @@ pub fn snapshot(
         limit: Some(nexo_proto::MAX_PAGE_ITEMS as u32),
         max_bytes: Some(nexo_proto::MAX_PAGE_BYTES as u32),
     };
-    let threads = thread_page(connection, &page_request)?;
+    let threads = match scope {
+        Scope::Thread { thread_id } => {
+            let items: Vec<_> = thread_by_id(connection, thread_id)?.into_iter().collect();
+            ThreadPage {
+                total: items.len() as u64,
+                items,
+                next_cursor: None,
+                through_seq: newest_seq(connection)?,
+                truncated: false,
+            }
+        }
+        Scope::Shell { project_id } => {
+            thread_page_in_project(connection, &page_request, project_id.as_deref())?
+        }
+    };
     let (transcript, queue, runtime, setup) = match scope {
         // A shell scope lists rows; it never carries one thread's transcript,
         // queue, runtime or in-flight checkout.
@@ -369,7 +414,10 @@ pub fn snapshot(
     })
 }
 
-pub fn read_runtime(connection: &Connection, thread_id: &str) -> Result<Option<Runtime>, StoreError> {
+pub fn read_runtime(
+    connection: &Connection,
+    thread_id: &str,
+) -> Result<Option<Runtime>, StoreError> {
     rows::one(
         connection,
         &format!(
@@ -387,7 +435,10 @@ pub fn read_queue(connection: &Connection, thread_id: &str) -> Result<Option<Que
 
 /// The worktree setup a thread has in flight, or the last one it finished. `None`
 /// means the thread never asked for a checkout.
-pub fn read_setup(connection: &Connection, thread_id: &str) -> Result<Option<WorktreeSetup>, StoreError> {
+pub fn read_setup(
+    connection: &Connection,
+    thread_id: &str,
+) -> Result<Option<WorktreeSetup>, StoreError> {
     rows::one(
         connection,
         &format!(
@@ -403,10 +454,16 @@ pub fn read_setup(connection: &Connection, thread_id: &str) -> Result<Option<Wor
 
 /// The checkout a project names, or `None` when the project has only ever been
 /// mentioned by a thread.
-pub fn read_project(connection: &Connection, project_id: &str) -> Result<Option<Project>, StoreError> {
+pub fn read_project(
+    connection: &Connection,
+    project_id: &str,
+) -> Result<Option<Project>, StoreError> {
     rows::one(
         connection,
-        &format!("SELECT {} FROM projects WHERE id = ?1", rows::PROJECT_COLUMNS),
+        &format!(
+            "SELECT {} FROM projects WHERE id = ?1",
+            rows::PROJECT_COLUMNS
+        ),
         [project_id],
         rows::read_project,
     )
@@ -452,9 +509,7 @@ fn parse_event(text: &str) -> Result<ThreadEvent, StoreError> {
 fn to_seq(stored: i64) -> Result<Seq, StoreError> {
     u64::try_from(stored)
         .map_err(|_| StoreError::Corrupt("a sequence number was negative".to_owned()))
-        .and_then(|value| {
-            Seq::new(value).map_err(|error| StoreError::Corrupt(error.to_string()))
-        })
+        .and_then(|value| Seq::new(value).map_err(|error| StoreError::Corrupt(error.to_string())))
 }
 
 fn seq_to_i64(seq: Seq) -> i64 {
@@ -501,13 +556,13 @@ impl SortCursor {
         let updated_at_ms = parts.next().and_then(|part| part.parse::<i64>().ok());
         let id = parts.next().filter(|id| !id.is_empty());
         match (sort_key, updated_at_ms, id) {
-            (Some(sort_key), Some(updated_at_ms), Some(id)) if parts.next().is_none() => Ok(
-                SortCursor {
+            (Some(sort_key), Some(updated_at_ms), Some(id)) if parts.next().is_none() => {
+                Ok(SortCursor {
                     sort_key,
                     updated_at_ms,
                     id: id.to_owned(),
-                },
-            ),
+                })
+            }
             _ => Err(StoreError::Corrupt(format!(
                 "{text} is not a thread cursor this store wrote"
             ))),
@@ -535,10 +590,13 @@ struct TranscriptCursor {
 impl TranscriptCursor {
     fn parse(text: &str, thread_id: &str) -> Result<TranscriptCursor, StoreError> {
         let mut parts = text.split(';');
+        let version = parts.next();
         let owner = parts.next();
         let rowid = parts.next().and_then(|part| part.parse::<i64>().ok());
         match (owner, rowid) {
-            (Some(owner), Some(rowid)) if parts.next().is_none() && owner == thread_id => {
+            (Some(owner), Some(rowid))
+                if version == Some("older") && parts.next().is_none() && owner == thread_id =>
+            {
                 Ok(TranscriptCursor { rowid })
             }
             _ => Err(StoreError::Corrupt(format!(
@@ -548,25 +606,28 @@ impl TranscriptCursor {
     }
 
     fn encode(&self, thread_id: &str) -> String {
-        format!("{thread_id};{}", self.rowid)
+        format!("older;{thread_id};{}", self.rowid)
     }
 }
 
 /// Reads one thread row, for callers that have a [`Row`] in hand.
-pub fn thread_by_id(connection: &Connection, thread_id: &str) -> Result<Option<ThreadShell>, StoreError> {
+pub fn thread_by_id(
+    connection: &Connection,
+    thread_id: &str,
+) -> Result<Option<ThreadShell>, StoreError> {
     rows::one(
         connection,
-        &format!(
-            "SELECT {} FROM threads WHERE id = ?1",
-            rows::THREAD_COLUMNS
-        ),
+        &format!("SELECT {} FROM threads WHERE id = ?1", rows::THREAD_COLUMNS),
         [thread_id],
         |row| rows::read_thread(row, connection),
     )
 }
 
 /// Reads one transcript row, for tests and for a caller that needs a single row.
-pub fn message_by_id(connection: &Connection, message_id: &str) -> Result<Option<Message>, StoreError> {
+pub fn message_by_id(
+    connection: &Connection,
+    message_id: &str,
+) -> Result<Option<Message>, StoreError> {
     rows::one(
         connection,
         &format!(

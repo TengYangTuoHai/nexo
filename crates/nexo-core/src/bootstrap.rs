@@ -30,7 +30,7 @@ pub const READINESS_PATH: &str = "/.well-known/nexo/environment";
 /// Where a WebSocket ticket is bought.
 pub const TICKET_PATH: &str = "/api/auth/websocket-ticket";
 const READINESS_TIMEOUT_MS: u64 = 5_000;
-const SPAWN_LOCK_TIMEOUT_MS: u64 = 3_000;
+const SPAWN_LOCK_TIMEOUT_MS: u64 = READINESS_TIMEOUT_MS + 2_000;
 
 /// A bootstrap handle. It owns no process: the daemon it starts outlives it.
 pub struct Bootstrap;
@@ -94,7 +94,10 @@ impl Bootstrap {
         let descriptor = match read_descriptor(&state) {
             Some(descriptor) => descriptor,
             None => {
-                return error_payload("NOT_RUNNING", "no daemon is announcing itself in the state directory");
+                return error_payload(
+                    "NOT_RUNNING",
+                    "no daemon is announcing itself in the state directory",
+                );
             }
         };
         let endpoint_text = descriptor
@@ -104,11 +107,15 @@ impl Bootstrap {
             .to_owned();
         let endpoint = match endpoint_text.parse::<std::net::SocketAddr>() {
             Ok(endpoint) => endpoint,
-            Err(_) => return error_payload("BAD_DESCRIPTOR", &format!("bad endpoint {endpoint_text:?}")),
+            Err(_) => {
+                return error_payload("BAD_DESCRIPTOR", &format!("bad endpoint {endpoint_text:?}"));
+            }
         };
         let token = match std::fs::read_to_string(state.join("token")) {
             Ok(token) => token.trim().to_owned(),
-            Err(_) => return error_payload("NO_TOKEN", "the state directory has no token to trade"),
+            Err(_) => {
+                return error_payload("NO_TOKEN", "the state directory has no token to trade");
+            }
         };
         match post_for_json(endpoint, &token, TICKET_PATH) {
             Ok(body) => json!({
@@ -144,43 +151,46 @@ impl Bootstrap {
                 "ok": true, "launched": false, "daemon": live, "stateDir": state,
                 "elapsedMs": started.elapsed().as_millis(),
             });
-            log(&state, &format!("reuse {compact}", compact = compact(&outcome)));
+            log(
+                &state,
+                &format!("reuse {compact}", compact = compact(&outcome)),
+            );
             return outcome;
         }
 
         // Serialize starts across GUIs, then look again: another window may have
         // won the race while this one waited.
         let Some(_spawn_guard) = acquire_spawn_lock(&state) else {
-            return log_failure(&state, "SPAWN_LOCK_TIMEOUT", "another GUI is starting the daemon");
+            return log_failure(
+                &state,
+                "SPAWN_LOCK_TIMEOUT",
+                "another GUI is starting the daemon",
+            );
         };
         if let Some(live) = live_daemon(&state) {
             let outcome = json!({
                 "ok": true, "launched": false, "waitedForOther": true, "daemon": live, "stateDir": state,
                 "elapsedMs": started.elapsed().as_millis(),
             });
-            log(&state, &format!("reuse {compact}", compact = compact(&outcome)));
+            log(
+                &state,
+                &format!("reuse {compact}", compact = compact(&outcome)),
+            );
             return outcome;
         }
 
-        let helper = match helper_path() {
-            Some(path) => path,
-            None => {
+        let helper = match find_helper(&helper_candidates()) {
+            Ok(path) => path,
+            Err(error) => {
                 return log_failure(
                     &state,
-                    "HELPER_NOT_FOUND",
-                    &format!(
-                        "no helper binary; tried {}",
-                        helper_candidates()
-                            .iter()
-                            .map(|path| path.to_string_lossy().into_owned())
-                            .collect::<Vec<String>>()
-                            .join(", ")
-                    ),
+                    error.code,
+                    &format!("{}\n{}", error.message, helper_lookup_context()),
                 );
             }
         };
-        // A packaged app ships its helper as a sealed, non-executable asset, so it
-        // is staged into the state directory once and run from there.
+        // Releases ship an executable helper. A readable copy that lost its
+        // execute bits can still be staged without modifying the app bundle.
         let helper = match stage_helper(&state, &helper) {
             Ok(path) => path,
             Err(error) => return log_failure(&state, "STAGE_FAILED", &error),
@@ -197,14 +207,19 @@ impl Bootstrap {
                     "helperPath": helper.to_string_lossy(),
                     "elapsedMs": started.elapsed().as_millis(),
                 });
-                log(&state, &format!("launch {compact}", compact = compact(&outcome)));
+                log(
+                    &state,
+                    &format!("launch {compact}", compact = compact(&outcome)),
+                );
                 return outcome;
             }
             if Instant::now() > deadline {
                 return log_failure(
                     &state,
                     "NOT_READY",
-                    &format!("{helper:?} did not answer readiness within {READINESS_TIMEOUT_MS} ms"),
+                    &format!(
+                        "{helper:?} did not answer readiness within {READINESS_TIMEOUT_MS} ms"
+                    ),
                 );
             }
             thread::sleep(Duration::from_millis(50));
@@ -256,7 +271,11 @@ fn start_detached(state: &Path, helper: &Path) -> Result<(), String> {
         .arg("--state-dir")
         .arg(state)
         .stdin(Stdio::null())
-        .stdout(Stdio::from(log_file.try_clone().map_err(|error| format!("log pipe: {error}"))?))
+        .stdout(Stdio::from(
+            log_file
+                .try_clone()
+                .map_err(|error| format!("log pipe: {error}"))?,
+        ))
         .stderr(Stdio::from(log_file));
     // A new session: no controlling terminal, so a closed terminal or a killed
     // GUI cannot signal it. `setsid` is async-signal-safe, which `pre_exec` needs.
@@ -289,10 +308,15 @@ fn live_daemon(state: &Path) -> Option<Value> {
         .as_str()?
         .parse::<std::net::SocketAddr>()
         .ok()?;
-    let token = std::fs::read_to_string(state.join("token")).ok()?.trim().to_owned();
+    let token = std::fs::read_to_string(state.join("token"))
+        .ok()?
+        .trim()
+        .to_owned();
     let mut stream =
         std::net::TcpStream::connect_timeout(&endpoint, Duration::from_millis(400)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_millis(800))).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_millis(800)))
+        .ok()?;
     let request = format!(
         "GET {READINESS_PATH} HTTP/1.1\r\nhost: {endpoint}\r\nauthorization: Bearer {token}\r\nconnection: close\r\n\r\n"
     );
@@ -379,7 +403,10 @@ fn read_descriptor(state: &Path) -> Option<Value> {
 /// The state directory, 0700: it holds the token and the descriptor.
 fn bootstrap_state_dir() -> Result<PathBuf, String> {
     let home = std::env::var("HOME").ok();
-    let state = state_dir_from(home.as_deref(), std::env::var("NEXO_STATE_DIR").ok().as_deref())?;
+    let state = state_dir_from(
+        home.as_deref(),
+        std::env::var("NEXO_STATE_DIR").ok().as_deref(),
+    )?;
     std::fs::create_dir_all(&state)
         .map_err(|error| format!("could not create {}: {error}", state.display()))?;
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700))
@@ -400,18 +427,67 @@ fn state_dir_from(home: Option<&str>, configured: Option<&str>) -> Result<PathBu
 /// An explicit `NEXO_HELPER_PATH` is honoured or reported: falling back to a
 /// different binary would run a daemon the user did not ask for.
 fn helper_path() -> Option<PathBuf> {
-    let configured = std::env::var("NEXO_HELPER_PATH").unwrap_or_default();
-    if !configured.trim().is_empty() {
-        let path = PathBuf::from(&configured);
-        return is_executable(&path).then_some(path);
+    find_helper(&helper_candidates()).ok()
+}
+
+struct HelperLookupError {
+    code: &'static str,
+    message: String,
+}
+
+/// Discovery accepts a regular file independently of its execute bits. Staging
+/// owns execution permissions; filtering here would make that recovery path
+/// unreachable and misreport a readable helper as missing.
+fn find_helper(candidates: &[PathBuf]) -> Result<PathBuf, HelperLookupError> {
+    let mut diagnostics = Vec::with_capacity(candidates.len());
+    let mut unavailable = false;
+    for path in candidates {
+        let reason = match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => return Ok(path.clone()),
+            Ok(_) => {
+                unavailable = true;
+                "not a regular file".to_owned()
+            }
+            Err(error) => {
+                unavailable |= error.kind() != std::io::ErrorKind::NotFound;
+                error.to_string()
+            }
+        };
+        diagnostics.push(format!("{} ({reason})", path.display()));
     }
-    helper_candidates()
-        .into_iter()
-        .find(|path| is_executable(path))
+    Err(HelperLookupError {
+        code: if unavailable {
+            "HELPER_UNAVAILABLE"
+        } else {
+            "HELPER_NOT_FOUND"
+        },
+        message: format!("no helper binary; tried {}", diagnostics.join(", ")),
+    })
+}
+
+/// Included in copied failures so a stale environment override can be
+/// distinguished from an incomplete bundle on a different machine.
+fn helper_lookup_context() -> String {
+    let executable = std::env::current_exe()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|error| format!("unavailable ({error})"));
+    let configured = std::env::var("NEXO_HELPER_PATH").unwrap_or_default();
+    let source = if configured.trim().is_empty() {
+        "bundled helper relative to the running executable".to_owned()
+    } else {
+        format!("NEXO_HELPER_PATH override: {configured}")
+    };
+    format!("Running executable: {executable}\nHelper source: {source}")
 }
 
 /// Where a helper could sit, relative to this executable.
 fn helper_candidates() -> Vec<PathBuf> {
+    // The same candidates drive discovery and diagnostics. An invalid override
+    // must report the path actually attempted, not unrelated bundle fallbacks.
+    let configured = std::env::var("NEXO_HELPER_PATH").unwrap_or_default();
+    if !configured.trim().is_empty() {
+        return vec![PathBuf::from(configured)];
+    }
     match std::env::current_exe() {
         Ok(executable) => helper_candidates_for(&executable),
         Err(_) => Vec::new(),
@@ -428,16 +504,15 @@ fn helper_candidates_for(executable: &Path) -> Vec<PathBuf> {
         directory.join("nexo-daemon"),
         // A macOS `.app`: Contents/MacOS/<host> beside Contents/Resources/.
         directory.join("../Resources/nexo-daemon"),
-        // What `nsh package` really produces: the helper as a shipped asset.
+        // Also accept an asset supplied by a custom packager.
         directory.join("../Resources/nsh/assets/nexo-daemon"),
         directory.join("../../nexo-daemon"),
     ]
 }
 
 /// Runs the helper where it is when it can execute; otherwise stages it into the
-/// state directory. A packaged app's assets are sealed and 0644, so the shipped
-/// helper cannot be exec'd in place, and writing into a signed bundle is not an
-/// option either.
+/// state directory. Do not chmod a signed bundle in place. This also recovers a
+/// readable helper whose executable bits were lost during copying/extraction.
 fn stage_helper(state: &Path, source: &Path) -> Result<PathBuf, String> {
     if is_executable(source) {
         return Ok(source.to_path_buf());
@@ -449,11 +524,19 @@ fn stage_helper(state: &Path, source: &Path) -> Result<PathBuf, String> {
         .map_err(|error| format!("could not protect {}: {error}", directory.display()))?;
     let staged = directory.join("nexo-daemon");
     let temp = directory.join(format!("nexo-daemon.tmp.{}", std::process::id()));
-    std::fs::copy(source, &temp).map_err(|error| format!("could not stage the helper: {error}"))?;
-    std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o700))
-        .map_err(|error| format!("could not protect the staged helper: {error}"))?;
-    std::fs::rename(&temp, &staged).map_err(|error| format!("could not publish the helper: {error}"))?;
-    Ok(staged)
+    let result = (|| {
+        std::fs::copy(source, &temp)
+            .map_err(|error| format!("could not stage {}: {error}", source.display()))?;
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o700))
+            .map_err(|error| format!("could not protect {}: {error}", temp.display()))?;
+        std::fs::rename(&temp, &staged)
+            .map_err(|error| format!("could not publish {}: {error}", staged.display()))?;
+        Ok(staged)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -465,10 +548,7 @@ fn is_executable(path: &Path) -> bool {
 /// Holds off other GUIs while one is starting the daemon. The daemon itself holds
 /// the real instance lock; this only avoids a burst of losing spawns.
 ///
-/// Carried over: this wait (3s) is shorter than the readiness wait (5s), so a
-/// slow GUI can still spawn a helper that loses the daemon's own lock and exits.
-/// T4 makes the wait at least as long as readiness and treats that exit as a win
-/// for the other GUI rather than as a failure here.
+/// The wait exceeds readiness so a competing starter can observe the winner.
 fn acquire_spawn_lock(state: &Path) -> Option<std::fs::File> {
     let deadline = Instant::now() + Duration::from_millis(SPAWN_LOCK_TIMEOUT_MS);
     loop {
@@ -583,19 +663,27 @@ mod tests {
     }
 
     #[test]
-    fn a_sealed_helper_is_staged_once_and_left_executable() {
-        let scratch = std::env::temp_dir().join(format!("nexo-stage-test-{}", std::process::id()));
+    fn a_nonexecutable_bundled_helper_is_found_and_staged_without_changing_the_bundle() {
+        let scratch = scratch_dir("stage");
         let state = scratch.join("state");
         let bundle = scratch.join("Nexo.app/Contents/Resources");
         std::fs::create_dir_all(&state).unwrap();
         std::fs::create_dir_all(&bundle).unwrap();
+        let executable = scratch.join("Nexo.app/Contents/MacOS/Nexo");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
 
         let shipped = bundle.join("nexo-daemon");
         std::fs::write(&shipped, b"#!/bin/sh\necho helper\n").unwrap();
         std::fs::set_permissions(&shipped, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(!is_executable(&shipped), "a sealed asset is not executable");
 
-        let staged = stage_helper(&state, &shipped).unwrap();
+        let found = find_helper(&helper_candidates_for(&executable))
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        assert_eq!(
+            found.canonicalize().unwrap(),
+            shipped.canonicalize().unwrap()
+        );
+        let staged = stage_helper(&state, &found).unwrap();
         assert_eq!(staged, state.join("bin/nexo-daemon"));
         assert!(is_executable(&staged));
         assert_eq!(
@@ -611,6 +699,18 @@ mod tests {
 
         // A helper that can already run is used where it is.
         assert_eq!(stage_helper(&state, &staged).unwrap(), staged);
+        assert_eq!(
+            std::fs::metadata(&shipped).unwrap().permissions().mode() & 0o777,
+            0o644,
+            "the shipped resource is never modified"
+        );
+        std::fs::write(&shipped, b"#!/bin/sh\necho updated\n").unwrap();
+        assert_eq!(stage_helper(&state, &found).unwrap(), staged);
+        assert_eq!(
+            std::fs::read(&staged).unwrap(),
+            std::fs::read(&shipped).unwrap(),
+            "a previously staged helper must not hide a newer shipped binary"
+        );
 
         let _ = std::fs::remove_dir_all(&scratch);
     }
@@ -620,6 +720,35 @@ mod tests {
         let missing = std::env::temp_dir().join(format!("nexo-no-helper-{}", std::process::id()));
         assert!(!is_executable(&missing));
         assert!(!is_executable(&std::env::temp_dir()));
+        let error = find_helper(std::slice::from_ref(&missing)).err().unwrap();
+        assert_eq!(error.code, "HELPER_NOT_FOUND");
+        assert!(error.message.contains(&missing.display().to_string()));
+        assert!(error.message.contains("os error 2"));
+    }
+
+    #[test]
+    fn a_directory_is_unavailable_not_a_missing_binary() {
+        let scratch = scratch_dir("helper-directory");
+        let error = find_helper(std::slice::from_ref(&scratch)).err().unwrap();
+        assert_eq!(error.code, "HELPER_UNAVAILABLE");
+        assert!(error.message.contains("not a regular file"));
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
+    fn failed_staging_does_not_leave_a_partial_binary() {
+        let scratch = scratch_dir("stage-failure");
+        let source = scratch.join("helper");
+        std::fs::write(&source, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let state = scratch.join("state");
+        // Publishing over a directory fails after the copy and chmod.
+        let destination = state.join("bin/nexo-daemon");
+        std::fs::create_dir_all(&destination).unwrap();
+        assert!(stage_helper(&state, &source).is_err());
+        assert_eq!(std::fs::read_dir(state.join("bin")).unwrap().count(), 1);
+        assert!(destination.is_dir());
+        std::fs::remove_dir_all(scratch).unwrap();
     }
 
     #[test]

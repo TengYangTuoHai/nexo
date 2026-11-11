@@ -73,10 +73,10 @@ const decoders: Record<string, (value: unknown) => unknown> = {
   "queue-two-rows": checkQueue,
   "queue-empty": checkQueue,
   "worktree-setup-running": checkWorktreeSetup,
-  "runtime-running": (value) => checkServerFrame({ kind: "event", event: { ...asEvent(value) } }),
-  "runtime-gone": (value) => checkServerFrame({ kind: "event", event: { ...asEvent(value) } }),
+  "runtime-running": (value) => checkThreadEvent(asEvent(value)),
+  "runtime-gone": (value) => checkThreadEvent(asEvent(value)),
   "runtime-waiting-dialog": (value) =>
-    checkServerFrame({ kind: "event", event: { ...asEvent(value) } }),
+    checkThreadEvent(asEvent(value)),
   "thread-shell": (value) => checkThreadPage({ items: [value], nextCursor: null, throughSeq: 12, truncated: false, total: 1 }),
   "thread-shell-worktree": (value) => checkThreadPage({ items: [value], nextCursor: null, throughSeq: 4, truncated: false, total: 1 }),
   "transcript-page": checkTranscriptPage,
@@ -132,7 +132,7 @@ describe("the shared fixture batch", () => {
 
   test("the method table is the one the Rust side generated", () => {
     expect([...METHODS]).toEqual(PROTOCOL_METHOD_NAMES);
-    expect(METHODS.length).toBe(39);
+    expect(METHODS.length).toBe(40);
   });
 });
 
@@ -262,7 +262,7 @@ describe("what the decoded values have to be", () => {
     if (frame.kind !== "versionUnsupported") throw new Error("expected versionUnsupported");
     expect(frame.error.code).toBe("PROTOCOL_VERSION_UNSUPPORTED");
     expect(frame.error.retry).toBe("never");
-    expect(frame.error.details).toMatchObject({ requestedProtocol: 2, servedProtocols: [1] });
+    expect(frame.error.details).toMatchObject({ requestedProtocol: 1, servedProtocols: [2] });
   });
 
   test("an interrupted run arrives as an event with a reason a person can read", () => {
@@ -309,7 +309,7 @@ describe("what the decoder refuses", () => {
     expect(violation(() => checkServerFrame(snapshot))?.code).toBe("PROTOCOL_SEQ_OUT_OF_RANGE");
 
     const event = JSON.parse(JSON.stringify(PROTOCOL_FIXTURES["frame-event-message-upsert"]));
-    event.event.body.message.throughSeq = -1;
+    event.update.events[0].body.message.throughSeq = -1;
     expect(violation(() => checkServerFrame(event))?.code).toBe("PROTOCOL_SEQ_OUT_OF_RANGE");
   });
 
@@ -318,13 +318,13 @@ describe("what the decoder refuses", () => {
       "PROTOCOL_UNKNOWN_KIND",
     );
     const event = JSON.parse(JSON.stringify(PROTOCOL_FIXTURES["frame-event-message-upsert"]));
-    event.event.body.kind = "mindRead";
+    event.update.events[0].body.kind = "mindRead";
     expect(violation(() => checkServerFrame(event))?.code).toBe("PROTOCOL_UNKNOWN_KIND");
   });
 
   test("an unknown method is refused by name", () => {
     const failure = violation(() =>
-      checkRequest({ commandId: "c-1", method: "pi.sends", payload: {} }),
+      checkRequest({ requestId: "r-1", commandId: "c-1", method: "pi.sends", payload: {} }),
     );
     expect(failure?.code).toBe("PROTOCOL_UNKNOWN_KIND");
     expect(failure?.message).toContain("pi.sends");
@@ -370,12 +370,13 @@ describe("what the decoder refuses", () => {
   test("a response that answers both ways is refused", () => {
     expect(
       violation(() =>
-        checkResponse({ commandId: "c-1", ok: true, data: { a: 1 }, error: null }),
+        checkResponse({ requestId: "r-1", commandId: "c-1", ok: true, data: { a: 1 }, error: null }),
       ),
     ).toBeUndefined();
     expect(
       violation(() =>
         checkResponse({
+          requestId: "r-1",
           commandId: "c-1",
           ok: true,
           data: null,
@@ -394,6 +395,7 @@ describe("what the decoder refuses", () => {
   test("a subscribe with no cursor asks for a snapshot only", () => {
     const subscribe = checkSubscribe({
       subscriptionId: "s-1",
+      storeId: null,
       scope: { kind: "thread", threadId: "t-1" },
       cursor: null,
     });

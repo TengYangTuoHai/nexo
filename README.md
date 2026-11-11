@@ -23,6 +23,43 @@ nsh run
 
 If `pi` is not on the app's `PATH`, set `PI_BINARY` to the full executable path before launching `nsh run`.
 
+## Build a macOS release
+
+Use the project's release entry point:
+
+```sh
+make package
+make verify-release
+```
+
+`make package` builds the matching daemon, packages the GUI, installs the daemon at
+`Nexo.app/Contents/Resources/nexo-daemon`, checks CPU architectures, signs both, and
+checks that the bundled daemon starts. Only after those checks does it publish
+`dist/Nexo.app` and `dist/Nexo-macos-<architecture>.zip`, with a SHA-256 file.
+`make verify-release` extracts that ZIP into another directory and exercises the
+actual app with isolated state and a fake Pi.
+It launches the extracted app through macOS LaunchServices and also checks recovery
+when a readable helper has lost its execute permission during transfer.
+
+Transfer the ZIP for the destination Mac's architecture, extract it, and copy the
+**whole `Nexo.app`** into Applications. Install and authenticate Pi on that Mac as
+described above; its path can be configured in Nexo's settings once the Nexo
+service is connected. The archive includes the Nexo daemon; it does not include Pi,
+Node.js, or your provider credentials.
+
+**Plain `nsh package --target macos` only produces an intermediate GUI bundle.**
+It does not include `nexo-daemon`. Do not distribute `.nsh/out/Nexo.app`; NSH builds
+and tests can regenerate it without the helper. If the complete release still says
+“Nexo installation is incomplete”, click **Copy details**: the attempted paths and
+any `NEXO_HELPER_PATH` override identify what the app actually tried. Changing the
+Pi path cannot repair a missing Nexo service. A readable helper without execute
+permission is copied into the private state directory for execution; the signed
+app bundle is left untouched.
+
+Advanced output selection is available through
+`scripts/package-macos.sh -o /path/to/output`. Releases built here are ad-hoc signed,
+not Developer ID signed or notarized.
+
 ## Session state
 
 There is one source of truth, and it is not in the window. A per-machine daemon

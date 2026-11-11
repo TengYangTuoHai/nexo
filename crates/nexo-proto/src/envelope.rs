@@ -11,9 +11,8 @@
 
 use crate::entities::StoreInfo;
 use crate::error::Error;
-use crate::events::ThreadEvent;
 use crate::methods::Method;
-use crate::subscribe::{Replay, ResyncRequired, Snapshot, Scope, Subscribe, Synchronized};
+use crate::subscribe::{Replay, ResyncRequired, Scope, Snapshot, Subscribe, Synchronized, Update};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
@@ -47,6 +46,8 @@ pub struct Welcome {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
+    /// Identifies this transport attempt, never used to deduplicate an action.
+    pub request_id: String,
     pub command_id: String,
     #[ts(type = "Method")]
     pub method: Method,
@@ -57,6 +58,10 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Response {
+    // Old persisted receipts predate attempt IDs. The service stamps the current
+    // request ID when returning one; protocol-2 clients require it on the wire.
+    #[serde(default)]
+    pub request_id: String,
     pub command_id: String,
     pub ok: bool,
     pub data: Option<Value>,
@@ -65,8 +70,10 @@ pub struct Response {
 
 impl Response {
     pub fn ok(command_id: impl Into<String>, data: Value) -> Self {
+        let command_id = command_id.into();
         Self {
-            command_id: command_id.into(),
+            request_id: command_id.clone(),
+            command_id,
             ok: true,
             data: Some(data),
             error: None,
@@ -74,8 +81,10 @@ impl Response {
     }
 
     pub fn failed(command_id: impl Into<String>, error: Error) -> Self {
+        let command_id = command_id.into();
         Self {
-            command_id: command_id.into(),
+            request_id: command_id.clone(),
+            command_id,
             ok: false,
             data: None,
             error: Some(error),
@@ -85,12 +94,24 @@ impl Response {
 
 /// What a client may send.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum ClientFrame {
-    Hello { hello: Hello },
-    Request { request: Request },
-    Subscribe { subscribe: Subscribe },
-    Unsubscribe { subscription_id: String },
+    Hello {
+        hello: Hello,
+    },
+    Request {
+        request: Request,
+    },
+    Subscribe {
+        subscribe: Subscribe,
+    },
+    Unsubscribe {
+        subscription_id: String,
+    },
     Ping {
         #[ts(type = "number")]
         at_ms: i64,
@@ -99,21 +120,41 @@ pub enum ClientFrame {
 
 /// What the daemon may send.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum ServerFrame {
-    Welcome { welcome: Welcome },
+    Welcome {
+        welcome: Welcome,
+    },
     /// A version this daemon does not serve. Nothing else follows on the socket.
-    VersionUnsupported { error: Error },
-    Response { response: Response },
+    VersionUnsupported {
+        error: Error,
+    },
+    Response {
+        response: Response,
+    },
     // Boxed, as the thread row is in [`crate::events::EventBody`]: a snapshot is
     // the largest thing the daemon sends, and a frame is copied through the hub,
     // the outbound queue and the encoder. One allocation, and every other frame
     // stays the size of a pointer.
-    Snapshot { snapshot: Box<Snapshot> },
-    Replay { replay: Replay },
-    Synchronized { synchronized: Synchronized },
-    ResyncRequired { resync_required: ResyncRequired },
-    Event { event: ThreadEvent },
+    Snapshot {
+        snapshot: Box<Snapshot>,
+    },
+    Replay {
+        replay: Replay,
+    },
+    Synchronized {
+        synchronized: Synchronized,
+    },
+    ResyncRequired {
+        resync_required: ResyncRequired,
+    },
+    Update {
+        update: Update,
+    },
     Pong {
         #[ts(type = "number")]
         at_ms: i64,
@@ -140,6 +181,7 @@ mod tests {
     fn a_request_names_its_method_and_keeps_its_payload_opaque() {
         let frame = ClientFrame::Request {
             request: Request {
+                request_id: "c-1".to_owned(),
                 command_id: "c-1".to_owned(),
                 method: Method::PiSend,
                 payload: serde_json::json!({ "threadId": "t-1", "message": "hello" }),
@@ -155,6 +197,7 @@ mod tests {
     fn a_subscribe_frame_carries_the_scope_it_opens() {
         let frame = ClientFrame::Subscribe {
             subscribe: Subscribe {
+                store_id: None,
                 subscription_id: "s-1".to_owned(),
                 scope: Scope::Thread {
                     thread_id: "t-1".to_owned(),
@@ -175,13 +218,10 @@ mod tests {
 
     #[test]
     fn a_failure_names_a_code_and_a_retry() {
-        let response = Response::failed(
-            "c-2",
-            crate::error::Error::outcome_unknown("the prompt"),
-        );
+        let response = Response::failed("c-2", crate::error::Error::outcome_unknown("the prompt"));
         let text = serde_json::to_string(&response).unwrap();
         assert!(text.contains(r#""ok":false"#), "{text}");
-        assert!(text.contains(r#""retry":"newCommand""#), "{text}");
+        assert!(text.contains(r#""retry":"never""#), "{text}");
         assert!(text.contains(r#""data":null"#), "{text}");
     }
 
@@ -203,8 +243,8 @@ mod tests {
             ServerFrame::ResyncRequired {
                 resync_required: fixtures::resync_required(),
             },
-            ServerFrame::Event {
-                event: fixtures::event_message_upsert(),
+            ServerFrame::Update {
+                update: fixtures::live_update(fixtures::event_message_upsert()),
             },
             ServerFrame::Response {
                 response: Response::ok("c-3", serde_json::json!({ "queued": true })),

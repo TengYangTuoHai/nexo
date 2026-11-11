@@ -13,7 +13,9 @@ import { checkServerFrame } from "./src/protocolCheck";
 import {
   applyEvent,
   applySnapshot,
+  applyTranscriptPage,
   clearProjection,
+  projectedMessagePaging,
   projectedActive,
   projectedMessages,
   projectedPinned,
@@ -44,6 +46,41 @@ import type {
 
 const T0 = 1_700_000_000_000;
 const SECOND = 1_000;
+// Fixture transitions obey the same increasing store sequence as the wire.
+let nextSequence = 1_000;
+
+test("older pages cannot overwrite live rows, resurrect tombstones, or clear the streaming row", () => {
+  clearProjection();
+  const latest = messageRow({ id: "latest", streaming: true, content: "Draft", throughSeq: 10 });
+  const initial = threadSnapshot(threadRow({ throughSeq: 10 }), {
+    ...transcriptPage("t-1", [latest]), throughSeq: 10, nextCursor: "older", truncated: true,
+  }, 10);
+  applySnapshot(initial);
+  const paging = projectedMessagePaging("t-1");
+  applyEvent(event({ kind: "messageUpsert", message: { ...latest, content: "New draft", throughSeq: 11 } }, 11));
+  applyEvent(event({ kind: "messageRemove", messageId: "removed" }, 12));
+  applyTranscriptPage({
+    ...transcriptPage("t-1", [
+      messageRow({ id: "old", content: "History", throughSeq: 5 }),
+      messageRow({ id: "removed", content: "Deleted", throughSeq: 6 }),
+      latest,
+    ]), throughSeq: 10,
+  }, "older", paging.generation);
+  expect(projectedMessages("t-1").map(row => row.text)).toEqual(["History"]);
+  expect(projectedStreaming("t-1")!.text).toBe("New draft");
+
+  // Replacing a snapshot invalidates pages in flight, then allows the same older
+  // rows to be loaded again even though their entity revisions did not change.
+  const replacement = { ...initial, throughSeq: 12, transcript: {
+    ...initial.transcript!, messages: [{ ...latest, content: "New draft", throughSeq: 11 }], throughSeq: 12,
+  } };
+  applySnapshot(replacement);
+  const oldPage = { ...transcriptPage("t-1", [messageRow({ id: "old", content: "History", throughSeq: 5 })]), throughSeq: 12 };
+  applyTranscriptPage(oldPage, "older", paging.generation);
+  expect(projectedMessages("t-1").length).toBe(0);
+  applyTranscriptPage(oldPage, "older", projectedMessagePaging("t-1").generation);
+  expect(projectedMessages("t-1").map(row => row.text)).toEqual(["History"]);
+});
 
 function threadRow(overrides: Partial<ThreadShell> = {}): ThreadShell {
   return {
@@ -65,7 +102,7 @@ function threadRow(overrides: Partial<ThreadShell> = {}): ThreadShell {
     settledAtMs: null,
     unsettledAtMs: null,
     pinnedAtMs: null,
-    throughSeq: 1,
+    throughSeq: ++nextSequence,
     ...overrides,
   };
 }
@@ -116,7 +153,7 @@ function callRow(overrides: Partial<Call> = {}): Call {
   };
 }
 
-function event(body: EventBody, seq = 1, threadId = "t-1"): ThreadEvent {
+function event(body: EventBody, seq = ++nextSequence, threadId = "t-1"): ThreadEvent {
   return { seq, epoch: null, epochSeq: null, threadId, atMs: T0, commandId: null, body };
 }
 
@@ -193,7 +230,7 @@ function queueRow(overrides: Partial<Queue> = {}): Queue {
 }
 
 /** A shell subscription's answer: rows only, never a transcript. */
-function shellSnapshot(items: ThreadShell[], throughSeq = 12): Snapshot {
+function shellSnapshot(items: ThreadShell[], throughSeq = ++nextSequence): Snapshot {
   return {
     subscriptionId: "s-shell",
     scope: { kind: "shell", projectId: null },
@@ -208,7 +245,7 @@ function shellSnapshot(items: ThreadShell[], throughSeq = 12): Snapshot {
 }
 
 /** A thread subscription's answer: the row plus its whole transcript. */
-function threadSnapshot(shell: ThreadShell, transcript: TranscriptPage, throughSeq = 12): Snapshot {
+function threadSnapshot(shell: ThreadShell, transcript: TranscriptPage, throughSeq = ++nextSequence): Snapshot {
   return {
     subscriptionId: "s-thread",
     scope: { kind: "thread", threadId: shell.id },
@@ -571,9 +608,9 @@ describe("the projection carries a worktree setup", () => {
   test("the fixture the daemon actually sends decodes into a setup", () => {
     clearProjection();
     const frame = checkServerFrame(PROTOCOL_FIXTURES["frame-event-worktree-setup"]);
-    expect(frame.kind).toBe("event");
-    if (frame.kind !== "event") return;
-    applyEvent(frame.event);
+    expect(frame.kind).toBe("update");
+    if (frame.kind !== "update") return;
+    frame.update.events.forEach(event => applyEvent(event));
     const setup = projectedSetup("t-1")!;
     expect(setup.sequence).toBe(3);
     expect(setup.stages.map((stage) => stage.id)).toEqual(["fetch", "checkout", "agent"]);
@@ -624,7 +661,7 @@ describe("a question Pi asked reaches the sidebar row", () => {
     expect(projectedShell("t-1")!.pendingRuntimeRequest).toBeNull();
 
     // The run resumes on its own event, and only then is the thread working again.
-    applyEvent(event({ kind: "threadUpsert", thread: threadRow({ status: "running", run: runRow() }) }, 3));
+    applyEvent(event({ kind: "threadUpsert", thread: threadRow({ status: "running", run: runRow() }) }));
     expect(projectedWorking(Date.now()).map((shell) => shell.id)).toEqual(["t-1"]);
   });
 
@@ -653,9 +690,9 @@ describe("a question Pi asked reaches the sidebar row", () => {
   test("the fixture the daemon actually sends decodes into a question", () => {
     clearProjection();
     const frame = checkServerFrame(PROTOCOL_FIXTURES["frame-event-runtime-dialog"]);
-    expect(frame.kind).toBe("event");
-    if (frame.kind !== "event") return;
-    applyEvent(frame.event);
+    expect(frame.kind).toBe("update");
+    if (frame.kind !== "update") return;
+    frame.update.events.forEach(event => applyEvent(event));
     const pending = projectedShell("t-1")!.pendingRuntimeRequest!;
     expect(pending.id).toBe("8f14e45f-2f6c-4b1a-9d2e-6c1a0b7d3e55");
     expect(pending.kind).toBe("select");
@@ -717,9 +754,9 @@ describe("the projection carries a thread's queue", () => {
     expect(projectedQueue("t-1")).not.toEqual([]);
 
     const frame = checkServerFrame(PROTOCOL_FIXTURES["frame-event-queue-empty"]);
-    expect(frame.kind).toBe("event");
-    if (frame.kind !== "event") return;
-    applyEvent(frame.event);
+    expect(frame.kind).toBe("update");
+    if (frame.kind !== "update") return;
+    frame.update.events.forEach(event => applyEvent(event));
     expect(projectedQueue("t-1")).toEqual([]);
     // Esc can put the prompts back in the draft, so the revision still moves.
     expect(projectedQueueRevision("t-1")).toBe(14);

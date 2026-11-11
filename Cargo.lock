@@ -749,6 +749,7 @@ dependencies = [
  "nexo-core",
  "nexo-proto",
  "nexo-store",
+ "rusqlite",
  "serde_json",
  "uuid",
 ]

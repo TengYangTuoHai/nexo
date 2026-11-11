@@ -48,9 +48,9 @@ async function daemon(): Promise<Report> {
 async function liveClient(): Promise<DaemonClient> {
   const client = new DaemonClient({ ticket: () => ticketFromBootstrap(bootstrap) });
   const welcome: Welcome = await client.start();
-  expect(welcome.protocolVersion).toBe(1);
+  expect(welcome.protocolVersion).toBe(2);
   expect(welcome.store.storeId.length).toBeGreaterThan(0);
-  expect(welcome.store.protocolVersion).toBe(1);
+  expect(welcome.store.protocolVersion).toBe(2);
   return client;
 }
 
@@ -155,7 +155,7 @@ suite("a reader that stops reading", () => {
     const slow = await connect(`ws://${ticket.endpoint}/ws?ticket=${encodeURIComponent(ticket.ticket)}`);
     await slow.write(JSON.stringify({
       kind: "hello",
-      hello: { protocolVersion: 1, clientVersion: "slow-probe", capabilities: [] },
+      hello: { protocolVersion: 2, clientVersion: "slow-probe", capabilities: [] },
     }));
     await slow.read();
     await slow.write(JSON.stringify({

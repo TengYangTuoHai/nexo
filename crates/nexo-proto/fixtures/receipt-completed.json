@@ -10,7 +10,8 @@
       "runId": "run-1"
     },
     "error": null,
-    "ok": true
+    "ok": true,
+    "requestId": "c-1"
   },
   "state": "completed",
   "threadId": "t-1",

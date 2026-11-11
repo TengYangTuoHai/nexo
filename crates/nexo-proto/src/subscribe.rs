@@ -1,4 +1,4 @@
-//! Subscribing: a snapshot, then what was missed, then live.
+//! Subscribing: either a snapshot or a recovery delta, followed by live updates.
 //!
 //! Two paths, because the two views need different things. The sidebar subscribes
 //! to **shells** — every thread row, no transcripts. A thread view subscribes to
@@ -7,18 +7,16 @@
 //! The handshake is the same on both, and it is the reason a reconnect cannot
 //! lose an update:
 //!
-//! 1. the client sends `subscribe` with the last sequence it saw (`null` for a new
-//!    subscription);
-//! 2. the daemon sends a **snapshot** — whole entities, all taken from one read
-//!    view, with the sequence they reflect;
-//! 3. it replays events after that cursor, bounded by [`crate::RESUME_MAX_GAP`]
-//!    and [`crate::REPLAY_PAYLOAD_BUDGET`];
-//! 4. it sends `synchronized`, and only then starts streaming live.
+//! 1. the client sends a fresh subscription generation, its store id and the
+//!    cursor for the baseline it still holds (`null` for a new subscription);
+//! 2. after registering the live subscriber, one SQLite read view chooses H and
+//!    either a snapshot or final affected entities in `(cursor, H]`;
+//! 3. an invalid baseline or over-budget recovery becomes a snapshot directly;
+//! 4. `synchronized` confirms H, then live transaction batches cover only `seq > H`.
 //!
-//! If the replay would be too big, the daemon says `resyncRequired` instead of
-//! sending a partial history, and the client takes a fresh snapshot. A client that
-//! is told to resync must not keep the entities it had: the snapshot it takes next
-//! replaces them.
+//! The client advances this subscription's cursor only after applying the whole
+//! snapshot, delta or transaction batch. A slow subscriber gets `resyncRequired`
+//! instead of an incomplete stream.
 
 use crate::entities::{Queue, Runtime, StoreId, ThreadId, WorktreeSetup};
 use crate::events::ThreadEvent;
@@ -30,7 +28,11 @@ use ts_rs::TS;
 
 /// What a subscription watches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Scope {
     /// Every thread row, optionally within one project.
     Shell { project_id: Option<String> },
@@ -42,8 +44,10 @@ pub enum Scope {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Subscribe {
+    /// Unique for this subscription generation, even when a view is reopened.
     pub subscription_id: String,
     pub scope: Scope,
+    pub store_id: Option<StoreId>,
     /// The last sequence the client still holds for this scope. `null` asks for a
     /// snapshot with no replay.
     pub cursor: Option<Seq>,
@@ -74,6 +78,7 @@ pub struct Snapshot {
 #[serde(rename_all = "camelCase")]
 pub struct Replay {
     pub subscription_id: String,
+    pub store_id: StoreId,
     /// The first sequence in this batch, so a client can tell a gap from a run.
     pub from_seq: Seq,
     pub through_seq: Seq,
@@ -81,6 +86,18 @@ pub struct Replay {
     /// True when the replay was cut by a bound rather than finished. A cut replay
     /// is always followed by `resyncRequired`, never by `synchronized`.
     pub truncated: bool,
+}
+
+/// One committed live change. All its entities are applied before advancing the
+/// subscription cursor. A multi-entity transaction is never split or partially
+/// coalesced on its way to the client.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Update {
+    pub subscription_id: String,
+    pub store_id: StoreId,
+    pub through_seq: Seq,
+    pub events: Vec<ThreadEvent>,
 }
 
 /// The stream is live from here on.
@@ -126,7 +143,12 @@ mod tests {
     #[test]
     fn a_thread_subscription_carries_its_own_transcript() {
         let snapshot = fixtures::snapshot_thread();
-        assert_eq!(snapshot.scope, Scope::Thread { thread_id: "t-1".to_owned() });
+        assert_eq!(
+            snapshot.scope,
+            Scope::Thread {
+                thread_id: "t-1".to_owned()
+            }
+        );
         assert!(snapshot.transcript.is_some());
         assert!(snapshot.queue.is_some());
         assert_eq!(snapshot.through_seq.get(), 12);
@@ -163,7 +185,8 @@ mod tests {
 
     #[test]
     fn a_subscribe_with_no_cursor_asks_for_a_snapshot_only() {
-        let text = r#"{"subscriptionId":"s-1","scope":{"kind":"thread","threadId":"t-1"},"cursor":null}"#;
+        let text =
+            r#"{"subscriptionId":"s-1","scope":{"kind":"thread","threadId":"t-1"},"cursor":null}"#;
         let parsed: Subscribe = serde_json::from_str(text).unwrap();
         assert_eq!(parsed.cursor, None);
     }

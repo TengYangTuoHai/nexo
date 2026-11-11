@@ -4,7 +4,7 @@
 //! is a single source of truth: the daemon dispatches over it, the generated
 //! TypeScript repeats it, and a test fails if the two drift.
 
-use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::fmt;
 use std::str::FromStr;
 
@@ -16,6 +16,7 @@ use std::str::FromStr;
 /// `as_str` and `FromStr`, which the dispatch and the generated TypeScript use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Method {
+    CommandsGet,
     PiSend,
     PiSteer,
     PiFollowUp,
@@ -74,7 +75,8 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 39] = [
+pub const METHODS: [Method; 40] = [
+    Method::CommandsGet,
     Method::PiSend,
     Method::PiSteer,
     Method::PiFollowUp,
@@ -120,6 +122,7 @@ impl Method {
     /// The name on the wire.
     pub fn as_str(self) -> &'static str {
         match self {
+            Method::CommandsGet => "commands.get",
             Method::PiSend => "pi.send",
             Method::PiSteer => "pi.steer",
             Method::PiFollowUp => "pi.followUp",
@@ -167,7 +170,8 @@ impl Method {
     pub fn is_action(self) -> bool {
         !matches!(
             self,
-            Method::ThreadsList
+            Method::CommandsGet
+                | Method::ThreadsList
                 | Method::ThreadsMessages
                 | Method::PiAvailableModels
                 | Method::PiAvailableThinkingLevels
@@ -274,7 +278,13 @@ mod tests {
             assert!(
                 matches!(
                     namespace,
-                    "pi" | "threads" | "projects" | "workspace" | "subscribe" | "environment"
+                    "commands"
+                        | "pi"
+                        | "threads"
+                        | "projects"
+                        | "workspace"
+                        | "subscribe"
+                        | "environment"
                 ),
                 "unexpected namespace in {name}"
             );

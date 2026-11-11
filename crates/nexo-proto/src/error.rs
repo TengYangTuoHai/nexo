@@ -33,6 +33,8 @@ pub enum ErrorCode {
     RuntimeGone,
     /// Pi did not answer within the daemon's timeout.
     Timeout,
+    /// The action may have happened; inspect its receipt and thread before acting again.
+    OutcomeUnknown,
     /// The client cancelled, or the daemon stopped the action on the client's behalf.
     Cancelled,
     /// A per-connection or per-subscription budget was reached.
@@ -91,11 +93,7 @@ impl Error {
 
     /// The error a daemon answers with when the client's protocol version is not
     /// one it serves. Nothing else may be sent on that connection.
-    pub fn version_unsupported(
-        requested: u32,
-        served: &[u32],
-        daemon_version: &str,
-    ) -> Self {
+    pub fn version_unsupported(requested: u32, served: &[u32], daemon_version: &str) -> Self {
         Self::new(
             ErrorCode::ProtocolVersionUnsupported,
             format!(
@@ -120,9 +118,9 @@ impl Error {
     /// not have happened, so the client must not resend the same id blindly.
     pub fn outcome_unknown(what: &str) -> Self {
         Self::new(
-            ErrorCode::Conflict,
+            ErrorCode::OutcomeUnknown,
             format!("whether {what} happened is not known; check the thread before sending again"),
-            Retry::NewCommand,
+            Retry::Never,
         )
     }
 }

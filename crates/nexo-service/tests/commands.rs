@@ -16,11 +16,99 @@ use nexo_service::Service;
 use nexo_store::{Store, StoreOptions};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::thread::JoinHandle;
 
 const START: i64 = 1_700_000_000_000;
+
+fn delta(epoch_seq: u64, text: &str) -> nexo_core::bridge::Record {
+    nexo_core::bridge::Record {
+        epoch: "commit-test".to_owned(),
+        epoch_seq,
+        value: json!({"type": "message_update",
+            "assistantMessageEvent": {"type": "text_delta", "delta": text}}),
+    }
+}
+
+fn dormant_thread(harness: &Harness) -> String {
+    let response = harness.request(
+        "create",
+        Method::ThreadsCreate,
+        json!({"title": "Commit boundary"}),
+    );
+    assert!(response.ok, "{response:?}");
+    response.data.unwrap()["threadId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn concurrent_duplicate_sources_never_change_the_next_committed_draft() {
+    let harness = Harness::new("source-admission");
+    let id = dormant_thread(&harness);
+    std::thread::scope(|scope| {
+        for _ in 0..16 {
+            scope.spawn(|| harness.service.ingest(&id, &delta(1, "A")).unwrap());
+        }
+    });
+    harness.service.ingest(&id, &delta(2, "B")).unwrap();
+    let transcript = harness.transcript(&id);
+    assert_eq!(transcript.len(), 1);
+    assert_eq!(transcript[0]["content"][0]["text"], "AB");
+}
+
+#[test]
+fn a_failed_fold_leaves_no_state_or_counter_for_the_next_commit() {
+    let harness = Harness::new("fold-rollback");
+    let id = dormant_thread(&harness);
+    let fault = rusqlite::Connection::open(harness.store.path()).unwrap();
+    fault
+        .execute_batch(
+            "CREATE TRIGGER reject_write BEFORE INSERT ON events
+        BEGIN SELECT RAISE(FAIL, 'injected failure'); END;",
+        )
+        .unwrap();
+    assert!(harness.service.ingest(&id, &delta(1, "REJECTED")).is_err());
+    assert!(harness.transcript(&id).is_empty());
+    fault.execute_batch("DROP TRIGGER reject_write;").unwrap();
+    harness.service.ingest(&id, &delta(2, "OK")).unwrap();
+    let transcript = harness.transcript(&id);
+    assert_eq!(transcript[0]["id"], format!("{id}-m1"));
+    assert_eq!(transcript[0]["content"][0]["text"], "OK");
+}
+
+#[test]
+fn a_failed_local_command_cannot_leak_into_a_later_command() {
+    let harness = Harness::new("command-rollback");
+    let id = dormant_thread(&harness);
+    let fault = rusqlite::Connection::open(harness.store.path()).unwrap();
+    fault
+        .execute_batch(
+            "CREATE TRIGGER reject_write BEFORE INSERT ON events
+        BEGIN SELECT RAISE(FAIL, 'injected failure'); END;",
+        )
+        .unwrap();
+    assert!(
+        !harness
+            .request("pin", Method::ThreadsPin, json!({"threadId": id}))
+            .ok
+    );
+    fault.execute_batch("DROP TRIGGER reject_write;").unwrap();
+    assert!(
+        harness
+            .request(
+                "rename",
+                Method::ThreadsRename,
+                json!({"threadId": id, "title": "Still unpinned"})
+            )
+            .ok
+    );
+    let row = harness.store.thread(&id).unwrap().unwrap();
+    assert_eq!(row.title, "Still unpinned");
+    assert_eq!(row.pinned_at_ms, None);
+}
 
 struct Harness {
     scratch: Scratch,
@@ -49,11 +137,7 @@ impl Harness {
         Harness::with(tag, None, limit)
     }
 
-    fn with(
-        tag: &str,
-        request_timeout: Option<std::time::Duration>,
-        limit: usize,
-    ) -> Harness {
+    fn with(tag: &str, request_timeout: Option<std::time::Duration>, limit: usize) -> Harness {
         let scratch = Scratch::new(tag);
         let workspace = scratch.path().join("checkout");
         std::fs::create_dir_all(&workspace).expect("checkout directory");
@@ -71,9 +155,8 @@ impl Harness {
         let manager = RuntimeManager::new(environment, limit);
         let clock = Arc::new(AtomicI64::new(START));
         let ticking = Arc::clone(&clock);
-        let mut service = Service::new(Arc::clone(&store), manager).with_clock(Arc::new(move || {
-            ticking.fetch_add(1, Ordering::SeqCst)
-        }));
+        let mut service = Service::new(Arc::clone(&store), manager)
+            .with_clock(Arc::new(move || ticking.fetch_add(1, Ordering::SeqCst)));
         if let Some(timeout) = request_timeout {
             service = service.with_request_timeout(timeout);
         }
@@ -99,6 +182,7 @@ impl Harness {
 
     fn request(&self, command_id: &str, method: Method, payload: Value) -> Response {
         self.service.execute(&Request {
+            request_id: command_id.to_owned(),
             command_id: command_id.to_owned(),
             method,
             payload,
@@ -301,14 +385,15 @@ fn a_queued_prompt_reaches_the_transcript_once_with_its_intent() {
 
     // The run delivers the queued prompt and echoes the one that started it.
     let settled = harness.wait_for(|| harness.prompts(&thread_id).len() >= 2);
-    assert!(settled, "the two prompts never both reached the transcript: {:?}", harness.prompts(&thread_id));
+    assert!(
+        settled,
+        "the two prompts never both reached the transcript: {:?}",
+        harness.prompts(&thread_id)
+    );
     assert_eq!(
         harness.prompts(&thread_id),
         vec![
-            (
-                "what is in here?".to_owned(),
-                Some("turnStart".to_owned())
-            ),
+            ("what is in here?".to_owned(), Some("turnStart".to_owned())),
             (
                 "also check the tests".to_owned(),
                 Some("queuedTurn".to_owned())
@@ -382,7 +467,11 @@ fn a_command_id_is_only_run_once() {
     assert_eq!(second, first, "a retry gets the stored answer");
 
     // Pi was asked once. This is the whole point of the receipt.
-    let prompts = harness.asked().iter().filter(|asked| *asked == "prompt").count();
+    let prompts = harness
+        .asked()
+        .iter()
+        .filter(|asked| *asked == "prompt")
+        .count();
     assert_eq!(prompts, 1, "{:?}", harness.asked());
 }
 
@@ -404,9 +493,17 @@ fn the_same_command_id_with_different_words_is_refused() {
     assert!(!second.ok, "{second:?}");
     let error = second.error.expect("an error");
     assert_eq!(error.code, nexo_proto::error::ErrorCode::Conflict);
-    assert!(error.message.contains("different content"), "{}", error.message);
+    assert!(
+        error.message.contains("different content"),
+        "{}",
+        error.message
+    );
     assert_eq!(
-        harness.asked().iter().filter(|asked| *asked == "prompt").count(),
+        harness
+            .asked()
+            .iter()
+            .filter(|asked| *asked == "prompt")
+            .count(),
         1
     );
 }
@@ -421,17 +518,14 @@ fn a_command_still_running_is_not_run_again() {
     let running = std::thread::scope(|scope| {
         let borrowed = &harness;
         let payload_for_thread = payload.clone();
-        let first = scope.spawn(move || borrowed.request("cmd-slow", Method::PiSend, payload_for_thread));
+        let first =
+            scope.spawn(move || borrowed.request("cmd-slow", Method::PiSend, payload_for_thread));
         std::thread::sleep(std::time::Duration::from_millis(300));
         let again = harness.request("cmd-slow", Method::PiSend, payload);
         assert!(!again.ok, "{again:?}");
         let error = again.error.expect("an error");
         assert_eq!(error.code, nexo_proto::error::ErrorCode::Conflict);
-        assert!(
-            error.message.contains("still running"),
-            "{}",
-            error.message
-        );
+        assert!(error.message.contains("still running"), "{}", error.message);
         first.join().expect("the first finished")
     });
     assert!(running.ok, "{running:?}");
@@ -464,11 +558,11 @@ fn a_prompt_pi_never_answers_leaves_an_unknown_receipt() {
         .expect("the receipt is kept");
     assert_eq!(receipt.state, nexo_proto::receipt::ReceiptState::Unknown);
 
-    // A repeat under the same id is refused, and told to use a new one.
+    // An unknown outcome cannot be automatically retried.
     let again = harness.request("cmd-maybe", Method::PiSend, payload);
     let error = again.error.expect("an error");
-    assert_eq!(error.code, nexo_proto::error::ErrorCode::Conflict);
-    assert_eq!(error.retry, Retry::NewCommand);
+    assert_eq!(error.code, nexo_proto::error::ErrorCode::OutcomeUnknown);
+    assert_eq!(error.retry, Retry::Never);
 }
 
 #[test]
@@ -518,7 +612,10 @@ fn a_queue_rewrite_re_sends_everything_in_order() {
 
     // Clear, then the promoted prompt as steering, then the rest in order.
     let asked = harness.asked();
-    let from_clear = asked.iter().rposition(|asked| asked == "clear_queue").expect("a clear");
+    let from_clear = asked
+        .iter()
+        .rposition(|asked| asked == "clear_queue")
+        .expect("a clear");
     assert_eq!(
         &asked[from_clear..],
         &[
@@ -532,8 +629,12 @@ fn a_queue_rewrite_re_sends_everything_in_order() {
     // The queue the fold ends up with is Pi's, not the one the client asked for.
     let settled = harness.wait_for(|| {
         let queue = harness.queue_of(&thread_id);
-        queue["steering"].as_array().is_some_and(|items| items.len() == 1)
-            && queue["followUp"].as_array().is_some_and(|items| items.len() == 1)
+        queue["steering"]
+            .as_array()
+            .is_some_and(|items| items.len() == 1)
+            && queue["followUp"]
+                .as_array()
+                .is_some_and(|items| items.len() == 1)
     });
     assert!(settled, "the rewritten queue never reached the projection");
     let queue = harness.queue_of(&thread_id);
@@ -558,8 +659,7 @@ fn a_prompt_promoted_out_of_the_queue_is_marked_as_a_steer() {
         json!({ "threadId": thread_id, "text": "second queued" }),
     );
     assert!(
-        harness.wait_for(|| harness
-            .queue_of(&thread_id)["followUp"]
+        harness.wait_for(|| harness.queue_of(&thread_id)["followUp"]
             .as_array()
             .is_some_and(|items| items.len() == 2)),
         "the queue never appeared in the projection"
@@ -580,11 +680,18 @@ fn a_prompt_promoted_out_of_the_queue_is_marked_as_a_steer() {
     );
     assert!(sent.ok, "{sent:?}");
     let settled = harness.wait_for(|| harness.prompts(&thread_id).len() >= 3);
-    assert!(settled, "the queue was never delivered: {:?}", harness.prompts(&thread_id));
+    assert!(
+        settled,
+        "the queue was never delivered: {:?}",
+        harness.prompts(&thread_id)
+    );
     let intents = harness.prompts(&thread_id);
     assert_eq!(
         intents.iter().find(|(text, _)| text == "second queued"),
-        Some(&("second queued".to_owned(), Some("promotedQueuedToSteer".to_owned()))),
+        Some(&(
+            "second queued".to_owned(),
+            Some("promotedQueuedToSteer".to_owned())
+        )),
         "the promoted row lost the intent it went out with"
     );
     assert_eq!(
@@ -665,7 +772,11 @@ fn a_rename_reaches_the_session_when_there_is_one() {
     assert_eq!(answer.data.expect("data")["piNotified"], json!(true));
     assert!(harness.asked().contains(&"set_session_name".to_owned()));
 
-    let shell = harness.store.thread(&thread_id).expect("store").expect("a thread");
+    let shell = harness
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("a thread");
     assert_eq!(shell.title, "After");
 }
 
@@ -689,7 +800,11 @@ fn a_rename_without_a_runtime_still_stands() {
     );
     assert!(answer.ok, "{answer:?}");
     assert_eq!(answer.data.expect("data")["piNotified"], json!(false));
-    let shell = harness.store.thread(&thread_id).expect("store").expect("a thread");
+    let shell = harness
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("a thread");
     assert_eq!(shell.title, "After");
 }
 
@@ -704,7 +819,11 @@ fn pinning_a_thread_moves_it_and_pinning_again_releases_it() {
         json!({ "threadId": thread_id }),
     );
     assert!(answer.ok, "{answer:?}");
-    let shell = harness.store.thread(&thread_id).expect("store").expect("a thread");
+    let shell = harness
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("a thread");
     assert!(
         shell.pinned_at_ms.is_some(),
         "pinning stamped a time, which is what the sidebar orders by"
@@ -719,14 +838,25 @@ fn pinning_a_thread_moves_it_and_pinning_again_releases_it() {
         json!({ "threadId": thread_id }),
     );
     assert!(answer.ok, "{answer:?}");
-    let shell = harness.store.thread(&thread_id).expect("store").expect("a thread");
-    assert_eq!(shell.pinned_at_ms, None, "pinning twice is a toggle, not a restamp");
+    let shell = harness
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("a thread");
+    assert_eq!(
+        shell.pinned_at_ms, None,
+        "pinning twice is a toggle, not a restamp"
+    );
 }
 
 #[test]
 fn pinning_a_thread_that_does_not_exist_says_so() {
     let harness = Harness::new("pin-missing");
-    let answer = harness.request("cmd-pin", Method::ThreadsPin, json!({ "threadId": "t-nope" }));
+    let answer = harness.request(
+        "cmd-pin",
+        Method::ThreadsPin,
+        json!({ "threadId": "t-nope" }),
+    );
     assert!(!answer.ok, "{answer:?}");
     assert_eq!(
         answer.error.expect("error").code,
@@ -796,7 +926,10 @@ fn a_restarted_daemon_keeps_minting_ids_that_do_not_collide() {
     for id in &ids_before {
         assert!(ids_after.contains(id), "{id} disappeared");
     }
-    let new_ids: Vec<&String> = ids_after.iter().filter(|id| !ids_before.contains(id)).collect();
+    let new_ids: Vec<&String> = ids_after
+        .iter()
+        .filter(|id| !ids_before.contains(id))
+        .collect();
     assert!(!new_ids.is_empty(), "nothing new was written");
     let mut unique = new_ids.clone();
     unique.sort();
@@ -808,12 +941,7 @@ impl Harness {
     /// A second service over the same store, as a restarted daemon would be.
     fn reattach(scratch: &Path, store: Arc<Store>) -> Harness {
         let environment = Environment::detect(EnvironmentConfig {
-            pi_binary: Some(
-                scratch
-                    .join("pi")
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
+            pi_binary: Some(scratch.join("pi").to_string_lossy().into_owned()),
             extra_path: Vec::new(),
         });
         Harness {
@@ -846,7 +974,15 @@ fn git_repo(scratch: &Path) -> PathBuf {
     git(&["init", "-q", "-b", "main"]);
     std::fs::write(repo.join("README.md"), "hello").expect("file");
     git(&["add", "."]);
-    git(&["-c", "user.email=nexo@example.com", "-c", "user.name=nexo", "commit", "-qm", "start"]);
+    git(&[
+        "-c",
+        "user.email=nexo@example.com",
+        "-c",
+        "user.name=nexo",
+        "commit",
+        "-qm",
+        "start",
+    ]);
     repo
 }
 
@@ -941,7 +1077,11 @@ fn a_worktree_can_start_from_the_local_branch_instead_of_the_remote_tip() {
     let repo = git_repo_with_origin(harness.scratch.path());
 
     for (tag, start_from_origin, expected) in [
-        ("default", None, nexo_proto::entities::SetupStageStatus::Done),
+        (
+            "default",
+            None,
+            nexo_proto::entities::SetupStageStatus::Done,
+        ),
         (
             "local",
             Some(false),
@@ -968,7 +1108,11 @@ fn a_worktree_can_start_from_the_local_branch_instead_of_the_remote_tip() {
             payload["startFromOrigin"] = json!(start_from_origin);
         }
 
-        let answer = harness.request(&format!("cmd-worktree-{tag}"), Method::WorkspaceCreateWorktree, payload);
+        let answer = harness.request(
+            &format!("cmd-worktree-{tag}"),
+            Method::WorkspaceCreateWorktree,
+            payload,
+        );
         assert!(answer.ok, "{answer:?}");
 
         let setup = harness
@@ -1252,7 +1396,10 @@ fn attaching_to_the_main_checkout_is_the_same_call() {
         .thread(&thread_id)
         .expect("store")
         .expect("a thread");
-    assert_eq!(row.worktree_path.as_deref(), Some(repo.to_string_lossy().as_ref()));
+    assert_eq!(
+        row.worktree_path.as_deref(),
+        Some(repo.to_string_lossy().as_ref())
+    );
     assert_eq!(row.branch.as_deref(), Some("main"));
     assert_eq!(
         asked_in(&repo),
@@ -1335,7 +1482,12 @@ fn a_method_this_build_does_not_carry_out_says_so_in_words_a_user_can_read() {
     }
     let details = error.details.expect("the reason belongs in details");
     assert_eq!(details["method"], "threads.archive");
-    assert!(details["reason"].as_str().expect("a reason").contains("archived"));
+    assert!(
+        details["reason"]
+            .as_str()
+            .expect("a reason")
+            .contains("archived")
+    );
 
     // Refusing is not an action: nothing was recorded to retry.
     assert_eq!(harness.asked().len(), 0);
@@ -1372,7 +1524,11 @@ fn answering_a_dialog_reaches_pi_and_releases_the_turn() {
     assert_eq!(dialog.id, "dlg-1");
     assert_eq!(dialog.kind, nexo_proto::entities::DialogKind::Select);
     assert_eq!(dialog.options, vec!["Allow".to_owned(), "Block".to_owned()]);
-    let runtime = harness.store.runtime(&thread_id).expect("store").expect("a runtime");
+    let runtime = harness
+        .store
+        .runtime(&thread_id)
+        .expect("store")
+        .expect("a runtime");
     assert_eq!(runtime.state, nexo_proto::entities::RuntimeState::Waiting);
     assert_eq!(
         harness
@@ -1403,7 +1559,14 @@ fn answering_a_dialog_reaches_pi_and_releases_the_turn() {
     // And the thread moves on: the question is gone, the turn resumes.
     let resumed = harness.wait_for(|| dialog_of(&harness.store, &thread_id).is_none());
     assert!(resumed, "the question was still held after it was answered");
-    let resumed = harness.wait_for(|| harness.texts(&thread_id).len() >= 2);
+    let resumed = harness.wait_for(|| {
+        harness.texts(&thread_id).len() >= 2
+            && harness
+                .store
+                .thread(&thread_id)
+                .unwrap()
+                .is_some_and(|row| row.status == nexo_proto::entities::ThreadStatus::Completed)
+    });
     assert!(resumed, "the turn Pi was holding never finished");
     assert_eq!(
         harness
@@ -1442,8 +1605,14 @@ fn an_answer_for_a_question_that_is_not_being_asked_writes_nothing() {
         stale.error.expect("an error").code,
         nexo_proto::error::ErrorCode::Conflict
     );
-    assert!(answers_in(&harness.workspace).is_empty(), "a stale answer was written");
-    assert!(dialog_of(&harness.store, &thread_id).is_some(), "the question was dropped");
+    assert!(
+        answers_in(&harness.workspace).is_empty(),
+        "a stale answer was written"
+    );
+    assert!(
+        dialog_of(&harness.store, &thread_id).is_some(),
+        "the question was dropped"
+    );
 }
 
 #[test]
@@ -1508,7 +1677,12 @@ fn registering_a_project_tells_the_daemon_where_its_threads_live() {
     assert!(answer.ok, "{answer:?}");
     assert_eq!(
         answer.data.as_ref().expect("data")["path"],
-        harness.workspace.to_str().expect("a utf-8 path")
+        harness
+            .workspace
+            .canonicalize()
+            .unwrap()
+            .to_str()
+            .expect("a utf-8 path")
     );
 
     let listed = harness.request("cmd-list", Method::ProjectsList, json!({}));
@@ -1539,7 +1713,80 @@ fn registering_a_project_labels_it_from_the_folder_when_nothing_is_given() {
         .to_string_lossy()
         .into_owned();
     assert_eq!(data["label"], expected.as_str());
-    assert_eq!(data["id"], expected.as_str());
+    assert!(data["id"].as_str().unwrap().starts_with('p'));
+    let again = harness.request(
+        "cmd-register-again",
+        Method::ProjectsRegister,
+        json!({ "path": harness.workspace.join(".") }),
+    );
+    assert_eq!(again.data.as_ref().unwrap()["id"], data["id"]);
+}
+
+#[test]
+fn same_named_folders_have_distinct_projects_and_symlinks_keep_identity() {
+    let harness = Harness::new("project-identity");
+    let first = harness.scratch.path().join("one/repo");
+    let second = harness.scratch.path().join("two/repo");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    let alias = harness.scratch.path().join("alias");
+    std::os::unix::fs::symlink(&first, &alias).unwrap();
+    let register =
+        |command, path| harness.request(command, Method::ProjectsRegister, json!({ "path": path }));
+    let a = register("one", &first);
+    let b = register("two", &second);
+    let c = register("alias", &alias);
+    assert!(a.ok && b.ok && c.ok);
+    assert_ne!(
+        a.data.as_ref().unwrap()["id"],
+        b.data.as_ref().unwrap()["id"]
+    );
+    assert_eq!(
+        a.data.as_ref().unwrap()["id"],
+        c.data.as_ref().unwrap()["id"]
+    );
+    assert_eq!(
+        a.data.as_ref().unwrap()["label"],
+        b.data.as_ref().unwrap()["label"]
+    );
+}
+
+#[test]
+fn a_gui_created_thread_restores_its_workspace_after_runtime_retirement() {
+    let mut harness = Harness::new("gui-runtime-reopen");
+    let id = harness.open_thread("Restore me");
+    let project = harness.store.thread(&id).unwrap().unwrap().project_id;
+    assert_ne!(project, nexo_proto::DEFAULT_PROJECT_ID);
+    harness.service.close_runtime(&id);
+    if let Some(folder) = harness.folder.take() {
+        folder.join().unwrap();
+    }
+    let answer = harness.request(
+        "after-retirement",
+        Method::PiSend,
+        json!({ "threadId": id, "text": "after retirement" }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    harness.start_folder(&id);
+    assert!(harness.workspace.join(".requests.log").exists());
+}
+
+#[test]
+fn a_completed_command_replays_its_receipt_under_the_new_request_id() {
+    let harness = Harness::new("request-attempt");
+    let mut request = Request {
+        request_id: "attempt-one".into(),
+        command_id: "create-once".into(),
+        method: Method::ThreadsCreate,
+        payload: json!({ "title": "Once" }),
+    };
+    let first = harness.service.execute(&request);
+    request.request_id = "attempt-two".into();
+    let second = harness.service.execute(&request);
+    assert!(first.ok && second.ok);
+    assert_eq!(first.data, second.data);
+    assert_eq!(second.request_id, "attempt-two");
+    assert_eq!(harness.store.threads().unwrap().len(), 1);
 }
 
 #[test]
@@ -1700,7 +1947,11 @@ fn the_model_catalog_brings_an_idle_thread_up_because_nothing_else_can_answer() 
     let asked = harness.asked();
     assert_eq!(
         asked,
-        vec!["get_state".to_owned(), "get_available_models".to_owned(), "get_available_thinking_levels".to_owned()],
+        vec![
+            "get_state".to_owned(),
+            "get_available_models".to_owned(),
+            "get_available_thinking_levels".to_owned()
+        ],
         "the catalog asked more than it had to"
     );
 }
@@ -1755,7 +2006,10 @@ fn an_idle_thread_gives_its_process_to_a_thread_that_needs_one() {
         .thread(&first)
         .expect("store")
         .expect("a thread");
-    assert_ne!(shell.status, nexo_proto::entities::ThreadStatus::Interrupted);
+    assert_ne!(
+        shell.status,
+        nexo_proto::entities::ThreadStatus::Interrupted
+    );
     // The session survives, which is what lets the next prompt resume it.
     assert!(shell.session_file.is_some(), "{shell:?}");
 }
@@ -1925,9 +2179,15 @@ fn replacing_a_queue_sends_the_whole_list_in_order() {
         .iter()
         .position(|type_name| type_name == "steer")
         .expect("a steer");
-    assert!(clear < steered, "the clear must precede the re-sends: {asked:?}");
+    assert!(
+        clear < steered,
+        "the clear must precede the re-sends: {asked:?}"
+    );
     assert_eq!(
-        asked.iter().filter(|type_name| **type_name == "follow_up").count(),
+        asked
+            .iter()
+            .filter(|type_name| **type_name == "follow_up")
+            .count(),
         2
     );
 
@@ -1977,7 +2237,10 @@ fn replacing_a_queue_built_on_a_stale_revision_is_refused_with_the_real_queue() 
     assert_eq!(error.code, nexo_proto::error::ErrorCode::Conflict);
     assert_eq!(error.retry, Retry::NewCommand);
     let details = error.details.expect("the real queue");
-    assert_eq!(details["queue"]["followUp"].as_array().expect("rows").len(), 1);
+    assert_eq!(
+        details["queue"]["followUp"].as_array().expect("rows").len(),
+        1
+    );
 
     // The refused request sent nothing of its own: the only clear is the one the
     // accepted rewrite did.
@@ -2031,7 +2294,10 @@ fn the_pi_program_setting_names_the_program_the_daemon_will_start() {
 
     let before = harness.request("cmd-read-1", Method::EnvironmentPiProgram, json!({}));
     assert!(before.ok, "{before:?}");
-    assert_eq!(before.data.as_ref().expect("data")["configured"], json!(null));
+    assert_eq!(
+        before.data.as_ref().expect("data")["configured"],
+        json!(null)
+    );
 
     let set = harness.request(
         "cmd-set",
@@ -2121,7 +2387,10 @@ fn clearing_the_pi_program_setting_stops_naming_a_program() {
         json!({ "program": null }),
     );
     assert!(cleared.ok, "{cleared:?}");
-    assert_eq!(cleared.data.as_ref().expect("data")["configured"], json!(null));
+    assert_eq!(
+        cleared.data.as_ref().expect("data")["configured"],
+        json!(null)
+    );
     assert_eq!(harness.store.pi_program().expect("store"), None);
     assert_eq!(harness.service.environment().configured_pi(), None);
 

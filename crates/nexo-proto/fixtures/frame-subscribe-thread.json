@@ -6,6 +6,7 @@
       "kind": "thread",
       "threadId": "t-1"
     },
+    "storeId": null,
     "subscriptionId": "s-thread-1"
   }
 }

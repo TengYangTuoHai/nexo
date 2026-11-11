@@ -18,6 +18,7 @@ pub enum StoreError {
     Corrupt(String),
     /// The writer thread is gone, so the store is closed.
     Closed,
+    Conflict(String),
 }
 
 impl fmt::Display for StoreError {
@@ -28,7 +29,10 @@ impl fmt::Display for StoreError {
             StoreError::Migration(message) => {
                 write!(f, "the store's schema could not be updated: {message}")
             }
-            StoreError::Corrupt(message) => write!(f, "the store holds something unreadable: {message}"),
+            StoreError::Corrupt(message) => {
+                write!(f, "the store holds something unreadable: {message}")
+            }
+            StoreError::Conflict(message) => write!(f, "{message}"),
             StoreError::Closed => write!(f, "the store is closed"),
         }
     }

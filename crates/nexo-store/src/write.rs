@@ -12,7 +12,7 @@ use nexo_proto::entities::{IdCounters, Runtime, ThreadShell, ThreadStatus};
 use nexo_proto::events::{EntityKey, EventBody, ThreadEvent};
 use nexo_proto::receipt::{CommandReceipt, ReceiptState, Replay};
 use nexo_proto::seq::Seq;
-use rusqlite::{OptionalExtension, params, Transaction};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -98,7 +98,7 @@ pub struct Appended {
 /// What happened when a client asked for an action to run.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Claim {
-    /// The action is now recorded as dispatched. Run it.
+    /// The action is recorded as received. Claim dispatch before running it.
     Claimed(CommandReceipt),
     /// The id was seen before, and the protocol says what to do instead of
     /// running it again.
@@ -160,15 +160,23 @@ impl crate::Store {
             let transaction = connection.unchecked_transaction()?;
             if let Some(existing) = rows::read_receipt(&transaction, &command_id)? {
                 let receipt = to_receipt(&existing)?;
-                let answer = receipt.replay_for(&payload);
+                let answer = if existing.method == method {
+                    receipt.replay_for(&payload)
+                } else {
+                    Replay::Conflict
+                };
                 transaction.commit()?;
-                return Ok(Claim::Seen(answer));
+                return if receipt.state == ReceiptState::Received && answer != Replay::Conflict {
+                    Ok(Claim::Claimed(receipt))
+                } else {
+                    Ok(Claim::Seen(answer))
+                };
             }
             let stored = StoredReceipt {
                 command_id: command_id.clone(),
                 thread_id: thread_id.clone(),
                 method: method.clone(),
-                state: tag_state(ReceiptState::Dispatched)?,
+                state: tag_state(ReceiptState::Received)?,
                 fingerprint: fingerprint(&method, &payload),
                 payload: Some(payload.clone()),
                 response: None,
@@ -181,6 +189,19 @@ impl crate::Store {
         })
     }
 
+    /// Atomically claims permission for side effects. Receiving/retrying a request
+    /// alone never grants that permission; concurrent workers compete here.
+    pub fn dispatch_command(&self, command_id: &str, at_ms: i64) -> Result<bool, StoreError> {
+        let command_id = command_id.to_owned();
+        self.worker.call(move |connection| {
+            Ok(connection.execute(
+                "UPDATE command_receipts SET state = 'dispatching', updated_at_ms = ?2 \
+             WHERE command_id = ?1 AND state = 'received'",
+                params![command_id, at_ms],
+            )? == 1)
+        })
+    }
+
     /// How many commands the daemon has claimed for a thread and not yet
     /// answered.
     ///
@@ -190,9 +211,9 @@ impl crate::Store {
     pub fn open_commands(&self, thread_id: &str) -> Result<usize, StoreError> {
         let thread_id = thread_id.to_owned();
         self.worker.call(move |connection| {
-            let dispatched = tag_state(ReceiptState::Dispatched)?;
+            let dispatched = tag_state(ReceiptState::Dispatching)?;
             let count: i64 = connection.query_row(
-                "SELECT COUNT(*) FROM command_receipts WHERE thread_id = ?1 AND state = ?2",
+                "SELECT COUNT(*) FROM command_receipts WHERE thread_id = ?1 AND (state = ?2 OR state = 'received')",
                 params![thread_id, dispatched],
                 |row| row.get(0),
             )?;
@@ -220,7 +241,11 @@ impl crate::Store {
                     "command {command_id} was already finished"
                 )));
             }
-            let state = if response.ok { ReceiptState::Completed } else { ReceiptState::Failed };
+            let state = if response.ok {
+                ReceiptState::Completed
+            } else {
+                ReceiptState::Failed
+            };
             transaction.execute(
                 "UPDATE command_receipts SET state = ?1, response_json = ?2, updated_at_ms = ?3 \
                  WHERE command_id = ?4",
@@ -325,11 +350,7 @@ impl crate::Store {
             let transaction = connection.unchecked_transaction()?;
 
             let open = rows::open_run_statuses()?;
-            let placeholders = open
-                .iter()
-                .map(|_| "?")
-                .collect::<Vec<&str>>()
-                .join(",");
+            let placeholders = open.iter().map(|_| "?").collect::<Vec<&str>>().join(",");
             let mut statement = transaction.prepare(&format!(
                 "SELECT id FROM threads WHERE run_id IS NOT NULL AND status IN ({placeholders})"
             ))?;
@@ -343,10 +364,9 @@ impl crate::Store {
                 let shell = read_shell(&transaction, &thread_id)?.ok_or_else(|| {
                     StoreError::Corrupt(format!("thread {thread_id} vanished mid-recovery"))
                 })?;
-                let run = shell
-                    .run
-                    .clone()
-                    .ok_or_else(|| StoreError::Corrupt(format!("thread {thread_id} named no run")))?;
+                let run = shell.run.clone().ok_or_else(|| {
+                    StoreError::Corrupt(format!("thread {thread_id} named no run"))
+                })?;
                 let runtime_id = format!("{thread_id}-rt");
 
                 let run_id = run.id.clone();
@@ -363,6 +383,18 @@ impl crate::Store {
                 bodies.push(EventBody::ThreadUpsert {
                     thread: Box::new(shell),
                 });
+                let mut statement = transaction.prepare(&format!(
+                    "SELECT {} FROM messages WHERE thread_id = ?1 AND streaming = 1",
+                    rows::MESSAGE_COLUMNS
+                ))?;
+                let mut message_rows = statement.query([&thread_id])?;
+                while let Some(row) = message_rows.next()? {
+                    let mut message = rows::read_message(row)?;
+                    message.streaming = false;
+                    bodies.push(EventBody::MessageUpsert { message });
+                }
+                drop(message_rows);
+                drop(statement);
                 if let Some(mut runtime) = read_runtime(&transaction, &thread_id)? {
                     runtime.state = nexo_proto::entities::RuntimeState::Gone;
                     runtime.last_error =
@@ -374,7 +406,37 @@ impl crate::Store {
                         runtime: Box::new(runtime),
                     });
                 }
-                published.extend(append_batch(&transaction, &Append::new(thread_id, at_ms, bodies))?.events);
+                published.extend(
+                    append_batch(&transaction, &Append::new(thread_id, at_ms, bodies))?.events,
+                );
+            }
+
+            let mut statement =
+                transaction.prepare("SELECT thread_id FROM runtimes WHERE state <> 'gone'")?;
+            let stale: Vec<String> = statement
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            drop(statement);
+            for thread_id in stale {
+                if let Some(mut runtime) = read_runtime(&transaction, &thread_id)? {
+                    runtime.state = nexo_proto::entities::RuntimeState::Gone;
+                    runtime.dialog = None;
+                    runtime.last_error =
+                        Some("the daemon restarted; reconnect the session to resume".to_owned());
+                    published.extend(
+                        append_batch(
+                            &transaction,
+                            &Append::new(
+                                thread_id,
+                                at_ms,
+                                vec![EventBody::RuntimeUpsert {
+                                    runtime: Box::new(runtime),
+                                }],
+                            ),
+                        )?
+                        .events,
+                    );
+                }
             }
 
             // An action that was in flight when the daemon died may or may not
@@ -384,7 +446,7 @@ impl crate::Store {
                 params![
                     tag_state(ReceiptState::Unknown)?,
                     at_ms,
-                    tag_state(ReceiptState::Dispatched)?,
+                    tag_state(ReceiptState::Dispatching)?,
                 ],
             )?;
 
@@ -416,8 +478,11 @@ fn append_batch(transaction: &Transaction, append: &Append) -> Result<Appended, 
     if let Some(source) = &append.source {
         let seen: Option<i64> = transaction
             .query_row(
-                "SELECT seq FROM source_records WHERE epoch = ?1 AND epoch_seq = ?2",
-                params![source.epoch, i64::try_from(source.epoch_seq).unwrap_or(i64::MAX)],
+                "SELECT 1 FROM source_records WHERE epoch = ?1 AND epoch_seq = ?2",
+                params![
+                    source.epoch,
+                    i64::try_from(source.epoch_seq).unwrap_or(i64::MAX)
+                ],
                 |row| row.get(0),
             )
             .optional()?;
@@ -493,7 +558,11 @@ fn append_batch(transaction: &Transaction, append: &Append) -> Result<Appended, 
             params![
                 source.epoch,
                 i64::try_from(source.epoch_seq).unwrap_or(i64::MAX),
-                first_seq.get() as i64,
+                if events.is_empty() {
+                    None
+                } else {
+                    Some(first_seq.get() as i64)
+                },
             ],
         )?;
     }
@@ -541,10 +610,12 @@ fn project(transaction: &Transaction, body: &EventBody) -> Result<(), StoreError
 }
 
 fn next_seq(transaction: &Transaction) -> Result<Seq, StoreError> {
-    let newest: i64 = transaction.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
-        row.get(0)
-    })?;
-    let next = u64::try_from(newest).map_err(|_| StoreError::Corrupt("a sequence was negative".to_owned()))?;
+    let newest: i64 =
+        transaction.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
+            row.get(0)
+        })?;
+    let next = u64::try_from(newest)
+        .map_err(|_| StoreError::Corrupt("a sequence was negative".to_owned()))?;
     Seq::new(next + 1).map_err(|error| StoreError::Corrupt(error.to_string()))
 }
 
@@ -568,7 +639,9 @@ fn kind_of(body: &EventBody) -> &'static str {
 fn affected(body: &EventBody) -> Option<(&'static str, String)> {
     match body {
         EventBody::MessageRemove { message_id } => Some(("message", message_id.clone())),
-        _ => body.entity_key().map(|key| (kind_of_entity(&key), key.id().to_owned())),
+        _ => body
+            .entity_key()
+            .map(|key| (kind_of_entity(&key), key.id().to_owned())),
     }
 }
 
@@ -584,13 +657,13 @@ fn kind_of_entity(key: &EntityKey) -> &'static str {
     }
 }
 
-fn read_shell(transaction: &Transaction, thread_id: &str) -> Result<Option<ThreadShell>, StoreError> {
+fn read_shell(
+    transaction: &Transaction,
+    thread_id: &str,
+) -> Result<Option<ThreadShell>, StoreError> {
     rows::one(
         transaction,
-        &format!(
-            "SELECT {} FROM threads WHERE id = ?1",
-            rows::THREAD_COLUMNS
-        ),
+        &format!("SELECT {} FROM threads WHERE id = ?1", rows::THREAD_COLUMNS),
         [thread_id],
         |row| rows::read_thread(row, transaction),
     )
@@ -648,4 +721,3 @@ fn fingerprint(method: &str, payload: &Value) -> String {
     payload.to_string().hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
-

@@ -54,6 +54,7 @@ import type {
   StoreInfo,
   Subscribe,
   ThreadEvent,
+  Update,
   ThreadPage,
   ThreadShell,
   TranscriptPage,
@@ -69,6 +70,7 @@ import type {
 /** The method table, as the wire spells it. Kept here so a decode can refuse a
  * name it was never told about without importing the generated constant. */
 export const METHODS: readonly Method[] = [
+  "commands.get",
   "pi.send",
   "pi.steer",
   "pi.followUp",
@@ -289,7 +291,7 @@ const SETUP_STAGE_STATUSES = [
   "warning",
   "failed",
 ] as const;
-const RECEIPT_STATES = ["dispatched", "unknown", "completed", "failed"] as const;
+const RECEIPT_STATES = ["received", "dispatching", "unknown", "completed", "failed"] as const;
 const PATH_SOURCES = ["inherited", "loginShell"] as const;
 const RESYNC_REASONS = ["cursorTooOld", "gapTooWide", "replayTooLarge", "storeReplaced"] as const;
 const RETRIES = ["never", "sameCommand", "newCommand"] as const;
@@ -304,6 +306,7 @@ const ERROR_CODES = [
   "CONFLICT",
   "RUNTIME_GONE",
   "TIMEOUT",
+  "OUTCOME_UNKNOWN",
   "CANCELLED",
   "CAPACITY",
   "RESYNC_REQUIRED",
@@ -682,6 +685,7 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
 function checkReplay(value: unknown, path: string): Replay {
   const object = record(value, path);
   return {
+    storeId: requiredString(object, "storeId", path),
     subscriptionId: requiredString(object, "subscriptionId", path),
     fromSeq: sequence(field(object, "fromSeq", path), `${path}.fromSeq`),
     throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
@@ -735,6 +739,7 @@ export function checkResponse(value: unknown, path = "value"): Response {
   if (!ok && data !== null) fail(`${path}.data`, "null when ok is false");
   if (!ok && error === null) fail(`${path}.error`, "an error when ok is false");
   return {
+    requestId: requiredString(object, "requestId", path),
     commandId: requiredString(object, "commandId", path),
     ok,
     data: data === null ? null : (data as JsonValue),
@@ -802,8 +807,8 @@ export function checkServerFrame(value: unknown, path = "frame"): ServerFrame {
           `${path}.resyncRequired`,
         ),
       };
-    case "event":
-      return { kind, event: checkThreadEvent(field(object, "event", path), `${path}.event`) };
+    case "update":
+      return { kind, update: checkUpdate(field(object, "update", path), `${path}.update`) };
     case "pong":
       return { kind, atMs: number(object, "atMs", path) };
     default:
@@ -840,6 +845,7 @@ export function checkClientFrame(value: unknown, path = "frame"): ClientFrame {
 export function checkRequest(value: unknown, path = "request"): Request {
   const object = record(value, path);
   return {
+    requestId: requiredString(object, "requestId", path),
     commandId: requiredString(object, "commandId", path),
     method: checkMethod(field(object, "method", path), `${path}.method`),
     payload: field(object, "payload", path) as JsonValue,
@@ -849,6 +855,7 @@ export function checkRequest(value: unknown, path = "request"): Request {
 export function checkSubscribe(value: unknown, path = "subscribe"): Subscribe {
   const object = record(value, path);
   return {
+    storeId: optionalString(object, "storeId", path),
     subscriptionId: requiredString(object, "subscriptionId", path),
     scope: checkScope(field(object, "scope", path), `${path}.scope`),
     cursor: optionalSequence(object, "cursor", path),
@@ -879,4 +886,16 @@ export function decodeServerFrame(text: string): ServerFrame {
     throw new ProtocolViolation("PROTOCOL_BAD_VALUE", "frame", `not JSON: ${error}`);
   }
   return checkServerFrame(parsed);
+}
+
+export function checkUpdate(value: unknown, path = "update"): Update {
+  const object = record(value, path);
+  const events = optionalList(object, "events", path, checkThreadEvent);
+  const throughSeq = sequence(field(object, "throughSeq", path), `${path}.throughSeq`);
+  if (events.some(event => event.seq > throughSeq)) fail(`${path}.events`, "events at or below throughSeq");
+  return {
+    subscriptionId: requiredString(object, "subscriptionId", path),
+    storeId: requiredString(object, "storeId", path),
+    throughSeq, events,
+  };
 }

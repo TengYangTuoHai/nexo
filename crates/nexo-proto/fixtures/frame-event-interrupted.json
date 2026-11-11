@@ -1,17 +1,24 @@
 {
-  "event": {
-    "atMs": 1700000005000,
-    "body": {
-      "kind": "interrupted",
-      "reason": "the daemon restarted while this run was going",
-      "runId": "run-2",
-      "runtimeId": "rt-2"
-    },
-    "commandId": null,
-    "epoch": null,
-    "epochSeq": null,
-    "seq": 20,
-    "threadId": "t-2"
-  },
-  "kind": "event"
+  "kind": "update",
+  "update": {
+    "events": [
+      {
+        "atMs": 1700000005000,
+        "body": {
+          "kind": "interrupted",
+          "reason": "the daemon restarted while this run was going",
+          "runId": "run-2",
+          "runtimeId": "rt-2"
+        },
+        "commandId": null,
+        "epoch": null,
+        "epochSeq": null,
+        "seq": 20,
+        "threadId": "t-2"
+      }
+    ],
+    "storeId": "store-7f3a2c",
+    "subscriptionId": "s-thread",
+    "throughSeq": 20
+  }
 }

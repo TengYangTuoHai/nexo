@@ -10,5 +10,6 @@
     "message": "this thread has no running Pi process; start it again before sending",
     "retry": "newCommand"
   },
-  "ok": false
+  "ok": false,
+  "requestId": "c-1"
 }

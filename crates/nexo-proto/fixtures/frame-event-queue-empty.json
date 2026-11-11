@@ -1,20 +1,27 @@
 {
-  "event": {
-    "atMs": 1700000001400,
-    "body": {
-      "kind": "queueReplace",
-      "queue": {
-        "followUp": [],
-        "steering": [],
-        "threadId": "t-1",
-        "throughSeq": 14
+  "kind": "update",
+  "update": {
+    "events": [
+      {
+        "atMs": 1700000001400,
+        "body": {
+          "kind": "queueReplace",
+          "queue": {
+            "followUp": [],
+            "steering": [],
+            "threadId": "t-1",
+            "throughSeq": 14
+          }
+        },
+        "commandId": null,
+        "epoch": "4211-1700000000000",
+        "epochSeq": 5,
+        "seq": 14,
+        "threadId": "t-1"
       }
-    },
-    "commandId": null,
-    "epoch": "4211-1700000000000",
-    "epochSeq": 5,
-    "seq": 14,
-    "threadId": "t-1"
-  },
-  "kind": "event"
+    ],
+    "storeId": "store-7f3a2c",
+    "subscriptionId": "s-thread",
+    "throughSeq": 14
+  }
 }

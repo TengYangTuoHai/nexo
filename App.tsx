@@ -1,5 +1,5 @@
 import { cleanup, Clipboard, computed, createAnimatedValue, Easing, effect, Image, keymap, LayoutAnimation, List, mount, signal, Scroll, Text, View } from "nsh";
-import type { ImageAsset, JSX, ViewRef } from "nsh";
+import type { ImageAsset, JSX, ListRef, ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import { isAvailable, Menu, titleBar, Window } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
@@ -7,8 +7,16 @@ import { Bootstrap } from "nexo/native";
 import { DaemonClient, ticketFromBootstrap } from "./src/daemonClient";
 import type { ConnectionState } from "./src/daemonClient";
 import { DaemonCommands, DaemonFailure } from "./src/daemonCommands";
+import type { Project } from "./src/protocol";
+import { startupProblem } from "./src/startupProblem";
+import type { StartupProblem } from "./src/startupProblem";
 import {
-  applyEvent,
+  applyEvents,
+  applyThreadPage,
+  applyTranscriptPage,
+  clearProjection,
+  projectedMessagePaging,
+  projectedThreadPaging,
   applySnapshot,
   isSettled,
   isThreadWorking,
@@ -145,7 +153,7 @@ import spinnerIcon from "./assets/icons/spinner.svg";
 import squareMenuIcon from "./assets/icons/square-menu.svg";
 import stopIcon from "./assets/icons/stop.svg";
 import xIcon from "./assets/icons/x.svg";
-import { DEFAULT_PROJECT_ID } from "./src/protocol";
+
 
 /** The app draws its own title bar, so the system's bar goes away; the window
  * controls stay in the area `titleBar()` reports. T3 Code's `--workspace-topbar-
@@ -185,6 +193,9 @@ const now = signal(Date.now());
 const draft = signal("");
 const connection = signal("starting");
 const connectionError = signal("");
+/** A native startup failure is independent of command errors. Opening settings
+ * must not overwrite its cause, and only a new startup attempt clears it. */
+const startupFailure = signal<StartupProblem | null>(null);
 /** Whether the thread on screen has a run going. Read from the daemon's row — the
  * run's status is what says so, including the `queued` stretch between a send and
  * Pi's `agent_start` — so there is no second, optimistic copy of it here. */
@@ -242,6 +253,7 @@ let modelControl: ViewRef | null = null;
  * its own root, so a value handed to it as a prop would be the one it opened with. */
 const settingsOpen = signal(false);
 let settingsControl: ViewRef | null = null;
+let transcriptList: ListRef | null = null;
 const sidebarOpen = signal(true);
 /** T3 Code's thread details panel, opened from the header's panel controls. */
 const detailsOpen = signal(false);
@@ -305,10 +317,62 @@ function toggleDetails() {
   detailsOpen.set(!detailsOpen());
 }
 
-/* The project a thread belongs to when none is named. The daemon fills in the
- * same constant, so a row cannot be grouped under one name here and another
- * there. */
-const projectName = DEFAULT_PROJECT_ID;
+const projectId = signal<string | null>(null);
+const projectLabel = signal("this folder");
+const projects = signal<Record<string, Project>>({});
+const projectTitle = (id: string) => projects()[id]?.label ?? (id === projectId() ? projectLabel() : id);
+const projectDirectory = () => {
+  const shell = currentShell();
+  return shell === null ? homeDirectory() : (projects()[shell.project]?.path ?? "");
+};
+const workspaceDirectory = () => currentShell()?.worktreePath ?? projectDirectory();
+let registration: Promise<string> | null = null;
+let projectGeneration = 0;
+async function currentProject(daemon: DaemonCommands): Promise<string> {
+  const selected = currentShell();
+  if (selected !== null) return selected.project;
+  if (projectId() !== null) return projectId()!;
+  if (registration !== null) return registration;
+  const pending = daemon.registerProject({ path: homeDirectory() }).then(project => {
+    if (registration === pending) {
+      projectId.set(project.id);
+      projectLabel.set(project.label);
+      projects.set({ ...projects(), [project.id]: project });
+    }
+    return project.id;
+  });
+  registration = pending;
+  try { return await pending; } finally { if (registration === pending) registration = null; }
+}
+async function refreshProjects(daemon: DaemonCommands): Promise<void> {
+  const generation = ++projectGeneration;
+  await currentProject(daemon);
+  if (generation !== projectGeneration || commands !== daemon) return;
+  const known = await daemon.listProjects();
+  if (generation !== projectGeneration || commands !== daemon) return;
+  projects.set(Object.fromEntries(known.projects.map(project => [project.id, project])));
+  probeWorkspace();
+}
+const loadingThreads = signal(false);
+const loadingMessages = signal(false);
+async function loadMoreThreads(): Promise<void> {
+  const page = projectedThreadPaging();
+  if (!commands || !page.cursor || loadingThreads()) return;
+  loadingThreads.set(true);
+  try { applyThreadPage(await commands.listThreads({ cursor: page.cursor, ...(page.projectId ? { projectId: page.projectId } : {}) }), page.cursor, page.generation); }
+  catch (error) { reportFailure("threads.list", error); }
+  finally { loadingThreads.set(false); }
+}
+async function loadOlderMessages(): Promise<void> {
+  const id = activeThreadId();
+  if (!commands || !id || loadingMessages()) return;
+  const page = projectedMessagePaging(id);
+  if (!page.cursor) return;
+  loadingMessages.set(true);
+  try { applyTranscriptPage(await commands.listMessages(id, { cursor: page.cursor }), page.cursor, page.generation); }
+  catch (error) { reportFailure("threads.messages", error); }
+  finally { loadingMessages.set(false); }
+}
 
 /* The editor's box, from T3 Code's `max-h-52 min-h-[calc(2lh+8px)] leading-relaxed`
  * at its 14px prompt size: 4px of padding either side, two lines at rest. */
@@ -550,7 +614,8 @@ const THREAD_SUBSCRIPTION = "s-thread";
 const SHELL_SUBSCRIPTION = "s-shell";
 
 function openThread(id: string) {
-  if (projectedShell(id) === null) return;
+  // A newly created id can arrive in its response before the shell subscription.
+  // Its thread snapshot supplies the row, just as it supplies the transcript.
   const leaving = activeThreadId();
   setActiveThread(id);
   cancelTitleMenu();
@@ -564,6 +629,7 @@ function openThread(id: string) {
   queueExpanded.set(false);
 
   if (leaving === id) return;
+  probeWorkspace();
   const daemon = client;
   if (daemon === null) return;
   /* The old thread stops being read before the new one starts: the daemon drops a
@@ -572,6 +638,9 @@ function openThread(id: string) {
   daemon.unsubscribe(THREAD_SUBSCRIPTION);
   void daemon
     .subscribe(THREAD_SUBSCRIPTION, { kind: "thread", threadId: id })
+    .then(() => {
+      if (activeThreadId() === id && client === daemon) transcriptList?.scrollToEnd({ animated: false });
+    })
     .catch((error: unknown) => {
       connectionError.set(error instanceof Error ? error.message : String(error));
     });
@@ -654,18 +723,10 @@ function openSettings() {
     settingsOpen.set(false);
     return;
   }
-  const daemon = commands;
-  if (daemon === null) {
-    connectionError.set("There is no daemon to read settings from.");
-    return;
-  }
-  beginSettings();
   settingsOpen.set(true);
-  void daemon
-    .piProgram()
-    .then((program) => notePiProgram(program))
-    .catch((error: unknown) => reportFailure("environment.piProgram", error));
 }
+
+let settingsReadGeneration = 0;
 
 /** Names the Pi in the field, or clears the setting when the field is empty.
  *
@@ -675,21 +736,27 @@ function openSettings() {
  * what it would exec now — not what this window typed into it. */
 function savePiProgram() {
   const daemon = commands;
-  if (daemon === null || piSaving()) return;
+  if (daemon === null || connection() !== "ready" || piSaving()) return;
+  const generation = settingsReadGeneration;
   const named = piDraft().trim();
   notePiSaving(true);
   notePiRefusal(null);
   void daemon
     .setPiProgram(named === "" ? null : named)
-    .then((program) => notePiProgram(program))
-    .catch((error: unknown) =>
+    .then((program) => {
+      if (generation === settingsReadGeneration) notePiProgram(program);
+    })
+    .catch((error: unknown) => {
+      if (generation !== settingsReadGeneration) return;
       notePiRefusal(
         error instanceof DaemonFailure
           ? error.message
           : `environment.setPiProgram could not be carried out: ${error instanceof Error ? error.message : String(error)}`,
-      ),
-    )
-    .finally(() => notePiSaving(false));
+      );
+    })
+    .finally(() => {
+      if (generation === settingsReadGeneration) notePiSaving(false);
+    });
 }
 
 /* The header's thread actions, T3 Code's `ChatHeader` menu: a single click on the
@@ -718,7 +785,7 @@ function threadMenuItems(): MenuItem[] {
     { type: "separator" },
     {
       label: "Copy path",
-      onSelect: () => void Clipboard.writeText(shell.worktreePath ?? homeDirectory()),
+      onSelect: () => void Clipboard.writeText(shell.worktreePath ?? projects()[shell.project]?.path ?? ""),
     },
     ...(branch === null
       ? []
@@ -791,15 +858,21 @@ function allShells(): ThreadShell[] {
   return shells;
 }
 
-/** Re-reads the repository the app's own checkout belongs to: branch, branches.
+/** Re-reads the selected thread's workspace: repository, branch and branches.
  *
  * The daemon answers, so this is a promise and never blocks the thread that draws
  * the window — it runs when the connection comes up and when the workspace menu is
  * opened. A failure says the repository is not there rather than leaving the menu
  * showing a branch that was read before the checkout moved. */
+let workspaceProbeGeneration = 0;
 function probeWorkspace() {
+  const generation = ++workspaceProbeGeneration;
   const daemon = commands;
-  const directory = homeDirectory();
+  const directory = workspaceDirectory();
+  isGitRepo.set(false);
+  repoRoot.set("");
+  repoBranch.set(null);
+  knownBranches.set([]);
   if (daemon === null || directory === "") {
     isGitRepo.set(false);
     return;
@@ -807,14 +880,17 @@ function probeWorkspace() {
   void daemon
     .probeWorkspace(directory)
     .then((probe) => {
+      if (generation !== workspaceProbeGeneration || daemon !== commands) return;
       isGitRepo.set(probe.isGitRepo);
       repoRoot.set(probe.repoRoot === "" ? directory : probe.repoRoot);
       repoBranch.set(probe.branch);
       return daemon.branches(probe.repoRoot === "" ? directory : probe.repoRoot);
     })
-    .then((answer) => knownBranches.set(answer.branches))
+    .then((answer) => {
+      if (answer && generation === workspaceProbeGeneration && daemon === commands) knownBranches.set(answer.branches);
+    })
     .catch(() => {
-      isGitRepo.set(false);
+      if (generation === workspaceProbeGeneration && daemon === commands) isGitRepo.set(false);
     });
 }
 
@@ -967,11 +1043,12 @@ async function createAndSend(prompt: string): Promise<void> {
   const daemon = commands;
   if (daemon === null) return;
   const wantsWorktree = draftEnvMode() === "worktree" && isGitRepo();
+  const directory = projectDirectory();
   try {
     const created = await daemon.createThread({
       title: "New thread",
-      projectId: projectName,
-      ...(wantsWorktree ? {} : { workspace: homeDirectory() }),
+      projectId: await currentProject(daemon),
+      ...(wantsWorktree ? {} : { workspace: directory }),
     });
     const id = created.threadId;
     setActiveThread(id);
@@ -1009,6 +1086,7 @@ async function sendTo(daemon: DaemonCommands, threadId: string, prompt: string):
   historyIndex.set(null);
   connectionError.set("");
   const answer = await daemon.send(threadId, prompt);
+  if (activeThreadId() === threadId && commands === daemon) transcriptList?.scrollToEnd({ animated: false });
   /* Pi says when it consumed the prompt itself instead of starting a turn — a
    * slash command, for instance. That is the run's whole life, and the row follows. */
   if (answer.disposition === "handled") probeWorkspace();
@@ -1044,12 +1122,13 @@ function startNewThread() {
   modelMenuOpen.set(false);
   editingQueueRow.set(null);
   queueExpanded.set(false);
+  const directory = projectDirectory();
   void (async () => {
     try {
       const created = await daemon.createThread({
         title: "New thread",
-        projectId: projectName,
-        workspace: homeDirectory(),
+        projectId: await currentProject(daemon),
+        workspace: directory,
       });
       openThread(created.threadId);
     } catch (error: unknown) {
@@ -1200,7 +1279,7 @@ function answerDialog(answer: { cancelled?: boolean; confirmed?: boolean; value?
  *
  * The daemon is found or started by the bootstrap, which is the only part that may
  * wait for a process: `ensure` can take seconds on a cold start, and it is a
- * promise so the window keeps drawing. The project is registered before the socket
+ * promise so the window keeps drawing. The project is registered after the socket
  * opens, because a thread's process starts in its project's checkout and the daemon
  * has to know this checkout's path to answer that at all — the script side has no
  * other way to name it.
@@ -1208,20 +1287,31 @@ function answerDialog(answer: { cancelled?: boolean; confirmed?: boolean; value?
  * One shell subscription carries the sidebar; the thread on screen gets its own.
  * Nothing here polls: the daemon pushes whole entities, and the projection replaces
  * its rows as they arrive. */
+let connectionGeneration = 0;
 async function connect(): Promise<void> {
-  const paths = JSON.parse(bootstrap.paths()) as { workingDirectory?: string };
+  const generation = ++connectionGeneration;
+  connection.set("starting");
+  startupFailure.set(null);
+  connectionError.set("");
+  const paths = JSON.parse(bootstrap.paths()) as { workingDirectory?: string; stateDir?: string };
   const directory = paths.workingDirectory ?? "";
   homeDirectory.set(directory);
 
-  const ensured = JSON.parse(await bootstrap.ensure()) as { ok?: boolean; message?: string };
+  const ensured = JSON.parse(await bootstrap.ensure()) as { ok?: boolean; code?: string; message?: string };
+  if (generation !== connectionGeneration) return;
   if (!ensured.ok) {
     connection.set("disconnected");
-    connectionError.set(ensured.message ?? "The daemon could not be started.");
+    startupFailure.set(startupProblem(ensured, paths.stateDir));
     return;
   }
 
+  let initialized = false;
   const daemon = new DaemonClient({
-    ticket: () => ticketFromBootstrap(bootstrap),
+    ticket: async () => {
+      const readiness = JSON.parse(await bootstrap.ensure()) as { ok?: boolean; message?: string };
+      if (!readiness.ok) throw new Error(readiness.message ?? "The daemon could not be started.");
+      return ticketFromBootstrap(bootstrap);
+    },
     onSnapshot: (snapshot) => {
       applySnapshot(snapshot);
       /* A window shows one thread, so the first snapshot of the rows decides which
@@ -1233,9 +1323,23 @@ async function connect(): Promise<void> {
       }
       probeWorkspace();
     },
-    onEvent: (event) => applyEvent(event),
+    onUpdate: applyEvents,
+    onStoreChanged: () => {
+      client?.unsubscribe(THREAD_SUBSCRIPTION);
+      clearProjection();
+      ++projectGeneration;
+      ++workspaceProbeGeneration;
+      projects.set({});
+      setActiveThread(null);
+      projectId.set(null);
+      registration = null;
+    },
     onState: (state, detail) => {
       connection.set(connectionOf(state));
+      if (state === "live") connectionError.set("");
+      if (state === "live" && initialized && commands !== null) {
+        void refreshProjects(commands).catch((error: unknown) => reportFailure("projects.list", error));
+      }
       /* The daemon's words about a socket that went down are the useful ones; a
        * reconnect in progress is not an error to show over the transcript. */
       if (state === "down") connectionError.set(detail);
@@ -1247,17 +1351,57 @@ async function connect(): Promise<void> {
   client = daemon;
   commands = new DaemonCommands(daemon);
 
-  if (directory !== "") {
-    await daemon.request("projects.register", { path: directory }).catch(() => undefined);
-  }
   await daemon.start();
+  await refreshProjects(commands);
+  initialized = true;
   await daemon.subscribe(SHELL_SUBSCRIPTION, { kind: "shell", projectId: null });
 }
 
-function App() {
+/** Once a client exists it owns reconnection and pending command receipts. A
+ * manual bootstrap retry must never replace that client or resend its actions. */
+function retryStartup(): void {
+  if (client !== null || connection() === "starting") return;
+  startConnection();
+}
+
+function startConnection(): void {
+  const generation = connectionGeneration + 1;
   void connect().catch((error: unknown) => {
-    connection.set("disconnected");
-    connectionError.set(error instanceof Error ? error.message : String(error));
+    if (generation !== connectionGeneration) return;
+    const message = error instanceof Error ? error.message : String(error);
+    if (client === null) {
+      connection.set("disconnected");
+      startupFailure.set(startupProblem({ message }));
+    } else {
+      connectionError.set(message);
+    }
+  });
+}
+
+function copyStartupDetails(): void {
+  void Clipboard.writeText(startupFailure()?.details ?? connectionError());
+}
+
+function App() {
+  startConnection();
+
+  // The overlay has its own reactive root. Re-read when an open panel reconnects,
+  // and discard a response from an earlier open or connection generation.
+  effect(() => {
+    const opened = settingsOpen();
+    const ready = connection() === "ready";
+    const generation = ++settingsReadGeneration;
+    const daemon = commands;
+    if (!opened || !ready || daemon === null) return;
+    beginSettings();
+    void daemon.piProgram()
+      .then((program) => {
+        if (generation === settingsReadGeneration) notePiProgram(program);
+      })
+      .catch((error: unknown) => {
+        if (generation === settingsReadGeneration)
+          notePiRefusal(error instanceof Error ? error.message : String(error));
+      });
   });
 
   const ticker = setInterval(() => {
@@ -1266,6 +1410,8 @@ function App() {
     if (day !== transcriptDay()) transcriptDay.set(day);
   }, 1000);
   cleanup(() => {
+    ++connectionGeneration;
+    ++settingsReadGeneration;
     clearInterval(ticker);
     const daemon = client;
     client = null;
@@ -1352,7 +1498,7 @@ function App() {
           <If when={transcript().length === 0}>
             <View class="w-full items-center" style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH, alignItems: "center" }}>
               <Text style={{ color: "#f4f4f4", fontSize: 30, fontWeight: "400", letterSpacing: -0.75, textAlign: "center", lineHeight: 36 }}>
-                {`What should we build in ${projectName}?`}
+                {`What should we build in ${currentShell() ? projectTitle(currentShell()!.project) : projectLabel()}?`}
               </Text>
               <View style={{ paddingTop: 8, paddingBottom: 20 }}>
                 <Text style={{ color: "#a1a1a1", fontSize: 14 }}>or start without a project</Text>
@@ -1370,9 +1516,16 @@ function App() {
                * spacing, opening and closing with 16pt of their own. nsh's `List`
                * recycles the rows near the viewport (its `LegendList`), and
                * `maintainVisibleContentPosition` is its `maintainScrollAtEnd`. */}
+              <If when={activeThreadId() !== null && projectedMessagePaging(activeThreadId()!).cursor !== null}>
+                <View testID="load-older-messages" accessibilityLabel="Load older messages" onPress={() => { void loadOlderMessages(); }} style={{ paddingVertical: 10, alignItems: "center" }}>
+                  <Text style={{ color: "#a1a1aa", fontSize: 13 }}>{loadingMessages() ? "Loading earlier messages…" : "Load older messages"}</Text>
+                </View>
+              </If>
               <List
                 testID="transcript"
+                ref={(node) => { transcriptList = node; }}
                 each={transcriptRows()}
+                initialScrollIndex={Math.max(0, transcriptRows().length - 1)}
                 keyExtractor={(row) => row.id}
                 estimatedItemSize={ESTIMATED_ROW_HEIGHT}
                 maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW_END_THRESHOLD }}
@@ -1409,7 +1562,17 @@ function App() {
             </View>
           </If>
         </View>
-        <If when={connectionError().length > 0}>
+        <If when={startupFailure() !== null}>
+          <View testID="startup-failure" style={{ marginHorizontal: 24, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: "#5a3434", backgroundColor: "#241414", padding: 16, gap: 8 }}>
+            <Text style={{ color: "#f0b0a8", fontSize: 14, fontWeight: "500" }}>{startupFailure()?.title ?? ""}</Text>
+            <Text style={{ color: "#f0b0a8", fontSize: 13 }}>{startupFailure()?.message ?? ""}</Text>
+            <View style={{ flexDirection: "row", gap: 16 }}>
+              <View testID="startup-retry" onPress={retryStartup}><Text style={{ color: "#f4f4f4", fontSize: 13 }}>Retry connection</Text></View>
+              <View testID="startup-copy-details" onPress={copyStartupDetails}><Text style={{ color: "#f4f4f4", fontSize: 13 }}>Copy details</Text></View>
+            </View>
+          </View>
+        </If>
+        <If when={startupFailure() === null && connectionError().length > 0}>
           <View class="mx-6 mb-3 rounded-xl border border-[#5a3434] bg-[#241414] px-4 py-3" style={{ marginLeft: 24, marginRight: 24, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: "#5a3434", backgroundColor: "#241414", paddingHorizontal: 16, paddingVertical: 12 }}>
             <Text style={{ color: "#f0b0a8", fontSize: 13 }}>{connectionError()}</Text>
           </View>
@@ -1427,6 +1590,11 @@ function App() {
       <If when={settingsOpen()}>
         <SettingsPanel
           anchor={settingsControl}
+          connection={() => connection()}
+          startupProblem={() => startupFailure()}
+          canRetry={() => client === null && connection() === "disconnected"}
+          onRetry={retryStartup}
+          onCopyDetails={copyStartupDetails}
           onSave={savePiProgram}
           onClear={() => {
             notePiDraft("");
@@ -1452,7 +1620,7 @@ function App() {
 function Sidebar() {
   const query = () => search().trim().toLowerCase();
   const matches = (shell: ThreadShell) =>
-    query() === "" || `${shell.project} ${shell.title}`.toLowerCase().includes(query());
+    query() === "" || `${projectTitle(shell.project)} ${shell.title}`.toLowerCase().includes(query());
   const working = () => projectedWorking(now()).filter(matches);
   const idle = () => projectedActive(now()).filter(matches);
   const settled = () => projectedSettled();
@@ -1489,6 +1657,7 @@ function Sidebar() {
       <View class="flex-row items-center gap-2 px-5 pb-4" style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 20, paddingBottom: 16 }}>
         <Image src={searchIcon} style={{ width: 16, height: 16, tintColor: "#8b8b91", flexShrink: 0 }} />
         <Input
+          testID="thread-search"
           value={search()}
           onChange={(event) => search.set(event.value)}
           placeholder="Search"
@@ -1498,7 +1667,7 @@ function Sidebar() {
         <IconButton src={folderPlusIcon} label="Projects" onPress={() => projectMenuOpen.set(!projectMenuOpen())} />
         <IconButton src={composeIcon} label="New thread" onPress={startNewThread} />
       </View>
-      <Scroll class="flex-1" style={{ flex: 1 }}>
+      <Scroll testID="thread-sidebar" class="flex-1" style={{ flex: 1 }}>
         <View class="gap-1 px-3" style={{ gap: 4, paddingHorizontal: 12, flexGrow: 1 }}>
           <If when={idle().length > 0}>
             <SectionHeader label="Active" count={idle().length} />
@@ -1536,6 +1705,11 @@ function Sidebar() {
                 {`${settled().olderCount} older settled threads`}
               </Text>
             </If>
+          </If>
+          <If when={projectedThreadPaging().cursor !== null}>
+            <View testID="load-more-threads" accessibilityLabel="Load more threads" onPress={() => { void loadMoreThreads(); }} style={{ paddingVertical: 12, paddingHorizontal: 10 }}>
+              <Text style={{ color: "#a1a1aa", fontSize: 13 }}>{loadingThreads() ? "Loading threads…" : "Load more threads"}</Text>
+            </View>
           </If>
           <If when={connection() === "ready" && projectedThreadIds().length === 0}>
             <Text style={{ color: "#6c6c72", fontSize: 13, paddingHorizontal: 10, paddingTop: 14, lineHeight: 20 }}>
@@ -1614,7 +1788,7 @@ function TopBar() {
         <View
           testID="header-project"
           onPress={startNewThread}
-          tooltip={`New thread in ${currentShell()?.project ?? projectName}`}
+          tooltip={`New thread in ${(currentShell() ? projectTitle(currentShell()!.project) : projectLabel())}`}
           class="flex-row items-center"
           style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}
         >
@@ -1622,7 +1796,7 @@ function TopBar() {
           <Text
             style={{ color: "#a3a3a3", fontSize: 14, fontWeight: "500", maxWidth: 160, numberOfLines: 1 }}
           >
-            {currentShell()?.project ?? projectName}
+            {(currentShell() ? projectTitle(currentShell()!.project) : projectLabel())}
           </Text>
         </View>
         <Text style={{ color: "#a3a3a3", fontSize: 14, flexShrink: 0 }}>/</Text>
@@ -1742,7 +1916,7 @@ function ThreadDetailsCard() {
   const checkout = () => {
     const s = shell();
     if (s === null) return "";
-    return formatWorktreePathForDisplay(s.worktreePath ?? (repoRoot() || homeDirectory()));
+    return formatWorktreePathForDisplay(s.worktreePath ?? (repoRoot() || projectDirectory()));
   };
   const workspaceMode = () => {
     const s = shell();
@@ -1795,7 +1969,7 @@ function ThreadDetailsCard() {
             {/* T3 Code's Workspace group: the environment, the editor and project
              * scripts there, the checkout and its mode here. */}
             <DetailsGroup separated={false}>
-              <DetailsRow icon={nexoIcon} iconSize={14} label={shell()!.project} />
+              <DetailsRow icon={nexoIcon} iconSize={14} label={projectTitle(shell()!.project)} />
               <DetailsRow testID="details-checkout" icon={folderIcon} label={checkout()} />
               <DetailsRow icon={folderGit2Icon} label={workspaceMode()} />
             </DetailsGroup>
@@ -2830,7 +3004,7 @@ function Composer() {
 
           <If when={!ready()}>
             <Text style={{ color: connection() === "disconnected" ? "#df3c3c" : "#a1a1a1", fontSize: 12, marginRight: 8 }}>
-              {connection() === "disconnected" ? "Pi unavailable" : "Connecting to Pi…"}
+              {connection() === "disconnected" ? "Nexo service unavailable" : "Connecting to Nexo…"}
             </Text>
           </If>
 
@@ -2921,7 +3095,7 @@ function Composer() {
       >
         <WorkspaceControl />
         <Text style={{ color: "#6c6c72", fontSize: 12 }}>
-          {homeDirectory().split(/[\\/]/).pop() || "Workspace"}
+          {projectDirectory().split(/[\\/]/).pop() || "Workspace"}
         </Text>
         <If when={currentShell() !== null && (currentShell()!.branch !== null || currentShell()!.worktreePath !== null)}>
           <Text style={{ color: "#a1a1a1", fontSize: 12 }}>
@@ -3419,7 +3593,7 @@ function SectionHeader(props: { label: string; count: number; expanded?: boolean
 
 function ThreadRow(props: { shell: () => ThreadShell; working: boolean }) {
   const shell = () => props.shell();
-  const badge = badgeFor(shell().project);
+  const badge = badgeFor(projectTitle(shell().project));
   const selected = shell().id === activeThreadId();
   return (
     <View
@@ -3432,7 +3606,7 @@ function ThreadRow(props: { shell: () => ThreadShell; working: boolean }) {
           <View class="rounded px-1" style={{ borderRadius: 4, backgroundColor: badge.bg, paddingHorizontal: 4 }}>
             <Text style={{ color: badge.color, fontSize: 9, fontWeight: "700" }}>{badge.text}</Text>
           </View>
-          <Text style={{ color: "#94949a", fontSize: 13 }}>{shell().project}</Text>
+          <Text style={{ color: "#94949a", fontSize: 13 }}>{projectTitle(shell().project)}</Text>
         </View>
         <Text style={{ color: "#7d7d83", fontSize: 12 }}>{relativeTime(lastActivityMs(shell()))}</Text>
       </View>

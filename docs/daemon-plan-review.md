@@ -1,8 +1,23 @@
 # Daemon 计划审查与实施指引
 
-审查结论：**方向可行，原计划需要修订后再交给实现模型。** 当前版本是架构草案，还不是可逐项执行的规格。主要缺口涉及进程生命周期、线程状态归属、异步接口、恢复协议和外部命令的一致性。
+> **同日发布故障补充：** 默认 `.nsh/out/Nexo.app` 可缺少 helper，
+> 此前只验证另一个完整 release 目录不能证明默认发布入口正确。
+> 正式入口现为 `make package` → `dist/`，并验证实际 ZIP；离线设置保留启动原因并可恢复。
+> 用户再次报告新版安装错误后，又复现并修复了 `0644` helper 在发现阶段被误判缺失、
+> 无法进入已有 staging 的问题。目标机器根因仍待 Copy details 确认，不能标为已解决。
+> 详见 [发布故障复核及 T3 对齐边界](macos-release-validation.md)。不能宣称所有行为与 T3 一致。
 
-本次只审核与补充设计，没有实施 daemon，也没有批准在当前代码中直接展开大规模重构。下面给出推荐实施基线和顺序；采纳本指引后，按任务逐个交给实现模型，不要一次要求完成 S0–S4。
+> **2026-11-11 R1–R3 实施复核：可靠性修复已落地，T7 仍有明确余项。**
+> 用户已批准重构。当前 protocol v2 / schema 7 已修复投影提交污染、跨窗口与跨订阅恢复、
+> 失联命令身份丢失、项目/工作目录恢复和长历史分页问题，并已运行原生双窗口、kill daemon/Pi
+> 与移动 release 包的生命周期验收。当前实现与结果见
+> [可靠性验收记录](daemon-reliability-acceptance.md)；基线复现保留在
+> [实现审查](daemon-implementation-audit.md)。
+> 下文旧任务记录的数字和“未做”描述属于当时状态，以本次验收记录为准。T8 尚未开始。
+
+最初的设计审查结论：**方向可行，原计划需要修订后再交给实现模型。** 当时版本是架构草案，还不是可逐项执行的规格。主要缺口涉及进程生命周期、线程状态归属、异步接口、恢复协议和外部命令的一致性。
+
+最初的审查只审核与补充设计，没有实施 daemon，也没有批准在当前代码中直接展开大规模重构。下面保留推荐实施基线、顺序及后续实施记录；当前完成程度以文首的实现复核为准。采纳本指引后，按任务逐个交给实现模型，不要一次要求完成 S0–S4。
 
 原文：[daemon-plan.md](daemon-plan.md)。本指引中的修订优先于原文中对应的描述。
 
@@ -283,9 +298,9 @@ worktree 删除的“最后引用者”“受管路径”“正在运行/准备�
 
 **验收：** `cargo check --workspace`、core Rust 测试、`nsh check`、适用的现有 `nsh test`；记录需要真实 Pi/图形环境的测试。如果 web target 是支持项，验证它不拉入 native-only 依赖。此项可单独合并。
 
-### T2 — 冻结 protocol v1 与数据模型
+### T2 — 冻结协议与数据模型（当前 v2）
 
-**结果：通过，protocol v1 与数据模型已冻结，两侧共用同一批 fixture。** 新增 `crates/nexo-proto`（不依赖 nsh，只依赖 `serde` / `serde_json` / `ts-rs`），模块为 `seq` / `entities` / `error` / `methods` / `events` / `pages` / `subscribe` / `receipt` / `envelope` / `fixtures` / `export`。
+**当前协议已升级为 v2，两侧共用同一批 fixture；以下模块说明源自最初 T2 记录。** 新增 `crates/nexo-proto`（不依赖 nsh，只依赖 `serde` / `serde_json` / `ts-rs`），模块为 `seq` / `entities` / `error` / `methods` / `events` / `pages` / `subscribe` / `receipt` / `envelope` / `fixtures` / `export`。
 
 身份与序号：`ProjectId` 等身份是 `String` 别名；`Seq` 是 `u64` newtype，`new` / `next` / 序列化 / 反序列化四条路径都校验不超过 `2^53-1`，并拒绝负数、小数和数字字符串（宽松接受会让今天能跑的客户端在编码器修好后崩掉）。时间戳是 `i64` 毫秒，TS 侧映射成 `number`。
 
@@ -293,7 +308,14 @@ worktree 删除的“最后引用者”“受管路径”“正在运行/准备�
 
 事件带整实体不带 diff，`body` 是嵌套对象而非 flatten，帧也是 `kind` + 单一 payload 键（`{"kind":"response","response":{…}}`），这样 envelope 字段永远不可能和 payload 字段撞名。`EventBody::ThreadUpsert` 的 `ThreadShell` 装箱（512 B 对次大 200 B）：事件要过队列、合并器和每个订阅者，行更新远比 message delta 稀少，一次分配换掉每次五分之三的拷贝。合并身份由 `EventBody::entity_key` 给出，`messageRemove` / `interrupted` / `bridgeError` 不可合并。
 
-订阅握手固定为 snapshot（同一读视图的整实体 + `throughSeq`）→ replay（`RESUME_MAX_GAP` 与 `REPLAY_PAYLOAD_BUDGET` 之内）→ `synchronized`，之后才 live；越界一律 `resyncRequired`（`cursorTooOld` / `gapTooWide` / `replayTooLarge` / `storeReplaced`），不发半截历史。分页同时受条数与字节约束，游标不透明，页带 `throughSeq` 让订阅能从页恢复。回执状态机 `dispatched` / `unknown` / `completed` / `failed` 与幂等规则写在 `receipt::replay_for`：同 id 同 payload 重放存储的响应，同 id 不同 payload 是 `CONFLICT`，在途不重发，`unknown` 必须换新 id 且先看线程状态。错误码 15 个 `SCREAMING_SNAKE_CASE` 加 `retry` 三态（`never` / `sameCommand` / `newCommand`）。
+**v2 恢复规则：** storeId/代次匹配且在预算内时只发 `(cursor, H]` 的最终实体差量，再发
+`synchronized(H)`；否则直接发一致视图 snapshot(H)，不叠加旧 replay。live 使用携带
+storeId、订阅代次和 throughSeq 的原子 `update`，客户端完整应用后才推进该订阅 cursor。
+H 与初始化数据在同一 SQLite 读事务中取得，预算计算该 scope 的相关事件数量。
+请求尝试的 requestId 与动作的稳定 commandId 分离，`commands.get` 查询回执。
+回执为 received / dispatching / unknown / completed / failed：仅 received 可用原 commandId
+认领派发；dispatching 不重复执行；unknown 返回 OUTCOME_UNKNOWN / retry=never 并保留 commandId，
+不能自动换 ID 重发。重复请求同时校验 method 和 payload。当前方法表共 40 项，由 Rust 生成。
 
 生成链：`cargo run -p nexo-proto --bin nexo-protocol-types` 写 `src/protocol.ts`（44 个类型 + `Method` 联合 + `JsonValue`）、`src/protocolFixtures.ts`（42 个有效、9 个无效 fixture，类型是 `unknown`，逼 TS 侧真的解析）和 `crates/nexo-proto/fixtures/*.json`（含 `invalid/`）。`--check` 用于 CI。TS 侧 `src/protocolCheck.ts` 是手写的解码器（T5 的客户端会直接复用）：缺键、未知 kind、未知 method、非安全整数 seq 都是拒绝，错误带路径（`snapshot.transcript.messages[1].content`）。
 
@@ -962,20 +984,11 @@ gap=1000（370KB payload，`RESUME_MAX_GAP=1000` 的上界）44.81ms，p50/p95 �
 `nsh check` 通过。偶发 flaky：`instance::tests::one_daemon_per_state_dir_until_the_holder_dies`
 （单跑必过）。
 
-**T7 未完成**（下一个接手的人从这里继续）：
-
-- **发布验收矩阵一条没跑**：双击真 `.app`、精简 PATH、不同目录启动、移动包、两个 GUI、GUI 重载/退出后
-  reopen、kill Pi、kill daemon、token/descriptor 失效、版本不兼容。打包脚本本身已跑通
-  （`./scripts/package-macos.sh -o /tmp/nexo-rel`，seal files=48），但产物没走过这套矩阵。
-- **四组真截图没做**（连接中 / 正常聊天 / 错误与恢复 / Pi binary path 设置）。可用的跑法：
-  `cargo build -q -p nexo-daemon` 后
-  `STATE=$(mktemp -d /tmp/nexo-xx-XXXXXX) && NEXO_STATE_DIR=$STATE NEXO_HELPER_PATH=$PWD/target/debug/nexo-daemon nsh test <单个文件> --target macos --display 2`。
-  `nsh test` 只接受**一个** PATH 参数；`screencapture -x` 在无头会话里失败，所以截图只能靠
-  `nsh test --target macos --display 2`。`settings-ui` 3/3 曾这样实测通过（26.5s）。
-- **真 Pi 的模型 turn 未跑**（费用/网络），所以端到端"真模型流式"仍只有 fake Pi 依据。
-- **`--target macos` 下 `daemon-client.test.tsx` 报 `could not load module 'nexo/native'`**，未查明。
-- **`nsh test` headless 基线仍是 148 passed / 23 failed / 9 skipped**，23 个失败全是需要 `--target`
-  的截图文件，不是回归。
+**当前 T7 状态（2026-11-11）**：R1–R3 已修复此前的 T2–T6 前置缺陷。
+原生双窗口、分页、daemon/Pi 故障恢复及 release 包的精简 PATH、移动路径、退出/reopen、
+失效 token/descriptor 已有可重复脚本和日志。原始基准结果保留在上文，当前测量、截图、
+尚未满足的长回复持久化成本及未跑的分发检查见
+[可靠性验收记录](daemon-reliability-acceptance.md)。不把这一状态宣称为全部发布条件已满足。
 
 ### T8 — 远端环境与 SSH
 

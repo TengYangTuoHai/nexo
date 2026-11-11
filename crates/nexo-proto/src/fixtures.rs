@@ -397,11 +397,21 @@ pub fn event_message_streaming() -> ThreadEvent {
 }
 
 pub fn event_call_upsert() -> ThreadEvent {
-    event(12, EventBody::CallUpsert { call: call_with_result() })
+    event(
+        12,
+        EventBody::CallUpsert {
+            call: call_with_result(),
+        },
+    )
 }
 
 pub fn event_queue_replaced() -> ThreadEvent {
-    event(14, EventBody::QueueReplace { queue: queue_empty() })
+    event(
+        14,
+        EventBody::QueueReplace {
+            queue: queue_empty(),
+        },
+    )
 }
 
 pub fn event_runtime_upsert() -> ThreadEvent {
@@ -576,6 +586,7 @@ pub fn snapshot_shell() -> Snapshot {
 
 pub fn replay_after_cursor() -> Replay {
     Replay {
+        store_id: STORE_ID.to_owned(),
         subscription_id: "s-thread-1".to_owned(),
         from_seq: seq(10),
         through_seq: seq(12),
@@ -590,6 +601,7 @@ pub fn replay_after_cursor() -> Replay {
 
 pub fn replay_truncated() -> Replay {
     Replay {
+        store_id: STORE_ID.to_owned(),
         subscription_id: "s-thread-1".to_owned(),
         from_seq: seq(5),
         through_seq: seq(12),
@@ -645,6 +657,7 @@ pub fn welcome() -> Welcome {
 
 pub fn request_send() -> Request {
     Request {
+        request_id: "c-1".to_owned(),
         command_id: "c-1".to_owned(),
         method: Method::PiSend,
         payload: json!({ "threadId": "t-1", "message": "List the files in this folder, then stop." }),
@@ -722,13 +735,20 @@ pub fn valid() -> Vec<(&'static str, Value)> {
         ("welcome", named(&welcome())),
         ("request-send", named(&request_send())),
         ("response-ok", named(&response_ok())),
-        ("response-error-runtime-gone", named(&response_failure_runtime_gone())),
-        ("response-error-unknown-method", named(&response_unknown_method())),
+        (
+            "response-error-runtime-gone",
+            named(&response_failure_runtime_gone()),
+        ),
+        (
+            "response-error-unknown-method",
+            named(&response_unknown_method()),
+        ),
         ("frame-hello", named(&ClientFrame::Hello { hello: hello() })),
         (
             "frame-subscribe-thread",
             named(&ClientFrame::Subscribe {
                 subscribe: Subscribe {
+                    store_id: None,
                     subscription_id: "s-thread-1".to_owned(),
                     scope: Scope::Thread {
                         thread_id: "t-1".to_owned(),
@@ -741,6 +761,7 @@ pub fn valid() -> Vec<(&'static str, Value)> {
             "frame-subscribe-shell",
             named(&ClientFrame::Subscribe {
                 subscribe: Subscribe {
+                    store_id: None,
                     subscription_id: "s-shell-1".to_owned(),
                     scope: Scope::Shell { project_id: None },
                     cursor: None,
@@ -802,43 +823,43 @@ pub fn valid() -> Vec<(&'static str, Value)> {
         (
             "frame-version-unsupported",
             named(&ServerFrame::VersionUnsupported {
-                error: Error::version_unsupported(2, &[1], DAEMON_VERSION),
+                error: Error::version_unsupported(1, &[2], DAEMON_VERSION),
             }),
         ),
         (
             "frame-event-message-upsert",
-            named(&ServerFrame::Event {
-                event: event_message_upsert(),
+            named(&ServerFrame::Update {
+                update: live_update(event_message_upsert()),
             }),
         ),
         (
             "frame-event-interrupted",
-            named(&ServerFrame::Event {
-                event: event_interrupted(),
+            named(&ServerFrame::Update {
+                update: live_update(event_interrupted()),
             }),
         ),
         (
             "frame-event-bridge-error",
-            named(&ServerFrame::Event {
-                event: event_bridge_error(),
+            named(&ServerFrame::Update {
+                update: live_update(event_bridge_error()),
             }),
         ),
         (
             "frame-event-queue-empty",
-            named(&ServerFrame::Event {
-                event: event_queue_replaced(),
+            named(&ServerFrame::Update {
+                update: live_update(event_queue_replaced()),
             }),
         ),
         (
             "frame-event-worktree-setup",
-            named(&ServerFrame::Event {
-                event: event_worktree_setup(),
+            named(&ServerFrame::Update {
+                update: live_update(event_worktree_setup()),
             }),
         ),
         (
             "frame-event-runtime-dialog",
-            named(&ServerFrame::Event {
-                event: event_runtime_dialog(),
+            named(&ServerFrame::Update {
+                update: live_update(event_runtime_dialog()),
             }),
         ),
         ("message-string-content", named(&message_user_plain())),
@@ -857,7 +878,10 @@ pub fn valid() -> Vec<(&'static str, Value)> {
         ("project", named(&project())),
         ("transcript-page", named(&transcript_page())),
         ("transcript-page-empty", named(&transcript_page_empty())),
-        ("transcript-page-truncated", named(&transcript_page_truncated())),
+        (
+            "transcript-page-truncated",
+            named(&transcript_page_truncated()),
+        ),
         ("thread-page", named(&thread_page())),
         ("receipt-completed", named(&receipt_completed())),
         ("receipt-unknown", named(&receipt_unknown())),
@@ -877,8 +901,16 @@ pub fn invalid() -> Vec<(&'static str, &'static str, Value)> {
             "a sequence number past 2^53-1",
             json!({"seq": 9_007_199_254_740_992_u64}),
         ),
-        ("seq-negative", "a negative sequence number", json!({"seq": -1})),
-        ("seq-fractional", "a fractional sequence number", json!({"seq": 1.5})),
+        (
+            "seq-negative",
+            "a negative sequence number",
+            json!({"seq": -1}),
+        ),
+        (
+            "seq-fractional",
+            "a fractional sequence number",
+            json!({"seq": 1.5}),
+        ),
         (
             "unknown-frame-kind",
             "a frame kind this protocol does not define",
@@ -939,4 +971,14 @@ pub fn invalid() -> Vec<(&'static str, &'static str, Value)> {
             }),
         ),
     ]
+}
+
+/// One atomic live frame, shared with the transport tests.
+pub fn live_update(event: ThreadEvent) -> crate::subscribe::Update {
+    crate::subscribe::Update {
+        subscription_id: "s-thread".to_owned(),
+        store_id: STORE_ID.to_owned(),
+        through_seq: event.seq,
+        events: vec![event],
+    }
 }

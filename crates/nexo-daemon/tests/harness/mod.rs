@@ -10,12 +10,12 @@
 
 use nexo_core::testkit::{Scratch, fake_pi};
 use nexo_daemon::serve::{self, Config, Daemon};
+use nexo_proto::PROTOCOL_VERSION;
 use nexo_proto::envelope::{ClientFrame, Hello, Request, ServerFrame};
 use nexo_proto::events::EventBody;
 use nexo_proto::methods::Method;
 use nexo_proto::seq::Seq;
 use nexo_proto::subscribe::Scope;
-use nexo_proto::PROTOCOL_VERSION;
 use nexo_store::{Append, Store};
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -196,13 +196,13 @@ pub fn message(thread_id: &str, id: &str, index: usize) -> nexo_proto::entities:
     }
 }
 
-
 /* ------------------------------------------------------------------ client ---- */
 
 type Socket = WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>;
 
 pub struct Client {
     pub socket: Socket,
+    pub store_id: String,
 }
 
 impl Client {
@@ -214,7 +214,10 @@ impl Client {
         let request = tungstenite::client::IntoClientRequest::into_client_request(&url)
             .expect("client request");
         let (socket, _response) = tungstenite::connect(request).expect("connect");
-        let mut client = Client { socket };
+        let mut client = Client {
+            socket,
+            store_id: harness.store().store_id(),
+        };
         client.set_timeout(Duration::from_secs(10));
         if hello {
             client.send(&ClientFrame::Hello {
@@ -243,15 +246,14 @@ impl Client {
 
     pub fn send(&mut self, frame: &ClientFrame) {
         let text = serde_json::to_string(frame).expect("serialise frame");
-        self.socket
-            .send(Message::Text(text))
-            .expect("send frame");
+        self.socket.send(Message::Text(text)).expect("send frame");
         let _ = self.socket.flush();
     }
 
     pub fn request(&mut self, command_id: &str, method: Method, payload: Value) {
         self.send(&ClientFrame::Request {
             request: Request {
+                request_id: command_id.to_owned(),
                 command_id: command_id.to_owned(),
                 method,
                 payload,
@@ -264,8 +266,10 @@ impl Client {
         loop {
             match self.socket.read() {
                 Ok(Message::Text(text)) => {
-                    let frame: ServerFrame = serde_json::from_str(text.as_str())
-                        .unwrap_or_else(|error| panic!("frame the protocol does not describe: {error}\n{text}"));
+                    let frame: ServerFrame =
+                        serde_json::from_str(text.as_str()).unwrap_or_else(|error| {
+                            panic!("frame the protocol does not describe: {error}\n{text}")
+                        });
                     return Some(frame);
                 }
                 Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => continue,
@@ -274,7 +278,7 @@ impl Client {
                     if error.kind() == std::io::ErrorKind::WouldBlock
                         || error.kind() == std::io::ErrorKind::TimedOut =>
                 {
-                    return None
+                    return None;
                 }
                 Err(error) => panic!("socket: {error}"),
             }
@@ -313,6 +317,7 @@ impl Client {
     pub fn subscribe(&mut self, id: &str, scope: Scope, cursor: Option<u64>) {
         self.send(&ClientFrame::Subscribe {
             subscribe: nexo_proto::subscribe::Subscribe {
+                store_id: Some(self.store_id.clone()),
                 subscription_id: id.to_owned(),
                 scope,
                 cursor: cursor.map(|value| Seq::new(value).expect("cursor")),
@@ -360,7 +365,10 @@ pub fn http_status(
         Some(token) => format!("authorization: Bearer {token}\r\n"),
         None => String::new(),
     };
-    let request = format!("{method} {path} HTTP/1.1\r\nhost: {}\r\n{auth}connection: close\r\n\r\n", harness.daemon.endpoint);
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nhost: {}\r\n{auth}connection: close\r\n\r\n",
+        harness.daemon.endpoint
+    );
     stream.write_all(request.as_bytes()).expect("send");
     stream.flush().expect("flush");
 
@@ -379,7 +387,13 @@ pub fn http_status(
         .nth(1)
         .and_then(|code| code.parse().ok())
         .unwrap_or(0);
-    (status, response.split_once("\r\n\r\n").map(|(_, body)| body.to_owned()).unwrap_or_default())
+    (
+        status,
+        response
+            .split_once("\r\n\r\n")
+            .map(|(_, body)| body.to_owned())
+            .unwrap_or_default(),
+    )
 }
 
 pub fn fake_pi_path(state_dir: &Path) -> String {
@@ -415,4 +429,3 @@ pub fn expect(client: &mut Client, what: &dyn Fn(&ServerFrame) -> bool) {
         "never saw the frame the test was waiting for"
     );
 }
-

@@ -4,11 +4,11 @@
     "atomicUpdates",
     "worktrees"
   ],
-  "protocolVersion": 1,
+  "protocolVersion": 2,
   "store": {
     "daemonVersion": "0.1.0",
     "newestSeq": 12,
-    "protocolVersion": 1,
+    "protocolVersion": 2,
     "storeId": "store-7f3a2c"
   }
 }

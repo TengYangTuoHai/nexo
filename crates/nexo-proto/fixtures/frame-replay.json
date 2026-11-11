@@ -99,6 +99,7 @@
       }
     ],
     "fromSeq": 10,
+    "storeId": "store-7f3a2c",
     "subscriptionId": "s-thread-1",
     "throughSeq": 12,
     "truncated": false

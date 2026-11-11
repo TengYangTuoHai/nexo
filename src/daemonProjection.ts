@@ -27,6 +27,8 @@ import type {
   Runtime,
   Snapshot,
   ThreadEvent,
+  ThreadPage,
+  TranscriptPage,
   ThreadShell as ProtocolThreadShell,
   WorktreeSetup,
 } from "./protocol";
@@ -59,6 +61,10 @@ type Row = {
    * cannot outlive the process that asked it. */
   runtime: Runtime | null;
   messages: ChatMessage[];
+  messageIndex: Map<string, number>;
+  nextCursor: string | null;
+  snapshotSeq: number;
+  generation: number;
   /** The row Pi is still writing, as it arrived; `null` when nothing is being
    * written. It stays in `messages` — its tool calls are their own entities and
    * attach to the message they belong to — and this is a reference to the same
@@ -80,6 +86,29 @@ type Row = {
 
 const rows = new Map<string, Row>();
 const order: string[] = [];
+const versions = new Map<string, number>();
+let nextGeneration = 0;
+let shellCursor: string | null = null;
+let shellGeneration = 0;
+let shellProject: string | null = null;
+function versionKey(threadId: string, entity: string): string { return `${threadId}:${entity}`; }
+function accept(threadId: string, entity: string, seq: number): boolean {
+  const key = versionKey(threadId, entity);
+  if ((versions.get(key) ?? -1) >= seq) return false;
+  versions.set(key, seq);
+  return true;
+}
+function forgetVersions(threadId: string, keepShell = false): void {
+  const prefix = `${threadId}:`;
+  for (const key of versions.keys()) {
+    if (key.startsWith(prefix) && (!keepShell || key !== `${prefix}shell`)) versions.delete(key);
+  }
+}
+function reindex(row: Row): void {
+  row.messageIndex.clear();
+  row.messages.forEach((message, index) => row.messageIndex.set(message.id, index));
+}
+
 
 /** A question Pi asked, in the shape the UI draws. `timeoutMs` is Pi's own
  * deadline measured from when the daemon saw the request, so the expiry this
@@ -279,6 +308,8 @@ function rowFor(threadId: string): Row {
       shell: emptyShell(threadId),
       runtime: null,
       messages: [],
+      messageIndex: new Map(),
+      nextCursor: null, snapshotSeq: -1, generation: ++nextGeneration,
       streaming: null,
       waitingCalls: new Map(),
       setup: null,
@@ -332,30 +363,29 @@ function flushWaitingCalls(row: Row, messageId: string): ToolCallRow[] {
 }
 
 function upsertMessage(row: Row, message: Message): void {
-  const existing = row.messages.findIndex((entry) => entry.id === message.id);
+  const existing = row.messageIndex.get(message.id) ?? -1;
   const carried =
     existing === -1
       ? flushWaitingCalls(row, message.id)
       : (row.messages[existing].calls ?? []).concat(flushWaitingCalls(row, message.id));
   const next = messageFromProtocol(message, carried);
-  if (existing === -1) row.messages.push(next);
+  if (existing === -1) { row.messageIndex.set(message.id, row.messages.length); row.messages.push(next); }
   else row.messages[existing] = next;
   // The flag is the whole story: Pi's row is either still being written or it is
   // not, and the daemon publishes the same id both ways, so a row that finished
   // stops being the live one without the client having to guess from a timestamp.
-  row.streaming = message.streaming ? message : null;
+  if (message.streaming) row.streaming = message;
+  else if (row.streaming?.id === message.id) row.streaming = null;
 }
 
 function upsertCall(row: Row, call: Call): void {
   const rendered = callFromProtocol(call);
-  const existing = row.messages.find((entry) => entry.calls?.some((entry2) => entry2.id === call.id));
-  if (existing) {
-    existing.calls = (existing.calls ?? []).map((entry) => (entry.id === call.id ? rendered : entry));
-    return;
-  }
-  const message = row.messages.find((entry) => entry.id === call.messageId);
+  const index = row.messageIndex.get(call.messageId);
+  const message = index === undefined ? undefined : row.messages[index];
   if (message) {
-    message.calls = [...(message.calls ?? []), rendered];
+    const calls = message.calls ?? [];
+    const index = calls.findIndex(entry => entry.id === call.id);
+    message.calls = index < 0 ? [...calls, rendered] : calls.map((entry, position) => position === index ? rendered : entry);
     return;
   }
   row.waitingCalls.set(call.id, call);
@@ -374,9 +404,14 @@ export function applySnapshot(snapshot: Snapshot): void {
     const id = snapshot.scope.threadId;
     const shell = snapshot.threads.items.find((entry) => entry.id === id);
     const row = rowFor(id);
-    if (shell) row.shell = shellFromProtocol(shell);
+    if (snapshot.throughSeq < row.snapshotSeq) return;
+    row.snapshotSeq = snapshot.throughSeq;
+    row.generation = ++nextGeneration;
+    row.nextCursor = snapshot.transcript?.nextCursor ?? null;
+    if (shell && accept(id, "shell", snapshot.throughSeq)) row.shell = shellFromProtocol(shell);
     // The runtime row is part of a thread scope's answer, and so is the question
     // it may be holding: `null` means the process is waiting on nothing.
+    forgetVersions(id, true);
     row.runtime = snapshot.runtime;
     // A thread snapshot answers the setup question too: `null` is "this thread
     // has never made a checkout", not "no opinion". The queue is answered the same
@@ -386,33 +421,90 @@ export function applySnapshot(snapshot: Snapshot): void {
     row.queue = snapshot.queue;
     if (snapshot.transcript) {
       row.messages = [];
+      row.messageIndex.clear();
       row.streaming = null;
       row.waitingCalls.clear();
-      for (const message of snapshot.transcript.messages) upsertMessage(row, message);
-      for (const call of snapshot.transcript.calls ?? []) upsertCall(row, call);
+      for (const message of snapshot.transcript.messages) {
+        versions.set(versionKey(id, `message:${message.id}`), message.throughSeq);
+        upsertMessage(row, message);
+      }
+      for (const call of snapshot.transcript.calls ?? []) {
+        versions.set(versionKey(id, `call:${call.id}`), call.throughSeq);
+        upsertCall(row, call);
+      }
     }
     revision.set(revision() + 1);
     return;
   }
 
-  for (const shell of snapshot.threads.items) {
-    rowFor(shell.id).shell = shellFromProtocol(shell);
-  }
+  shellCursor = snapshot.threads.nextCursor;
+  shellProject = snapshot.scope.projectId;
+  shellGeneration = ++nextGeneration;
+  mergeThreadPage(snapshot.threads);
   if (snapshot.threads.nextCursor === null && !snapshot.threads.truncated) {
-    const listed = new Set(snapshot.threads.items.map((shell) => shell.id));
+    const listed = new Set(snapshot.threads.items.map(shell => shell.id));
     for (const id of [...order]) {
-      if (listed.has(id)) continue;
+      const row = rows.get(id)!;
+      if (listed.has(id) || (shellProject !== null && row.shell.project !== shellProject)
+        || (versions.get(versionKey(id, "shell")) ?? -1) > snapshot.throughSeq) continue;
       rows.delete(id);
+      forgetVersions(id);
       order.splice(order.indexOf(id), 1);
     }
   }
   revision.set(revision() + 1);
 }
 
+function mergeThreadPage(page: ThreadPage): void {
+  for (const shell of page.items) {
+    if (accept(shell.id, "shell", shell.throughSeq)) rowFor(shell.id).shell = shellFromProtocol(shell);
+  }
+}
+export function projectedThreadPaging(): { cursor: string | null; generation: number; projectId: string | null } {
+  revision(); return { cursor: shellCursor, generation: shellGeneration, projectId: shellProject };
+}
+export function projectedMessagePaging(id: string): { cursor: string | null; generation: number } {
+  revision(); const row = rows.get(id);
+  return { cursor: row?.nextCursor ?? null, generation: row?.generation ?? 0 };
+}
+export function applyThreadPage(page: ThreadPage, cursor: string, generation: number): void {
+  if (shellCursor !== cursor || shellGeneration !== generation) return;
+  mergeThreadPage(page); shellCursor = page.nextCursor;
+  revision.set(revision() + 1);
+}
+export function applyTranscriptPage(page: TranscriptPage, cursor: string, generation: number): void {
+  const row = rows.get(page.threadId);
+  if (!row || row.nextCursor !== cursor || row.generation !== generation || page.throughSeq < row.snapshotSeq) return;
+  const newIds: string[] = [];
+  for (const message of page.messages) {
+    if (!accept(page.threadId, `message:${message.id}`, message.throughSeq)) continue;
+    if (!row.messageIndex.has(message.id)) newIds.push(message.id);
+    upsertMessage(row, message);
+  }
+  for (const call of page.calls ?? []) {
+    if (accept(page.threadId, `call:${call.id}`, call.throughSeq)) upsertCall(row, call);
+  }
+  if (newIds.length > 0) {
+    const added = new Set(newIds);
+    const older = row.messages.filter(message => added.has(message.id));
+    row.messages = older.concat(row.messages.filter(message => !added.has(message.id)));
+    reindex(row);
+  }
+  row.nextCursor = page.nextCursor;
+  revision.set(revision() + 1);
+}
+
 /** Applies one entity update. Whole rows, so order between events does not matter
  * beyond a call waiting for the message it belongs to. */
-export function applyEvent(event: ThreadEvent): void {
+export function applyEvent(event: ThreadEvent, notify = true): void {
   const body = event.body;
+  const row = rows.get(event.threadId);
+  if (body.kind !== "threadUpsert" && event.seq <= (row?.snapshotSeq ?? -1)) return;
+  const entity = body.kind === "threadUpsert" || body.kind === "runUpsert" ? "shell"
+    : body.kind === "messageUpsert" ? `message:${body.message.id}`
+    : body.kind === "messageRemove" ? `message:${body.messageId}`
+    : body.kind === "callUpsert" ? `call:${body.call.id}` : body.kind;
+  if (!accept(event.threadId, entity, event.seq)) return;
   switch (body.kind) {
     case "threadUpsert": {
       rowFor(body.thread.id).shell = shellFromProtocol(body.thread);
@@ -430,6 +522,7 @@ export function applyEvent(event: ThreadEvent): void {
       // The event names a message; the thread it belongs to is the envelope's.
       const row = rowFor(event.threadId);
       row.messages = row.messages.filter((entry) => entry.id !== body.messageId);
+      reindex(row);
       if (row.streaming?.id === body.messageId) row.streaming = null;
       for (const [id, call] of row.waitingCalls) {
         if (call.messageId === body.messageId) row.waitingCalls.delete(id);
@@ -479,12 +572,20 @@ export function applyEvent(event: ThreadEvent): void {
       rowFor(body.setup.threadId).setup = body.setup;
       break;
   }
-  revision.set(revision() + 1);
+  if (notify) revision.set(revision() + 1);
+}
+
+/** One published revision for a complete committed transaction. */
+export function applyEvents(events: ThreadEvent[]): void {
+  for (const event of events) applyEvent(event, false);
+  if (events.length > 0) revision.set(revision() + 1);
 }
 
 export function clearProjection(): void {
   rows.clear();
+  versions.clear();
   order.length = 0;
+  shellCursor = null; shellGeneration = ++nextGeneration; shellProject = null;
   revision.set(revision() + 1);
 }
 

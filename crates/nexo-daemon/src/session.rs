@@ -14,19 +14,17 @@
 //! None of the three can block the store's writer thread or another connection. A
 //! client that cannot keep up is resynced or disconnected — never waited for.
 
-use crate::hub::{coalesce_key, coalesce_window, live_budget, Hub};
+use crate::hub::{Hub, coalesce_key, coalesce_window, live_budget};
 use crate::ws::{
     CLOSE_GOING_AWAY, CLOSE_NORMAL, CLOSE_POLICY, CLOSE_PROTOCOL_ERROR, Message, Ws, WsReader,
     WsWriter,
 };
 use nexo_proto::envelope::{ClientFrame, ServerFrame, Welcome};
 use nexo_proto::error::Error;
+#[cfg(test)]
 use nexo_proto::seq::Seq;
-use nexo_proto::subscribe::{Replay, ResyncReason, Scope, Subscribe, Synchronized};
-use nexo_proto::{
-    MAX_FRAME_BYTES, MAX_PENDING_UPDATES, MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION,
-    REPLAY_PAYLOAD_BUDGET, RESUME_MAX_GAP,
-};
+use nexo_proto::subscribe::{ResyncReason, Subscribe, Synchronized};
+use nexo_proto::{MAX_FRAME_BYTES, MAX_PENDING_UPDATES, MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION};
 use nexo_service::Service;
 use nexo_store::Store;
 use serde_json::Value;
@@ -142,7 +140,10 @@ pub fn run(socket: TcpStream, context: Arc<Context>) {
         Err(_) => return,
     };
     let Some(_slot) = context.enter() else {
-        log(&format!("at the connection ceiling of {}", context.max_sessions));
+        log(&format!(
+            "at the connection ceiling of {}",
+            context.max_sessions
+        ));
         let mut writer = ws.writer;
         let _ = writer.send_close(CLOSE_GOING_AWAY, "this daemon is at its connection ceiling");
         return;
@@ -253,11 +254,17 @@ fn reader_loop(
                 });
             }
             ClientFrame::Subscribe { subscribe } => {
+                if let Some(previous) = subscriptions.remove(&subscribe.subscription_id) {
+                    previous.close();
+                }
                 if subscriptions.len() >= MAX_SUBSCRIPTIONS_PER_CONNECTION {
                     // Every subscription is a thread and a queue of its own. A
                     // client asking for more than this is not watching the app.
-                    log(&format!("refusing subscription {}: {} already open",
-                        subscribe.subscription_id, subscriptions.len()));
+                    log(&format!(
+                        "refusing subscription {}: {} already open",
+                        subscribe.subscription_id,
+                        subscriptions.len()
+                    ));
                     close_code.store(CLOSE_POLICY, Ordering::Relaxed);
                     break;
                 }
@@ -272,7 +279,6 @@ fn reader_loop(
                 if let Some(subscription) = subscriptions.remove(&subscription_id) {
                     subscription.close();
                 }
-                context.hub.remove(&subscription_id);
             }
             ClientFrame::Ping { at_ms } => {
                 if send(outbound, None, ServerFrame::Pong { at_ms }).is_err() {
@@ -367,77 +373,21 @@ fn open_subscription(
 ) -> Option<(String, Subscription)> {
     let id = subscribe.subscription_id.clone();
     let scope = subscribe.scope.clone();
-    let handle = context.hub.add(&id, scope.clone());
-    let overfull = Arc::clone(&handle.overfull);
+    let handle = context.hub.add(&id, scope);
 
-    let snapshot = match context.store.snapshot(&id, &scope) {
-        Ok(snapshot) => snapshot,
+    let initial = match context.store.initialize(subscribe) {
+        Ok(initial) => initial,
         Err(error) => {
-            log(&format!("snapshot for {id}: {error}"));
-            context.hub.remove(&id);
+            log(&format!("initial view for {id}: {error}"));
             return None;
         }
     };
-    let through = snapshot.through_seq;
-
-    // Resume is decided before anything is sent: a client that cannot be brought
-    // up to date is told so, never handed half a history.
-    if let Some(cursor) = subscribe.cursor {
-        let refusal = match resume_reason(context, &scope, cursor, through) {
-            Ok(reason) => reason,
-            Err(error) => {
-                log(&format!("resume for {id}: {error}"));
-                context.hub.remove(&id);
-                return None;
-            }
-        };
-        if let Some(reason) = refusal {
-            tell_resync(context, outbound, &id, reason);
-            context.hub.remove(&id);
-            return None;
-        }
-
-        let (events, truncated) = match context.store.events_after(
-            &scope,
-            cursor,
-            RESUME_MAX_GAP as usize + 1,
-            REPLAY_PAYLOAD_BUDGET,
-        ) {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                log(&format!("replay for {id}: {error}"));
-                context.hub.remove(&id);
-                return None;
-            }
-        };
-        if truncated {
-            tell_resync(context, outbound, &id, ResyncReason::ReplayTooLarge);
-            context.hub.remove(&id);
-            return None;
-        }
-
-        let from_seq = events.first().map(|event| event.seq).unwrap_or(through);
-        if send(outbound, Some(id.clone()), ServerFrame::Snapshot { snapshot: Box::new(snapshot) }).is_err()
-            || send(
-                outbound,
-                Some(id.clone()),
-                ServerFrame::Replay {
-                    replay: Replay {
-                        subscription_id: id.clone(),
-                        from_seq,
-                        through_seq: through,
-                        events,
-                        truncated: false,
-                    },
-                },
-            )
-            .is_err()
-        {
-            context.hub.remove(&id);
-            return None;
-        }
-    } else if send(outbound, Some(id.clone()), ServerFrame::Snapshot { snapshot: Box::new(snapshot) }).is_err() {
-        context.hub.remove(&id);
+    let through = initial.through_seq();
+    let frame = match initial {
+        nexo_store::InitialView::Snapshot(snapshot) => ServerFrame::Snapshot { snapshot },
+        nexo_store::InitialView::Replay(replay) => ServerFrame::Replay { replay },
+    };
+    if send(outbound, Some(id.clone()), frame).is_err() {
         return None;
     }
 
@@ -454,17 +404,15 @@ fn open_subscription(
     )
     .is_err()
     {
-        context.hub.remove(&id);
         return None;
     }
 
     let stop = Arc::new(AtomicBool::new(false));
     let floor = Arc::new(AtomicU64::new(through.get()));
     let forwarder = spawn_forwarder(
-        handle.receiver,
+        handle,
         id.clone(),
         Arc::clone(&stop),
-        overfull,
         floor,
         outbound.clone(),
         context,
@@ -472,52 +420,12 @@ fn open_subscription(
     Some((id, Subscription { stop, forwarder }))
 }
 
-fn tell_resync(context: &Context, outbound: &SyncSender<Outbound>, id: &str, reason: ResyncReason) {
-    let _ = send(
-        outbound,
-        Some(id.to_owned()),
-        ServerFrame::ResyncRequired {
-            resync_required: context.hub.resync_required(id, reason),
-        },
-    );
-}
-
-/// Why a resume cannot go through, or `None` when it can.
-fn resume_reason(
-    context: &Context,
-    scope: &Scope,
-    cursor: Seq,
-    through: Seq,
-) -> Result<Option<ResyncReason>, nexo_store::StoreError> {
-    if cursor > through {
-        // The client claims a position ahead of this store: a different daemon,
-        // or the same one with a replaced store.
-        return Ok(Some(ResyncReason::StoreReplaced));
-    }
-    let oldest = context.store.oldest_seq(scope_thread(scope))?;
-    if cursor < oldest {
-        return Ok(Some(ResyncReason::CursorTooOld));
-    }
-    if through.get() - cursor.get() > RESUME_MAX_GAP {
-        return Ok(Some(ResyncReason::GapTooWide));
-    }
-    Ok(None)
-}
-
-fn scope_thread(scope: &Scope) -> Option<&str> {
-    match scope {
-        Scope::Thread { thread_id } => Some(thread_id),
-        Scope::Shell { .. } => None,
-    }
-}
-
 /* ------------------------------------------------------------- forwarder ---- */
 
 fn spawn_forwarder(
-    receiver: Receiver<ServerFrame>,
+    handle: crate::hub::Handle,
     id: String,
     stop: Arc<AtomicBool>,
-    overfull: Arc<AtomicBool>,
     floor: Arc<AtomicU64>,
     outbound: SyncSender<Outbound>,
     context: &Context,
@@ -528,7 +436,7 @@ fn spawn_forwarder(
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            if overfull.load(Ordering::Relaxed) {
+            if handle.overfull.load(Ordering::Relaxed) {
                 // This client is behind. It is told once, and this subscription
                 // is over: a half-updated view is worse than an explicit "start
                 // again", and the other subscriptions never noticed.
@@ -542,13 +450,12 @@ fn spawn_forwarder(
                         resync_required: hub.resync_required(&id, ResyncReason::GapTooWide),
                     },
                 });
-                hub.remove(&id);
                 break;
             }
 
-            let frame = match receiver.try_recv() {
+            let frame = match handle.receiver.try_recv() {
                 Ok(frame) => Some(frame),
-                Err(TryRecvError::Empty) => match receiver.recv_timeout(FORWARD_POLL) {
+                Err(TryRecvError::Empty) => match handle.receiver.recv_timeout(FORWARD_POLL) {
                     Ok(frame) => Some(frame),
                     Err(RecvTimeoutError::Timeout) => None,
                     Err(RecvTimeoutError::Disconnected) => break,
@@ -557,8 +464,8 @@ fn spawn_forwarder(
             };
             let Some(frame) = frame else { continue };
 
-            if let ServerFrame::Event { event } = &frame
-                && event.seq.get() <= floor.load(Ordering::Relaxed)
+            if let ServerFrame::Update { update } = &frame
+                && update.through_seq.get() <= floor.load(Ordering::Relaxed)
             {
                 // Already reflected in the snapshot or the replay.
                 continue;
@@ -572,7 +479,7 @@ fn spawn_forwarder(
                     // The writer is not draining. Marking this subscription
                     // overfull ends it; the store and the other clients do not
                     // wait for a slow socket.
-                    overfull.store(true, Ordering::Relaxed);
+                    handle.overfull.store(true, Ordering::Relaxed);
                 }
                 Err(TrySendError::Disconnected(_)) => break,
             }
@@ -606,16 +513,15 @@ fn write_loop(
                 Err(RecvTimeoutError::Disconnected) => {
                     // The conversation is over. Say so on the wire: a reset
                     // leaves a client guessing whether it was refused or cut off.
-                    let _ = writer
-                        .send_close(close_code.load(Ordering::Relaxed), "connection closed");
+                    let _ =
+                        writer.send_close(close_code.load(Ordering::Relaxed), "connection closed");
                     break;
                 }
             },
         };
         for out in take_batch(first, &queue, &mut carry) {
-            let text = serde_json::to_string(&out.frame).map_err(|error| {
-                std::io::Error::new(ErrorKind::InvalidData, error.to_string())
-            })?;
+            let text = serde_json::to_string(&out.frame)
+                .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, error.to_string()))?;
             if text.len() > MAX_FRAME_BYTES {
                 log(&format!("a {} byte frame is over the bound", text.len()));
                 return Err(std::io::Error::new(
@@ -644,7 +550,7 @@ fn take_batch(
     let mut split = batch.len();
     for (index, out) in batch.iter().enumerate() {
         bytes += serialized_size(out);
-        if bytes > max_bytes {
+        if index > 0 && bytes > max_bytes {
             split = index;
             break;
         }
@@ -679,7 +585,7 @@ fn coalesce(first: Outbound, queue: &Receiver<Outbound>) -> Vec<Outbound> {
     let deadline = Instant::now() + coalesce_window();
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+        if remaining.is_zero() || frames.len() >= MAX_PENDING_UPDATES {
             break;
         }
         match queue.recv_timeout(remaining) {
@@ -691,6 +597,9 @@ fn coalesce(first: Outbound, queue: &Receiver<Outbound>) -> Vec<Outbound> {
     let mut seen: HashSet<(String, nexo_proto::events::EntityKey)> = HashSet::new();
     let mut kept = Vec::with_capacity(frames.len());
     for out in frames.into_iter().rev() {
+        if !coalescible(&out) {
+            seen.clear();
+        }
         let key = out
             .subscription_id
             .as_ref()
@@ -760,8 +669,8 @@ mod tests {
     use nexo_proto::events::{EventBody, ThreadEvent};
 
     fn shell_event(thread_id: &str, title: &str, seq: u64) -> ServerFrame {
-        ServerFrame::Event {
-            event: ThreadEvent {
+        ServerFrame::Update {
+            update: nexo_proto::fixtures::live_update(ThreadEvent {
                 seq: Seq::new(seq).expect("seq"),
                 epoch: None,
                 epoch_seq: None,
@@ -791,7 +700,7 @@ mod tests {
                         through_seq: Seq::ZERO,
                     }),
                 },
-            },
+            }),
         }
     }
 
@@ -804,7 +713,7 @@ mod tests {
 
     fn title_of(frame: &ServerFrame) -> String {
         match frame {
-            ServerFrame::Event { event } => match &event.body {
+            ServerFrame::Update { update } => match &update.events[0].body {
                 EventBody::ThreadUpsert { thread } => thread.title.clone(),
                 other => panic!("unexpected body {other:?}"),
             },
@@ -858,6 +767,31 @@ mod tests {
     }
 
     #[test]
+    fn a_transaction_batch_is_a_barrier_for_entity_coalescing() {
+        let (sender, receiver) = sync_channel(8);
+        let mut transaction = shell_event("t-1", "inside", 2);
+        if let ServerFrame::Update { update } = &mut transaction {
+            let mut second = update.events[0].clone();
+            second.seq = Seq::new(3).unwrap();
+            update.events.push(second);
+            update.through_seq = Seq::new(3).unwrap();
+        }
+        for frame in [
+            shell_event("t-1", "before", 1),
+            transaction,
+            shell_event("t-1", "after", 4),
+        ] {
+            sender.send(outbound("s-1", frame)).expect("queue");
+        }
+        drop(sender);
+        let batch = coalesce(receiver.recv().unwrap(), &receiver);
+        assert_eq!(batch.len(), 3, "no entity may move across an atomic update");
+        assert_eq!(title_of(&batch[0].frame), "before");
+        assert_eq!(title_of(&batch[1].frame), "inside");
+        assert_eq!(title_of(&batch[2].frame), "after");
+    }
+
+    #[test]
     fn a_frame_no_window_could_merge_is_written_without_waiting_for_one() {
         // The window exists to collapse repeated writes to one entity. A response
         // is not such an entity, and holding it in the window is a fixed delay on
@@ -907,10 +841,13 @@ mod tests {
         let mut carry = VecDeque::new();
         let first = receiver.recv().expect("first");
         let batch = take_batch(first, &receiver, &mut carry);
-        assert_eq!(batch.len(), max_items, "one write pass stays inside the budget");
+        assert!(
+            !batch.is_empty() && batch.len() <= max_items,
+            "one write pass stays inside the budget"
+        );
         assert_eq!(
             carry.len() + receiver.try_iter().count(),
-            max_items,
+            max_items * 2 - batch.len(),
             "the rest is still owed, not dropped"
         );
     }

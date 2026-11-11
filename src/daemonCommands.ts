@@ -32,7 +32,7 @@
  */
 
 import type { DaemonClient } from "./daemonClient";
-import { DaemonTimeout } from "./daemonClient";
+import { DaemonOutcomeUnknown } from "./daemonClient";
 import {
   checkPiProgram,
   checkProject,
@@ -99,17 +99,18 @@ export class DaemonFailure extends Error {
       failure ? failure.message : `the daemon refused ${method}`,
       failure ? failure.retry : "never",
       failure ? failure.details : null,
+      failure?.code === "OUTCOME_UNKNOWN" || failure?.code === "TIMEOUT",
     );
   }
 
   /** The request went out and nothing answered it. */
-  static unknown(method: Method, detail: string): DaemonFailure {
+  static unknown(method: Method, detail: string, commandId = ""): DaemonFailure {
     return new DaemonFailure(
       method,
-      "TIMEOUT",
+      "OUTCOME_UNKNOWN",
       `the daemon did not answer ${method}, so it is not known whether it acted: ${detail}`,
-      "newCommand",
-      null,
+      "never",
+      { commandId },
       true,
     );
   }
@@ -328,7 +329,7 @@ export class DaemonCommands {
   }
 
   /** A page of thread rows. */
-  listThreads(input: { cursor?: string; limit?: number } = {}): Promise<ThreadPage> {
+  listThreads(input: { cursor?: string; limit?: number; projectId?: string } = {}): Promise<ThreadPage> {
     return this.call("threads.list", input, checkThreadPage);
   }
 
@@ -456,8 +457,8 @@ export class DaemonCommands {
       response = await this.transport.request(method, payload, options);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      throw error instanceof DaemonTimeout
-        ? DaemonFailure.unknown(method, detail)
+      throw error instanceof DaemonOutcomeUnknown
+        ? DaemonFailure.unknown(method, detail, error.commandId)
         : DaemonFailure.notSent(method, detail);
     }
     if (!response.ok) throw DaemonFailure.refused(method, response);

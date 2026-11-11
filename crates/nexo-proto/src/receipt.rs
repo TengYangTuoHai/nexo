@@ -4,15 +4,16 @@
 //! happening twice. The rules that make that safe are protocol rules, not daemon
 //! details, so they live here:
 //!
-//! * the receipt is written **before** the action is handed to Pi, in
-//!   [`ReceiptState::Dispatched`];
-//! * the same `commandId` with the same payload returns the stored response
+//! * the receipt is persisted as [`ReceiptState::Received`], then a compare-and-set
+//!   enters [`ReceiptState::Dispatching`] before any side effect;
+//! * the same `commandId` with the same method and payload returns the stored response
 //!   instead of running the action again;
-//! * the same `commandId` with a **different** payload is a conflict, never a
+//! * the same `commandId` with a **different** method or payload is a conflict, never a
 //!   silent overwrite — it means a client reused an id it should not have;
-//! * if the daemon dies while a receipt is still `dispatched`, it comes back
+//! * if the daemon dies while a receipt is still `dispatching`, it comes back
 //!   `unknown`: the action may or may not have reached Pi, and the daemon will not
-//!   guess. A client seeing `unknown` must not resend the same id.
+//!   guess. A client seeing `unknown` must retain its command id for inspection and
+//!   must not automatically resend it or replace it with a new command.
 
 use crate::envelope::Response;
 use crate::error::{Error, ErrorCode, Retry};
@@ -25,8 +26,10 @@ use ts_rs::TS;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ReceiptState {
-    /// Recorded, and handed to the runtime; no answer yet.
-    Dispatched,
+    /// Recorded durably; no side effect has been dispatched.
+    Received,
+    /// Claimed immediately before any side effect; only one worker may enter.
+    Dispatching,
     /// The daemon cannot say whether it happened — it restarted, or the runtime
     /// died before answering.
     Unknown,
@@ -74,13 +77,14 @@ pub enum Replay {
 }
 
 impl CommandReceipt {
-    /// Decide what a repeated `commandId` means.
+    /// Decide what a repeated `commandId` means after the caller has verified
+    /// that the request method matches this receipt's method.
     pub fn replay_for(&self, payload: &Value) -> Replay {
         if !self.matches(payload) {
             return Replay::Conflict;
         }
         match self.state {
-            ReceiptState::Dispatched => Replay::InFlight,
+            ReceiptState::Received | ReceiptState::Dispatching => Replay::InFlight,
             ReceiptState::Unknown => Replay::OutcomeUnknown,
             ReceiptState::Completed | ReceiptState::Failed => match &self.response {
                 Some(response) => Replay::Replay(response.clone()),
@@ -89,9 +93,8 @@ impl CommandReceipt {
         }
     }
 
-    /// Whether this request is the same action the receipt recorded. The method is
-    /// part of the identity: the same id on two different methods is a bug in the
-    /// client, not a retry.
+    /// Whether the payload matches the one recorded. The caller must also compare
+    /// the method before treating the request as a retry.
     pub fn matches(&self, payload: &Value) -> bool {
         self.payload.as_ref() == Some(payload)
     }
@@ -157,26 +160,23 @@ mod tests {
             receipt.replay_for(&json!({ "threadId": "t-1", "message": "hi again" })),
             Replay::Conflict
         );
-        assert_eq!(
-            receipt.conflict_error().code,
-            ErrorCode::Conflict
-        );
+        assert_eq!(receipt.conflict_error().code, ErrorCode::Conflict);
     }
 
     #[test]
     fn an_action_still_in_flight_is_not_resendable() {
-        let receipt = receipt(ReceiptState::Dispatched, json!({"a": 1}), None);
+        let receipt = receipt(ReceiptState::Dispatching, json!({"a": 1}), None);
         assert_eq!(receipt.replay_for(&json!({"a": 1})), Replay::InFlight);
     }
 
     #[test]
-    fn an_action_the_daemon_cannot_account_for_needs_a_new_id() {
+    fn an_unknown_action_is_not_automatically_retried() {
         let receipt = receipt(ReceiptState::Unknown, json!({"a": 1}), None);
         let outcome = receipt.replay_for(&json!({"a": 1}));
         assert_eq!(outcome, Replay::OutcomeUnknown);
 
         let error = Error::outcome_unknown("the prompt");
-        assert_eq!(error.retry, Retry::NewCommand);
+        assert_eq!(error.retry, Retry::Never);
     }
 
     #[test]

@@ -85,7 +85,7 @@ App.tsx           只改连接段（现 1267–1310）
 
 ## 5. 协议
 
-> protocol v1 已在 T2 冻结：权威定义是 `crates/nexo-proto`（类型、方法表、上限、
+> 当前协议为 protocol v2（2026-11-11 R2 修订，见 [验收记录](daemon-reliability-acceptance.md)）：权威定义是 `crates/nexo-proto`（类型、方法表、上限、
 > fixtures）与生成的 `src/protocol.ts` / `src/protocolFixtures.ts`。本节保留的是
 > 设计理由；与 crate 不一致时以 crate 为准，改协议要改 Rust 侧再重新生成。
 

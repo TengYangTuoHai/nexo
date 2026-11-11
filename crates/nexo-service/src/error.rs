@@ -38,6 +38,9 @@ impl ServiceError {
     /// repeat under the same id would be a guess.
     pub fn into_error(&self) -> Error {
         match self {
+            ServiceError::Store(StoreError::Conflict(message)) => {
+                Error::new(ErrorCode::Conflict, message, Retry::Never)
+            }
             ServiceError::Store(error) => Error::new(
                 ErrorCode::Internal,
                 format!("the daemon could not use its own store: {error}"),
@@ -88,9 +91,7 @@ impl ServiceError {
                     "that thread has no running Pi process yet",
                     Retry::NewCommand,
                 ),
-                RuntimeError::Pi(reason) => {
-                    Error::new(ErrorCode::Internal, reason, Retry::Never)
-                }
+                RuntimeError::Pi(reason) => Error::new(ErrorCode::Internal, reason, Retry::Never),
                 // The one case where the daemon must not claim to know.
                 RuntimeError::Timeout(_) => Error::new(
                     ErrorCode::Timeout,

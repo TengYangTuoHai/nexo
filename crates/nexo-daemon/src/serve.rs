@@ -10,18 +10,18 @@
 //! A readable descriptor therefore always names a daemon that is ready to answer
 //! for the state directory.
 
-use crate::hub::Hub;
+use crate::CAPABILITIES;
 use crate::httpd::{self, Outcome, READINESS_PATH};
+use crate::hub::Hub;
 use crate::instance;
 use crate::session::{self, Context};
 use crate::tickets::Tickets;
-use crate::CAPABILITIES;
 use nexo_core::env::{
-    Environment, EnvironmentCache, CACHE_SCHEMA_VERSION, read_cache, write_cache,
+    CACHE_SCHEMA_VERSION, Environment, EnvironmentCache, read_cache, write_cache,
 };
 use nexo_core::runtime::{MAX_CONCURRENT_RUNTIMES, RuntimeManager};
-use nexo_proto::events::ThreadEvent;
 use nexo_proto::PROTOCOL_VERSION;
+use nexo_proto::events::ThreadEvent;
 use nexo_service::Service;
 use nexo_store::{Store, StoreError};
 use serde_json::{Value, json};
@@ -235,7 +235,14 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
         thread::spawn(move || refresh_environment(&service, &directory));
     }
 
-    let accept = spawn_accept_loop(listener, context, tickets, token, readiness, stopping.clone());
+    let accept = spawn_accept_loop(
+        listener,
+        context,
+        tickets,
+        token,
+        Arc::clone(&readiness),
+        stopping.clone(),
+    );
 
     Ok(Daemon {
         endpoint,
@@ -250,6 +257,7 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
             Arc::clone(&lock),
             state_dir.clone(),
             endpoint,
+            Arc::clone(&readiness),
             Arc::clone(&stopping),
         ),
         idle_sweep,
@@ -278,18 +286,20 @@ const LOCK_CHECK: Duration = Duration::from_millis(500);
 const IDLE_SWEEP: Duration = Duration::from_secs(60);
 
 fn spawn_idle_sweep(service: Arc<Service>, stop: std::sync::mpsc::Receiver<()>) -> JoinHandle<()> {
-    thread::spawn(move || loop {
-        // `recv_timeout` is both the wait and the exit: a value means shutdown was
-        // asked for, and a timeout means it is time to look again. Sleeping instead
-        // would sit out the whole interval after `shutdown` had already begun.
-        match stop.recv_timeout(IDLE_SWEEP) {
-            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-        }
-        if let Err(error) = service.auto_settle() {
-            // A store problem is worth saying out loud, and the next pass tries
-            // again; nothing about a sweep is worth stopping a daemon for.
-            log(&format!("auto-settle: {error}"));
+    thread::spawn(move || {
+        loop {
+            // `recv_timeout` is both the wait and the exit: a value means shutdown was
+            // asked for, and a timeout means it is time to look again. Sleeping instead
+            // would sit out the whole interval after `shutdown` had already begun.
+            match stop.recv_timeout(IDLE_SWEEP) {
+                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if let Err(error) = service.auto_settle() {
+                // A store problem is worth saying out loud, and the next pass tries
+                // again; nothing about a sweep is worth stopping a daemon for.
+                log(&format!("auto-settle: {error}"));
+            }
         }
     })
 }
@@ -298,21 +308,32 @@ fn spawn_lock_guard(
     lock: Arc<std::fs::File>,
     state_dir: PathBuf,
     endpoint: std::net::SocketAddr,
+    readiness: Arc<Value>,
     stopping: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
-    thread::spawn(move || loop {
-        thread::sleep(LOCK_CHECK);
-        if stopping.load(Ordering::SeqCst) {
+    thread::spawn(move || {
+        loop {
+            thread::sleep(LOCK_CHECK);
+            if stopping.load(Ordering::SeqCst) {
+                return;
+            }
+            if instance::lock_is_current(&lock, &state_dir) {
+                if instance::read_descriptor(&state_dir).is_none()
+                    && let Err(error) =
+                        instance::write_descriptor(&state_dir, &readiness, &endpoint.to_string())
+                {
+                    log(&format!("republishing descriptor: {error}"));
+                }
+                continue;
+            }
+            log(
+                "the instance lock no longer names this process; stopping so one daemon owns the store",
+            );
+            stopping.store(true, Ordering::SeqCst);
+            // Same wake-up as `shutdown`: the accept loop is parked in `accept`.
+            let _ = TcpStream::connect(endpoint);
             return;
         }
-        if instance::lock_is_current(&lock, &state_dir) {
-            continue;
-        }
-        log("the instance lock no longer names this process; stopping so one daemon owns the store");
-        stopping.store(true, Ordering::SeqCst);
-        // Same wake-up as `shutdown`: the accept loop is parked in `accept`.
-        let _ = TcpStream::connect(endpoint);
-        return;
     })
 }
 
@@ -475,8 +496,7 @@ pub fn probe(state_dir: &Path) -> Option<Value> {
 
 /// Asks the running daemon to stop, and waits for it to stop answering.
 pub fn stop(state_dir: &Path) -> Result<(), String> {
-    let descriptor =
-        instance::read_descriptor(state_dir).ok_or("no daemon descriptor to stop")?;
+    let descriptor = instance::read_descriptor(state_dir).ok_or("no daemon descriptor to stop")?;
     let pid = descriptor
         .get("pid")
         .and_then(Value::as_u64)

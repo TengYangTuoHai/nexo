@@ -6,18 +6,17 @@
 //! it can re-send loses the user's prompts, and a prompt sent before a session is
 //! confirmed goes to the wrong session.
 
-use crate::error::ServiceError;
 use crate::Service;
+use crate::error::ServiceError;
 use nexo_core::runtime::RuntimeHandle;
 use nexo_proto::DEFAULT_PROJECT_ID;
-use nexo_proto::entities::{DialogKind, Project, PromptIntent, Queue};
+use nexo_proto::entities::{DialogKind, PromptIntent, Queue};
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::error::{Error, ErrorCode, Retry};
-use nexo_proto::events::EventBody;
 use nexo_proto::methods::Method;
 use nexo_proto::pages::PageRequest;
-use nexo_proto::seq::Seq;
 use nexo_proto::receipt::Replay;
+use nexo_proto::seq::Seq;
 use nexo_store::Claim;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -64,6 +63,19 @@ impl Service {
         ) {
             Ok(Claim::Claimed(_)) => {}
             Ok(Claim::Seen(replay)) => return replay_response(&request.command_id, replay),
+            Err(error) => {
+                return Response::failed(
+                    &request.command_id,
+                    ServiceError::Store(error).into_error(),
+                );
+            }
+        }
+
+        match self.store.dispatch_command(&request.command_id, at_ms) {
+            Ok(true) => {}
+            Ok(false) => {
+                return replay_response(&request.command_id, nexo_proto::receipt::Replay::InFlight);
+            }
             Err(error) => {
                 return Response::failed(
                     &request.command_id,
@@ -140,7 +152,10 @@ impl Service {
             Method::PiSetSessionName => {
                 let thread_id = thread_of(&request.payload)?;
                 let name = str_field(&request.payload, "name")?;
-                self.ask_pi(&thread_id, json!({ "type": "set_session_name", "name": name }))?;
+                self.ask_pi(
+                    &thread_id,
+                    json!({ "type": "set_session_name", "name": name }),
+                )?;
                 Ok(json!({ "threadId": thread_id }))
             }
             Method::PiSetModel => {
@@ -197,11 +212,12 @@ impl Service {
             Method::WorkspaceAttachWorktree => self.workspace_attach_worktree(request),
             Method::ProjectsRegister => self.projects_register(request),
             Method::EnvironmentSetPiProgram => self.environment_set_pi_program(request),
-            Method::SubscribeShell | Method::SubscribeThread | Method::SubscribeCancel => Err(
-                ServiceError::Unsupported(
-                    "a subscription is set up as a frame on the socket, not as a request".to_owned(),
-                ),
-            ),
+            Method::SubscribeShell | Method::SubscribeThread | Method::SubscribeCancel => {
+                Err(ServiceError::Unsupported(
+                    "a subscription is set up as a frame on the socket, not as a request"
+                        .to_owned(),
+                ))
+            }
             other => Err(ServiceError::Unsupported(format!(
                 "{} is not carried out by this build",
                 other.as_str()
@@ -269,11 +285,9 @@ impl Service {
         let handle = self.runtime(thread_id)?;
 
         let at_ms = self.now();
-        let bodies = {
-            let mut projector = self.projector_lock();
-            projector.record_prompt(thread_id, text, Some(PromptIntent::TurnStart), at_ms)
-        };
-        self.append_local(thread_id, at_ms, command_id, bodies)?;
+        self.mutate(thread_id, at_ms, Some(command_id), None, |projector| {
+            Ok(projector.record_prompt(thread_id, text, Some(PromptIntent::TurnStart), at_ms))
+        })?;
 
         let answer = self.ask_handle(&handle, json!({ "type": "prompt", "message": text }))?;
         if answer.get("success").and_then(Value::as_bool) != Some(true) {
@@ -400,10 +414,9 @@ impl Service {
             } else {
                 "steer"
             };
-            if let Err(error) = self.ask_live_pi(
-                thread_id,
-                json!({ "type": kind, "message": &item.text }),
-            ) {
+            if let Err(error) =
+                self.ask_live_pi(thread_id, json!({ "type": kind, "message": &item.text }))
+            {
                 return Err(self.rewrite_failed(thread_id, resent, Some(item.text.clone()), error));
             }
             // Each accepted prompt has an echo coming, marked with the queue it went
@@ -439,15 +452,12 @@ impl Service {
         // A thread that has never had a queue has no row, which is an empty queue
         // at revision zero rather than a missing thread: replacing the queue of a
         // thread that has just been created is a normal thing to do.
-        let current = self
-            .store
-            .queue(&thread_id)?
-            .unwrap_or_else(|| Queue {
-                thread_id: thread_id.clone(),
-                steering: Vec::new(),
-                follow_up: Vec::new(),
-                through_seq: Seq::ZERO,
-            });
+        let current = self.store.queue(&thread_id)?.unwrap_or_else(|| Queue {
+            thread_id: thread_id.clone(),
+            steering: Vec::new(),
+            follow_up: Vec::new(),
+            through_seq: Seq::ZERO,
+        });
         if let Some(expected) = request.payload.get("expectedQueueRevision") {
             // A sequence number, so the protocol's own bound applies: a client
             // that misread a cursor must be refused, not compared against.
@@ -549,32 +559,48 @@ impl Service {
 
     fn threads_create(&self, request: &Request) -> Result<Value, ServiceError> {
         let title = str_field(&request.payload, "title")?;
-        let project_id = request
+        let requested_project = request
             .payload
             .get("projectId")
             .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or(DEFAULT_PROJECT_ID)
-            .to_owned();
+            .filter(|value| !value.trim().is_empty());
         let workspace = request
             .payload
             .get("workspace")
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
             .map(PathBuf::from);
+        let project_id = if let Some(path) = &workspace {
+            let canonical = path
+                .canonicalize()
+                .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+            if !canonical.is_dir() {
+                return Err(ServiceError::BadRequest(
+                    "workspace must be a directory".into(),
+                ));
+            }
+            let label = canonical.file_name().unwrap_or_default().to_string_lossy();
+            self.store
+                .resolve_project(&canonical.to_string_lossy(), &label, requested_project)?
+                .id
+        } else {
+            requested_project.unwrap_or(DEFAULT_PROJECT_ID).to_owned()
+        };
 
         let thread_id = format!("t{}", uuid::Uuid::new_v4());
         let at_ms = self.now();
-        let opened = {
-            let mut projector = self.projector_lock();
-            projector.open(&thread_id, &project_id, &title, at_ms)
-        };
-        let Some(body) = opened else {
-            return Err(ServiceError::BadRequest(
-                "a thread needs a title".to_owned(),
-            ));
-        };
-        self.append_local(&thread_id, at_ms, &request.command_id, vec![body])?;
+        self.mutate(
+            &thread_id,
+            at_ms,
+            Some(&request.command_id),
+            None,
+            |projector| {
+                projector
+                    .open(&thread_id, &project_id, &title, at_ms)
+                    .map(|body| vec![body])
+                    .ok_or_else(|| ServiceError::BadRequest("a thread needs a title".to_owned()))
+            },
+        )?;
 
         // A thread is only useful once it has a process. The order matters: the
         // row exists before the runtime starts, so records arriving from Pi land
@@ -615,11 +641,13 @@ impl Service {
             ));
         }
         let at_ms = self.now();
-        let bodies = {
-            let mut projector = self.projector_lock();
-            projector.rename(&thread_id, &title, at_ms)
-        };
-        self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+        self.mutate(
+            &thread_id,
+            at_ms,
+            Some(&request.command_id),
+            None,
+            |projector| Ok(projector.rename(&thread_id, &title, at_ms)),
+        )?;
 
         // Pi names its own session, so the title survives a session reload. A
         // thread with no live process simply has nothing to tell, which is not a
@@ -638,28 +666,28 @@ impl Service {
         Ok(json!({ "threadId": thread_id, "piNotified": notified }))
     }
 
-    fn threads_local(
-        &self,
-        request: &Request,
-        change: LocalChange,
-    ) -> Result<Value, ServiceError> {
+    fn threads_local(&self, request: &Request, change: LocalChange) -> Result<Value, ServiceError> {
         let thread_id = thread_of(&request.payload)?;
         let at_ms = self.now();
-        let bodies = {
-            let mut projector = self.projector_lock();
-            // A thread the projector has never heard of is a thread the daemon
-            // does not have: answering "ok" would let a client believe its pin or
-            // settle took, and the sidebar would disagree on the next read.
-            if projector.thread(&thread_id).is_none() {
-                return Err(ServiceError::NotFound(format!("no thread {thread_id}")));
-            }
-            match change {
-                LocalChange::Settle => projector.settle(&thread_id, at_ms),
-                LocalChange::Unsettle => projector.unsettle(&thread_id, at_ms),
-                LocalChange::Pin => projector.toggle_pin(&thread_id, at_ms),
-            }
-        };
-        self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+        self.mutate(
+            &thread_id,
+            at_ms,
+            Some(&request.command_id),
+            None,
+            |projector| {
+                // A thread the projector has never heard of is a thread the daemon
+                // does not have: answering "ok" would let a client believe its pin or
+                // settle took, and the sidebar would disagree on the next read.
+                if projector.thread(&thread_id).is_none() {
+                    return Err(ServiceError::NotFound(format!("no thread {thread_id}")));
+                }
+                Ok(match change {
+                    LocalChange::Settle => projector.settle(&thread_id, at_ms),
+                    LocalChange::Unsettle => projector.unsettle(&thread_id, at_ms),
+                    LocalChange::Pin => projector.toggle_pin(&thread_id, at_ms),
+                })
+            },
+        )?;
         Ok(json!({ "threadId": thread_id }))
     }
 
@@ -697,20 +725,25 @@ impl Service {
         // two leaves a thread that points at the worktree rather than one that
         // silently runs in the original checkout.
         let at_ms = self.now();
-        let bodies = {
-            let mut projector = self.projector_lock();
-            projector.set_workspace(
-                &thread_id,
-                Some(branch.clone()),
-                Some(worktree_path.clone()),
-                at_ms,
-            )
-        };
-        self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+        self.mutate(
+            &thread_id,
+            at_ms,
+            Some(&request.command_id),
+            None,
+            |projector| {
+                Ok(projector.set_workspace(
+                    &thread_id,
+                    Some(branch.clone()),
+                    Some(worktree_path.clone()),
+                    at_ms,
+                ))
+            },
+        )?;
 
-        let shell = self.store.thread(&thread_id)?.ok_or_else(|| {
-            ServiceError::NotFound(format!("no thread {thread_id}"))
-        })?;
+        let shell = self
+            .store
+            .thread(&thread_id)?
+            .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
         self.open_runtime(
             &thread_id,
             std::path::Path::new(&worktree_path),
@@ -767,9 +800,7 @@ impl Service {
             .store
             .threads()?
             .into_iter()
-            .find(|row| {
-                row.id != thread_id && row.worktree_path.as_deref() == Some(path.as_str())
-            })
+            .find(|row| row.id != thread_id && row.worktree_path.as_deref() == Some(path.as_str()))
             .map(|row| row.id);
         if let Some(other) = other {
             let mut error = Error::new(
@@ -792,11 +823,13 @@ impl Service {
         }
 
         let at_ms = self.now();
-        let bodies = {
-            let mut projector = self.projector_lock();
-            projector.set_workspace(&thread_id, None, None, at_ms)
-        };
-        self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+        self.mutate(
+            &thread_id,
+            at_ms,
+            Some(&request.command_id),
+            None,
+            |projector| Ok(projector.set_workspace(&thread_id, None, None, at_ms)),
+        )?;
         Ok(json!({ "threadId": thread_id, "removedPath": path }))
     }
 
@@ -847,9 +880,7 @@ impl Service {
             .into_iter()
             .flatten()
             .filter_map(|row| row.get("path").and_then(Value::as_str))
-            .any(|row| {
-                std::fs::canonicalize(row).unwrap_or_else(|_| PathBuf::from(row)) == wanted
-            });
+            .any(|row| std::fs::canonicalize(row).unwrap_or_else(|_| PathBuf::from(row)) == wanted);
         if !listed {
             return Err(ServiceError::BadRequest(format!(
                 "{path} is not a checkout of {repo}"
@@ -867,11 +898,15 @@ impl Service {
         // a thread that points at the checkout the user asked for rather than one
         // whose process is somewhere its row does not mention.
         let at_ms = self.now();
-        let bodies = {
-            let mut projector = self.projector_lock();
-            projector.set_workspace(&thread_id, branch.clone(), Some(path.clone()), at_ms)
-        };
-        self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+        self.mutate(
+            &thread_id,
+            at_ms,
+            Some(&request.command_id),
+            None,
+            |projector| {
+                Ok(projector.set_workspace(&thread_id, branch.clone(), Some(path.clone()), at_ms))
+            },
+        )?;
 
         // `ensure` retires a process rooted in another checkout, so this both
         // starts the right one and stops the one that no longer matches the row.
@@ -918,21 +953,18 @@ impl Service {
                     .map(|name| name.to_string_lossy().into_owned())
             })
             .unwrap_or_else(|| DEFAULT_PROJECT_ID.to_owned());
-        let project_id = request
-            .payload
-            .get("projectId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| label.clone());
-
-        let project = Project {
-            id: project_id,
-            path: path.to_string_lossy().into_owned(),
-            label,
-        };
-        self.store.register_project(&project)?;
+        let canonical = path
+            .canonicalize()
+            .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+        let project = self.store.resolve_project(
+            &canonical.to_string_lossy(),
+            &label,
+            request
+                .payload
+                .get("projectId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty()),
+        )?;
         Ok(serde_json::to_value(project).expect("a project is JSON"))
     }
 
@@ -978,15 +1010,26 @@ impl Service {
 
     fn query(&self, request: &Request) -> Result<Value, ServiceError> {
         match request.method {
+            Method::CommandsGet => {
+                let id = str_field(&request.payload, "commandId")?;
+                Ok(serde_json::to_value(self.store.receipt(&id)?).expect("a receipt is JSON"))
+            }
             Method::ThreadsList => {
-                let page = self.store.thread_page(page_request(&request.payload))?;
+                let page = self.store.thread_page_in_project(
+                    page_request(&request.payload),
+                    request
+                        .payload
+                        .get("projectId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                )?;
                 Ok(serde_json::to_value(page).expect("a page is JSON"))
             }
             Method::ThreadsMessages => {
                 let thread_id = thread_of(&request.payload)?;
-                let page =
-                    self.store
-                        .transcript_page(&thread_id, page_request(&request.payload))?;
+                let page = self
+                    .store
+                    .transcript_page(&thread_id, page_request(&request.payload))?;
                 Ok(serde_json::to_value(page).expect("a page is JSON"))
             }
             Method::PiGetMessages => {
@@ -1148,38 +1191,25 @@ impl Service {
         self.require_live_runtime(&thread_id)?.write(answer)?;
 
         let at_ms = self.now();
-        let bodies = self
-            .projector_lock()
-            .answer_dialog(&thread_id, &dialog_id, at_ms)
-            .ok_or_else(|| {
-                ServiceError::Refused(Error::new(
-                    ErrorCode::Conflict,
-                    "that question was answered while this request was in flight".to_owned(),
-                    Retry::Never,
-                ))
-            })?;
-        self.append_local(&thread_id, at_ms, &request.command_id, bodies)?;
+        self.mutate(
+            &thread_id,
+            at_ms,
+            Some(&request.command_id),
+            None,
+            |projector| {
+                projector
+                    .answer_dialog(&thread_id, &dialog_id, at_ms)
+                    .ok_or_else(|| {
+                        ServiceError::Refused(Error::new(
+                            ErrorCode::Conflict,
+                            "that question was answered while this request was in flight"
+                                .to_owned(),
+                            Retry::Never,
+                        ))
+                    })
+            },
+        )?;
         Ok(json!({ "threadId": thread_id, "dialogId": dialog_id }))
-    }
-
-    /// Writes what the projector produced, tagged with the command that caused it.
-    fn append_local(
-        &self,
-        thread_id: &str,
-        at_ms: i64,
-        command_id: &str,
-        bodies: Vec<EventBody>,
-    ) -> Result<(), ServiceError> {
-        if bodies.is_empty() {
-            return Ok(());
-        }
-        let counters = self.projector_lock().counters(thread_id);
-        let mut append = nexo_store::Append::new(thread_id, at_ms, bodies).commanded(command_id);
-        if let Some(counters) = counters {
-            append = append.with_counters(counters);
-        }
-        self.store.append(append)?;
-        Ok(())
     }
 
     /// The queue as the projector currently mirrors it.
@@ -1276,8 +1306,14 @@ fn boolean_field(payload: &Value, key: &str) -> Option<bool> {
 
 fn page_request(payload: &Value) -> PageRequest {
     PageRequest {
-        cursor: payload.get("cursor").and_then(Value::as_str).map(str::to_owned),
-        limit: payload.get("limit").and_then(Value::as_u64).and_then(|value| u32::try_from(value).ok()),
+        cursor: payload
+            .get("cursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        limit: payload
+            .get("limit")
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok()),
         max_bytes: payload
             .get("maxBytes")
             .and_then(Value::as_u64)
@@ -1325,12 +1361,8 @@ fn replay_response(command_id: &str, replay: Replay) -> Response {
         ),
         Replay::OutcomeUnknown => Response::failed(
             command_id,
-            Error::new(
-                ErrorCode::Conflict,
-                "the daemon cannot say whether the earlier attempt reached Pi; re-read the \
-                 thread and send a new command id",
-                Retry::NewCommand,
-            ),
+            Error::outcome_unknown("the earlier attempt")
+                .with_details(json!({ "commandId": command_id })),
         ),
     }
 }

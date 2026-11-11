@@ -23,6 +23,7 @@ import { Overlay, signal, Text, View } from "nsh";
 import type { ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import type { PiProgram } from "./protocol";
+import type { StartupProblem } from "./startupProblem";
 
 /** A popover the width of the sidebar it opens from, so a long path stays readable. */
 const PANEL_WIDTH = 350;
@@ -93,6 +94,12 @@ export function notePiRefusal(message: string | null): void {
 export type SettingsPanelProps = {
   /** The sidebar's settings control, which the panel is placed against. */
   anchor: ViewRef | null;
+  /** Getters read live connection state from this overlay's reactive root. */
+  connection: () => string;
+  startupProblem: () => StartupProblem | null;
+  canRetry: () => boolean;
+  onRetry: () => void;
+  onCopyDetails: () => void;
   onSave: () => void;
   onClear: () => void;
   onClose: () => void;
@@ -119,8 +126,8 @@ export function SettingsPanel(props: SettingsPanelProps) {
   // already know, and a clear only when there is a setting to clear. Both are read
   // off the daemon's answer rather than remembered, so the buttons cannot drift into
   // offering an action that was already taken.
-  const canSave = () => !saving() && draft().trim() !== configured();
-  const canClear = () => !saving() && configured() !== "";
+  const canSave = () => program() !== null && !saving() && draft().trim() !== configured();
+  const canClear = () => program() !== null && !saving() && configured() !== "";
   // The row's wording follows the answer: a daemon that named a program says what it
   // starts, one that could not says what it would start, which is the difference
   // between "this is running" and "this is what you would get".
@@ -170,6 +177,23 @@ export function SettingsPanel(props: SettingsPanelProps) {
       </View>
       <View style={{ height: 1, backgroundColor: BORDER }} />
 
+      <If when={props.connection() !== "ready"}>
+        <View testID="settings-unavailable" style={{ padding: 12, gap: 10 }}>
+          <Text style={{ color: FOREGROUND, fontSize: 14 }}>
+            {props.startupProblem()?.title ?? (props.connection() === "starting" ? "Connecting to Nexo…" : "Nexo service unavailable")}
+          </Text>
+          <Text style={{ color: DANGER, fontSize: 12, lineHeight: 17 }}>
+            {props.startupProblem()?.message ?? "Pi settings will be available when the Nexo service connects."}
+          </Text>
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <PanelButton testID="settings-retry" label="Retry connection" primary
+              enabled={props.canRetry()} onPress={props.onRetry} />
+            <PanelButton testID="settings-copy-details" label="Copy details"
+              enabled={props.startupProblem() !== null} onPress={props.onCopyDetails} />
+          </View>
+        </View>
+      </If>
+      <If when={props.connection() === "ready"}>
       <View style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 14, gap: 8 }}>
         <Text style={{ color: FOREGROUND, fontSize: 14 }}>Pi program</Text>
         <Text style={{ color: MUTED_TEXT, fontSize: 12, lineHeight: 17 }}>
@@ -235,6 +259,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
         </If>
         <StatusRow label="PATH from" value={pathFrom()} muted />
       </View>
+      </If>
     </Overlay>
   );
 }

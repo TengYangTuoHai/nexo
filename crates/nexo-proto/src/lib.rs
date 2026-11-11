@@ -23,10 +23,10 @@
 //!   guessing would render a thread that does not exist.
 
 /// The protocol version this crate describes.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 /// The oldest protocol the daemon still serves. A client outside this range is
 /// refused with a version frame rather than a broken stream.
-pub const MIN_SUPPORTED_PROTOCOL: u32 = 1;
+pub const MIN_SUPPORTED_PROTOCOL: u32 = 2;
 
 /// The largest integer JSON carries without loss: `2^53 - 1`, the biggest safe
 /// integer in JavaScript. Every sequence number must stay at or below it.
@@ -44,8 +44,8 @@ pub const MAX_PAGE_BYTES: usize = 6 * 1024 * 1024;
 /// How many entities one page carries at most.
 pub const MAX_PAGE_ITEMS: usize = 200;
 
-/// How far a resume may reach behind a client's cursor before the daemon gives up
-/// on replaying and sends a fresh snapshot instead.
+/// Maximum relevant events scanned for a scoped resume. Gaps caused by other
+/// subscriptions do not count; over-budget recovery becomes a fresh snapshot.
 pub const RESUME_MAX_GAP: u64 = 1_000;
 
 /// The byte budget for one resume replay, for the same reason.
@@ -86,9 +86,9 @@ pub const AUTO_SETTLE_AFTER_DAYS: i64 = 3;
 
 pub mod entities;
 pub mod envelope;
-pub mod export;
 pub mod error;
 pub mod events;
+pub mod export;
 pub mod fixtures;
 pub mod methods;
 pub mod pages;

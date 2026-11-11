@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 7;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -54,9 +54,11 @@ fn current_version(connection: &Connection) -> Result<i64, StoreError> {
         return Ok(0);
     }
     Ok(connection
-        .query_row("SELECT value FROM metadata WHERE key = 'schema_version'", [], |row| {
-            row.get::<_, String>(0)
-        })
+        .query_row(
+            "SELECT value FROM metadata WHERE key = 'schema_version'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
         .optional()?
         .map(|value| value.parse::<i64>().unwrap_or(-1))
         .unwrap_or(0))
@@ -76,9 +78,11 @@ fn set_version(connection: &Connection, version: i64) -> Result<(), StoreError> 
 /// reason rather than a mystery.
 pub fn ensure_store_id(connection: &Connection) -> Result<String, StoreError> {
     let existing: Option<String> = connection
-        .query_row("SELECT value FROM metadata WHERE key = 'store_id'", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT value FROM metadata WHERE key = 'store_id'",
+            [],
+            |row| row.get(0),
+        )
         .optional()?;
     if let Some(existing) = existing {
         return Ok(existing);
@@ -117,6 +121,13 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
         // existed already is.
         4 => connection
             .execute_batch(SCHEMA_V4)
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        5 => connection
+            .execute_batch(SCHEMA_V5)
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        6 => connection.execute_batch("UPDATE command_receipts SET state = 'dispatching' WHERE state = 'dispatched'")
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        7 => connection.execute_batch("CREATE INDEX projects_path ON projects(path); DROP INDEX threads_order; CREATE INDEX threads_order ON threads(COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id DESC)")
             .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(
             "no migration is defined for schema {other}"
@@ -323,6 +334,20 @@ const SCHEMA_V4: &str = r#"
 ALTER TABLE messages ADD COLUMN streaming INTEGER NOT NULL DEFAULT 0;
 "#;
 
+// A consumed record can change only private projection state (for example,
+// suppressing a prompt echo). It still needs durable deduplication even when no
+// public event is produced. Existing claims retain their event association.
+const SCHEMA_V5: &str = r#"
+CREATE TABLE source_records_v5 (
+    epoch TEXT NOT NULL,
+    epoch_seq INTEGER NOT NULL,
+    seq INTEGER REFERENCES events(seq) ON DELETE CASCADE,
+    PRIMARY KEY (epoch, epoch_seq)
+) WITHOUT ROWID;
+INSERT INTO source_records_v5 SELECT epoch, epoch_seq, seq FROM source_records;
+DROP TABLE source_records;
+ALTER TABLE source_records_v5 RENAME TO source_records;
+"#;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,7 +361,10 @@ mod tests {
         let connection = memory();
         migrate(&connection).expect("first migration");
         migrate(&connection).expect("second migration");
-        assert_eq!(current_version(&connection).expect("version"), SCHEMA_VERSION);
+        assert_eq!(
+            current_version(&connection).expect("version"),
+            SCHEMA_VERSION
+        );
     }
 
     #[test]
@@ -369,10 +397,15 @@ mod tests {
             .expect("seed a thread");
 
         migrate(&connection).expect("v1 to v2");
-        assert_eq!(current_version(&connection).expect("version"), SCHEMA_VERSION);
+        assert_eq!(
+            current_version(&connection).expect("version"),
+            SCHEMA_VERSION
+        );
 
         let title: String = connection
-            .query_row("SELECT title FROM threads WHERE id = 't-1'", [], |row| row.get(0))
+            .query_row("SELECT title FROM threads WHERE id = 't-1'", [], |row| {
+                row.get(0)
+            })
             .expect("the thread is still there");
         assert_eq!(title, "keep me");
         // The new table is there and empty, ready for the next stage change.
@@ -408,7 +441,10 @@ mod tests {
             .expect("seed a runtime");
 
         migrate(&connection).expect("v2 to v3");
-        assert_eq!(current_version(&connection).expect("version"), SCHEMA_VERSION);
+        assert_eq!(
+            current_version(&connection).expect("version"),
+            SCHEMA_VERSION
+        );
 
         let state: String = connection
             .query_row(
@@ -447,7 +483,10 @@ mod tests {
             .expect("seed a message");
 
         migrate(&connection).expect("v3 to v4");
-        assert_eq!(current_version(&connection).expect("version"), SCHEMA_VERSION);
+        assert_eq!(
+            current_version(&connection).expect("version"),
+            SCHEMA_VERSION
+        );
 
         let row: (String, i64) = connection
             .query_row(
@@ -457,7 +496,10 @@ mod tests {
             )
             .expect("the message is still there");
         assert_eq!(row.0, "\"a reply\"");
-        assert_eq!(row.1, 0, "a row written before the column existed is finished");
+        assert_eq!(
+            row.1, 0,
+            "a row written before the column existed is finished"
+        );
     }
 
     #[test]
@@ -491,7 +533,9 @@ mod tests {
         assert!(matches!(error, StoreError::Migration(_)), "{error}");
         assert_eq!(current_version(&connection).expect("version"), 0);
         let note: String = connection
-            .query_row("SELECT note FROM threads WHERE id = 't-1'", [], |row| row.get(0))
+            .query_row("SELECT note FROM threads WHERE id = 't-1'", [], |row| {
+                row.get(0)
+            })
             .expect("the row is still there");
         assert_eq!(note, "keep me");
         drop(connection);

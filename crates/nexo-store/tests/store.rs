@@ -90,9 +90,13 @@ fn shell(at_ms: i64) -> ThreadShell {
 
 fn open_thread(store: &Store, at_ms: i64) {
     let appended = store
-        .append(Append::new(THREAD, at_ms, vec![EventBody::ThreadUpsert {
-            thread: Box::new(shell(at_ms)),
-        }]))
+        .append(Append::new(
+            THREAD,
+            at_ms,
+            vec![EventBody::ThreadUpsert {
+                thread: Box::new(shell(at_ms)),
+            }],
+        ))
         .expect("open the thread");
     assert_eq!(appended.events.len(), 1);
 }
@@ -136,8 +140,151 @@ fn page(limit: u32) -> PageRequest {
     }
 }
 
+#[test]
+fn an_invisible_source_record_is_still_consumed_exactly_once() {
+    let dir = TempDir::new("invisible-source");
+    let store = dir.open();
+    open_thread(&store, START);
+    let first = store
+        .append(Append::new(THREAD, START, vec![]).from_pi("epoch", 1))
+        .unwrap();
+    assert!(!first.duplicate);
+    assert_eq!(store.newest_seq().unwrap().get(), 1);
+    let duplicate = store
+        .append(
+            Append::new(
+                THREAD,
+                START,
+                vec![EventBody::MessageUpsert {
+                    message: message("wrong", "must not appear", START),
+                }],
+            )
+            .from_pi("epoch", 1),
+        )
+        .unwrap();
+    assert!(duplicate.duplicate);
+    assert_eq!(
+        store
+            .transcript_page(THREAD, page(10))
+            .unwrap()
+            .total_messages,
+        0
+    );
+}
+
+#[test]
+fn equal_timestamp_pages_visit_every_thread_and_targeted_snapshot_ignores_the_first_page() {
+    let dir = TempDir::new("equal-time-pages");
+    let store = dir.open();
+    for index in 0..205 {
+        let mut row = shell(START);
+        row.id = format!("t-{index:03}");
+        store
+            .append(Append::new(
+                row.id.clone(),
+                START,
+                vec![EventBody::ThreadUpsert {
+                    thread: Box::new(row),
+                }],
+            ))
+            .unwrap();
+    }
+    let first = store.thread_page(page(200)).unwrap();
+    let second = store
+        .thread_page(PageRequest {
+            cursor: first.next_cursor,
+            ..page(200)
+        })
+        .unwrap();
+    let mut ids: Vec<_> = first
+        .items
+        .iter()
+        .chain(second.items.iter())
+        .map(|row| &row.id)
+        .collect();
+    assert_eq!(ids.len(), 205);
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 205);
+    let view = store
+        .initialize(nexo_proto::subscribe::Subscribe {
+            subscription_id: "target".into(),
+            store_id: None,
+            cursor: None,
+            scope: Scope::Thread {
+                thread_id: "t-000".into(),
+            },
+        })
+        .unwrap();
+    let nexo_store::InitialView::Snapshot(snapshot) = view else {
+        panic!("first subscription needs a snapshot")
+    };
+    assert_eq!(snapshot.threads.items.len(), 1);
+    assert_eq!(snapshot.threads.items[0].id, "t-000");
+}
+
+#[test]
+fn resume_returns_final_deletion_and_ignores_other_threads_sequence_gaps() {
+    let dir = TempDir::new("scoped-resume");
+    let store = dir.open();
+    open_thread(&store, START);
+    let cursor = store.newest_seq().unwrap();
+    let mut other = shell(START);
+    other.id = "other".into();
+    let mut bodies = Vec::new();
+    for _ in 0..1_010 {
+        bodies.push(EventBody::ThreadUpsert {
+            thread: Box::new(other.clone()),
+        });
+    }
+    store.append(Append::new("other", START, bodies)).unwrap();
+    store
+        .append(Append::new(
+            THREAD,
+            START,
+            vec![
+                EventBody::MessageUpsert {
+                    message: message("removed", "draft", START),
+                },
+                EventBody::MessageRemove {
+                    message_id: "removed".into(),
+                },
+            ],
+        ))
+        .unwrap();
+    let subscription = nexo_proto::subscribe::Subscribe {
+        subscription_id: "generation-1".into(),
+        store_id: Some(store.store_id()),
+        cursor: Some(cursor),
+        scope: Scope::Thread {
+            thread_id: THREAD.into(),
+        },
+    };
+    let nexo_store::InitialView::Replay(replay) = store.initialize(subscription.clone()).unwrap()
+    else {
+        panic!("unrelated traffic must not exhaust this subscription's budget")
+    };
+    assert_eq!(replay.events.len(), 1);
+    assert!(matches!(
+        replay.events[0].body,
+        EventBody::MessageRemove { .. }
+    ));
+    assert_eq!(replay.from_seq, cursor);
+    assert_eq!(replay.through_seq, store.newest_seq().unwrap());
+    let nexo_store::InitialView::Replay(empty) = store
+        .initialize(nexo_proto::subscribe::Subscribe {
+            cursor: Some(replay.through_seq),
+            ..subscription
+        })
+        .unwrap()
+    else {
+        panic!("an unchanged baseline needs an empty replay")
+    };
+    assert!(empty.events.is_empty());
+}
+
 /* ------------------------------------------------------------ the log and the
-   projections move together ---- */
+projections move together ---- */
 
 #[test]
 fn an_append_writes_the_log_and_the_projection_in_one_step() {
@@ -170,7 +317,11 @@ fn an_append_writes_the_log_and_the_projection_in_one_step() {
         .expect("append");
 
     assert_eq!(
-        appended.events.iter().map(|event| event.seq.get()).collect::<Vec<u64>>(),
+        appended
+            .events
+            .iter()
+            .map(|event| event.seq.get())
+            .collect::<Vec<u64>>(),
         vec![2, 3],
         "the log numbers what it wrote"
     );
@@ -181,7 +332,11 @@ fn an_append_writes_the_log_and_the_projection_in_one_step() {
     let row = &rows.items[0];
     assert_eq!(row.latest_message.as_ref().expect("preview").id, "m-1");
     assert_eq!(row.message_count, 1);
-    assert_eq!(row.through_seq.get(), 3, "the row names the position it was written at");
+    assert_eq!(
+        row.through_seq.get(),
+        3,
+        "the row names the position it was written at"
+    );
 
     let transcript = store.transcript_page(THREAD, page(10)).expect("transcript");
     assert_eq!(transcript.messages.len(), 1);
@@ -253,7 +408,7 @@ fn a_new_process_generation_restarts_pi_counter_without_colliding() {
 }
 
 /* ------------------------------------------------------------ failure and
-   publication ---- */
+publication ---- */
 
 #[test]
 fn an_append_that_fails_leaves_nothing_behind() {
@@ -277,12 +432,13 @@ fn an_append_that_fails_leaves_nothing_behind() {
             }],
         ))
         .expect_err("a row for a thread that was never opened");
-    assert!(
-        matches!(error, nexo_store::StoreError::Sql(_)),
-        "{error}"
-    );
+    assert!(matches!(error, nexo_store::StoreError::Sql(_)), "{error}");
 
-    assert_eq!(store.newest_seq().expect("newest").get(), 0, "the log did not move");
+    assert_eq!(
+        store.newest_seq().expect("newest").get(),
+        0,
+        "the log did not move"
+    );
     assert!(store.message("m-1").expect("read").is_none());
     let (events, truncated) = store
         .events_after(&Scope::Shell { project_id: None }, Seq::ZERO, 10, 1_000_000)
@@ -321,11 +477,14 @@ fn a_batch_is_all_visible_or_none_of_it() {
     assert!(matches!(error, nexo_store::StoreError::Sql(_)));
 
     assert_eq!(store.newest_seq().expect("newest").get(), 1);
-    assert!(store.message("m-1").expect("read").is_none(), "the first batch went back with the second");
+    assert!(
+        store.message("m-1").expect("read").is_none(),
+        "the first batch went back with the second"
+    );
 }
 
 /* ------------------------------------------------------------ reopening the
-   store ---- */
+store ---- */
 
 #[test]
 fn a_row_still_being_written_survives_a_reopen_that_way() {
@@ -402,14 +561,15 @@ fn a_reopened_store_continues_where_it_left_off() {
         ))
         .expect("append");
     let store_id = first.store_id();
-    let row = first
-        .thread(THREAD)
-        .expect("read")
-        .expect("the thread row");
+    let row = first.thread(THREAD).expect("read").expect("the thread row");
     drop(first);
 
     let second = dir.open();
-    assert_eq!(second.store_id(), store_id, "the store still recognises itself");
+    assert_eq!(
+        second.store_id(),
+        store_id,
+        "the store still recognises itself"
+    );
     assert_eq!(second.newest_seq().expect("newest").get(), 2);
     let reopened = second
         .thread(THREAD)
@@ -449,7 +609,11 @@ fn history_is_stored_whole_even_though_a_page_is_a_window() {
                 THREAD,
                 START + index,
                 vec![EventBody::MessageUpsert {
-                    message: message(&format!("m-{index}"), &format!("row {index}"), START + index),
+                    message: message(
+                        &format!("m-{index}"),
+                        &format!("row {index}"),
+                        START + index,
+                    ),
                 }],
             ))
             .expect("append");
@@ -458,7 +622,10 @@ fn history_is_stored_whole_even_though_a_page_is_a_window() {
     let transcript = store
         .transcript_page(THREAD, page(nexo_proto::MAX_PAGE_ITEMS as u32))
         .expect("transcript");
-    assert_eq!(transcript.total_messages, 300, "nothing was truncated on the way in");
+    assert_eq!(
+        transcript.total_messages, 300,
+        "nothing was truncated on the way in"
+    );
     assert_eq!(
         transcript.messages.len(),
         nexo_proto::MAX_PAGE_ITEMS,
@@ -474,7 +641,10 @@ fn a_page_of_rows_walks_the_index_it_was_given() {
     let dir = TempDir::new("plan-threads");
     let store = dir.open();
     open_thread(&store, START);
-    let plan = plan(dir.path(), "SELECT id FROM threads ORDER BY COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id LIMIT 5");
+    let plan = plan(
+        dir.path(),
+        "SELECT id FROM threads ORDER BY COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id LIMIT 5",
+    );
     assert!(
         plan.contains("threads_order"),
         "the sidebar page must not sort every row: {plan}"
@@ -496,7 +666,10 @@ fn a_page_of_transcript_walks_the_index_it_was_given() {
             }],
         ))
         .expect("append");
-    let plan = plan(dir.path(), "SELECT id FROM messages WHERE thread_id = 't-1' AND rowid > 0 ORDER BY rowid LIMIT 5");
+    let plan = plan(
+        dir.path(),
+        "SELECT id FROM messages WHERE thread_id = 't-1' AND rowid > 0 ORDER BY rowid LIMIT 5",
+    );
     assert!(
         plan.contains("messages_thread"),
         "the transcript page must not scan the table: {plan}"
@@ -514,7 +687,11 @@ fn pages_continue_from_where_the_last_one_stopped() {
                 THREAD,
                 START + index,
                 vec![EventBody::MessageUpsert {
-                    message: message(&format!("m-{index}"), &format!("row {index}"), START + index),
+                    message: message(
+                        &format!("m-{index}"),
+                        &format!("row {index}"),
+                        START + index,
+                    ),
                 }],
             ))
             .expect("append");
@@ -542,7 +719,7 @@ fn pages_continue_from_where_the_last_one_stopped() {
         .collect();
     assert_eq!(
         ids,
-        vec!["m-0", "m-1", "m-2", "m-3", "m-4", "m-5", "m-6", "m-7"],
+        vec!["m-6", "m-7", "m-8", "m-9", "m-2", "m-3", "m-4", "m-5"],
         "no row is missed or repeated at a page boundary"
     );
 }
@@ -559,7 +736,11 @@ fn a_byte_bound_stops_a_page_and_says_so() {
                 THREAD,
                 START + index,
                 vec![EventBody::MessageUpsert {
-                    message: message(&format!("m-{index}"), &format!("{index} {filler}"), START + index),
+                    message: message(
+                        &format!("m-{index}"),
+                        &format!("{index} {filler}"),
+                        START + index,
+                    ),
                 }],
             ))
             .expect("append");
@@ -632,7 +813,7 @@ fn a_transcript_page_carries_the_calls_its_messages_asked_for() {
 }
 
 /* ------------------------------------------------------------- snapshot and
-   replay ---- */
+replay ---- */
 
 #[test]
 fn a_snapshot_names_one_position_for_everything_in_it() {
@@ -675,7 +856,12 @@ fn a_snapshot_names_one_position_for_everything_in_it() {
         .expect("append");
 
     let snapshot = store
-        .snapshot("sub-1", &Scope::Thread { thread_id: THREAD.to_owned() })
+        .snapshot(
+            "sub-1",
+            &Scope::Thread {
+                thread_id: THREAD.to_owned(),
+            },
+        )
         .expect("snapshot");
     let newest = store.newest_seq().expect("newest");
     assert_eq!(snapshot.through_seq, newest);
@@ -686,7 +872,10 @@ fn a_snapshot_names_one_position_for_everything_in_it() {
         "one read view, one position"
     );
     assert_eq!(snapshot.queue.expect("queue").steering.len(), 1);
-    assert_eq!(snapshot.runtime.expect("runtime").state, RuntimeState::Running);
+    assert_eq!(
+        snapshot.runtime.expect("runtime").state,
+        RuntimeState::Running
+    );
     assert_eq!(snapshot.store_id, store.store_id());
 }
 
@@ -701,7 +890,11 @@ fn replay_hands_back_exactly_what_came_after_the_cursor() {
                 THREAD,
                 START + index,
                 vec![EventBody::MessageUpsert {
-                    message: message(&format!("m-{index}"), &format!("row {index}"), START + index),
+                    message: message(
+                        &format!("m-{index}"),
+                        &format!("row {index}"),
+                        START + index,
+                    ),
                 }],
             ))
             .expect("append");
@@ -709,7 +902,9 @@ fn replay_hands_back_exactly_what_came_after_the_cursor() {
 
     let (events, truncated) = store
         .events_after(
-            &Scope::Thread { thread_id: THREAD.to_owned() },
+            &Scope::Thread {
+                thread_id: THREAD.to_owned(),
+            },
             Seq::new(3).expect("cursor"),
             10,
             1_000_000,
@@ -717,7 +912,10 @@ fn replay_hands_back_exactly_what_came_after_the_cursor() {
         .expect("replay");
     assert!(!truncated);
     assert_eq!(
-        events.iter().map(|event| event.seq.get()).collect::<Vec<u64>>(),
+        events
+            .iter()
+            .map(|event| event.seq.get())
+            .collect::<Vec<u64>>(),
         vec![4, 5, 6],
         "the cursor names the last event the client holds, not the first to send"
     );
@@ -735,7 +933,11 @@ fn a_replay_cut_by_a_bound_says_so() {
                 THREAD,
                 START + index,
                 vec![EventBody::MessageUpsert {
-                    message: message(&format!("m-{index}"), &format!("row {index}"), START + index),
+                    message: message(
+                        &format!("m-{index}"),
+                        &format!("row {index}"),
+                        START + index,
+                    ),
                 }],
             ))
             .expect("append");
@@ -767,7 +969,13 @@ fn a_delta_describes_the_entities_as_they_stood_at_the_named_position() {
     }
 
     let delta = store
-        .delta(THREAD, Seq::new(1).expect("from"), Seq::new(3).expect("through"), 64, 1_000_000)
+        .delta(
+            THREAD,
+            Seq::new(1).expect("from"),
+            Seq::new(3).expect("through"),
+            64,
+            1_000_000,
+        )
         .expect("delta");
     assert!(!delta.truncated);
     assert_eq!(delta.upserts.len(), 1);
@@ -815,7 +1023,13 @@ fn a_row_that_went_away_comes_back_as_a_removal() {
         .expect("append");
 
     let delta = store
-        .delta(THREAD, Seq::new(1).expect("from"), store.newest_seq().expect("new"), 64, 1_000_000)
+        .delta(
+            THREAD,
+            Seq::new(1).expect("from"),
+            store.newest_seq().expect("new"),
+            64,
+            1_000_000,
+        )
         .expect("delta");
     assert_eq!(delta.removes, vec!["m-1"]);
     assert!(store.message("m-1").expect("read").is_none());
@@ -840,20 +1054,30 @@ fn a_delta_cut_by_a_bound_is_not_applied() {
                 THREAD,
                 START + index,
                 vec![EventBody::MessageUpsert {
-                    message: message(&format!("m-{index}"), &format!("row {index}"), START + index),
+                    message: message(
+                        &format!("m-{index}"),
+                        &format!("row {index}"),
+                        START + index,
+                    ),
                 }],
             ))
             .expect("append");
     }
     let delta = store
-        .delta(THREAD, Seq::ZERO, store.newest_seq().expect("new"), 3, 1_000_000)
+        .delta(
+            THREAD,
+            Seq::ZERO,
+            store.newest_seq().expect("new"),
+            3,
+            1_000_000,
+        )
         .expect("delta");
     assert!(delta.truncated);
     assert_eq!(delta.upserts.len(), 3);
 }
 
 /* ------------------------------------------------------------- command
-   receipts ---- */
+receipts ---- */
 
 #[test]
 fn an_action_is_recorded_before_it_runs_so_a_retry_does_not_run_it_twice() {
@@ -866,6 +1090,8 @@ fn an_action_is_recorded_before_it_runs_so_a_retry_does_not_run_it_twice() {
         .claim_command("cmd-1", "pi.send", Some(THREAD), &payload, START)
         .expect("claim");
     assert!(matches!(claimed, Claim::Claimed(_)));
+
+    assert!(store.dispatch_command("cmd-1", START).unwrap());
 
     // In flight: the client waits rather than sending it again.
     let again = store
@@ -901,12 +1127,69 @@ fn the_same_id_with_different_content_is_a_conflict() {
     let store = dir.open();
     open_thread(&store, START);
     store
-        .claim_command("cmd-1", "pi.send", Some(THREAD), &json!({"text": "one"}), START)
+        .claim_command(
+            "cmd-1",
+            "pi.send",
+            Some(THREAD),
+            &json!({"text": "one"}),
+            START,
+        )
         .expect("claim");
     let again = store
-        .claim_command("cmd-1", "pi.send", Some(THREAD), &json!({"text": "two"}), START + 1)
+        .claim_command(
+            "cmd-1",
+            "pi.send",
+            Some(THREAD),
+            &json!({"text": "two"}),
+            START + 1,
+        )
         .expect("claim");
     assert_eq!(again, Claim::Seen(Replay::Conflict));
+}
+
+#[test]
+fn the_same_id_and_payload_with_a_different_method_is_a_conflict() {
+    let dir = TempDir::new("method-conflict");
+    let store = dir.open();
+    let payload = json!({"threadId": THREAD});
+    store
+        .claim_command(
+            "cmd-method",
+            "threads.settle",
+            Some(THREAD),
+            &payload,
+            START,
+        )
+        .expect("claim");
+
+    let in_flight = store
+        .claim_command(
+            "cmd-method",
+            "threads.unsettle",
+            Some(THREAD),
+            &payload,
+            START + 1,
+        )
+        .expect("claim another method");
+    store
+        .finish_command(
+            "cmd-method",
+            &nexo_proto::envelope::Response::ok("cmd-method", json!({"threadId": THREAD})),
+            START + 2,
+        )
+        .expect("finish the original method");
+    let completed = store
+        .claim_command(
+            "cmd-method",
+            "threads.unsettle",
+            Some(THREAD),
+            &payload,
+            START + 3,
+        )
+        .expect("claim another method after completion");
+
+    assert_eq!(in_flight, Claim::Seen(Replay::Conflict));
+    assert_eq!(completed, Claim::Seen(Replay::Conflict));
 }
 
 #[test]
@@ -915,25 +1198,116 @@ fn an_action_left_in_flight_by_a_restart_comes_back_unknown() {
     let store = dir.open();
     open_thread(&store, START);
     store
-        .claim_command("cmd-1", "pi.send", Some(THREAD), &json!({"text": "one"}), START)
+        .claim_command(
+            "cmd-1",
+            "pi.send",
+            Some(THREAD),
+            &json!({"text": "one"}),
+            START,
+        )
         .expect("claim");
+    assert!(store.dispatch_command("cmd-1", START).unwrap());
     drop(store);
 
     let store = dir.open();
     store.recover(START + 10).expect("recover");
-    let receipt = store.receipt("cmd-1").expect("receipt").expect("the receipt");
+    let receipt = store
+        .receipt("cmd-1")
+        .expect("receipt")
+        .expect("the receipt");
     assert_eq!(receipt.state, ReceiptState::Unknown);
 
-    // The client must not resend the same id; it needs a new one and the thread's
-    // current state first.
+    // The client must not automatically resend or replace this command identity.
     let again = store
-        .claim_command("cmd-1", "pi.send", Some(THREAD), &json!({"text": "one"}), START + 11)
+        .claim_command(
+            "cmd-1",
+            "pi.send",
+            Some(THREAD),
+            &json!({"text": "one"}),
+            START + 11,
+        )
         .expect("claim");
     assert_eq!(again, Claim::Seen(Replay::OutcomeUnknown));
 }
 
+#[test]
+fn a_received_action_survives_restart_and_only_one_dispatcher_can_claim_it() {
+    let dir = TempDir::new("received-restart");
+    let store = dir.open();
+    store
+        .claim_command("before-dispatch", "threads.create", None, &json!({}), START)
+        .unwrap();
+    drop(store);
+    let store = dir.open();
+    store.recover(START + 1).unwrap();
+    assert_eq!(
+        store.receipt("before-dispatch").unwrap().unwrap().state,
+        ReceiptState::Received
+    );
+    assert!(
+        store
+            .dispatch_command("before-dispatch", START + 2)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .dispatch_command("before-dispatch", START + 3)
+            .unwrap()
+    );
+}
+
+#[test]
+fn restarting_finalizes_partial_text_and_marks_idle_runtimes_gone() {
+    let dir = TempDir::new("recovery-projections");
+    let store = dir.open();
+    open_thread(&store, START);
+    running_thread(&store, RunStatus::Running);
+    let mut draft = message("partial", "Unfinished reply", START);
+    draft.streaming = true;
+    store
+        .append(Append::new(
+            THREAD,
+            START,
+            vec![EventBody::MessageUpsert { message: draft }],
+        ))
+        .unwrap();
+    store.recover(START + 1).unwrap();
+    let page = store.transcript_page(THREAD, page(10)).unwrap();
+    assert!(!page.messages[0].streaming);
+    assert_eq!(
+        page.messages[0].content,
+        MessageContent::Text("Unfinished reply".into())
+    );
+    // An idle process also belongs to the old daemon even though it has no run.
+    let mut idle = store.thread(THREAD).unwrap().unwrap();
+    idle.status = ThreadStatus::Idle;
+    idle.run = None;
+    let mut runtime = store.runtime(THREAD).unwrap().unwrap();
+    runtime.state = RuntimeState::Running;
+    store
+        .append(Append::new(
+            THREAD,
+            START + 2,
+            vec![
+                EventBody::ThreadUpsert {
+                    thread: Box::new(idle),
+                },
+                EventBody::RuntimeUpsert {
+                    runtime: Box::new(runtime),
+                },
+            ],
+        ))
+        .unwrap();
+    store.recover(START + 3).unwrap();
+    assert_eq!(
+        store.runtime(THREAD).unwrap().unwrap().state,
+        RuntimeState::Gone
+    );
+    assert!(store.recover(START + 4).unwrap().is_empty());
+}
+
 /* ------------------------------------------------------------- startup
-   recovery ---- */
+recovery ---- */
 
 fn running_thread(store: &Store, status: RunStatus) {
     let run = Run {
@@ -1060,11 +1434,18 @@ fn a_run_that_outlived_its_daemon_comes_back_interrupted() {
 
     // And the recovery is itself in the log, so a subscriber that was away sees it.
     let (events, _) = store
-        .events_after(&Scope::Shell { project_id: None }, Seq::new(3).expect("cursor"), 10, 1_000_000)
+        .events_after(
+            &Scope::Shell { project_id: None },
+            Seq::new(3).expect("cursor"),
+            10,
+            1_000_000,
+        )
         .expect("events");
-    assert!(events
-        .iter()
-        .any(|event| matches!(event.body, EventBody::Interrupted { .. })));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event.body, EventBody::Interrupted { .. }))
+    );
 }
 
 #[test]
@@ -1112,7 +1493,10 @@ fn recovery_is_idempotent() {
     store.recover(START + 100).expect("first recovery");
     let after_first = store.newest_seq().expect("newest");
     let second = store.recover(START + 200).expect("second recovery");
-    assert!(second.is_empty(), "the run is already marked, so nothing to do");
+    assert!(
+        second.is_empty(),
+        "the run is already marked, so nothing to do"
+    );
     assert_eq!(store.newest_seq().expect("newest"), after_first);
 }
 
@@ -1131,10 +1515,19 @@ fn a_queue_round_trips_and_an_empty_one_is_still_an_answer() {
                 queue: Queue {
                     thread_id: THREAD.to_owned(),
                     steering: vec![
-                        QueuedPrompt { id: "q-1".to_owned(), text: "one".to_owned() },
-                        QueuedPrompt { id: "q-2".to_owned(), text: "two".to_owned() },
+                        QueuedPrompt {
+                            id: "q-1".to_owned(),
+                            text: "one".to_owned(),
+                        },
+                        QueuedPrompt {
+                            id: "q-2".to_owned(),
+                            text: "two".to_owned(),
+                        },
                     ],
-                    follow_up: vec![QueuedPrompt { id: "q-3".to_owned(), text: "three".to_owned() }],
+                    follow_up: vec![QueuedPrompt {
+                        id: "q-3".to_owned(),
+                        text: "three".to_owned(),
+                    }],
                     through_seq: Seq::ZERO,
                 },
             }],
@@ -1271,9 +1664,21 @@ fn a_worktree_setup_is_replaced_and_reaches_the_snapshot() {
         base_ref: "main".to_owned(),
         worktree_path: None,
         stages: vec![
-            SetupStage { id: "fetch".to_owned(), status: SetupStageStatus::Skipped, detail: None },
-            SetupStage { id: "checkout".to_owned(), status: SetupStageStatus::Running, detail: None },
-            SetupStage { id: "agent".to_owned(), status: SetupStageStatus::Pending, detail: None },
+            SetupStage {
+                id: "fetch".to_owned(),
+                status: SetupStageStatus::Skipped,
+                detail: None,
+            },
+            SetupStage {
+                id: "checkout".to_owned(),
+                status: SetupStageStatus::Running,
+                detail: None,
+            },
+            SetupStage {
+                id: "agent".to_owned(),
+                status: SetupStageStatus::Pending,
+                detail: None,
+            },
         ],
         error: None,
         through_seq: Seq::ZERO,
@@ -1282,14 +1687,26 @@ fn a_worktree_setup_is_replaced_and_reaches_the_snapshot() {
         .append(Append::new(
             THREAD,
             START,
-            vec![EventBody::WorktreeSetup { setup: running.clone() }],
+            vec![EventBody::WorktreeSetup {
+                setup: running.clone(),
+            }],
         ))
         .expect("append");
 
-    let setup = store.setup(THREAD).expect("setup").expect("a running setup");
+    let setup = store
+        .setup(THREAD)
+        .expect("setup")
+        .expect("a running setup");
     running.through_seq = Seq::new(2).expect("the position the store stamped");
-    assert_eq!(setup, running, "the whole snapshot survives, stages and all");
-    assert_eq!(setup.through_seq.get(), 2, "the store stamps its own position");
+    assert_eq!(
+        setup, running,
+        "the whole snapshot survives, stages and all"
+    );
+    assert_eq!(
+        setup.through_seq.get(),
+        2,
+        "the store stamps its own position"
+    );
 
     // The next stage change replaces the row rather than adding one.
     store
@@ -1324,7 +1741,10 @@ fn a_worktree_setup_is_replaced_and_reaches_the_snapshot() {
         ))
         .expect("append");
 
-    let setup = store.setup(THREAD).expect("setup").expect("a finished setup");
+    let setup = store
+        .setup(THREAD)
+        .expect("setup")
+        .expect("a finished setup");
     assert_eq!(setup.phase, SetupPhase::Done);
     assert_eq!(setup.ended_at_ms, Some(START + 1));
     assert_eq!(
@@ -1335,7 +1755,12 @@ fn a_worktree_setup_is_replaced_and_reaches_the_snapshot() {
     assert_eq!(setup.through_seq.get(), 3);
 
     let snapshot = store
-        .snapshot("sub-1", &Scope::Thread { thread_id: THREAD.to_owned() })
+        .snapshot(
+            "sub-1",
+            &Scope::Thread {
+                thread_id: THREAD.to_owned(),
+            },
+        )
         .expect("snapshot");
     assert_eq!(
         snapshot.setup.expect("a thread snapshot carries the setup"),
@@ -1365,7 +1790,11 @@ fn a_row_keeps_what_a_page_needs_without_reading_the_transcript() {
                     message: Message {
                         intent: Some(PromptIntent::TurnStart),
                         role: MessageRole::User,
-                        ..message("m-1", "List the files and count them, all of them, in the end", START)
+                        ..message(
+                            "m-1",
+                            "List the files and count them, all of them, in the end",
+                            START,
+                        )
                     },
                 },
                 EventBody::ThreadUpsert {
@@ -1393,7 +1822,10 @@ fn a_row_keeps_what_a_page_needs_without_reading_the_transcript() {
     let row = store.thread_page(page(10)).expect("page").items.remove(0);
     assert_eq!(row.model.expect("model").id, "gpt");
     assert_eq!(row.thinking_level.as_deref(), Some("high"));
-    assert_eq!(row.latest_message.expect("preview").text, "List the files and count them…");
+    assert_eq!(
+        row.latest_message.expect("preview").text,
+        "List the files and count them…"
+    );
     assert_eq!(row.message_count, 1);
     assert_eq!(
         store.message("m-1").expect("read").expect("row").intent,
@@ -1423,7 +1855,10 @@ fn a_pinned_thread_pages_ahead_of_a_recently_touched_one() {
     }
     let page = store.thread_page(page(10)).expect("page");
     assert_eq!(
-        page.items.iter().map(|row| row.id.as_str()).collect::<Vec<&str>>(),
+        page.items
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<&str>>(),
         vec!["t-old", "t-new"],
         "pinned first, then most recently touched"
     );
@@ -1432,8 +1867,11 @@ fn a_pinned_thread_pages_ahead_of_a_recently_touched_one() {
 /// Reads a query's plan straight from the file, which also proves a second
 /// connection can read while the store's writer thread is open.
 fn plan(state_dir: &Path, sql: &str) -> String {
-    let connection = rusqlite::Connection::open(state_dir.join("store.db")).expect("open for the plan");
-    let mut statement = connection.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).expect("plan");
+    let connection =
+        rusqlite::Connection::open(state_dir.join("store.db")).expect("open for the plan");
+    let mut statement = connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .expect("plan");
     let rows = statement
         .query_map([], |row| row.get::<_, String>(3))
         .expect("rows");
@@ -1484,11 +1922,10 @@ fn id_counters_survive_a_reopen_and_never_go_backwards() {
     // is how an id would be minted twice.
     store
         .append(
-            Append::new(THREAD, START + 2, Vec::new())
-                .with_counters(IdCounters {
-                    next_message: 0,
-                    next_run: 0,
-                }),
+            Append::new(THREAD, START + 2, Vec::new()).with_counters(IdCounters {
+                next_message: 0,
+                next_run: 0,
+            }),
         )
         .expect("append");
     assert_eq!(
@@ -1600,7 +2037,10 @@ fn one_source_record_may_speak_about_several_entities() {
         )
         .expect("one record, three events");
     assert_eq!(appended.events.len(), 3);
-    assert_eq!(appended.events[0].epoch_seq, Some(Seq::new(3).expect("seq")));
+    assert_eq!(
+        appended.events[0].epoch_seq,
+        Some(Seq::new(3).expect("seq"))
+    );
 
     // The same record read again is still recognised as a duplicate, even though
     // the first reading left three rows behind.

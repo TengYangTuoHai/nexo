@@ -122,7 +122,11 @@ fn peak_rss_mib() -> f64 {
 fn db_bytes(state_dir: &Path) -> u64 {
     ["store.db", "store.db-wal"]
         .iter()
-        .map(|name| std::fs::metadata(state_dir.join(name)).map(|m| m.len()).unwrap_or(0))
+        .map(|name| {
+            std::fs::metadata(state_dir.join(name))
+                .map(|m| m.len())
+                .unwrap_or(0)
+        })
         .sum()
 }
 
@@ -130,11 +134,7 @@ fn db_bytes(state_dir: &Path) -> u64 {
 /// each. One `text_delta` record becomes one `MessageUpsert` event, so `deltas` is
 /// the event count the run is aiming at.
 fn stream(workspace: &Path, deltas: usize) {
-    std::fs::write(
-        workspace.join(".stream"),
-        format!("{deltas} {WIDTH}\n"),
-    )
-    .expect(".stream");
+    std::fs::write(workspace.join(".stream"), format!("{deltas} {WIDTH}\n")).expect(".stream");
 }
 
 fn now_ms() -> i64 {
@@ -159,16 +159,18 @@ impl Tally {
     /// Records one frame; true when it was the answer to a request.
     fn add(&mut self, frame: &ServerFrame) -> bool {
         match frame {
-            ServerFrame::Event { event } => {
-                self.events += 1;
-                self.seen.push(event.seq.get());
-                self.latencies.push((now_ms() - event.at_ms) as f64);
-                if let EventBody::ThreadUpsert { thread } = &event.body {
-                    match thread.status {
-                        nexo_proto::entities::ThreadStatus::Completed => self.settled += 1,
-                        nexo_proto::entities::ThreadStatus::Interrupted
-                        | nexo_proto::entities::ThreadStatus::Failed => self.interrupted += 1,
-                        _ => {}
+            ServerFrame::Update { update } => {
+                for event in &update.events {
+                    self.events += 1;
+                    self.seen.push(event.seq.get());
+                    self.latencies.push((now_ms() - event.at_ms) as f64);
+                    if let EventBody::ThreadUpsert { thread } = &event.body {
+                        match thread.status {
+                            nexo_proto::entities::ThreadStatus::Completed => self.settled += 1,
+                            nexo_proto::entities::ThreadStatus::Interrupted
+                            | nexo_proto::entities::ThreadStatus::Failed => self.interrupted += 1,
+                            _ => {}
+                        }
                     }
                 }
                 false
@@ -211,8 +213,16 @@ fn stream_run(deltas: usize) {
         .expect("threadId")
         .to_owned();
 
-    client.subscribe("s-1", Scope::Thread { thread_id: thread_id.clone() }, None);
-    expect(&mut client, &|frame| matches!(frame, ServerFrame::Synchronized { .. }));
+    client.subscribe(
+        "s-1",
+        Scope::Thread {
+            thread_id: thread_id.clone(),
+        },
+        None,
+    );
+    expect(&mut client, &|frame| {
+        matches!(frame, ServerFrame::Synchronized { .. })
+    });
 
     stream(&harness.workspace, deltas);
     let first_seq = harness.store().newest_seq().expect("newest").get();
@@ -241,24 +251,26 @@ fn stream_run(deltas: usize) {
         let Some(frame) = client.read() else { continue };
         let arrived = started.elapsed();
         match &frame {
-            ServerFrame::Event { event } => {
+            ServerFrame::Update { update } => {
                 frames += 1;
-                let payload = serde_json::to_string(event).map(|t| t.len()).unwrap_or(0);
-                if first_payload == 0 {
-                    first_payload = payload;
-                }
-                last_payload = payload;
-                bytes += payload;
-                commit_latency.push((now_ms() - event.at_ms) as f64);
-                from_prompt.push(arrived.as_secs_f64() * 1000.0);
-                if let EventBody::ThreadUpsert { thread } = &event.body {
-                    match thread.status {
-                        nexo_proto::entities::ThreadStatus::Completed => settled = true,
-                        // The turn ended without finishing. That is a result to
-                        // report, not a reason to keep reading until a timeout.
-                        nexo_proto::entities::ThreadStatus::Interrupted
-                        | nexo_proto::entities::ThreadStatus::Failed => interrupted = true,
-                        _ => {}
+                for event in &update.events {
+                    let payload = serde_json::to_string(event).map(|t| t.len()).unwrap_or(0);
+                    if first_payload == 0 {
+                        first_payload = payload;
+                    }
+                    last_payload = payload;
+                    bytes += payload;
+                    commit_latency.push((now_ms() - event.at_ms) as f64);
+                    from_prompt.push(arrived.as_secs_f64() * 1000.0);
+                    if let EventBody::ThreadUpsert { thread } = &event.body {
+                        match thread.status {
+                            nexo_proto::entities::ThreadStatus::Completed => settled = true,
+                            // The turn ended without finishing. That is a result to
+                            // report, not a reason to keep reading until a timeout.
+                            nexo_proto::entities::ThreadStatus::Interrupted
+                            | nexo_proto::entities::ThreadStatus::Failed => interrupted = true,
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -296,7 +308,7 @@ fn stream_run(deltas: usize) {
         }
     );
     println!(
-        "  events/s {:.0}, committed payload/s {:.1} MiB/s",
+        "  events/s {:.0}, received payload/s {:.1} MiB/s",
         rate(committed as usize, elapsed),
         bytes as f64 / elapsed.as_secs_f64() / (1024.0 * 1024.0)
     );
@@ -304,8 +316,8 @@ fn stream_run(deltas: usize) {
     // row. That is the design's cost, and it is quadratic in the length of one
     // answer: printing the first and last frame sizes is what makes it visible
     // rather than a suspicion.
-    println!("  event payload first {first_payload} bytes -> last {last_payload} bytes");
-    Stats::new("commit -> client", commit_latency).print();
+    println!("  received update first {first_payload} bytes -> last {last_payload} bytes");
+    Stats::new("event timestamp -> client", commit_latency).print();
     Stats::new("prompt -> frame", from_prompt).print();
     println!("  resync required: {resync}; subscriptions still open: {subscriptions}");
     println!(
@@ -321,7 +333,10 @@ fn stream_run(deltas: usize) {
 
     // The bound the design promises: a client that keeps up is never told to
     // resync, whatever the volume.
-    assert!(!resync, "a client reading promptly must not be asked to resync");
+    assert!(
+        !resync,
+        "a client reading promptly must not be asked to resync"
+    );
     harness.shutdown();
 }
 
@@ -455,7 +470,12 @@ fn bench_a_long_thread_read_page_by_page() {
             "maxBytes": 6_000_000,
         });
         let started = Instant::now();
-        let page = request(&mut client, &format!("c-page{pages}"), Method::ThreadsMessages, payload);
+        let page = request(
+            &mut client,
+            &format!("c-page{pages}"),
+            Method::ThreadsMessages,
+            payload,
+        );
         latencies.push(started.elapsed().as_secs_f64() * 1000.0);
         assert!(page.ok, "{page:?}");
         let data = page.data.expect("a page");
@@ -465,8 +485,7 @@ fn bench_a_long_thread_read_page_by_page() {
         bytes += serde_json::to_string(&data).map(|t| t.len()).unwrap_or(0);
         cursor = data["nextCursor"].as_str().map(str::to_owned);
         assert_eq!(
-            direct.next_cursor,
-            cursor,
+            direct.next_cursor, cursor,
             "the socket must hand back the page the store produced"
         );
         if cursor.is_none() {
@@ -521,7 +540,9 @@ fn bench_every_allowed_thread_streaming_at_once() {
     // to be open before the prompts go out — subscribing afterwards would watch a
     // run that already happened and report an empty stream as if it were a result.
     client.subscribe("s-all", Scope::Shell { project_id: None }, None);
-    expect(&mut client, &|frame| matches!(frame, ServerFrame::Synchronized { .. }));
+    expect(&mut client, &|frame| {
+        matches!(frame, ServerFrame::Synchronized { .. })
+    });
 
     let first_seq = harness.store().newest_seq().expect("newest").get();
     let mut send_latencies: Vec<f64> = Vec::new();
@@ -570,7 +591,7 @@ fn bench_every_allowed_thread_streaming_at_once() {
                 // being told so is the designed outcome. Counting it is the point:
                 // a run that "finished" because the client stopped being told is
                 // not a throughput result.
-                if matches!(frame, ServerFrame::Event { .. }) {
+                if matches!(frame, ServerFrame::Update { .. }) {
                     quiet = Instant::now();
                 }
                 tally.add(&frame);
@@ -592,7 +613,7 @@ fn bench_every_allowed_thread_streaming_at_once() {
         "  {}/{} turns completed, {} ended otherwise; client saw {} frames, resync required {} time(s)",
         tally.settled, THREADS, tally.interrupted, tally.events, tally.resync
     );
-    Stats::new("commit -> client", tally.latencies).print();
+    Stats::new("event timestamp -> client", tally.latencies).print();
     Stats::new("pi.send acknowledged", send_latencies).print();
     println!(
         "  seqs seen {} .. {} against a store at {}; subscription still open: {}",
@@ -622,7 +643,12 @@ fn bench_a_request_round_trip() {
     let mut latencies: Vec<f64> = Vec::new();
     for attempt in 0..40 {
         let started = Instant::now();
-        let pong = request(&mut client, &format!("c-ping{attempt}"), Method::EnvironmentPing, json!({}));
+        let pong = request(
+            &mut client,
+            &format!("c-ping{attempt}"),
+            Method::EnvironmentPing,
+            json!({}),
+        );
         latencies.push(started.elapsed().as_secs_f64() * 1000.0);
         assert!(pong.ok, "{pong:?}");
     }
@@ -644,31 +670,56 @@ fn bench_a_slow_window_is_dropped_without_hurting_the_other() {
     harness.open_thread("t-1");
 
     let mut slow = harness.client();
-    slow.subscribe("s-slow", Scope::Shell { project_id: None }, None);
-    expect(&mut slow, &|frame| matches!(frame, ServerFrame::Synchronized { .. }));
+    slow.subscribe(
+        "s-slow",
+        Scope::Thread {
+            thread_id: "t-1".to_owned(),
+        },
+        None,
+    );
+    expect(&mut slow, &|frame| {
+        matches!(frame, ServerFrame::Synchronized { .. })
+    });
 
     let mut fast = harness.client();
-    fast.subscribe("s-fast", Scope::Shell { project_id: None }, None);
-    expect(&mut fast, &|frame| matches!(frame, ServerFrame::Synchronized { .. }));
+    fast.subscribe(
+        "s-fast",
+        Scope::Thread {
+            thread_id: "t-1".to_owned(),
+        },
+        None,
+    );
+    expect(&mut fast, &|frame| {
+        matches!(frame, ServerFrame::Synchronized { .. })
+    });
 
     // Enough to overflow a queue while `slow` is not reading.
     let rows = MAX_PENDING_UPDATES * 6;
+    let fast_reader = std::thread::spawn(move || {
+        fast.set_timeout(Duration::from_secs(5));
+        let mut latencies = Vec::new();
+        while latencies.len() < rows {
+            match fast.read() {
+                Some(ServerFrame::Update { update }) => {
+                    for event in update.events {
+                        latencies.push((now_ms() - event.at_ms) as f64);
+                    }
+                }
+                other => panic!("the reading window lost its stream: {other:?}"),
+            }
+        }
+        (fast, latencies)
+    });
     let started = Instant::now();
     harness.append_messages_live("t-1", rows);
     let wrote = started.elapsed();
-
-    let mut latencies: Vec<f64> = Vec::new();
-    let mut received = 0usize;
-    fast.set_timeout(Duration::from_secs(5));
-    while let Some(ServerFrame::Event { event }) = fast.read() {
-        latencies.push((now_ms() - event.at_ms) as f64);
-        received += 1;
-    }
+    let (mut fast, latencies) = fast_reader.join().expect("fast window reader");
+    let received = latencies.len();
     println!(
         "slow window: {rows} commits in {wrote:?} ({:.0} events/s); fast client received {received}",
         rate(rows, wrote)
     );
-    Stats::new("fast client commit -> frame", latencies).print();
+    Stats::new("fast client event age", latencies).print();
 
     let told_at = Instant::now();
     let told = slow.until(&|frame| matches!(frame, ServerFrame::ResyncRequired { .. }));
@@ -679,7 +730,10 @@ fn bench_a_slow_window_is_dropped_without_hurting_the_other() {
     let pong = request(&mut fast, "c-ping", Method::EnvironmentPing, json!({}));
     assert!(pong.ok, "the daemon is still serving: {pong:?}");
     assert!(told.is_some(), "the window that fell behind is told");
-    assert!(received > 0, "the window that kept up kept receiving");
+    assert_eq!(
+        received, rows,
+        "the reading window receives every distinct row"
+    );
     harness.shutdown();
 }
 
@@ -689,7 +743,7 @@ fn bench_a_slow_window_is_dropped_without_hurting_the_other() {
 ///
 /// This is *not* "the GUI reconnects in under 100 ms": the GUI backs off from 250 ms
 /// and then renders. What is measured here is the round trip that a resume adds —
-/// snapshot, replay, `synchronized` — with its payload size, so the two claims can
+/// replay then `synchronized`, without a snapshot — with its payload size, so the two claims can
 /// be told apart instead of conflated.
 #[test]
 #[ignore]
@@ -711,19 +765,30 @@ fn bench_a_reconnect_at_the_resume_boundary() {
         let mut bytes = 0usize;
         let mut resumed = 0usize;
         for attempt in 0..10 {
+            bytes = 0;
             let mut joiner = harness.client();
             let started = Instant::now();
-            joiner.subscribe("s-1", Scope::Thread { thread_id: "t-1".to_owned() }, Some(cursor));
+            joiner.subscribe(
+                "s-1",
+                Scope::Thread {
+                    thread_id: "t-1".to_owned(),
+                },
+                Some(cursor),
+            );
             let mut saw_snapshot = false;
+            let mut saw_replay = false;
             let mut saw_synchronized = false;
             let mut told = false;
             while Instant::now() < started + Duration::from_secs(10) {
                 match joiner.read() {
                     Some(ServerFrame::Snapshot { snapshot }) => {
                         saw_snapshot = true;
-                        bytes = serde_json::to_string(&snapshot).map(|t| t.len()).unwrap_or(0);
+                        bytes = serde_json::to_string(&snapshot)
+                            .map(|t| t.len())
+                            .unwrap_or(0);
                     }
                     Some(ServerFrame::Replay { replay }) => {
+                        saw_replay = true;
                         bytes += serde_json::to_string(&replay).map(|t| t.len()).unwrap_or(0);
                     }
                     Some(ServerFrame::Synchronized { .. }) => {
@@ -739,7 +804,8 @@ fn bench_a_reconnect_at_the_resume_boundary() {
                 }
             }
             latencies.push(started.elapsed().as_secs_f64() * 1000.0);
-            assert!(saw_snapshot, "no snapshot on attempt {attempt}");
+            assert!(!saw_snapshot, "resume sent a snapshot on attempt {attempt}");
+            assert!(saw_replay && !told, "resume failed on attempt {attempt}");
             if !told {
                 assert!(saw_synchronized, "no synchronized on attempt {attempt}");
                 resumed += 1;

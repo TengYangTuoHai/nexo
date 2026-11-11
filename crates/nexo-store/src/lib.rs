@@ -31,13 +31,16 @@ mod error;
 mod read;
 mod rows;
 mod schema;
+mod subscription;
 mod worker;
 mod write;
 
 pub use error::StoreError;
 pub use read::Delta;
-pub use write::{Appended, Append, Claim, Source};
+pub use subscription::InitialView;
+pub use write::{Append, Appended, Claim, Source};
 
+use nexo_proto::PROTOCOL_VERSION;
 use nexo_proto::entities::{
     Message, Project, Queue, Runtime, StoreId, StoreInfo, ThreadShell, WorktreeSetup,
 };
@@ -45,7 +48,6 @@ use nexo_proto::events::ThreadEvent;
 use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
 use nexo_proto::seq::Seq;
 use nexo_proto::subscribe::{Scope, Snapshot};
-use nexo_proto::PROTOCOL_VERSION;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use worker::DbWorker;
@@ -144,12 +146,14 @@ impl Store {
     /// older than this is told to resync rather than handed a short history.
     pub fn oldest_seq(&self, thread_id: Option<&str>) -> Result<Seq, StoreError> {
         let thread_id = thread_id.map(str::to_owned);
-        self.worker.call(move |conn| read::oldest_seq(conn, thread_id.as_deref()))
+        self.worker
+            .call(move |conn| read::oldest_seq(conn, thread_id.as_deref()))
     }
 
     /// A page of sidebar rows.
     pub fn thread_page(&self, request: PageRequest) -> Result<ThreadPage, StoreError> {
-        self.worker.call(move |conn| read::thread_page(conn, &request))
+        self.worker
+            .call(move |conn| read::thread_page(conn, &request))
     }
 
     /// A page of one thread's transcript, with the calls its messages asked for.
@@ -189,19 +193,14 @@ impl Store {
         max_bytes: usize,
     ) -> Result<Delta, StoreError> {
         let thread_id = thread_id.to_owned();
-        self.worker.call(move |conn| {
-            read::delta(conn, &thread_id, from, through, max_entities, max_bytes)
-        })
+        self.worker
+            .call(move |conn| read::delta(conn, &thread_id, from, through, max_entities, max_bytes))
     }
 
     /// A snapshot of one scope, read inside one transaction so that every
     /// `through_seq` in it names the same position. A subscription that resumes
     /// from that position cannot lose an update and cannot see one twice.
-    pub fn snapshot(
-        &self,
-        subscription_id: &str,
-        scope: &Scope,
-    ) -> Result<Snapshot, StoreError> {
+    pub fn snapshot(&self, subscription_id: &str, scope: &Scope) -> Result<Snapshot, StoreError> {
         let subscription_id = subscription_id.to_owned();
         let scope = scope.clone();
         let store_id = self.store_id.clone();
@@ -210,6 +209,16 @@ impl Store {
             let snapshot = read::snapshot(&transaction, &subscription_id, &scope, &store_id)?;
             transaction.commit()?;
             Ok(snapshot)
+        })
+    }
+
+    pub fn thread_page_in_project(
+        &self,
+        request: PageRequest,
+        project: Option<String>,
+    ) -> Result<ThreadPage, StoreError> {
+        self.worker.call(move |connection| {
+            read::thread_page_in_project(connection, &request, project.as_deref())
         })
     }
 
@@ -261,6 +270,43 @@ impl Store {
             .call(move |conn| rows::write_project(conn, &project))
     }
 
+    /// Path is the identity; a human label (including duplicate folder names)
+    /// never chooses or overwrites an existing project's id.
+    pub fn resolve_project(
+        &self,
+        path: &str,
+        label: &str,
+        requested_id: Option<&str>,
+    ) -> Result<Project, StoreError> {
+        let path = path.to_owned();
+        let label = label.to_owned();
+        let requested_id = requested_id.map(str::to_owned);
+        self.worker.call(move |connection| {
+            use rusqlite::OptionalExtension;
+            let transaction = connection.unchecked_transaction()?;
+            let existing: Option<String> = transaction
+                .query_row(
+                    "SELECT id FROM projects WHERE path = ?1 ORDER BY id LIMIT 1",
+                    [&path],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(id) = existing {
+                return read::read_project(&transaction, &id)?.ok_or(StoreError::Closed);
+            }
+            let id = requested_id.unwrap_or_else(|| format!("p{}", uuid::Uuid::new_v4()));
+            if read::read_project(&transaction, &id)?.is_some() {
+                return Err(StoreError::Conflict(format!(
+                    "project {id} already names another directory"
+                )));
+            }
+            let project = Project { id, path, label };
+            rows::write_project(&transaction, &project)?;
+            transaction.commit()?;
+            Ok(project)
+        })
+    }
+
     /// Every project the store knows, with the checkout path each one names.
     pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
         self.worker.call(read::all_projects)
@@ -277,9 +323,8 @@ impl Store {
     /// Names (or clears) the Pi program the daemon starts.
     pub fn set_pi_program(&self, program: Option<&str>) -> Result<(), StoreError> {
         let program = program.map(str::to_owned);
-        self.worker.call(move |conn| {
-            rows::write_setting(conn, rows::PI_PROGRAM_KEY, program.as_deref())
-        })
+        self.worker
+            .call(move |conn| rows::write_setting(conn, rows::PI_PROGRAM_KEY, program.as_deref()))
     }
 
     /// The Pi program the user named, or `None` when the setting is empty.

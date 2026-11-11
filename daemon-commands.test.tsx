@@ -41,7 +41,7 @@ class FakeTransport {
     details: JsonValue | null = null,
   ): void {
     this.answer = (method) => ({
-      commandId: "c",
+      requestId: "r", commandId: "c",
       ok: false,
       data: null,
       error: { code, message, retry, details },
@@ -76,7 +76,7 @@ class FakeTransport {
 }
 
 function ok(data: JsonValue): Response {
-  return { commandId: "c", ok: true, data, error: null };
+  return { requestId: "r", commandId: "c", ok: true, data, error: null };
 }
 
 /** Runs one call and returns the failure it raised. */
@@ -147,9 +147,9 @@ describe("the daemon's refusals reach the caller as itself", () => {
     const commands = new DaemonCommands(transport);
 
     const failure = await failureOf(() => commands.send("t-1", "did this reach Pi?"));
-    expect(failure.code).toBe("TIMEOUT");
+    expect(failure.code).toBe("OUTCOME_UNKNOWN");
     expect(failure.outcomeUnknown).toBe(true);
-    expect(failure.retry).toBe("newCommand");
+    expect(failure.retry).toBe("never");
 
     /* The same call over a socket that broke: the request did not go out, so a
      * fresh one is safe. */
@@ -418,13 +418,13 @@ describe("the timeout decision is the client's, not this file's", () => {
     await flush();
     socket.give({
       kind: "welcome",
-      welcome: { protocolVersion: 1, store: STORE, capabilities: [] },
+      welcome: { protocolVersion: 2, store: STORE, capabilities: [] },
     });
     await opened;
 
     const commands = new DaemonCommands(client);
     const failure = await failureOf(() => commands.abort("t-1"));
-    expect(failure.code).toBe("TIMEOUT");
+    expect(failure.code).toBe("OUTCOME_UNKNOWN");
     expect(failure.outcomeUnknown).toBe(true);
     await client.stop();
   });
@@ -432,7 +432,7 @@ describe("the timeout decision is the client's, not this file's", () => {
 
 const STORE = {
   storeId: "s-1",
-  protocolVersion: 1,
+  protocolVersion: 2,
   daemonVersion: "0.1.0",
   newestSeq: 3,
 };

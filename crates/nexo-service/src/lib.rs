@@ -17,13 +17,15 @@
 
 mod commands;
 pub mod error;
+mod mutation;
 
-use nexo_core::bridge::{Record, REQUEST_TIMEOUT};
+use nexo_core::bridge::{REQUEST_TIMEOUT, Record};
 use nexo_core::projection::Projector;
-use nexo_core::runtime::{RuntimeHandle, RuntimeError, RuntimeManager, RuntimeSpec};
-use nexo_proto::entities::{IdCounters, PiProgram, ThreadShell};
+use nexo_core::runtime::{RuntimeError, RuntimeHandle, RuntimeManager, RuntimeSpec};
+use nexo_proto::entities::{PiProgram, ThreadShell};
 use nexo_proto::envelope::{Request, Response};
-use nexo_store::{Append, Store, StoreError, StoreOptions};
+use nexo_proto::events::EventBody;
+use nexo_store::{Store, StoreError, StoreOptions};
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
@@ -65,17 +67,17 @@ impl Service {
         // loudly rather than swallowed.
         let progress_store = Arc::clone(&store);
         let progress_clock = Arc::clone(&clock);
-        let workspace = nexo_core::workspace::WorkspaceService::new().with_publisher(
-            Arc::new(move |setup| {
+        let workspace =
+            nexo_core::workspace::WorkspaceService::new().with_publisher(Arc::new(move |setup| {
                 let thread_id = setup.thread_id.clone();
                 let at_ms = progress_clock();
                 let body = nexo_proto::events::EventBody::WorktreeSetup { setup };
-                if let Err(error) = progress_store.append(nexo_store::Append::new(thread_id, at_ms, vec![body]))
+                if let Err(error) =
+                    progress_store.append(nexo_store::Append::new(thread_id, at_ms, vec![body]))
                 {
                     eprintln!("a worktree setup snapshot was not recorded: {error}");
                 }
-            }),
-        );
+            }));
         Service {
             store,
             projector: Mutex::new(Projector::new()),
@@ -135,13 +137,7 @@ impl Service {
         let shells = self.store.threads()?;
         let mut projector = self.projector.lock().expect("projector lock");
         for shell in &shells {
-            let counters = self
-                .store
-                .thread_counters(&shell.id)
-                .unwrap_or(IdCounters {
-                    next_message: 0,
-                    next_run: 0,
-                });
+            let counters = self.store.thread_counters(&shell.id)?;
             projector.hydrate(shell.clone(), counters);
         }
         Ok(shells.len())
@@ -152,19 +148,13 @@ impl Service {
     pub fn recover(&self) -> Result<usize, ServiceError> {
         let at_ms = self.now();
         let interrupted = self.store.recover(at_ms)?;
-        let mut projector = self.projector.lock().expect("projector lock");
-        for (thread_id, bodies) in projector.recover(at_ms) {
-            if bodies.is_empty() {
-                continue;
-            }
-            let counters = projector.counters(&thread_id);
-            let mut append = Append::new(thread_id.clone(), at_ms, bodies);
-            if let Some(counters) = counters {
-                append = append.with_counters(counters);
-            }
-            self.store.append(append)?;
-        }
-        Ok(interrupted.len())
+        // Recovery is a startup operation. Reload the committed rows rather than
+        // independently deciding the same transition a second time in memory.
+        self.hydrate()?;
+        Ok(interrupted
+            .iter()
+            .filter(|event| matches!(event.body, EventBody::Interrupted { .. }))
+            .count())
     }
 
     /// Settles the threads that have been idle long enough, in both the projector
@@ -177,28 +167,22 @@ impl Service {
     /// daemon was down still settles, and then on a timer.
     pub fn auto_settle(&self) -> Result<usize, ServiceError> {
         let at_ms = self.now();
-        let settled = {
-            let mut projector = self.projector.lock().expect("projector lock");
-            projector
-                .auto_settle(at_ms)
-                .into_iter()
-                .map(|(thread_id, bodies)| {
-                    let counters = projector.counters(&thread_id);
-                    (thread_id, bodies, counters)
-                })
-                .collect::<Vec<_>>()
-        };
-        // The appends happen after the lock is gone: a sweep can cover every
-        // thread the daemon has, and holding the projector across that many writes
-        // would stop Pi records from being folded for the whole sweep.
-        for (thread_id, bodies, counters) in &settled {
-            let mut append = Append::new(thread_id.clone(), at_ms, bodies.clone());
-            if let Some(counters) = counters {
-                append = append.with_counters(*counters);
+        let ids = self.projector_lock().ids().to_vec();
+        let mut settled = 0;
+        for thread_id in ids {
+            // Re-evaluate under the same boundary as the commit. A prompt that
+            // arrived since this sweep began must make the thread ineligible.
+            if self.mutate(&thread_id, at_ms, None, None, |candidate| {
+                Ok(candidate
+                    .auto_settle(at_ms)
+                    .into_iter()
+                    .flat_map(|(_, events)| events)
+                    .collect())
+            })? {
+                settled += 1;
             }
-            self.store.append(append)?;
         }
-        Ok(settled.len())
+        Ok(settled)
     }
 
     /* ------------------------------------------------------------ runtimes ---- */
@@ -259,11 +243,7 @@ impl Service {
     /// one place that decides what an exit means, whether the process died on its
     /// own or was retired to make room.
     fn make_room(&self) -> bool {
-        let live = self
-            .runtimes
-            .lock()
-            .expect("runtimes lock")
-            .live_threads();
+        let live = self.runtimes.lock().expect("runtimes lock").live_threads();
         let idle: Vec<String> = {
             let projector = self.projector_lock();
             live.iter()
@@ -453,27 +433,16 @@ impl Service {
         // would rewrite the row from a dead generation. A thread with no live
         // process accepts anything, which is how the last record of a process that
         // just died is still recorded.
-        if self.live_epoch(thread_id).is_some_and(|epoch| epoch != record.epoch) {
+        if self
+            .live_epoch(thread_id)
+            .is_some_and(|epoch| epoch != record.epoch)
+        {
             return Ok(());
         }
         let at_ms = self.now();
-        let bodies = {
-            let mut projector = self.projector.lock().expect("projector lock");
-            projector.apply(thread_id, &record.value, at_ms)
-        };
-        if bodies.is_empty() {
-            return Ok(());
-        }
-        let counters = self
-            .projector
-            .lock()
-            .expect("projector lock")
-            .counters(thread_id);
-        let mut append = Append::new(thread_id, at_ms, bodies).from_pi(&record.epoch, record.epoch_seq);
-        if let Some(counters) = counters {
-            append = append.with_counters(counters);
-        }
-        self.store.append(append)?;
+        self.mutate(thread_id, at_ms, None, Some(record), |candidate| {
+            Ok(candidate.apply(thread_id, &record.value, at_ms))
+        })?;
         Ok(())
     }
 
@@ -493,14 +462,18 @@ impl Service {
 
     /// Runs one request, with the receipt rules applied around it.
     pub fn execute(&self, request: &Request) -> Response {
-        self.commands_execute(request)
+        let mut response = self.commands_execute(request);
+        response.request_id.clone_from(&request.request_id);
+        response
     }
 
     pub(crate) fn projector_lock(&self) -> std::sync::MutexGuard<'_, Projector> {
         self.projector.lock().expect("projector lock")
     }
 
-    pub(crate) fn workspace_lock(&self) -> std::sync::MutexGuard<'_, nexo_core::workspace::WorkspaceService> {
+    pub(crate) fn workspace_lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, nexo_core::workspace::WorkspaceService> {
         self.workspace.lock().expect("workspace lock")
     }
 }

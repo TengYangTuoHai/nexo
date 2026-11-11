@@ -16,19 +16,21 @@ set -euo pipefail
 
 APP="Nexo"
 ENTRY="."
-OUT=".nsh/out"
+OUT="dist"
 HELPER=""
 
 usage() {
   cat <<'TEXT'
 Usage: scripts/package-macos.sh [-o OUT] [--helper PATH]
 
-  -o, --out OUT       Output directory for the .app (default: .nsh/out)
+  -o, --out OUT       Output directory for the .app and release ZIP (default: dist)
       --helper PATH   Package this daemon binary instead of building one
   -h, --help          Print this message
 
 The daemon is built from this checkout in release mode, so the helper in the
 bundle always matches the sources that produced the bundle.
+Only a complete, signed and smoke-tested bundle is published to OUT.
+Plain `nsh package` is an intermediate build and does not include the daemon.
 TEXT
 }
 
@@ -48,7 +50,30 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
+if [[ -n "$HELPER" && ! -x "$HELPER" ]]; then
+  echo "--helper points at a file that is not executable: $HELPER" >&2
+  exit 1
+fi
+
 step() { printf '\n\033[1m==> %s\033[0m\n' "$1"; }
+
+# Keep the publish directory separate from nsh's disposable .nsh/out. The raw
+# bundle stays private until helper injection, signing and readiness all pass;
+# a failed package must not replace the last complete release with a GUI alone.
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+STAGING=$(mktemp -d "$OUT/.nexo-package.XXXXXX")
+daemon_pid=""
+cleanup() {
+  if [[ -n "$daemon_pid" ]]; then
+    kill "$daemon_pid" 2>/dev/null || true
+    wait "$daemon_pid" 2>/dev/null || true
+  fi
+  rm -rf "$STAGING"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # F7: nsh can keep using a host or describe binary from before the last Rust
 # change, which shows up as a missing export at runtime and a stale
@@ -61,21 +86,16 @@ for target in target .nsh/rust/target; do
     -type f -print -delete | sed 's/^/  removed /'
 done
 
-if [[ -n "$HELPER" ]]; then
-  if [[ ! -x "$HELPER" ]]; then
-    echo "--helper points at a file that is not executable: $HELPER" >&2
-    exit 1
-  fi
-else
+if [[ -z "$HELPER" ]]; then
   step "Building nexo-daemon (release)"
   cargo build --release -q -p nexo-daemon
   HELPER="target/release/nexo-daemon"
 fi
 
 step "Packaging $APP"
-nsh package --target macos "$ENTRY" -o "$OUT"
+nsh package --target macos "$ENTRY" -o "$STAGING/out"
 
-BUNDLE="$OUT/$APP.app"
+BUNDLE="$STAGING/out/$APP.app"
 if [[ ! -d "$BUNDLE" ]]; then
   echo "nsh package did not produce $BUNDLE" >&2
   exit 1
@@ -120,12 +140,12 @@ echo "  Bootstrap is in the runner"
 # The injected helper has to actually run from inside the bundle: that is the
 # path the app will take, with the bundle's permissions and signature.
 step "Smoke-testing the packaged daemon"
-state=$(mktemp -d /tmp/nexo-package-XXXXXX)
-trap 'rm -rf "$state"' EXIT
+state="$STAGING/state"
+mkdir -p "$state"
 helper="$BUNDLE/Contents/Resources/nexo-daemon"
 "$helper" run --state-dir "$state" >/dev/null &
 daemon_pid=$!
-for _ in 1 2 3 4 5 6 7 8 9 10; do
+for ((attempt = 0; attempt < 25; attempt++)); do
   if probe=$("$helper" probe --state-dir "$state" 2>/dev/null); then break; fi
   sleep 0.2
 done
@@ -140,6 +160,7 @@ echo "  $probe"
 endpoint=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['endpoint'])" "$state/daemon.json")
 "$helper" stop --state-dir "$state"
 wait "$daemon_pid" 2>/dev/null || true
+daemon_pid=""
 
 # The GUI reaches the daemon through nsh's WebSocket client, which is gated by
 # `capabilities.network.hosts`; the bootstrap's readiness call is native and is
@@ -184,5 +205,38 @@ PY
 ) || exit 1
 echo "  $grant"
 
-printf '\n\033[1m==> %s\033[0m\n' "Packaged $BUNDLE"
+step "Archiving the complete app"
+ARCHIVE_NAME="Nexo-macos-${host_arch// /-}.zip"
+ARCHIVE="$STAGING/$ARCHIVE_NAME"
+ditto -c -k --sequesterRsrc --keepParent "$BUNDLE" "$ARCHIVE"
+python3 - "$ARCHIVE" <<'PY'
+import sys, zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    helper = archive.getinfo("Nexo.app/Contents/Resources/nexo-daemon")
+    if helper.file_size == 0 or not (helper.external_attr >> 16) & 0o111:
+        sys.exit("release archive has no executable daemon")
+    damaged = archive.testzip()
+    if damaged:
+        sys.exit(f"release archive has a damaged entry: {damaged}")
+PY
+
+FINAL_BUNDLE="$OUT/$APP.app"
+if [[ -e "$FINAL_BUNDLE" ]]; then
+  mv "$FINAL_BUNDLE" "$STAGING/previous.app"
+fi
+if ! mv "$BUNDLE" "$FINAL_BUNDLE"; then
+  if [[ -e "$STAGING/previous.app" ]]; then
+    mv "$STAGING/previous.app" "$FINAL_BUNDLE"
+  fi
+  exit 1
+fi
+mv "$ARCHIVE" "$OUT/$ARCHIVE_NAME"
+(
+  cd "$OUT"
+  shasum -a 256 "$ARCHIVE_NAME" > "$ARCHIVE_NAME.sha256"
+)
+BUNDLE="$FINAL_BUNDLE"
+step "Packaged $BUNDLE"
 codesign -dvv "$BUNDLE" 2>&1 | grep -E '^(Identifier|Format|Signature|Sealed Resources version)' | sed 's/^/  /'
+printf '  Transfer %s (and its .sha256 file) to the other Mac.\n' "$OUT/$ARCHIVE_NAME"

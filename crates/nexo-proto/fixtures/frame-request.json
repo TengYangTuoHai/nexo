@@ -6,6 +6,7 @@
     "payload": {
       "message": "List the files in this folder, then stop.",
       "threadId": "t-1"
-    }
+    },
+    "requestId": "c-1"
   }
 }
