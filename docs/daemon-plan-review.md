@@ -905,6 +905,78 @@ T0–T7 完成后才算“本机 daemon 可发布”，对应修订后的 S1+必
 —— **旧模块已删**（`9ef6bb5`，见上面 T6c 结果）：GUI 侧不再有 fold、事件日志、`PiSession` / `Workspace`
 的 native 暴露，也没有双实现开关。T7 剩下的就是发布链路与性能验收本身。
 
+#### T7 结果（性能验收已做；发布矩阵与截图未做）
+
+**基准怎么跑**：`crates/nexo-daemon/tests/bench.rs`，9 条 `#[ignore]`，
+`cargo test -p nexo-daemon --test bench -- --ignored --nocapture [名字]`。真 daemon、真 socket、
+真 store，只有 Pi 是 fake（`nexo_core::testkit` 的 fake Pi，`.stream` 文件写 `<deltas> <width>`
+就能要多少 delta 有多少）。脚手架在 `crates/nexo-daemon/tests/harness/mod.rs`，与 `daemon.rs` 共用。
+全部数字是 debug profile，未优化。
+
+**压测测出两个真 bug，都已修根因并加测试锁住**：
+
+1. `b87092a` — 写循环对**每一帧**都先进 50ms 合并窗口，包括 response / snapshot / replay 收尾帧
+   这种"后面来什么都折叠不了它"的帧。等于每次点击都付一次固定 50ms。改动前后同一 bench：
+   `environment.ping` 往返 p50（n=40）60.58ms → **0.15ms**；resume gap=1 的 subscribe→synchronized
+   p50 62.09ms → **0.74ms**；gap=100（52KB payload）82.85ms → **6.77ms**；gap=1000（370KB payload）
+   127.39ms → **44.81ms**；`threads.messages` 2000 行翻页 p50 75.70ms → **6.11ms**（同页直读 store 1.86ms）。
+   翻页那条最能说明问题：store 自己 4ms 读出来，多出来的 70ms 全是窗口。
+2. `39e225a` — bridge 的 record channel 有界（`MAX_BUFFERED_RECORDS=4000`），而**流终止记录
+   `process_exit` 走的是同一个 sink**。洪峰填满队列的那一刻进程正好退出，`process_exit` 就永远进不了
+   fold，投影器无从得知这一轮结束。10000 delta 的实测：改动前只提交 4214 events、123s 未 settle、
+   `runtime state Running`、`last error: none`、Pi 进程不退出——用户看到的是"永远转圈且不报错"；
+   改动后 3.46s 内 interrupted、committed 4218、`runtime state Gone`、last error 有值。
+   修法是终止记录有界等待空位（`FINAL_DELIVERY_WAIT=5s`，依据是 fold 排空 4000 条约 0.5s、16 个
+   runtime 同时流式约 1s，5s 是余量；代价是一个完全不读的消费者最多拖住 reader 线程 5s）。
+   本 toolchain 的 `SyncSender::send_timeout` 不可用（`std_internals`），阻塞 `send` 会永久挂住
+   reader，所以手写了 2ms 轮询的有界等待。顺带删掉饱和分支里那条 `bridge_error` 标记：队列满意味着
+   它也塞不进去，那次 `try_send` 本来就是空操作。
+
+**流式吞吐（fake Pi，WIDTH=8）**：250 deltas 2395 ev/s；500 2405 ev/s；1000 2427 ev/s；
+2000 **2079 ev/s**（开始下降）；10000 在修复前只有 34 ev/s 且不 settle。1000 deltas 时合并窗口
+把 1014 events 折成 15 帧（99%）。**单条 answer 的成本是超线性的**：事件 payload 从 276B 涨到
+34KB，因为每个 `text_delta` 事件带整个 draft。这是设计代价，本轮未改。
+
+**多 thread**：16 个 runtime 同时流式（各 200 deltas）3424 events / 872ms = **3925 ev/s 聚合**，
+16/16 completed，0 resync，commit→client p50 38ms，`pi.send` ack p50 50.6ms，RSS 18.6MiB。
+
+**慢 GUI**：3072 commits / 458ms（6702 ev/s），快的客户端收到 2750，慢的 1535ms 后被
+`ResyncRequired`，daemon 继续服务其余窗口。
+
+**长 thread 多页**：2000 行翻页 p50 6.11ms（见上）。
+
+**DB 批次策略（5000 events）**：1 条/事务 7490 ev/s、10 条 14816、100 条 17507、500 条 18297。
+**fold 现在仍是逐条 `store.append`，比 `append_all` 慢约 2.2–2.4×**。这是现状，本轮只把代价测出来，
+没有改 fold——改它要动 `ingest()` 与 store writer 的边界，属于要先商定方向的重构。
+
+**真实 Pi 启动**（`~/.local/bin/pi`，未跑模型 turn 以避免费用/网络）：thread+runtime 启动
+476–594ms（3 次）；`get_state` 往返 60.85/60.96/60.94ms。**这 60ms 是 Pi 自己启动慢，不是 daemon**。
+
+**重连 `<100 ms` 这条要按验收要求标清楚**：上面的 resume 数字是**协议层**（subscribe →
+synchronized），不含渲染；GUI 的重连退避是 `min(250 * 2**attempt, 4000)`（`src/daemonClient.ts:338`），
+所以"从掉线到重新可用"的实际下界由退避决定，不是由 resume 决定。gap=1 命中 resume 时协议层 0.74ms，
+gap=1000（370KB payload，`RESUME_MAX_GAP=1000` 的上界）44.81ms，p50/p95 见 bench 输出。
+
+**验证**：`cargo test --workspace` 301 passed / 21 套件；`cargo clippy --workspace --all-targets`
+0 warning；`cargo check -p nexo-nsh -p nexo-core -p nexo-proto --target wasm32-unknown-unknown` 通过；
+`nsh check` 通过。偶发 flaky：`instance::tests::one_daemon_per_state_dir_until_the_holder_dies`
+（单跑必过）。
+
+**T7 未完成**（下一个接手的人从这里继续）：
+
+- **发布验收矩阵一条没跑**：双击真 `.app`、精简 PATH、不同目录启动、移动包、两个 GUI、GUI 重载/退出后
+  reopen、kill Pi、kill daemon、token/descriptor 失效、版本不兼容。打包脚本本身已跑通
+  （`./scripts/package-macos.sh -o /tmp/nexo-rel`，seal files=48），但产物没走过这套矩阵。
+- **四组真截图没做**（连接中 / 正常聊天 / 错误与恢复 / Pi binary path 设置）。可用的跑法：
+  `cargo build -q -p nexo-daemon` 后
+  `STATE=$(mktemp -d /tmp/nexo-xx-XXXXXX) && NEXO_STATE_DIR=$STATE NEXO_HELPER_PATH=$PWD/target/debug/nexo-daemon nsh test <单个文件> --target macos --display 2`。
+  `nsh test` 只接受**一个** PATH 参数；`screencapture -x` 在无头会话里失败，所以截图只能靠
+  `nsh test --target macos --display 2`。`settings-ui` 3/3 曾这样实测通过（26.5s）。
+- **真 Pi 的模型 turn 未跑**（费用/网络），所以端到端"真模型流式"仍只有 fake Pi 依据。
+- **`--target macos` 下 `daemon-client.test.tsx` 报 `could not load module 'nexo/native'`**，未查明。
+- **`nsh test` headless 基线仍是 148 passed / 23 failed / 9 skipped**，23 个失败全是需要 `--target`
+  的截图文件，不是回归。
+
 ### T8 — 远端环境与 SSH
 
 **依赖：** 本机发布验收通过。
