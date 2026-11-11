@@ -90,6 +90,16 @@ async function failureOf(call: () => Promise<unknown>): Promise<DaemonFailure> {
   throw new Error("the call succeeded");
 }
 
+test("pin actions send explicit intent while existing toggle callers keep their payload", async () => {
+  for (const pinned of [true, false, undefined]) {
+    const transport = new FakeTransport();
+    transport.replies({ threadId: "background-thread" });
+    await new DaemonCommands(transport).pinThread("background-thread", pinned);
+    expect(transport.only().method).toBe("threads.pin");
+    expect(transport.only().payload).toEqual({ threadId: "background-thread", ...(pinned === undefined ? {} : { pinned }) });
+  }
+});
+
 describe("the daemon's refusals reach the caller as itself", () => {
   test("a queue conflict keeps its code, its retry advice and the queue that won", async () => {
     const transport = new FakeTransport();

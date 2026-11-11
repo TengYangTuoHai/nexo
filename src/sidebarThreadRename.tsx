@@ -1,0 +1,42 @@
+/** The sidebar's inline title editor. Enter/blur commit once; IME confirmation stays input. */
+import { cleanup, effect, keymap } from "nsh";
+import type { InputRef } from "nsh";
+import { Input } from "nsh/base";
+
+export function SidebarThreadRename(props: {
+  value: () => string;
+  onChange: (title: string) => void;
+  onCommit: () => void;
+  onCancel: () => void;
+}) {
+  let input: InputRef | null = null;
+  let composing = false;
+  let finished = false;
+  cleanup(() => { finished = true; });
+  effect(() => keymap.bind("escape", () => {
+    if (composing || finished) return;
+    finished = true;
+    props.onCancel();
+  }, { when: "always" }));
+  const commit = () => {
+    if (finished || composing) return;
+    finished = true;
+    props.onCommit();
+  };
+  return (
+    <Input
+      testID="sidebar-thread-rename"
+      accessibilityLabel="Thread title"
+      ref={(node) => { input = node; node.setSelection(0, props.value().length); }}
+      value={props.value()}
+      onChange={(event) => props.onChange(event.value)}
+      onFocus={() => input?.setSelection(0, props.value().length)}
+      onCompositionChange={(event) => { composing = event.composing; }}
+      onSubmit={commit}
+      onBlur={commit}
+      submitBehavior="submit"
+      autoFocus
+      style={{ height: 26, color: "#ededed", fontSize: 15, backgroundColor: "#151517", borderWidth: 1, borderColor: "#507ad1", borderRadius: 4, paddingHorizontal: 4, paddingVertical: 2 }}
+    />
+  );
+}

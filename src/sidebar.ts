@@ -1,6 +1,6 @@
 /** Window-local sidebar decisions. Project and thread entities stay daemon-owned. */
 import type { Project } from "./protocol";
-import { activeFrom, settledFrom, workingFrom } from "./threads";
+import { activeFrom, isSettled, pinnedFrom, settledFrom, workingFrom } from "./threads";
 import type { ThreadShell } from "./threads";
 
 export function matchingProjects(projects: readonly Project[], query: string): Project[] {
@@ -30,6 +30,13 @@ export function newThreadProject(
   return scoped.length === 1 ? scoped[0] : null;
 }
 
+export function nextThreadAfterSettle(view: ReturnType<typeof sidebarThreads>, id: string): string | null {
+  const ordered = [...view.pinned, ...view.active, ...view.working];
+  const index = ordered.findIndex((shell) => shell.id === id);
+  if (index < 0 || ordered.length < 2) return null;
+  return ordered[(index + 1) % ordered.length].id;
+}
+
 /** Filter once, before the shelf limit. No transcript reads or per-row I/O. */
 export function sidebarThreads(
   shells: ThreadShell[],
@@ -45,10 +52,17 @@ export function sidebarThreads(
     (needle === "" || `${projects[shell.project]?.label ?? shell.project} ${shell.title} ${shell.branch ?? ""}`
       .toLowerCase().includes(needle)),
   );
+  // T3 keeps pins above the inbox; settling takes precedence over pinning.
+  const pinned: ThreadShell[] = [];
+  const inbox: ThreadShell[] = [];
+  for (const shell of filtered) {
+    (shell.pinnedAt !== null && !isSettled(shell) ? pinned : inbox).push(shell);
+  }
   return {
-    active: activeFrom(filtered, nowMs),
-    working: workingFrom(filtered, nowMs),
-    settled: settledFrom(filtered),
+    pinned: pinnedFrom(pinned),
+    active: activeFrom(inbox, nowMs),
+    working: workingFrom(inbox, nowMs),
+    settled: settledFrom(inbox),
     total: filtered.length,
   };
 }

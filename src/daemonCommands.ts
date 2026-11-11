@@ -299,9 +299,9 @@ export class DaemonCommands {
     return this.call("threads.unsettle", { threadId }, readThread);
   }
 
-  /** Pins a thread, or unpins it: the same call both ways. */
-  pinThread(threadId: string): Promise<ThreadAnswer> {
-    return this.call("threads.pin", { threadId }, readThread);
+  /** Sets the desired pin state; callers that omit it retain the protocol's toggle. */
+  pinThread(threadId: string, pinned?: boolean): Promise<ThreadAnswer> {
+    return this.call("threads.pin", { threadId, ...(pinned === undefined ? {} : { pinned }) }, readThread);
   }
 
   /** Makes Pi's queue hold exactly these prompts.

@@ -213,7 +213,7 @@ export function settledFrom(
 }
 
 export function pinnedFrom(shells: ThreadShell[]): ThreadShell[] {
-  return shells.filter((shell) => shell.pinnedAt !== null);
+  return newestFirst(shells.filter((shell) => shell.pinnedAt !== null), (shell) => Date.parse(shell.createdAt) || 0);
 }
 
 /* --------------------------------------------------------------------------

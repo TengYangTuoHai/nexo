@@ -181,6 +181,62 @@ folder selection was skipped in `shots/sidebar-native-chooser.json`.
 On the full path it verifies persisted project/thread identity and that Pi started in the added
 directory, and writes screenshots and evidence under `shots/sidebar-*`.
 
+## Sidebar thread context menu
+
+Right-clicking a session row opens a native `Menu.popup` at the pointer, following
+T3 Code's `Sidebar.handleThreadContextMenu`, `threadActionMenu.logic.ts`, and the
+row's inline rename interaction. The clicked row owns the action. Actions on a
+background row preserve the current chat and its draft.
+
+- **Pin / Unpin thread** moves the session into or out of the top Pinned section.
+  A running pin keeps its working indicator. Settling removes the pin; pinning a
+  settled session brings it back. These transitions live in the daemon projector.
+  `threads.pin` accepts optional `pinned: boolean` intent, so stale menus in two
+  windows cannot undo the same requested state. Omitting it retains the existing
+  toggle contract. Both state and timestamps come back through shell events.
+- **Settle / Un-settle thread** uses the existing daemon operations and shelves.
+  Settling the thread on screen advances to the next visible unsettled session,
+  wrapping through the list. If there is none, it starts a new thread in the same
+  project. Navigation happens after success and only if that thread is still open.
+- **Rename thread** edits the clicked row in place. Return or blur commits once,
+  Escape cancels, and blank or unchanged titles produce no request. The editor
+  selects its title on focus and keeps IME confirmation inside the input.
+- **Filter by project / Show all projects** uses the existing window-local scope
+  and preserves the search query.
+- **Copy** contains **Path**, **Branch** when present, and **Thread ID**. Path uses
+  the row's worktree before the project's root; it never uses the current chat's
+  directory. Metadata remains available while disconnected; writes are disabled.
+
+`src/sidebarThreadMenu.ts` owns menu presentation; `src/sidebarThreadRename.tsx`
+owns the editor. `App.tsx` resolves each selected action against the latest row,
+prevents overlapping state changes on one thread and reports failures. Sidebar
+partitioning remains in `src/sidebar.ts`, with deterministic creation-time ordering
+for pins that have no user-defined order key, matching T3's fallback.
+
+**Archive thread** and **Delete** are disabled: the current daemon explicitly
+refuses archiving and has no delete operation. Snooze, auto-settle overrides,
+regenerate title, unread markers, shareable thread references, project settings
+and branch-preserving creation are not exposed without their supporting services.
+Completing archive/deletion requires a durable lifecycle model, log semantics and
+subscriber removal events; hiding a row only in this window would be incorrect.
+
+```sh
+python3 scripts/test-sidebar-context-menu.py
+```
+
+The acceptance runs against isolated state and a fake Pi, first headlessly and then
+in real macOS windows. It exercises background-row actions, the copy submenu,
+rename commit/cancel/no-op behavior, pin/settle transitions under a branch filter,
+project filtering, live updates in a second window, a fresh window reading saved
+state and settling the current session advancing to its neighbor. It also
+checks SQLite for the saved title and final settled state, unchanged thread count,
+and no accidental
+run from a rename shortcut. Logs, screenshots and database evidence go under
+`shots/thread-context-*`. Screenshots capture the application's content (inline
+editing and pinned rows); the operating system's separate native menu window is
+not included. Menu entries and submenu selection are checked through NSH's native
+menu test API.
+
 ## Header
 
 The chat column's header is T3 Code's `ChatHeader`: the thread's breadcrumb and

@@ -850,6 +850,98 @@ fn pinning_a_thread_moves_it_and_pinning_again_releases_it() {
 }
 
 #[test]
+fn settling_unpins_and_pinning_a_settled_thread_brings_it_back() {
+    let harness = Harness::new("pin-settlement");
+    let created = harness.request(
+        "create",
+        Method::ThreadsCreate,
+        json!({ "title": "Target" }),
+    );
+    let id = created.data.unwrap()["threadId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        harness
+            .request(
+                "pin",
+                Method::ThreadsPin,
+                json!({ "threadId": id, "pinned": true })
+            )
+            .ok
+    );
+    assert!(
+        harness
+            .request("settle", Method::ThreadsSettle, json!({ "threadId": id }))
+            .ok
+    );
+    let settled = harness.store.thread(&id).unwrap().unwrap();
+    assert!(settled.settled_at_ms.is_some());
+    assert!(settled.pinned_at_ms.is_none());
+    assert!(
+        harness
+            .request(
+                "pin-again",
+                Method::ThreadsPin,
+                json!({ "threadId": id, "pinned": true })
+            )
+            .ok
+    );
+    let pinned = harness.store.thread(&id).unwrap().unwrap();
+    assert!(pinned.settled_at_ms.is_none());
+    assert!(pinned.unsettled_at_ms.is_some());
+    assert!(pinned.pinned_at_ms.is_some());
+}
+
+#[test]
+fn explicit_pin_actions_from_stale_windows_do_not_toggle_each_other() {
+    let harness = Harness::new("explicit-pin");
+    let created = harness.request(
+        "create",
+        Method::ThreadsCreate,
+        json!({ "title": "Pin target" }),
+    );
+    let id = created.data.unwrap()["threadId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for pinned in [true, false] {
+        let payload = json!({ "threadId": id, "pinned": pinned });
+        let first = harness.request(
+            &format!("first-{pinned}"),
+            Method::ThreadsPin,
+            payload.clone(),
+        );
+        assert!(first.ok, "{first:?}");
+        let once = harness.store.thread(&id).unwrap().unwrap();
+        let second = harness.request(&format!("stale-{pinned}"), Method::ThreadsPin, payload);
+        assert!(second.ok, "{second:?}");
+        let twice = harness.store.thread(&id).unwrap().unwrap();
+        assert_eq!(twice.pinned_at_ms.is_some(), pinned);
+        assert_eq!(twice.pinned_at_ms, once.pinned_at_ms);
+        assert_eq!(
+            twice.through_seq, once.through_seq,
+            "the same intent emits no extra event"
+        );
+    }
+    let invalid = harness.request(
+        "invalid-pin",
+        Method::ThreadsPin,
+        json!({ "threadId": id, "pinned": "yes" }),
+    );
+    assert!(!invalid.ok);
+    assert!(
+        harness
+            .store
+            .thread(&id)
+            .unwrap()
+            .unwrap()
+            .pinned_at_ms
+            .is_none()
+    );
+}
+
+#[test]
 fn pinning_a_thread_that_does_not_exist_says_so() {
     let harness = Harness::new("pin-missing");
     let answer = harness.request(

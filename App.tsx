@@ -29,7 +29,10 @@ import {
   projectedStreaming,
   projectedThreadIds,
 } from "./src/daemonProjection";
-import { newThreadProject, selectProjectScope, sidebarThreads } from "./src/sidebar";
+import { newThreadProject, nextThreadAfterSettle, selectProjectScope, sidebarThreads } from "./src/sidebar";
+import { sidebarThreadMenu } from "./src/sidebarThreadMenu";
+import type { SidebarThreadAction } from "./src/sidebarThreadMenu";
+import { SidebarThreadRename } from "./src/sidebarThreadRename";
 import { AddProjectDialog } from "./src/addProjectDialog";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
 import type { SidebarPanelMode } from "./src/sidebarProjectPanel";
@@ -139,6 +142,7 @@ import paperclipIcon from "./assets/icons/paperclip.svg";
 import panelBottomIcon from "./assets/icons/panel-bottom.svg";
 import panelRightIcon from "./assets/icons/panel-right.svg";
 import pencilIcon from "./assets/icons/pencil.svg";
+import pinIcon from "./assets/icons/pin.svg";
 import redo2Icon from "./assets/icons/redo-2.svg";
 import brainIcon from "./assets/icons/brain.svg";
 import eyeIcon from "./assets/icons/eye.svg";
@@ -263,9 +267,9 @@ let transcriptList: ListRef | null = null;
 const sidebarOpen = signal(true);
 /** T3 Code's thread details panel, opened from the header's panel controls. */
 const detailsOpen = signal(false);
-/** The thread whose title is being renamed in the header, with the draft text;
- * T3 Code's `ChatHeader` keeps the same shape and drops it on a thread switch. */
-const renaming = signal<{ id: string; title: string } | null>(null);
+/** A title edit belongs to one row and surface; sidebar edits never change the route. */
+const renaming = signal<{ id: string; title: string; surface: "header" | "sidebar" } | null>(null);
+const pendingThreadActions = signal<string[]>([]);
 /** T3 Code reveals the title's chevron only while the pointer is over the title. */
 const titleHover = signal(false);
 /** T3 keeps Working and Settled as bottom shelves, collapsed until you open them. */
@@ -900,41 +904,96 @@ function scheduleTitleMenu(at: { x: number; y: number }) {
   }, TITLE_MENU_OPEN_DELAY_MS);
 }
 
-/** The title being renamed, only while it is the thread on screen. */
+/** The pointer's row owns the menu, even when another conversation is on screen. */
+function openSidebarThreadMenu(id: string, at: { x: number; y: number }): void {
+  const shell = projectedShell(id);
+  if (shell === null) return;
+  cancelTitleMenu();
+  const items = sidebarThreadMenu({
+    shell, project: projects()[shell.project], scope: projectScope(),
+    canMutate: connection() === "ready" && !pendingThreadActions().includes(id),
+    onAction: (action) => runSidebarThreadAction(id, action),
+  });
+  void Menu.popup(items, at).catch((error: unknown) => reportFailure("thread menu", error));
+}
+
+function runSidebarThreadAction(id: string, action: SidebarThreadAction): void {
+  // A native menu may outlive a projection update or reconnection.
+  const shell = projectedShell(id);
+  if (shell === null) return;
+  const project = projects()[shell.project];
+  let copied: string | null = null;
+  switch (action) {
+    case "filter-by-project":
+      if (project) projectScope.set(projectScope().includes(project.id) ? [] : [project.id]);
+      return;
+    case "copy-path": copied = shell.worktreePath ?? project?.path ?? null; break;
+    case "copy-branch": copied = shell.branch; break;
+    case "copy-thread-id": copied = id; break;
+    case "rename": startRename(id, "sidebar"); return;
+    case "settle": {
+      const wasCurrent = activeThreadId() === id;
+      const next = wasCurrent
+        ? nextThreadAfterSettle(sidebarThreads(allShells(), projects(), projectScope(), search(), now()), id)
+        : null;
+      runThreadCommand(id, "threads.settle", async (daemon) => {
+        await daemon.settleThread(id);
+        if (!wasCurrent || commands !== daemon || activeThreadId() !== id) return;
+        if (next !== null) openThread(next);
+        else startNewThread(shell.project);
+      });
+      return;
+    }
+    default: changeThreadState(id, action); return;
+  }
+  if (copied !== null) {
+    void Clipboard.writeText(copied).catch((error: unknown) => reportFailure("copy", error));
+  }
+}
+
+/** The title being renamed, only while it is the header of the thread on screen. */
 function renamingTitle(): string | null {
   const edit = renaming();
-  return edit !== null && edit.id === activeThreadId() ? edit.title : null;
+  return edit !== null && edit.surface === "header" && edit.id === activeThreadId() ? edit.title : null;
 }
 
-function startRename() {
-  const shell = currentShell();
+function startRename(id = activeThreadId(), surface: "header" | "sidebar" = "header") {
+  if (id === null || connection() !== "ready" || pendingThreadActions().includes(id)) return;
+  const shell = projectedShell(id);
   if (shell === null) return;
-  renaming.set({ id: shell.id, title: shell.title });
+  renaming.set({ id: shell.id, title: shell.title, surface });
 }
 
-function commitRename() {
+function commitRename(expectedId = renaming()?.id) {
   const edit = renaming();
   const daemon = commands;
-  if (edit === null || daemon === null) return;
+  if (edit === null || edit.id !== expectedId || daemon === null || connection() !== "ready") return;
   renaming.set(null);
-  /* A blank title is refused by the daemon, and an unchanged one is a no-op there,
-   * so the commit a blur follows an Enter with cannot double-apply. The same call
-   * names Pi's session, which is why there is no separate rename for it. */
-  if (edit.title.trim() === "") return;
-  void daemon
-    .renameThread(edit.id, edit.title)
-    .catch((error: unknown) => reportFailure("threads.rename", error));
+  const title = edit.title.trim();
+  if (title === "" || title === projectedShell(edit.id)?.title) return;
+  runThreadCommand(edit.id, "threads.rename", (current) => current.renameThread(edit.id, title));
 }
 
-/** Settles or brings back a thread. The daemon owns the row's `settledAtMs`, which
- * is the whole answer to which shelf it belongs on. */
-function settle(threadId: string, toSettled: boolean) {
+/** A row has at most one local write in flight, including inline title edits. */
+function runThreadCommand(id: string, method: string, action: (daemon: DaemonCommands) => Promise<unknown>): void {
   const daemon = commands;
-  if (daemon === null) return;
-  const call = toSettled ? daemon.settleThread(threadId) : daemon.unsettleThread(threadId);
-  void call.catch((error: unknown) =>
-    reportFailure(toSettled ? "threads.settle" : "threads.unsettle", error),
-  );
+  if (daemon === null || connection() !== "ready" || pendingThreadActions().includes(id)) return;
+  pendingThreadActions.set([...pendingThreadActions(), id]);
+  void action(daemon).catch((error: unknown) => {
+    if (commands === daemon) reportFailure(method, error);
+  }).finally(() => pendingThreadActions.set(pendingThreadActions().filter((pending) => pending !== id)));
+}
+
+/** Publish no optimistic state: every shelf follows the daemon's committed row. */
+function changeThreadState(id: string, action: "pin" | "unpin" | "settle" | "unsettle"): void {
+  const method = action === "pin" || action === "unpin" ? "threads.pin" : `threads.${action}`;
+  runThreadCommand(id, method, (daemon) => action === "pin" || action === "unpin"
+    ? daemon.pinThread(id, action === "pin")
+    : action === "settle" ? daemon.settleThread(id) : daemon.unsettleThread(id));
+}
+
+function settle(threadId: string, toSettled: boolean) {
+  changeThreadState(threadId, toSettled ? "settle" : "unsettle");
 }
 
 function cancelRename() {
@@ -1529,7 +1588,7 @@ function App() {
    * only while a recall can actually happen: an empty draft, or one still
    * holding a recalled prompt. Otherwise the caret keeps moving normally. */
   effect(() => {
-    if (sidebarPanel() !== null) return;
+    if (sidebarPanel() !== null || renaming() !== null) return;
     const id = activeThreadId();
     const entries = promptHistoryEntries(id === null ? [] : projectedMessages(id));
     if (entries.length === 0) return;
@@ -1546,7 +1605,7 @@ function App() {
 
   /* ⌘/Ctrl+Return is T3 Code's `composer.sendAlternate`: the other dispatch.
    * `when: "always"` because the composer's input takes Return itself. */
-  keymap.bind("mod+enter", () => { if (sidebarPanel() === null) dispatchPrompt(true); }, { when: "always" });
+  keymap.bind("mod+enter", () => { if (sidebarPanel() === null && renaming() === null) dispatchPrompt(true); }, { when: "always" });
   /* Esc: a rename in the header is what Esc leaves first; then a queued prompt
    * being edited; then Pi's RPC docs: clear the queue, abort, give the text back. */
   keymap.bind("escape", () => {
@@ -1555,7 +1614,7 @@ function App() {
       closeSidebarPanel();
       return;
     }
-    if (renamingTitle() !== null) {
+    if (renaming() !== null) {
       cancelRename();
       return;
     }
@@ -1740,6 +1799,7 @@ function App() {
 function Sidebar() {
   const shells = computed(allShells);
   const view = computed(() => sidebarThreads(shells(), projects(), projectScope(), search(), now()));
+  const pinned = () => view().pinned;
   const working = () => view().working;
   const idle = () => view().active;
   const settled = () => view().settled;
@@ -1800,6 +1860,14 @@ function Sidebar() {
       </If>
       <Scroll testID="thread-sidebar" class="flex-1" style={{ flex: 1 }}>
         <View class="gap-1 px-3" style={{ gap: 4, paddingHorizontal: 12, flexGrow: 1 }}>
+          <If when={pinned().length > 0}>
+            <View testID="sidebar-pinned">
+              <SectionHeader label="Pinned" count={pinned().length} />
+              <Each of={pinned()} key={(shell) => shell.id}>
+                {(shell) => <ThreadRow shell={shell} working={isThreadWorking(shell(), now())} />}
+              </Each>
+            </View>
+          </If>
           <If when={idle().length > 0}>
             <SectionHeader label="Active" count={idle().length} />
             <Each of={idle()} key={(shell) => shell.id}>
@@ -1966,8 +2034,8 @@ function TopBar() {
                 const edit = renaming();
                 if (edit !== null) renaming.set({ ...edit, title: event.value });
               }}
-              onSubmit={commitRename}
-              onBlur={commitRename}
+              onSubmit={() => commitRename()}
+              onBlur={() => commitRename()}
               submitBehavior="submit"
               autoFocus
               style={{
@@ -3701,6 +3769,7 @@ function MenuRow(props: {
 function SectionHeader(props: { label: string; count: number; expanded?: boolean; onToggle?: () => void }) {
   return (
     <View
+      testID={`sidebar-section-${props.label.toLowerCase()}`}
       onPress={props.onToggle}
       class="flex-row items-center justify-between active:bg-[#151517]"
       style={{
@@ -3728,11 +3797,13 @@ function ThreadRow(props: { shell: () => ThreadShell; working: boolean }) {
   const shell = () => props.shell();
   const badge = () => badgeFor(projectTitle(shell().project));
   const selected = () => shell().id === activeThreadId();
+  const editing = () => renaming()?.surface === "sidebar" && renaming()?.id === shell().id;
   return (
     <View
       testID={`sidebar-thread-${shell().id}`}
       accessibilityLabel={shell().title}
-      onPress={() => openThread(shell().id)}
+      onPress={() => { if (!editing()) openThread(shell().id); }}
+      onContextMenu={(event) => openSidebarThreadMenu(shell().id, event.pagePosition)}
       class="rounded-xl px-3 py-3 active:bg-[#1d1d1f]"
       style={{ borderRadius: 12, paddingHorizontal: 12, paddingVertical: 12, backgroundColor: selected() ? "#151517" : "transparent" }}
     >
@@ -3743,16 +3814,34 @@ function ThreadRow(props: { shell: () => ThreadShell; working: boolean }) {
           </View>
           <Text style={{ color: "#94949a", fontSize: 13 }}>{projectTitle(shell().project)}</Text>
         </View>
-        <Text style={{ color: "#7d7d83", fontSize: 12 }}>{relativeTime(lastActivityMs(shell()))}</Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <If when={shell().pinnedAt !== null}>
+            <Image src={pinIcon} accessibilityLabel="Pinned" style={{ width: 12, height: 12, tintColor: "#a4bbec" }} />
+          </If>
+          <Text style={{ color: "#7d7d83", fontSize: 12 }}>{relativeTime(lastActivityMs(shell()))}</Text>
+        </View>
       </View>
       <View style={{ paddingTop: 8 }}>
-        <Text style={{ color: "#c6c6ca", fontSize: 15, numberOfLines: 1 }}>{shell().title}</Text>
+        <If when={!editing()}>
+          <Text testID={`sidebar-thread-title-${shell().id}`} style={{ color: "#c6c6ca", fontSize: 15, numberOfLines: 1 }}>{shell().title}</Text>
+        </If>
+        <If when={editing()}>
+          <SidebarThreadRename
+            value={() => renaming()?.title ?? shell().title}
+            onChange={(title) => {
+              const edit = renaming();
+              if (edit?.surface === "sidebar" && edit.id === shell().id) renaming.set({ ...edit, title });
+            }}
+            onCommit={() => commitRename(shell().id)}
+            onCancel={cancelRename}
+          />
+        </If>
       </View>
       <View class="flex-row items-center justify-between" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingTop: 5 }}>
         <Text style={{ color: "#6f6f75", fontSize: 12 }}>{shell().branch ?? shell().status}</Text>
         <View class="flex-row items-center gap-2" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <If when={props.working}>
-            <Image src={spinnerIcon} style={{ width: 13, height: 13, tintColor: "#6996d2" }} />
+          <If when={props.working || pendingThreadActions().includes(shell().id)}>
+            <Image testID={`sidebar-thread-busy-${shell().id}`} src={spinnerIcon} style={{ width: 13, height: 13, tintColor: "#6996d2" }} />
           </If>
           <PiMark size={13} />
         </View>

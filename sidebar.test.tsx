@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import { shellFromProtocol } from "./src/daemonProjection";
 import { checkThreadShell } from "./src/protocolCheck";
 import { PROTOCOL_FIXTURES } from "./src/protocolFixtures";
-import { matchingProjects, newThreadProject, selectProjectScope, sidebarThreads } from "./src/sidebar";
+import { matchingProjects, newThreadProject, nextThreadAfterSettle, selectProjectScope, sidebarThreads } from "./src/sidebar";
 import type { ThreadShell } from "./src/threads";
 
 const now = 1_700_000_000_000;
@@ -79,12 +79,45 @@ test("branch search and working-exit grace share the existing shelf rules", () =
   expect(sidebarThreads(rows, registry, [], "feature/sidebar", now + 3000).active.length).toBe(1);
 });
 
+test("pins occupy one top section, keep working status, and yield to the Settled shelf", () => {
+  const pins = [
+    shell({ id: "pin-old", pinnedAt: new Date(now).toISOString(), createdAt: new Date(now - 2000).toISOString() }),
+    shell({ id: "pin-new", pinnedAt: new Date(now).toISOString(), createdAt: new Date(now - 1000).toISOString(), activityRunStatus: "running" }),
+    shell({ id: "pin-settled", pinnedAt: new Date(now).toISOString(), settledOverride: "settled" }),
+    shell({ id: "other-project-pin", project: "b", pinnedAt: new Date(now).toISOString() }),
+  ];
+  const view = sidebarThreads([...pins, shell({ id: "ordinary" })], registry, ["a"], "", now);
+  expect(view.pinned.map((row) => row.id)).toEqual(["pin-new", "pin-old"]);
+  expect(view.active.map((row) => row.id)).toEqual(["ordinary"]);
+  expect(view.working).toEqual([]);
+  expect(view.settled.listed.map((row) => row.id)).toEqual(["pin-settled"]);
+  expect(sidebarThreads(pins, registry, ["a"], "missing", now).pinned).toEqual([]);
+  const unpinned = { ...pins[0], pinnedAt: null };
+  expect(sidebarThreads([unpinned], registry, ["a"], "", now).active[0].id).toBe("pin-old");
+});
+
+test("settling the current row advances through visible unsettled rows and wraps", () => {
+  const rows = [
+    shell({ id: "pin", pinnedAt: new Date(now).toISOString() }),
+    shell({ id: "idle" }),
+    shell({ id: "working", activityRunStatus: "running" }),
+    shell({ id: "settled", settledOverride: "settled" }),
+  ];
+  const view = sidebarThreads(rows, registry, [], "", now);
+  expect(nextThreadAfterSettle(view, "pin")).toBe("idle");
+  expect(nextThreadAfterSettle(view, "idle")).toBe("working");
+  expect(nextThreadAfterSettle(view, "working")).toBe("pin");
+  expect(nextThreadAfterSettle(view, "hidden")).toBe(null);
+  expect(nextThreadAfterSettle(sidebarThreads([rows[0]], registry, [], "", now), "pin")).toBe(null);
+});
+
 test("sidebar projection benchmark: 10,000 thread shells, no transcript reads", () => {
   const rows = Array.from({ length: 10_000 }, (_, index) => shell({
     id: `t-${index}`, project: index % 2 ? "a" : "b",
     title: `Task ${index}`,
     activityRunStatus: index % 3 === 0 ? "running" : null,
     settledOverride: index % 5 === 0 ? "settled" : null,
+    pinnedAt: index % 7 === 0 ? new Date(now).toISOString() : null,
     latestUserAuthoredMessageAt: new Date(now - index * 1000).toISOString(),
   }));
   const samples: number[] = [];
@@ -93,7 +126,7 @@ test("sidebar projection benchmark: 10,000 thread shells, no transcript reads", 
     const view = sidebarThreads(rows, registry, ["a"], "", now);
     samples.push(performance.now() - started);
     expect(view.total).toBe(5000);
-    expect(view.active.length + view.working.length + view.settled.listed.length + view.settled.olderCount).toBe(5000);
+    expect(view.pinned.length + view.active.length + view.working.length + view.settled.listed.length + view.settled.olderCount).toBe(5000);
   }
   samples.sort((a, b) => a - b);
   console.log(`10k sidebar shells, 5k scoped: median ${samples[3].toFixed(2)}ms, max ${samples[6].toFixed(2)}ms`);

@@ -439,10 +439,11 @@ impl Projector {
         let Some(state) = self.threads.get_mut(thread_id) else {
             return Vec::new();
         };
-        if state.shell.settled_at_ms.is_some() {
+        if state.shell.settled_at_ms.is_some() && state.shell.pinned_at_ms.is_none() {
             return Vec::new();
         }
         state.shell.settled_at_ms = Some(at_ms);
+        state.shell.pinned_at_ms = None;
         touch(state, at_ms);
         vec![thread_upsert(state)]
     }
@@ -462,14 +463,30 @@ impl Projector {
 
     /// Pins a thread, or unpins it if it was pinned.
     pub fn toggle_pin(&mut self, thread_id: &str, at_ms: i64) -> Vec<EventBody> {
+        let Some(state) = self.threads.get(thread_id) else {
+            return Vec::new();
+        };
+        self.set_pinned(thread_id, state.shell.pinned_at_ms.is_none(), at_ms)
+    }
+
+    /// An explicit menu action stays idempotent even when two windows act on a stale row.
+    pub fn set_pinned(&mut self, thread_id: &str, pinned: bool, at_ms: i64) -> Vec<EventBody> {
         let Some(state) = self.threads.get_mut(thread_id) else {
             return Vec::new();
         };
-        state.shell.pinned_at_ms = if state.shell.pinned_at_ms.is_some() {
-            None
+        if state.shell.pinned_at_ms.is_some() == pinned
+            && (!pinned || state.shell.settled_at_ms.is_none())
+        {
+            return Vec::new();
+        }
+        state.shell.pinned_at_ms = if pinned {
+            Some(state.shell.pinned_at_ms.unwrap_or(at_ms))
         } else {
-            Some(at_ms)
+            None
         };
+        if pinned && state.shell.settled_at_ms.take().is_some() {
+            state.shell.unsettled_at_ms = Some(at_ms);
+        }
         touch(state, at_ms);
         vec![thread_upsert(state)]
     }

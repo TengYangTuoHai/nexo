@@ -668,6 +668,19 @@ impl Service {
 
     fn threads_local(&self, request: &Request, change: LocalChange) -> Result<Value, ServiceError> {
         let thread_id = thread_of(&request.payload)?;
+        let pinned = if matches!(change, LocalChange::Pin) {
+            request
+                .payload
+                .get("pinned")
+                .map(|value| {
+                    value
+                        .as_bool()
+                        .ok_or_else(|| ServiceError::BadRequest("pinned must be a boolean".into()))
+                })
+                .transpose()?
+        } else {
+            None
+        };
         let at_ms = self.now();
         self.mutate(
             &thread_id,
@@ -684,7 +697,10 @@ impl Service {
                 Ok(match change {
                     LocalChange::Settle => projector.settle(&thread_id, at_ms),
                     LocalChange::Unsettle => projector.unsettle(&thread_id, at_ms),
-                    LocalChange::Pin => projector.toggle_pin(&thread_id, at_ms),
+                    LocalChange::Pin => match pinned {
+                        Some(pinned) => projector.set_pinned(&thread_id, pinned, at_ms),
+                        None => projector.toggle_pin(&thread_id, at_ms),
+                    },
                 })
             },
         )?;
