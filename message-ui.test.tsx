@@ -17,7 +17,7 @@ async function launch() {
 
 async function launchThread() {
   const app = await launch();
-  await app.press("label:New thread");
+  await app.press("id:sidebar-new-thread");
   await app.wait(600);
   return app;
 }

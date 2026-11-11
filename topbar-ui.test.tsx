@@ -13,7 +13,7 @@ async function launch() {
 /** A thread to act on: a draft has no thread, so it has no thread menu. */
 async function launchWithThread() {
   const app = await launch();
-  await app.press("label:New thread");
+  await app.press("id:sidebar-new-thread");
   await app.wait(500);
   return app;
 }
@@ -83,7 +83,7 @@ test("renaming the thread from the header", async () => {
   await app.screenshot("shots/tb-5-renamed.png");
 
   /* The title belongs to the thread, so it is back when the thread is. */
-  await app.press("label:New thread");
+  await app.press("id:sidebar-new-thread");
   await app.wait(500);
   await app.screenshot("shots/tb-6-new-thread.png");
   /* The title belongs to its thread: only its own row still reads it. */

@@ -13,7 +13,7 @@ test("the composer at rest", async () => {
   const app = await launch();
   /* A run left over from an earlier test would keep the thread "working", which
    * is the composer's Stop state; start fresh to see the resting one. */
-  await app.press("label:New thread");
+  await app.press("id:sidebar-new-thread");
   await app.wait(400);
   await app.screenshot("shots/composer-empty.png");
 

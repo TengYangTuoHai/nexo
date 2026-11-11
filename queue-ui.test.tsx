@@ -13,7 +13,7 @@ test("the queue between the transcript and the composer", async () => {
   /* A thread of its own: one daemon serves every window, so the rows this test
    * addresses by position have to be its own queue and nobody else's. */
   const app = await launch();
-  await app.press("label:New thread");
+  await app.press("id:sidebar-new-thread");
   await app.wait(600);
   /* Six tool calls, so the run is still going while the queue is worked on. */
   await app.type(
