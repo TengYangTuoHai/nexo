@@ -665,8 +665,17 @@ fn serialized_size(out: &Outbound) -> usize {
 ///
 /// The window is short on purpose: it turns a burst of text deltas into one write
 /// per row without making a click feel slow.
+///
+/// It is entered only for a frame the window can merge. A response, a snapshot, or
+/// the end of a replay carries no entity, so nothing that arrives later could
+/// collapse it — sitting in the window for one would delay the answer to this
+/// client's own request for no reason. That is a fixed 50 ms on every click, and it
+/// is why a page the store reads in 4 ms took 75 ms to come back.
 fn coalesce(first: Outbound, queue: &Receiver<Outbound>) -> Vec<Outbound> {
     let mut frames = vec![first];
+    if !coalescible(&frames[0]) {
+        return frames;
+    }
     let deadline = Instant::now() + coalesce_window();
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -695,6 +704,13 @@ fn coalesce(first: Outbound, queue: &Receiver<Outbound>) -> Vec<Outbound> {
     }
     kept.reverse();
     kept
+}
+
+/// Whether sitting in the window could merge this frame with a later one.
+fn coalescible(out: &Outbound) -> bool {
+    out.subscription_id
+        .as_ref()
+        .is_some_and(|subscription_id| coalesce_key(subscription_id, &out.frame).is_some())
 }
 
 /* ---------------------------------------------------------------- plumbing ---- */
@@ -839,6 +855,38 @@ mod tests {
 
         let batch = coalesce(receiver.recv().expect("first"), &receiver);
         assert_eq!(batch.len(), 2);
+    }
+
+    #[test]
+    fn a_frame_no_window_could_merge_is_written_without_waiting_for_one() {
+        // The window exists to collapse repeated writes to one entity. A response
+        // is not such an entity, and holding it in the window is a fixed delay on
+        // every request the client made — which is what this pins down.
+        let (sender, receiver) = sync_channel(8);
+        sender
+            .send(Outbound {
+                subscription_id: None,
+                frame: ServerFrame::Response {
+                    response: nexo_proto::envelope::Response::ok("c-1", serde_json::json!({})),
+                },
+            })
+            .expect("queue");
+        // A second frame is waiting behind it, so a window that was entered would
+        // be filled rather than merely timed.
+        sender
+            .send(outbound("s-1", shell_event("t-1", "one", 1)))
+            .expect("queue");
+
+        let started = Instant::now();
+        let batch = coalesce(receiver.recv().expect("first"), &receiver);
+        let waited = started.elapsed();
+        drop(sender);
+
+        assert_eq!(batch.len(), 1, "the response is written on its own");
+        assert!(
+            waited < coalesce_window(),
+            "a response must not sit in the coalescing window: waited {waited:?}"
+        );
     }
 
     #[test]
