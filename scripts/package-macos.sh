@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Builds the macOS release of Nexo: the app bundle, plus the daemon that has to
+# live inside it.
+#
+# nsh's packer only copies resources it recognises, so the helper cannot ride
+# along in `assets/` (docs/daemon-bootstrap.md F3). It is placed into the bundle
+# afterwards, and the bundle is re-sealed in one order only: helper first, then
+# the bundle. Reversing that fails with "a sealed resource is missing or
+# invalid".
+#
+# The stale-build-cache failure in F7 is handled here rather than left to cargo:
+# the app's host and describe binaries are removed before packaging, so a
+# release never runs on a native module from an earlier commit.
+
+set -euo pipefail
+
+APP="Nexo"
+ENTRY="."
+OUT=".nsh/out"
+HELPER=""
+
+usage() {
+  cat <<'TEXT'
+Usage: scripts/package-macos.sh [-o OUT] [--helper PATH]
+
+  -o, --out OUT       Output directory for the .app (default: .nsh/out)
+      --helper PATH   Package this daemon binary instead of building one
+  -h, --help          Print this message
+
+The daemon is built from this checkout in release mode, so the helper in the
+bundle always matches the sources that produced the bundle.
+TEXT
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o|--out) OUT="$2"; shift 2 ;;
+    --helper) HELPER="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; usage >&2; exit 64 ;;
+  esac
+done
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  echo "this script packages a macOS .app; run it on macOS" >&2
+  exit 1
+fi
+
+step() { printf '\n\033[1m==> %s\033[0m\n' "$1"; }
+
+# F7: nsh can keep using a host or describe binary from before the last Rust
+# change, which shows up as a missing export at runtime and a stale
+# .nsh/types/nexo/native.d.ts. A release build does not get to inherit that.
+step "Forcing a fresh native build"
+for target in target .nsh/rust/target; do
+  [[ -d "$target" ]] || continue
+  find "$target" -maxdepth 2 \
+    \( -name 'nsh-app-nexo-nsh-*' -o -name 'nsh-app-nexo-nsh-*.d' \) \
+    -type f -print -delete | sed 's/^/  removed /'
+done
+
+if [[ -n "$HELPER" ]]; then
+  if [[ ! -x "$HELPER" ]]; then
+    echo "--helper points at a file that is not executable: $HELPER" >&2
+    exit 1
+  fi
+else
+  step "Building nexo-daemon (release)"
+  cargo build --release -q -p nexo-daemon
+  HELPER="target/release/nexo-daemon"
+fi
+
+step "Packaging $APP"
+nsh package --target macos "$ENTRY" -o "$OUT"
+
+BUNDLE="$OUT/$APP.app"
+if [[ ! -d "$BUNDLE" ]]; then
+  echo "nsh package did not produce $BUNDLE" >&2
+  exit 1
+fi
+
+step "Injecting the daemon"
+cp "$HELPER" "$BUNDLE/Contents/Resources/nexo-daemon"
+chmod 755 "$BUNDLE/Contents/Resources/nexo-daemon"
+
+# The helper is found relative to the running executable
+# (Contents/MacOS/../Resources/nexo-daemon), so the name and place are the
+# contract; an architecture mismatch would fail at exec time, later and less
+# clearly than saying it here.
+host_arch=$(lipo -archs "$BUNDLE/Contents/MacOS/$APP")
+helper_arch=$(lipo -archs "$BUNDLE/Contents/Resources/nexo-daemon")
+if [[ "$host_arch" != "$helper_arch" ]]; then
+  echo "helper is $helper_arch but the app is $host_arch" >&2
+  exit 1
+fi
+echo "  $helper_arch helper at Contents/Resources/nexo-daemon"
+
+# F3: the order is not cosmetic. Seal the helper, then the bundle that lists it.
+step "Signing"
+codesign --force --sign - "$BUNDLE/Contents/Resources/nexo-daemon"
+codesign --force --sign - "$BUNDLE"
+codesign --verify --strict --verbose=2 "$BUNDLE"
+
+# The failure F7 describes is "the code has it, the package does not". The
+# bootstrap is what starts the daemon, so its presence in the runner is checked
+# rather than assumed.
+step "Checking the bundle carries the bootstrap"
+# The name is not NUL-terminated in the binary — the linker packs the class's
+# method names into one blob — so the match is a substring, not a whole line.
+# `grep -q` through a pipe would end the pipeline with SIGPIPE, which
+# `pipefail` reports as a failure, so grep reads the file itself.
+if ! grep -aq 'nexo_nsh::Bootstrap' "$BUNDLE/Contents/MacOS/$APP"; then
+  echo "$BUNDLE/Contents/MacOS/$APP carries no nexo_nsh::Bootstrap" >&2
+  exit 1
+fi
+echo "  Bootstrap is in the runner"
+
+# The injected helper has to actually run from inside the bundle: that is the
+# path the app will take, with the bundle's permissions and signature.
+step "Smoke-testing the packaged daemon"
+state=$(mktemp -d /tmp/nexo-package-XXXXXX)
+trap 'rm -rf "$state"' EXIT
+helper="$BUNDLE/Contents/Resources/nexo-daemon"
+"$helper" run --state-dir "$state" >/dev/null &
+daemon_pid=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if probe=$("$helper" probe --state-dir "$state" 2>/dev/null); then break; fi
+  sleep 0.2
+done
+if [[ -z "${probe:-}" ]]; then
+  echo "the packaged helper never became ready" >&2
+  kill "$daemon_pid" 2>/dev/null || true
+  exit 1
+fi
+echo "  $probe"
+"$helper" stop --state-dir "$state"
+wait "$daemon_pid" 2>/dev/null || true
+
+printf '\n\033[1m==> %s\033[0m\n' "Packaged $BUNDLE"
+codesign -dvv "$BUNDLE" 2>&1 | grep -E '^(Identifier|Format|Signature|Sealed Resources version)' | sed 's/^/  /'
