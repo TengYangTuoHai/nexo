@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { thinkingLevelLabel } from "./src/modelCatalog";
 
 /** The model picker on the macOS host: T3 Code's `ProviderModelPicker` — an
  * anchored popover with a search, Pi's models, and the thinking levels of the
@@ -15,10 +16,11 @@ async function launch() {
   return app;
 }
 
-/** A thread of its own, so the trigger has a session's model to carry. */
+/** A thread of its own, so the trigger has a session's model to carry. The id,
+ * not the label: a stored thread can be titled "New thread" itself. */
 async function launchWithThread() {
   const app = await launch();
-  await app.press("label:New thread");
+  await app.press("id:sidebar-new-thread");
   await app.wait(800);
   return app;
 }
@@ -31,6 +33,15 @@ function listed(texts: string[]): string[] {
     if (text.startsWith("⌘")) names.push(texts[at - 2]);
   });
   return names;
+}
+
+/** Pi's level ids in T3 Code's words: the words the trigger can carry. */
+const levelWords = ["off", "minimal", "low", "medium", "high", "xhigh", "max"].map(thinkingLevelLabel);
+
+/** The word the composer's model control carries after the model's name: the
+ * text just before the permissions control that sits beside it. */
+function triggerEffort(texts: string[]): string {
+  return texts[texts.indexOf("Full access") - 1];
 }
 
 test("the picker opens against the composer's control", async () => {
@@ -96,7 +107,7 @@ test("the picker closes with the thread it was opened against", async () => {
   await app.wait(300);
   /* A new thread is a new session: its model is Pi's to name, and the thinking
    * levels of the old one cannot carry over. */
-  await app.press("label:New thread");
+  await app.press("id:sidebar-new-thread");
   await app.wait(400);
   expect(app.shows("id:model-picker")).toBe(false);
   expect(app.shows("text:Thinking")).toBe(false);
@@ -105,16 +116,15 @@ test("the picker closes with the thread it was opened against", async () => {
 
 test("a pick goes to Pi, and the thread shows what Pi answered", async () => {
   const app = await launchWithThread();
-  const texts = app.texts();
-  const current = texts[texts.indexOf("Full access") - 1];
-  expect(current).toBeTruthy();
-
   await app.press("id:model-control");
   await app.waitFor("id:model-picker");
   await app.waitFor("text:Thinking");
   await app.wait(400);
-  /* The thinking column names the same model the trigger does. */
-  expect(app.texts()[app.texts().indexOf("Thinking") + 1]).toBe(current);
+  /* The thinking column names the same model the trigger does: both read the
+   * thread's shell, so the name is on screen twice. */
+  const current = app.texts()[app.texts().indexOf("Thinking") + 1];
+  expect(current).toBeTruthy();
+  expect(app.texts().filter((text) => text === current).length).toBeGreaterThanOrEqual(2);
 
   const rows = listed(app.texts());
   const other = rows.find((name) => name !== current);
@@ -142,4 +152,39 @@ test("a pick goes to Pi, and the thread shows what Pi answered", async () => {
   await app.keyboard.press("escape");
   await app.wait(250);
   expect(app.shows("text:" + current)).toBe(true);
+});
+
+test("the closed control names the thinking level the thread runs with", async () => {
+  const app = await launchWithThread();
+
+  /* Pi answers the level in `get_state`, so the control carries it before the
+   * picker has ever been opened — T3 Code's effort suffix. */
+  await app.waitFor("id:model-effort", { timeout: 15000 });
+  const level = triggerEffort(app.texts());
+  expect(levelWords).toContain(level);
+  await app.screenshot("shots/model-8-closed-effort.png");
+
+  /* T3 Code brightens the word with the control itself, so it reads as part of
+   * the trigger rather than as a second label. */
+  const resting = app.spanStyle(`text:${level}`).color;
+  await app.hover("id:model-control");
+  await app.wait(200);
+  expect(app.spanStyle(`text:${level}`).color).not.toBe(resting);
+  await app.screenshot("shots/model-9-hover-effort.png");
+
+  /* A level picked in the column reaches the closed control through the thread's
+   * shell, which followed Pi's answer rather than the press here. */
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.waitFor("text:Thinking");
+  await app.wait(400);
+  const other = app.texts().find((text) => levelWords.includes(text) && text !== level) ?? null;
+  expect(other).not.toBeNull();
+  await app.press(`text:${other}`);
+  await app.wait(700);
+  await app.keyboard.press("escape");
+  await app.wait(300);
+  expect(app.shows("id:model-picker")).toBe(false);
+  expect(triggerEffort(app.texts())).toBe(other);
+  await app.screenshot("shots/model-10-picked-effort.png");
 });

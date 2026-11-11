@@ -376,6 +376,14 @@ levels of the model the thread runs with. The sheet is `--popover` (#111) with a
 `#29292b` border and a 12pt radius; the rail and the thinking column sit on
 `bg-muted/30`.
 
+Closed, the control still names the level the thread runs with — T3 Code's
+`describeComposerEffort` suffix, drawn by `ModelEffort` in the same module: the
+level's word after the model's name, in `text-muted-foreground` at `max-w-24
+truncate`, taking the label's own colour under the pointer or while the popover is
+open. It reads the thread's `thinkingLevel`, which the daemon mirrors from Pi's
+`get_state`, so the word is there before the picker has ever been opened and changes
+when Pi accepts another level; a session that has not reported one shows no word.
+
 The catalog is Pi's, not the app's: opening asks for `get_available_models` and
 `get_available_thinking_levels`, and the answers arrive on the same event stream as every
 other Pi message, so the popover never waits on the subprocess. `src/modelCatalog.ts`

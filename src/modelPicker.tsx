@@ -10,7 +10,9 @@
  *
  * The catalog is Pi's and lives in `src/modelCatalog.ts`; which model a thread
  * runs with lives on that thread's shell (`src/threads.ts`). This module draws
- * the two and reports what the user aimed at — it changes nothing itself.
+ * the two and reports what the user aimed at — it changes nothing itself. It
+ * draws both halves of the composer's model control: the open popover here, and
+ * the thinking level the control carries while the popover is closed.
  */
 
 import { Image, Overlay, Scroll, Text, View, computed, effect, keymap, signal } from "nsh";
@@ -59,6 +61,39 @@ const FOREGROUND = "#f4f4f4";
 const MUTED_TEXT = "#6c6c72";
 /** The ⌘1 chip: `bg-muted rounded-md px-1.5 py-0.5 text-[11px]`. */
 const CHIP = "#1f1f22";
+/** T3 Code's effort suffix on the closed trigger: `text-muted-foreground`, and
+ * `max-w-24 truncate`. */
+const TRIGGER_MUTED = "#a1a1a1";
+const EFFORT_MAX_WIDTH = 96;
+
+/** The thinking level the composer's model control shows while the picker is
+ * closed — T3 Code's `describeComposerEffort` suffix: the level's word after the
+ * model's name, muted until the trigger is hot (under the pointer, or with the
+ * picker open), when it takes the label's own colour. A session that has not
+ * reported a level shows no word, because there is no level to name.
+ *
+ * `props` is read where it is used and never held in a local: a component's body
+ * runs once, and only these expressions re-run when Pi answers another level. */
+export function ModelEffort(props: { level: string | null; bright: boolean }) {
+  return (
+    <If when={props.level !== null}>
+      <Text
+        testID="model-effort"
+        style={{
+          color: props.bright ? FOREGROUND : TRIGGER_MUTED,
+          fontSize: 14,
+          flexShrink: 0,
+          maxWidth: EFFORT_MAX_WIDTH,
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          numberOfLines: 1,
+        }}
+      >
+        {thinkingLevelLabel(props.level ?? "")}
+      </Text>
+    </If>
+  );
+}
 
 /** The picker's own interaction state: what is typed, which row the keyboard is
  * on, which provider the rail has filtered to. */

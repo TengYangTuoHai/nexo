@@ -37,7 +37,7 @@ import { SidebarThreadRename } from "./src/sidebarThreadRename";
 import { AddProjectDialog } from "./src/addProjectDialog";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
 import type { SidebarPanelMode } from "./src/sidebarProjectPanel";
-import { ModelPicker, beginModelPicker } from "./src/modelPicker";
+import { ModelEffort, ModelPicker, beginModelPicker } from "./src/modelPicker";
 import {
   beginSettings,
   notePiDraft,
@@ -259,6 +259,11 @@ let newThreadControl: ViewRef | null = null;
  * then would re-render the view that carries it. */
 const modelMenuOpen = signal(false);
 let modelControl: ViewRef | null = null;
+/** Whether the pointer is over the model control. T3 Code brightens the trigger's
+ * effort word with the trigger itself (`group-hover/model-trigger:text-foreground`),
+ * and nsh's native hover style reaches one view, not its children, so the trigger
+ * reports the pointer and the word follows it. */
+const modelControlHover = signal(false);
 /** Whether the settings panel is open, and the control it is placed against. What
  * the panel *shows* lives with it (`src/settingsPanel.tsx`): an overlay draws from
  * its own root, so a value handed to it as a prop would be the one it opened with. */
@@ -3280,7 +3285,14 @@ function Composer() {
                 modelControl = node;
               }}
               onPress={openModelPicker}
+              onHoverChange={(hovered) => modelControlHover.set(hovered)}
               label={currentShell()?.model?.name ?? "Choose model"}
+              suffix={
+                <ModelEffort
+                  level={currentShell()?.thinkingLevel ?? null}
+                  bright={modelMenuOpen() || modelControlHover()}
+                />
+              }
               icon={<PiMark size={16} />}
               maxWidth={224}
             />
@@ -3821,6 +3833,10 @@ function ComposerControl(props: {
   label: string;
   icon: JSX.Element;
   onPress: () => void;
+  /** T3 Code's `triggerSuffix`: what the control shows after its label. */
+  suffix?: JSX.Element;
+  /** The pointer entering and leaving the control, for a suffix that follows it. */
+  onHoverChange?: (hovered: boolean) => void;
   small?: boolean;
   maxWidth?: number;
   /** The view, for a popover that is placed against it. */
@@ -3828,11 +3844,14 @@ function ComposerControl(props: {
   testID?: string;
 }) {
   const height = 28;
+  const hover = props.onHoverChange;
   return (
     <View
       ref={props.ref}
       testID={props.testID}
       onPress={props.onPress}
+      onMouseEnter={hover === undefined ? undefined : () => hover(true)}
+      onMouseLeave={hover === undefined ? undefined : () => hover(false)}
       class="flex-row items-center justify-center"
       hoverStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
       activeStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
@@ -3860,6 +3879,7 @@ function ComposerControl(props: {
       >
         {props.label}
       </Text>
+      {props.suffix ?? null}
     </View>
   );
 }
