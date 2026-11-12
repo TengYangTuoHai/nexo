@@ -1,8 +1,8 @@
-/** The transcript's rows: which rows a thread's messages make, how they group,
- * and what one turn shows. Mirrors T3 Code's `MessagesTimeline.logic.ts` (rows
- * and grouping) and `TimelineUserMessageRow.tsx` / `timestampFormat.ts` (what a
- * turn carries) for the rows nexo has: a user turn, an assistant turn, and the
- * reply still streaming. Presentation reads these and decides nothing itself. */
+/** The transcript's rows: which rows a thread's messages make, and how they group.
+ * Mirrors DeepSeek Harness's conversation layout: a turn's thinking blocks and
+ * tool calls join a step-process group (`ChatGroupSeat`), the assistant's prose
+ * stands outside it, and a closed turn folds its groups behind a duration row
+ * (`TurnProcessNodeView`). Presentation reads these and decides nothing itself. */
 
 import type { ChatMessage, PromptIntent } from "./threads";
 
@@ -42,8 +42,8 @@ export function showsSteerMarker(row: TimelineRow): boolean {
   return isSteer(row.intent) && !row.continuesSteer;
 }
 
-/** The reply still streaming in, as one assistant row: T3 Code keeps its row in
- * the timeline while only its text grows. */
+/** The reply still streaming in, as one assistant row: DeepSeek Harness keeps its
+ * row in the timeline while only its text grows. */
 export function liveTimelineRow(text: string): TimelineRow {
   return {
     kind: "message",
@@ -59,96 +59,184 @@ export function liveTimelineRow(text: string): TimelineRow {
   };
 }
 
-/** What kind of thing a tool call is — T3 Code's `toolGroupAction`, for the tools
- * Pi has (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, and whatever an
- * extension adds). It picks the icon and how a group of them is counted. */
-export type ToolAction = "read" | "edit" | "command" | "search" | "other";
+/** What kind of row a tool call makes — DeepSeek Harness's `ToolRowVariant`, for
+ * the tools Pi has (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, and
+ * whatever an extension adds). It picks the icon, the title, and the card the
+ * row opens to. `ls` is deliberately unclassified, as in DSH: it is a tool call
+ * like any other, titled by its name. */
+export type ToolVariant = "read" | "search" | "bash" | "write" | "edit" | "others";
 
-/** One tool call as the transcript draws it: an icon, one line, and how it ended. */
-export type WorkCall = {
+export function toolVariant(name: string): ToolVariant {
+  switch (name) {
+    case "read":
+      return "read";
+    case "grep":
+    case "find":
+      return "search";
+    case "bash":
+      return "bash";
+    case "write":
+      return "write";
+    case "edit":
+      return "edit";
+    default:
+      return "others";
+  }
+}
+
+/** What a step-process group counts a call as — DeepSeek Harness's
+ * `ProcessActivity`, narrowed to the tools Pi has. It feeds the closed group's
+ * title ("Ran commands, Read files") and the live one ("Running commands"). */
+export type ProcessActivity = "read" | "search" | "write" | "edit" | "commands" | "tools";
+
+function activityOf(variant: ToolVariant): ProcessActivity {
+  switch (variant) {
+    case "read":
+      return "read";
+    case "search":
+      return "search";
+    case "write":
+      return "write";
+    case "edit":
+      return "edit";
+    case "bash":
+      return "commands";
+    default:
+      return "tools";
+  }
+}
+
+/** One line of a diff card, as DeepSeek Harness's `DiffBlock` draws it; "gap"
+ * is the ⋯ row that stands in for the lines a cap hides. */
+export type DiffLine = { kind: "add" | "remove" | "context" | "gap"; text: string };
+
+/** What an edit or write call changed: the totals the collapsed row badges
+ * (+N −M) and the lines its card opens to. */
+export type CallDiff = { added: number; removed: number; lines: DiffLine[] };
+
+/** One tool call as the transcript draws it — DeepSeek Harness's `ToolRowModel`,
+ * from what Pi reported of it. */
+export type CallRow = {
+  kind: "call";
   id: string;
-  action: ToolAction;
-  /** The line for the call itself — the command, the path, the pattern — as T3
-   * Code's `workEntryDisplayLabel` settles it. */
+  at: number | null;
+  /** The wire name: the generic row titles itself by it, and it selects the card. */
+  name: string;
+  variant: ToolVariant;
+  /** The collapsed line — the command, the path, the pattern — as DSH's
+   * `deriveSummary` settles it: what the call was on, not what it returned. */
   label: string;
   failed: boolean;
   running: boolean;
-  /** What the tool printed, when it has printed something: what T3 Code's
-   * `WorkLogDetails` opens to. */
+  /** What the tool printed, when it has printed something: the card's OUT. */
   output?: string;
+  /** The arguments as the generic card shows them (DSH's `formatToolBody`). */
+  input: string;
+  /** What the card is built from: the command, the path, the pattern, the line
+   * the read opened at. Absent when the call did not carry one. */
+  command?: string;
+  path?: string;
+  pattern?: string;
+  offset?: number;
+  /** For an edit or write call, what it changed, read off its arguments. */
+  diff?: CallDiff;
 };
 
-/** A message's tool calls: one row when there is one call, one summary row for a
- * group of them (T3 Code's `work` and `work-toggle` rows). */
-export type WorkRow = {
-  kind: "work";
-  id: string;
-  /** When the message that asked for them was sent, in Unix ms — the row's own
-   * timestamp, as a thinking row's is; the calls themselves carry none. */
-  at: number | null;
-  calls: WorkCall[];
-  /** The group's own line, T3 Code's `summarizeToolGroup`. */
-  summary: string;
-  /** The action the row's icon stands for. */
-  action: ToolAction;
-  live: boolean;
-  /** The row above was a work row too, so there is no gap between them
-   * (T3 Code's `WorkLogBlock continues`). */
-  continuesWorkLog: boolean;
-};
-
-/** What a message's thinking blocks add to the transcript: one line, opened to
- * what the model wrote (T3 Code's reasoning entries in the work log). */
+/** What one thinking block adds to a step-process group — DeepSeek Harness's
+ * `ReasoningRow`, one row per block, in the order the model wrote them. */
 export type ThoughtRow = {
   kind: "thought";
   id: string;
   at: number | null;
-  texts: string[];
-  continuesWorkLog: boolean;
+  text: string;
 };
 
-/** What the transcript list holds: a turn, the tool calls one asked for, or what
- * it thought first. */
-export type TranscriptRow = TimelineRow | WorkRow | ThoughtRow;
+/** A run of thinking blocks and tool calls between prose or input: DeepSeek
+ * Harness's step-process group. Its header carries the live title while the turn
+ * runs and the counted title once it closes. */
+export type ProcessRow = {
+  kind: "process";
+  id: string;
+  /** The turn this group belongs to: the fold above it keys on this. */
+  turnId: string;
+  at: number | null;
+  items: (ThoughtRow | CallRow)[];
+  /** The turn is still running: the header shimmers and titles the live activity. */
+  running: boolean;
+  /** The live title's activity — the running call's kind, else thinking. */
+  activity: ProcessActivity | "thinking";
+  /** The live title's detail: the running call's line, or the thought's. */
+  detail: string;
+  /** Distinct calls per kind, most first: the closed title's ingredients. */
+  counts: { kind: ProcessActivity; count: number }[];
+  /** The first and last timestamp the group's messages carry. */
+  startedAt: number | null;
+  endedAt: number | null;
+};
 
-/** T3 Code's `summarizeToolGroup` for a group that is all reasoning. */
-export function thoughtLabel(count: number): string {
-  return count === 1 ? "Thought" : `Thought (×${count})`;
+/** The fold a closed turn puts above its groups — DeepSeek Harness's
+ * `TurnProcessNodeView`: "Completed in 12s", opened to the step process. */
+export type TurnFoldRow = {
+  kind: "turnFold";
+  id: string;
+  turnId: string;
+  /** How long the turn took, in ms; null when its messages carried no stamps. */
+  durationMs: number | null;
+  /** DeepSeek Harness's `next-input` timing: the newest closed turn's fold stays
+   * open until the next prompt arrives to close it; older turns' folds start
+   * closed. */
+  openByDefault: boolean;
+};
+
+/** What the transcript list holds: a turn's prose, a step-process group, or the
+ * fold over a closed turn's groups. A group's items — thoughts and calls — are
+ * rows of the group body, never of the list itself. */
+export type TranscriptRow = TimelineRow | ProcessRow | TurnFoldRow;
+
+/** DeepSeek Harness's `reasoningText`: a leading `<signature>…</signature>`
+ * envelope is not shown; a partial or unclosed one shows nothing at all. */
+export function reasoningText(text: string): string {
+  if (text[0] !== "<") return text;
+  const opening = "<signature>";
+  if (opening.startsWith(text)) return "";
+  if (!text.startsWith(opening)) return text;
+  const closing = "</signature>";
+  const end = text.indexOf(closing, opening.length);
+  if (end === -1) return "";
+  let start = end + closing.length;
+  while (start < text.length) {
+    if (text[start] === "\n") start += 1;
+    else if (text[start] === "\r" && text[start + 1] === "\n") start += 2;
+    else break;
+  }
+  return text.slice(start);
 }
 
-/** The live thinking line: T3 Code's `liveThoughtLine` — the first heading, or
- * the first sentence, of what the model has thought so far, with the markdown
- * stripped. */
-export function liveThoughtLine(markdown: string): string {
-  const heading = /^\s*\*\*([^*\r\n]+)\*\*[ \t]*\r?(?:\n|$)/.exec(markdown)?.[1];
-  const text = (heading ?? markdown)
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+/gm, "")
-    .replace(/`+|\*\*|~~/g, "")
-    .replace(/(^|[^\w*])[*_]([^*_\n]+)[*_](?![\w*])/g, "$1$2")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (heading !== undefined) return text;
-  const end = /[.?!]["'”’)]?(?=\s)/.exec(text);
-  return end ? text.slice(0, end.index + end[0].length) : text;
+/** The settled preview: the block's first line (DeepSeek Harness's `firstLine`). */
+export function firstLine(text: string): string {
+  const newline = text.indexOf("\n");
+  return newline === -1 ? text : text.slice(0, newline);
 }
 
-/** Pi's tool name to the kind of thing it is. */
-export function toolAction(name: string): ToolAction {
-  switch (name) {
-    case "read":
-      return "read";
-    case "edit":
-    case "write":
-      return "edit";
-    case "bash":
-    case "ls":
-      return "command";
-    case "grep":
-    case "find":
-      return "search";
-    default:
-      return "other";
+/** The streaming preview (DeepSeek Harness's `latestCompletedParagraphFirstLine`):
+ * the first line of the last paragraph whose first line has completed, so the
+ * collapsed line advances a paragraph at a time as the model writes — and stays
+ * still while the model stalls. */
+export function latestCompletedParagraphFirstLine(text: string): string {
+  let summary = "";
+  let paragraphStart = 0;
+  const separator = /\r?\n(?:[\t ]*\r?\n)+/g;
+  for (;;) {
+    const nextParagraph = separator.exec(text);
+    const paragraphEnd =
+      nextParagraph === null ? text.length : nextParagraph.index + nextParagraph[0].indexOf("\n");
+    const newline = text.indexOf("\n", paragraphStart);
+    if (newline !== -1 && newline <= paragraphEnd) {
+      const candidate = text.slice(paragraphStart, newline).trim();
+      if (candidate !== "") summary = candidate;
+    }
+    if (nextParagraph === null) return summary;
+    paragraphStart = nextParagraph.index + nextParagraph[0].length;
   }
 }
 
@@ -158,123 +246,142 @@ function arg(args: Record<string, unknown> | null, key: string): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-/** The one line a call gets: what it was on, not what it returned. */
-export function workCallLabel(name: string, action: ToolAction, args: Record<string, unknown> | null): string {
-  if (action === "command") {
-    const command = name === "ls" ? "" : arg(args, "command");
-    if (command !== "") return command.replace(/\s+/g, " ");
-    const path = arg(args, "path");
-    return path === "" ? name : `ls ${path}`;
+/** The one line a call gets — DeepSeek Harness's `SUMMARY_KEYS`: the command's
+ * description before the command, the path for file tools, the pattern for
+ * search, and for a generic tool its name leads the summary. */
+export function callLabel(name: string, variant: ToolVariant, args: Record<string, unknown> | null): string {
+  if (variant === "bash") {
+    const description = arg(args, "description");
+    if (description !== "") return firstLine(description);
+    const command = arg(args, "command");
+    if (command !== "") return firstLine(command);
+    return name;
   }
-  if (action === "read") {
+  if (variant === "read" || variant === "write" || variant === "edit") {
     const path = arg(args, "path") || arg(args, "file_path");
-    return path === "" ? "Read file" : `Read ${path}`;
+    return path === "" ? name : firstLine(path);
   }
-  if (action === "edit") {
-    const path = arg(args, "path") || arg(args, "file_path");
-    return path === "" ? name : path;
-  }
-  if (action === "search") {
+  if (variant === "search") {
     const pattern = arg(args, "pattern") || arg(args, "path");
-    return pattern === "" ? name : `Searched ${pattern}`;
+    return pattern === "" ? name : firstLine(pattern);
+  }
+  // The generic row keeps the wire name in the summary slot (DSH's `toolRowModel`).
+  for (const value of Object.values(args ?? {})) {
+    if (typeof value === "string" && value.trim() !== "") return `${name} · ${firstLine(value.trim())}`;
   }
   return name;
 }
 
+/** The lines a replacement touches: whole lines common to both sides are kept
+ * as context (three at most per side), the rest split into removals and adds. */
+function diffPair(oldText: string, newText: string): DiffLine[] {
+  const before = oldText.split("\n");
+  const after = newText.split("\n");
+  let head = 0;
+  while (head < before.length && head < after.length && before[head] === after[head]) head += 1;
+  let tail = 0;
+  while (
+    tail < before.length - head &&
+    tail < after.length - head &&
+    before[before.length - 1 - tail] === after[after.length - 1 - tail]
+  ) {
+    tail += 1;
+  }
+  const lines: DiffLine[] = [];
+  const contextBefore = Math.min(3, head);
+  for (let i = head - contextBefore; i < head; i += 1) lines.push({ kind: "context", text: before[i]! });
+  for (let i = head; i < before.length - tail; i += 1) lines.push({ kind: "remove", text: before[i]! });
+  for (let i = head; i < after.length - tail; i += 1) lines.push({ kind: "add", text: after[i]! });
+  const contextAfter = Math.min(3, tail);
+  for (let i = before.length - tail; i < before.length - tail + contextAfter; i += 1) {
+    lines.push({ kind: "context", text: before[i]! });
+  }
+  return lines;
+}
+
+/** What an edit call changed, read off Pi's arguments: `{path, edits: [{oldText,
+ * newText}]}`, or the older `{path, oldText, newText}`. */
+function editDiff(args: Record<string, unknown> | null): CallDiff | undefined {
+  const pairs: { oldText: string; newText: string }[] = [];
+  const edits = args?.edits;
+  if (Array.isArray(edits)) {
+    for (const edit of edits) {
+      if (typeof edit !== "object" || edit === null) continue;
+      const oldText = (edit as Record<string, unknown>).oldText;
+      const newText = (edit as Record<string, unknown>).newText;
+      if (typeof oldText === "string" && typeof newText === "string") pairs.push({ oldText, newText });
+    }
+  }
+  if (pairs.length === 0) {
+    const oldText = arg(args, "oldText");
+    const newText = arg(args, "newText");
+    if (oldText !== "" || newText !== "") pairs.push({ oldText, newText });
+  }
+  if (pairs.length === 0) return undefined;
+  const lines = pairs.flatMap(({ oldText, newText }) => diffPair(oldText, newText));
+  return summarizeDiff(lines);
+}
+
+/** What a write call wrote: every line of the content it carried is an add. */
+function writeDiff(args: Record<string, unknown> | null): CallDiff | undefined {
+  const content = args?.content;
+  if (typeof content !== "string" || content === "") return undefined;
+  return summarizeDiff(content.split("\n").map((text) => ({ kind: "add" as const, text })));
+}
+
+function summarizeDiff(lines: DiffLine[]): CallDiff {
+  let added = 0;
+  let removed = 0;
+  for (const line of lines) {
+    if (line.kind === "add") added += 1;
+    else if (line.kind === "remove") removed += 1;
+  }
+  return { added, removed, lines };
+}
+
 /** One call, from what Pi reported of it. */
-export function workCall(call: ToolCallLike): WorkCall {
-  const action = toolAction(call.name);
+export function callRow(call: ToolCallLike, at: number | null = null): CallRow {
+  const variant = toolVariant(call.name);
+  const command = variant === "bash" ? arg(call.args, "command") : "";
+  const path = variant === "read" || variant === "write" || variant === "edit"
+    ? arg(call.args, "path") || arg(call.args, "file_path")
+    : "";
+  const pattern = variant === "search" ? arg(call.args, "pattern") || arg(call.args, "path") : "";
+  const offset = variant === "read" ? call.args?.offset : undefined;
   return {
+    kind: "call",
     id: call.id,
-    action,
-    label: workCallLabel(call.name, action, call.args),
+    at,
+    name: call.name,
+    variant,
+    label: callLabel(call.name, variant, call.args),
     failed: call.failed,
     running: call.running,
     ...(call.output ? { output: call.output } : {}),
+    input: formatToolBody(call.args),
+    ...(command !== "" ? { command } : {}),
+    ...(path !== "" ? { path } : {}),
+    ...(pattern !== "" ? { pattern } : {}),
+    ...(typeof offset === "number" && Number.isInteger(offset) && offset >= 1 ? { offset } : {}),
+    ...(variant === "edit" ? { diff: editDiff(call.args) }
+      : variant === "write" ? { diff: writeDiff(call.args) }
+      : {}),
   };
 }
 
-/** How a group of one action reads, T3 Code's `toolGroupActionLabel`. */
-function workActionLabel(action: ToolAction, count: number): string {
-  const plural = count === 1 ? "" : "s";
-  switch (action) {
-    case "read":
-      return `Read ${count} file${plural}`;
-    case "edit":
-      return `Changed ${count} file${plural}`;
-    case "command":
-      return `Ran ${count} command${plural}`;
-    case "search":
-      return `Searched code ${count} time${plural}`;
-    case "other":
-      return `Used ${count} tool${plural}`;
+/** The generic card's IN text, DSH's `formatToolBody`: the arguments as pretty
+ * JSON, or nothing when the call carried none. */
+function formatToolBody(args: Record<string, unknown> | null): string {
+  if (args === null || Object.keys(args).length === 0) return "";
+  try {
+    return JSON.stringify(args, null, 2);
+  } catch {
+    return "";
   }
-}
-
-/** T3 Code's `summaryActionPriority`: commands and edits lead, everything else
- * comes after, and unnamed tools last. */
-function workActionPriority(action: ToolAction): number {
-  if (action === "command" || action === "edit") return 0;
-  if (action === "other") return 2;
-  return 1;
-}
-
-/** The group's line, T3 Code's `summarizeToolGroup`: the two most telling kinds of
- * call, in the order they happened, joined as a sentence, and whatever is left
- * counted as "performed N other actions". */
-export function workGroupSummary(calls: readonly WorkCall[]): { summary: string; action: ToolAction } {
-  if (calls.length === 0) return { summary: "", action: "other" };
-  const groups: { action: ToolAction; first: number; count: number }[] = [];
-  for (const [index, call] of calls.entries()) {
-    const group = groups.find((candidate) => candidate.action === call.action);
-    if (group) group.count += 1;
-    else groups.push({ action: call.action, first: index, count: 1 });
-  }
-  const picked = [...groups]
-    .sort((a, b) => workActionPriority(a.action) - workActionPriority(b.action) || a.first - b.first)
-    .slice(0, 2)
-    .sort((a, b) => a.first - b.first);
-  const labels = picked.map((group) => workActionLabel(group.action, group.count));
-  const left = calls.length - picked.reduce((total, group) => total + group.count, 0);
-  if (left > 0) labels.push(`performed ${left} other ${left === 1 ? "action" : "actions"}`);
-  const sentence = labels.map((label, index) =>
-    index === 0 ? label : `${label.charAt(0).toLowerCase()}${label.slice(1)}`,
-  );
-  const summary =
-    sentence.length < 3
-      ? sentence.join(" and ")
-      : `${sentence.slice(0, -1).join(", ")}, and ${sentence.at(-1)}`;
-  const lead = [...groups].sort(
-    (a, b) => workActionPriority(a.action) - workActionPriority(b.action) || b.first - a.first,
-  )[0]!;
-  return { summary, action: lead.action };
-}
-
-/** The rows one message's tool calls make: a single call shows what it was on, a
- * group shows its summary until asked to open it. T3 Code counts a lone edit as a
- * group too, so it reads "Changed 1 file" rather than a bare path. */
-export function workRow(
-  messageId: string,
-  calls: readonly ToolCallLike[],
-  live: boolean,
-  at: number | null = null,
-): WorkRow {
-  const mapped = calls.map(workCall);
-  const { summary, action } = workGroupSummary(mapped);
-  return {
-    kind: "work",
-    id: `work:${messageId}`,
-    at,
-    calls: mapped,
-    summary: mapped.length === 1 && mapped[0]!.action !== "edit" ? mapped[0]!.label : summary,
-    action,
-    live,
-    continuesWorkLog: false,
-  };
 }
 
 /** What a call needs to become a row: Pi's stored `toolCall` block or the live
- * `tool_execution_start` event, both reduced to the same three facts. */
+ * `tool_execution_start` event, both reduced to the same facts. */
 export type ToolCallLike = {
   id: string;
   name: string;
@@ -292,69 +399,212 @@ export type TranscriptMessage = Omit<ChatMessage, "calls"> & {
   thoughts?: readonly string[];
 };
 
-/** The rows on screen: the thread's stored messages, then the live reply when Pi
- * is still writing one. */
+/** The reply still being written, as the timeline reads it: the same shapes a
+ * stored message carries, with the live message's id so a block's row keeps its
+ * id across the handover. */
+export type LiveMessage = {
+  id: string;
+  text: string;
+  thoughts: readonly string[];
+  calls: readonly ToolCallLike[];
+};
+
+/** The thinking blocks of one message, as group items: `thought:<message id>:<block
+ * index>`, so an opened thought stays open across the live-to-stored handover. */
+function thoughtItems(messageId: string, thoughts: readonly string[], at: number | null): ThoughtRow[] {
+  const items: ThoughtRow[] = [];
+  for (const [index, text] of thoughts.entries()) {
+    if (text.trim() === "") continue;
+    items.push({ kind: "thought", id: `thought:${messageId}:${index}`, at, text });
+  }
+  return items;
+}
+
+/** The closed group's title ingredients: distinct calls per kind, most first,
+ * ties in the order they happened (DSH's `ProcessActivitySummary.counts`). */
+function activityCounts(items: readonly (ThoughtRow | CallRow)[]): { kind: ProcessActivity; count: number }[] {
+  const counts = new Map<ProcessActivity, { count: number; first: number }>();
+  for (const [index, item] of items.entries()) {
+    if (item.kind !== "call") continue;
+    const kind = activityOf(item.variant);
+    const seen = counts.get(kind);
+    if (seen) seen.count += 1;
+    else counts.set(kind, { count: 1, first: index });
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1].count - a[1].count || a[1].first - b[1].first)
+    .map(([kind, { count }]) => ({ kind, count }));
+}
+
+/** The live title's activity and detail: the call the run is inside, else the
+ * thought it is writing (DSH's `summary.running` / `summary.runningDetail`). */
+function liveActivity(items: readonly (ThoughtRow | CallRow)[]): {
+  activity: ProcessActivity | "thinking";
+  detail: string;
+} {
+  for (const item of items) {
+    if (item.kind === "call" && item.running) return { activity: activityOf(item.variant), detail: item.label };
+  }
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i]!;
+    if (item.kind === "thought") {
+      return { activity: "thinking", detail: latestCompletedParagraphFirstLine(reasoningText(item.text)) };
+    }
+  }
+  return { activity: "thinking", detail: "" };
+}
+
+/** The rows on screen: the thread's messages and the live reply, grouped the way
+ * DeepSeek Harness lays a turn out — thinking and tool calls join a step-process
+ * group, prose stands outside it and splits the runs, and a closed turn's groups
+ * sit behind a fold row. */
 export function timelineRows(
   messages: readonly TranscriptMessage[],
-  liveText: string,
-  /** Calls the run is still inside: the live work row shows them, so the message
-   * that asked for them must not show them as well. */
-  liveCallIds?: ReadonlySet<string>,
+  live: LiveMessage | null,
+  /** Whether the turn on screen is still running: its groups title live, and no
+   * fold row appears above them. */
+  turnOpen: boolean,
 ): TranscriptRow[] {
   const rows: TranscriptRow[] = [];
-  for (const message of messages) {
-    const asked = message.calls ?? [];
-    const calls = asked.filter((call) => !liveCallIds?.has(call.id));
-    const thoughts = message.thoughts ?? [];
-    if (thoughts.length > 0) {
+  let turnId = "t0";
+  let runIndex = 0;
+  let run: (ThoughtRow | CallRow)[] = [];
+  let runStartedAt: number | null = null;
+  let runEndedAt: number | null = null;
+  let turnStartedAt: number | null = null;
+  let turnEndedAt: number | null = null;
+  /* A turn's rows — its groups and its prose, interleaved as they came — are held
+   * until the turn closes (the next prompt, or the end of the walk), because only
+   * then is it known whether the turn is over: a closed turn gets the fold row
+   * above its groups, a running one never does. */
+  let turnRows: TranscriptRow[] = [];
+  let turnHasGroups = false;
+
+  const stamp = (at: number | null) => {
+    if (at === null) return;
+    if (runStartedAt === null || at < runStartedAt) runStartedAt = at;
+    if (runEndedAt === null || at > runEndedAt) runEndedAt = at;
+    if (turnStartedAt === null || at < turnStartedAt) turnStartedAt = at;
+    if (turnEndedAt === null || at > turnEndedAt) turnEndedAt = at;
+  };
+
+  const flushRun = (running: boolean) => {
+    if (run.length === 0) return;
+    const live = liveActivity(run);
+    turnRows.push({
+      kind: "process",
+      id: `process:${turnId}:${runIndex}`,
+      turnId,
+      at: runStartedAt,
+      items: run,
+      running,
+      activity: running ? live.activity : "thinking",
+      detail: running ? live.detail : "",
+      counts: activityCounts(run),
+      startedAt: runStartedAt,
+      endedAt: runEndedAt,
+    });
+    turnHasGroups = true;
+    runIndex += 1;
+    run = [];
+    runStartedAt = null;
+    runEndedAt = null;
+  };
+
+  const closeTurn = (open: boolean, latest: boolean) => {
+    flushRun(open);
+    if (turnRows.length > 0) {
+      if (turnHasGroups && !open) {
+        rows.push({
+          kind: "turnFold",
+          id: `turn:${turnId}`,
+          turnId,
+          durationMs:
+            turnStartedAt !== null && turnEndedAt !== null
+              ? Math.max(1000, turnEndedAt - turnStartedAt)
+              : null,
+          /* The newest closed turn's fold starts open — DSH's `next-input`
+           * timing — and the next prompt's arrival closes it. */
+          openByDefault: latest,
+        });
+      }
+      rows.push(...turnRows);
+    }
+    turnRows = [];
+    turnHasGroups = false;
+  };
+
+  const pushMessage = (message: TranscriptMessage) => {
+    if (message.role === "user") {
+      closeTurn(false, false);
+      turnId = message.id;
+      runIndex = 0;
+      turnStartedAt = message.at;
+      turnEndedAt = message.at;
       rows.push({
-        kind: "thought",
-        id: `thought:${message.id}`,
+        kind: "message",
+        id: message.id,
+        role: "user",
+        text: message.text,
         at: message.at,
-        texts: [...thoughts],
-        continuesWorkLog: false,
+        ...(message.intent === undefined ? {} : { intent: message.intent }),
+        groupedWithPrevious: false,
+        groupedWithNext: false,
+        continuesSteer: false,
+        collapsible: shouldCollapsePrompt(message.text),
+        live: false,
+      });
+      return;
+    }
+    /* An assistant message: its thinking blocks join the run, its prose closes
+     * the run and stands outside it, and its calls open a new one — DSH's
+     * `assistant-step`: "its reasoning row joins the step run and its reply row
+     * stands outside it". */
+    run.push(...thoughtItems(message.id, message.thoughts ?? [], message.at));
+    stamp(message.at);
+    if (message.text !== "") {
+      flushRun(false);
+      turnRows.push({
+        kind: "message",
+        id: message.id,
+        role: "assistant",
+        text: message.text,
+        at: message.at,
+        ...(message.intent === undefined ? {} : { intent: message.intent }),
+        groupedWithPrevious: false,
+        groupedWithNext: false,
+        continuesSteer: false,
+        collapsible: false,
+        live: false,
       });
     }
-    /* A message that only asked for tools is its work row: T3 Code has no prose
-     * row for a tool call, and "(empty response)" is for a reply that said
-     * nothing at all. When every call it asked for is still running, the live row
-     * is that row and this message has none of its own. */
-    if (message.text === "" && message.role === "assistant" && asked.length > 0) {
-      if (calls.length > 0) rows.push(workRow(message.id, calls, false, message.at));
-      continue;
+    for (const call of message.calls ?? []) {
+      run.push(callRow(call, message.at));
+      stamp(message.at);
     }
-    rows.push({
-      kind: "message",
-      id: message.id,
-      role: message.role,
-      text: message.text,
-      at: message.at,
-      ...(message.intent === undefined ? {} : { intent: message.intent }),
-      groupedWithPrevious: false,
-      groupedWithNext: false,
-      continuesSteer: false,
-      collapsible: message.role === "user" && shouldCollapsePrompt(message.text),
-      live: false,
-    });
-    if (calls.length > 0) rows.push(workRow(message.id, calls, false, message.at));
-  }
-  if (liveText !== "") rows.push(liveTimelineRow(liveText));
+  };
 
-  /* T3 Code groups only the user's own turns; every user row here is one. A tool
-   * or thinking row between two turns is not a turn, so it is skipped when
-   * looking for a neighbour. */
+  for (const message of messages) pushMessage(message);
+
+  if (live !== null) {
+    run.push(...thoughtItems(live.id, live.thoughts, null));
+    if (live.text !== "") {
+      flushRun(turnOpen);
+      turnRows.push(liveTimelineRow(live.text));
+    }
+    for (const call of live.calls) run.push(callRow(call, null));
+  }
+  closeTurn(turnOpen, true);
+
+  /* T3 Code groups only the user's own turns; every user row here is one. A group
+   * or fold row between two turns is not a turn, so it is skipped when looking
+   * for a neighbour. */
   const roleOf = (row: TranscriptRow | undefined): "user" | "assistant" | null =>
     row === undefined || row.kind !== "message" ? null : row.role;
-  /* The turn before, when there is one: a work or thinking row in between is not
-   * a turn, and carries no intent to compare against. */
   const userRowOf = (row: TranscriptRow | undefined): TimelineRow | undefined =>
     row !== undefined && row.kind === "message" && row.role === "user" ? row : undefined;
   return rows.map((row, index) => {
-    /* Work rows sit flush against each other and against a thinking row
-     * (T3 Code's `WorkLogBlock continues`). */
-    if (row.kind !== "message") {
-      return isWorkLogRow(rows[index - 1]) ? { ...row, continuesWorkLog: true } : row;
-    }
+    if (row.kind !== "message") return row;
     if (row.role !== "user") return row;
     const previous = rows[index - 1];
     const groupedWithPrevious = roleOf(previous) === "user";
@@ -367,11 +617,6 @@ export function timelineRows(
       continuesSteer: groupedWithPrevious && isSteer(row.intent) && isSteer(userRowOf(previous)?.intent),
     };
   });
-}
-
-/** A row of the work log: a tool call, a group of them, or a thought. */
-export function isWorkLogRow(row: TranscriptRow | undefined): boolean {
-  return row !== undefined && row.kind !== "message";
 }
 
 /** T3 Code's `MAX_COLLAPSED_USER_MESSAGE_LINES` and `..._LENGTH`: a prompt longer
@@ -487,3 +732,43 @@ export function formatWorkingDuration(elapsedMs: number): string {
   return parts.join(" ");
 }
 
+/** How long a closed turn took, DeepSeek Harness's `formatRunDuration`: the
+ * seconds always show, even beside minutes — "12s", "1m 30s", "1h 1m 5s". */
+export function formatRunDuration(elapsedMs: number): string {
+  const total = Math.max(0, Math.floor((Number.isFinite(elapsedMs) ? elapsedMs : 0) / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor(total / 60) % 60;
+  const seconds = total % 60;
+  const parts: string[] = [];
+  if (hours > 0) parts.push(`${hours}h `);
+  if (total >= 60) parts.push(`${minutes}m `);
+  parts.push(`${seconds}s`);
+  return parts.join("");
+}
+
+/** The closed group's title, DeepSeek Harness's `processTitle`: the top three
+ * kinds, said once each, the rest counted as "etc.". */
+export function processTitle(counts: readonly { kind: ProcessActivity; count: number }[]): string {
+  const labels = counts.slice(0, 3).map(({ kind }) => DONE_LABELS[kind]);
+  const first = labels[0];
+  if (first === undefined) return DONE_LABELS.thinking;
+  const second = labels[1];
+  if (second === undefined) return first;
+  if (labels.length === 2) return `${first} and ${lower(second)}`;
+  const title = [first, ...labels.slice(1).map(lower)].join(", ");
+  return counts.length > 3 ? `${title}, etc.` : title;
+}
+
+const DONE_LABELS: Record<ProcessActivity | "thinking", string> = {
+  thinking: "Analysis completed",
+  read: "Read files",
+  search: "Searched code",
+  write: "Wrote files",
+  edit: "Edited files",
+  commands: "Ran commands",
+  tools: "Called tools",
+};
+
+function lower(text: string): string {
+  return text.charAt(0).toLowerCase() + text.slice(1);
+}

@@ -287,6 +287,18 @@ function currentThought(message: Message): string | null {
   return last?.type === "thinking" ? (last.thinking ?? "") : null;
 }
 
+/** Every thinking block written into this row so far, in order. The daemon
+ * merges each `thinking_delta` into the row's blocks, so the blocks — not a
+ * separate list — are the one source of what has been thought. */
+function thoughtBlocks(message: Message): string[] {
+  if (typeof message.content === "string") return [];
+  const blocks: string[] = [];
+  for (const block of message.content) {
+    if (block.type === "thinking") blocks.push(block.thinking ?? "");
+  }
+  return blocks;
+}
+
 function callFromProtocol(call: Call): ToolCallRow {
   return {
     id: call.id,
@@ -664,6 +676,9 @@ export type StreamingRow = {
   text: string;
   /** The thought being written, `null` while prose or a tool call is what is moving. */
   thought: string | null;
+  /** Every thinking block of the row, in order — the ones already finished draw
+   * their own Think rows alongside the one still moving. */
+  thoughts: string[];
   calls: ToolCallRow[];
 };
 
@@ -677,6 +692,7 @@ export function projectedStreaming(id: string): StreamingRow | null {
     id: live.id,
     text: textOf(live),
     thought: currentThought(live),
+    thoughts: thoughtBlocks(live),
     calls: [...(carried?.calls ?? [])],
   };
 }

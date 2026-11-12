@@ -19,6 +19,12 @@ async function launchThread() {
   const app = await launch();
   await app.press("id:sidebar-new-thread");
   await app.wait(600);
+  /* With more than one project in scope, the sidebar asks which one to start in.
+   * These tests read the repository they run in, so pick it by name. */
+  if (app.shows("id:sidebar-project-panel")) {
+    await app.press("id:sidebar-project-panel >> text:nexo-nsh");
+    await app.wait(600);
+  }
   return app;
 }
 
@@ -28,13 +34,15 @@ test("our turn: the bubble, its stamp, and its copy button", async () => {
   const app = await launchThread();
   await app.type("id:composer-input", PROMPT);
   await app.keyboard.press("enter");
-  await app.waitFor(`text:${PROMPT}`, { timeout: 15000 });
+  /* The sidebar lists older threads under the same title, so the transcript is
+   * where the bubble is looked for. */
+  await app.waitFor(`id:transcript >> text:${PROMPT}`, { timeout: 15000 });
 
   /* The stamp and the copy button are on screen but transparent until the row is
    * under the pointer, as T3 Code's `ACTIONS_REVEAL_CLASS_NAME` has them. */
   expect(app.shows("label:Copy message")).toBe(true);
   await app.screenshot("shots/msg-1-turn.png");
-  await app.hover(`text:${PROMPT}`);
+  await app.hover(`id:transcript >> text:${PROMPT}`);
   await app.wait(400);
   await app.screenshot("shots/msg-2-turn-hover.png");
 
@@ -65,7 +73,7 @@ test(
    * so the steer's own bubble is on screen, not below the fold. */
   expect(app.shows("text:Also count them.")).toBe(true);
   /* The first of the pair is the one whose actions float out to its left. */
-  await app.hover(`text:${first}`);
+  await app.hover(`id:transcript >> text:${first}`);
   await app.wait(400);
   await app.screenshot("shots/msg-4-grouped-steer.png");
   /* A steer that follows another steer marks the run once, not twice. */
@@ -101,7 +109,7 @@ test("the reply: prose on the canvas, and a working row while it runs", async ()
         !before.has(text) &&
         !text.startsWith("Working") &&
         !text.startsWith("Running") &&
-        !text.startsWith("Thinking"),
+        !text.startsWith("Think"),
     )
     .sort((a, b) => b.length - a.length)[0];
   expect(reply).toBeTruthy();
@@ -119,7 +127,7 @@ test("the reply: prose on the canvas, and a working row while it runs", async ()
 });
 
 test(
-  "tool calls read as work rows",
+  "tool calls join a step-process group that titles itself live",
   async () => {
   const app = await launchThread();
   const prompt =
@@ -127,21 +135,37 @@ test(
   await app.type("id:composer-input", prompt);
   await app.keyboard.press("enter");
 
-  /* While the run is inside a call, its work line shimmers. Pi publishes the row
-   * that asked for a call and starts the call in the same breath, so the window is
-   * only as long as the tool itself takes — `sleep 6` is what makes it observable. */
-  await app.waitFor("id:work:streaming", { timeout: 30000 });
+  /* The call's row lands the moment the run enters a call; anchor on it, then
+   * check the group header above — it says what it is doing, with the call's
+   * own summary after it (DeepSeek Harness's live title). */
+  await app.waitFor("text:Bash", { timeout: 30000 });
   await app.screenshot("shots/msg-10-work-live.png");
+  /* The header above the rows says what it is doing, with the call's own
+   * summary after it (DeepSeek Harness's live title). It is a shimmering line,
+   * so assert the mounted text; the screenshot shows it on screen. */
+  expect(
+    app.texts().some((text) => text.startsWith("Running commands · sleep 6 && ls")),
+  ).toBe(true);
 
   await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 120000 });
   await app.wait(400);
-  /* Each call is a line of its own, named by what it was on — the command, not
-   * what it printed. */
-  expect(app.shows("text:sleep 6 && ls")).toBe(true);
-  expect(app.shows("text:pwd")).toBe(true);
-  /* What a tool printed is not a row of the transcript. */
+  /* The turn closed: its groups fold behind a row that says how long it took —
+   * and for the newest turn that fold starts open, closing only when the next
+   * prompt arrives (DeepSeek Harness's `next-input` timing). The group's own
+   * header counts its kinds; its rows stay hidden until it is opened. */
+  expect(app.shows("text:Completed in")).toBe(true);
+  expect(app.shows("text:Ran commands")).toBe(true);
+  /* The call's summary line is gone with the rows; what a tool printed is not
+   * a row of the transcript either. */
+  expect(app.count("text:sleep 6 && ls")).toBe(0);
   expect(app.texts().some((text) => text.includes("AGENTS.md"))).toBe(false);
   await app.screenshot("shots/msg-11-work-rows.png");
+
+  await app.press("text:Ran commands");
+  await app.wait(300);
+  expect(app.count("text:sleep 6 && ls")).toBe(1);
+  expect(app.count("text:pwd")).toBe(1);
+  await app.screenshot("shots/msg-11c-rows-open.png");
   },
   120_000,
 );
@@ -155,21 +179,31 @@ test(
       "Think it through before acting: which one file tells you how many tests this repository has? Read it, then answer with the number.",
     );
     await app.keyboard.press("enter");
-    /* While it thinks, the line says what it is thinking about. */
-    await app.waitFor("id:thinking-row", { timeout: 60000 });
+    /* The run is live (the composer shows its stop button). This model keeps
+     * its reasoning to itself until the message lands, so the live state here
+     * is the working row; the screenshot records it. */
+    await app.waitFor("id:composer-stop", { timeout: 30000 });
+    await app.wait(6000);
     await app.screenshot("shots/msg-15-thinking-live.png");
 
-    await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 120000 });
+    /* This prompt sends the model on a real hunt through the repo, and a strong
+     * model can stay hunting for minutes; the wait covers the whole run. */
+    await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 300000 });
     await app.wait(400);
-    /* Afterwards the thought is a row of its own, before what it said. */
-    expect(app.shows("text:Thought")).toBe(true);
+    /* Afterwards the newest turn's fold is open by default, but its groups
+     * start collapsed: open the thinking group to see its Think rows, each
+     * previewing its first line. */
+    await app.press("text:Analysis completed");
+    await app.wait(400);
+    expect(app.shows("text:Think")).toBe(true);
+    await app.screenshot("shots/msg-15b-thinking-fold.png");
     const before = new Set(app.texts());
-    await app.press("label:Thought >> nth=0");
+    await app.press("label:Think >> nth=0");
     await app.wait(400);
     expect(app.texts().some((text) => !before.has(text))).toBe(true);
     await app.screenshot("shots/msg-16-thinking-open.png");
   },
-  180_000,
+  420_000,
 );
 
 test(
@@ -180,13 +214,18 @@ test(
     await app.keyboard.press("enter");
     await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 120000 });
     await app.wait(400);
-    /* Closed, the transcript is the call, not its output. */
+    /* Closed, the transcript is the fold and the group header, not the call's
+     * rows, and not its output. */
     expect(app.texts().some((text) => text.includes("AGENTS.md"))).toBe(false);
-    await app.press("label:ls");
+    await app.press("text:Ran commands");
+    await app.wait(300);
+    /* The row opens to the terminal card: the command over a `$`, and what it
+     * printed under it. */
+    await app.press("text:Bash >> nth=0");
     await app.wait(400);
     expect(app.texts().some((text) => text.includes("AGENTS.md"))).toBe(true);
     await app.screenshot("shots/msg-14-call-output.png");
-    await app.press("label:ls");
+    await app.press("text:Bash >> nth=0");
     await app.wait(400);
     expect(app.texts().some((text) => text.includes("AGENTS.md"))).toBe(false);
   },
@@ -194,7 +233,7 @@ test(
 );
 
 test(
-  "a group of calls says what the run did, and opens to them",
+  "a closed turn folds its groups; opening them shows one row per call",
   async () => {
     const app = await launchThread();
     await app.type(
@@ -205,19 +244,30 @@ test(
     await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 120000 });
     await app.wait(400);
 
-    /* More than one call in one message is one line, in T3 Code's words. */
-    expect(app.shows("text:Ran 2 commands")).toBe(true);
+    /* One turn, two calls: one fold row over the turn — open by default until
+     * the next prompt — and one group whose header counts the kind once. */
+    expect(app.count("text:Completed in")).toBe(1);
+    expect(app.shows("text:Ran commands")).toBe(true);
     await app.screenshot("shots/msg-12-work-group.png");
 
-    await app.press("label:Ran 2 commands");
+    /* Closing the fold takes the group out of the list; opening it again puts it
+     * back. */
+    await app.press("text:Completed in");
     await app.wait(300);
-    expect(app.shows("text:ls")).toBe(true);
-    expect(app.shows("text:pwd")).toBe(true);
+    expect(app.shows("text:Ran commands")).toBe(false);
+    await app.press("text:Completed in");
+    await app.wait(300);
+    expect(app.shows("text:Ran commands")).toBe(true);
+
+    await app.press("text:Ran commands");
+    await app.wait(300);
+    /* Each call is a row of its own, with the tool's title at its head. */
+    expect(app.count("text:Bash")).toBe(2);
     await app.screenshot("shots/msg-13-work-open.png");
 
-    await app.press("label:Ran 2 commands");
+    await app.press("text:Ran commands");
     await app.wait(300);
-    expect(app.shows("text:pwd")).toBe(false);
+    expect(app.count("text:Bash")).toBe(0);
   },
   120_000,
 );

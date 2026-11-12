@@ -1,29 +1,33 @@
 import { describe, expect, test } from "nsh/test";
 import {
+  callRow,
+  firstLine,
   formatPromptTime,
   formatPromptTimestampTooltip,
+  formatRunDuration,
   formatWorkingDuration,
+  latestCompletedParagraphFirstLine,
+  processTitle,
+  reasoningText,
   shouldCollapsePrompt,
   showsSteerMarker,
   timelineRows,
-  toolAction,
-  workCall,
-  workCallLabel,
-  workGroupSummary,
-  liveThoughtLine,
-  thoughtLabel,
-  workRow,
+  toolVariant,
 } from "./src/timeline";
-import type { TimelineRow, TranscriptRow, WorkCall } from "./src/timeline";
+import type { CallRow, ProcessRow, TimelineRow, TranscriptRow } from "./src/timeline";
 import type { ChatMessage } from "./src/threads";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * 60 * 1000;
 
-/** `timelineRows` answers with the whole transcript — a turn, a work row, a
- * thinking row. These tests read the turns, so take them out of the union. */
+/** `timelineRows` answers with turns, groups and folds. These tests read one
+ * shape at a time, so take it out of the union. */
 function turns(rows: TranscriptRow[]): TimelineRow[] {
   return rows.filter((row) => row.kind === "message");
+}
+
+function groups(rows: TranscriptRow[]): ProcessRow[] {
+  return rows.filter((row) => row.kind === "process");
 }
 
 function user(id: string, text: string, at: number | null = null, intent?: ChatMessage["intent"]): ChatMessage {
@@ -34,16 +38,24 @@ function assistant(id: string, text: string, at: number | null = null): ChatMess
   return { id, role: "assistant", text, at };
 }
 
+const call = (name: string, args: Record<string, unknown> | null = null) => ({
+  id: `${name}-${JSON.stringify(args ?? {})}`,
+  name,
+  args,
+  failed: false,
+  running: false,
+});
+
 describe("rows", () => {
   test("two of our turns group; a reply between them does not", () => {
-    const rows = turns(timelineRows([user("u1", "one"), user("u2", "two"), assistant("a1", "hi")], ""));
+    const rows = turns(timelineRows([user("u1", "one"), user("u2", "two"), assistant("a1", "hi")], null, false));
     expect(rows.map((row) => [row.groupedWithPrevious, row.groupedWithNext])).toEqual([
       [false, true],
       [true, false],
       [false, false],
     ]);
 
-    const apart = turns(timelineRows([user("u1", "one"), assistant("a1", "hi"), user("u2", "two")], ""));
+    const apart = turns(timelineRows([user("u1", "one"), assistant("a1", "hi"), user("u2", "two")], null, false));
     expect(apart.map((row) => row.groupedWithNext || row.groupedWithPrevious)).toEqual([
       false,
       false,
@@ -52,7 +64,7 @@ describe("rows", () => {
   });
 
   test("the live reply is a row of its own, and takes no fold or actions", () => {
-    const rows = turns(timelineRows([user("u1", "one")], "still writ"));
+    const rows = turns(timelineRows([user("u1", "one")], { id: "live", text: "still writ", thoughts: [], calls: [] }, true));
     const live = rows[rows.length - 1];
     expect([live.id, live.role, live.live, live.at, live.collapsible]).toEqual([
       "streaming",
@@ -67,7 +79,8 @@ describe("rows", () => {
     const rows = turns(
       timelineRows(
         [user("u1", "one", 1, "steer"), user("u2", "two", 2, "steer"), user("u3", "three", 3, "queued_turn")],
-        "",
+        null,
+        false,
       ),
     );
     expect(rows.map(showsSteerMarker)).toEqual([true, false, false]);
@@ -76,13 +89,14 @@ describe("rows", () => {
     const apart = turns(
       timelineRows(
         [user("u1", "one", 1, "steer"), assistant("a1", "hi", 2), user("u2", "two", 3, "steer")],
-        "",
+        null,
+        false,
       ),
     );
     expect(apart.filter((row) => row.role === "user").map(showsSteerMarker)).toEqual([true, true]);
 
     /* A prompt pulled out of the queue to steer marks too. */
-    expect(showsSteerMarker(turns(timelineRows([user("u1", "one", 1, "promoted_queued_to_steer")], ""))[0])).toBe(true);
+    expect(showsSteerMarker(turns(timelineRows([user("u1", "one", 1, "promoted_queued_to_steer")], null, false))[0])).toBe(true);
   });
 });
 
@@ -104,8 +118,256 @@ describe("the fold", () => {
 
   test("only a prompt folds", () => {
     const long = "x".repeat(900);
-    const rows = turns(timelineRows([user("u1", long), assistant("a1", long)], ""));
+    const rows = turns(timelineRows([user("u1", long), assistant("a1", long)], null, false));
     expect(rows.map((row) => row.collapsible)).toEqual([true, false]);
+  });
+});
+
+describe("the step-process group", () => {
+  test("thinking and calls join one group; the reply stands outside it", () => {
+    const rows = timelineRows(
+      [
+        user("u1", "List the files.", 1),
+        {
+          ...assistant("a1", "Two files.", 4),
+          thoughts: ["First the tests."],
+          calls: [call("bash", { command: "ls" })],
+        },
+      ],
+      null,
+      false,
+    );
+    /* The thought joins the run, the prose closes it, the call opens a new one —
+     * DSH's assistant-step. The closed turn's fold sits above its first group. */
+    expect(rows.map((row) => row.kind)).toEqual(["message", "turnFold", "process", "message", "process"]);
+    expect(groups(rows)[0]!.items.map((item) => item.kind)).toEqual(["thought"]);
+    expect(groups(rows)[1]!.items.map((item) => item.kind)).toEqual(["call"]);
+  });
+
+  test("a message that only asked for tools is one group, no prose row", () => {
+    const rows = timelineRows(
+      [user("u1", "go", 1), { ...assistant("a1", "", 2), calls: [call("bash", { command: "ls" })] }],
+      null,
+      false,
+    );
+    expect(rows.map((row) => row.kind)).toEqual(["message", "turnFold", "process"]);
+  });
+
+  test("a closed turn's groups sit behind one fold row, stamped with its duration", () => {
+    const rows = timelineRows(
+      [
+        user("u1", "go", 1_000),
+        { ...assistant("a1", "", 2_000), calls: [call("bash", { command: "ls" })] },
+        { ...assistant("a2", "Done.", 13_000) },
+      ],
+      null,
+      false,
+    );
+    const fold = rows.find((row) => row.kind === "turnFold");
+    /* The newest closed turn's fold starts open — DSH's `next-input` timing. */
+    expect(fold).toMatchObject({ id: "turn:u1", turnId: "u1", durationMs: 12_000, openByDefault: true });
+    expect(groups(rows).map((group) => group.id)).toEqual(["process:u1:0"]);
+    expect(groups(rows)[0]!.running).toBe(false);
+  });
+
+  test("an older turn's fold starts closed; only the newest starts open", () => {
+    const rows = timelineRows(
+      [
+        user("u1", "go", 1_000),
+        { ...assistant("a1", "", 2_000), calls: [call("bash", { command: "ls" })] },
+        user("u2", "again", 20_000),
+        { ...assistant("a2", "", 21_000), calls: [call("bash", { command: "pwd" })] },
+      ],
+      null,
+      false,
+    );
+    const folds = rows.filter((row) => row.kind === "turnFold");
+    expect(folds.map((row) => [row.turnId, row.openByDefault])).toEqual([
+      ["u1", false],
+      ["u2", true],
+    ]);
+  });
+
+  test("a running turn gets no fold, and its groups title live", () => {
+    const rows = timelineRows(
+      [user("u1", "go", 1), { ...assistant("a1", "", 2), calls: [{ id: "c1", name: "bash", args: { command: "ls -la" }, failed: false, running: true }] }],
+      null,
+      true,
+    );
+    expect(rows.some((row) => row.kind === "turnFold")).toBe(false);
+    const group = groups(rows)[0]!;
+    expect(group.running).toBe(true);
+    expect(group.activity).toBe("commands");
+    expect(group.detail).toBe("ls -la");
+  });
+
+  test("the live activity is the running call, else the thought being written", () => {
+    const rows = timelineRows(
+      [user("u1", "go", 1), { ...assistant("a1", "", 2), thoughts: ["Plan: read first.\nand then act"] }],
+      null,
+      true,
+    );
+    const group = groups(rows)[0]!;
+    expect(group.activity).toBe("thinking");
+    /* The streaming preview: the first line of the last paragraph whose first
+     * line has completed — nothing until a line is finished. */
+    expect(group.detail).toBe("Plan: read first.");
+  });
+
+  test("the closed group counts its kinds, most called first", () => {
+    const rows = timelineRows(
+      [
+        user("u1", "go", 1),
+        {
+          ...assistant("a1", "", 2),
+          calls: [
+            call("read", { path: "a" }),
+            call("bash", { command: "ls" }),
+            call("bash", { command: "pwd" }),
+            call("grep", { pattern: "x" }),
+          ],
+        },
+      ],
+      null,
+      false,
+    );
+    expect(groups(rows)[0]!.counts).toEqual([
+      { kind: "commands", count: 2 },
+      { kind: "read", count: 1 },
+      { kind: "search", count: 1 },
+    ]);
+  });
+
+  test("the live reply joins the turn's groups, keeping its ids", () => {
+    const rows = timelineRows(
+      [user("u1", "go", 1)],
+      { id: "live", text: "", thoughts: ["Hmm."], calls: [{ id: "c1", name: "read", args: { path: "a" }, failed: false, running: true }] },
+      true,
+    );
+    const group = groups(rows)[0]!;
+    expect(group.items.map((item) => item.id)).toEqual(["thought:live:0", "c1"]);
+    expect(group.running).toBe(true);
+  });
+
+  test("the closed title says the top three kinds, and counts the rest as etc.", () => {
+    /* The counts arrive ranked; the title says them in that order. */
+    expect(processTitle([{ kind: "commands", count: 2 }])).toBe("Ran commands");
+    expect(processTitle([{ kind: "commands", count: 2 }, { kind: "read", count: 1 }])).toBe(
+      "Ran commands and read files",
+    );
+    expect(
+      processTitle([
+        { kind: "commands", count: 3 },
+        { kind: "read", count: 2 },
+        { kind: "search", count: 1 },
+      ]),
+    ).toBe("Ran commands, read files, searched code");
+    expect(
+      processTitle([
+        { kind: "commands", count: 3 },
+        { kind: "read", count: 2 },
+        { kind: "search", count: 1 },
+        { kind: "edit", count: 1 },
+      ]),
+    ).toBe("Ran commands, read files, searched code, etc.");
+    expect(processTitle([])).toBe("Analysis completed");
+  });
+});
+
+describe("the tool rows", () => {
+  test("Pi's tools sort into DSH's row variants", () => {
+    expect(toolVariant("read")).toBe("read");
+    expect(toolVariant("grep")).toBe("search");
+    expect(toolVariant("find")).toBe("search");
+    expect(toolVariant("bash")).toBe("bash");
+    expect(toolVariant("write")).toBe("write");
+    expect(toolVariant("edit")).toBe("edit");
+    /* `ls` is unclassified in DSH too: a tool call like any other. */
+    expect(toolVariant("ls")).toBe("others");
+    expect(toolVariant("todo")).toBe("others");
+  });
+
+  test("a call is labelled by what it was on, not what it returned", () => {
+    /* DSH's SUMMARY_KEYS: the description leads for a command, a bare path for
+     * file tools, the pattern for search, the wire name for anything else. */
+    expect(callRow({ ...call("bash", { command: "ls -la", description: "List files" }) }).label).toBe("List files");
+    expect(callRow({ ...call("bash", { command: "ls -la" }) }).label).toBe("ls -la");
+    expect(callRow({ ...call("read", { path: "App.tsx" }) }).label).toBe("App.tsx");
+    expect(callRow({ ...call("grep", { pattern: "signal" }) }).label).toBe("signal");
+    expect(callRow({ ...call("ls", { path: "src" }) }).label).toBe("ls · src");
+    expect(callRow({ ...call("todo", null) }).label).toBe("todo");
+  });
+
+  test("an edit's diff is read off its arguments, context kept around the hunk", () => {
+    const row = callRow({
+      ...call("edit", {
+        path: "App.tsx",
+        edits: [{ oldText: "keep\nold line\nkeep2", newText: "keep\nnew line\nkeep2" }],
+      }),
+    });
+    expect(row.diff).toMatchObject({ added: 1, removed: 1 });
+    /* Three lines of context are kept on each side of the hunk, as DSH's does. */
+    expect(row.diff!.lines.map((line) => line.kind)).toEqual(["context", "remove", "add", "context"]);
+    expect(row.path).toBe("App.tsx");
+  });
+
+  test("a write counts every line it wrote as an add", () => {
+    const row = callRow({ ...call("write", { path: "a.txt", content: "one\ntwo" }) });
+    expect(row.diff).toMatchObject({ added: 2, removed: 0 });
+  });
+
+  test("the generic card gets the arguments as IN text", () => {
+    const row = callRow({ ...call("ls", { path: "src" }) });
+    expect(row.input).toBe('{\n  "path": "src"\n}');
+  });
+});
+
+describe("the thinking rows", () => {
+  test("the settled preview is the block's first line", () => {
+    expect(firstLine("One\nTwo")).toBe("One");
+    expect(firstLine("One")).toBe("One");
+  });
+
+  test("the streaming preview advances with completed paragraphs", () => {
+    /* Nothing to show until the first line itself is finished. */
+    expect(latestCompletedParagraphFirstLine("still going")).toBe("");
+    expect(latestCompletedParagraphFirstLine("First line\nstream")).toBe("First line");
+    /* The latest paragraph whose first line completed, not the first one. */
+    expect(latestCompletedParagraphFirstLine("First line\nmore\n\nSecond line\nstream")).toBe(
+      "Second line",
+    );
+  });
+
+  test("a signature envelope is not shown, and a partial one shows nothing", () => {
+    expect(reasoningText("<signature>abc</signature>\nreal thought")).toBe("real thought");
+    expect(reasoningText("<signa")).toBe("");
+    expect(reasoningText("<signature>abc</signature>")).toBe("");
+    expect(reasoningText("plain")).toBe("plain");
+  });
+});
+
+describe("the working timer", () => {
+  test("counts whole seconds, then only the parts that are not zero", () => {
+    expect(formatWorkingDuration(0)).toBe("0s");
+    expect(formatWorkingDuration(9_900)).toBe("9s");
+    expect(formatWorkingDuration(59_999)).toBe("59s");
+    expect(formatWorkingDuration(60_000)).toBe("1m");
+    expect(formatWorkingDuration(125_000)).toBe("2m 5s");
+    expect(formatWorkingDuration(3_600_000)).toBe("1h");
+    expect(formatWorkingDuration(3_849_000)).toBe("1h 4m 9s");
+  });
+
+  test("a run that has not been going any time still reads 0s", () => {
+    expect(formatWorkingDuration(-5_000)).toBe("0s");
+    expect(formatWorkingDuration(Number.NaN)).toBe("0s");
+  });
+
+  test("a closed turn's duration always says the seconds, DSH's way", () => {
+    expect(formatRunDuration(12_000)).toBe("12s");
+    expect(formatRunDuration(90_000)).toBe("1m 30s");
+    expect(formatRunDuration(60_000)).toBe("1m 0s");
+    expect(formatRunDuration(3_665_000)).toBe("1h 1m 5s");
+    expect(formatRunDuration(-1)).toBe("0s");
   });
 });
 
@@ -157,164 +419,5 @@ describe("the timestamp", () => {
     const morning = new Date(2025, 10, 10, 8, 0).getTime();
     expect(formatPromptTime(morning, now)).toBe(formatPromptTime(morning, now + MINUTE));
     expect(formatPromptTime(morning, now + DAY)).toBe(`yesterday at ${timeOf(morning)}`);
-  });
-});
-
-describe("the working timer", () => {
-  test("counts whole seconds, then only the parts that are not zero", () => {
-    expect(formatWorkingDuration(0)).toBe("0s");
-    expect(formatWorkingDuration(9_900)).toBe("9s");
-    expect(formatWorkingDuration(59_999)).toBe("59s");
-    expect(formatWorkingDuration(60_000)).toBe("1m");
-    expect(formatWorkingDuration(125_000)).toBe("2m 5s");
-    expect(formatWorkingDuration(3_600_000)).toBe("1h");
-    expect(formatWorkingDuration(3_849_000)).toBe("1h 4m 9s");
-  });
-
-  test("a run that has not been going any time still reads 0s", () => {
-    expect(formatWorkingDuration(-5_000)).toBe("0s");
-    expect(formatWorkingDuration(Number.NaN)).toBe("0s");
-  });
-});
-
-describe("the tool rows", () => {
-  const call = (name: string, args: Record<string, unknown> | null = null) => ({
-    id: name,
-    name,
-    args,
-    failed: false,
-    running: false,
-  });
-
-  test("Pi's tools sort into what they are", () => {
-    expect(toolAction("read")).toBe("read");
-    expect(toolAction("edit")).toBe("edit");
-    expect(toolAction("write")).toBe("edit");
-    expect(toolAction("bash")).toBe("command");
-    expect(toolAction("ls")).toBe("command");
-    expect(toolAction("grep")).toBe("search");
-    expect(toolAction("todo")).toBe("other");
-  });
-
-  test("a call is labelled by what it was on, not what it returned", () => {
-    expect(workCallLabel("bash", "command", { command: "ls -la" })).toBe("ls -la");
-    expect(workCallLabel("ls", "command", { path: "src" })).toBe("ls src");
-    expect(workCallLabel("read", "read", { path: "App.tsx" })).toBe("Read App.tsx");
-    expect(workCallLabel("read", "read", {})).toBe("Read file");
-    expect(workCallLabel("grep", "search", { pattern: "signal" })).toBe("Searched signal");
-    expect(workCallLabel("todo", "other", null)).toBe("todo");
-  });
-
-  test("a group counts the kinds of call, the telling ones first", () => {
-    const calls: WorkCall[] = [
-      workCall(call("read", { path: "a" })),
-      workCall(call("bash", { command: "ls" })),
-      workCall(call("bash", { command: "pwd" })),
-    ];
-    /* T3 Code picks the two most telling kinds by priority, then says them in the
-     * order they happened. */
-    expect(workGroupSummary(calls).summary).toBe("Read 1 file and ran 2 commands");
-    expect(workGroupSummary(calls).action).toBe("command");
-    expect(workGroupSummary([workCall(call("read", { path: "a" }))]).summary).toBe("Read 1 file");
-    expect(
-      workGroupSummary([
-        workCall(call("read", { path: "a" })),
-        workCall(call("edit", { path: "b" })),
-        workCall(call("grep", { pattern: "c" })),
-      ]).summary,
-    ).toBe("Read 1 file, changed 1 file, and performed 1 other action");
-  });
-
-  test("one call shows what it was on; a lone edit still counts itself", () => {
-    expect(workRow("m1", [call("bash", { command: "ls" })], false).summary).toBe("ls");
-    expect(workRow("m1", [call("edit", { path: "App.tsx" })], false).summary).toBe("Changed 1 file");
-    expect(workRow("m1", [call("bash", { command: "ls" }), call("read", { path: "a" })], false).summary)
-      .toBe("Ran 1 command and read 1 file");
-  });
-
-  test("a message's calls follow its turn", () => {
-    const rows = timelineRows(
-      [
-        { id: "u1", role: "user", text: "List the files.", at: 1, intent: "turn_start" },
-        {
-          id: "a1",
-          role: "assistant",
-          text: "Listing them.",
-          at: 2,
-          calls: [call("bash", { command: "ls" })],
-        },
-      ],
-      "",
-    );
-    expect(rows.map((row) => row.kind)).toEqual(["message", "message", "work"]);
-    const work = rows[2];
-    expect(work.kind === "work" && work.id).toBe("work:a1");
-    expect(work.kind === "work" && work.summary).toBe("ls");
-  });
-
-  test("a message that only asked for tools is its work row", () => {
-    const rows = timelineRows(
-      [{ id: "a1", role: "assistant", text: "", at: 2, calls: [call("bash", { command: "ls" })] }],
-      "",
-    );
-    expect(rows.map((row) => row.kind)).toEqual(["work"]);
-  });
-});
-
-describe("the thinking rows", () => {
-  test("what it thought is a line of its own, before what it said", () => {
-    const rows = timelineRows([{ ...assistant("a1", "Two files."), thoughts: ["First the tests."] }], "");
-    expect(rows.map((row) => row.kind)).toEqual(["thought", "message"]);
-    expect(rows[0]).toMatchObject({ id: "thought:a1", texts: ["First the tests."] });
-  });
-
-  test("one thought says so; several are counted (T3 Code's words)", () => {
-    expect(thoughtLabel(1)).toBe("Thought");
-    expect(thoughtLabel(3)).toBe("Thought (\u00d73)");
-  });
-
-  test("the live line is the first sentence of the thought, without its markdown", () => {
-    expect(liveThoughtLine("**Plan**\nRead the tests first. Then fix them.")).toBe("Plan");
-    expect(liveThoughtLine("I should `read` the tests first. Then fix them.")).toBe(
-      "I should read the tests first.",
-    );
-    expect(liveThoughtLine("still going")).toBe("still going");
-  });
-});
-
-describe("the live run", () => {
-  test("a call the run is still inside is shown once, by the live row", () => {
-    const message = {
-      ...assistant("a1", ""),
-      calls: [
-        { id: "c1", name: "bash", args: { command: "ls" }, failed: false, running: false },
-        { id: "c2", name: "bash", args: { command: "pwd" }, failed: false, running: true },
-      ],
-    };
-    const settled = timelineRows([message], "");
-    expect((settled[0] as { calls: unknown[] }).calls).toHaveLength(2);
-
-    const rows = timelineRows([message], "", new Set(["c2"]));
-    expect(rows).toHaveLength(1);
-    expect((rows[0] as { calls: WorkCall[] }).calls.map((call) => call.id)).toEqual(["c1"]);
-
-    /* Every call still running: the message has no row of its own yet. */
-    expect(timelineRows([message], "", new Set(["c1", "c2"]))).toEqual([]);
-  });
-
-  test("work rows sit flush against each other, and apart from a turn", () => {
-    const rows = timelineRows(
-      [{ ...assistant("a1", ""), thoughts: ["Thinking."], calls: [{ id: "c1", name: "bash", args: null, failed: false, running: false }] }],
-      "",
-    );
-    expect(rows.map((row) => ("continuesWorkLog" in row ? row.continuesWorkLog : null))).toEqual([
-      false,
-      true,
-    ]);
-    const apart = timelineRows([user("u1", "go"), { ...assistant("a1", ""), calls: [{ id: "c1", name: "bash", args: null, failed: false, running: false }] }], "");
-    expect(apart.map((row) => ("continuesWorkLog" in row ? row.continuesWorkLog : null))).toEqual([
-      null,
-      false,
-    ]);
   });
 });

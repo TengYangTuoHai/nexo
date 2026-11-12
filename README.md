@@ -491,7 +491,7 @@ thread's messages make, how they group, what folds, how a turn stamps itself —
   (`h-6`) over a hairline of `--border`, `pt-1 pb-2`, reading "Working for 12s" in the
   same 14pt muted text with tabular figures — whole seconds under a minute, then only the
   non-zero `h` / `m` / `s` parts. It says that alone: what Pi is inside has rows of its
-  own now, a work row per call and a thinking row.
+  own now, a step-process group that titles itself live.
 - **The list is virtualised and follows the end.** nsh's `List` recycles the rows near the
   viewport (T3 Code's `LegendList`) and its `maintainVisibleContentPosition` /
   `autoscrollToBottomThreshold` is `maintainScrollAtEnd`: a transcript at the end of its
@@ -499,30 +499,54 @@ thread's messages make, how they group, what folds, how a turn stamps itself —
   A cell is reused for another row, so it re-keys its turn (`Each` keyed by row id) and
   what a turn remembers — hover, fold, copy — lives in signals keyed by id, never in the
   cell.
-- **Tool calls are work rows.** A call is one line of T3 Code's work log (`WorkLogLine`):
-  a 24pt row, a 16pt icon in a 24pt box, 6pt of gap, one truncated line in
-  `--secondary-label`, and the row's stamp at its end once the pointer is over it. The
-  icon and the wording follow what the call is — `read` reads, `edit`/`write` change,
-  `bash`/`ls` run, `grep`/`find` search, anything else is a tool — and the line names what
-  the call was on, not what it printed: the command, `Read <path>`, `Searched <pattern>`.
-  One call shows that line; several in one message show T3 Code's summary instead —
-  "Ran 2 commands", "Read 1 file and ran 2 commands", the two most telling kinds first by
-  priority and said in the order they happened, with "performed N other actions" for the
-  rest — and pressing it opens the group to its calls. A message that only asked for
-  tools is its work row, with no empty prose row above it, and a message whose every call
-  is still running has no row yet: the live row is it, so a call is never shown twice.
-  Work rows sit flush against each other and against a thinking row (`WorkLogBlock
-  continues`, `pb-0`), and 8pt apart from anything else (`pb-2`).
-- **A call opens to what it printed** — T3 Code's `WorkLogDetails`: 28pt in past the icon
-  (`ms-7`), scrollable to 256pt (`max-h-64`), in the code face at 11pt / 16.5pt
-  (`text-2xs leading-relaxed`) in `--secondary-label`. A group's calls open the same way
-  once the group is open.
-- **Thinking is a line too.** While Pi thinks, the work-log line says what it is thinking
-  about — the first heading or sentence of the thought, markdown stripped, T3 Code's
-  `liveThoughtLine` — or the word "Thinking" before there is anything to say. Afterwards
-  the thought is a row of its own before what it said, "Thought" or "Thought (×N)"
-  (`summarizeToolGroup` of a group that is all reasoning), opened to what the model wrote.
-  T3 Code renders that as markdown; nexo shows it as text, as it shows every prose row.
+- **Thinking and tool calls join a step-process group** — DeepSeek Harness's
+  `ChatGroupSeat`. A turn's thinking blocks and calls, in the order they came, make one
+  group; a non-empty assistant reply closes the run and stands outside it, and calls after
+  that open a new group in the same turn. The group's header is one 24pt line: the
+  activity glyph in a 16pt box — which trades places with a chevron under the pointer or
+  once open, over 100ms — and a title. While the turn runs the title says the live
+  activity ("Running commands · ls -la", the current call's summary after the separator)
+  and shimmers; once closed it counts the kinds, most called first, top three only
+  ("Ran commands, read files, searched code, etc." — `processTitle`). The running group
+  is always open; a closed one opens on click and stays as left. Its body is capped at
+  400pt (`min(400px, 50vh)`), scrolls inside itself with 24pt fades at the edges content
+  runs past, and rides to its end as calls land while the turn runs.
+- **A closed turn folds behind a duration row** — DeepSeek Harness's
+  `TurnProcessNodeView`: "Completed in 12s" (the duration in the code face, whole seconds
+  always said), a hairline under it, 33pt tall with 16pt of air above, the chevron turning
+  as it opens. A turn that is still running never gets one. The newest closed turn's fold
+  starts open and the next prompt closes it — DSH's `next-input` timing — while older
+  turns' folds start closed; a click opens or closes either, remembered by fold id. The
+  group's own body starts collapsed once the turn closes ("Ran commands" — click to see
+  the rows).
+- **Tool calls are DSH tool rows.** A call is one 24pt `ToolRow`: the tool's glyph trading
+  places with a chevron, the tool's title ("Bash", "Read", "Search", "Edit", "Write",
+  "Tool"), a 2pt dot, and the summary — what the call was on, not what it printed: the
+  command's description (or the command), the path, the pattern, `name · arg` for anything
+  else. The whole header shimmers while the call runs; a failed call turns its summary red
+  and says the first line of what the tool printed. An edit or write waits its `+N −M` at
+  the line's end, tinted only once the row is open or under the pointer.
+- **A call opens to its card** — the variant's chat card on the dark code-block surface
+  (`rgb(27,27,28)`, 16pt radius, 4pt in from the row's left edge): the terminal for a
+  command (the command over a `$` in the gutter, a Failed pill, the output scrolling under
+  a hairline to 224pt), the diff for an edit or write (the path in the toolbar, removals
+  and adds tinted and ruled at the left, three lines of context, nine lines kept past
+  that), the read window under its own numbers, the search results under a banner of
+  pattern and count, and the plain IN/OUT of any other tool (`formatToolBody` of the
+  arguments). Pi reports less than DSH's result metadata does, so the read and search
+  cards show what the tool printed, line for line, rather than a parsed structure.
+- **Thinking is a Think row per block** — DeepSeek Harness's `ReasoningRow`, inside the
+  group. Each thinking block of a message is a collapsed 24pt line of its own, in the
+  order the model wrote them:
+  the think glyph, "Think", a 2pt dot, and a one-line preview. While the block is the
+  streaming tail the preview is the first line of the latest completed paragraph
+  (`latestCompletedParagraphFirstLine`), so it advances a paragraph at a time and is clipped
+  by a 48pt fade at the right edge instead of an ellipsis; once settled it is the block's
+  first line (`firstLine`), with `**` markers dropped. A leading `<signature>` envelope is
+  stripped (`reasoningText`), and a block that strips to nothing draws no row. Clicking
+  anywhere on the row opens it to the whole thought in the secondary tier (13pt / 20pt),
+  indented under the title; the glyph swaps to a chevron under the pointer, and the whole
+  line shimmers while it runs. nexo shows the body as text, as it shows every prose row.
 - **What a tool printed is not a row.** Pi's `toolResult` messages carry the outcome of a
   call — whether it failed, and what it printed — and nothing else; their text stays out of
   the transcript until a call is opened. A row keeps the first 2000 characters of a tool's

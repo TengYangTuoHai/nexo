@@ -71,26 +71,54 @@ test("a path the daemon refuses is reported and not remembered", async () => {
 test("a path the daemon accepts becomes what it says it starts", async () => {
   const app = await launchSettings();
 
-  // Any executable will do: the point is that the panel's answer follows the daemon,
-  // not the field. `/bin/ls` is an executable file on every host this runs on.
-  await app.type("id:pi-program-input", "/bin/ls");
-  await app.wait(150);
-  await app.press("id:settings-save");
-  await app.wait(600);
+  // This test writes the daemon's real setting, so it must leave the setting as
+  // it found it even when an assertion fails midway: a half-finished run that
+  // leaves the Pi program pointing at `/bin/ls` breaks every thread the user
+  // starts next.
+  const original = app.value("id:pi-program-input") ?? "";
+  try {
+    // Start from an empty field: the panel pre-fills the daemon's configured
+    // value, and typing onto it would append, not replace. "Use PATH" clears
+    // the setting, which empties the field.
+    if (original !== "") {
+      await app.press("id:settings-clear");
+      await app.wait(300);
+    }
+    // Any executable will do: the point is that the panel's answer follows the daemon,
+    // not the field. `/bin/ls` is an executable file on every host this runs on.
+    await app.type("id:pi-program-input", "/bin/ls");
+    await app.wait(150);
+    await app.press("id:settings-save");
+    await app.wait(600);
 
-  // The setting took, and the row below now names the program the daemon would exec.
-  // The wording is the point: it says "Starts", not "Would start", because the
-  // daemon has a program to start now.
-  expect(app.value("id:pi-program-input")).toBe("/bin/ls");
-  expect(app.texts()).toContain("Starts");
-  expect(app.shows("id:settings-problem")).toBe(false);
-  await app.screenshot("shots/settings-3-set.png");
+    // The setting took, and the row below now names the program the daemon would exec.
+    // The wording is the point: it says "Starts", not "Would start", because the
+    // daemon has a program to start now.
+    expect(app.value("id:pi-program-input")).toBe("/bin/ls");
+    expect(app.texts()).toContain("Starts");
+    expect(app.shows("id:settings-problem")).toBe(false);
+    await app.screenshot("shots/settings-3-set.png");
 
-  // Clearing it returns the panel to the PATH search, which is the same as never
-  // having set anything.
-  await app.press("id:settings-clear");
-  await app.wait(600);
-  expect(app.value("id:pi-program-input")).toBe("");
-  expect(app.shows("id:settings-problem")).toBe(false);
-  await app.screenshot("shots/settings-4-cleared.png");
+    // Clearing it returns the panel to the PATH search, which is the same as never
+    // having set anything.
+    await app.press("id:settings-clear");
+    await app.wait(600);
+    expect(app.value("id:pi-program-input")).toBe("");
+    expect(app.shows("id:settings-problem")).toBe(false);
+    await app.screenshot("shots/settings-4-cleared.png");
+  } finally {
+    // Put the daemon back the way it was: clear means the PATH search, and a
+    // named program is typed and saved.
+    if (app.value("id:pi-program-input") !== original) {
+      if (original === "") {
+        await app.press("id:settings-clear");
+      } else {
+        await app.press("id:settings-clear");
+        await app.wait(300);
+        await app.type("id:pi-program-input", original);
+        await app.press("id:settings-save");
+      }
+      await app.wait(600);
+    }
+  }
 });

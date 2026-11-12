@@ -905,6 +905,7 @@ describe("the row still being written is the live row", () => {
       }),
     );
     expect(projectedStreaming("t-1")!.thought).toBe("Checking the layout.");
+    expect(projectedStreaming("t-1")!.thoughts).toEqual(["Checking the layout."]);
 
     applyEvent(
       event({
@@ -924,6 +925,9 @@ describe("the row still being written is the live row", () => {
     expect(live.text).toBe("Six.");
     // The thought is still part of the row, but it is no longer what is moving.
     expect(live.thought).toBeNull();
+    // Every block written so far travels with the row, in order: the finished
+    // thoughts draw their own rows alongside the prose.
+    expect(live.thoughts).toEqual(["Checking the layout."]);
   });
 
   test("a reconnect mid-run finds the row still being written, and a drop lets it go", () => {

@@ -1,5 +1,5 @@
 import { cleanup, Clipboard, computed, createAnimatedValue, Easing, effect, Image, keymap, LayoutAnimation, List, mount, signal, Scroll, Text, View, windowSize } from "nsh";
-import type { ImageAsset, JSX, ListRef, PressEvent, ViewRef } from "nsh";
+import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
 import { Dialog, Input } from "nsh/base";
 import { isAvailable, Menu, titleBar, Window } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
@@ -74,24 +74,27 @@ import {
   COLLAPSED_BODY_HEIGHT,
   COLLAPSED_FADE_HEIGHT,
   dayStartMs,
+  firstLine,
   formatPromptTime,
   formatPromptTimestampTooltip,
+  formatRunDuration,
   formatWorkingDuration,
+  latestCompletedParagraphFirstLine,
   LIVE_ROW_ID,
-  liveThoughtLine,
-  liveTimelineRow,
+  processTitle,
+  reasoningText,
   showsSteerMarker,
-  thoughtLabel,
   timelineRows,
-  workRow,
 } from "./src/timeline";
 import type {
+  CallRow,
+  ProcessActivity,
+  ProcessRow,
   ThoughtRow,
   TimelineRow,
-  ToolAction,
+  ToolVariant,
   TranscriptRow as TranscriptItem,
-  WorkCall,
-  WorkRow,
+  TurnFoldRow,
 } from "./src/timeline";
 import {
   editQueued,
@@ -145,11 +148,13 @@ import panelRightIcon from "./assets/icons/panel-right.svg";
 import pencilIcon from "./assets/icons/pencil.svg";
 import pinIcon from "./assets/icons/pin.svg";
 import redo2Icon from "./assets/icons/redo-2.svg";
-import brainIcon from "./assets/icons/brain.svg";
-import eyeIcon from "./assets/icons/eye.svg";
-import squarePenIcon from "./assets/icons/square-pen.svg";
-import terminalIcon from "./assets/icons/terminal.svg";
-import wrenchIcon from "./assets/icons/wrench.svg";
+import dshThinkIcon from "./assets/icons/dsh-think.svg";
+import dshBrowseIcon from "./assets/icons/dsh-browse.svg";
+import dshSearchIcon from "./assets/icons/dsh-search.svg";
+import dshEditIcon from "./assets/icons/dsh-edit.svg";
+import dshApiIcon from "./assets/icons/dsh-api.svg";
+import dshSparkleIcon from "./assets/icons/dsh-sparkle.svg";
+import dshChevronIcon from "./assets/icons/dsh-chevron-down.svg";
 import refreshIcon from "./assets/icons/refresh.svg";
 import searchIcon from "./assets/icons/search.svg";
 import settingsIcon from "./assets/icons/settings.svg";
@@ -301,10 +306,18 @@ const runStartedAt = computed(() => {
 const copiedRow = signal<string | null>(null);
 /** Long prompts fold to T3 Code's `max-h-44`; these ids are the ones opened again. */
 const expandedPrompts = signal<string[]>([]);
-/** Which tool-call groups are opened to their individual calls. T3 Code keeps this
- * per work group in its UI-state store; here it is keyed by the row's id. */
-const expandedWorkGroups = signal<string[]>([]);
-/** Which tool call's output is open, and which message's thinking is. T3 Code
+/** Which closed turns have their step process opened again, keyed by the fold
+ * row's id. DeepSeek Harness keeps this per Turn in its UI-state store; a turn
+ * that is still running is always open and never listed here. */
+const expandedTurnFolds = signal<string[]>([]);
+/** And the other way: the newest closed turn's fold starts open — DSH's
+ * `next-input` timing — until the next prompt closes it, or a click does. These
+ * are the ones a person closed by hand before that happened. */
+const collapsedTurnFolds = signal<string[]>([]);
+/** Which step-process group shows its rows. DSH keeps this per group in the
+ * component; here it is keyed by id, so it survives a cell being reused. */
+const expandedProcessGroups = signal<string[]>([]);
+/** Which tool call's card is open, and which message's thinking is. T3 Code
  * keeps both per row in its UI-state store; here they are keyed by id. */
 const expandedCalls = signal<string[]>([]);
 const expandedThoughts = signal<string[]>([]);
@@ -546,38 +559,69 @@ const ESTIMATED_ROW_HEIGHT = 140;
  * transcript at the end of its content — or within this many points of it —
  * stays there as a reply streams in; scrolled up, it holds what is on screen. */
 const FOLLOW_END_THRESHOLD = 120;
-/** T3 Code's work-log line (`WorkLogLine`): a 24pt row, a 16pt icon in a 24pt box,
- * 6pt of gap, one truncated line in `--secondary-label`, and 2pt of padding
- * (`px-0.5 py-0.5`) inside a block that keeps 8pt under it (`pb-2`). */
+/** The disclosure row's line box: a 24pt row (`WORK_LINE_HEIGHT`) with a 16pt
+ * leading box and 6pt of gap — T3 Code's `WorkLogLine` measure, kept as the
+ * DeepSeek Harness row's own line height. */
 const WORK_LINE_HEIGHT = 24;
-const WORK_ICON_SIZE = 16;
 const WORK_GAP = 6;
-const WORK_PADDING_X = 2;
-const WORK_PADDING_Y = 2;
-const WORK_BLOCK_GAP = 8;
-/** `--secondary-label` and `--icon-muted` of T3 Code's dark theme, and the 40%
- * tool-error tint a failed call's icon takes (`failedToolIconClassName`). */
+/** `--secondary-label` of T3 Code's dark theme, still the colour of a
+ * message row's quiet meta text. */
 const SECONDARY_LABEL = "#8f8f8f";
-const ICON_MUTED = "#a3a3a3";
-const FAILED_TOOL_ICON = "rgba(252,165,165,0.4)";
-/** The glyph each kind of tool call gets, T3 Code's `toolGroupSummaryIconName`. */
-const WORK_ICONS: Record<ToolAction, ImageAsset> = {
-  read: eyeIcon,
-  edit: squarePenIcon,
-  command: terminalIcon,
-  search: searchIcon,
-  other: wrenchIcon,
+/** DeepSeek Harness's dark-theme aliases: `--dsw-alias-label-tertiary` is the
+ * colour every process row sits in, `--dsw-alias-label-secondary` what it takes
+ * under the pointer, `--dsw-alias-label-shimmer` the highlight the sweep carries,
+ * and `--dsw-alias-border-l2` the hairline under a closed turn's fold. */
+const DSH_TERTIARY = "rgb(173,178,184)";
+const DSH_SECONDARY = "rgb(207,211,214)";
+const DSH_SHIMMER = "rgba(255,255,255,0.45)";
+const DSH_BORDER_L2 = "rgba(255,255,255,0.12)";
+/** The glyph a step-process group leads with, per activity — DSH's
+ * `PROCESS_ICONS`: 16pt for thinking, 14pt for everything else. */
+const ACTIVITY_ICONS: Record<ProcessActivity | "thinking", ImageAsset> = {
+  thinking: dshThinkIcon,
+  read: dshBrowseIcon,
+  search: dshSearchIcon,
+  write: dshEditIcon,
+  edit: dshEditIcon,
+  commands: dshApiIcon,
+  tools: dshSparkleIcon,
 };
-/** T3 Code's `WorkLogDetails`: what a work row opens to, indented past the icon
- * (`ms-7`), scrollable, and capped in height (`max-h-96`, `max-h-64` for a tool's
- * own output). */
-const DETAILS_INDENT = 28;
-const DETAILS_GAP = 12;
-const OUTPUT_MAX_HEIGHT = 256;
-const THOUGHT_MAX_HEIGHT = 384;
-/** `--text-2xs` at `leading-relaxed`: the code face a tool's output is read in. */
-const CODE_FONT_SIZE = 11;
-const CODE_LINE_HEIGHT = 16.5;
+const ACTIVITY_GLYPH_SIZE: Record<ProcessActivity | "thinking", number> = {
+  thinking: 16,
+  read: 14,
+  search: 14,
+  write: 14,
+  edit: 14,
+  commands: 14,
+  tools: 14,
+};
+/** The live title, DSH's `message.stepProcess.*` (English locale). */
+const LIVE_TITLES: Record<ProcessActivity | "thinking", string> = {
+  thinking: "Analyzing the request",
+  read: "Reading files",
+  search: "Searching code",
+  write: "Writing files",
+  edit: "Editing files",
+  commands: "Running commands",
+  tools: "Calling tools",
+};
+/** A tool row's title and glyph — DSH's `tool.title.*` and variant icons. */
+const TOOL_TITLES: Record<ToolVariant, string> = {
+  read: "Read",
+  search: "Search",
+  bash: "Bash",
+  write: "Write",
+  edit: "Edit",
+  others: "Tool call",
+};
+const TOOL_ICONS: Record<ToolVariant, ImageAsset> = {
+  read: dshBrowseIcon,
+  search: dshSearchIcon,
+  bash: dshApiIcon,
+  write: dshEditIcon,
+  edit: dshEditIcon,
+  others: dshSparkleIcon,
+};
 /** T3 Code's live shimmer (`live-activity-focus`): a 4.5rem band, the label's own
  * text in the full-strength colour, swept across the muted line in 2.2s. */
 const SHIMMER_BAND = 72;
@@ -592,6 +636,64 @@ const SHIMMER_MASK =
   " rgba(0,0,0,0.12) 61.2," +
   " rgba(0,0,0,0) 72," +
   " rgba(0,0,0,0) 100%)";
+
+/* DeepSeek Harness's ReasoningRow metrics: a 24pt collapsed line (WORK_LINE_HEIGHT)
+ * with a 14pt glyph in a 16pt box, 13pt secondary text, a 2pt dot between title and
+ * summary, a 48pt fade at a streaming summary's right edge, a 1.5s highlight sweep,
+ * and the opened body indented under the title (leading 16 + gap 6 + row padding 2). */
+const THINK_FONT_SIZE = 13;
+const THINK_SUMMARY_LINE_HEIGHT = 20;
+const THINK_BODY_FONT_SIZE = 13;
+const THINK_BODY_LINE_HEIGHT = 20;
+const THINK_DOT_SIZE = 2;
+const THINK_DOT_MARGIN = 8;
+const THINK_DOT_COLOR = "#6b6b6b";
+const THINK_FADE_WIDTH = 48;
+const THINK_FADE = "linear-gradient(to right, rgba(3,3,3,0), rgb(3,3,3))";
+const THINK_BODY_INDENT = 24;
+const THINK_SWEEP_MS = 1500;
+const THINK_SWEEP_MASK =
+  "linear-gradient(105deg, rgba(0,0,0,0) 0%, rgba(0,0,0,1) 40%, rgba(0,0,0,1) 60%, rgba(0,0,0,0) 100%)";
+const ROW_COLOR_MS = 100;
+
+/* DeepSeek Harness's step-process group: a 14pt title over the 24pt row height
+ * (`--dsh-content-font-size`), a body capped at 400pt (`min(400px, 50vh)`) with
+ * 24pt fades at its scrolled edges and 4pt between member rows, the header 8pt
+ * off the body once open, and a closed turn's fold: a 33pt row over a hairline
+ * with 16pt of air above it. */
+const GROUP_TITLE_FONT_SIZE = 14;
+const GROUP_LEADING_BOX = 16;
+const GROUP_BODY_MAX_HEIGHT = 400;
+const GROUP_BODY_FADE = 24;
+const GROUP_BODY_GAP = 4;
+const GROUP_HEADER_OPEN_PADDING = 8;
+const TURN_FOLD_HEIGHT = 33;
+const TURN_FOLD_GAP = 16;
+/* The cards' dark aliases: `--dsw-alias-markdown-code-block` and its banner,
+ * `--dsw-alias-border-l1`, the label tiers, and the diff tints. */
+const CARD_SURFACE = "rgb(27,27,28)";
+const CARD_BANNER = "rgb(44,44,46)";
+const CARD_BORDER = "rgba(255,255,255,0.06)";
+const CARD_PRIMARY = "rgb(249,250,251)";
+const CARD_SECONDARY = "rgb(207,211,214)";
+const CARD_CAPTION = "rgb(129,133,140)";
+const SUCCESS = "rgb(34,197,94)";
+const ERROR = "rgb(242,90,90)";
+const DIFF_ADDED_BG = "rgba(34,197,94,0.12)";
+const DIFF_REMOVED_BG = "rgba(242,90,90,0.12)";
+const CARD_INDENT = 4;
+const CARD_FONT_SIZE = 11;
+const CARD_LINE_HEIGHT = 19;
+const TERMINAL_LINE_HEIGHT = 18;
+const TERMINAL_OUTPUT_MAX_HEIGHT = 224;
+const DIFF_LINE_HEIGHT = 19;
+const IO_LINE_HEIGHT = 16;
+const SEARCH_LINE_HEIGHT = 22;
+/* DSH's chat caps: a diff keeps nine lines (5+4), a read and a search eight
+ * (4+4); the terminal is capped by its 224pt scroll instead. */
+const DIFF_MAX_LINES = 9;
+const READ_MAX_LINES = 8;
+const SEARCH_MAX_LINES = 8;
 
 /** The transcript lane's width, which decides where a grouped turn's actions sit. */
 const laneWidth = signal(CONTENT_MAX_WIDTH);
@@ -649,65 +751,54 @@ const liveRow = computed(() => {
   return id === null ? null : projectedStreaming(id);
 });
 
-/** Pi is inside a thought right now, which is what the thinking row shows for. The
- * projection says so by whether the row being written ends in a thinking block, so
- * there is no separate "is it thinking" flag to keep in step with the stream. */
-const thinkingNow = computed(() => {
+/** The one Think row still moving: the last thinking block of the row being
+ * written, and only while thinking is what the stream is inside. The projection
+ * says so by whether that row ends in a thinking block, so there is no separate
+ * "is it thinking" flag to keep in step with the stream. */
+const runningThoughtId = computed(() => {
   const live = liveRow();
-  return live !== null && live.thought !== null;
+  if (live === null || live.thought === null || live.thoughts.length === 0) return null;
+  return `thought:${live.id}:${live.thoughts.length - 1}`;
 });
 
-/** The calls this run is inside of right now: the ones whose result has not come
- * back, wherever they were written.
- *
- * Pi announces a call twice — in the assistant row that asked for it, and as the
- * tool starts — and either can come first, so a running call belongs to a row that
- * is still being written or to one already published. Both are the same fact to the
- * person watching: the run is inside that call. So the live work row is built from
- * the calls still running, not from the row being streamed, and the rows that asked
- * for them leave them to it rather than showing them twice.
- *
- * A run that is over ends the line even if a call never reported back (an abort
- * mid-call leaves it running): the daemon's run state is what says the run is going,
- * and a shimmer nobody is waiting on would lie. That is read from the row's run
- * status rather than from `busy()`, which follows the clock: a scan of the
- * transcript must not be paid for once a second. */
-const runningCalls = computed(() => {
-  const shell = currentShell();
-  if (shell === null || shell.activityRunStatus === null) return [];
-  const calls: ToolCallRow[] = [];
-  for (const message of transcript()) {
-    for (const call of message.calls ?? []) if (call.running) calls.push(call);
-  }
-  const live = liveRow();
-  if (live !== null) {
-    for (const call of live.calls) if (call.running) calls.push(call);
-  }
-  return calls;
-});
-
-/** The stored messages' rows: grouping, folds and stamps. Recomputed when the
- * transcript changes, not on every streamed token — those only move the live row.
- * A call the run is still inside belongs to the live row, not to both. */
-const storedRows = computed(() =>
-  timelineRows(transcript(), "", new Set(runningCalls().map((call) => call.id))),
-);
-
-/** The transcript as the list shows it: those rows, then the reply still being
- * written (T3 Code keeps one row for a streaming message while only its text grows). */
+/** The transcript as the list shows it: the thread's messages and the live reply,
+ * grouped DeepSeek Harness's way — thinking and tool calls join a step-process
+ * group, prose stands outside it, and a closed turn's groups sit behind a fold.
+ * A turn that is still running titles its groups live and gets no fold; the run
+ * state is read from the shell rather than from `busy()`, which follows the clock:
+ * a scan of the transcript must not be paid for once a second. */
 const transcriptRows = computed(() => {
-  const rows = storedRows();
+  const shell = currentShell();
+  const turnOpen = shell !== null && shell.activityRunStatus !== null;
   const live = liveRow();
-  const calls = runningCalls();
-  if (live === null && calls.length === 0) return rows;
-  const out = [...rows];
-  if (live !== null && live.text !== "") out.push(liveTimelineRow(live.text));
-  /* The calls the run has made so far sit under the reply that asked for them, as
-   * they do once the message is stored. */
-  if (calls.length > 0) {
-    out.push(workRow(LIVE_ROW_ID, calls, true, calls[0]?.at ?? null));
-  }
-  return out;
+  return timelineRows(
+    transcript(),
+    live === null
+      ? null
+      : { id: live.id, text: live.text, thoughts: live.thoughts, calls: live.calls },
+    turnOpen,
+  );
+});
+
+/** A closed turn's groups sit behind its fold: they are in the list only while
+ * the fold is open — by default for the newest closed turn, by click for the
+ * older ones. The running turn's groups always show. */
+const visibleRows = computed(() => {
+  const rows = transcriptRows();
+  const opened = expandedTurnFolds();
+  const closed = collapsedTurnFolds();
+  const openTurns = new Set(
+    rows
+      .filter(
+        (row) =>
+          row.kind === "turnFold" &&
+          (row.openByDefault ? !closed.includes(row.id) : opened.includes(row.id)),
+      )
+      .map((row) => (row.kind === "turnFold" ? row.turnId : "")),
+  );
+  return rows.filter(
+    (row) => row.kind !== "process" || row.running || openTurns.has(row.turnId),
+  );
 });
 
 /* One thread on screen. The daemon owns the process and the transcript, so
@@ -1739,19 +1830,14 @@ function App() {
               <List
                 testID="transcript"
                 ref={(node) => { transcriptList = node; }}
-                each={transcriptRows()}
-                initialScrollIndex={Math.max(0, transcriptRows().length - 1)}
+                each={visibleRows()}
+                initialScrollIndex={Math.max(0, visibleRows().length - 1)}
                 keyExtractor={(row) => row.id}
                 estimatedItemSize={ESTIMATED_ROW_HEIGHT}
                 maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW_END_THRESHOLD }}
                 style={{ flex: 1, minHeight: 0 }}
                 contentStyle={{ paddingTop: TIMELINE_INSET, paddingBottom: TIMELINE_INSET }}
-                footer={() => (
-                  <>
-                    <ThinkingRow />
-                    <WorkingRow />
-                  </>
-                )}
+                footer={() => <WorkingRow />}
               >
                 {(item) => <TimelineCell item={item} />}
               </List>
@@ -2613,8 +2699,8 @@ function TimelineCell(props: { item: () => TranscriptItem }) {
     <Each of={[props.item()]} key={(row) => row.id}>
       {(row) => {
         const item = row();
-        if (item.kind === "work") return <WorkRowView row={item} />;
-        if (item.kind === "thought") return <ThoughtRowView row={item} />;
+        if (item.kind === "process") return <StepProcessGroup row={item} />;
+        if (item.kind === "turnFold") return <TurnFoldRowView row={item} />;
         return item.role === "user" ? <UserTurn row={item} /> : <AssistantTurn row={item} />;
       }}
     </Each>
@@ -2659,70 +2745,389 @@ function WorkingRow() {
   );
 }
 
-/** T3 Code's thinking row: while Pi is thinking, the work-log line saying what it
- * is thinking about — the first line of it, `liveThoughtLine`, or the plain word
- * before there is anything to say. */
-function ThinkingRow() {
-  return (
-    <If when={thinkingNow()}>
-      <View style={{ width: "100%", paddingBottom: WORK_BLOCK_GAP }}>
-        <WorkLine
-          icon={brainIcon}
-          label={liveThoughtLine(liveRow()?.thought ?? "") || "Thinking"}
-          testId="thinking-row"
-          at={null}
-          rowId="thinking"
-          shimmer
+/** DeepSeek Harness's `ReasoningRow`, row for row: one collapsed 24pt line —
+ * think glyph, "Think", a dot, and a one-line preview — opened to the whole
+ * thought by a click anywhere on the row. While the block is the streaming tail
+ * the preview is the first line of the latest completed paragraph, so it
+ * advances a paragraph at a time and is clipped by a fade at the right edge;
+ * once settled it is the block's first line, ellipsized. The glyph swaps to a
+ * chevron under the pointer, and the whole line shimmers while it runs. */
+function ThinkRow(props: { row: ThoughtRow; running: boolean }) {
+  const row = props.row;
+  const running = () => props.running;
+  const open = () => expandedThoughts().includes(row.id);
+  const text = computed(() => reasoningText(row.text));
+  /* A block that is only a signature envelope — or nothing — draws no row. */
+  const hidden = computed(() => text() !== row.text && text().trim() === "");
+  const summary = computed(() => {
+    const line = running() ? latestCompletedParagraphFirstLine(text()) : firstLine(text());
+    return line.replaceAll("**", "");
+  });
+  const preview = computed(() => !open() && summary() !== "");
+  const hover = signal(false);
+  const label = computed(() => (hover() ? DSH_SECONDARY : DSH_TERTIARY));
+
+  /* One collapsed line. The bright copy the sweep carries gets the same shape,
+   * so its glyphs land exactly over the muted ones. */
+  const line = (color: string, dotColor: string, testId: string | undefined) => (
+    <View style={{ flexDirection: "row", alignItems: "center", width: "100%", minWidth: 0 }}>
+      <Text
+        style={{
+          color,
+          fontSize: THINK_FONT_SIZE,
+          lineHeight: WORK_LINE_HEIGHT,
+          fontWeight: "400",
+          flexShrink: 0,
+          transitionProperty: "colors",
+          transitionDuration: ROW_COLOR_MS,
+        }}
+      >
+        Think
+      </Text>
+      <If when={preview()}>
+        <View
+          style={{
+            width: THINK_DOT_SIZE,
+            height: THINK_DOT_SIZE,
+            borderRadius: 1,
+            marginLeft: THINK_DOT_MARGIN,
+            marginRight: THINK_DOT_MARGIN,
+            flexShrink: 0,
+            backgroundColor: dotColor,
+          }}
         />
+        <View style={{ flex: 1, minWidth: 0, position: "relative" }}>
+          <Text
+            testID={testId}
+            style={{
+              color,
+              fontSize: THINK_FONT_SIZE,
+              lineHeight: THINK_SUMMARY_LINE_HEIGHT,
+              numberOfLines: 1,
+              textOverflow: running() ? "clip" : "ellipsis",
+              transitionProperty: "colors",
+              transitionDuration: ROW_COLOR_MS,
+            }}
+          >
+            {summary()}
+          </Text>
+          {/* DSH's streaming summary is clipped by a 48pt gradient at the right
+           * edge, not by an ellipsis: the moving line simply runs out. */}
+          <If when={running()}>
+            <View
+              style={{
+                position: "absolute",
+                right: 0,
+                top: 0,
+                bottom: 0,
+                width: THINK_FADE_WIDTH,
+                backgroundImage: THINK_FADE,
+              }}
+            />
+          </If>
+        </View>
+      </If>
+    </View>
+  );
+
+  return (
+    <If when={!hidden()}>
+      <View
+        testID={running() ? "thinking-row" : `think-row-${row.id}`}
+        accessibilityLabel="Think"
+        onPress={() => toggleOpen(expandedThoughts, (ids) => expandedThoughts.set(ids), row.id)}
+        onMouseEnter={() => hover.set(true)}
+        onMouseLeave={() => {
+          if (hover()) hover.set(false);
+        }}
+        style={{
+          width: "100%",
+          flexDirection: "column",
+          cursor: "pointer",
+        }}
+      >
+        <View
+          style={{
+            height: WORK_LINE_HEIGHT,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: WORK_GAP,
+            overflow: "hidden",
+          }}
+        >
+          <DisclosureLeading
+            icon={dshThinkIcon}
+            glyph={16}
+            open={open}
+            hover={hover}
+            color={label()}
+          />
+          <If when={running()}>
+            <ThinkSweep
+              base={() => line(label(), THINK_DOT_COLOR, `think-summary-${row.id}`)}
+              copy={() => line(DSH_SHIMMER, DSH_SHIMMER, undefined)}
+            />
+          </If>
+          <If when={!running()}>
+            <View style={{ flex: 1, minWidth: 0 }}>{line(label(), THINK_DOT_COLOR, `think-summary-${row.id}`)}</View>
+          </If>
+        </View>
+        {/* DSH's expanded body: the whole thought in the secondary tier,
+         * indented under the title, flowing with the conversation. */}
+        <If when={open()}>
+          <View style={{ paddingLeft: THINK_BODY_INDENT, paddingTop: 4, paddingBottom: 4, minWidth: 0 }}>
+            <Text
+              testID={`think-details-${row.id}`}
+              style={{ color: MESSAGE_FOREGROUND, fontSize: THINK_BODY_FONT_SIZE, lineHeight: THINK_BODY_LINE_HEIGHT }}
+            >
+              {text()}
+            </Text>
+          </View>
+        </If>
       </View>
     </If>
   );
 }
 
-/** T3 Code's thinking row for a message that is already stored: one line saying
- * there was thinking, opened to what the model wrote. */
-function ThoughtRowView(props: { row: ThoughtRow }) {
-  const row = props.row;
-  const label = thoughtLabel(row.texts.length);
-  const open = () => expandedThoughts().includes(row.id);
+/** DSH's `TextShimmer` over the Think row: the same line again, in the
+ * full-strength colour, inside a masked band that crosses it in 1.5s. The band
+ * moves one way and the copy the other, so the bright glyphs sit exactly over
+ * the muted ones while the highlight passes through. */
+function ThinkSweep(props: { base: () => JSX.Element; copy: () => JSX.Element }) {
+  const slide = createAnimatedValue(0);
+  let sweeping = false;
+  const sweep = (width: number) => {
+    if (sweeping || width <= 0) return;
+    sweeping = true;
+    void slide.keyframes([-width, width], {
+      duration: THINK_SWEEP_MS,
+      easing: Easing.linear,
+      iterations: "infinite",
+    });
+  };
+  /* A row that stops running unmounts the band; nothing animates off screen. */
+  effect(() => () => void slide.stop());
+  return (
+    /* The flex lives on a plain wrapper: a `position: relative` + `overflow:
+     * hidden` box that also carries `flex: 1` lays out empty inside a row, so
+     * the sizing and the band sit on separate views. */
+    <View style={{ flex: 1, minWidth: 0 }}>
+      <View
+        style={{ position: "relative", width: "100%", overflow: "hidden" }}
+        onLayout={(event) => {
+          const width = event.bounds.size.width;
+          if (width > 0) sweep(width);
+        }}
+      >
+        {props.base()}
+        <View
+          style={{
+            position: "absolute",
+            top: 0,
+            bottom: 0,
+            left: 0,
+            right: 0,
+            overflow: "hidden",
+            maskImage: THINK_SWEEP_MASK,
+            transform: [{ translateX: slide }],
+          }}
+        >
+          <View style={{ width: "100%", transform: [{ translateX: slide.mul(-1) }] }}>{props.copy()}</View>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+/** The 16pt box every disclosure row leads with: the activity glyph, and the
+ * chevron that takes its place under the pointer or once the row is open —
+ * DeepSeek Harness's `DisclosureRow` leading: both glyphs in one box, trading
+ * places over 100ms. */
+function DisclosureLeading(props: {
+  icon: ImageAsset;
+  glyph: number;
+  /* Getters, not values: the row that owns this box is not re-rendered when its
+   * disclosure state flips, so the crossfade has to read the state itself. */
+  open: () => boolean;
+  hover: () => boolean;
+  color: string;
+}) {
+  const shown = () => props.open() || props.hover();
   return (
     <View
-      style={{ width: "100%", paddingBottom: row.continuesWorkLog ? 0 : WORK_BLOCK_GAP }}
-      onMouseEnter={() => hoveredRow.set(row.id)}
+      style={{
+        width: GROUP_LEADING_BOX,
+        height: GROUP_LEADING_BOX,
+        flexShrink: 0,
+        position: "relative",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      <Image
+        src={props.icon}
+        style={{
+          position: "absolute",
+          width: props.glyph,
+          height: props.glyph,
+          tintColor: props.color,
+          opacity: shown() ? 0 : 1,
+          transitionProperty: "opacity, colors",
+          transitionDuration: ROW_COLOR_MS,
+        }}
+      />
+      <Image
+        src={dshChevronIcon}
+        style={{
+          position: "absolute",
+          width: 14,
+          height: 14,
+          tintColor: props.color,
+          opacity: shown() ? 1 : 0,
+          rotate: props.open() ? 180 : 0,
+          transitionProperty: "opacity, colors",
+          transitionDuration: ROW_COLOR_MS,
+        }}
+      />
+    </View>
+  );
+}
+
+/** DeepSeek Harness's step-process group: one collapsed 24pt line — the activity
+ * glyph and a title that says the live activity while the turn runs ("Running
+ * commands · ls -la") and the counted kinds once it closes ("Ran commands, Read
+ * files"), shimmering while it runs. The body is capped and scrolls inside
+ * itself, faded at whichever edge content runs past, and rides to its end as
+ * calls land while the turn runs. The running group is always open; a closed
+ * one opens on click and stays as left. */
+function StepProcessGroup(props: { row: ProcessRow }) {
+  const row = props.row;
+  let bodyRef: ScrollRef | null = null;
+  const open = () => row.running || expandedProcessGroups().includes(row.id);
+  const hover = signal(false);
+  const color = computed(() => (hover() ? DSH_SECONDARY : DSH_TERTIARY));
+  const activity = computed<ProcessActivity | "thinking">(
+    () => (row.running ? row.activity : row.counts[0]?.kind ?? "thinking"),
+  );
+  const title = computed(() => {
+    if (!row.running) return processTitle(row.counts);
+    const label = LIVE_TITLES[row.activity];
+    return row.detail === "" ? label : `${label} · ${row.detail}`;
+  });
+  /* The body's fades follow its scroll, as DSH's `useProcessScroll` does: a fade
+   * only where content runs past the edge. The bottom stop is measured because a
+   * mask gradient here takes points, not calc(). */
+  const bodyHeight = signal(0);
+  const canUp = signal(false);
+  const canDown = signal(false);
+  const mask = computed(() => {
+    if (!canUp() && !canDown()) return undefined;
+    const height = bodyHeight();
+    const clear = "rgba(0,0,0,0)";
+    const solid = "rgb(0,0,0)";
+    const top = canUp() ? `${clear} 0, ${solid} ${GROUP_BODY_FADE}` : `${solid} 0`;
+    const bottom = canDown()
+      ? `${solid} ${Math.max(GROUP_BODY_FADE, height - GROUP_BODY_FADE)}, ${clear} ${height}`
+      : `${solid} ${height}`;
+    return `linear-gradient(to bottom, ${top}, ${bottom})`;
+  });
+
+  const titleLine = (color: string, testId: string | undefined) => (
+    /* The Text rides a View: ThinkSweep's base slot lays out a box, not a bare
+     * text — the way ThinkRow's line does. */
+    <View style={{ flex: 1, minWidth: 0 }}>
+      <Text
+        testID={testId}
+        style={{
+          color,
+          fontSize: GROUP_TITLE_FONT_SIZE,
+          lineHeight: WORK_LINE_HEIGHT,
+          numberOfLines: 1,
+          textOverflow: "ellipsis",
+        }}
+      >
+        {title()}
+      </Text>
+    </View>
+  );
+
+  return (
+    <View
+      style={{
+        width: "100%",
+        flexDirection: "column",
+        /* DSH's flow gaps: a running group sits 4pt under the prompt, a closed
+         * one 16pt under its turn's fold row. */
+        marginTop: row.running ? 4 : TURN_FOLD_GAP,
+        marginBottom: GROUP_BODY_GAP,
+      }}
+      onMouseEnter={() => hover.set(true)}
       onMouseLeave={() => {
-        if (hoveredRow() === row.id) hoveredRow.set(null);
+        if (hover()) hover.set(false);
       }}
     >
       <View
-        testID={row.id}
-        accessibilityLabel={label}
-        onPress={() => toggleOpen(expandedThoughts, (ids) => expandedThoughts.set(ids), row.id)}
+        testID={`process-group-${row.id}`}
+        accessibilityLabel={title()}
+        onPress={() => {
+          /* The running group never folds: DSH's `alwaysOpen` — a turn still
+           * under way has nothing to hide. */
+          if (row.running) return;
+          toggleOpen(expandedProcessGroups, (ids) => expandedProcessGroups.set(ids), row.id);
+        }}
+        style={{
+          width: "100%",
+          flexDirection: "row",
+          alignItems: "center",
+          gap: WORK_GAP,
+          paddingBottom: open() ? GROUP_HEADER_OPEN_PADDING : 0,
+          cursor: "pointer",
+        }}
       >
-        <WorkLine
-          icon={brainIcon}
-          label={label}
-          testId={`thought-label-${row.id}`}
-          at={row.at}
-          rowId={row.id}
+        <DisclosureLeading
+          icon={ACTIVITY_ICONS[activity()]}
+          glyph={ACTIVITY_GLYPH_SIZE[activity()]}
+          open={open}
+          hover={hover}
+          color={color()}
         />
+        <If when={row.running}>
+          <ThinkSweep
+            base={() => titleLine(color(), `process-title-${row.id}`)}
+            copy={() => titleLine(DSH_SHIMMER, undefined)}
+          />
+        </If>
+        <If when={!row.running}>{titleLine(color(), `process-title-${row.id}`)}</If>
       </View>
       <If when={open()}>
         <Scroll
-          testID={`thought-details-${row.id}`}
-          style={{ marginLeft: DETAILS_INDENT, paddingRight: DETAILS_INDENT, maxHeight: THOUGHT_MAX_HEIGHT }}
+          testID={`process-body-${row.id}`}
+          ref={(node) => {
+            bodyRef = node;
+          }}
+          style={{
+            marginTop: 4,
+            maxHeight: GROUP_BODY_MAX_HEIGHT,
+            gap: GROUP_BODY_GAP,
+            maskImage: mask(),
+          }}
+          onLayout={(event) => bodyHeight.set(event.bounds.size.height)}
+          onScroll={(event) => {
+            canUp.set(event.offset.y > 1);
+            canDown.set(event.offset.y < event.contentSize.height - event.size.height - 1);
+          }}
         >
-          <Each of={row.texts} key={(_text, index) => index}>
-            {(text) => (
-              <Text
-                style={{
-                  color: MESSAGE_FOREGROUND,
-                  fontSize: PROMPT_FONT_SIZE,
-                  lineHeight: PROMPT_LINE_HEIGHT,
-                  marginBottom: DETAILS_GAP,
+          <Each of={row.items} key={(item) => item.id}>
+            {(item) => (
+              /* A running body rides to its end as members land, the way DSH's
+               * `useProcessScroll` keeps the live tail in sight. */
+              <View
+                onLayout={() => {
+                  if (row.running) bodyRef?.scrollToEnd();
                 }}
               >
-                {text()}
-              </Text>
+                <GroupItem item={item} />
+              </View>
             )}
           </Each>
         </Scroll>
@@ -2731,177 +3136,739 @@ function ThoughtRowView(props: { row: ThoughtRow }) {
   );
 }
 
-/** One work-log line: a 16pt icon in a 24pt box, 6pt of gap, one truncated line,
- * and the row's stamp at its end once the pointer is over the row. */
-function WorkLine(props: {
-  icon: ImageAsset;
-  label: string;
-  testId: string;
-  at: number | null;
-  rowId: string;
-  failed?: boolean;
-  shimmer?: boolean;
-}) {
+/** One member of a group body: a thought or a call, each its own disclosure.
+ * The list hands over one accessor for both kinds; which it is decides the row. */
+function GroupItem(props: { item: () => ThoughtRow | CallRow }) {
+  const isThought = computed(() => props.item().kind === "thought");
+  return (
+    <>
+      <If when={isThought()}>
+        <ThinkRow
+          row={props.item() as ThoughtRow}
+          running={runningThoughtId() === props.item().id}
+        />
+      </If>
+      <If when={!isThought()}>
+        <ToolRowView call={props.item() as CallRow} />
+      </If>
+    </>
+  );
+}
+
+/** The fold a closed turn puts above its groups — DeepSeek Harness's
+ * `TurnProcessNodeView`: "Completed in 12s" over a hairline, 16pt of air above,
+ * the duration in the code face, the chevron turning as it opens. */
+function TurnFoldRowView(props: { row: TurnFoldRow }) {
+  const row = props.row;
+  /* The newest closed turn's fold starts open and a click closes it; the older
+   * ones start closed and a click opens them. */
+  const open = () =>
+    row.openByDefault
+      ? !collapsedTurnFolds().includes(row.id)
+      : expandedTurnFolds().includes(row.id);
+  const hover = signal(false);
+  const color = computed(() => (hover() ? DSH_SECONDARY : DSH_TERTIARY));
   return (
     <View
+      testID={`turn-fold-${row.turnId}`}
+      accessibilityLabel={
+        row.durationMs === null ? "Completed" : `Completed in ${formatRunDuration(row.durationMs)}`
+      }
+      onPress={() => {
+        const list = row.openByDefault ? collapsedTurnFolds : expandedTurnFolds;
+        toggleOpen(list, (ids) => list.set(ids), row.id);
+      }}
+      onMouseEnter={() => hover.set(true)}
+      onMouseLeave={() => {
+        if (hover()) hover.set(false);
+      }}
       style={{
-        minHeight: WORK_LINE_HEIGHT,
+        width: "100%",
         flexDirection: "row",
         alignItems: "center",
-        gap: WORK_GAP,
-        paddingHorizontal: WORK_PADDING_X,
-        paddingVertical: WORK_PADDING_Y,
-      }}
-    >
-      <View
-        style={{
-          width: WORK_LINE_HEIGHT,
-          height: WORK_LINE_HEIGHT,
-          flexShrink: 0,
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        <Image
-          src={props.icon}
-          style={{
-            width: WORK_ICON_SIZE,
-            height: WORK_ICON_SIZE,
-            tintColor: props.failed ? FAILED_TOOL_ICON : ICON_MUTED,
-          }}
-        />
-      </View>
-      <If when={props.shimmer}>
-        <LiveLabel label={props.label} testId={props.testId} />
-      </If>
-      <If when={!props.shimmer}>
-        <Text
-          testID={props.testId}
-          style={{
-            color: SECONDARY_LABEL,
-            fontSize: PROMPT_FONT_SIZE,
-            lineHeight: PROMPT_LINE_HEIGHT,
-            flexShrink: 1,
-            numberOfLines: 1,
-            textOverflow: "ellipsis",
-          }}
-        >
-          {props.label}
-        </Text>
-      </If>
-      <If when={props.at !== null}>
-        <Text
-          style={{
-            color: ICON_MUTED,
-            fontSize: 12,
-            fontVariant: ["tabular-nums"],
-            marginLeft: "auto",
-            flexShrink: 0,
-            opacity: hoveredRow() === props.rowId ? 1 : 0,
-            transitionProperty: "opacity",
-            transitionDuration: ACTIONS_REVEAL_MS,
-          }}
-        >
-          {formatPromptTime(props.at, transcriptDay())}
-        </Text>
-      </If>
-    </View>
-  );
-}
-
-/** A message's tool calls: one line for a single call, a summary line for a group
- * that opens to its calls when pressed (T3 Code's `work` and `work-toggle` rows).
- * A call opens again, one step further, to what it printed (`WorkLogDetails`). */
-function WorkRowView(props: { row: WorkRow }) {
-  const row = props.row;
-  const group = row.calls.length > 1;
-  const single = group ? undefined : row.calls[0];
-  const open = () => expandedWorkGroups().includes(row.id);
-  const at = row.at;
-  const failed = row.calls.some((call) => call.failed);
-  return (
-    <View
-      style={{ width: "100%", paddingBottom: row.continuesWorkLog ? 0 : WORK_BLOCK_GAP }}
-      onMouseEnter={() => hoveredRow.set(row.id)}
-      onMouseLeave={() => {
-        if (hoveredRow() === row.id) hoveredRow.set(null);
-      }}
-    >
-      <View
-        testID={row.id}
-        accessibilityLabel={row.summary}
-        onPress={() => {
-          if (group) {
-            toggleOpen(expandedWorkGroups, (ids) => expandedWorkGroups.set(ids), row.id);
-          } else if (single !== undefined) {
-            toggleOpen(expandedCalls, (ids) => expandedCalls.set(ids), single.id);
-          }
-        }}
-      >
-        <WorkLine
-          icon={WORK_ICONS[row.action]}
-          label={row.summary}
-          testId={`work-label-${row.id}`}
-          at={at}
-          rowId={row.id}
-          failed={failed}
-          shimmer={row.live}
-        />
-      </View>
-      <If when={!group && single !== undefined && expandedCalls().includes(single.id)}>
-        <CallOutput call={single!} />
-      </If>
-      <If when={group && open()}>
-        <Each of={row.calls} key={(call) => call.id}>
-          {(call) => (
-            <>
-              <View
-                accessibilityLabel={call().label}
-                onPress={() => toggleOpen(expandedCalls, (ids) => expandedCalls.set(ids), call().id)}
-              >
-                <WorkLine
-                  icon={WORK_ICONS[call().action]}
-                  label={call().label}
-                  testId={`work-call-${call().id}`}
-                  at={at}
-                  rowId={row.id}
-                  failed={call().failed}
-                />
-              </View>
-              <If when={expandedCalls().includes(call().id)}>
-                <CallOutput call={call()} />
-              </If>
-            </>
-          )}
-        </Each>
-      </If>
-    </View>
-  );
-}
-
-/** What a call printed, under it: T3 Code's `WorkLogDetails` around the tool
- * output — indented past the icon, scrollable, in the code face. */function CallOutput(props: { call: WorkCall }) {
-  const call = props.call;
-  return (
-    <Scroll
-      testID={`work-details-${call.id}`}
-      style={{
-        marginLeft: DETAILS_INDENT,
-        paddingRight: DETAILS_INDENT,
-        maxHeight: OUTPUT_MAX_HEIGHT,
+        height: TURN_FOLD_HEIGHT,
+        borderBottomWidth: 0.5,
+        borderBottomColor: DSH_BORDER_L2,
+        marginTop: TURN_FOLD_GAP,
+        cursor: "pointer",
       }}
     >
       <Text
         style={{
-          color: SECONDARY_LABEL,
-          fontFamily: "monospace",
-          fontSize: CODE_FONT_SIZE,
-          lineHeight: CODE_LINE_HEIGHT,
+          color: color(),
+          fontSize: GROUP_TITLE_FONT_SIZE,
+          lineHeight: WORK_LINE_HEIGHT,
+          flexShrink: 0,
+          transitionProperty: "colors",
+          transitionDuration: ROW_COLOR_MS,
         }}
       >
-        {call.output ?? (call.running ? "Still running." : "(no output)")}
+        {row.durationMs === null ? "Completed" : "Completed in "}
       </Text>
-    </Scroll>
+      <If when={row.durationMs !== null}>
+        <Text
+          style={{
+            color: color(),
+            fontFamily: "monospace",
+            fontVariant: ["tabular-nums"],
+            fontSize: GROUP_TITLE_FONT_SIZE,
+            lineHeight: WORK_LINE_HEIGHT,
+            flexShrink: 0,
+          }}
+        >
+          {formatRunDuration(row.durationMs!)}
+        </Text>
+      </If>
+      <Image
+        src={dshChevronIcon}
+        style={{
+          width: 14,
+          height: 14,
+          marginLeft: 4,
+          flexShrink: 0,
+          tintColor: color(),
+          rotate: open() ? 180 : 0,
+          transitionProperty: "colors",
+          transitionDuration: ROW_COLOR_MS,
+        }}
+      />
+    </View>
+  );
+}
+
+/** DeepSeek Harness's `ToolRow`: a 24pt line — glyph, the tool's title, a dot,
+ * and what the call was on (the command's description, the path, the pattern),
+ * shimmering while it runs and red when it failed, where the first line of what
+ * the tool printed takes the summary slot. The `+N -M` of an edit waits at the
+ * line's end, coloured only once the row is open or under the pointer. A click
+ * opens the call's card. */
+function ToolRowView(props: { call: CallRow }) {
+  const call = props.call;
+  const open = () => expandedCalls().includes(call.id);
+  const hover = signal(false);
+  const color = computed(() => (hover() ? DSH_SECONDARY : DSH_TERTIARY));
+  const summary = computed(() =>
+    call.failed && call.output !== undefined ? firstLine(call.output) : call.label,
+  );
+  const diff = call.diff;
+  const statColor = () => (open() || hover() ? undefined : color());
+
+  /* DSH's `DisclosureRow` shimmers the whole header — title, dot, and summary
+   * together — while the call runs, and the summary alone turns red when it
+   * failed. */
+  const headerGroup = (testId: string | undefined) => (
+    <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center" }}>
+      <Text
+        style={{
+          color: color(),
+          fontSize: THINK_FONT_SIZE,
+          lineHeight: WORK_LINE_HEIGHT,
+          flexShrink: 0,
+          transitionProperty: "colors",
+          transitionDuration: ROW_COLOR_MS,
+        }}
+      >
+        {TOOL_TITLES[call.variant]}
+      </Text>
+      <If when={summary() !== ""}>
+        <View
+          style={{
+            width: THINK_DOT_SIZE,
+            height: THINK_DOT_SIZE,
+            borderRadius: 1,
+            marginLeft: THINK_DOT_MARGIN,
+            marginRight: THINK_DOT_MARGIN,
+            flexShrink: 0,
+            backgroundColor: CARD_CAPTION,
+          }}
+        />
+        <Text
+          testID={testId}
+          style={{
+            color: call.failed ? ERROR : color(),
+            fontSize: THINK_FONT_SIZE,
+            lineHeight: WORK_LINE_HEIGHT,
+            flex: 1,
+            minWidth: 0,
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+          }}
+        >
+          {summary()}
+        </Text>
+      </If>
+    </View>
+  );
+  const headerCopy = () => (
+    <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center" }}>
+      <Text
+        style={{
+          color: DSH_SHIMMER,
+          fontSize: THINK_FONT_SIZE,
+          lineHeight: WORK_LINE_HEIGHT,
+          flexShrink: 0,
+        }}
+      >
+        {TOOL_TITLES[call.variant]}
+      </Text>
+      <If when={summary() !== ""}>
+        <View
+          style={{
+            width: THINK_DOT_SIZE,
+            height: THINK_DOT_SIZE,
+            borderRadius: 1,
+            marginLeft: THINK_DOT_MARGIN,
+            marginRight: THINK_DOT_MARGIN,
+            flexShrink: 0,
+            backgroundColor: CARD_CAPTION,
+          }}
+        />
+        <Text
+          style={{
+            color: call.failed ? ERROR : DSH_SHIMMER,
+            fontSize: THINK_FONT_SIZE,
+            lineHeight: WORK_LINE_HEIGHT,
+            flex: 1,
+            minWidth: 0,
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+          }}
+        >
+          {summary()}
+        </Text>
+      </If>
+    </View>
+  );
+
+  return (
+    <View
+      testID={`tool-row-${call.id}`}
+      accessibilityLabel={TOOL_TITLES[call.variant]}
+      onPress={() => toggleOpen(expandedCalls, (ids) => expandedCalls.set(ids), call.id)}
+      onMouseEnter={() => hover.set(true)}
+      onMouseLeave={() => {
+        if (hover()) hover.set(false);
+      }}
+      style={{ width: "100%", flexDirection: "column", cursor: "pointer" }}
+    >
+      <View
+        style={{
+          height: WORK_LINE_HEIGHT,
+          flexDirection: "row",
+          alignItems: "center",
+          overflow: "hidden",
+        }}
+      >
+        <DisclosureLeading
+          icon={TOOL_ICONS[call.variant]}
+          glyph={14}
+          open={open}
+          hover={hover}
+          color={color()}
+        />
+        <If when={call.running}>
+          <ThinkSweep base={() => headerGroup(`tool-summary-${call.id}`)} copy={headerCopy} />
+        </If>
+        <If when={!call.running}>{headerGroup(`tool-summary-${call.id}`)}</If>
+        <If when={diff !== undefined && diff.added + diff.removed > 0}>
+          <View style={{ flexDirection: "row", marginLeft: 10, flexShrink: 0 }}>
+            <Text
+              testID={`tool-diffstat-${call.id}`}
+              style={{
+                color: statColor() ?? SUCCESS,
+                fontFamily: "monospace",
+                fontSize: 11,
+                lineHeight: WORK_LINE_HEIGHT,
+              }}
+            >
+              +{diff!.added}
+            </Text>
+            <Text
+              style={{
+                color: statColor() ?? ERROR,
+                fontFamily: "monospace",
+                fontSize: 11,
+                lineHeight: WORK_LINE_HEIGHT,
+                marginLeft: 4,
+              }}
+            >
+              -{diff!.removed}
+            </Text>
+          </View>
+        </If>
+      </View>
+      <If when={open()}>
+        <ToolCard call={call} />
+      </If>
+    </View>
+  );
+}
+
+/** The card a tool row opens to — DeepSeek Harness's chat card for the variant:
+ * the terminal for a command, the diff for an edit or write, the read window,
+ * the search results, and the plain IN/OUT of any other tool. Pi reports less
+ * than DSH's result metadata does, so the read and search cards show what the
+ * tool printed, line for line, rather than a parsed structure. */
+function ToolCard(props: { call: CallRow }) {
+  const call = props.call;
+  if (call.variant === "bash" && call.command !== undefined) return <TerminalCard call={call} />;
+  if ((call.variant === "edit" || call.variant === "write") && call.diff !== undefined) {
+    return <DiffCard call={call} />;
+  }
+  if (call.variant === "read" && call.path !== undefined) return <ReadCard call={call} />;
+  if (call.variant === "search" && call.pattern !== undefined) return <SearchCard call={call} />;
+  return <IoCard call={call} />;
+}
+
+/** The rounded code-block surface every card sits on: 4pt in from the row's
+ * left edge, `--dsw-alias-markdown-code-block` over a 16pt radius. */
+function cardSurface() {
+  return {
+    marginLeft: CARD_INDENT,
+    marginRight: 0,
+    marginTop: 4,
+    marginBottom: 4,
+    backgroundColor: CARD_SURFACE,
+    borderRadius: 16,
+    overflow: "hidden" as const,
+  };
+}
+
+/** The terminal card: the command over a `$` in the 30pt gutter, a failure
+ * pill at its end, and the output scrolling under a hairline, capped at 224pt. */
+function TerminalCard(props: { call: CallRow }) {
+  const call = props.call;
+  return (
+    <View
+      testID={`tool-card-${call.id}`}
+      style={{
+        ...cardSurface(),
+        borderWidth: 0.5,
+        borderColor: CARD_BORDER,
+      }}
+    >
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "flex-start",
+          gap: 12,
+          paddingTop: 9,
+          paddingBottom: 9,
+          paddingLeft: 30,
+          paddingRight: 14,
+          borderBottomWidth: 0.5,
+          borderBottomColor: DSH_BORDER_L2,
+        }}
+      >
+        <Text
+          style={{
+            position: "absolute",
+            left: 12,
+            top: 9,
+            color: DSH_TERTIARY,
+            fontFamily: "monospace",
+            fontSize: CARD_FONT_SIZE,
+            lineHeight: TERMINAL_LINE_HEIGHT,
+          }}
+        >
+          $
+        </Text>
+        <Text
+          style={{
+            color: CARD_PRIMARY,
+            fontFamily: "monospace",
+            fontSize: CARD_FONT_SIZE,
+            lineHeight: TERMINAL_LINE_HEIGHT,
+            flex: 1,
+            minWidth: 0,
+          }}
+        >
+          {call.command}
+        </Text>
+        <If when={call.failed}>
+          <Text
+            style={{
+              color: ERROR,
+              backgroundColor: CARD_BANNER,
+              borderRadius: 999,
+              paddingHorizontal: 8,
+              fontSize: 12,
+              lineHeight: TERMINAL_LINE_HEIGHT,
+              flexShrink: 0,
+            }}
+          >
+            Failed
+          </Text>
+        </If>
+      </View>
+      <Scroll style={{ maxHeight: TERMINAL_OUTPUT_MAX_HEIGHT, padding: 12, paddingLeft: 30 }}>
+        <Text
+          style={{
+            color: call.output === undefined ? DSH_TERTIARY : CARD_PRIMARY,
+            fontFamily: "monospace",
+            fontSize: CARD_FONT_SIZE,
+            lineHeight: TERMINAL_LINE_HEIGHT,
+          }}
+        >
+          {call.output ?? "No output"}
+        </Text>
+      </Scroll>
+    </View>
+  );
+}
+
+/** The diff card: the path in the toolbar, then the touched lines — removals
+ * and adds tinted and ruled at the left, three lines of context around each
+ * hunk — head and tail kept, the middle behind "… N more lines". */
+function DiffCard(props: { call: CallRow }) {
+  const call = props.call;
+  const diff = call.diff!;
+  const expanded = signal(false);
+  const shown = computed(() => {
+    const lines = diff.lines;
+    if (expanded() || lines.length <= DIFF_MAX_LINES) return { lines, hidden: 0 };
+    const head = Math.ceil(DIFF_MAX_LINES / 2);
+    const tail = DIFF_MAX_LINES - head;
+    return {
+      lines: [
+        ...lines.slice(0, head),
+        { kind: "gap" as const, text: "" },
+        ...lines.slice(lines.length - tail),
+      ],
+      hidden: lines.length - DIFF_MAX_LINES,
+    };
+  });
+  return (
+    <View testID={`tool-card-${call.id}`} style={cardSurface()}>
+      <If when={call.path !== undefined}>
+        <Text
+          style={{
+            color: DSH_TERTIARY,
+            fontFamily: "monospace",
+            fontSize: CARD_FONT_SIZE,
+            lineHeight: 18,
+            paddingVertical: 8,
+            paddingLeft: 22,
+            paddingRight: 18,
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+          }}
+        >
+          {call.path}
+        </Text>
+      </If>
+      <Each of={shown().lines}>
+        {(line) => {
+          const kind = line().kind;
+          const tint = kind === "add" ? SUCCESS : kind === "remove" ? ERROR : undefined;
+          return (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "flex-start",
+                minHeight: DIFF_LINE_HEIGHT,
+                paddingLeft: kind === "context" || kind === "gap" ? 22 : 19,
+                paddingRight: 22,
+                borderLeftWidth: tint === undefined ? 0 : 3,
+                borderLeftColor: tint ?? "rgba(0,0,0,0)",
+                backgroundColor:
+                  kind === "add" ? DIFF_ADDED_BG : kind === "remove" ? DIFF_REMOVED_BG : "rgba(0,0,0,0)",
+              }}
+            >
+              <Text
+                style={{
+                  color:
+                    kind === "add"
+                      ? SUCCESS
+                      : kind === "remove"
+                        ? ERROR
+                        : kind === "gap"
+                          ? DSH_TERTIARY
+                          : CARD_SECONDARY,
+                  fontFamily: "monospace",
+                  fontSize: CARD_FONT_SIZE,
+                  lineHeight: DIFF_LINE_HEIGHT,
+                }}
+              >
+                {kind === "add" ? "+ " : kind === "remove" ? "- " : kind === "gap" ? "⋯" : "  "}
+                {line().text}
+              </Text>
+            </View>
+          );
+        }}
+      </Each>
+      <If when={shown().hidden > 0}>
+        <View onPress={() => expanded.set(true)} style={{ paddingVertical: 2, paddingLeft: 22, cursor: "pointer" }}>
+          <Text
+            style={{
+              color: DSH_TERTIARY,
+              fontFamily: "monospace",
+              fontSize: CARD_FONT_SIZE,
+              lineHeight: DIFF_LINE_HEIGHT,
+            }}
+          >
+            … {shown().hidden} more lines
+          </Text>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+/** The read card: the path and the window note in the toolbar, then the lines
+ * under their own numbers in the gutter, head and tail kept past eight. */
+function ReadCard(props: { call: CallRow }) {
+  const call = props.call;
+  const offset = call.offset ?? 1;
+  const expanded = signal(false);
+  const lines = computed(() => (call.output ?? "").split("\n"));
+  const shown = computed(() => {
+    const all = lines();
+    if (expanded() || all.length <= READ_MAX_LINES) return { lines: all, hidden: 0, gapAt: -1 };
+    const head = Math.ceil(READ_MAX_LINES / 2);
+    const tail = READ_MAX_LINES - head;
+    return {
+      lines: [...all.slice(0, head), "", ...all.slice(all.length - tail)],
+      hidden: all.length - READ_MAX_LINES,
+      gapAt: head,
+    };
+  });
+  const lastNumber = () => {
+    const all = lines();
+    return offset + all.length - 1;
+  };
+  /* The gutter is as wide as the widest number, three digits at least — DSH's
+   * `--dsl-read-gutter`. A point width stands in for the `ch` unit. */
+  const gutterWidth = () => Math.max(3, String(lastNumber()).length) * 7;
+  return (
+    <View testID={`tool-card-${call.id}`} style={cardSurface()}>
+      <View style={{ flexDirection: "row", gap: 12, paddingVertical: 8, paddingLeft: 22, paddingRight: 18 }}>
+        <Text
+          style={{
+            color: DSH_TERTIARY,
+            fontFamily: "monospace",
+            fontSize: CARD_FONT_SIZE,
+            lineHeight: 18,
+            flex: 1,
+            minWidth: 0,
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+          }}
+        >
+          {call.path}
+        </Text>
+        <If when={shown().hidden > 0}>
+          <Text
+            style={{
+              color: DSH_TERTIARY,
+              fontFamily: "monospace",
+              fontSize: CARD_FONT_SIZE,
+              lineHeight: 18,
+              flexShrink: 0,
+            }}
+          >
+            Showing {READ_MAX_LINES} of {lines().length} lines
+          </Text>
+        </If>
+      </View>
+      <Each of={shown().lines}>
+        {(line) => (
+          <View style={{ flexDirection: "row", minHeight: CARD_LINE_HEIGHT, paddingVertical: 0, paddingLeft: 22, paddingRight: 22 }}>
+            <Text
+              style={{
+                color: DSH_TERTIARY,
+                fontFamily: "monospace",
+                fontSize: CARD_FONT_SIZE,
+                lineHeight: CARD_LINE_HEIGHT,
+                width: gutterWidth(),
+                marginRight: 12,
+                textAlign: "right",
+                flexShrink: 0,
+              }}
+            >
+              {shown().gapAt >= 0 && shown().lines.indexOf(line()) === shown().gapAt
+                ? "⋯"
+                : String(offset + lines().indexOf(line()))}
+            </Text>
+            <Text
+              style={{
+                color: CARD_PRIMARY,
+                fontFamily: "monospace",
+                fontSize: CARD_FONT_SIZE,
+                lineHeight: CARD_LINE_HEIGHT,
+                flex: 1,
+                minWidth: 0,
+              }}
+            >
+              {line()}
+            </Text>
+          </View>
+        )}
+      </Each>
+      <If when={shown().hidden > 0}>
+        <View
+          onPress={() => expanded.set(true)}
+          style={{ paddingVertical: 2, paddingLeft: 22 + gutterWidth() + 12, cursor: "pointer" }}
+        >
+          <Text
+            style={{
+              color: DSH_TERTIARY,
+              fontFamily: "monospace",
+              fontSize: CARD_FONT_SIZE,
+              lineHeight: CARD_LINE_HEIGHT,
+            }}
+          >
+            … {shown().hidden} more lines
+          </Text>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+/** The search card: the pattern and the count over the banner tint, then the
+ * results in the code face, head and tail kept past eight. */
+function SearchCard(props: { call: CallRow }) {
+  const call = props.call;
+  const expanded = signal(false);
+  const lines = computed(() => (call.output === undefined || call.output === "" ? [] : call.output.split("\n")));
+  const shown = computed(() => {
+    const all = lines();
+    if (expanded() || all.length <= SEARCH_MAX_LINES) return { lines: all, hidden: 0 };
+    const head = Math.ceil(SEARCH_MAX_LINES / 2);
+    const tail = SEARCH_MAX_LINES - head;
+    return {
+      lines: [...all.slice(0, head), "⋯", ...all.slice(all.length - tail)],
+      hidden: all.length - SEARCH_MAX_LINES,
+    };
+  });
+  return (
+    <View testID={`tool-card-${call.id}`} style={cardSurface()}>
+      <View
+        style={{
+          flexDirection: "row",
+          gap: 12,
+          paddingVertical: 9,
+          paddingHorizontal: 14,
+          backgroundColor: CARD_BANNER,
+        }}
+      >
+        <Text
+          style={{
+            color: CARD_SECONDARY,
+            fontSize: THINK_FONT_SIZE,
+            lineHeight: THINK_SUMMARY_LINE_HEIGHT,
+            flex: 1,
+            minWidth: 0,
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+          }}
+        >
+          {call.pattern} · {lines().length} {lines().length === 1 ? "line" : "lines"}
+        </Text>
+      </View>
+      <Each of={shown().lines}>
+        {(line) => (
+          <Text
+            style={{
+              color: CARD_PRIMARY,
+              fontFamily: "monospace",
+              fontSize: CARD_FONT_SIZE,
+              lineHeight: SEARCH_LINE_HEIGHT,
+              paddingLeft: 14,
+              paddingRight: 14,
+            }}
+          >
+            {line()}
+          </Text>
+        )}
+      </Each>
+      <If when={shown().hidden > 0}>
+        <View onPress={() => expanded.set(true)} style={{ paddingVertical: 2, paddingLeft: 14, cursor: "pointer" }}>
+          <Text
+            style={{
+              color: DSH_TERTIARY,
+              fontFamily: "monospace",
+              fontSize: CARD_FONT_SIZE,
+              lineHeight: SEARCH_LINE_HEIGHT,
+            }}
+          >
+            … {shown().hidden} more lines
+          </Text>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+/** The generic card: the arguments as IN, what the tool printed as OUT, each in
+ * its own scroll, over a hairline — DeepSeek Harness's `ioCard`. */
+function IoCard(props: { call: CallRow }) {
+  const call = props.call;
+  return (
+    <View
+      testID={`tool-card-${call.id}`}
+      style={{
+        ...cardSurface(),
+        borderWidth: 0.5,
+        borderColor: CARD_BORDER,
+        flexDirection: "column",
+      }}
+    >
+      <If when={call.input !== ""}>
+        <View style={{ flexDirection: "row", gap: 14, padding: 12, alignItems: "flex-start" }}>
+          <Text
+            style={{
+              color: CARD_CAPTION,
+              fontFamily: "monospace",
+              fontSize: CARD_FONT_SIZE,
+              lineHeight: IO_LINE_HEIGHT,
+              flexShrink: 0,
+            }}
+          >
+            IN
+          </Text>
+          <Scroll style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
+            <Text
+              style={{
+                color: CARD_SECONDARY,
+                fontFamily: "monospace",
+                fontSize: CARD_FONT_SIZE,
+                lineHeight: IO_LINE_HEIGHT,
+              }}
+            >
+              {call.input}
+            </Text>
+          </Scroll>
+        </View>
+        <View style={{ height: 0.5, backgroundColor: DSH_BORDER_L2 }} />
+      </If>
+      <View style={{ flexDirection: "row", gap: 14, padding: 12, alignItems: "flex-start" }}>
+        <Text
+          style={{
+            color: CARD_CAPTION,
+            fontFamily: "monospace",
+            fontSize: CARD_FONT_SIZE,
+            lineHeight: IO_LINE_HEIGHT,
+            flexShrink: 0,
+          }}
+        >
+          OUT
+        </Text>
+        <Scroll style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
+          <Text
+            style={{
+              color: call.failed ? ERROR : CARD_SECONDARY,
+              fontFamily: "monospace",
+              fontSize: CARD_FONT_SIZE,
+              lineHeight: IO_LINE_HEIGHT,
+            }}
+          >
+            {call.output ?? (call.running ? "Running…" : "No output")}
+          </Text>
+        </Scroll>
+      </View>
+    </View>
   );
 }
 
