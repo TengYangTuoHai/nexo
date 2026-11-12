@@ -1,7 +1,7 @@
 import { cleanup, Clipboard, computed, createAnimatedValue, Easing, effect, Image, keymap, LayoutAnimation, List, mount, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
 import { Dialog, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
-import { isAvailable, Menu, titleBar, Window } from "nsh/desktop";
+import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap, ProjectFolders } from "nexo/native";
 import { DaemonClient, ticketFromBootstrap } from "./src/daemonClient";
@@ -181,8 +181,8 @@ import xIcon from "./assets/icons/x.svg";
  * one — so 52 is not a height this window can have; the bars take what AppKit
  * actually gives them, from one constant, which keeps them on the same line. */
 const BAR_HEIGHT = 66;
-if (isAvailable) Window.setTitleBar({ style: "hidden", height: BAR_HEIGHT });
-/** The bar's height at the platform's actual value, which `setTitleBar` can round. */
+/** The bar's height at the platform's actual value, which the window's request for
+ * a bar of `BAR_HEIGHT` can round. */
 const barHeight = () => titleBar().height || BAR_HEIGHT;
 /** T3 Code's `--workspace-gutter` at `sm` and up: 1.25rem, the header's padding. */
 const GUTTER = 20;
@@ -1710,6 +1710,14 @@ function copyStartupDetails(): void {
 }
 
 function App() {
+  /* NSH 0.5's window model: the main window's ref, taken while the app renders, and
+   * the bar asked of it from an effect — the window exists by then, and the request
+   * is one the platform may answer with its own height (`barHeight()` reads back). */
+  const win = isAvailable ? currentWindow() : null;
+  effect(() => {
+    win?.set({ titleBar: { style: "hidden", height: BAR_HEIGHT } });
+  });
+
   startConnection();
 
   // The overlay has its own reactive root. Re-read when an open panel reconnects,

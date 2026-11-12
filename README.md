@@ -4,7 +4,7 @@ A dark, T3 Code-inspired coding-agent UI built with NSH TSX and Tailwind classes
 
 ## Requirements
 
-- NSH CLI 0.4 or newer
+- NSH CLI 0.5 or newer
 - Node.js 22.19 or newer for the Pi CLI
 - Pi coding agent installed and authenticated on this machine
 
