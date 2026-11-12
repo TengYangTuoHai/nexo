@@ -295,6 +295,10 @@ const sidebarWidth = signal(resolveInitialSidebarWidth(null, windowSize().width)
 /** T3 Code's `brandWidth`: what the sidebar's brand row needs to stay whole, read
  * off the probe the root draws. Zero until the first layout. */
 const sidebarBrandWidth = signal(0);
+/** An open shelf's rows scroll inside this box, so a long shelf cannot take the
+ * thread list's room: the shelves share 45% of the sidebar, one shelf at most this. */
+const SHELF_ROWS_MIN = 120;
+const SHELF_ROWS_MAX = 320;
 /** T3 Code's `sidebarMinimumWidth` and `sidebarMaximumWidth`: the floor is 13rem or
  * the brand row, whichever is wider, and the ceiling is what the window leaves the
  * chat lane over that floor. */
@@ -314,6 +318,8 @@ const renaming = signal<{ id: string; title: string; surface: "header" | "sideba
 const pendingThreadActions = signal<string[]>([]);
 /** T3 Code reveals the title's chevron only while the pointer is over the title. */
 const titleHover = signal(false);
+/** The sidebar's own height: the open shelves' shared scroll budget is a share of it. */
+const sidebarHeight = signal(0);
 /** T3 keeps Working and Settled as bottom shelves, collapsed until you open them. */
 const workingShelfOpen = signal(false);
 const settledShelfOpen = signal(false);
@@ -2044,9 +2050,23 @@ function Sidebar() {
   const archivedRows = () => (archivedShelfOpen() ? archived().listed : routeRow(archived().listed));
   const hasShelf = () =>
     working().length > 0 || settled().listed.length > 0 || archived().listed.length > 0;
+  /** Open shelves split their share of the sidebar, so three of them cannot leave
+   * the thread list with nothing; a closed shelf asks for no rows. */
+  const openShelves = () =>
+    (workingShelfOpen() && working().length > 0 ? 1 : 0) +
+    (settledShelfOpen() && settled().listed.length > 0 ? 1 : 0) +
+    (archivedShelfOpen() && archived().listed.length > 0 ? 1 : 0);
+  const shelfRowsMax = () => {
+    const share = Math.round((sidebarHeight() * 0.45) / Math.max(1, openShelves()));
+    return Math.max(SHELF_ROWS_MIN, Math.min(SHELF_ROWS_MAX, share));
+  };
 
   return (
-    <View class="shrink-0 flex-col border-r border-[#1c1c1e] bg-black" style={{ flexGrow: 1, flexShrink: 0, borderRightWidth: 1, borderRightColor: "#1c1c1e", backgroundColor: "#050505" }}>
+    <View
+      class="shrink-0 flex-col border-r border-[#1c1c1e] bg-black"
+      style={{ flexGrow: 1, flexShrink: 0, borderRightWidth: 1, borderRightColor: "#1c1c1e", backgroundColor: "#050505" }}
+      onLayout={(event) => sidebarHeight.set(Math.round(event.bounds.size.height))}
+    >
       <View desktop={{ windowDrag: true }} style={{ height: barHeight(), justifyContent: "center" }}>
         <SidebarBrand />
       </View>
@@ -2076,8 +2096,8 @@ function Sidebar() {
           </View>
         </View>
       </If>
-      <Scroll testID="thread-sidebar" class="flex-1" style={{ flex: 1 }}>
-        <View class="gap-1 px-3" style={{ gap: 4, paddingHorizontal: 12, flexGrow: 1 }}>
+      <Scroll testID="thread-sidebar" class="flex-1" style={{ flex: 1, minHeight: 0 }}>
+        <View class="gap-1 px-3" style={{ gap: 4, paddingHorizontal: 12 }}>
           <If when={pinned().length > 0}>
             <View testID="sidebar-pinned">
               <SectionHeader label="Pinned" count={pinned().length} />
@@ -2092,55 +2112,6 @@ function Sidebar() {
               {(shell) => <ThreadRow shell={shell} working={false} />}
             </Each>
           </If>
-          {/* The shelves hang off the bottom: this spacer is `margin-top: auto`. */}
-          <If when={hasShelf()}>
-            <View style={{ flexGrow: 1, minHeight: 0 }} />
-          </If>
-          <If when={working().length > 0}>
-            <SectionHeader
-              label="Working"
-              count={working().length}
-              expanded={workingShelfOpen()}
-              onToggle={() => workingShelfOpen.set(!workingShelfOpen())}
-            />
-            <Each of={workingRows()} key={(shell) => shell.id}>
-              {(shell) => <ThreadRow shell={shell} working />}
-            </Each>
-          </If>
-          <If when={settled().listed.length > 0}>
-            <SectionHeader
-              label="Settled"
-              count={settled().listed.length + settled().olderCount}
-              expanded={settledShelfOpen()}
-              onToggle={() => settledShelfOpen.set(!settledShelfOpen())}
-            />
-            <Each of={settledRows()} key={(shell) => shell.id}>
-              {(shell) => <ThreadRow shell={shell} working={false} />}
-            </Each>
-            <If when={settledShelfOpen() && settled().olderCount > 0}>
-              <Text style={{ color: "#6c6c72", fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
-                {`${settled().olderCount} older settled threads`}
-              </Text>
-            </If>
-          </If>
-          {/* Archived is a shelf of its own, not a fourth state: an archived row is
-              in none of the others, and unarchiving puts it back where it was. */}
-          <If when={archived().listed.length > 0}>
-            <SectionHeader
-              label="Archived"
-              count={archived().listed.length + archived().olderCount}
-              expanded={archivedShelfOpen()}
-              onToggle={() => archivedShelfOpen.set(!archivedShelfOpen())}
-            />
-            <Each of={archivedRows()} key={(shell) => shell.id}>
-              {(shell) => <ThreadRow shell={shell} working={false} />}
-            </Each>
-            <If when={archivedShelfOpen() && archived().olderCount > 0}>
-              <Text style={{ color: "#6c6c72", fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
-                {`${archived().olderCount} older archived threads`}
-              </Text>
-            </If>
-          </If>
           <If when={projectedThreadPaging().cursor !== null}>
             <View testID="load-more-threads" accessibilityLabel="Load more threads" onPress={() => { void loadMoreThreads(); }} style={{ paddingVertical: 12, paddingHorizontal: 10 }}>
               <Text style={{ color: "#a1a1aa", fontSize: 13 }}>{loadingThreads() ? "Loading threads…" : "Load more threads"}</Text>
@@ -2153,6 +2124,65 @@ function Sidebar() {
           </If>
         </View>
       </Scroll>
+      {/* The shelves dock under the list instead of scrolling with it: a shelf is
+          never carried off by the Active rows, and an open shelf scrolls its own
+          rows inside `shelfRowsMax()`. T3 Code keeps them in the list's single
+          scroll; docking is the deliberate difference here. */}
+      <If when={hasShelf()}>
+        <View testID="sidebar-shelves" class="gap-1 px-3" style={{ gap: 4, paddingHorizontal: 12, flexShrink: 0 }}>
+          <If when={working().length > 0}>
+            <SectionHeader
+              label="Working"
+              count={working().length}
+              expanded={workingShelfOpen()}
+              onToggle={() => workingShelfOpen.set(!workingShelfOpen())}
+            />
+            <Scroll testID="sidebar-working-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }}>
+              <Each of={workingRows()} key={(shell) => shell.id}>
+                {(shell) => <ThreadRow shell={shell} working />}
+              </Each>
+            </Scroll>
+          </If>
+          <If when={settled().listed.length > 0}>
+            <SectionHeader
+              label="Settled"
+              count={settled().listed.length + settled().olderCount}
+              expanded={settledShelfOpen()}
+              onToggle={() => settledShelfOpen.set(!settledShelfOpen())}
+            />
+            <Scroll testID="sidebar-settled-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }}>
+              <Each of={settledRows()} key={(shell) => shell.id}>
+                {(shell) => <ThreadRow shell={shell} working={false} />}
+              </Each>
+              <If when={settledShelfOpen() && settled().olderCount > 0}>
+                <Text style={{ color: "#6c6c72", fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
+                  {`${settled().olderCount} older settled threads`}
+                </Text>
+              </If>
+            </Scroll>
+          </If>
+          {/* Archived is a shelf of its own, not a fourth state: an archived row is
+              in none of the others, and unarchiving puts it back where it was. */}
+          <If when={archived().listed.length > 0}>
+            <SectionHeader
+              label="Archived"
+              count={archived().listed.length + archived().olderCount}
+              expanded={archivedShelfOpen()}
+              onToggle={() => archivedShelfOpen.set(!archivedShelfOpen())}
+            />
+            <Scroll testID="sidebar-archived-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }}>
+              <Each of={archivedRows()} key={(shell) => shell.id}>
+                {(shell) => <ThreadRow shell={shell} working={false} />}
+              </Each>
+              <If when={archivedShelfOpen() && archived().olderCount > 0}>
+                <Text style={{ color: "#6c6c72", fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
+                  {`${archived().olderCount} older archived threads`}
+                </Text>
+              </If>
+            </Scroll>
+          </If>
+        </View>
+      </If>
       <View class="px-5 pb-5" style={{ paddingHorizontal: 20, paddingBottom: 18 }}>
         <View
           class="flex-row items-center justify-between"
