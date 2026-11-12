@@ -35,8 +35,8 @@ import { sidebarThreadMenu } from "./src/sidebarThreadMenu";
 import type { SidebarThreadAction } from "./src/sidebarThreadMenu";
 import { SidebarThreadRename } from "./src/sidebarThreadRename";
 import { AddProjectDialog } from "./src/addProjectDialog";
+import { NewThreadDialog } from "./src/newThreadDialog";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
-import type { SidebarPanelMode } from "./src/sidebarProjectPanel";
 import { ModelEffort, ModelPicker, beginModelPicker } from "./src/modelPicker";
 import {
   beginSettings,
@@ -252,12 +252,14 @@ const setup = computed(() => {
   const id = activeThreadId();
   return id === null ? null : projectedSetup(id);
 });
-const sidebarPanel = signal<SidebarPanelMode | "add" | null>(null);
+/** Which of the sidebar's project pickers this window has open: the scope panel
+ * against the filter control, or one of the two centered palettes. */
+type SidebarPicker = "filter" | "add" | "new";
+const sidebarPanel = signal<SidebarPicker | null>(null);
 const projectScope = signal<string[]>([]);
 const projectActionBusy = signal(false);
 const projectActionError = signal("");
 let projectFilterControl: ViewRef | null = null;
-let newThreadControl: ViewRef | null = null;
 /** The model picker, open or not. T3 Code's popover is placed against the
  * composer's own control, which hands over its view as its ref. The ref is a
  * plain variable, not a signal: it arrives during layout, and setting a signal
@@ -389,7 +391,7 @@ async function refreshProjects(daemon: DaemonCommands): Promise<void> {
 }
 
 /** Opening a picker refreshes project metadata, including folders another window added. */
-function openSidebarPanel(mode: SidebarPanelMode | "add"): void {
+function openSidebarPanel(mode: SidebarPicker): void {
   if (projectActionBusy()) return;
   modelMenuOpen.set(false);
   settingsOpen.set(false);
@@ -406,14 +408,12 @@ function closeSidebarPanel(): void {
   sidebarPanel.set(null);
 }
 
+/** The scope panel answers with the projects the sidebar lists; a plain choice
+ * closes it, a Shift one keeps it open to add another. */
 function selectSidebarProject(id: string | null, multiple: boolean): void {
   if (projectActionBusy()) return;
-  if (sidebarPanel() === "filter") {
-    projectScope.set(selectProjectScope(projectScope(), id, multiple));
-    if (!multiple) closeSidebarPanel();
-  } else if (id !== null) {
-    startNewThread(id);
-  }
+  projectScope.set(selectProjectScope(projectScope(), id, multiple));
+  if (!multiple) closeSidebarPanel();
 }
 
 function newThreadFromSidebar(useCurrent = false): void {
@@ -1408,7 +1408,7 @@ function startNewThread(targetProjectId?: string) {
   if (daemon === null || connection() !== "ready" || projectActionBusy()) return;
   const target = projects()[targetProjectId ?? currentShell()?.project ?? projectId() ?? ""];
   if (!target) {
-    openSidebarPanel("new");
+    openSidebarPanel(Object.keys(projects()).length === 0 ? "add" : "new");
     return;
   }
   projectActionBusy.set(true);
@@ -1887,10 +1887,9 @@ function App() {
           onClose={closeSidebarPanel}
         />
       </If>
-      <Each of={sidebarPanel() === "filter" || sidebarPanel() === "new" ? [sidebarPanel() as SidebarPanelMode] : []} key={(mode) => mode}>
-        {(mode) => <SidebarProjectPanel
-          anchor={mode() === "filter" ? projectFilterControl : newThreadControl}
-          mode={mode()}
+      <If when={sidebarPanel() === "filter"}>
+        <SidebarProjectPanel
+          anchor={projectFilterControl}
           projects={() => Object.values(projects())}
           scope={() => projectScope()}
           busy={() => projectActionBusy()}
@@ -1898,8 +1897,18 @@ function App() {
           onSelect={selectSidebarProject}
           onAddProject={() => openSidebarPanel("add")}
           onClose={closeSidebarPanel}
-        />}
-      </Each>
+        />
+      </If>
+      <If when={sidebarPanel() === "new"}>
+        <NewThreadDialog
+          projects={() => Object.values(projects())}
+          currentProjectId={() => currentShell()?.project ?? projectId()}
+          busy={() => projectActionBusy()}
+          error={() => projectActionError()}
+          onChoose={(id) => startNewThread(id)}
+          onClose={closeSidebarPanel}
+        />
+      </If>
       <If when={settingsOpen()}>
         <SettingsPanel
           anchor={settingsControl}
@@ -1984,7 +1993,7 @@ function Sidebar() {
         </If>
         <IconButton src={filterIcon} label="Filter" testID="sidebar-filter" ref={(node) => { projectFilterControl = node; }} tint={projectScope().length > 0 ? "#8caff5" : undefined} onPress={() => sidebarPanel() === "filter" ? closeSidebarPanel() : openSidebarPanel("filter")} />
         <IconButton src={folderPlusIcon} label="Add project" testID="sidebar-add-project" disabled={connection() !== "ready" || projectActionBusy()} onPress={() => sidebarPanel() === "add" ? closeSidebarPanel() : openSidebarPanel("add")} />
-        <IconButton src={composeIcon} label="New thread" testID="sidebar-new-thread" ref={(node) => { newThreadControl = node; }} disabled={connection() !== "ready" || projectActionBusy()} onPress={(event) => newThreadFromSidebar(event.modifiers.shift)} />
+        <IconButton src={composeIcon} label="New thread" testID="sidebar-new-thread" disabled={connection() !== "ready" || projectActionBusy()} onPress={(event) => newThreadFromSidebar(event.modifiers.shift)} />
       </View>
       <If when={projectScope().length > 0}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 22, paddingBottom: 8 }}>

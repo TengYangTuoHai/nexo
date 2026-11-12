@@ -21,8 +21,8 @@ async function launchThread() {
   await app.wait(600);
   /* With more than one project in scope, the sidebar asks which one to start in.
    * These tests read the repository they run in, so pick it by name. */
-  if (app.shows("id:sidebar-project-panel")) {
-    await app.press("id:sidebar-project-panel >> text:nexo-nsh");
+  if (app.shows("id:sidebar-new-thread-dialog")) {
+    await app.press("id:sidebar-new-thread-dialog >> text:nexo-nsh");
     await app.wait(600);
   }
   return app;

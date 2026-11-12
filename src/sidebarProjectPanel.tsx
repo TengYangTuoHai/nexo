@@ -1,15 +1,14 @@
-/** Presentation for the sidebar's project scope and new-thread pickers. */
+/** Presentation of the sidebar's project scope picker, placed against the filter
+ * control. Starting a session in a project is a palette of its own
+ * (`src/newThreadDialog.tsx`), not a second mode of this panel. */
 import { computed, effect, keymap, Overlay, Scroll, signal, Text, View } from "nsh";
 import type { ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import type { Project } from "./protocol";
 import { matchingProjects } from "./sidebar";
 
-export type SidebarPanelMode = "filter" | "new";
-
 export function SidebarProjectPanel(props: {
   anchor: ViewRef | null;
-  mode: SidebarPanelMode;
   projects: () => Project[];
   scope: () => string[];
   busy: () => boolean;
@@ -22,16 +21,16 @@ export function SidebarProjectPanel(props: {
   const highlighted = signal(0);
   const composing = signal(false);
   const rows = computed(() => {
-    const projects = matchingProjects(props.projects(), query());
-    const items: Array<{ id: string | null; label: string; path: string }> = projects.map((project) => ({
-      id: project.id, label: project.label, path: project.path,
-    }));
-    if (props.mode === "filter" && "all projects".includes(query().trim().toLowerCase())) {
+    const items: Array<{ id: string | null; label: string; path: string }> =
+      matchingProjects(props.projects(), query()).map((project) => ({
+        id: project.id, label: project.label, path: project.path,
+      }));
+    if ("all projects".includes(query().trim().toLowerCase())) {
       items.unshift({ id: null, label: "All projects", path: "" });
     }
     return items;
   });
-  const pick = (multiple = false) => {
+  const pick = (multiple: boolean) => {
     if (props.busy() || composing()) return;
     const row = rows()[Math.min(highlighted(), rows().length - 1)];
     if (row) props.onSelect(row.id, multiple);
@@ -42,7 +41,7 @@ export function SidebarProjectPanel(props: {
     return keymap.bind({
       up: () => highlighted.set(Math.max(0, highlighted() - 1)),
       down: () => highlighted.set(Math.min(count - 1, highlighted() + 1)),
-      "shift+enter": () => pick(props.mode === "filter"),
+      "shift+enter": () => pick(true),
     }, { when: "always" });
   });
   return (
@@ -58,9 +57,7 @@ export function SidebarProjectPanel(props: {
     >
       <View style={{ padding: 14, gap: 10 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <Text style={{ color: "#eeeeef", fontSize: 14, fontWeight: "600" }}>
-            {props.mode === "filter" ? "Filter by project" : "New thread in…"}
-          </Text>
+          <Text style={{ color: "#eeeeef", fontSize: 14, fontWeight: "600" }}>Filter by project</Text>
           <View testID="sidebar-panel-close" accessibilityLabel="Close project picker" onPress={props.onClose} style={{ paddingHorizontal: 6, paddingVertical: 3 }}>
             <Text style={{ color: "#99999f", fontSize: 15 }}>×</Text>
           </View>
@@ -72,7 +69,7 @@ export function SidebarProjectPanel(props: {
           value={query()}
           onChange={(event) => { query.set(event.value); highlighted.set(0); }}
           onCompositionChange={(event) => composing.set(event.composing)}
-          onSubmit={() => pick()}
+          onSubmit={() => pick(false)}
           submitBehavior="submit"
           placeholder="Search projects…"
           style={{ height: 36, paddingHorizontal: 10, color: "#eeeeef", backgroundColor: "#202023", borderRadius: 6, fontSize: 13 }}
@@ -86,12 +83,12 @@ export function SidebarProjectPanel(props: {
               accessibilityLabel={row().label}
               disabled={props.busy()}
               onMouseEnter={() => highlighted.set(index())}
-              onPress={(event) => props.onSelect(row().id, props.mode === "filter" && event.modifiers.shift)}
+              onPress={(event) => props.onSelect(row().id, event.modifiers.shift)}
               hoverStyle={{ backgroundColor: "#242427" }}
               style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: highlighted() === index() ? "#202023" : "transparent" }}
             >
               <Text style={{ width: 16, color: "#8caff5", fontSize: 14 }}>
-                {props.mode === "filter" && (row().id === null ? props.scope().length === 0 : props.scope().includes(row().id!)) ? "✓" : "▱"}
+                {row().id === null ? (props.scope().length === 0 ? "✓" : "▱") : (props.scope().includes(row().id!) ? "✓" : "▱")}
               </Text>
               <View style={{ flex: 1, gap: 3 }}>
                 <Text style={{ color: "#e4e4e7", fontSize: 13, numberOfLines: 1 }}>{row().label}</Text>
@@ -107,19 +104,14 @@ export function SidebarProjectPanel(props: {
         </If>
       </Scroll>
       <View style={{ borderTopWidth: 1, borderTopColor: "#29292d", padding: 12, gap: 10 }}>
-        <If when={props.mode === "filter"}>
-          <Text style={{ color: "#81818a", fontSize: 11 }}>Shift+click or Shift+Return to select multiple.</Text>
-        </If>
+        <Text style={{ color: "#81818a", fontSize: 11 }}>Shift+click or Shift+Return to select multiple.</Text>
         <View testID="sidebar-picker-add-project" onPress={props.onAddProject}>
           <Text style={{ color: "#a4bbec", fontSize: 13 }}>＋ Add project…</Text>
         </View>
+        <If when={props.error() !== ""}>
+          <Text testID="sidebar-project-error" style={{ color: "#f0b0a8", fontSize: 12, lineHeight: 18, numberOfLines: 5 }}>{props.error()}</Text>
+        </If>
       </View>
-      <If when={props.busy() && props.mode === "new"}>
-        <Text style={{ color: "#a4bbec", fontSize: 12, padding: 14 }}>Creating thread…</Text>
-      </If>
-      <If when={props.error() !== ""}>
-        <Text testID="sidebar-project-error" style={{ color: "#f0b0a8", fontSize: 12, lineHeight: 18, numberOfLines: 5, padding: 14 }}>{props.error()}</Text>
-      </If>
     </Overlay>
   );
 }

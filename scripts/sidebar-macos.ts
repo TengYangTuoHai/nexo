@@ -134,11 +134,13 @@ export async function verifySidebar(entry: string, folder: string): Promise<void
 
   // Multi-project creates must ask, rather than using the old active project.
   await app.press("id:sidebar-new-thread");
-  await app.waitFor("text:New thread in…");
+  await app.waitFor("id:sidebar-new-thread-dialog");
+  expect(app.shows("text:Projects")).toBe(true);
+  expect(app.shows("id:sidebar-project-query")).toBe(false);
   await screenshot(app, "shots/sidebar-04-new-thread-picker.png");
-  await app.type("id:sidebar-project-query", "Sidebar project");
-  await app.submit("id:sidebar-project-query");
-  await app.waitFor("id:sidebar-project-panel", { state: "gone", timeout: 15000 });
+  await app.type("label:Search projects to start a thread in", "Sidebar project");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:sidebar-new-thread-dialog", { state: "gone", timeout: 15000 });
   const secondTitle = await rename(app, "Sidebar created session");
 
   // The real picker receives Shift+Return without submitting the composer.
@@ -153,13 +155,15 @@ export async function verifySidebar(entry: string, folder: string): Promise<void
   expect(app.shows("id:sidebar-project-panel")).toBe(true);
   await screenshot(app, "shots/sidebar-09-multiple-projects.png");
   await app.keyboard.press("escape");
+  // ⌘N across projects opens the same palette; Sources stays the sidebar's own control.
   await app.keyboard.press("mod+n");
-  await app.waitFor("text:New thread in…");
-  // Switching from project selection opens Sources, without a directory field.
-  await app.type("id:sidebar-project-query", "Sidebar");
-  await app.press("id:sidebar-picker-add-project");
+  await app.waitFor("id:sidebar-new-thread-dialog");
+  expect(app.shows("text:Local folder")).toBe(false);
+  await screenshot(app, "shots/sidebar-04b-new-thread-shortcut.png");
+  await app.keyboard.press("escape");
+  await app.press("id:sidebar-add-project");
   await app.waitFor("id:sidebar-add-project-dialog");
-  expect(app.shows("id:sidebar-project-panel")).toBe(false);
+  expect(app.shows("id:sidebar-new-thread-dialog")).toBe(false);
   expect(app.shows("text:Local folder")).toBe(true);
   await app.keyboard.press("escape");
   await app.press("id:sidebar-clear-scope");

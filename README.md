@@ -141,19 +141,28 @@ project-scope combobox, and `handleNewThreadClick` (reference checkout:
   Chooser and registration failures stay in the palette for retry. The palette
   disables repeat actions while opening a project. Repository sources are shown
   as unavailable until Nexo supports cloning.
-- **New thread** opens a searchable project picker when more than one project
-  is in scope, and directly creates a thread when exactly one is in scope.
-  Shift+click creates in the project on screen. ⌘/Ctrl+N and ⌘/Ctrl+Shift+N
-  provide the same two actions; clicking the chat header's project starts there
-  directly. A new thread always uses the project's own checkout. Controls stay
-  disabled until connected and while a creation is pending, and a refusal
+- **New thread** opens a centered, searchable **Projects** palette when more than
+  one project is in scope, following T3 Code's `new-thread-in` command palette
+  view, and creates directly when exactly one is. Rows carry the project label
+  over its path, the section is **Projects**, and the project the session on
+  screen belongs to is marked **Current** and highlighted first, so ⌘N and Enter
+  start where the person already is. The query matches a label or a path; a
+  query that matches nothing says so. Escape clears the query, then closes; so
+  does a backdrop press. Neither creates anything. Shift+click creates in the
+  project on screen. ⌘/Ctrl+N and ⌘/Ctrl+Shift+N provide the same two actions;
+  clicking the chat header's project starts there directly. A new thread always
+  uses the project's own checkout. Controls stay disabled until connected and
+  while a creation is pending, a refusal stays in the palette for another try and
   preserves the current composer draft.
 
-The filter and picker are window-local UI state; project identities, session
-creation, directory validation, and subprocess ownership remain in the daemon.
-`src/sidebar.ts` holds the pure scope/search/target decisions,
-`src/sidebarProjectPanel.tsx` renders the project scope and new-thread pickers;
-`src/addProjectDialog.tsx` owns the source palette. `src/project_folders.rs`
+The filter and the two palettes are window-local UI state; project identities,
+session creation, directory validation, and subprocess ownership remain in the
+daemon. `src/sidebar.ts` holds the pure scope/search/target decisions,
+`src/sidebarProjectPanel.tsx` renders the project scope picker against the filter
+control, and `src/newThreadDialog.tsx` and `src/addProjectDialog.tsx` are the two
+palettes over the centered shell `src/paletteDialog.tsx` owns — the dialog, the
+search field, the row drawing, the busy and error strips and the key hints are
+said once there. `src/project_folders.rs`
 bridges NSH's asynchronous platform directory chooser to TSX, while `App.tsx`
 wires the selection to the existing `DaemonCommands`. The shelf definitions and ordering
 stay in `src/threads.ts`. Scope and title search apply before the Settled shelf's
@@ -172,8 +181,8 @@ python3 scripts/test-sidebar-macos.py
 
 The native acceptance uses isolated SQLite state and a fake Pi, opens real
 macOS windows, checks the source palette, native directory selection and
-cancellation, project selection, session creation, sending, settled search,
-re-adding a project, and a second window. The native chooser automation requires
+cancellation, the new-thread palette, project selection, session creation,
+sending, settled search, re-adding a project, and a second window. The native chooser automation requires
 an unlocked macOS desktop and Accessibility access for the test runner. On a
 locked screen, the script still verifies source-menu rendering, search, closing,
 compact layout and chooser-error recovery; it explicitly records that native
