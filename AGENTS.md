@@ -70,3 +70,8 @@ Explain the specific structural limitation, the problems a direct implementation
 - If the UI changes, including layout, styling, components, or interaction states, run the updated application and provide screenshots of the relevant interfaces and key states with a brief explanation at the end of the task. Use actual screenshots of the updated application, not mockups or old screenshots. If environment limitations prevent running the application or taking screenshots, state the reason and identify the visual verification that remains incomplete.
 - Delete the sessions that testing leaves behind. Probe prompts, empty "New thread" rows, and rows renamed by UI tests (for example `… (kept)`) are test artifacts, not user threads: remove them from the app once the check is done. Delete them through the running daemon's `threads.delete`, not by editing `~/.nexo/store.db` directly, because the daemon keeps thread state in memory and would write the rows back.
 - At handoff, briefly explain what changed, where the behavior belongs, validation results, and unresolved limitations. Explicitly state which checks were not run.
+
+## Writing
+
+- Keep only what adds information. Drop negations and defensive explanations that rule out nothing, and do not spell out common knowledge the reader obviously has, irrelevant exceptions, or qualifiers that do not change the conclusion.
+- Rigor is not the same as covering every possible misunderstanding; accuracy is not the same as explaining every obvious exception.
