@@ -2591,27 +2591,29 @@ function HeaderToggle(props: {
  * hover. The parts of that row waiting on data nexo does not collect — attachments
  * and media, agent and automation attribution, checkpoints to revert to — are left
  * out rather than drawn empty. */
-function UserTurn(props: { row: TimelineRow }) {
-  const row = props.row;
+function UserTurn(props: { row: () => TimelineRow }) {
+  /* The row is read where it is drawn, never held in a local: `Each` keeps its row
+   * by key, and a turn's grouping and marker change while that key stays. */
+  const row = () => props.row();
   /** A turn followed by another of ours puts its actions beside it, so the pair
    * stays one block; narrow lanes have no room, and keep them underneath. */
-  const floats = () => row.groupedWithNext && laneWidth() >= ACTIONS_FLOAT_MIN_LANE;
-  const revealed = () => (hoveredRow() === row.id ? 1 : 0);
+  const floats = () => row().groupedWithNext && laneWidth() >= ACTIONS_FLOAT_MIN_LANE;
+  const revealed = () => (hoveredRow() === row().id ? 1 : 0);
   return (
     <View
-      testID={`turn-user-${row.id}`}
+      testID={`turn-user-${row().id}`}
       style={{
         flexDirection: "column",
         alignItems: "flex-end",
         gap: 4,
-        paddingBottom: row.groupedWithNext ? ROW_JOINT_GAP : ROW_GAP,
+        paddingBottom: row().groupedWithNext ? ROW_JOINT_GAP : ROW_GAP,
       }}
-      onMouseEnter={() => hoveredRow.set(row.id)}
+      onMouseEnter={() => hoveredRow.set(row().id)}
       onMouseLeave={() => {
-        if (hoveredRow() === row.id) hoveredRow.set(null);
+        if (hoveredRow() === row().id) hoveredRow.set(null);
       }}
     >
-      <If when={showsSteerMarker(row)}>
+      <If when={showsSteerMarker(row())}>
         <SteerMarker />
       </If>
       <View
@@ -2622,18 +2624,18 @@ function UserTurn(props: { row: TimelineRow }) {
           /* A text view measures a list by its markers alone, so a bubble that
            * hugs one draws its items outside itself; such a turn takes the
            * lane's 80% outright, where measure and drawing agree. */
-          ...(promptHasList(row.text) ? { width: TURN_MAX_WIDTH } : {}),
+          ...(promptHasList(row().text) ? { width: TURN_MAX_WIDTH } : {}),
           padding: BUBBLE_PADDING,
           backgroundColor: MESSAGE_SURFACE,
           borderRadius: BUBBLE_RADIUS,
           /* The corner where two of our turns meet takes the joint's 6pt, so the
            * pair reads as one stack of bubbles. */
-          borderTopRightRadius: row.groupedWithPrevious ? BUBBLE_JOINT_RADIUS : BUBBLE_RADIUS,
-          borderBottomRightRadius: row.groupedWithNext ? BUBBLE_JOINT_RADIUS : BUBBLE_RADIUS,
+          borderTopRightRadius: row().groupedWithPrevious ? BUBBLE_JOINT_RADIUS : BUBBLE_RADIUS,
+          borderBottomRightRadius: row().groupedWithNext ? BUBBLE_JOINT_RADIUS : BUBBLE_RADIUS,
         }}
       >
         <PromptBody row={row} />
-        <If when={row.collapsible}>
+        <If when={row().collapsible}>
           <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 6 }}>
             <PromptFoldToggle row={row} />
           </View>
@@ -2697,11 +2699,11 @@ function SteerMarker() {
  * 22.75pt leading — the colour T3 Code's markdown settles to on the message
  * surface. A prompt over 600 characters or 8 lines folds to `max-h-44`, its last
  * 28pt fading out behind a mask. */
-function PromptBody(props: { row: TimelineRow }) {
-  const folded = () => props.row.collapsible && !expandedPrompts().includes(props.row.id);
+function PromptBody(props: { row: () => TimelineRow }) {
+  const folded = () => props.row().collapsible && !expandedPrompts().includes(props.row().id);
   return (
     <View style={{ position: "relative" }}>
-      <MarkdownBody text={folded() ? foldedPrompt(props.row.text) : props.row.text} breaks={true} html={false} />
+      <MarkdownBody text={folded() ? foldedPrompt(props.row().text) : props.row().text} breaks={true} html={false} />
       <If when={folded()}>
         <View
           style={{
@@ -2720,12 +2722,12 @@ function PromptBody(props: { row: TimelineRow }) {
 
 /** T3 Code's `Show full message` / `Show less`: a ghost-muted `xs` button, 24pt
  * tall, pulled 4pt left of the row's right edge. */
-function PromptFoldToggle(props: { row: TimelineRow }) {
-  const open = () => expandedPrompts().includes(props.row.id);
+function PromptFoldToggle(props: { row: () => TimelineRow }) {
+  const open = () => expandedPrompts().includes(props.row().id);
   return (
     <View
-      testID={`turn-fold-${props.row.id}`}
-      onPress={() => togglePromptFold(props.row.id)}
+      testID={`turn-fold-${props.row().id}`}
+      onPress={() => togglePromptFold(props.row().id)}
       accessibilityLabel={open() ? "Show less" : "Show full message"}
       hoverStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
       style={{
@@ -2745,18 +2747,18 @@ function PromptFoldToggle(props: { row: TimelineRow }) {
 /** What a turn offers: when it was sent, and its text on the clipboard. T3 Code
  * adds `Edit from here` and a prompt link; nexo has no checkpoints to rewind to and
  * no host to link a prompt to, so neither is faked. */
-function TurnActions(props: { row: TimelineRow }) {
+function TurnActions(props: { row: () => TimelineRow }) {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-      <If when={props.row.at !== null}>
+      <If when={props.row().at}>{(at) => (
         <Text
-          testID={`turn-time-${props.row.id}`}
-          tooltip={formatPromptTimestampTooltip(props.row.at)}
+          testID={`turn-time-${props.row().id}`}
+          tooltip={formatPromptTimestampTooltip(at())}
           style={{ color: "#a3a3a3", fontSize: 12, fontVariant: ["tabular-nums"] }}
         >
-          {formatPromptTime(props.row.at, transcriptDay())}
+          {formatPromptTime(at(), transcriptDay())}
         </Text>
-      </If>
+      )}</If>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
         <CopyPromptButton row={props.row} />
       </View>
@@ -2766,12 +2768,12 @@ function TurnActions(props: { row: TimelineRow }) {
 
 /** T3 Code's `MessageCopyButton`: a 24pt ghost button whose icon turns to a check
  * while the copy is acknowledged. */
-function CopyPromptButton(props: { row: TimelineRow }) {
-  const copied = () => copiedRow() === props.row.id;
+function CopyPromptButton(props: { row: () => TimelineRow }) {
+  const copied = () => copiedRow() === props.row().id;
   return (
     <View
-      testID={`turn-copy-${props.row.id}`}
-      onPress={() => copyPrompt(props.row.id, props.row.text)}
+      testID={`turn-copy-${props.row().id}`}
+      onPress={() => copyPrompt(props.row().id, props.row().text)}
       accessibilityLabel="Copy message"
       tooltip={copied() ? "Copied" : "Copy message"}
       hoverStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
@@ -2800,10 +2802,16 @@ function TimelineCell(props: { item: () => TranscriptItem }) {
   return (
     <Each of={[props.item()]} key={(row) => row.id}>
       {(row) => {
+        /* What a key never turns into — a group, a fold, a user or a reply — is
+         * read once here to choose the row's shape. Everything that grows while
+         * the reply streams is handed over as `row` itself, so the row keeps its
+         * key and reads the latest item where it draws. */
         const item = row();
-        if (item.kind === "process") return <StepProcessGroup row={item} />;
-        if (item.kind === "turnFold") return <TurnFoldRowView row={item} />;
-        return item.role === "user" ? <UserTurn row={item} /> : <AssistantTurn row={item} />;
+        if (item.kind === "process") return <StepProcessGroup row={() => row() as ProcessRow} />;
+        if (item.kind === "turnFold") return <TurnFoldRowView row={() => row() as TurnFoldRow} />;
+        return item.role === "user"
+          ? <UserTurn row={() => row() as TimelineRow} />
+          : <AssistantTurn row={() => row() as TimelineRow} />;
       }}
     </Each>
   );
@@ -2854,13 +2862,13 @@ function WorkingRow() {
  * advances a paragraph at a time and is clipped by a fade at the right edge;
  * once settled it is the block's first line, ellipsized. The glyph swaps to a
  * chevron under the pointer, and the whole line shimmers while it runs. */
-function ThinkRow(props: { row: ThoughtRow; running: boolean }) {
-  const row = props.row;
+function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
+  const row = () => props.row();
   const running = () => props.running;
-  const open = () => expandedThoughts().includes(row.id);
-  const text = computed(() => reasoningText(row.text));
+  const open = () => expandedThoughts().includes(row().id);
+  const text = computed(() => reasoningText(row().text));
   /* A block that is only a signature envelope — or nothing — draws no row. */
-  const hidden = computed(() => text() !== row.text && text().trim() === "");
+  const hidden = computed(() => text() !== row().text && text().trim() === "");
   const summary = computed(() => {
     const line = running() ? latestCompletedParagraphFirstLine(text()) : firstLine(text());
     return line.replaceAll("**", "");
@@ -2935,9 +2943,9 @@ function ThinkRow(props: { row: ThoughtRow; running: boolean }) {
   return (
     <If when={!hidden()}>
       <View
-        testID={running() ? "thinking-row" : `think-row-${row.id}`}
+        testID={running() ? "thinking-row" : `think-row-${row().id}`}
         accessibilityLabel="Think"
-        onPress={() => toggleOpen(expandedThoughts, (ids) => expandedThoughts.set(ids), row.id)}
+        onPress={() => toggleOpen(expandedThoughts, (ids) => expandedThoughts.set(ids), row().id)}
         onMouseEnter={() => hover.set(true)}
         onMouseLeave={() => {
           if (hover()) hover.set(false);
@@ -2966,12 +2974,12 @@ function ThinkRow(props: { row: ThoughtRow; running: boolean }) {
           />
           <If when={running()}>
             <ThinkSweep
-              base={() => line(label(), THINK_DOT_COLOR, `think-summary-${row.id}`)}
+              base={() => line(label(), THINK_DOT_COLOR, `think-summary-${row().id}`)}
               copy={() => line(DSH_SHIMMER, DSH_SHIMMER, undefined)}
             />
           </If>
           <If when={!running()}>
-            <View style={{ flex: 1, minWidth: 0 }}>{line(label(), THINK_DOT_COLOR, `think-summary-${row.id}`)}</View>
+            <View style={{ flex: 1, minWidth: 0 }}>{line(label(), THINK_DOT_COLOR, `think-summary-${row().id}`)}</View>
           </If>
         </View>
         {/* DSH's expanded body: the whole thought in the secondary tier,
@@ -2979,7 +2987,7 @@ function ThinkRow(props: { row: ThoughtRow; running: boolean }) {
         <If when={open()}>
           <View style={{ paddingLeft: THINK_BODY_INDENT, paddingTop: 4, paddingBottom: 4, minWidth: 0 }}>
             <Text
-              testID={`think-details-${row.id}`}
+              testID={`think-details-${row().id}`}
               style={{ color: MESSAGE_FOREGROUND, fontSize: THINK_BODY_FONT_SIZE, lineHeight: THINK_BODY_LINE_HEIGHT }}
             >
               {text()}
@@ -3102,19 +3110,21 @@ function DisclosureLeading(props: {
  * itself, faded at whichever edge content runs past, and rides to its end as
  * calls land while the turn runs. The running group is always open; a closed
  * one opens on click and stays as left. */
-function StepProcessGroup(props: { row: ProcessRow }) {
-  const row = props.row;
+function StepProcessGroup(props: { row: () => ProcessRow }) {
+  /* The group grows while its turn runs — members land, the title follows — so
+   * everything is read from `row()` where it is drawn. */
+  const row = () => props.row();
   let bodyRef: ScrollRef | null = null;
-  const open = () => row.running || expandedProcessGroups().includes(row.id);
+  const open = () => row().running || expandedProcessGroups().includes(row().id);
   const hover = signal(false);
   const color = computed(() => (hover() ? DSH_SECONDARY : DSH_TERTIARY));
   const activity = computed<ProcessActivity | "thinking">(
-    () => (row.running ? row.activity : row.counts[0]?.kind ?? "thinking"),
+    () => (row().running ? row().activity : row().counts[0]?.kind ?? "thinking"),
   );
   const title = computed(() => {
-    if (!row.running) return processTitle(row.counts);
-    const label = LIVE_TITLES[row.activity];
-    return row.detail === "" ? label : `${label} · ${row.detail}`;
+    if (!row().running) return processTitle(row().counts);
+    const label = LIVE_TITLES[row().activity];
+    return row().detail === "" ? label : `${label} · ${row().detail}`;
   });
   /* The body's fades follow its scroll, as DSH's `useProcessScroll` does: a fade
    * only where content runs past the edge. The bottom stop is measured because a
@@ -3160,7 +3170,7 @@ function StepProcessGroup(props: { row: ProcessRow }) {
         flexDirection: "column",
         /* DSH's flow gaps: a running group sits 4pt under the prompt, a closed
          * one 16pt under its turn's fold row. */
-        marginTop: row.running ? 4 : TURN_FOLD_GAP,
+        marginTop: row().running ? 4 : TURN_FOLD_GAP,
         marginBottom: GROUP_BODY_GAP,
       }}
       onMouseEnter={() => hover.set(true)}
@@ -3169,13 +3179,13 @@ function StepProcessGroup(props: { row: ProcessRow }) {
       }}
     >
       <View
-        testID={`process-group-${row.id}`}
+        testID={`process-group-${row().id}`}
         accessibilityLabel={title()}
         onPress={() => {
           /* The running group never folds: DSH's `alwaysOpen` — a turn still
            * under way has nothing to hide. */
-          if (row.running) return;
-          toggleOpen(expandedProcessGroups, (ids) => expandedProcessGroups.set(ids), row.id);
+          if (row().running) return;
+          toggleOpen(expandedProcessGroups, (ids) => expandedProcessGroups.set(ids), row().id);
         }}
         style={{
           width: "100%",
@@ -3193,17 +3203,17 @@ function StepProcessGroup(props: { row: ProcessRow }) {
           hover={hover}
           color={color()}
         />
-        <If when={row.running}>
+        <If when={row().running}>
           <ThinkSweep
-            base={() => titleLine(color(), `process-title-${row.id}`)}
+            base={() => titleLine(color(), `process-title-${row().id}`)}
             copy={() => titleLine(DSH_SHIMMER, undefined)}
           />
         </If>
-        <If when={!row.running}>{titleLine(color(), `process-title-${row.id}`)}</If>
+        <If when={!row().running}>{titleLine(color(), `process-title-${row().id}`)}</If>
       </View>
       <If when={open()}>
         <Scroll
-          testID={`process-body-${row.id}`}
+          testID={`process-body-${row().id}`}
           ref={(node) => {
             bodyRef = node;
           }}
@@ -3219,13 +3229,13 @@ function StepProcessGroup(props: { row: ProcessRow }) {
             canDown.set(event.offset.y < event.contentSize.height - event.size.height - 1);
           }}
         >
-          <Each of={row.items} key={(item) => item.id}>
+          <Each of={row().items} key={(item) => item.id}>
             {(item) => (
               /* A running body rides to its end as members land, the way DSH's
                * `useProcessScroll` keeps the live tail in sight. */
               <View
                 onLayout={() => {
-                  if (row.running) bodyRef?.scrollToEnd();
+                  if (row().running) bodyRef?.scrollToEnd();
                 }}
               >
                 <GroupItem item={item} />
@@ -3246,12 +3256,12 @@ function GroupItem(props: { item: () => ThoughtRow | CallRow }) {
     <>
       <If when={isThought()}>
         <ThinkRow
-          row={props.item() as ThoughtRow}
+          row={() => props.item() as ThoughtRow}
           running={runningThoughtId() === props.item().id}
         />
       </If>
       <If when={!isThought()}>
-        <ToolRowView call={props.item() as CallRow} />
+        <ToolRowView call={() => props.item() as CallRow} />
       </If>
     </>
   );
@@ -3260,25 +3270,27 @@ function GroupItem(props: { item: () => ThoughtRow | CallRow }) {
 /** The fold a closed turn puts above its groups — DeepSeek Harness's
  * `TurnProcessNodeView`: "Completed in 12s" over a hairline, 16pt of air above,
  * the duration in the code face, the chevron turning as it opens. */
-function TurnFoldRowView(props: { row: TurnFoldRow }) {
-  const row = props.row;
+function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
+  const row = () => props.row();
   /* The newest closed turn's fold starts open and a click closes it; the older
    * ones start closed and a click opens them. */
   const open = () =>
-    row.openByDefault
-      ? !collapsedTurnFolds().includes(row.id)
-      : expandedTurnFolds().includes(row.id);
+    row().openByDefault
+      ? !collapsedTurnFolds().includes(row().id)
+      : expandedTurnFolds().includes(row().id);
   const hover = signal(false);
   const color = computed(() => (hover() ? DSH_SECONDARY : DSH_TERTIARY));
+  const completed = () => {
+    const duration = row().durationMs;
+    return duration === null ? "Completed" : `Completed in ${formatRunDuration(duration)}`;
+  };
   return (
     <View
-      testID={`turn-fold-${row.turnId}`}
-      accessibilityLabel={
-        row.durationMs === null ? "Completed" : `Completed in ${formatRunDuration(row.durationMs)}`
-      }
+      testID={`turn-fold-${row().turnId}`}
+      accessibilityLabel={completed()}
       onPress={() => {
-        const list = row.openByDefault ? collapsedTurnFolds : expandedTurnFolds;
-        toggleOpen(list, (ids) => list.set(ids), row.id);
+        const list = row().openByDefault ? collapsedTurnFolds : expandedTurnFolds;
+        toggleOpen(list, (ids) => list.set(ids), row().id);
       }}
       onMouseEnter={() => hover.set(true)}
       onMouseLeave={() => {
@@ -3305,9 +3317,9 @@ function TurnFoldRowView(props: { row: TurnFoldRow }) {
           transitionDuration: ROW_COLOR_MS,
         }}
       >
-        {row.durationMs === null ? "Completed" : "Completed in "}
+        {row().durationMs === null ? "Completed" : "Completed in "}
       </Text>
-      <If when={row.durationMs !== null}>
+      <If when={row().durationMs}>{(duration) => (
         <Text
           style={{
             color: color(),
@@ -3318,9 +3330,9 @@ function TurnFoldRowView(props: { row: TurnFoldRow }) {
             flexShrink: 0,
           }}
         >
-          {formatRunDuration(row.durationMs!)}
+          {formatRunDuration(duration())}
         </Text>
-      </If>
+      )}</If>
       <Image
         src={dshChevronIcon}
         style={{
@@ -3344,15 +3356,16 @@ function TurnFoldRowView(props: { row: TurnFoldRow }) {
  * the tool printed takes the summary slot. The `+N -M` of an edit waits at the
  * line's end, coloured only once the row is open or under the pointer. A click
  * opens the call's card. */
-function ToolRowView(props: { call: CallRow }) {
-  const call = props.call;
-  const open = () => expandedCalls().includes(call.id);
+function ToolRowView(props: { call: () => CallRow }) {
+  const call = () => props.call();
+  const open = () => expandedCalls().includes(call().id);
   const hover = signal(false);
   const color = computed(() => (hover() ? DSH_SECONDARY : DSH_TERTIARY));
-  const summary = computed(() =>
-    call.failed && call.output !== undefined ? firstLine(call.output) : call.label,
-  );
-  const diff = call.diff;
+  const summary = computed(() => {
+    const output = call().output;
+    return call().failed && output !== undefined ? firstLine(output) : call().label;
+  });
+  const diff = call().diff;
   const statColor = () => (open() || hover() ? undefined : color());
 
   /* DSH's `DisclosureRow` shimmers the whole header — title, dot, and summary
@@ -3370,7 +3383,7 @@ function ToolRowView(props: { call: CallRow }) {
           transitionDuration: ROW_COLOR_MS,
         }}
       >
-        {TOOL_TITLES[call.variant]}
+        {TOOL_TITLES[call().variant]}
       </Text>
       <If when={summary() !== ""}>
         <View
@@ -3387,7 +3400,7 @@ function ToolRowView(props: { call: CallRow }) {
         <Text
           testID={testId}
           style={{
-            color: call.failed ? ERROR : color(),
+            color: call().failed ? ERROR : color(),
             fontSize: THINK_FONT_SIZE,
             lineHeight: WORK_LINE_HEIGHT,
             flex: 1,
@@ -3411,7 +3424,7 @@ function ToolRowView(props: { call: CallRow }) {
           flexShrink: 0,
         }}
       >
-        {TOOL_TITLES[call.variant]}
+        {TOOL_TITLES[call().variant]}
       </Text>
       <If when={summary() !== ""}>
         <View
@@ -3427,7 +3440,7 @@ function ToolRowView(props: { call: CallRow }) {
         />
         <Text
           style={{
-            color: call.failed ? ERROR : DSH_SHIMMER,
+            color: call().failed ? ERROR : DSH_SHIMMER,
             fontSize: THINK_FONT_SIZE,
             lineHeight: WORK_LINE_HEIGHT,
             flex: 1,
@@ -3444,9 +3457,9 @@ function ToolRowView(props: { call: CallRow }) {
 
   return (
     <View
-      testID={`tool-row-${call.id}`}
-      accessibilityLabel={TOOL_TITLES[call.variant]}
-      onPress={() => toggleOpen(expandedCalls, (ids) => expandedCalls.set(ids), call.id)}
+      testID={`tool-row-${call().id}`}
+      accessibilityLabel={TOOL_TITLES[call().variant]}
+      onPress={() => toggleOpen(expandedCalls, (ids) => expandedCalls.set(ids), call().id)}
       onMouseEnter={() => hover.set(true)}
       onMouseLeave={() => {
         if (hover()) hover.set(false);
@@ -3462,20 +3475,20 @@ function ToolRowView(props: { call: CallRow }) {
         }}
       >
         <DisclosureLeading
-          icon={TOOL_ICONS[call.variant]}
+          icon={TOOL_ICONS[call().variant]}
           glyph={14}
           open={open}
           hover={hover}
           color={color()}
         />
-        <If when={call.running}>
-          <ThinkSweep base={() => headerGroup(`tool-summary-${call.id}`)} copy={headerCopy} />
+        <If when={call().running}>
+          <ThinkSweep base={() => headerGroup(`tool-summary-${call().id}`)} copy={headerCopy} />
         </If>
-        <If when={!call.running}>{headerGroup(`tool-summary-${call.id}`)}</If>
+        <If when={!call().running}>{headerGroup(`tool-summary-${call().id}`)}</If>
         <If when={diff !== undefined && diff.added + diff.removed > 0}>
           <View style={{ flexDirection: "row", marginLeft: 10, flexShrink: 0 }}>
             <Text
-              testID={`tool-diffstat-${call.id}`}
+              testID={`tool-diffstat-${call().id}`}
               style={{
                 color: statColor() ?? SUCCESS,
                 fontFamily: "monospace",
@@ -3511,14 +3524,14 @@ function ToolRowView(props: { call: CallRow }) {
  * the search results, and the plain IN/OUT of any other tool. Pi reports less
  * than DSH's result metadata does, so the read and search cards show what the
  * tool printed, line for line, rather than a parsed structure. */
-function ToolCard(props: { call: CallRow }) {
-  const call = props.call;
-  if (call.variant === "bash" && call.command !== undefined) return <TerminalCard call={call} />;
-  if ((call.variant === "edit" || call.variant === "write") && call.diff !== undefined) {
+function ToolCard(props: { call: () => CallRow }) {
+  const call = () => props.call();
+  if (call().variant === "bash" && call().command !== undefined) return <TerminalCard call={call} />;
+  if ((call().variant === "edit" || call().variant === "write") && call().diff !== undefined) {
     return <DiffCard call={call} />;
   }
-  if (call.variant === "read" && call.path !== undefined) return <ReadCard call={call} />;
-  if (call.variant === "search" && call.pattern !== undefined) return <SearchCard call={call} />;
+  if (call().variant === "read" && call().path !== undefined) return <ReadCard call={call} />;
+  if (call().variant === "search" && call().pattern !== undefined) return <SearchCard call={call} />;
   return <IoCard call={call} />;
 }
 
@@ -3538,11 +3551,11 @@ function cardSurface() {
 
 /** The terminal card: the command over a `$` in the 30pt gutter, a failure
  * pill at its end, and the output scrolling under a hairline, capped at 224pt. */
-function TerminalCard(props: { call: CallRow }) {
-  const call = props.call;
+function TerminalCard(props: { call: () => CallRow }) {
+  const call = () => props.call();
   return (
     <View
-      testID={`tool-card-${call.id}`}
+      testID={`tool-card-${call().id}`}
       style={{
         ...cardSurface(),
         borderWidth: 0.5,
@@ -3585,9 +3598,9 @@ function TerminalCard(props: { call: CallRow }) {
             minWidth: 0,
           }}
         >
-          {call.command}
+          {call().command}
         </Text>
-        <If when={call.failed}>
+        <If when={call().failed}>
           <Text
             style={{
               color: ERROR,
@@ -3606,13 +3619,13 @@ function TerminalCard(props: { call: CallRow }) {
       <Scroll style={{ maxHeight: TERMINAL_OUTPUT_MAX_HEIGHT, padding: 12, paddingLeft: 30 }}>
         <Text
           style={{
-            color: call.output === undefined ? DSH_TERTIARY : CARD_PRIMARY,
+            color: call().output === undefined ? DSH_TERTIARY : CARD_PRIMARY,
             fontFamily: "monospace",
             fontSize: CARD_FONT_SIZE,
             lineHeight: TERMINAL_LINE_HEIGHT,
           }}
         >
-          {call.output ?? "No output"}
+          {call().output ?? "No output"}
         </Text>
       </Scroll>
     </View>
@@ -3622,9 +3635,9 @@ function TerminalCard(props: { call: CallRow }) {
 /** The diff card: the path in the toolbar, then the touched lines — removals
  * and adds tinted and ruled at the left, three lines of context around each
  * hunk — head and tail kept, the middle behind "… N more lines". */
-function DiffCard(props: { call: CallRow }) {
-  const call = props.call;
-  const diff = call.diff!;
+function DiffCard(props: { call: () => CallRow }) {
+  const call = () => props.call();
+  const diff = call().diff!;
   const expanded = signal(false);
   const shown = computed(() => {
     const lines = diff.lines;
@@ -3641,8 +3654,8 @@ function DiffCard(props: { call: CallRow }) {
     };
   });
   return (
-    <View testID={`tool-card-${call.id}`} style={cardSurface()}>
-      <If when={call.path !== undefined}>
+    <View testID={`tool-card-${call().id}`} style={cardSurface()}>
+      <If when={call().path !== undefined}>
         <Text
           style={{
             color: DSH_TERTIARY,
@@ -3656,7 +3669,7 @@ function DiffCard(props: { call: CallRow }) {
             textOverflow: "ellipsis",
           }}
         >
-          {call.path}
+          {call().path}
         </Text>
       </If>
       <Each of={shown().lines}>
@@ -3719,11 +3732,11 @@ function DiffCard(props: { call: CallRow }) {
 
 /** The read card: the path and the window note in the toolbar, then the lines
  * under their own numbers in the gutter, head and tail kept past eight. */
-function ReadCard(props: { call: CallRow }) {
-  const call = props.call;
-  const offset = call.offset ?? 1;
+function ReadCard(props: { call: () => CallRow }) {
+  const call = () => props.call();
+  const offset = call().offset ?? 1;
   const expanded = signal(false);
-  const lines = computed(() => (call.output ?? "").split("\n"));
+  const lines = computed(() => (call().output ?? "").split("\n"));
   const shown = computed(() => {
     const all = lines();
     if (expanded() || all.length <= READ_MAX_LINES) return { lines: all, hidden: 0, gapAt: -1 };
@@ -3743,7 +3756,7 @@ function ReadCard(props: { call: CallRow }) {
    * `--dsl-read-gutter`. A point width stands in for the `ch` unit. */
   const gutterWidth = () => Math.max(3, String(lastNumber()).length) * 7;
   return (
-    <View testID={`tool-card-${call.id}`} style={cardSurface()}>
+    <View testID={`tool-card-${call().id}`} style={cardSurface()}>
       <View style={{ flexDirection: "row", gap: 12, paddingVertical: 8, paddingLeft: 22, paddingRight: 18 }}>
         <Text
           style={{
@@ -3757,7 +3770,7 @@ function ReadCard(props: { call: CallRow }) {
             textOverflow: "ellipsis",
           }}
         >
-          {call.path}
+          {call().path}
         </Text>
         <If when={shown().hidden > 0}>
           <Text
@@ -3830,10 +3843,13 @@ function ReadCard(props: { call: CallRow }) {
 
 /** The search card: the pattern and the count over the banner tint, then the
  * results in the code face, head and tail kept past eight. */
-function SearchCard(props: { call: CallRow }) {
-  const call = props.call;
+function SearchCard(props: { call: () => CallRow }) {
+  const call = () => props.call();
   const expanded = signal(false);
-  const lines = computed(() => (call.output === undefined || call.output === "" ? [] : call.output.split("\n")));
+  const lines = computed(() => {
+    const output = call().output;
+    return output === undefined || output === "" ? [] : output.split("\n");
+  });
   const shown = computed(() => {
     const all = lines();
     if (expanded() || all.length <= SEARCH_MAX_LINES) return { lines: all, hidden: 0 };
@@ -3845,7 +3861,7 @@ function SearchCard(props: { call: CallRow }) {
     };
   });
   return (
-    <View testID={`tool-card-${call.id}`} style={cardSurface()}>
+    <View testID={`tool-card-${call().id}`} style={cardSurface()}>
       <View
         style={{
           flexDirection: "row",
@@ -3866,7 +3882,7 @@ function SearchCard(props: { call: CallRow }) {
             textOverflow: "ellipsis",
           }}
         >
-          {call.pattern} · {lines().length} {lines().length === 1 ? "line" : "lines"}
+          {call().pattern} · {lines().length} {lines().length === 1 ? "line" : "lines"}
         </Text>
       </View>
       <Each of={shown().lines}>
@@ -3905,11 +3921,11 @@ function SearchCard(props: { call: CallRow }) {
 
 /** The generic card: the arguments as IN, what the tool printed as OUT, each in
  * its own scroll, over a hairline — DeepSeek Harness's `ioCard`. */
-function IoCard(props: { call: CallRow }) {
-  const call = props.call;
+function IoCard(props: { call: () => CallRow }) {
+  const call = () => props.call();
   return (
     <View
-      testID={`tool-card-${call.id}`}
+      testID={`tool-card-${call().id}`}
       style={{
         ...cardSurface(),
         borderWidth: 0.5,
@@ -3917,7 +3933,7 @@ function IoCard(props: { call: CallRow }) {
         flexDirection: "column",
       }}
     >
-      <If when={call.input !== ""}>
+      <If when={call().input !== ""}>
         <View style={{ flexDirection: "row", gap: 14, padding: 12, alignItems: "flex-start" }}>
           <Text
             style={{
@@ -3939,7 +3955,7 @@ function IoCard(props: { call: CallRow }) {
                 lineHeight: IO_LINE_HEIGHT,
               }}
             >
-              {call.input}
+              {call().input}
             </Text>
           </Scroll>
         </View>
@@ -3960,13 +3976,13 @@ function IoCard(props: { call: CallRow }) {
         <Scroll style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
           <Text
             style={{
-              color: call.failed ? ERROR : CARD_SECONDARY,
+              color: call().failed ? ERROR : CARD_SECONDARY,
               fontFamily: "monospace",
               fontSize: CARD_FONT_SIZE,
               lineHeight: IO_LINE_HEIGHT,
             }}
           >
-            {call.output ?? (call.running ? "Running…" : "No output")}
+            {call().output ?? (call().running ? "Running…" : "No output")}
           </Text>
         </Scroll>
       </View>
@@ -4054,32 +4070,32 @@ function LiveLabel(props: { label: string; testId: string }) {
 /** An assistant turn: T3 Code's markdown prose on the canvas — no bubble, no width
  * cap, the same 14pt / 22.75pt as a prompt, `px-1 py-0.5` inside the row. A reply
  * still streaming carries no meta line; a finished one shows `(empty response)`. */
-function AssistantTurn(props: { row: TimelineRow }) {
-  const row = props.row;
+function AssistantTurn(props: { row: () => TimelineRow }) {
+  const row = () => props.row();
   return (
     <View
-      style={{ width: "100%", paddingBottom: row.live ? ROW_GAP_NO_META : ROW_GAP }}
-      onMouseEnter={() => hoveredRow.set(row.id)}
+      style={{ width: "100%", paddingBottom: row().live ? ROW_GAP_NO_META : ROW_GAP }}
+      onMouseEnter={() => hoveredRow.set(row().id)}
       onMouseLeave={() => {
-        if (hoveredRow() === row.id) hoveredRow.set(null);
+        if (hoveredRow() === row().id) hoveredRow.set(null);
       }}
     >
       <View style={{ paddingHorizontal: ROW_PADDING_X, paddingVertical: ROW_PADDING_Y }}>
-        {row.text === "" && !row.live ? (
+        {row().text === "" && !row().live ? (
           <Text
-            testID={`assistant-text-${row.id}`}
+            testID={`assistant-text-${row().id}`}
             style={{ color: MESSAGE_FOREGROUND, fontSize: PROMPT_FONT_SIZE, lineHeight: PROMPT_LINE_HEIGHT }}
           >
             (empty response)
           </Text>
         ) : (
           <MarkdownBody
-            text={row.text}
-            testID={`assistant-text-${row.id}`}
-            streaming={row.live}
+            text={row().text}
+            testID={`assistant-text-${row().id}`}
+            streaming={row().live}
           />
         )}
-        <If when={!row.live}>
+        <If when={!row().live}>
           <AssistantMeta row={row} />
         </If>
       </View>
@@ -4090,7 +4106,7 @@ function AssistantTurn(props: { row: TimelineRow }) {
 /** The line under a finished reply: copy, then when it landed. T3 Code keeps it
  * invisible until the pointer is over the row, and it is the row's hover that
  * reveals it, not the line's own. */
-function AssistantMeta(props: { row: TimelineRow }) {
+function AssistantMeta(props: { row: () => TimelineRow }) {
   return (
     <View
       style={{
@@ -4098,21 +4114,21 @@ function AssistantMeta(props: { row: TimelineRow }) {
         alignItems: "center",
         gap: 8,
         marginTop: META_MARGIN_TOP,
-        opacity: hoveredRow() === props.row.id ? 1 : 0,
+        opacity: hoveredRow() === props.row().id ? 1 : 0,
         transitionProperty: "opacity",
         transitionDuration: ACTIONS_REVEAL_MS,
       }}
     >
       <CopyPromptButton row={props.row} />
-      <If when={props.row.at !== null}>
+      <If when={props.row().at}>{(at) => (
         <Text
-          testID={`turn-time-${props.row.id}`}
-          tooltip={formatPromptTimestampTooltip(props.row.at)}
+          testID={`turn-time-${props.row().id}`}
+          tooltip={formatPromptTimestampTooltip(at())}
           style={{ color: MUTED, fontSize: 12, fontVariant: ["tabular-nums"] }}
         >
-          {formatPromptTime(props.row.at, transcriptDay())}
+          {formatPromptTime(at(), transcriptDay())}
         </Text>
-      </If>
+      )}</If>
     </View>
   );
 }

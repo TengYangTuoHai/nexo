@@ -278,14 +278,14 @@ export function MarkdownBody(props: {
   /** HTML in the text reads as markup; T3 Code's user rows turn it off. */
   html?: boolean;
 }) {
-  const streaming = props.streaming ?? false;
-  const html = props.html ?? true;
-  const leading = LEADING_HEADING.test(props.text);
+  /* Everything is read from `props` where it is drawn: a reply that streams into
+   * the same text view grows through these bindings, not through a new element. */
+  const leading = () => LEADING_HEADING.test(props.text);
   return (
     <TextView
       testID={props.testID}
       markdown={props.breaks ? promptMarkdown(props.text) : props.text}
-      options={{ streaming, html }}
+      options={{ streaming: props.streaming ?? false, html: props.html ?? true }}
       styles={MARKDOWN_STYLES}
       classes={MARKDOWN_CLASSES}
       selectable
@@ -295,7 +295,7 @@ export function MarkdownBody(props: {
       style={{
         width: "100%",
         minWidth: 0,
-        marginTop: leading ? -HEADING_MARGIN_TOP : 0,
+        marginTop: leading() ? -HEADING_MARGIN_TOP : 0,
       }}
     />
   );
