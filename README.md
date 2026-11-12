@@ -470,11 +470,14 @@ from the default, as T3 Code does; `mod+shift+a` opens the same selector. While 
 selector is open it owns Left, Right and Return, so a Return there picks a mode rather
 than the model row behind it.
 
-A pick is also kept as the app's preference (`model_preference` in its storage), because
-Pi's model belongs to a session: a new thread would otherwise start on whatever `pi` is
-configured with. A thread with no turn behind it is still a fresh session, so its first
-prompt puts the remembered model on before Pi runs it; a model the Pi in use no longer
-offers is dropped and the prompt goes ahead on Pi's default.
+A pick — the model or the thinking level — is also kept as the app's preference
+(`session_preference` in its storage), because both belong to a session in Pi: a new
+thread would otherwise start on whatever `pi` is configured with. A thread with no turn
+behind it is still a fresh session, so its first prompt puts the remembered model and
+level on before Pi runs it, model first because the levels belong to it; a model the Pi
+in use no longer offers, or a level the chosen model lacks, is dropped and the prompt
+goes ahead without it. A model stored alone by an earlier build is read as the model
+half of the same preference.
 
 ## Workspaces
 

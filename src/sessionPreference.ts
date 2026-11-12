@@ -1,0 +1,107 @@
+/** The session the user picked for themselves last, kept in the app's storage.
+ *
+ * Pi's model and thinking level belong to a session, not to the app: a new
+ * session starts on whatever `pi` is configured with. Remembering the last picks
+ * and putting them on before a new session's first prompt keeps the choices the
+ * user made instead of making them repeat them in every thread. Pi stays the
+ * source of truth for what a session runs with — this is only what a fresh one
+ * starts from.
+ */
+
+import { Storage, signal } from "nsh";
+import type { PiModel } from "./modelCatalog";
+
+export const SESSION_PREFERENCE_STORAGE_KEY = "session_preference";
+/** The key an earlier build stored the model alone under. Read once, then
+ * replaced by the one above on the next pick. */
+export const LEGACY_MODEL_STORAGE_KEY = "model_preference";
+
+type SessionPreference = {
+  model: PiModel | null;
+  thinkingLevel: string | null;
+};
+
+const NONE: SessionPreference = { model: null, thinkingLevel: null };
+const preferred = signal<SessionPreference>(NONE);
+
+/** The model to start a new session with, `null` before one was picked or after
+ * the stored one turned out not to exist in Pi's catalog any more. */
+export function preferredModel(): PiModel | null {
+  return preferred().model;
+}
+
+/** The thinking level to start a new session with, `null` before one was picked. */
+export function preferredThinkingLevel(): string | null {
+  return preferred().thinkingLevel;
+}
+
+function modelFrom(raw: unknown): PiModel | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const model = raw as { provider?: unknown; id?: unknown; name?: unknown };
+  if (typeof model.provider !== "string" || typeof model.id !== "string") return null;
+  return {
+    provider: model.provider,
+    id: model.id,
+    name: typeof model.name === "string" && model.name !== "" ? model.name : model.id,
+  };
+}
+
+/** The preference a previous window kept, once per launch. A read that fails, or
+ * holds something that is not a model or a level word, leaves that half empty:
+ * the next session simply starts on Pi's own default for it. */
+export async function readStoredPreference(): Promise<void> {
+  let next: SessionPreference = NONE;
+  try {
+    const raw = await Storage.getItem(SESSION_PREFERENCE_STORAGE_KEY);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw) as { model?: unknown; thinkingLevel?: unknown };
+      next = {
+        model: modelFrom(parsed.model),
+        thinkingLevel: typeof parsed.thinkingLevel === "string" ? parsed.thinkingLevel : null,
+      };
+    } else {
+      /* A model stored alone by an earlier build is still the user's choice. */
+      const legacy = await Storage.getItem(LEGACY_MODEL_STORAGE_KEY);
+      if (legacy !== null) next = { model: modelFrom(JSON.parse(legacy)), thinkingLevel: null };
+    }
+  } catch {
+    /* Stored text that is not JSON reads as no preference. */
+  }
+  preferred.set(next);
+}
+
+function store(next: SessionPreference): void {
+  preferred.set(next);
+  const written =
+    next.model === null && next.thinkingLevel === null
+      ? Storage.removeItem(SESSION_PREFERENCE_STORAGE_KEY)
+      : Storage.setItem(SESSION_PREFERENCE_STORAGE_KEY, JSON.stringify(next));
+  void written
+    .then(() => Storage.removeItem(LEGACY_MODEL_STORAGE_KEY))
+    .catch(() => {
+      /* Losing a preference is not worth a message: the next session starts on
+       * Pi's default and the next pick is remembered again. */
+    });
+}
+
+/** Keeps the model the user just picked for the sessions that follow. */
+export function rememberModel(model: PiModel): void {
+  store({ ...preferred(), model });
+}
+
+/** Keeps the thinking level the user just picked for the sessions that follow. */
+export function rememberThinkingLevel(level: string): void {
+  store({ ...preferred(), thinkingLevel: level });
+}
+
+/** Drops a model Pi would not accept, so the next session is not held up by one
+ * this Pi no longer has. */
+export function forgetModel(): void {
+  store({ ...preferred(), model: null });
+}
+
+/** Drops a level the session's model would not accept, as the level belongs to
+ * the model rather than to the app. */
+export function forgetThinkingLevel(): void {
+  store({ ...preferred(), thinkingLevel: null });
+}

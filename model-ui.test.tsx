@@ -194,7 +194,7 @@ test(
 );
 
 test(
-  "a new thread starts on the model the last pick left behind",
+  "a new thread starts on the model and level the last picks left behind",
   async () => {
   const app = await launchWithThread();
   await app.press("id:model-control");
@@ -202,21 +202,37 @@ test(
   await app.waitFor("text:Thinking");
   await app.wait(400);
   const current = app.texts()[app.texts().indexOf("Thinking") + 1];
+  const currentLevel = triggerEffort(app.texts());
   expect(current).toBeTruthy();
+  expect(levelWords).toContain(currentLevel);
   const rows = listed(app.texts());
   const other = rows.find((name) => name !== current);
   expect(other ?? null).not.toBeNull();
 
   await app.keyboard.press(`mod+${rows.indexOf(other!) + 1}`);
+  await app.wait(900);
+  /* The levels belong to the model, so the column only has the new model's once
+   * Pi has answered the switch. */
+  const thinkingAt = app.texts().indexOf("Thinking");
+  const chosenLevel =
+    app.texts().slice(thinkingAt + 1).find((text) => levelWords.includes(text)) ?? null;
+  expect(chosenLevel).not.toBeNull();
+  await app.press(`id:model-picker >> text:${chosenLevel}`);
   await app.wait(700);
+  expect(app.shows(`id:thinking-selected-${levelId(chosenLevel!)}`)).toBe(true);
   await app.keyboard.press("escape");
   await app.wait(250);
   expect(app.texts()).toContain(other!);
-  /* The pick is kept as the preference, not just as this thread's model. */
-  expect(JSON.parse(app.storage().model_preference)).toMatchObject({ name: other });
+  /* Both picks are kept as the preference, not just as this thread's session. */
+  const stored = JSON.parse(app.storage().session_preference) as {
+    model?: { name?: string };
+    thinkingLevel?: string;
+  };
+  expect(stored.model).toMatchObject({ name: other });
+  expect(stored.thinkingLevel).toBe(levelId(chosenLevel!));
 
-  /* A new thread is a new session: Pi would start it on its configured model,
-   * so the first prompt puts the remembered one on before the turn runs. */
+  /* A new thread is a new session: Pi would start it on its configured model and
+   * level, so the first prompt puts the remembered ones on before the turn runs. */
   await app.press("id:sidebar-new-thread");
   await app.wait(600);
   if (app.shows("id:sidebar-new-thread-dialog")) {
@@ -225,10 +241,12 @@ test(
   }
   await app.type("id:composer-input", "Reply with the single word ok.");
   await app.keyboard.press("enter");
-  /* The remembered model is on the session before the turn runs, so the control
-   * names it while the run is still going. */
+  /* Both are on the session before the turn runs, so the control names them while
+   * the run is still going. */
   await app.waitFor(`text:${other}`, { timeout: 60000 });
+  await app.waitFor(`text:${chosenLevel}`, { timeout: 30000 });
   expect(app.texts()).toContain(other!);
+  expect(triggerEffort(app.texts())).toBe(chosenLevel);
   await app.press("id:composer-stop");
   await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 60000 });
 
@@ -239,9 +257,12 @@ test(
   await app.type("id:model-search", current);
   await app.wait(300);
   await app.keyboard.press("enter");
+  await app.wait(1000);
+  await app.press(`id:model-picker >> text:${currentLevel}`);
   await app.wait(700);
   await app.keyboard.press("escape");
   await app.wait(250);
+  expect(triggerModel(app.texts())).toBe(current);
   },
   180_000,
 );

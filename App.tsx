@@ -71,7 +71,15 @@ import {
   setCatalogFetching,
   type PiModel,
 } from "./src/modelCatalog";
-import { forgetModel, preferredModel, readStoredModel, rememberModel } from "./src/modelPreference";
+import {
+  forgetModel,
+  forgetThinkingLevel,
+  preferredModel,
+  preferredThinkingLevel,
+  readStoredPreference,
+  rememberModel,
+  rememberThinkingLevel,
+} from "./src/sessionPreference";
 import { activeThreadId, setActiveThread } from "./src/threads";
 import type {
   ChatMessage,
@@ -322,9 +330,9 @@ void readStoredSidebarWidth().then((stored) => {
   if (stored === null) return;
   sidebarWidth.set(resolveInitialSidebarWidth(stored, windowSize().width));
 });
-/* The model a previous window picked last, read once per launch beside the
- * sidebar's width: a session that starts before it lands uses Pi's default. */
-void readStoredModel();
+/* The model and level a previous window picked last, read once per launch beside
+ * the sidebar's width: a session that starts before it lands uses Pi's defaults. */
+void readStoredPreference();
 /** T3 Code's thread details panel, opened from the header's panel controls. */
 const detailsOpen = signal(false);
 /** A title edit belongs to one row and surface; sidebar edits never change the route. */
@@ -988,6 +996,11 @@ function pickThinkingLevel(level: string) {
   if (id === null || daemon === null) return;
   void daemon
     .setThinkingLevel(id, level)
+    .then(() => {
+      /* The level is the user's choice for the sessions that follow too, not
+       * only this thread's. */
+      rememberThinkingLevel(level);
+    })
     .then(() => daemon.refreshState(id))
     .catch((error: unknown) => reportFailure("pi.setThinkingLevel", error));
 }
@@ -1449,19 +1462,38 @@ async function createAndSend(prompt: string): Promise<void> {
   }
 }
 
-/** Puts the model the user picked last on a session that has not run a turn yet.
+/** Puts the model and thinking level the user picked last on a session that has
+ * not run a turn yet.
  *
- * Pi starts every session on its configured model, so without this the choice a
- * thread made would be forgotten by the next one. The write is best-effort: a
- * model this Pi no longer offers is dropped and the prompt goes ahead on Pi's
- * own default rather than failing. */
-async function applyPreferredModel(daemon: DaemonCommands, threadId: string): Promise<void> {
-  const preferred = preferredModel();
-  if (preferred === null) return;
-  try {
-    await daemon.setModel(threadId, preferred.provider, preferred.id);
-  } catch {
-    forgetModel();
+ * Pi starts every session on what it is configured with, so without this the
+ * choices a thread made would be forgotten by the next one. The write is
+ * best-effort: a model this Pi no longer offers, or a level the chosen model does
+ * not have, is dropped and the prompt goes ahead without it rather than failing.
+ * The model goes first, because the levels belong to the model. */
+async function applyPreferredSession(daemon: DaemonCommands, threadId: string): Promise<void> {
+  let applied = false;
+  const model = preferredModel();
+  if (model !== null) {
+    try {
+      await daemon.setModel(threadId, model.provider, model.id);
+      applied = true;
+    } catch {
+      forgetModel();
+    }
+  }
+  const level = preferredThinkingLevel();
+  if (level !== null) {
+    try {
+      await daemon.setThinkingLevel(threadId, level);
+      applied = true;
+    } catch {
+      forgetThinkingLevel();
+    }
+  }
+  /* The shell names what Pi reports, so the control only shows the level once Pi
+   * has answered with it: the set commands promise success, not the state. */
+  if (applied) {
+    await daemon.refreshState(threadId).catch(() => undefined);
   }
 }
 
@@ -1481,7 +1513,7 @@ async function sendTo(daemon: DaemonCommands, threadId: string, prompt: string):
   /* A thread with no turn behind it is a session Pi has not written to yet, so
    * this is the moment the remembered model can still decide what it runs with. */
   if (projectedMessages(threadId).length === 0 && projectedStreaming(threadId) === null) {
-    await applyPreferredModel(daemon, threadId);
+    await applyPreferredSession(daemon, threadId);
   }
   const answer = await daemon.send(threadId, prompt);
   if (activeThreadId() === threadId && commands === daemon) transcriptList?.scrollToEnd({ animated: false });
