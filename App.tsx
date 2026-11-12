@@ -1,6 +1,6 @@
 import { cleanup, Clipboard, computed, createAnimatedValue, Easing, effect, Image, keymap, LayoutAnimation, List, mount, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
-import { Dialog, Input } from "nsh/base";
+import { Dialog, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { isAvailable, Menu, titleBar, Window } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap, ProjectFolders } from "nexo/native";
@@ -32,6 +32,13 @@ import {
 } from "./src/daemonProjection";
 import { newThreadProject, nextThreadAfterClose, selectProjectScope, sidebarThreads } from "./src/sidebar";
 import { sidebarThreadMenu } from "./src/sidebarThreadMenu";
+import {
+  readStoredSidebarWidth,
+  resolveInitialSidebarWidth,
+  resolveSidebarMaximumWidth,
+  resolveSidebarMinimumWidth,
+  storeSidebarWidth,
+} from "./src/sidebarWidth";
 import type { SidebarThreadAction } from "./src/sidebarThreadMenu";
 import { SidebarThreadRename } from "./src/sidebarThreadRename";
 import { AddProjectDialog } from "./src/addProjectDialog";
@@ -279,6 +286,27 @@ const settingsOpen = signal(false);
 let settingsControl: ViewRef | null = null;
 let transcriptList: ListRef | null = null;
 const sidebarOpen = signal(true);
+/** The width the user drags the sidebar to, and the widest this window can give it:
+ * T3 Code's `sidebarWidth` and `resolveThreadSidebarMaximumWidth`, read again as the
+ * window is resized. The panel keeps wanting this width while a narrow window makes
+ * it shrink, and takes it back when there is room — T3 Code's clamped CSS variable
+ * does the same. */
+const sidebarWidth = signal(resolveInitialSidebarWidth(null, windowSize().width));
+/** T3 Code's `brandWidth`: what the sidebar's brand row needs to stay whole, read
+ * off the probe the root draws. Zero until the first layout. */
+const sidebarBrandWidth = signal(0);
+/** T3 Code's `sidebarMinimumWidth` and `sidebarMaximumWidth`: the floor is 13rem or
+ * the brand row, whichever is wider, and the ceiling is what the window leaves the
+ * chat lane over that floor. */
+const sidebarMinWidth = computed(() => resolveSidebarMinimumWidth(sidebarBrandWidth()));
+const sidebarMaxWidth = computed(() => resolveSidebarMaximumWidth(windowSize().width, sidebarMinWidth()));
+/* The width a previous window left behind, once per launch: reading it is a step
+ * off the render path, and a window that opens before it lands only ever starts at
+ * the default. */
+void readStoredSidebarWidth().then((stored) => {
+  if (stored === null) return;
+  sidebarWidth.set(resolveInitialSidebarWidth(stored, windowSize().width));
+});
 /** T3 Code's thread details panel, opened from the header's panel controls. */
 const detailsOpen = signal(false);
 /** A title edit belongs to one row and surface; sidebar edits never change the route. */
@@ -1792,10 +1820,30 @@ function App() {
 
   return (
     <View class="flex-1 flex-row bg-[#030303] text-[#ededed]" style={{ backgroundColor: "#030303" }}>
-      <View style={{ width: sidebarOpen() ? 350 : 0, flexShrink: 0, overflow: "hidden" }}>
-        <Sidebar />
-      </View>
-      <View class="flex-1 min-w-0 flex-col" style={{ flex: 1, minWidth: 0, backgroundColor: "#030303" }}>
+      {/* The sidebar and the chat lane, with the drag between them. nsh's
+       * `ResizablePanelGroup` is T3 Code's resizable sidebar: a band over the
+       * boundary, invisible until the pointer is on it, and the drag itself run in
+       * the core — the boundary moves every frame with no round trip to JS, and only
+       * the width the drag ended at comes back, to be kept and persisted. */}
+      <ResizablePanelGroup
+        axis="horizontal"
+        handleClass="w-[2px] bg-transparent group-hover:bg-[#343438] group-active:bg-[#5c5c62]"
+        handleAccessibilityLabel="Resize sidebar"
+      >
+        <ResizablePanel
+          testID="sidebar-panel"
+          size={sidebarWidth()}
+          minSize={sidebarMinWidth()}
+          maxSize={sidebarMaxWidth()}
+          visible={sidebarOpen()}
+          onResize={(event) => {
+            sidebarWidth.set(event.size);
+            storeSidebarWidth(event.size);
+          }}
+        >
+          <Sidebar />
+        </ResizablePanel>
+        <ResizablePanel class="flex-col" style={{ backgroundColor: "#030303" }}>
         <TopBar />
         <View
           class="flex-1 min-h-0 items-center justify-center px-6"
@@ -1879,7 +1927,8 @@ function App() {
             <Text style={{ color: "#f0b0a8", fontSize: 13 }}>{connectionError()}</Text>
           </View>
         </If>
-      </View>
+        </ResizablePanel>
+      </ResizablePanelGroup>
       <If when={sidebarPanel() === "add"}>
         <AddProjectDialog
           busy={() => projectActionBusy()}
@@ -1941,6 +1990,36 @@ function App() {
   );
 }
 
+/** The sidebar's brand row: the toggle, the mark and its name, and the history
+ * buttons. T3 Code measures this row to set the sidebar's floor
+ * (`SidebarBrandWidthProbe` → `resolveThreadSidebarMinimumWidth`); nexo measures the
+ * one row it has, by letting it take its content's width inside the bar and reading
+ * that back, so nothing is drawn twice and no control gets a second copy. */
+function SidebarBrand() {
+  return (
+    <View
+      class="flex-row items-center gap-4"
+      style={{
+        alignSelf: "flex-start",
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 13,
+        paddingLeft: titleBar().left + 8,
+        paddingRight: 20,
+      }}
+      onLayout={(event) => sidebarBrandWidth.set(event.bounds.size.width)}
+    >
+      <IconButton src={sidebarIcon} label="Hide sidebar" onPress={toggleSidebar} />
+      <View class="flex-row items-center gap-2" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Image src={nexoIcon} style={{ width: 22, height: 22 }} />
+        <Text style={{ color: "#eeeeef", fontSize: 16, fontWeight: "600" }}>Nexo</Text>
+      </View>
+      <IconButton src={arrowLeftIcon} label="Back" onPress={() => {}} />
+      <IconButton src={arrowRightIcon} label="Forward" onPress={() => {}} />
+    </View>
+  );
+}
+
 function Sidebar() {
   const shells = computed(allShells);
   const view = computed(() => sidebarThreads(shells(), projects(), projectScope(), search(), now()));
@@ -1959,26 +2038,9 @@ function Sidebar() {
     working().length > 0 || settled().listed.length > 0 || archived().listed.length > 0;
 
   return (
-    <View class="shrink-0 flex-col border-r border-[#1c1c1e] bg-black" style={{ width: 350, flexGrow: 1, flexShrink: 0, borderRightWidth: 1, borderRightColor: "#1c1c1e", backgroundColor: "#050505" }}>
-      <View
-        desktop={{ windowDrag: true }}
-        class="flex-row items-center gap-4"
-        style={{
-          height: barHeight(),
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 13,
-          paddingLeft: titleBar().left + 8,
-          paddingRight: 20,
-        }}
-      >
-        <IconButton src={sidebarIcon} label="Hide sidebar" onPress={toggleSidebar} />
-        <View class="flex-row items-center gap-2" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Image src={nexoIcon} style={{ width: 22, height: 22 }} />
-          <Text style={{ color: "#eeeeef", fontSize: 16, fontWeight: "600" }}>Nexo</Text>
-        </View>
-        <IconButton src={arrowLeftIcon} label="Back" onPress={() => {}} />
-        <IconButton src={arrowRightIcon} label="Forward" onPress={() => {}} />
+    <View class="shrink-0 flex-col border-r border-[#1c1c1e] bg-black" style={{ flexGrow: 1, flexShrink: 0, borderRightWidth: 1, borderRightColor: "#1c1c1e", backgroundColor: "#050505" }}>
+      <View desktop={{ windowDrag: true }} style={{ height: barHeight(), justifyContent: "center" }}>
+        <SidebarBrand />
       </View>
       <View class="flex-row items-center gap-2 px-5 pb-4" style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 20, paddingBottom: 16 }}>
         <Image src={searchIcon} style={{ width: 16, height: 16, tintColor: "#8b8b91", flexShrink: 0 }} />

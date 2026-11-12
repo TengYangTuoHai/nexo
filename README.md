@@ -119,6 +119,51 @@ visible message, item count, and the pin/settle fields. Opening a row is a
 that thread's Pi process. A run that was going when the daemon stopped is marked
 `interrupted` at recovery — a run cannot outlive the process that ran it.
 
+## Sidebar width
+
+The boundary between the sidebar and the chat lane is a drag handle. It is nsh's
+`ResizablePanelGroup` (`App.tsx`): one panel per side, the handle a band centred on
+that boundary, and the drag run in the core — the boundary moves every frame with no
+round trip to JS, and only the width the drag ended at comes back to the app, to be
+kept and written to storage. The band draws nothing until the pointer is on it; then
+it paints a 2pt line over the sidebar's hairline, which is T3 Code's `SidebarRail`
+(`after:w-[2px] hover:after:bg-sidebar-border`) doing the same thing. Screen readers
+get the same control for free: the band is `adjustable`, and its increment and
+decrement actions move it 10pt as a drag would.
+
+The widths are T3 Code's `threadSidebarWidth.ts`, in `src/sidebarWidth.ts`:
+
+| | |
+|---|---|
+| default | 256pt (16rem) |
+| floor | 208pt (13rem), raised to the brand row |
+| ceiling | window width − 640pt (40rem), the chat lane's own minimum |
+
+The floor is T3 Code's `resolveThreadSidebarMinimumWidth`: 13rem, or whatever the
+sidebar's brand row needs to stay whole, whichever is wider. Nexo measures that row
+instead of hard-coding a number — the row takes its content's width inside the bar
+and reads it back (`SidebarBrand`'s `onLayout`), which at today's header (an 87pt
+window-control inset and four 32pt controls) comes to 319pt. Making the sidebar
+narrower than that means narrowing the row, not moving the constant.
+
+The width is kept in the app's storage (`sidebar_width`) and read back at startup, so
+the next window opens where the last one left off. A window too narrow for it clamps
+it and takes it back when there is room again, and hiding the sidebar (⌘B) keeps it:
+the panel goes away and returns at the same width, as T3 Code's offcanvas collapse
+does.
+
+Verification:
+
+```sh
+nsh test sidebar-width.test.tsx
+NEXO_STATE_DIR=$(mktemp -d) nsh test sidebar-resize-ui.test.tsx --target macos --display 2
+```
+
+The second drags the real edge in a real window, so it runs against a state directory
+of its own: `NEXO_STATE_DIR` keeps its daemon, its store and its threads out of
+`~/.nexo`, which is where a person's real sessions live. The other `*-ui.test.tsx`
+files that open the app follow the same rule.
+
 ## Sidebar project controls
 
 The three controls beside Search follow T3 Code's `SidebarThreadHeader`,
