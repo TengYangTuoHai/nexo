@@ -6,13 +6,15 @@
  * right-aligned to it, moves to the other side when the window has no room
  * there, and closes on a press outside it. Three columns in T3 Code's
  * proportions: the provider rail, the search and the model list, and the
- * thinking levels of the model the thread runs with.
+ * thinking levels of the model the thread runs with. Under them sits the footer
+ * T3 Code puts there: the permission control, which opens its own selector.
  *
  * The catalog is Pi's and lives in `src/modelCatalog.ts`; which model a thread
- * runs with lives on that thread's shell (`src/threads.ts`). This module draws
- * the two and reports what the user aimed at — it changes nothing itself. It
- * draws both halves of the composer's model control: the open popover here, and
- * the thinking level the control carries while the popover is closed.
+ * runs with lives on that thread's shell (`src/threads.ts`). The permission
+ * mode is this window's until Pi can enforce one (`src/permissions.tsx`). This
+ * module draws them and reports what the user aimed at — it changes nothing
+ * itself. It draws both halves of the composer's model control: the open popover
+ * here, and the thinking level the control carries while the popover is closed.
  */
 
 import { Image, Overlay, Scroll, Text, View, computed, effect, keymap, signal } from "nsh";
@@ -28,8 +30,16 @@ import {
   thinkingLevelLabel,
   type PiModel,
 } from "./modelCatalog";
+import {
+  PermissionsPopover,
+  closePermissionsMenu,
+  permissionMode,
+  permissionOption,
+  permissionsMenu,
+} from "./permissions";
 
 import checkIcon from "../assets/icons/check.svg";
+import chevronDownIcon from "../assets/icons/chevron-down.svg";
 import piMark from "../assets/pi-mark.svg";
 import searchIcon from "../assets/icons/search.svg";
 
@@ -46,6 +56,8 @@ const ROW_HEIGHT = 34;
 const HEADER_HEIGHT = 40;
 /** `max-h-64`: the list scrolls past eight rows rather than growing the popover. */
 const LIST_MAX_HEIGHT = 256;
+/** T3 Code's footer: `py-2` around a `h-7` permissions trigger. */
+const FOOTER_HEIGHT = 44;
 /** `rounded-xl border`, on the popover's own `--popover` sheet. */
 const RADIUS = 12;
 const BORDER = "#29292b";
@@ -147,6 +159,10 @@ export function ModelPicker(props: ModelPickerProps) {
   /* The list is eight rows tall, so a thread's model — or a row the arrows move
    * to — has to be brought into view: opening remembers it by showing it. */
   let listRef: ScrollRef | null = null;
+  /* The footer's permissions trigger, which the selector it opens is placed
+   * against. A signal rather than a plain variable: the selector mounts after
+   * the trigger has been laid out, and it has to read the ref that layout left. */
+  const footerTrigger = signal<ViewRef | null>(null);
   effect(() => {
     const at = index();
     listRef?.scrollTo({ y: at * ROW_HEIGHT, animated: false });
@@ -159,6 +175,9 @@ export function ModelPicker(props: ModelPickerProps) {
    * from aiming at a row the search has filtered out. Escape is left to the
    * app's own binding, which closes a menu before it aborts a run. */
   effect(() => {
+    /* While the footer's permission selector is open it owns Left, Right and
+     * Return: a Return there must pick a mode, not the model row behind it. */
+    if (permissionsMenu() === "picker") return;
     const shown = rows();
     if (shown.length === 0) return;
     const at = index();
@@ -200,67 +219,129 @@ export function ModelPicker(props: ModelPickerProps) {
         overflow: "hidden",
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "stretch" }}>
-        <Rail
-          providers={modelProviders(availableModels())}
-          /* T3 Code marks the rail entry of the highlighted model, falling back
-           * to the model the thread is on: the bar follows the cursor rather
-           * than a filter the user has to remember to clear. */
-          marked={railFilter() ?? rows()[index()]?.provider ?? props.current?.provider ?? null}
-          onPick={(provider) => {
-            /* A rail entry filters the list to that provider; pressing the one
-             * already marked lifts the filter again. */
-            railFilter.set(railFilter() === provider ? null : provider);
-            highlighted.set(0);
-          }}
-        />
-
-        <View style={{ width: LIST_WIDTH }}>
-          <SearchRow />
-          <If when={rows().length === 0}>
-            <View style={{ height: ROW_HEIGHT * 2, alignItems: "center", justifyContent: "center" }}>
-              <Text style={{ color: MUTED_TEXT, fontSize: 14 }}>
-                {catalogFetching() ? "Loading models…" : "No models found"}
-              </Text>
-            </View>
-          </If>
-          <Scroll
-            ref={(node) => {
-              listRef = node;
+      <View>
+        <View style={{ flexDirection: "row", alignItems: "stretch" }}>
+          <Rail
+            providers={modelProviders(availableModels())}
+            /* T3 Code marks the rail entry of the highlighted model, falling back
+             * to the model the thread is on: the bar follows the cursor rather
+             * than a filter the user has to remember to clear. */
+            marked={railFilter() ?? rows()[index()]?.provider ?? props.current?.provider ?? null}
+            onPick={(provider) => {
+              /* A rail entry filters the list to that provider; pressing the one
+               * already marked lifts the filter again. */
+              railFilter.set(railFilter() === provider ? null : provider);
+              highlighted.set(0);
             }}
-            style={{ maxHeight: LIST_MAX_HEIGHT, minHeight: 0 }}
-          >
-            <Each of={rows()} key={(model) => `${model.provider}/${model.id}`}>
-              {(entry, at) => {
-                const model = entry();
-                /* A row keeps its key while the search moves it, so its place —
-                 * and the jump key that place gives it — is read where the row is
-                 * drawn and pressed, not captured when the key first appeared. */
-                return (
-                  <ModelRow
-                    model={model}
-                    selected={isCurrent(model, props.current)}
-                    hot={at() === index()}
-                    jump={at() < 9 ? `⌘${at() + 1}` : null}
-                    onPress={() => {
-                      highlighted.set(at());
-                      props.onPickModel(entry());
-                    }}
-                  />
-                );
+          />
+
+          <View style={{ width: LIST_WIDTH }}>
+            <SearchRow />
+            <If when={rows().length === 0}>
+              <View style={{ height: ROW_HEIGHT * 2, alignItems: "center", justifyContent: "center" }}>
+                <Text style={{ color: MUTED_TEXT, fontSize: 14 }}>
+                  {catalogFetching() ? "Loading models…" : "No models found"}
+                </Text>
+              </View>
+            </If>
+            <Scroll
+              ref={(node) => {
+                listRef = node;
               }}
-            </Each>
-          </Scroll>
+              style={{ maxHeight: LIST_MAX_HEIGHT, minHeight: 0 }}
+            >
+              <Each of={rows()} key={(model) => `${model.provider}/${model.id}`}>
+                {(entry, at) => {
+                  const model = entry();
+                  /* A row keeps its key while the search moves it, so its place —
+                   * and the jump key that place gives it — is read where the row is
+                   * drawn and pressed, not captured when the key first appeared. */
+                  return (
+                    <ModelRow
+                      model={model}
+                      selected={isCurrent(model, props.current)}
+                      hot={at() === index()}
+                      jump={at() < 9 ? `⌘${at() + 1}` : null}
+                      onPress={() => {
+                        highlighted.set(at());
+                        props.onPickModel(entry());
+                      }}
+                    />
+                  );
+                }}
+              </Each>
+            </Scroll>
+          </View>
+
+          <ThinkingColumn
+            levels={availableThinkingLevels()}
+            currentLevel={props.currentLevel}
+            model={props.current}
+            onPickLevel={props.onPickLevel}
+          />
         </View>
 
-        <ThinkingColumn
-          levels={availableThinkingLevels()}
-          currentLevel={props.currentLevel}
-          model={props.current}
-          onPickLevel={props.onPickLevel}
+        <PickerFooter
+          anchor={(node) => {
+            footerTrigger.set(node);
+          }}
         />
+        <If when={permissionsMenu() === "picker"}>
+          <PermissionsPopover
+            anchor={footerTrigger()}
+            onClose={closePermissionsMenu}
+            testID="picker-permissions-menu"
+          />
+        </If>
       </View>
     </Overlay>
+  );
+}
+
+/** T3 Code's `ComposerPickerFooter`, reduced to the one control the picker has to
+ * carry: the permission mode, on the row under the three columns. Its label is
+ * the mode rather than the word "Permissions", which is the tooltip's and the
+ * selector's caption's; the chevron says it opens upward. */
+function PickerFooter(props: { anchor: (node: ViewRef) => void }) {
+  return (
+    <View
+      style={{
+        height: FOOTER_HEIGHT,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "flex-end",
+        paddingHorizontal: 12,
+        borderTopWidth: 1,
+        borderTopColor: BORDER,
+        backgroundColor: MUTED,
+      }}
+    >
+      <View
+        ref={props.anchor}
+        testID="picker-permissions"
+        accessibilityLabel={`Permissions: ${permissionOption(permissionMode()).label}`}
+        onPress={() => permissionsMenu.set(permissionsMenu() === "picker" ? null : "picker")}
+        hoverStyle={{ backgroundColor: HIGHLIGHT }}
+        style={{
+          height: 28,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
+          paddingHorizontal: 8,
+          borderRadius: 6,
+        }}
+      >
+        <Image
+          src={permissionOption(permissionMode()).icon}
+          style={{ width: 14, height: 14, flexShrink: 0, tintColor: TRIGGER_MUTED }}
+        />
+        <Text style={{ color: TRIGGER_MUTED, fontSize: 12 }}>{permissionOption(permissionMode()).label}</Text>
+        <Image
+          src={chevronDownIcon}
+          style={{ width: 12, height: 12, flexShrink: 0, tintColor: MUTED_TEXT, transform: "rotate(180deg)" }}
+        />
+      </View>
+    </View>
   );
 }
 
@@ -328,6 +409,9 @@ function SearchRow() {
       <Image src={searchIcon} style={{ width: 16, height: 16, tintColor: MUTED_TEXT, flexShrink: 0 }} />
       <Input
         testID="model-search"
+        /* The footer selector takes the keys that would edit this field; typing
+         * into a search behind it would filter a list nobody can see. */
+        readonly={permissionsMenu() === "picker"}
         value={query()}
         placeholder="Search models…"
         autoFocus

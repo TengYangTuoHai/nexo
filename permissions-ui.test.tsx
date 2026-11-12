@@ -1,0 +1,167 @@
+import { expect, open, test } from "nsh/test";
+
+/** The access permission control on the macOS host: T3 Code's
+ * `ComposerPermissionsSection` in the model picker's footer and on the
+ * composer's chip, opened by the `composer.mode` shortcut.
+ *
+ * The mode is the window's for now — Pi has no permission setting to enforce —
+ * so this checks the control, not a session's behaviour. It opens the real app
+ * and creates a thread for the picker, so run it against a state directory of
+ * its own and remove that directory afterwards:
+ * `NEXO_STATE_DIR=$(mktemp -d) nsh test permissions-ui.test.tsx --target macos --display 2`. */
+async function launch() {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820, network: "live" });
+  await app.waitFor("id:composer-input");
+  await app.waitFor("id:model-control", { timeout: 15000 });
+  await app.wait(1000);
+  return app;
+}
+
+/** A thread of its own, which the model picker needs to open at all. A workspace
+ * with no project yet asks which one first; Return takes the palette's default. */
+async function launchWithThread() {
+  const app = await launch();
+  await app.press("id:sidebar-new-thread");
+  await app.wait(500);
+  if (app.shows("id:sidebar-new-thread-dialog")) {
+    await app.keyboard.press("enter");
+    await app.wait(800);
+  }
+  await app.wait(500);
+  return app;
+}
+
+/** T3 Code's modes, without `auto`: a provider's own review has no Pi equivalent. */
+const MODES = ["supervised", "autoAcceptEdits", "fullAccess"];
+
+function optionCount(app: Awaited<ReturnType<typeof launch>>): number {
+  return MODES.filter((mode) => app.shows(`id:permission-option-${mode}`)).length;
+}
+
+test("the picker's footer opens the permission selector", async () => {
+  const app = await launchWithThread();
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.waitFor("id:picker-permissions");
+  await app.wait(400);
+
+  /* The footer names the mode the thread runs with, right-aligned under the
+   * three columns, which is where T3 Code puts its permissions trigger. */
+  expect(app.shows("label:Permissions: Full access")).toBe(true);
+  await app.screenshot("shots/perm-1-picker-footer.png");
+
+  await app.press("id:picker-permissions");
+  await app.waitFor("id:picker-permissions-menu");
+  await app.wait(250);
+  expect(optionCount(app)).toBe(3);
+  expect(app.shows("text:Permissions")).toBe(true);
+  expect(app.shows("text:Full access")).toBe(true);
+  expect(app.shows("text:Allow commands and edits without prompts.")).toBe(true);
+  await app.screenshot("shots/perm-2-selector.png");
+
+  /* Hovering previews a mode in the two lines under the row without picking it;
+   * the reserved height keeps the sheet still while the preview changes. */
+  await app.hover("id:permission-option-supervised");
+  await app.wait(250);
+  expect(app.shows("text:Supervised")).toBe(true);
+  expect(app.shows("text:Ask before commands and file changes.")).toBe(true);
+  await app.screenshot("shots/perm-3-preview.png");
+
+  /* A pick closes the selector and leaves the picker open, its footer naming the
+   * new mode. */
+  await app.press("id:permission-option-supervised");
+  await app.wait(250);
+  expect(app.shows("id:picker-permissions-menu")).toBe(false);
+  expect(app.shows("id:model-picker")).toBe(true);
+  expect(app.shows("label:Permissions: Supervised")).toBe(true);
+
+  /* The composer shows the mode's chip only while it differs from the default,
+   * T3 Code's mark for a thread that is not on Full access. */
+  await app.keyboard.press("escape");
+  await app.wait(250);
+  expect(app.shows("id:model-picker")).toBe(false);
+  expect(app.shows("id:permissions-control")).toBe(true);
+  expect(app.shows("label:Permissions: Supervised")).toBe(true);
+  await app.screenshot("shots/perm-4-composer-chip.png");
+
+  /* The chip opens the same selector; picking the default takes it away again. */
+  await app.press("id:permissions-control");
+  await app.waitFor("id:permissions-menu");
+  await app.press("id:permission-option-fullAccess");
+  await app.wait(250);
+  expect(app.shows("id:permissions-control")).toBe(false);
+});
+
+test("the shortcut opens the selector against the composer", async () => {
+  const app = await launch();
+  /* Nothing to open against until a mode differs from the default: the model
+   * control is the anchor, and the selector still opens. */
+  expect(app.shows("id:permissions-control")).toBe(false);
+
+  await app.keyboard.press("mod+shift+a");
+  await app.waitFor("id:permissions-menu");
+  await app.wait(250);
+  expect(optionCount(app)).toBe(3);
+  expect(app.shows("text:Allow commands and edits without prompts.")).toBe(true);
+  await app.screenshot("shots/perm-5-shortcut.png");
+
+  /* Left walks the row from the default and stops at the first mode; Return picks
+   * what the preview names. */
+  await app.keyboard.press("left");
+  await app.keyboard.press("left");
+  await app.wait(200);
+  expect(app.shows("text:Supervised")).toBe(true);
+  await app.keyboard.press("enter");
+  await app.wait(250);
+  expect(app.shows("id:permissions-menu")).toBe(false);
+  expect(app.shows("label:Permissions: Supervised")).toBe(true);
+  await app.screenshot("shots/perm-6-shortcut-picked.png");
+
+  /* The same key closes an open selector before it opens anything else. */
+  await app.keyboard.press("mod+shift+a");
+  await app.waitFor("id:permissions-menu");
+  await app.keyboard.press("mod+shift+a");
+  await app.wait(250);
+  expect(app.shows("id:permissions-menu")).toBe(false);
+});
+
+test("Escape closes the selector before the picker under it", async () => {
+  const app = await launchWithThread();
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.waitFor("id:picker-permissions");
+  await app.press("id:picker-permissions");
+  await app.waitFor("id:picker-permissions-menu");
+
+  /* One Escape leaves the selector, the next the picker: the top overlay is the
+   * one the key closes. */
+  await app.keyboard.press("escape");
+  await app.wait(250);
+  expect(app.shows("id:picker-permissions-menu")).toBe(false);
+  expect(app.shows("id:model-picker")).toBe(true);
+
+  await app.keyboard.press("escape");
+  await app.wait(250);
+  expect(app.shows("id:model-picker")).toBe(false);
+});
+
+test("the keys of the picker's selector pick a mode, not a model", async () => {
+  const app = await launchWithThread();
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.waitFor("id:picker-permissions");
+  await app.press("id:picker-permissions");
+  await app.waitFor("id:picker-permissions-menu");
+
+  /* Left previews the mode beside the default; Return takes it and leaves the
+   * picker open. Without the picker yielding its own Return, this would have
+   * picked the model row under the cursor and closed the popover. */
+  await app.keyboard.press("left");
+  await app.wait(200);
+  expect(app.shows("text:Auto-accept edits")).toBe(true);
+  await app.keyboard.press("enter");
+  await app.wait(250);
+  expect(app.shows("id:picker-permissions-menu")).toBe(false);
+  expect(app.shows("id:model-picker")).toBe(true);
+  expect(app.shows("label:Permissions: Auto-accept edits")).toBe(true);
+});

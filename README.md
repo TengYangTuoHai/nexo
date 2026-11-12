@@ -462,7 +462,13 @@ go away with it, so ⌘2 is a jump key in the popover and nothing outside it. Th
 starts on the thread's own model, scrolled into the list's eight-row window, so opening the
 picker shows the choice the thread already made; the arrows keep the row they move to in
 view, and the column's check and the rail's bar follow what Pi answers while the popover is
-open — a level that was just picked shows as picked.
+open — a level that was just picked shows as picked. The footer under the columns is T3
+Code's `ComposerPickerFooter`: it names the thread's permission mode and opens
+`src/permissions.tsx`'s selector. The mode is the window's for now — Pi exposes no
+permission setting to change — and the composer shows its chip only while the mode differs
+from the default, as T3 Code does; `mod+shift+a` opens the same selector. While the
+selector is open it owns Left, Right and Return, so a Return there picks a mode rather
+than the model row behind it.
 
 A pick is also kept as the app's preference (`model_preference` in its storage), because
 Pi's model belongs to a session: a new thread would otherwise start on whatever `pi` is

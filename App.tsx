@@ -45,6 +45,14 @@ import { AddProjectDialog } from "./src/addProjectDialog";
 import { NewThreadDialog } from "./src/newThreadDialog";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./src/modelPicker";
+import {
+  PermissionsPopover,
+  closePermissionsMenu,
+  defaultPermissionMode,
+  permissionMode,
+  permissionOption,
+  permissionsMenu,
+} from "./src/permissions";
 import { MarkdownBody, promptHasList } from "./src/markdownView";
 import {
   beginSettings,
@@ -167,7 +175,6 @@ import dshChevronIcon from "./assets/icons/dsh-chevron-down.svg";
 import refreshIcon from "./assets/icons/refresh.svg";
 import searchIcon from "./assets/icons/search.svg";
 import settingsIcon from "./assets/icons/settings.svg";
-import shieldOffIcon from "./assets/icons/shield-off.svg";
 import sidebarIcon from "./assets/icons/sidebar.svg";
 import spinnerIcon from "./assets/icons/spinner.svg";
 import squareMenuIcon from "./assets/icons/square-menu.svg";
@@ -275,6 +282,9 @@ let projectFilterControl: ViewRef | null = null;
  * then would re-render the view that carries it. */
 const modelMenuOpen = signal(false);
 let modelControl: ViewRef | null = null;
+/** The composer's permission chip, which its selector is placed against while it
+ * is on screen (T3 Code's `ComposerFooterModeControls`). */
+let permissionControl: ViewRef | null = null;
 /** Whether the pointer is over the model control. T3 Code brightens the trigger's
  * effort word with the trigger itself (`group-hover/model-trigger:text-foreground`),
  * and nsh's native hover style reaches one view, not its children, so the trigger
@@ -432,7 +442,7 @@ async function refreshProjects(daemon: DaemonCommands): Promise<void> {
 /** Opening a picker refreshes project metadata, including folders another window added. */
 function openSidebarPanel(mode: SidebarPicker): void {
   if (projectActionBusy()) return;
-  modelMenuOpen.set(false);
+  closeModelPicker();
   settingsOpen.set(false);
   sidebarPanel.set(null);
   projectActionError.set("");
@@ -861,7 +871,7 @@ function openThread(id: string) {
   connectionError.set("");
   /* A model picker belongs to the thread it was opened against: its thinking
    * levels are that thread's model's, and its anchor is the thread that is leaving. */
-  modelMenuOpen.set(false);
+  closeModelPicker();
   clearThinkingLevels();
   editingQueueRow.set(null);
   queueExpanded.set(false);
@@ -897,7 +907,7 @@ function openThread(id: string) {
  * subprocess on the thread that draws it. */
 function openModelPicker() {
   if (modelMenuOpen()) {
-    modelMenuOpen.set(false);
+    closeModelPicker();
     return;
   }
   const id = activeThreadId();
@@ -906,6 +916,7 @@ function openModelPicker() {
     connectionError.set("There is no thread to pick a model for.");
     return;
   }
+  closePermissionsMenu();
   beginModelPicker(currentShell()?.model ?? null);
   setCatalogFetching(true);
   modelMenuOpen.set(true);
@@ -920,6 +931,31 @@ function openModelPicker() {
     .then(() => daemon.availableThinkingLevels(id))
     .then((answer) => noteThinkingLevels(answer.data))
     .catch((error: unknown) => reportFailure("pi.availableModels", error));
+}
+
+/** Closes the model picker and whatever its footer opened, so a selector cannot
+ * outlive the popover it was placed in. */
+function closeModelPicker(): void {
+  modelMenuOpen.set(false);
+  closePermissionsMenu();
+}
+
+/** T3 Code's `composer.mode`: opens the permission selector, or closes it again.
+ * While the picker is open its footer owns the trigger, so the key opens that
+ * selector rather than a second one against the composer. With the chip gone —
+ * the mode is the default — the selector opens against the model control, which
+ * is what the chip would sit beside. */
+function openPermissionSelector(): void {
+  if (permissionsMenu() !== null) {
+    closePermissionsMenu();
+    return;
+  }
+  if (sidebarPanel() !== null || settingsOpen()) return;
+  if (modelMenuOpen()) {
+    permissionsMenu.set("picker");
+    return;
+  }
+  permissionsMenu.set("composer");
 }
 
 /** Points this thread's session at one of Pi's models. The daemon re-reads the
@@ -971,6 +1007,7 @@ function openSettings() {
     settingsOpen.set(false);
     return;
   }
+  closePermissionsMenu();
   settingsOpen.set(true);
 }
 
@@ -1486,7 +1523,7 @@ function startNewThread(targetProjectId?: string) {
   cancelTitleMenu();
   renaming.set(null);
   connectionError.set("");
-  modelMenuOpen.set(false);
+  closeModelPicker();
   editingQueueRow.set(null);
   queueExpanded.set(false);
   void (async () => {
@@ -1835,8 +1872,12 @@ function App() {
       cancelRename();
       return;
     }
+    if (permissionsMenu() !== null) {
+      closePermissionsMenu();
+      return;
+    }
     if (modelMenuOpen()) {
-      modelMenuOpen.set(false);
+      closeModelPicker();
       return;
     }
     if (settingsOpen()) {
@@ -1866,6 +1907,9 @@ function App() {
     const latest = rows[rows.length - 1];
     if (latest !== undefined) beginQueueEdit(latest);
   }, { when: "always" });
+  /* T3 Code's `composer.mode`: the permission selector's shortcut, taken from the
+   * composer's input the way the send keys are. */
+  keymap.bind("mod+shift+a", openPermissionSelector, { when: "always" });
 
   return (
     <View class="flex-1 flex-row bg-[#030303] text-[#ededed]" style={{ backgroundColor: "#030303" }}>
@@ -2031,7 +2075,13 @@ function App() {
           currentLevel={currentShell()?.thinkingLevel ?? null}
           onPickModel={pickModel}
           onPickLevel={pickThinkingLevel}
-          onClose={() => modelMenuOpen.set(false)}
+          onClose={closeModelPicker}
+        />
+      </If>
+      <If when={permissionsMenu() === "composer"}>
+        <PermissionsPopover
+          anchor={permissionMode() !== defaultPermissionMode ? permissionControl : modelControl}
+          onClose={closePermissionsMenu}
         />
       </If>
       <DeleteThreadDialog />
@@ -4358,7 +4408,7 @@ function Composer() {
         <View class="w-full" style={{ width: "100%", paddingHorizontal: 16, paddingTop: 14, paddingBottom: 8 }}>
           <Input
             testID="composer-input"
-            readonly={projectActionBusy()}
+            readonly={projectActionBusy() || permissionsMenu() === "composer"}
             value={draft()}
             onChange={(event) => {
               draft.set(event.value);
@@ -4424,12 +4474,28 @@ function Composer() {
               icon={<PiMark size={16} />}
               maxWidth={224}
             />
-            <ComposerControl
-              onPress={() => connectionError.set("Pi runs with its own permissions; Nexo cannot change them yet.")}
-              label="Full access"
-              icon={<Image src={shieldOffIcon} style={{ width: 12, height: 12, tintColor: "#a1a1a1" }} />}
-              small
-            />
+            {/* T3 Code shows this chip only while the thread's mode differs from
+             * the default: the presence of the chip is the signal that this thread
+             * is not running Full access. It opens the same selector the picker's
+             * footer does. */}
+            <If when={permissionMode() !== defaultPermissionMode}>
+              <ComposerControl
+                testID="permissions-control"
+                ref={(node) => {
+                  permissionControl = node;
+                }}
+                accessibilityLabel={`Permissions: ${permissionOption(permissionMode()).label}`}
+                onPress={openPermissionSelector}
+                label={permissionOption(permissionMode()).label}
+                icon={
+                  <Image
+                    src={permissionOption(permissionMode()).icon}
+                    style={{ width: 12, height: 12, tintColor: "#a1a1a1" }}
+                  />
+                }
+                small
+              />
+            </If>
           </View>
 
           <If when={showStop()}>
@@ -4970,6 +5036,9 @@ function ComposerControl(props: {
   /** The view, for a popover that is placed against it. */
   ref?: (node: ViewRef) => void;
   testID?: string;
+  /** What the control is called when its own label is not enough: the permissions
+   * chip reads as `Permissions: Supervised`, not just "Supervised". */
+  accessibilityLabel?: string;
 }) {
   const height = 28;
   const hover = props.onHoverChange;
@@ -4977,6 +5046,7 @@ function ComposerControl(props: {
     <View
       ref={props.ref}
       testID={props.testID}
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
       onPress={props.onPress}
       onMouseEnter={hover === undefined ? undefined : () => hover(true)}
       onMouseLeave={hover === undefined ? undefined : () => hover(false)}

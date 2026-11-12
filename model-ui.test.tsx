@@ -41,14 +41,20 @@ const levelWords = LEVEL_IDS.map(thinkingLevelLabel);
 const levelId = (word: string): string => LEVEL_IDS.find((id) => thinkingLevelLabel(id) === word) ?? "";
 
 /** The word the composer's model control carries after the model's name: the
- * text just before the permissions control that sits beside it. */
+ * thinking level, which is read off the trigger itself. The permissions chip used
+ * to sit beside it in every mode; T3 Code shows that chip only when the mode
+ * differs from the default, so the level is found from the end now. */
 function triggerEffort(texts: string[]): string {
-  return texts[texts.indexOf("Full access") - 1];
+  for (let at = texts.length - 1; at >= 0; at -= 1) {
+    if (levelWords.includes(texts[at])) return texts[at];
+  }
+  return "";
 }
 
 /** The model the composer's control names, just before its effort word. */
 function triggerModel(texts: string[]): string {
-  return texts[texts.indexOf("Full access") - 2];
+  const effort = triggerEffort(texts);
+  return effort === "" ? "" : texts[texts.lastIndexOf(effort) - 1];
 }
 
 test("the picker opens against the composer's control", async () => {
