@@ -634,10 +634,18 @@ export function shouldCollapsePrompt(text: string): boolean {
   return visible.length > MAX_COLLAPSED_CHARS || visible.split("\n").length > MAX_COLLAPSED_LINES;
 }
 
-/** The fold's ceiling, T3 Code's `max-h-44`, and the height of the fade that
- * says the text continues (`COLLAPSED_USER_MESSAGE_FADE_HEIGHT_REM`). */
-export const COLLAPSED_BODY_HEIGHT = 176;
+/** The height of the fade that says a folded prompt continues
+ * (`COLLAPSED_USER_MESSAGE_FADE_HEIGHT_REM`). */
 export const COLLAPSED_FADE_HEIGHT = 28;
+
+/** The part of a folded prompt a reader sees before asking for the rest. T3
+ * Code cuts the bubble at `max-h-44` and fades the line the cut falls in; a text
+ * view draws its blocks past a ceiling it is given rather than cutting them, so
+ * the fold cuts the text instead — the first `MAX_COLLAPSED_LINES` lines, which
+ * is the height that ceiling was sized for. */
+export function foldedPrompt(text: string): string {
+  return text.split("\n").slice(0, MAX_COLLAPSED_LINES).join("\n");
+}
 
 /* Each shape is built once: the transcript asks for the same ones for every row,
  * on every commit. A runtime without the locale data still has to show the row. */

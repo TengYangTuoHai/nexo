@@ -38,6 +38,7 @@ import { AddProjectDialog } from "./src/addProjectDialog";
 import { NewThreadDialog } from "./src/newThreadDialog";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
 import { ModelEffort, ModelPicker, beginModelPicker } from "./src/modelPicker";
+import { MarkdownBody, promptHasList } from "./src/markdownView";
 import {
   beginSettings,
   notePiDraft,
@@ -71,10 +72,10 @@ import {
   stepPromptHistory,
 } from "./src/composer";
 import {
-  COLLAPSED_BODY_HEIGHT,
   COLLAPSED_FADE_HEIGHT,
   dayStartMs,
   firstLine,
+  foldedPrompt,
   formatPromptTime,
   formatPromptTimestampTooltip,
   formatRunDuration,
@@ -2518,6 +2519,10 @@ function UserTurn(props: { row: TimelineRow }) {
           position: "relative",
           minWidth: 0,
           maxWidth: TURN_MAX_WIDTH,
+          /* A text view measures a list by its markers alone, so a bubble that
+           * hugs one draws its items outside itself; such a turn takes the
+           * lane's 80% outright, where measure and drawing agree. */
+          ...(promptHasList(row.text) ? { width: TURN_MAX_WIDTH } : {}),
           padding: BUBBLE_PADDING,
           backgroundColor: MESSAGE_SURFACE,
           borderRadius: BUBBLE_RADIUS,
@@ -2587,28 +2592,16 @@ function SteerMarker() {
   );
 }
 
-/** The prompt itself: 14pt at 1.625 leading, the colour T3 Code's markdown body
- * settles to on the message surface. A prompt over 600 characters or 8 lines folds
- * to `max-h-44`, its last 28pt fading out behind a mask. */
+/** The prompt itself: T3 Code's `UserMessageBody`, the same markdown body as the
+ * reply but read with `lineBreaks` and with HTML shown as text, at 14pt on
+ * 22.75pt leading — the colour T3 Code's markdown settles to on the message
+ * surface. A prompt over 600 characters or 8 lines folds to `max-h-44`, its last
+ * 28pt fading out behind a mask. */
 function PromptBody(props: { row: TimelineRow }) {
   const folded = () => props.row.collapsible && !expandedPrompts().includes(props.row.id);
   return (
-    <View
-      style={{
-        position: "relative",
-        ...(folded() ? { maxHeight: COLLAPSED_BODY_HEIGHT, overflow: "hidden" as const } : {}),
-      }}
-    >
-      <Text
-        style={{
-          color: MESSAGE_FOREGROUND,
-          fontSize: PROMPT_FONT_SIZE,
-          lineHeight: PROMPT_LINE_HEIGHT,
-          fontVariant: ["tabular-nums"],
-        }}
-      >
-        {props.row.text}
-      </Text>
+    <View style={{ position: "relative" }}>
+      <MarkdownBody text={folded() ? foldedPrompt(props.row.text) : props.row.text} breaks={true} html={false} />
       <If when={folded()}>
         <View
           style={{
@@ -3972,12 +3965,20 @@ function AssistantTurn(props: { row: TimelineRow }) {
       }}
     >
       <View style={{ paddingHorizontal: ROW_PADDING_X, paddingVertical: ROW_PADDING_Y }}>
-        <Text
-          testID={`assistant-text-${row.id}`}
-          style={{ color: MESSAGE_FOREGROUND, fontSize: PROMPT_FONT_SIZE, lineHeight: PROMPT_LINE_HEIGHT }}
-        >
-          {row.text === "" && !row.live ? "(empty response)" : row.text}
-        </Text>
+        {row.text === "" && !row.live ? (
+          <Text
+            testID={`assistant-text-${row.id}`}
+            style={{ color: MESSAGE_FOREGROUND, fontSize: PROMPT_FONT_SIZE, lineHeight: PROMPT_LINE_HEIGHT }}
+          >
+            (empty response)
+          </Text>
+        ) : (
+          <MarkdownBody
+            text={row.text}
+            testID={`assistant-text-${row.id}`}
+            streaming={row.live}
+          />
+        )}
         <If when={!row.live}>
           <AssistantMeta row={row} />
         </If>

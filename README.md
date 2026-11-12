@@ -577,6 +577,53 @@ and `worktree-setup` mark things nexo's Pi RPC does not report, and `event`,
 no divider between runs to copy: the one hairline in T3 Code's timeline is the working
 row's, and nexo draws it.
 
+## Message markdown
+
+A turn's text is read as Markdown, T3 Code's `ChatMarkdown` being the model: its
+`.chat-markdown` rules in `index.css` say how each part looks, and remark parses
+the text. nsh's `TextView` is that design already built — it parses CommonMark and
+GitHub's Markdown in Rust, keeps blocks by position so a streamed reply rebuilds
+only the block it is writing, and gives a code block its own copy button. What
+`src/markdownView.tsx` adds is T3 Code's typography for those parts (14pt prose on
+22.75pt lines at 90% of the foreground, 20/18/16pt headings at 600 weight, a list
+indented 20pt, a quotation behind a 2pt rule, code on white at 3.5%, inline code
+at 0.85em on white at 10%, links at `--info-foreground` `#60a5fa`, table cells at
+12×7.2pt) and the one prompt rule its parser has no switch for.
+
+- **A prompt keeps its newlines** (T3 Code's `lineBreaks`). CommonMark joins a lone
+  newline to the next line, so `promptMarkdown` gives every prose line the two
+  trailing spaces CommonMark reads as a hard break, leaving fenced blocks alone
+  because their newlines belong to the code.
+- **A prompt with a list takes the lane's 80% outright.** A text view measures its
+  own width, and measures a list by its markers alone — the items' text is left
+  out — so a bubble hugging that width draws the items outside itself. Prose,
+  headings, quotations, code and tables measure honestly and keep the hug
+  (`promptHasList`).
+- **A folded prompt is cut as text, not as a box.** `maxHeight` and `overflow:
+  hidden` do not clip a text view's blocks — they draw past the ceiling — so
+  `foldedPrompt` shows the first eight lines, the height T3 Code's `max-h-44` was
+  sized for, with the same fade and `Show full message` over them.
+- **Links go outside the app** only for `http`, `https`, `mailto` and `tel`; a
+  relative path in a reply is not a URL. `nsh.json` carries the `openUrl`
+  capability for them. T3 Code's file links and context chips wait on a cwd and a
+  workspace to resolve them against, which nexo does not collect.
+
+Verification:
+
+```sh
+nsh test markdown.test.ts
+nsh test markdown-ui.test.tsx --target macos --display 2
+nsh test spike/markdown-probe.test.tsx --target macos --display 2
+nsh test spike/daemon-cleanup.test.tsx
+```
+
+The UI test sends real prompts, so it needs a working Pi; it checks the bubble's
+heading, inline code, strong text and list markers by their spans, the reply's
+body at 14pt with its syntax gone, and the fold at its eighth line, writing
+`shots/md-*.png`. The probe renders every shape once without a daemon, for
+restyling. Both leave threads behind; `spike/daemon-cleanup.test.tsx` hands them
+back through the daemon, which is the only place their rows live.
+
 ## Message content
 
 Pi's `message.content` is either a plain string or an array of blocks. The daemon reads

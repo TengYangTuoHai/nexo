@@ -2,6 +2,7 @@ import { describe, expect, test } from "nsh/test";
 import {
   callRow,
   firstLine,
+  foldedPrompt,
   formatPromptTime,
   formatPromptTimestampTooltip,
   formatRunDuration,
@@ -120,6 +121,13 @@ describe("the fold", () => {
     const long = "x".repeat(900);
     const rows = turns(timelineRows([user("u1", long), assistant("a1", long)], null, false));
     expect(rows.map((row) => row.collapsible)).toEqual([true, false]);
+  });
+
+  test("a folded prompt keeps its first eight lines", () => {
+    const lines = Array.from({ length: 12 }, (_, index) => `line ${index + 1}`);
+    expect(foldedPrompt(lines.join("\n"))).toBe(lines.slice(0, 8).join("\n"));
+    /* Shorter than the fold, and it is shown whole. */
+    expect(foldedPrompt("one\ntwo")).toBe("one\ntwo");
   });
 });
 

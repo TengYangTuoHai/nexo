@@ -61,6 +61,9 @@ test(
    * that produced no message between them, which `timeline.test.ts` covers; here
    * Pi answers, so the marker is what this screenshot is for. */
   const first = "Run exactly this one shell command, then say nothing at all: `sleep 8`.";
+  /* The bubble reads the prompt as Markdown, so the code span's backticks are
+   * syntax and not on the screen; the row is found by what it shows. */
+  const firstShown = "Run exactly this one shell command, then say nothing at all: sleep 8.";
   await app.type("id:composer-input", first);
   await app.keyboard.press("enter");
   await app.waitFor("id:composer-stop", { timeout: 15000 });
@@ -73,7 +76,7 @@ test(
    * so the steer's own bubble is on screen, not below the fold. */
   expect(app.shows("text:Also count them.")).toBe(true);
   /* The first of the pair is the one whose actions float out to its left. */
-  await app.hover(`id:transcript >> text:${first}`);
+  await app.hover(`id:transcript >> text:${firstShown}`);
   await app.wait(400);
   await app.screenshot("shots/msg-4-grouped-steer.png");
   /* A steer that follows another steer marks the run once, not twice. */
@@ -124,14 +127,16 @@ test("the reply: prose on the canvas, and a working row while it runs", async ()
   await app.hover(`text:${reply}`);
   await app.wait(400);
   await app.screenshot("shots/msg-9-assistant-hover.png");
-});
+}, 120_000);
 
 test(
   "tool calls join a step-process group that titles itself live",
   async () => {
   const app = await launchThread();
-  const prompt =
-    "Run exactly these two shell commands, one after the other: `sleep 6 && ls`, then `pwd`. Then stop.";
+  /* The commands are named in prose, not in backticks: the bubble shows a
+   * backticked command as its own code span, and this test counts those spans
+   * to tell the call rows apart from the prompt. */
+  const prompt = "Run exactly these two shell commands, one after the other: sleep 6 && ls, then pwd. Then stop.";
   await app.type("id:composer-input", prompt);
   await app.keyboard.press("enter");
 
