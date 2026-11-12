@@ -16,7 +16,7 @@
  */
 
 import { Image, Overlay, Scroll, Text, View, computed, effect, keymap, signal } from "nsh";
-import type { ViewRef } from "nsh";
+import type { ScrollRef, ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import type { ThreadModel } from "./threads";
 import {
@@ -125,15 +125,33 @@ export type ModelPickerProps = {
   onClose: () => void;
 };
 
-/** A fresh open starts at the top of the list with an empty search, as T3 Code's
- * does; the rail starts unfiltered, so every model Pi has is reachable. */
-export function beginModelPicker(): void {
+/** A fresh open starts with an empty search and no rail filter, so every model Pi
+ * has is reachable, and puts the cursor on the thread's own model — the one the
+ * user last picked for it — rather than at the top of the list. */
+export function beginModelPicker(current: ThreadModel | null): void {
   query.set("");
   railFilter.set(null);
-  highlighted.set(0);
+  focusModel(current);
+}
+
+/** Moves the cursor to `model`'s row when the catalog has one. Opening asks Pi
+ * for the catalog, so the rows a first open shows may only exist after the
+ * answer; this runs again then. A model no row names leaves the cursor alone. */
+export function focusModel(model: ThreadModel | null): void {
+  if (model === null) return;
+  const at = rows().findIndex((entry) => isCurrent(entry, model));
+  if (at >= 0) highlighted.set(at);
 }
 
 export function ModelPicker(props: ModelPickerProps) {
+  /* The list is eight rows tall, so a thread's model — or a row the arrows move
+   * to — has to be brought into view: opening remembers it by showing it. */
+  let listRef: ScrollRef | null = null;
+  effect(() => {
+    const at = index();
+    listRef?.scrollTo({ y: at * ROW_HEIGHT, animated: false });
+  });
+
   /* The keystrokes the picker owns while it is open. `when: "always"` because
    * the search field has the keyboard: Return picks a row instead of submitting,
    * the arrows move the highlight instead of the caret, and ⌘1…⌘9 pick a row the
@@ -206,20 +224,27 @@ export function ModelPicker(props: ModelPickerProps) {
               </Text>
             </View>
           </If>
-          <Scroll style={{ maxHeight: LIST_MAX_HEIGHT, minHeight: 0 }}>
+          <Scroll
+            ref={(node) => {
+              listRef = node;
+            }}
+            style={{ maxHeight: LIST_MAX_HEIGHT, minHeight: 0 }}
+          >
             <Each of={rows()} key={(model) => `${model.provider}/${model.id}`}>
               {(entry, at) => {
                 const model = entry();
-                const slot = at();
+                /* A row keeps its key while the search moves it, so its place —
+                 * and the jump key that place gives it — is read where the row is
+                 * drawn and pressed, not captured when the key first appeared. */
                 return (
                   <ModelRow
                     model={model}
                     selected={isCurrent(model, props.current)}
-                    hot={slot === index()}
-                    jump={slot < 9 ? `⌘${slot + 1}` : null}
+                    hot={at() === index()}
+                    jump={at() < 9 ? `⌘${at() + 1}` : null}
                     onPress={() => {
-                      highlighted.set(slot);
-                      props.onPickModel(model);
+                      highlighted.set(at());
+                      props.onPickModel(entry());
                     }}
                   />
                 );
@@ -247,7 +272,10 @@ function Rail(props: { providers: string[]; marked: string | null; onPick: (prov
       <Each of={props.providers} key={(name) => name}>
         {(entry) => {
           const provider = entry();
-          const marked = provider === props.marked;
+          /* The mark follows the cursor and the thread's model, which change
+           * while the rail's rows stay keyed by provider: the comparison is read
+           * where it is drawn, not captured here. */
+          const marked = () => provider === props.marked;
           return (
             <View
               onPress={() => props.onPick(provider)}
@@ -258,11 +286,11 @@ function Rail(props: { providers: string[]; marked: string | null; onPick: (prov
                 height: RAIL_ENTRY,
                 alignItems: "center",
                 justifyContent: "center",
-                backgroundColor: marked ? HIGHLIGHT : "transparent",
+                backgroundColor: marked() ? HIGHLIGHT : "transparent",
               }}
             >
-              <Image src={piMark} style={{ width: 20, height: 20, opacity: marked ? 1 : 0.6 }} />
-              <If when={marked}>
+              <Image src={piMark} style={{ width: 20, height: 20, opacity: marked() ? 1 : 0.6 }} />
+              <If when={marked()}>
                 <View
                   style={{
                     position: "absolute",
@@ -350,7 +378,11 @@ function ModelRow(props: {
         {props.model.name}
       </Text>
       <If when={props.selected}>
-        <Image src={checkIcon} style={{ width: 14, height: 14, tintColor: FOREGROUND, flexShrink: 0 }} />
+        <Image
+          accessibilityLabel="Current model"
+          src={checkIcon}
+          style={{ width: 14, height: 14, tintColor: FOREGROUND, flexShrink: 0 }}
+        />
       </If>
       <Text
         style={{
@@ -411,18 +443,24 @@ function ThinkingColumn(props: {
       <Each of={props.levels} key={(level) => level}>
         {(entry) => {
           const level = entry();
-          const selected = level === props.currentLevel;
+          /* The check follows the level Pi accepted, which arrives after the
+           * press: read the current level where the mark is drawn. */
+          const selected = () => level === props.currentLevel;
           return (
             <View
               onPress={() => props.onPickLevel(level)}
               hoverStyle={{ backgroundColor: HIGHLIGHT }}
               style={{ height: ROW_HEIGHT, flexDirection: "row", alignItems: "center", paddingHorizontal: 12 }}
             >
-              <Text style={{ color: selected ? FOREGROUND : "rgba(244,244,244,0.85)", fontSize: 14, flex: 1 }}>
+              <Text style={{ color: selected() ? FOREGROUND : "rgba(244,244,244,0.85)", fontSize: 14, flex: 1 }}>
                 {thinkingLevelLabel(level)}
               </Text>
-              <If when={selected}>
-                <Image src={checkIcon} style={{ width: 14, height: 14, tintColor: FOREGROUND, flexShrink: 0 }} />
+              <If when={selected()}>
+                <Image
+                  testID={`thinking-selected-${level}`}
+                  src={checkIcon}
+                  style={{ width: 14, height: 14, tintColor: FOREGROUND, flexShrink: 0 }}
+                />
               </If>
             </View>
           );

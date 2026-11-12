@@ -458,7 +458,17 @@ which Nexo has one of.
 
 While it is open the picker owns the keys: the arrows move the highlight, Return picks the
 row under it, and ⌘1…⌘9 pick by position. Those bindings are made while it renders and
-go away with it, so ⌘2 is a jump key in the popover and nothing outside it.
+go away with it, so ⌘2 is a jump key in the popover and nothing outside it. The highlight
+starts on the thread's own model, scrolled into the list's eight-row window, so opening the
+picker shows the choice the thread already made; the arrows keep the row they move to in
+view, and the column's check and the rail's bar follow what Pi answers while the popover is
+open — a level that was just picked shows as picked.
+
+A pick is also kept as the app's preference (`model_preference` in its storage), because
+Pi's model belongs to a session: a new thread would otherwise start on whatever `pi` is
+configured with. A thread with no turn behind it is still a fresh session, so its first
+prompt puts the remembered model on before Pi runs it; a model the Pi in use no longer
+offers is dropped and the prompt goes ahead on Pi's default.
 
 ## Workspaces
 

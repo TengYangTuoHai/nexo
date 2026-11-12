@@ -36,12 +36,19 @@ function listed(texts: string[]): string[] {
 }
 
 /** Pi's level ids in T3 Code's words: the words the trigger can carry. */
-const levelWords = ["off", "minimal", "low", "medium", "high", "xhigh", "max"].map(thinkingLevelLabel);
+const LEVEL_IDS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const levelWords = LEVEL_IDS.map(thinkingLevelLabel);
+const levelId = (word: string): string => LEVEL_IDS.find((id) => thinkingLevelLabel(id) === word) ?? "";
 
 /** The word the composer's model control carries after the model's name: the
  * text just before the permissions control that sits beside it. */
 function triggerEffort(texts: string[]): string {
   return texts[texts.indexOf("Full access") - 1];
+}
+
+/** The model the composer's control names, just before its effort word. */
+function triggerModel(texts: string[]): string {
+  return texts[texts.indexOf("Full access") - 2];
 }
 
 test("the picker opens against the composer's control", async () => {
@@ -154,6 +161,85 @@ test("a pick goes to Pi, and the thread shows what Pi answered", async () => {
   expect(app.shows("text:" + current)).toBe(true);
 });
 
+test(
+  "opening the picker puts the cursor on the thread's own model",
+  async () => {
+  const app = await launchWithThread();
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.waitFor("text:Thinking");
+  await app.wait(400);
+  const current = app.texts()[app.texts().indexOf("Thinking") + 1];
+  expect(current).toBeTruthy();
+  /* The thread's model is checked and scrolled into the eight-row window, so the
+   * choice the user last made is what the picker opens on. */
+  expect(app.shows("label:Current model")).toBe(true);
+  await app.screenshot("shots/model-12-opened-on-current.png");
+
+  /* Return picks the row under the cursor: the thread's own model, so nothing
+   * about the session changes. */
+  await app.keyboard.press("enter");
+  await app.wait(700);
+  await app.keyboard.press("escape");
+  await app.wait(250);
+  expect(triggerModel(app.texts())).toBe(current);
+  },
+  60_000,
+);
+
+test(
+  "a new thread starts on the model the last pick left behind",
+  async () => {
+  const app = await launchWithThread();
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.waitFor("text:Thinking");
+  await app.wait(400);
+  const current = app.texts()[app.texts().indexOf("Thinking") + 1];
+  expect(current).toBeTruthy();
+  const rows = listed(app.texts());
+  const other = rows.find((name) => name !== current);
+  expect(other ?? null).not.toBeNull();
+
+  await app.keyboard.press(`mod+${rows.indexOf(other!) + 1}`);
+  await app.wait(700);
+  await app.keyboard.press("escape");
+  await app.wait(250);
+  expect(app.texts()).toContain(other!);
+  /* The pick is kept as the preference, not just as this thread's model. */
+  expect(JSON.parse(app.storage().model_preference)).toMatchObject({ name: other });
+
+  /* A new thread is a new session: Pi would start it on its configured model,
+   * so the first prompt puts the remembered one on before the turn runs. */
+  await app.press("id:sidebar-new-thread");
+  await app.wait(600);
+  if (app.shows("id:sidebar-new-thread-dialog")) {
+    await app.press("id:sidebar-new-thread-dialog >> text:nexo-nsh");
+    await app.wait(600);
+  }
+  await app.type("id:composer-input", "Reply with the single word ok.");
+  await app.keyboard.press("enter");
+  /* The remembered model is on the session before the turn runs, so the control
+   * names it while the run is still going. */
+  await app.waitFor(`text:${other}`, { timeout: 60000 });
+  expect(app.texts()).toContain(other!);
+  await app.press("id:composer-stop");
+  await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 60000 });
+
+  /* Put the session and the preference back the way they were. */
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.waitFor("text:Thinking");
+  await app.type("id:model-search", current);
+  await app.wait(300);
+  await app.keyboard.press("enter");
+  await app.wait(700);
+  await app.keyboard.press("escape");
+  await app.wait(250);
+  },
+  180_000,
+);
+
 test("the closed control names the thinking level the thread runs with", async () => {
   const app = await launchWithThread();
 
@@ -182,6 +268,11 @@ test("the closed control names the thinking level the thread runs with", async (
   expect(other).not.toBeNull();
   await app.press(`text:${other}`);
   await app.wait(700);
+  /* The column's check follows the level Pi accepted, not the one it showed when
+   * the row was drawn. */
+  expect(app.shows(`id:thinking-selected-${levelId(other!)}`)).toBe(true);
+  expect(app.shows(`id:thinking-selected-${levelId(level)}`)).toBe(false);
+  await app.screenshot("shots/model-11-level-checked.png");
   await app.keyboard.press("escape");
   await app.wait(300);
   expect(app.shows("id:model-picker")).toBe(false);

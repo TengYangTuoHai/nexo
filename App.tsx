@@ -44,7 +44,7 @@ import { SidebarThreadRename } from "./src/sidebarThreadRename";
 import { AddProjectDialog } from "./src/addProjectDialog";
 import { NewThreadDialog } from "./src/newThreadDialog";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
-import { ModelEffort, ModelPicker, beginModelPicker } from "./src/modelPicker";
+import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./src/modelPicker";
 import { MarkdownBody, promptHasList } from "./src/markdownView";
 import {
   beginSettings,
@@ -63,6 +63,7 @@ import {
   setCatalogFetching,
   type PiModel,
 } from "./src/modelCatalog";
+import { forgetModel, preferredModel, readStoredModel, rememberModel } from "./src/modelPreference";
 import { activeThreadId, setActiveThread } from "./src/threads";
 import type {
   ChatMessage,
@@ -311,6 +312,9 @@ void readStoredSidebarWidth().then((stored) => {
   if (stored === null) return;
   sidebarWidth.set(resolveInitialSidebarWidth(stored, windowSize().width));
 });
+/* The model a previous window picked last, read once per launch beside the
+ * sidebar's width: a session that starts before it lands uses Pi's default. */
+void readStoredModel();
 /** T3 Code's thread details panel, opened from the header's panel controls. */
 const detailsOpen = signal(false);
 /** A title edit belongs to one row and surface; sidebar edits never change the route. */
@@ -902,12 +906,17 @@ function openModelPicker() {
     connectionError.set("There is no thread to pick a model for.");
     return;
   }
-  beginModelPicker();
+  beginModelPicker(currentShell()?.model ?? null);
   setCatalogFetching(true);
   modelMenuOpen.set(true);
   void daemon
     .availableModels(id)
-    .then((answer) => noteAvailableModels(answer.data))
+    .then((answer) => {
+      noteAvailableModels(answer.data);
+      /* The catalog may have been empty when the popover opened: put the
+       * highlight on the thread's model once its row exists. */
+      focusModel(currentShell()?.model ?? null);
+    })
     .then(() => daemon.availableThinkingLevels(id))
     .then((answer) => noteThinkingLevels(answer.data))
     .catch((error: unknown) => reportFailure("pi.availableModels", error));
@@ -925,6 +934,11 @@ function pickModel(model: PiModel) {
   clearThinkingLevels();
   void daemon
     .setModel(id, model.provider, model.id)
+    .then(() => {
+      /* Pi accepted the model, so it is what the sessions after this one start
+       * from rather than a choice this thread alone remembers. */
+      rememberModel(model);
+    })
     .then(() => daemon.availableThinkingLevels(id))
     .then((answer) => noteThinkingLevels(answer.data))
     .catch((error: unknown) => reportFailure("pi.setModel", error));
@@ -1398,6 +1412,22 @@ async function createAndSend(prompt: string): Promise<void> {
   }
 }
 
+/** Puts the model the user picked last on a session that has not run a turn yet.
+ *
+ * Pi starts every session on its configured model, so without this the choice a
+ * thread made would be forgotten by the next one. The write is best-effort: a
+ * model this Pi no longer offers is dropped and the prompt goes ahead on Pi's
+ * own default rather than failing. */
+async function applyPreferredModel(daemon: DaemonCommands, threadId: string): Promise<void> {
+  const preferred = preferredModel();
+  if (preferred === null) return;
+  try {
+    await daemon.setModel(threadId, preferred.provider, preferred.id);
+  } catch {
+    forgetModel();
+  }
+}
+
 /** One turn into a thread that exists, and the title its prompt gives it.
  *
  * The rename goes first: `threads.rename` also names Pi's session, so the session
@@ -1411,6 +1441,11 @@ async function sendTo(daemon: DaemonCommands, threadId: string, prompt: string):
   draft.set("");
   historyIndex.set(null);
   connectionError.set("");
+  /* A thread with no turn behind it is a session Pi has not written to yet, so
+   * this is the moment the remembered model can still decide what it runs with. */
+  if (projectedMessages(threadId).length === 0 && projectedStreaming(threadId) === null) {
+    await applyPreferredModel(daemon, threadId);
+  }
   const answer = await daemon.send(threadId, prompt);
   if (activeThreadId() === threadId && commands === daemon) transcriptList?.scrollToEnd({ animated: false });
   /* Pi says when it consumed the prompt itself instead of starting a turn — a
