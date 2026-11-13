@@ -492,6 +492,11 @@ async function createProjectThread(daemon: DaemonCommands, project: Project): Pr
     title: "New thread", projectId: project.id, workspace: project.path,
   });
   if (commands !== daemon) return;
+  /* The session Pi just started runs what `pi` is configured with. Putting the
+   * remembered choice on it before the thread opens is what makes the control
+   * name the model the first prompt will run, instead of Pi's default. */
+  await applyPreferredSession(daemon, created.threadId);
+  if (commands !== daemon) return;
   if (projectScope().length > 0 && !projectScope().includes(project.id)) projectScope.set([project.id]);
   search.set("");
   draft.set("");
@@ -1420,10 +1425,10 @@ function dispatchPrompt(alternateModifier = false, text = draft()) {
 
 /** Puts a prompt into a thread, making the thread when there is none.
  *
- * The daemon owns the ordering this used to need help with: a thread aimed at a
- * new checkout is given the prompt in the same command that makes the checkout, so
- * it is sent once the runtime is up rather than by a client watching for the setup
- * to finish. Nothing here waits, and nothing here holds the prompt. */
+ * The daemon owns the checkout's setup: `workspace.createWorktree` returns once the
+ * worktree's process is up, and the prompt is sent after it through the same path
+ * as every other prompt, so a session with no turn behind it is first put on the
+ * model and level the user remembers. */
 function sendMessage(prompt: string, existingId?: string) {
   const daemon = commands;
   if (daemon === null || connection() !== "ready") return;
@@ -1449,13 +1454,10 @@ function sendMessage(prompt: string, existingId?: string) {
         branch,
         baseRef: repoBranch() ?? "HEAD",
         startFromOrigin: startFromOrigin(),
-        prompt,
       })
       .then(() => {
         draftEnvMode.set("local");
-        draft.set("");
-        historyIndex.set(null);
-        connectionError.set("");
+        void sendTo(daemon, id, prompt);
       })
       .catch((error: unknown) => reportFailure("workspace.createWorktree", error));
     return;
@@ -1491,25 +1493,26 @@ async function createAndSend(prompt: string): Promise<void> {
         branch,
         baseRef: repoBranch() ?? "HEAD",
         startFromOrigin: startFromOrigin(),
-        prompt,
       });
       draftEnvMode.set("local");
-    } else {
-      await sendTo(daemon, id, prompt);
     }
+    await sendTo(daemon, id, prompt);
   } catch (error: unknown) {
     reportFailure("threads.create", error);
   }
 }
 
 /** Puts the model and thinking level the user picked last on a session that has
- * not run a turn yet.
+ * not run a turn yet: when the thread opens, and again before its first prompt.
  *
  * Pi starts every session on what it is configured with, so without this the
- * choices a thread made would be forgotten by the next one. The write is
- * best-effort: a model this Pi no longer offers, or a level the chosen model does
- * not have, is dropped and the prompt goes ahead without it rather than failing.
- * The model goes first, because the levels belong to the model. */
+ * choices a thread made would be forgotten by the next one. A thread opens on
+ * the preference so the control and the session agree before anything runs; the
+ * first prompt applies it again for an empty thread that was already open when
+ * the preference was read. The write is best-effort: a model this Pi no longer
+ * offers, or a level the chosen model does not have, is dropped and the prompt
+ * goes ahead without it rather than failing. The model goes first, because the
+ * levels belong to it. */
 async function applyPreferredSession(daemon: DaemonCommands, threadId: string): Promise<void> {
   let applied = false;
   const model = preferredModel();
@@ -1551,7 +1554,9 @@ async function sendTo(daemon: DaemonCommands, threadId: string, prompt: string):
   historyIndex.set(null);
   connectionError.set("");
   /* A thread with no turn behind it is a session Pi has not written to yet, so
-   * this is the moment the remembered model can still decide what it runs with. */
+   * this is the moment the remembered model can still decide what it runs with.
+   * Threads made here were put on it when they opened; this covers an empty one
+   * that predates the preference, and a new checkout whose prompt is sent here. */
   if (projectedMessages(threadId).length === 0 && projectedStreaming(threadId) === null) {
     await applyPreferredSession(daemon, threadId);
   }

@@ -550,12 +550,13 @@ than the model row behind it.
 
 A pick — the model or the thinking level — is also kept as the app's preference
 (`session_preference` in its storage), because both belong to a session in Pi: a new
-thread would otherwise start on whatever `pi` is configured with. A thread with no turn
-behind it is still a fresh session, so its first prompt puts the remembered model and
-level on before Pi runs it, model first because the levels belong to it; a model the Pi
-in use no longer offers, or a level the chosen model lacks, is dropped and the prompt
-goes ahead without it. A model stored alone by an earlier build is read as the model
-half of the same preference.
+thread would otherwise start on whatever `pi` is configured with. A new thread's
+session is put on the preference as the thread opens, so the control names the model
+and level the first prompt will run instead of Pi's default; the first prompt applies
+it again for an empty thread that predates the preference. A model the Pi in use no
+longer offers, or a level the chosen model lacks, is dropped and the prompt goes ahead
+without it. A model stored alone by an earlier build is read as the model half of the
+same preference.
 
 ## Workspaces
 
@@ -584,8 +585,10 @@ no remote skips the fetch rather than failing it):
   under `~/.nexo/worktrees` or `NEXO_WORKTREES_DIR`, so a path is never guessed at.
 - `workspace.createWorktree` runs on its own thread and republishes the whole
   snapshot per stage change (T3 Code's tracker publishes snapshots, not deltas), so
-  a long checkout never blocks the UI; the prompt waits in `pendingSend` and goes in
-  once the `agent` stage starts.
+  a long checkout never blocks the UI and a client never polls for the stages. It
+  returns once the worktree's process is up; the prompt is sent after it, through
+  the same path as any other prompt, so a session with no turn behind it is first
+  put on the remembered model and level.
 - Removing a checkout follows T3 Code's orphan rule, and the daemon is the only place it
   is applied: `workspace.removeWorktree` refuses — deleting nothing — when another thread
   is still on the path.

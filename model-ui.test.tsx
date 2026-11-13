@@ -231,14 +231,17 @@ test(
   expect(stored.model).toMatchObject({ name: other });
   expect(stored.thinkingLevel).toBe(levelId(chosenLevel!));
 
-  /* A new thread is a new session: Pi would start it on its configured model and
-   * level, so the first prompt puts the remembered ones on before the turn runs. */
+  /* A new thread is a new session: Pi starts it on its configured model and
+   * level, so the thread is put on the remembered ones when it opens — the
+   * control already names them, and the first prompt runs them. */
   await app.press("id:sidebar-new-thread");
   await app.wait(600);
   if (app.shows("id:sidebar-new-thread-dialog")) {
     await app.press("id:sidebar-new-thread-dialog >> text:nexo-nsh");
     await app.wait(600);
   }
+  await app.waitFor(`text:${other}`, { timeout: 60000 });
+  expect(triggerEffort(app.texts())).toBe(chosenLevel);
   await app.type("id:composer-input", "Reply with the single word ok.");
   await app.keyboard.press("enter");
   /* Both are on the session before the turn runs, so the control names them while
