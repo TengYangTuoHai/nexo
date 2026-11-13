@@ -197,8 +197,9 @@ test(
     await app.wait(400);
     /* Afterwards the newest turn's fold is open by default, but its groups
      * start collapsed: open the thinking group to see its Think rows, each
-     * previewing its first line. */
-    await app.press("text:Analysis completed");
+     * previewing its first line. A group that only thought is titled by that
+     * thought — T3 Code's lone reasoning row — so it is named by its label. */
+    await app.press("label:Think >> nth=0");
     await app.wait(400);
     expect(app.shows("text:Think")).toBe(true);
     await app.screenshot("shots/msg-15b-thinking-fold.png");

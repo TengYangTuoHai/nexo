@@ -8,10 +8,12 @@ import {
   formatRunDuration,
   formatWorkingDuration,
   latestCompletedParagraphFirstLine,
+  processGroupTitle,
   processTitle,
   reasoningText,
   shouldCollapsePrompt,
   showsSteerMarker,
+  thoughtPreview,
   timelineRows,
   toolVariant,
 } from "./src/timeline";
@@ -67,13 +69,40 @@ describe("rows", () => {
   test("the live reply is a row of its own, and takes no fold or actions", () => {
     const rows = turns(timelineRows([user("u1", "one")], { id: "live", text: "still writ", thoughts: [], calls: [] }, true));
     const live = rows[rows.length - 1];
-    expect([live.id, live.role, live.live, live.at, live.collapsible]).toEqual([
+    expect([live.id, live.role, live.live, live.at, live.collapsible, live.showsMeta]).toEqual([
       "streaming",
       "assistant",
       true,
       null,
       false,
+      false,
     ]);
+  });
+
+  test("only the reply that ended a response carries its actions", () => {
+    /* Two messages of one answer: the copy and the stamp sit under the second. */
+    const rows = turns(
+      timelineRows([user("u1", "go", 1), assistant("a1", "Reading the file.", 2), assistant("a2", "Done.", 3)], null, false),
+    );
+    expect(rows.map((row) => [row.role, row.showsMeta])).toEqual([
+      ["user", false],
+      ["assistant", false],
+      ["assistant", true],
+    ]);
+
+    /* Still being written: no actions anywhere yet. */
+    const running = turns(timelineRows([user("u1", "go", 1), assistant("a1", "Reading the file.", 2)], null, true));
+    expect(running.map((row) => row.showsMeta)).toEqual([false, false]);
+
+    /* The next prompt closes the first turn, which keeps the actions it showed. */
+    const next = turns(
+      timelineRows(
+        [user("u1", "go", 1), assistant("a1", "Done.", 2), user("u2", "again", 3), assistant("a2", "Done again.", 4)],
+        null,
+        false,
+      ),
+    );
+    expect(next.filter((row) => row.role === "assistant").map((row) => row.showsMeta)).toEqual([true, true]);
   });
 
   test("a steer marks its turn, and a steer right after it does not mark again", () => {
@@ -279,6 +308,68 @@ describe("the step-process group", () => {
       ]),
     ).toBe("Ran commands, read files, searched code, etc.");
     expect(processTitle([])).toBe("Analysis completed");
+  });
+
+  test("a group that only thought is titled by the thought", () => {
+    const rows = timelineRows(
+      [user("u1", "go", 1), { ...assistant("a1", "Done.", 2), thoughts: ["Check the tests first.\nThen the layout."] }],
+      null,
+      false,
+    );
+    const group = groups(rows)[0]!;
+    /* T3 Code's lone reasoning row: its own text, on one line. */
+    expect(processGroupTitle(group)).toBe("Check the tests first.");
+
+    /* Thinking beside calls keeps the counted title: the group is the work, not
+     * the thought. Prose splits the run, so the message says nothing itself. */
+    const mixed = groups(
+      timelineRows(
+        [user("u1", "go", 1), { ...assistant("a1", "", 2), thoughts: ["Look first."], calls: [call("read", { path: "a" })] }],
+        null,
+        false,
+      ),
+    )[0]!;
+    expect(processGroupTitle(mixed)).toBe("Read files");
+
+    /* A block that was only a signature envelope has nothing to say. */
+    const envelope = groups(
+      timelineRows(
+        [user("u1", "go", 1), { ...assistant("a1", "Done.", 2), thoughts: ["<signature>abc</signature>"] }],
+        null,
+        false,
+      ),
+    )[0]!;
+    expect(processGroupTitle(envelope)).toBe("Analysis completed");
+
+    /* The newest thought titles the group, as the Think row's settled preview does. */
+    expect(thoughtPreview("**Plan:** read first\nmore")).toBe("Plan: read first");
+    const several = groups(
+      timelineRows(
+        [user("u1", "go", 1), { ...assistant("a1", "Done.", 2), thoughts: ["First.", "Second."] }],
+        null,
+        false,
+      ),
+    )[0]!;
+    expect(processGroupTitle(several)).toBe("Second.");
+  });
+  test("a group sits under the fold when it opens its turn, under the reply it followed", () => {
+    const opening = timelineRows(
+      [user("u1", "go", 1), { ...assistant("a1", "", 2), thoughts: ["Look first."] }],
+      null,
+      false,
+    );
+    expect(groups(opening).map((group) => group.seat)).toEqual(["fold"]);
+
+    const afterReply = timelineRows(
+      [
+        user("u1", "go", 1),
+        assistant("a1", "Reading the file.", 2),
+        { ...assistant("a2", "", 3), calls: [call("read", { path: "a" })] },
+      ],
+      null,
+      false,
+    );
+    expect(groups(afterReply).map((group) => group.seat)).toEqual(["reply"]);
   });
 });
 

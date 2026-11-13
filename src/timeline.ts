@@ -30,6 +30,11 @@ export type TimelineRow = {
   collapsible: boolean;
   /** The reply still streaming: no timestamp, no actions, no fold. */
   live: boolean;
+  /** The actions under the reply — copy, then when it landed. T3 Code's
+   * `showAssistantMeta`: only the reply that ended a response carries them, so a
+   * turn whose answer came in several messages does not repeat the line under each
+   * one, and a response still under way carries none. */
+  showsMeta: boolean;
 };
 
 function isSteer(intent: PromptIntent | undefined): boolean {
@@ -56,6 +61,7 @@ export function liveTimelineRow(text: string): TimelineRow {
     continuesSteer: false,
     collapsible: false,
     live: true,
+    showsMeta: false,
   };
 }
 
@@ -169,6 +175,11 @@ export type ProcessRow = {
   detail: string;
   /** Distinct calls per kind, most first: the closed title's ingredients. */
   counts: { kind: ProcessActivity; count: number }[];
+  /** What the group sits under: the reply it followed, or — as the turn's first
+   * row — the fold above it. A group under a reply takes the flow gap DSH gives
+   * prose (`PROCESS_FLOW_GAP`), not the 16pt it takes under a fold, so a reply
+   * with no actions does not leave a line of air under itself. */
+  seat: "fold" | "reply";
   /** The first and last timestamp the group's messages carry. */
   startedAt: number | null;
   endedAt: number | null;
@@ -501,6 +512,14 @@ export function timelineRows(
       activity: running ? live.activity : "thinking",
       detail: running ? live.detail : "",
       counts: activityCounts(run),
+      /* The run was opened by prose: the row above it in this turn is the reply
+       * it followed. A turn's first group has no row above it here, and sits
+       * under the fold the turn closes with. */
+      seat:
+        turnRows.length > 0 && turnRows[turnRows.length - 1]!.kind === "message" &&
+        (turnRows[turnRows.length - 1] as TimelineRow).role === "assistant"
+          ? "reply"
+          : "fold",
       startedAt: runStartedAt,
       endedAt: runEndedAt,
     });
@@ -528,6 +547,17 @@ export function timelineRows(
           openByDefault: latest,
         });
       }
+      /* T3 Code's `showAssistantMeta`: the reply that ended the response carries
+       * the actions once that response is over. A turn still running, or an
+       * earlier message of a longer answer, carries none. */
+      if (!open) {
+        for (let index = turnRows.length - 1; index >= 0; index -= 1) {
+          const row = turnRows[index]!;
+          if (row.kind !== "message" || row.role !== "assistant" || row.live) continue;
+          turnRows[index] = { ...row, showsMeta: true };
+          break;
+        }
+      }
       rows.push(...turnRows);
     }
     turnRows = [];
@@ -553,6 +583,7 @@ export function timelineRows(
         continuesSteer: false,
         collapsible: shouldCollapsePrompt(message.text),
         live: false,
+        showsMeta: false,
       });
       return;
     }
@@ -576,6 +607,7 @@ export function timelineRows(
         continuesSteer: false,
         collapsible: false,
         live: false,
+        showsMeta: false,
       });
     }
     for (const call of message.calls ?? []) {
@@ -776,6 +808,30 @@ const DONE_LABELS: Record<ProcessActivity | "thinking", string> = {
   commands: "Ran commands",
   tools: "Called tools",
 };
+
+/** One thought's line the way a header shows it: the block's first line, without
+ * its signature envelope or bold markers — the settled preview the Think row
+ * draws. */
+export function thoughtPreview(text: string): string {
+  return firstLine(reasoningText(text)).replaceAll("**", "").trim();
+}
+
+/** What a closed group's header says — `processTitle`'s counted kinds, except for a
+ * group that only thought: that one is titled by the thought itself, the way T3
+ * Code labels a work group of one reasoning entry (`singleToolCallLabel`: its text,
+ * else "Thought"). The reasoning between two replies then reads as a line of its
+ * own instead of a bare "Analysis completed", and a block whose thinking was only
+ * a signature envelope falls back to that settled label. */
+export function processGroupTitle(row: ProcessRow): string {
+  if (row.counts.length > 0) return processTitle(row.counts);
+  for (let index = row.items.length - 1; index >= 0; index -= 1) {
+    const item = row.items[index]!;
+    if (item.kind !== "thought") continue;
+    const preview = thoughtPreview(item.text);
+    return preview === "" ? DONE_LABELS.thinking : preview;
+  }
+  return DONE_LABELS.thinking;
+}
 
 function lower(text: string): string {
   return text.charAt(0).toLowerCase() + text.slice(1);

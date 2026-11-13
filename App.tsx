@@ -108,7 +108,7 @@ import {
   formatWorkingDuration,
   latestCompletedParagraphFirstLine,
   LIVE_ROW_ID,
-  processTitle,
+  processGroupTitle,
   reasoningText,
   showsSteerMarker,
   timelineRows,
@@ -568,6 +568,10 @@ const MIN_EDITOR_HEIGHT = 2 * EDITOR_LINE_HEIGHT + 8;
 const MAX_EDITOR_HEIGHT = 208;
 /* T3 Code's `--chat-content-max-width`: 46rem of transcript and composer. */
 const CONTENT_MAX_WIDTH = 736;
+/** T3 Code's `px-6`: the lane keeps this much off the chat area's edges when it has
+ * to narrow. The transcript list spans the whole chat area — so its scroll bar sits
+ * at the main area's right edge — and the lane is centred inside it by these insets. */
+const LANE_MIN_INSET = 24;
 
 /* T3 Code's user turn (`TimelineUserMessageRow.tsx`): the bubble is
  * `--message-surface` — neutral-950 at 92% with white — with a 16pt radius
@@ -733,6 +737,9 @@ const GROUP_BODY_MAX_HEIGHT = 400;
 const GROUP_BODY_FADE = 24;
 const GROUP_BODY_GAP = 4;
 const GROUP_HEADER_OPEN_PADDING = 8;
+/** DSH's flow gap: a running group sits this far under the prompt, and a group
+ * that follows prose sits this far under the reply. */
+const PROCESS_FLOW_GAP = 4;
 const TURN_FOLD_HEIGHT = 33;
 const TURN_FOLD_GAP = 16;
 /* The cards' dark aliases: `--dsw-alias-markdown-code-block` and its banner,
@@ -763,6 +770,20 @@ const SEARCH_MAX_LINES = 8;
 
 /** The transcript lane's width, which decides where a grouped turn's actions sit. */
 const laneWidth = signal(CONTENT_MAX_WIDTH);
+/** The transcript list's viewport width, which places the lane inside the chat area. */
+const transcriptWidth = signal(CONTENT_MAX_WIDTH + LANE_MIN_INSET * 2);
+
+/** How far the lane sits from the chat area's edges: `LANE_MIN_INSET`, widening to
+ * centre a lane narrower than `CONTENT_MAX_WIDTH`. */
+function laneInset(): number {
+  return Math.max(LANE_MIN_INSET, (transcriptWidth() - CONTENT_MAX_WIDTH) / 2);
+}
+
+/** The lane's width in a transcript viewport of `width`: the inset leaves it either
+ * side of the centre. */
+function laneWidthOf(width: number): number {
+  return Math.min(CONTENT_MAX_WIDTH, width - LANE_MIN_INSET * 2);
+}
 /** The start of the current day. A turn's stamp is day-aware, so it changes when the
  * day does — not on every tick of the clock that keeps the sidebar's relative times
  * current, which would re-render every row's stamp once a second. */
@@ -2016,31 +2037,37 @@ function App() {
         <ResizablePanel class="flex-col" style={{ backgroundColor: "#030303" }}>
         <TopBar />
         <View
-          class="flex-1 min-h-0 items-center justify-center px-6"
-          style={{ flex: 1, minHeight: 0, paddingLeft: 24, paddingRight: 24, position: "relative" }}
+          class="flex-1 min-h-0"
+          style={{ flex: 1, minHeight: 0, position: "relative" }}
           onLayout={(event) => laneHeight.set(event.bounds.size.height)}
         >
           <If when={transcript().length === 0}>
-            <View class="w-full items-center" style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH, alignItems: "center" }}>
-              <Text style={{ color: "#f4f4f4", fontSize: 30, fontWeight: "400", letterSpacing: -0.75, textAlign: "center", lineHeight: 36 }}>
-                {`What should we build in ${currentShell() ? projectTitle(currentShell()!.project) : projectLabel()}?`}
-              </Text>
-              <View style={{ paddingTop: 8, paddingBottom: 20 }}>
-                <Text style={{ color: "#a1a1a1", fontSize: 14 }}>or start without a project</Text>
+            <View
+              class="w-full flex-1 items-center justify-center"
+              style={{ flex: 1, minHeight: 0, paddingHorizontal: LANE_MIN_INSET, alignItems: "center", justifyContent: "center" }}
+            >
+              <View class="w-full items-center" style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH, alignItems: "center" }}>
+                <Text style={{ color: "#f4f4f4", fontSize: 30, fontWeight: "400", letterSpacing: -0.75, textAlign: "center", lineHeight: 36 }}>
+                  {`What should we build in ${currentShell() ? projectTitle(currentShell()!.project) : projectLabel()}?`}
+                </Text>
+                <View style={{ paddingTop: 8, paddingBottom: 20 }}>
+                  <Text style={{ color: "#a1a1a1", fontSize: 14 }}>or start without a project</Text>
+                </View>
+                <Composer />
               </View>
-              <Composer />
             </View>
           </If>
           <If when={transcript().length > 0}>
             <View
               class="w-full flex-1 min-h-0 justify-end"
-              style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH, flex: 1, minHeight: 0 }}
-              onLayout={(event) => laneWidth.set(event.bounds.size.width)}
+              style={{ width: "100%", flex: 1, minHeight: 0 }}
             >
               {/* T3 Code's timeline: a virtualized list whose rows carry their own
                * spacing, opening and closing with 16pt of their own. nsh's `List`
                * recycles the rows near the viewport (its `LegendList`), and
-               * `maintainVisibleContentPosition` is its `maintainScrollAtEnd`. */}
+               * `maintainVisibleContentPosition` is its `maintainScrollAtEnd`. The
+               * list spans the chat area so its scroll bar sits at the area's right
+               * edge; the lane is centred by the content's insets. */}
               <If when={activeThreadId() !== null && projectedMessagePaging(activeThreadId()!).cursor !== null}>
                 <View testID="load-older-messages" accessibilityLabel="Load older messages" onPress={() => { void loadOlderMessages(); }} style={{ paddingVertical: 10, alignItems: "center" }}>
                   <Text style={{ color: "#a1a1aa", fontSize: 13 }}>{loadingMessages() ? "Loading earlier messages…" : "Load older messages"}</Text>
@@ -2055,13 +2082,21 @@ function App() {
                 estimatedItemSize={ESTIMATED_ROW_HEIGHT}
                 maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW_END_THRESHOLD }}
                 style={{ flex: 1, minHeight: 0 }}
-                contentStyle={{ paddingTop: TIMELINE_INSET, paddingBottom: TIMELINE_INSET }}
+                onLayout={(event) => {
+                  transcriptWidth.set(event.bounds.size.width);
+                  laneWidth.set(laneWidthOf(event.bounds.size.width));
+                }}
+                contentStyle={{ paddingTop: TIMELINE_INSET, paddingBottom: TIMELINE_INSET, paddingHorizontal: laneInset() }}
                 footer={() => <WorkingRow />}
               >
                 {(item) => <TimelineCell item={item} />}
               </List>
-              <QueuedRuns />
-              <Composer />
+              <View style={{ width: "100%", alignItems: "center", paddingHorizontal: LANE_MIN_INSET }}>
+                <View style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH }}>
+                  <QueuedRuns />
+                  <Composer />
+                </View>
+              </View>
             </View>
           </If>
           {/* T3 Code's details card, in the mode its canvas picks when the chat lane is
@@ -3284,10 +3319,14 @@ function StepProcessGroup(props: { row: () => ProcessRow }) {
     () => (row().running ? row().activity : row().counts[0]?.kind ?? "thinking"),
   );
   const title = computed(() => {
-    if (!row().running) return processTitle(row().counts);
+    if (!row().running) return processGroupTitle(row());
     const label = LIVE_TITLES[row().activity];
     return row().detail === "" ? label : `${label} · ${row().detail}`;
   });
+  /* A group that only thought is titled by that thought, so its line is not the
+   * group's title but the reasoning it holds: it is announced as the Think row it
+   * leads to, which also names it in the tests. */
+  const thinkingOnly = computed(() => !row().running && row().counts.length === 0);
   /* The body's fades follow its scroll, as DSH's `useProcessScroll` does: a fade
    * only where content runs past the edge. The bottom stop is measured because a
    * mask gradient here takes points, not calc(). */
@@ -3331,8 +3370,9 @@ function StepProcessGroup(props: { row: () => ProcessRow }) {
         width: "100%",
         flexDirection: "column",
         /* DSH's flow gaps: a running group sits 4pt under the prompt, a closed
-         * one 16pt under its turn's fold row. */
-        marginTop: row().running ? 4 : TURN_FOLD_GAP,
+         * one 16pt under its turn's fold row — and 4pt under the reply it
+         * followed, where the reply is the row above it. */
+        marginTop: row().running || row().seat === "reply" ? PROCESS_FLOW_GAP : TURN_FOLD_GAP,
         marginBottom: GROUP_BODY_GAP,
       }}
       onMouseEnter={() => hover.set(true)}
@@ -3342,7 +3382,7 @@ function StepProcessGroup(props: { row: () => ProcessRow }) {
     >
       <View
         testID={`process-group-${row().id}`}
-        accessibilityLabel={title()}
+        accessibilityLabel={thinkingOnly() ? "Think" : title()}
         onPress={() => {
           /* The running group never folds: DSH's `alwaysOpen` — a turn still
            * under way has nothing to hide. */
@@ -4231,12 +4271,15 @@ function LiveLabel(props: { label: string; testId: string }) {
 
 /** An assistant turn: T3 Code's markdown prose on the canvas — no bubble, no width
  * cap, the same 14pt / 22.75pt as a prompt, `px-1 py-0.5` inside the row. A reply
- * still streaming carries no meta line; a finished one shows `(empty response)`. */
+ * still streaming carries no meta line; a finished one shows `(empty response)`,
+ * and only the reply that ended a response carries its actions — the row keeps
+ * its shorter bottom spacing (`pb-2`) when it carries none (`pb-4` when it does),
+ * as T3 Code's timeline row does. */
 function AssistantTurn(props: { row: () => TimelineRow }) {
   const row = () => props.row();
   return (
     <View
-      style={{ width: "100%", paddingBottom: row().live ? ROW_GAP_NO_META : ROW_GAP }}
+      style={{ width: "100%", paddingBottom: row().showsMeta ? ROW_GAP : ROW_GAP_NO_META }}
       onMouseEnter={() => hoveredRow.set(row().id)}
       onMouseLeave={() => {
         if (hoveredRow() === row().id) hoveredRow.set(null);
@@ -4257,7 +4300,7 @@ function AssistantTurn(props: { row: () => TimelineRow }) {
             streaming={row().live}
           />
         )}
-        <If when={!row().live}>
+        <If when={row().showsMeta}>
           <AssistantMeta row={row} />
         </If>
       </View>
