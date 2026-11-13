@@ -385,6 +385,15 @@ export class DaemonCommands {
     return this.call("projects.list", {}, readProjects);
   }
 
+  /** A repository key derived by the project's own daemon, or null for a local folder. */
+  projectRepository(projectId: string): Promise<string | null> {
+    return this.call("projects.repository", { projectId }, (value) => {
+      const key = object(value, "a repository identity").repositoryKey;
+      if (key === null || typeof key === "string") return key;
+      throw new Error("repositoryKey must be a string or null");
+    });
+  }
+
   /* -------------------------------------------------------- environment ---- */
 
   /** Which Pi the daemon would start for a new thread.

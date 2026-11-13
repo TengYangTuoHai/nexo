@@ -1,15 +1,17 @@
 /** Presentation of the sidebar's project scope picker, placed against the filter
  * control. Starting a session in a project is a palette of its own
  * (`src/newThreadDialog.tsx`), not a second mode of this panel. */
-import { computed, effect, keymap, Overlay, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, Image, keymap, Overlay, Scroll, signal, Text, View } from "nsh";
 import type { ViewRef } from "nsh";
 import { Input } from "nsh/base";
-import type { Project } from "./protocol";
-import { matchingProjects } from "./sidebar";
+import type { ProjectGroup } from "./projectGrouping";
+import { LOCAL_ENVIRONMENT } from "./environments";
+import serverIcon from "../assets/icons/server.svg";
 
 export function SidebarProjectPanel(props: {
   anchor: ViewRef | null;
-  projects: () => Project[];
+  groups: () => ProjectGroup[];
+  environmentLabel: (id: string) => string;
   scope: () => string[];
   busy: () => boolean;
   error: () => string;
@@ -21,12 +23,19 @@ export function SidebarProjectPanel(props: {
   const highlighted = signal(0);
   const composing = signal(false);
   const rows = computed(() => {
-    const items: Array<{ id: string | null; label: string; path: string }> =
-      matchingProjects(props.projects(), query()).map((project) => ({
-        id: project.id, label: project.label, path: project.path,
-      }));
-    if ("all projects".includes(query().trim().toLowerCase())) {
-      items.unshift({ id: null, label: "All projects", path: "" });
+    const needle = query().trim().toLowerCase();
+    const items: Array<{ id: string | null; testId: string; label: string; path: string; remoteLabels: string[] }> =
+      props.groups().flatMap((group) => {
+        const match = group.members.find((project) =>
+          `${group.label} ${project.label} ${project.path} ${props.environmentLabel(project.environmentId)}`.toLowerCase().includes(needle),
+        );
+        return match ? [{
+          id: group.id, testId: group.representative.id, label: group.label, path: match.path,
+          remoteLabels: [...new Set(group.members.filter((member) => member.environmentId !== LOCAL_ENVIRONMENT).map((member) => props.environmentLabel(member.environmentId)))],
+        }] : [];
+      });
+    if ("all projects".includes(needle)) {
+      items.unshift({ id: null, testId: "all", label: "All projects", path: "", remoteLabels: [] });
     }
     return items;
   });
@@ -79,7 +88,7 @@ export function SidebarProjectPanel(props: {
         <Each of={rows()} key={(row) => row.id ?? "all"}>
           {(row, index) => (
             <View
-              testID={`sidebar-project-${row().id ?? "all"}`}
+              testID={`sidebar-project-${row().testId}`}
               accessibilityLabel={row().label}
               disabled={props.busy()}
               onMouseEnter={() => highlighted.set(index())}
@@ -93,9 +102,12 @@ export function SidebarProjectPanel(props: {
               <View style={{ flex: 1, gap: 3 }}>
                 <Text style={{ color: "#e4e4e7", fontSize: 13, numberOfLines: 1 }}>{row().label}</Text>
                 <If when={row().path !== ""}>
-                  <Text tooltip={row().path} style={{ color: "#81818a", fontSize: 11, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>{row().path}</Text>
+                  <Text tooltip={row().path} style={{ color: "#81818a", fontSize: 11, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>{row().remoteLabels.length > 0 ? `${row().remoteLabels.join(", ")} · ${row().path}` : row().path}</Text>
                 </If>
               </View>
+              <If when={row().remoteLabels.length > 0}>
+                <Image src={serverIcon} accessibilityLabel={`On ${row().remoteLabels.join(", ")}`} tooltip={row().remoteLabels.join(", ")} style={{ width: 14, height: 14, tintColor: "#8c8c96" }} />
+              </If>
             </View>
           )}
         </Each>

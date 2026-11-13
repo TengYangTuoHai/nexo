@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { startLocalTestThread } from "./spike/test-new-thread";
 
 /** Screenshots of Pi's queue inside the composer area, on the macOS host.
  * Run with `nsh test queue-ui.test.tsx --target macos --display 2`. */
@@ -13,7 +14,7 @@ test("the queue between the transcript and the composer", async () => {
   /* A thread of its own: one daemon serves every window, so the rows this test
    * addresses by position have to be its own queue and nobody else's. */
   const app = await launch();
-  await app.press("id:sidebar-new-thread");
+  await startLocalTestThread(app);
   await app.wait(600);
   /* Six tool calls, so the run is still going while the queue is worked on. */
   await app.type(

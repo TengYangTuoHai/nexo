@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { startLocalTestThread } from "./spike/test-new-thread";
 import { thinkingLevelLabel } from "./src/modelCatalog";
 
 /** The model picker on the macOS host: T3 Code's `ProviderModelPicker` — an
@@ -20,7 +21,7 @@ async function launch() {
  * not the label: a stored thread can be titled "New thread" itself. */
 async function launchWithThread() {
   const app = await launch();
-  await app.press("id:sidebar-new-thread");
+  await startLocalTestThread(app);
   await app.wait(800);
   return app;
 }
@@ -120,7 +121,7 @@ test("the picker closes with the thread it was opened against", async () => {
   await app.wait(300);
   /* A new thread is a new session: its model is Pi's to name, and the thinking
    * levels of the old one cannot carry over. */
-  await app.press("id:sidebar-new-thread");
+  await startLocalTestThread(app);
   await app.wait(400);
   expect(app.shows("id:model-picker")).toBe(false);
   expect(app.shows("text:Thinking")).toBe(false);
@@ -234,12 +235,8 @@ test(
   /* A new thread is a new session: Pi starts it on its configured model and
    * level, so the thread is put on the remembered ones when it opens — the
    * control already names them, and the first prompt runs them. */
-  await app.press("id:sidebar-new-thread");
+  await startLocalTestThread(app);
   await app.wait(600);
-  if (app.shows("id:sidebar-new-thread-dialog")) {
-    await app.press("id:sidebar-new-thread-dialog >> text:nexo-nsh");
-    await app.wait(600);
-  }
   await app.waitFor(`text:${other}`, { timeout: 60000 });
   expect(triggerEffort(app.texts())).toBe(chosenLevel);
   await app.type("id:composer-input", "Reply with the single word ok.");

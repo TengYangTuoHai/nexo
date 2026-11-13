@@ -17,19 +17,6 @@ export function selectProjectScope(scope: readonly string[], id: string | null, 
   return scope.includes(id) ? scope.filter((key) => key !== id) : [...scope, id];
 }
 
-/** Null asks the caller to show the project picker. A single scoped project wins
- * over the thread on screen, so a hidden thread cannot redirect a new session. */
-export function newThreadProject(
-  projects: readonly Project[],
-  scope: readonly string[],
-  current: string | null,
-  useCurrent = false,
-): Project | null {
-  if (useCurrent) return projects.find((project) => project.id === current) ?? projects[0] ?? null;
-  const scoped = scope.length === 0 ? projects : projects.filter((project) => scope.includes(project.id));
-  return scoped.length === 1 ? scoped[0] : null;
-}
-
 /** The row to show when the one on screen leaves the list you are looking at —
  * settled out of the shelves, or deleted from the list altogether. Null means
  * there is nobody else to show. */
@@ -47,12 +34,14 @@ export function sidebarThreads(
   scope: readonly string[],
   query: string,
   nowMs: number,
+  environmentLabels: Readonly<Record<string, string>> = {},
+  groupLabels: Readonly<Record<string, string>> = {},
 ) {
   const selected = new Set(scope);
   const needle = query.trim().toLowerCase();
   const filtered = shells.filter((shell) =>
     (selected.size === 0 || selected.has(shell.project)) &&
-    (needle === "" || `${projects[shell.project]?.label ?? shell.project} ${shell.title} ${shell.branch ?? ""}`
+    (needle === "" || `${groupLabels[shell.project] ?? ""} ${projects[shell.project]?.label ?? shell.project} ${shell.title} ${shell.branch ?? ""} ${environmentLabels[shell.environmentId] ?? shell.environmentId}`
       .toLowerCase().includes(needle)),
   );
   // An archived thread is in none of the other shelves: archiving is where the row

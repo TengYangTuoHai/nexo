@@ -260,11 +260,13 @@ project-scope combobox, and `handleNewThreadClick` (reference checkout:
 - **Filter** opens a searchable project picker. Click a project to select it;
   Shift+click or Shift+Return toggles additional projects and keeps the picker
   open. **All projects**, or the × beside the scope label, clears the project
-  scope. Project search accepts a name or path and shows paths to distinguish
-  folders with the same name. The main search remains independent and matches
-  project labels, thread titles and branches. Its × clears only the search.
-- **Add project** opens an in-app directory browser, following T3 Code's path
-  browser. Select an environment, enter a path or filter its folders by prefix,
+  scope. Project search accepts a name, path or environment; remote rows show
+  their environment beside the path. The main search remains independent and
+  matches project labels, thread titles, branches and environment names. Its ×
+  clears only the search.
+- **Add project** follows T3 Code's staged picker: choose a connected environment
+  when more than one is available, then choose **Local folder** to open the
+  in-app directory browser. Enter a path or filter its folders by prefix,
   and navigate into a folder or up to its parent. Hidden folders appear when the
   prefix starts with a dot. The selected environment's daemon reads its own
   filesystem, validates and canonicalizes the chosen directory, persists its
@@ -273,23 +275,33 @@ project-scope combobox, and `handleNewThreadClick` (reference checkout:
   visible for retry, and repeat actions are disabled while opening a project.
   Each environment needs a daemon that advertises `projectBrowse`; an older
   daemon is asked to update before this browser sends it the new method.
-- **New thread** opens a centered, searchable **Projects** palette when more than
-  one project is in scope, following T3 Code's `new-thread-in` command palette
-  view, and creates directly when exactly one is. Rows carry the project label
-  over its path, the section is **Projects**, and the project the session on
-  screen belongs to is marked **Current** and highlighted first, so ⌘N and Enter
-  start where the person already is. The query matches a label or a path; a
-  query that matches nothing says so. Escape clears the query, then closes; so
-  does a backdrop press. Neither creates anything. Shift+click creates in the
+- **New thread** first asks which connected environment to use, including when
+  only one is available. The next step shows that environment's projects, with
+  the current project marked **Current**. Search works on device names, project
+  names and paths; **Back** returns to device selection. An environment without
+  projects explains that a project must be added first. Shift+click creates in the
   project on screen. ⌘/Ctrl+N and ⌘/Ctrl+Shift+N provide the same two actions;
   clicking the chat header's project starts there directly. A new thread always
   uses the project's own checkout. Controls stay disabled until connected and
   while a creation is pending, a refusal stays in the palette for another try and
   preserves the current composer draft.
 
+The sidebar merges threads from all environments into the same shelves, as T3
+Code does. A remote row has a server icon; its hover card shows its device name.
+Row actions use that thread's connection, and **Load more threads** appears when
+any environment has another page. Checkouts with the same network Git remote are
+one project group, including across devices; filtering a group includes every
+member. Each daemon resolves repository identity in the background, with bounded
+serial probes and cached results. An older daemon that lacks `projectRepository`
+keeps its projects separate until updated. Folders with no network remote remain
+separate. The new-thread picker still asks for a device first and starts in the
+chosen device's checkout.
+
 The filter and the two palettes are window-local UI state; project identities,
 session creation, directory validation, and subprocess ownership remain in the
-daemon. `src/sidebar.ts` holds the pure scope/search/target decisions,
+daemon. `src/projectGrouping.ts` derives groups and expands their scope;
+`src/projectRepositories.ts` schedules and caches the daemon's identity reads.
+`src/sidebar.ts` holds the pure scope and search decisions,
 `src/sidebarProjectPanel.tsx` renders the project scope picker against the filter
 control. `src/newThreadDialog.tsx` uses the centered `src/paletteDialog.tsx`
 for project selection. `src/addProjectDialog.tsx` owns directory browsing UI;
@@ -304,17 +316,39 @@ Verification:
 
 ```sh
 nsh test sidebar.test.tsx
+nsh test project-grouping.test.tsx
+nsh test project-repositories.test.tsx
+nsh test sidebar-environments.test.tsx --target macos --display 2
+nsh test new-thread-picker.test.tsx --target macos --display 2
 nsh test threads.test.tsx
 cargo test -p nexo-service project_browser
 cargo build -p nexo-daemon
 task_dir=$(mktemp -d -t nexo-project-picker-test)
-export NEXO_STATE_DIR="$task_dir" NEXO_HELPER_PATH="$PWD/target/debug/nexo-daemon" PI_BINARY=/usr/bin/true
+export NEXO_STATE_DIR="$task_dir" NEXO_HELPER_PATH="$PWD/target/debug/nexo-daemon" PI_BINARY="$PWD/spike/project-picker-fake-pi.py"
 trap 'nsh test spike/project-browser-cleanup.test.tsx; target/debug/nexo-daemon stop --state-dir "$task_dir"; rm -rf "$task_dir"' EXIT
 nsh test add-project-ui.test.tsx --target macos --display 2
 ```
 
-The macOS browser test uses isolated daemon state and captures the folder list,
-navigation and error states under `shots/add-project-browser*.png`. The older
+The macOS browser test uses isolated daemon state and a minimal Pi RPC fixture. It
+captures the folder list, navigation, error states and new-thread picker under
+`shots/`. To exercise repository grouping with real Git checkouts and the daemon,
+run the following in its own shell:
+
+```sh
+cargo build -p nexo-daemon
+task_dir=$(mktemp -d -t nexo-project-picker-test)
+export NEXO_STATE_DIR="$task_dir" NEXO_HELPER_PATH="$PWD/target/debug/nexo-daemon" PI_BINARY="$PWD/spike/project-picker-fake-pi.py"
+trap 'nsh test spike/project-browser-cleanup.test.tsx; target/debug/nexo-daemon stop --state-dir "$task_dir"; rm -rf "$task_dir"' EXIT
+mkdir -p "$task_dir/repo-a" "$task_dir/repo-b"
+git -C "$task_dir/repo-a" init -q
+git -C "$task_dir/repo-b" init -q
+git -C "$task_dir/repo-a" remote add origin https://github.com/example/grouping-test.git
+git -C "$task_dir/repo-b" remote add origin git@github.com:example/grouping-test.git
+nsh test spike/project-grouping-setup.test.tsx
+nsh test project-grouping-ui.test.tsx --target macos --display 2
+```
+
+The older
 `scripts/test-sidebar-macos.py` exercises the previous native chooser and needs
 updating before it can cover this flow.
 

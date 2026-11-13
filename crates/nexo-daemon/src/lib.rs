@@ -40,4 +40,5 @@ pub const CAPABILITIES: &[&str] = &[
     "commandReceipts",
     "pagedTranscript",
     "projectBrowse",
+    "projectRepository",
 ];

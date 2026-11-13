@@ -125,6 +125,9 @@ export class DaemonClient {
     if (method === "projects.browse" && !this.capabilities.includes("projectBrowse")) {
       return Promise.reject(new Error("This environment's daemon needs an update to browse folders."));
     }
+    if (method === "projects.repository" && !this.capabilities.includes("projectRepository")) {
+      return Promise.reject(new Error("This environment's daemon does not report repository identity."));
+    }
     if (this.requests.size >= 128) return Promise.reject(new Error("too many pending daemon requests"));
     const commandId = options.commandId ?? randomUUID();
     const requestId = randomUUID();

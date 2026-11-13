@@ -134,8 +134,10 @@ export async function verifySidebar(entry: string, folder: string): Promise<void
 
   // Multi-project creates must ask, rather than using the old active project.
   await app.press("id:sidebar-new-thread");
-  await app.waitFor("id:sidebar-new-thread-dialog");
-  expect(app.shows("text:Projects")).toBe(true);
+  await app.waitFor("id:sidebar-new-thread-environment-local");
+  await app.press("id:sidebar-new-thread-environment-local");
+  await app.waitFor("label:Search projects to start a thread in");
+  expect(app.shows("text:Projects · This Mac")).toBe(true);
   expect(app.shows("id:sidebar-project-query")).toBe(false);
   await screenshot(app, "shots/sidebar-04-new-thread-picker.png");
   await app.type("label:Search projects to start a thread in", "Sidebar project");
@@ -177,6 +179,10 @@ export async function verifySidebar(entry: string, folder: string): Promise<void
   expect(app.shows("id:sidebar-thread-qa-main")).toBe(false);
   await screenshot(app, "shots/sidebar-05-project-scoped.png");
   await app.press("id:sidebar-new-thread");
+  await app.waitFor("id:sidebar-new-thread-environment-local");
+  await app.press("id:sidebar-new-thread-environment-local");
+  await app.type("label:Search projects to start a thread in", "Sidebar project");
+  await app.keyboard.press("enter");
   await app.waitUntil(() => app.enabled("id:sidebar-new-thread") && app.shows("text:What should we build in Sidebar project?"), { timeout: 15000 });
   const scopedTitle = await rename(app, "Scoped session");
   await app.type("id:composer-input", "Check the selected project workspace");

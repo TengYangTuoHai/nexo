@@ -1,6 +1,7 @@
 /** The message flow's Markdown, on the macOS host. Run with
  * `nsh test markdown-ui.test.tsx --target macos --display 2`. */
 import { expect, open, test } from "nsh/test";
+import { startLocalTestThread } from "./spike/test-new-thread";
 
 /* One daemon serves every window a test file opens, so a window starts on the
  * thread the daemon lists first. Each test takes a thread of its own through
@@ -10,12 +11,8 @@ async function launchThread() {
   const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820, network: "live" });
   await app.waitFor("id:composer-input");
   await app.wait(900);
-  await app.press("id:sidebar-new-thread");
+  await startLocalTestThread(app);
   await app.wait(600);
-  if (app.shows("id:sidebar-new-thread-dialog")) {
-    await app.press("id:sidebar-new-thread-dialog >> text:nexo-nsh");
-    await app.wait(600);
-  }
   return app;
 }
 

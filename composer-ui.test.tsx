@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { startLocalTestThread } from "./spike/test-new-thread";
 
 /** Screenshots of the composer on the macOS host, for eyeballing the T3 Code
  * alignment. Run with `nsh test composer-ui.test.tsx --target macos --display 2`. */
@@ -13,7 +14,7 @@ test("the composer at rest", async () => {
   const app = await launch();
   /* A run left over from an earlier test would keep the thread "working", which
    * is the composer's Stop state; start fresh to see the resting one. */
-  await app.press("id:sidebar-new-thread");
+  await startLocalTestThread(app);
   await app.wait(400);
   await app.screenshot("shots/composer-empty.png");
 

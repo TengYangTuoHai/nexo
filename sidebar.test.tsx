@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 import { shellFromProtocol } from "./src/daemonProjection";
 import { checkThreadShell } from "./src/protocolCheck";
 import { PROTOCOL_FIXTURES } from "./src/protocolFixtures";
-import { matchingProjects, newThreadProject, nextThreadAfterClose, selectProjectScope, sidebarThreads } from "./src/sidebar";
+import { matchingProjects, nextThreadAfterClose, selectProjectScope, sidebarThreads } from "./src/sidebar";
 import type { ThreadShell } from "./src/threads";
 
 const now = 1_700_000_000_000;
@@ -39,13 +39,17 @@ test("project picker searches labels and full paths and retains distinct same-na
   expect(matchingProjects(items, "missing")).toEqual([]);
 });
 
-test("new thread picks the single scoped project, asks across projects and supports current-project shortcut", () => {
-  expect(newThreadProject(projects, [], "a")).toBe(null);
-  expect(newThreadProject(projects, ["b"], "a")?.id).toBe("b");
-  expect(newThreadProject(projects, ["a", "b"], "a")).toBe(null);
-  expect(newThreadProject(projects, ["b"], "a", true)?.id).toBe("a");
-  expect(newThreadProject([projects[1]], [], null)?.id).toBe("b");
-  expect(newThreadProject([], [], null)).toBe(null);
+test("thread search finds a device without mixing its projects with another device", () => {
+  const rows = [
+    shell({ id: "local-thread", environmentId: "local", project: "a" }),
+    shell({ id: "remote-thread", environmentId: "build-host", project: "b" }),
+  ];
+  const labels = { local: "This Mac", "build-host": "Build server" };
+  expect(sidebarThreads(rows, registry, [], "build server", now, labels).active.map((row) => row.id)).toEqual(["remote-thread"]);
+  expect(sidebarThreads(rows, registry, ["a"], "build server", now, labels).total).toBe(0);
+  const groupLabels = { a: "Team/shared", b: "Team/shared" };
+  expect(sidebarThreads(rows, registry, [], "team/shared", now, labels, groupLabels).total).toBe(2);
+  expect(sidebarThreads(rows, registry, [], "beta", now, labels, groupLabels).total).toBe(1);
 });
 
 test("project and search filters apply to Active, Working and Settled before the settled limit", () => {
@@ -136,7 +140,7 @@ test("an archived row is in the archived shelf and in no other", () => {
 
 test("sidebar projection benchmark: 10,000 thread shells, no transcript reads", () => {
   const rows = Array.from({ length: 10_000 }, (_, index) => shell({
-    id: `t-${index}`, project: index % 2 ? "a" : "b",
+    id: `t-${index}`, project: index % 2 ? "a" : "b", environmentId: index % 2 ? "remote" : "local",
     title: `Task ${index}`,
     activityRunStatus: index % 3 === 0 ? "running" : null,
     settledOverride: index % 5 === 0 ? "settled" : null,
@@ -160,4 +164,13 @@ test("sidebar projection benchmark: 10,000 thread shells, no transcript reads", 
   }
   samples.sort((a, b) => a - b);
   console.log(`10k sidebar shells, 5k scoped: median ${samples[3].toFixed(2)}ms, max ${samples[6].toFixed(2)}ms`);
+  const deviceSearchSamples: number[] = [];
+  for (let index = 0; index < 7; index++) {
+    const started = performance.now();
+    const view = sidebarThreads(rows, registry, [], "build server", now, { local: "This Mac", remote: "Build server" });
+    deviceSearchSamples.push(performance.now() - started);
+    expect(view.total).toBe(5000);
+  }
+  deviceSearchSamples.sort((a, b) => a - b);
+  console.log(`10k sidebar shells, device search: median ${deviceSearchSamples[3].toFixed(2)}ms, max ${deviceSearchSamples[6].toFixed(2)}ms`);
 });

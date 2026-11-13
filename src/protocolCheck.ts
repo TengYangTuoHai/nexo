@@ -101,6 +101,7 @@ export const METHODS: readonly Method[] = [
   "projects.register",
   "projects.list",
   "projects.browse",
+  "projects.repository",
   "workspace.probe",
   "workspace.branches",
   "workspace.createWorktree",

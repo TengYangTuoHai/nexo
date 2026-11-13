@@ -1492,6 +1492,7 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "projects.register",
   "projects.list",
   "projects.browse",
+  "projects.repository",
   "workspace.probe",
   "workspace.branches",
   "workspace.createWorktree",

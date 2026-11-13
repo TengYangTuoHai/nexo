@@ -123,6 +123,17 @@ describe("the connection layer over an injected transport", () => {
     expect(client.connectionState).toBe("live");
     await client.stop();
   });
+  test("an older daemon is not sent the repository identity method", async () => {
+    const { client, socket } = await connected();
+    let message = "";
+    await client.request("projects.repository", { projectId: "p" }).catch((error: unknown) => {
+      message = error instanceof Error ? error.message : String(error);
+    });
+    expect(message).toContain("does not report repository identity");
+    expect(socket.sent.filter((frame) => frame.kind === "request").length).toBe(0);
+    expect(client.connectionState).toBe("live");
+    await client.stop();
+  });
   test("a snapshot reaches the caller whole, not as invented events", async () => {
     const seen: Snapshot[] = [];
     const events: unknown[] = [];

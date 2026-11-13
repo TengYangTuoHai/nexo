@@ -56,6 +56,7 @@ pub enum Method {
     ProjectsRegister,
     ProjectsList,
     ProjectsBrowse,
+    ProjectsRepository,
     WorkspaceProbe,
     WorkspaceBranches,
     WorkspaceCreateWorktree,
@@ -80,7 +81,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 43] = [
+pub const METHODS: [Method; 44] = [
     Method::CommandsGet,
     Method::PiSend,
     Method::PiSteer,
@@ -112,6 +113,7 @@ pub const METHODS: [Method; 43] = [
     Method::ProjectsRegister,
     Method::ProjectsList,
     Method::ProjectsBrowse,
+    Method::ProjectsRepository,
     Method::WorkspaceProbe,
     Method::WorkspaceBranches,
     Method::WorkspaceCreateWorktree,
@@ -161,6 +163,7 @@ impl Method {
             Method::ProjectsRegister => "projects.register",
             Method::ProjectsList => "projects.list",
             Method::ProjectsBrowse => "projects.browse",
+            Method::ProjectsRepository => "projects.repository",
             Method::WorkspaceProbe => "workspace.probe",
             Method::WorkspaceBranches => "workspace.branches",
             Method::WorkspaceCreateWorktree => "workspace.createWorktree",
@@ -189,6 +192,7 @@ impl Method {
                 | Method::PiGetMessages
                 | Method::ProjectsList
                 | Method::ProjectsBrowse
+                | Method::ProjectsRepository
                 | Method::WorkspaceProbe
                 | Method::WorkspaceBranches
                 | Method::EnvironmentInfo

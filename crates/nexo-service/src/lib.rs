@@ -19,6 +19,7 @@ mod commands;
 pub mod error;
 mod mutation;
 mod project_browser;
+mod project_repository;
 
 use nexo_core::bridge::{REQUEST_TIMEOUT, Record};
 use nexo_core::projection::Projector;

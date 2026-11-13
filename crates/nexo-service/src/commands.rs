@@ -1098,6 +1098,16 @@ impl Service {
                 let path = str_field(&request.payload, "path")?;
                 crate::project_browser::browse(&path)
             }
+            Method::ProjectsRepository => {
+                let id = str_field(&request.payload, "projectId")?;
+                let project = self
+                    .store
+                    .project(&id)?
+                    .ok_or_else(|| ServiceError::NotFound(format!("project {id} was not found")))?;
+                Ok(
+                    json!({ "repositoryKey": crate::project_repository::repository_key(&project.path) }),
+                )
+            }
             Method::WorkspaceProbe => {
                 let directory = str_field(&request.payload, "workspace")?;
                 let mut workspace = self.workspace_lock();

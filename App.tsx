@@ -40,10 +40,12 @@ import {
   projectedStreaming,
   projectedThreadIds,
 } from "./src/daemonProjection";
-import { newThreadProject, nextThreadAfterClose, selectProjectScope, sidebarThreads } from "./src/sidebar";
+import { nextThreadAfterClose, selectProjectScope, sidebarThreads } from "./src/sidebar";
 import { sidebarThreadMenu } from "./src/sidebarThreadMenu";
 import { projectMark } from "./src/projectIdentity";
 import { scopedProjectId } from "./src/environmentIdentity";
+import { expandProjectScope, groupProjects, selectedProjectGroups } from "./src/projectGrouping";
+import { ProjectRepositories } from "./src/projectRepositories";
 import {
   readStoredSidebarWidth,
   resolveInitialSidebarWidth,
@@ -200,6 +202,8 @@ import dshSparkleIcon from "./assets/icons/dsh-sparkle.svg";
 import dshChevronIcon from "./assets/icons/dsh-chevron-down.svg";
 import refreshIcon from "./assets/icons/refresh.svg";
 import searchIcon from "./assets/icons/search.svg";
+import serverIcon from "./assets/icons/server.svg";
+import monitorIcon from "./assets/icons/monitor.svg";
 import settingsIcon from "./assets/icons/settings.svg";
 import sidebarIcon from "./assets/icons/sidebar.svg";
 import spinnerIcon from "./assets/icons/spinner.svg";
@@ -454,6 +458,23 @@ function scopeProject(project: Project, environmentId: EnvironmentId): ScopedPro
   return { ...project, id: scopedProjectId(environmentId, project.id), daemonId: project.id, environmentId };
 }
 const projects = signal<Record<string, ScopedProject>>({});
+const projectRepositories = new ProjectRepositories();
+const projectGroups = computed(() => groupProjects(Object.values(projects()), (id) => projectRepositories.key(id)));
+const projectGroupByMember = computed(() => {
+  const byMember = new Map<string, ReturnType<typeof projectGroups>[number]>();
+  for (const group of projectGroups()) for (const member of group.members) byMember.set(member.id, group);
+  return byMember;
+});
+const projectGroupLabels = computed(() => {
+  const labels: Record<string, string> = {};
+  for (const [id, group] of projectGroupByMember()) labels[id] = group.label;
+  return labels;
+});
+const selectedGroups = computed(() => selectedProjectGroups(projectGroups(), projectScope()));
+const expandedProjectScope = computed(() => expandProjectScope(projectGroups(), projectScope()));
+const projectName = (id: string) => projectGroupByMember().get(id)?.label ?? projects()[id]?.label ?? (id === projectId() ? projectLabel() : id);
+const environmentLabel = (id: EnvironmentId) => id === LOCAL_ENVIRONMENT ? "This Mac" : (environmentSession(id)?.label ?? id);
+const sidebarEnvironmentLabels = computed(() => Object.fromEntries(environmentSessions().map((session) => [session.id, session.id === LOCAL_ENVIRONMENT ? "This Mac" : session.label])));
 const projectTitle = (id: string) => {
   const project = projects()[id];
   if (project === undefined) return id === projectId() ? projectLabel() : id;
@@ -533,6 +554,7 @@ async function refreshProjects(environmentId: EnvironmentId): Promise<void> {
     next[scoped.id] = scoped;
   }
   projects.set(next);
+  projectRepositories.refresh(environmentId, daemon, Object.values(next).filter((project) => project.environmentId === environmentId));
   if (activeEnvironmentId() === environmentId) probeWorkspace();
 }
 
@@ -559,17 +581,19 @@ function closeSidebarPanel(): void {
  * closes it, a Shift one keeps it open to add another. */
 function selectSidebarProject(id: string | null, multiple: boolean): void {
   if (projectActionBusy()) return;
-  projectScope.set(selectProjectScope(projectScope(), id, multiple));
+  const next = selectProjectScope(selectedGroups().map((group) => group.id), id, multiple);
+  const byId = new Map(projectGroups().map((group) => [group.id, group]));
+  projectScope.set(next.flatMap((key) => { const group = byId.get(key); return group ? [group.representative.id] : []; }));
   if (!multiple) closeSidebarPanel();
 }
 
 function newThreadFromSidebar(useCurrent = false): void {
   if (projectActionBusy()) return;
-  const target = newThreadProject(
-    Object.values(projects()), projectScope(), currentShell()?.project ?? projectId(), useCurrent,
-  );
-  if (target !== null) startNewThread(target.id);
-  else openSidebarPanel(Object.keys(projects()).length === 0 ? "add" : "new");
+  if (useCurrent) {
+    const target = projects()[currentShell()?.project ?? projectId() ?? ""] ?? Object.values(projects())[0];
+    if (target) { startNewThread(target.id); return; }
+  }
+  openSidebarPanel("new");
 }
 
 /** Both sidebar creation paths use the same project checkout and UI transition. */
@@ -583,7 +607,7 @@ async function createProjectThread(daemon: DaemonCommands, project: ScopedProjec
    * name the model the first prompt will run, instead of Pi's default. */
   await applyPreferredSession(daemon, created.threadId);
   if (commandsForEnvironment(project.environmentId) !== daemon) return;
-  if (projectScope().length > 0 && !projectScope().includes(project.id)) projectScope.set([project.id]);
+  if (projectScope().length > 0 && !expandedProjectScope().includes(project.id)) projectScope.set([project.id]);
   search.set("");
   draft.set("");
   historyIndex.set(null);
@@ -596,6 +620,7 @@ async function createProjectThread(daemon: DaemonCommands, project: ScopedProjec
  * has one, otherwise a new thread in it. The same step for every environment. */
 async function revealProject(daemon: DaemonCommands, project: ScopedProject): Promise<void> {
   projects.set({ ...projects(), [project.id]: project });
+  projectRepositories.refresh(project.environmentId, daemon, Object.values(projects()).filter((entry) => entry.environmentId === project.environmentId));
   // Keep a deliberate scope, but reveal the project that was just opened.
   if (projectScope().length > 0) projectScope.set([project.id]);
   search.set("");
@@ -1295,8 +1320,8 @@ function openSidebarThreadMenu(id: string, at: { x: number; y: number }): void {
   if (shell === null) return;
   cancelTitleMenu();
   const items = sidebarThreadMenu({
-    shell, project: projects()[shell.project], scope: projectScope(),
-    canMutate: connection() === "ready" && !pendingThreadActions().includes(id),
+    shell, project: projects()[shell.project], scope: expandedProjectScope(),
+    canMutate: environmentReady(shell.environmentId) && !pendingThreadActions().includes(id),
     working: isThreadWorking(shell, now()),
     onAction: (action) => runSidebarThreadAction(id, action),
   });
@@ -1311,7 +1336,7 @@ function runSidebarThreadAction(id: string, action: SidebarThreadAction): void {
   let copied: string | null = null;
   switch (action) {
     case "filter-by-project":
-      if (project) projectScope.set(projectScope().includes(project.id) ? [] : [project.id]);
+      if (project) projectScope.set(expandedProjectScope().includes(project.id) ? [] : [project.id]);
       return;
     case "copy-path": copied = shell.worktreePath ?? project?.path ?? null; break;
     case "copy-branch": copied = shell.branch; break;
@@ -1321,7 +1346,7 @@ function runSidebarThreadAction(id: string, action: SidebarThreadAction): void {
     case "settle": {
       const wasCurrent = activeThreadId() === id;
       const next = wasCurrent
-        ? nextThreadAfterClose(sidebarThreads(allShells(), projects(), projectScope(), search(), now()), id)
+        ? nextThreadAfterClose(sidebarThreads(allShells(), projects(), expandedProjectScope(), search(), now(), sidebarEnvironmentLabels(), projectGroupLabels()), id)
         : null;
       runThreadCommand(id, "threads.settle", async (daemon) => {
         await daemon.settleThread(id);
@@ -1356,7 +1381,7 @@ function confirmDeleteThread(id: string): void {
   deletingThread.set(null);
   const wasCurrent = activeThreadId() === id;
   const next = wasCurrent
-    ? nextThreadAfterClose(sidebarThreads(allShells(), projects(), projectScope(), search(), now()), id)
+    ? nextThreadAfterClose(sidebarThreads(allShells(), projects(), expandedProjectScope(), search(), now(), sidebarEnvironmentLabels(), projectGroupLabels()), id)
     : null;
   const project = projectedShell(id)?.project ?? DEFAULT_PROJECT_ID;
   runThreadCommand(id, "threads.delete", async (daemon) => {
@@ -1909,11 +1934,16 @@ function answerDialog(answer: { cancelled?: boolean; confirmed?: boolean; value?
  * other environments keep their projects and threads: they are different daemons. */
 function forgetEnvironmentState(environmentId: EnvironmentId): void {
   ++workspaceProbeGeneration;
+  const remainingScope = selectedGroups().flatMap((group) => {
+    const survivor = group.members.find((member) => member.environmentId !== environmentId);
+    return survivor ? [survivor.id] : [];
+  });
   const next: Record<string, ScopedProject> = {};
   for (const [id, project] of Object.entries(projects())) {
     if (project.environmentId !== environmentId) next[id] = project;
   }
   projects.set(next);
+  projectRepositories.clear(environmentId);
   if (projectEnvironment(projectId()) === null) projectId.set(null);
   if (draftEnvironment() === environmentId && environmentSession(environmentId) === null) {
     draftEnvironment.set(LOCAL_ENVIRONMENT);
@@ -1924,7 +1954,7 @@ function forgetEnvironmentState(environmentId: EnvironmentId): void {
     projectScope.set([]);
     closeSidebarPanel();
   } else if (projectScope().some((id) => projects()[id] === undefined)) {
-    projectScope.set(projectScope().filter((id) => projects()[id] !== undefined));
+    projectScope.set(remainingScope);
   }
 }
 
@@ -2044,6 +2074,7 @@ function App() {
   cleanup(() => {
     ++settingsReadGeneration;
     clearInterval(ticker);
+    projectRepositories.dispose();
     /* Each daemon outlives the window — another window may have it open — so this
      * closes our sockets and nothing else. The SSH forwards, by contrast, are this
      * process's, so their children are closed here rather than left behind. */
@@ -2279,8 +2310,9 @@ function App() {
       <If when={sidebarPanel() === "filter"}>
         <SidebarProjectPanel
           anchor={projectFilterControl}
-          projects={() => Object.values(projects())}
-          scope={() => projectScope()}
+          groups={() => projectGroups()}
+          environmentLabel={environmentLabel}
+          scope={() => selectedGroups().map((group) => group.id)}
           busy={() => projectActionBusy()}
           error={() => projectActionError()}
           onSelect={selectSidebarProject}
@@ -2290,8 +2322,8 @@ function App() {
       </If>
       <If when={sidebarPanel() === "new"}>
         <NewThreadDialog
-          projects={() => Object.values(projects())}
-          environmentLabel={(id) => (id === LOCAL_ENVIRONMENT ? "This Mac" : id)}
+          environments={() => environmentSessions().map((session) => ({ id: session.id, label: session.id === LOCAL_ENVIRONMENT ? "This Mac" : session.label, ready: session.status === "live" }))}
+          groups={() => projectGroups()}
           currentProjectId={() => currentShell()?.project ?? projectId()}
           busy={() => projectActionBusy()}
           error={() => projectActionError()}
@@ -2364,7 +2396,7 @@ function SidebarBrand() {
 
 function Sidebar() {
   const shells = computed(allShells);
-  const view = computed(() => sidebarThreads(shells(), projects(), projectScope(), search(), now()));
+  const view = computed(() => sidebarThreads(shells(), projects(), expandedProjectScope(), search(), now(), sidebarEnvironmentLabels(), projectGroupLabels()));
   const pinned = () => view().pinned;
   const working = () => view().working;
   const idle = () => view().active;
@@ -2412,12 +2444,12 @@ function Sidebar() {
         </If>
         <IconButton src={filterIcon} label="Filter" testID="sidebar-filter" ref={(node) => { projectFilterControl = node; }} tint={projectScope().length > 0 ? "#8caff5" : undefined} onPress={() => sidebarPanel() === "filter" ? closeSidebarPanel() : openSidebarPanel("filter")} />
         <IconButton src={folderPlusIcon} label="Add project" testID="sidebar-add-project" disabled={connection() !== "ready" || projectActionBusy()} onPress={() => sidebarPanel() === "add" ? closeSidebarPanel() : openSidebarPanel("add")} />
-        <IconButton src={composeIcon} label="New thread" testID="sidebar-new-thread" disabled={connection() !== "ready" || projectActionBusy()} onPress={(event) => newThreadFromSidebar(event.modifiers.shift)} />
+        <IconButton src={composeIcon} label="New thread" testID="sidebar-new-thread" disabled={!environmentSessions().some((session) => session.status === "live") || projectActionBusy()} onPress={(event) => newThreadFromSidebar(event.modifiers.shift)} />
       </View>
       <If when={projectScope().length > 0}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 22, paddingBottom: 8 }}>
           <Text testID="sidebar-project-scope" style={{ flex: 1, color: "#a4bbec", fontSize: 12, numberOfLines: 1 }}>
-            {projectScope().map(projectTitle).join(", ")}
+            {selectedGroups().map((group) => group.label).join(", ")}
           </Text>
           <View testID="sidebar-clear-scope" accessibilityLabel="Show all projects" onPress={() => projectScope.set([])} style={{ padding: 4 }}>
             <Text style={{ color: "#99999f", fontSize: 13 }}>×</Text>
@@ -2440,7 +2472,7 @@ function Sidebar() {
               {(shell) => <ThreadRow shell={shell} />}
             </Each>
           </If>
-          <If when={projectedThreadPaging().cursor !== null}>
+          <If when={environmentSessions().some((session) => projectedThreadPaging(session.id).cursor !== null)}>
             <View testID="load-more-threads" accessibilityLabel="Load more threads" onPress={() => { void loadMoreThreads(); }} style={{ paddingVertical: 12, paddingHorizontal: 10 }}>
               <Text style={{ color: "#a1a1aa", fontSize: 13 }}>{loadingThreads() ? "Loading threads…" : "Load more threads"}</Text>
             </View>
@@ -5431,7 +5463,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
    * blocked on the person, a clock while it waits. The working arc is the spinner. */
   const runIcon = () => (run()?.tone === "input" ? messageSquareIcon : clockIcon);
   /** One local write at a time, the same gate the row's menu is built with. */
-  const canAct = () => connection() === "ready" && !pendingThreadActions().includes(shell().id);
+  const canAct = () => environmentReady(shell().environmentId) && !pendingThreadActions().includes(shell().id);
   /** The row's own action holds the keyboard focus. The pointer gives it the slot by
    * hovering the row; a keyboard gives it the slot by reaching it, and the time has
    * to leave for it then too, or the two are drawn over each other. */
@@ -5457,7 +5489,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
       focusVisibleStyle={{ boxShadow: [{ x: 0, y: 0, blur: 0, spread: 2, color: "rgba(52,107,241,0.75)", inset: true }] }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 20 }}>
-        <ProjectMark name={projectTitle(shell().project)} size={14} />
+        <ProjectMark name={projectName(shell().project)} size={14} />
         {/* T3 Code keeps the pin left of the status slot: the time gives its place
          * to a wider control under the pointer, and nothing before it moves. */}
         <If when={shell().pinnedAt !== null}>
@@ -5483,7 +5515,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
           </View>
         </If>
         <Text style={{ flex: 1, minWidth: 0, color: ROW_SECONDARY, fontSize: 12, numberOfLines: 1 }}>
-          {projectTitle(shell().project)}
+          {projectName(shell().project)}
         </Text>
         <View style={{ position: "relative", height: 20, flexDirection: "row", alignItems: "center", justifyContent: "flex-end" }}>
           {/* The time, or the run it has in flight: T3 Code gives the row's state
@@ -5596,6 +5628,10 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
           <If when={pendingThreadActions().includes(shell().id)}>
             <WorkingSpinner testID={`sidebar-thread-busy-${shell().id}`} size={12} tint={RUN_WORKING} />
           </If>
+          <If when={shell().environmentId !== LOCAL_ENVIRONMENT}>
+            <Image testID={`sidebar-thread-environment-${shell().id}`} src={serverIcon} accessibilityLabel={`On ${environmentLabel(shell().environmentId)}`}
+              tooltip={environmentLabel(shell().environmentId)} style={{ width: 14, height: 14, tintColor: ROW_SECONDARY }} />
+          </If>
           <PiMark size={13} />
         </View>
       </View>
@@ -5657,9 +5693,15 @@ function ThreadHoverCard(props: { shell: () => ThreadShell }) {
       </Text>
       <View style={{ flexDirection: "column", gap: 4 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <ProjectMark name={projectTitle(shell().project)} size={12} />
+          <ProjectMark name={projectName(shell().project)} size={12} />
           <Text style={{ flex: 1, minWidth: 0, color: ROW_SECONDARY, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>
-            {projectTitle(shell().project)}
+            {projectName(shell().project)}
+          </Text>
+        </View>
+        <View testID={`sidebar-thread-card-environment-${shell().id}`} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Image src={shell().environmentId === LOCAL_ENVIRONMENT ? monitorIcon : serverIcon} style={{ width: 12, height: 12, tintColor: ROW_SECONDARY }} />
+          <Text style={{ flex: 1, minWidth: 0, color: ROW_SECONDARY, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>
+            {environmentLabel(shell().environmentId)}
           </Text>
         </View>
         <If when={shell().branch !== null}>

@@ -94,6 +94,16 @@ async function failureOf(call: () => Promise<unknown>): Promise<DaemonFailure> {
   throw new Error("the call succeeded");
 }
 
+test("repository identity reads the registered project's canonical key", async () => {
+  const transport = new FakeTransport();
+  transport.replies({ repositoryKey: "github.com/team/repo" });
+  expect(await new DaemonCommands(transport).projectRepository("p-1")).toBe("github.com/team/repo");
+  expect(transport.only().payload).toEqual({ projectId: "p-1" });
+  const invalid = new FakeTransport();
+  invalid.replies({ repositoryKey: 42 });
+  expect((await failureOf(() => new DaemonCommands(invalid).projectRepository("p-1"))).code).toBe("BAD_ANSWER");
+});
+
 test("pin actions send explicit intent while existing toggle callers keep their payload", async () => {
   for (const pinned of [true, false, undefined]) {
     const transport = new FakeTransport();

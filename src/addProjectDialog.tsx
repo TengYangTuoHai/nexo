@@ -2,6 +2,8 @@
 import { computed, effect, Image, keymap, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Dialog, Input } from "nsh/base";
 import folderPlusIcon from "../assets/icons/folder-plus.svg";
+import monitorIcon from "../assets/icons/monitor.svg";
+import serverIcon from "../assets/icons/server.svg";
 import { LOCAL_ENVIRONMENT } from "./environments";
 import type { EnvironmentId } from "./threads";
 
@@ -18,7 +20,18 @@ export function AddProjectDialog(props: {
   onBrowse: (environment: EnvironmentId, path: string) => Promise<Listing>;
   onClose: () => void;
 }) {
+  const available = () => props.environments().filter((entry) => entry.ready);
+  const initial = available();
+  const beganWithEnvironment = initial.length !== 1;
+  const stage = signal<"environment" | "source" | "browse">(beganWithEnvironment ? "environment" : "source");
+  if (initial.length === 1 && initial[0]!.id !== props.environment()) props.onPickEnvironment(initial[0]!.id);
   const path = signal("");
+  const query = signal("");
+  const matchingEnvironments = computed(() => {
+    const search = query().trim().toLowerCase();
+    return available().filter((entry) => `${entry.label} ${entry.id} ${entry.id === LOCAL_ENVIRONMENT ? "this device" : ""}`.toLowerCase().includes(search));
+  });
+  const sourceMatches = () => "local folder browse directory".includes(query().trim().toLowerCase());
   const listing = signal<Listing | null>(null);
   const loading = signal(false);
   const browseError = signal("");
@@ -64,11 +77,27 @@ export function AddProjectDialog(props: {
     });
   };
   effect(() => {
+    if (stage() !== "browse") return;
     const environment = props.environment();
     path.set("");
     load(environment, "~", true);
     return () => { generation++; };
   });
+  const chooseEnvironment = (id: EnvironmentId) => {
+    if (props.busy() || !available().some((entry) => entry.id === id)) return;
+    props.onPickEnvironment(id);
+    query.set("");
+    highlighted.set(0);
+    stage.set("source");
+  };
+  const back = () => {
+    if (props.busy()) return;
+    highlighted.set(0);
+    query.set("");
+    if (stage() === "browse") stage.set("source");
+    else if (stage() === "source" && beganWithEnvironment) stage.set("environment");
+    else props.onClose();
+  };
   const navigate = (directory: string) => {
     path.set(directory === "/" ? "/" : `${directory}/`);
     load(props.environment(), directory, true);
@@ -93,10 +122,13 @@ export function AddProjectDialog(props: {
   const canAdd = () => selectedPath() !== "" && !props.busy() && (chosen()?.ready ?? false);
   effect(() => {
     if (composing()) return;
-    const count = rows().length;
+    const step = stage();
+    const count = step === "environment" ? matchingEnvironments().length : step === "source" ? (sourceMatches() ? 1 : 0) : rows().length;
     return keymap.bind({
       up: () => highlighted.set(Math.max(0, highlighted() - 1)),
       down: () => highlighted.set(Math.min(Math.max(0, count - 1), highlighted() + 1)),
+      ...(step === "environment" ? { enter: () => { const item = matchingEnvironments()[highlighted()]; if (item) chooseEnvironment(item.id); } } : {}),
+      ...(step === "source" ? { enter: () => { if (sourceMatches() && chosen()?.ready && !props.busy()) { query.set(""); stage.set("browse"); } } } : {}),
     }, { when: "always" });
   });
   return (
@@ -105,28 +137,66 @@ export function AddProjectDialog(props: {
       backdropTestID="sidebar-add-project-backdrop" backdropStyle={{ backgroundColor: "#00000080" }}
       style={{ position: "absolute", top: Math.max(60, Math.round(windowSize().height * 0.1)), alignSelf: "center", width: 560, maxWidth: "94%", maxHeight: "80%", borderRadius: 16, borderWidth: 1, borderColor: "#343438", backgroundColor: "#171719", overflow: "hidden" }}>
       <View style={{ padding: 18, gap: 12 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-          <Image src={folderPlusIcon} style={{ width: 18, height: 18, tintColor: "#8c8c96" }} />
-          <Text style={{ color: "#ededf0", fontSize: 14, fontWeight: "600", flex: 1 }}>Add a project</Text>
-        </View>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          <Each of={props.environments()} key={(entry) => entry.id}>
-            {(item) => (
-              <View testID={`add-project-environment-${item().id}`}
-                onPress={item().ready && !props.busy() ? () => props.onPickEnvironment(item().id) : undefined}
-                style={{ height: 26, paddingHorizontal: 10, borderRadius: 7, justifyContent: "center", borderWidth: 1, borderColor: "#343438", backgroundColor: item().id === props.environment() ? "rgba(255,255,255,0.06)" : "transparent", opacity: item().ready ? 1 : 0.45 }}>
-                <Text style={{ color: item().id === props.environment() ? "#ededf0" : "#8c8c96", fontSize: 12 }}>{item().label}</Text>
+        <If when={stage() === "browse"}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <Image src={folderPlusIcon} style={{ width: 18, height: 18, tintColor: "#8c8c96" }} />
+            <Text style={{ color: "#ededf0", fontSize: 14, fontWeight: "600", flex: 1 }}>Add a project</Text>
+          </View>
+        </If>
+        <If when={stage() !== "browse"}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10, borderBottomWidth: 1, borderBottomColor: "#2a2a2e", paddingBottom: 10 }}>
+            <Image src={folderPlusIcon} style={{ width: 17, height: 17, tintColor: "#96969f" }} />
+            <Input testID="add-project-search" accessibilityLabel={stage() === "environment" ? "Search environments" : "Search project sources"}
+              autoFocus value={query()} placeholder="Search…" onChange={(event) => { query.set(event.value); highlighted.set(0); }}
+              onCompositionChange={(event) => composing.set(event.composing)}
+              style={{ height: 34, flex: 1, color: "#eeeeef", fontSize: 15, backgroundColor: "transparent" }} />
+          </View>
+        </If>
+        <If when={stage() !== "environment"}>
+          <View testID="add-project-back" accessibilityLabel="Go back" onPress={back} style={{ paddingVertical: 2 }}><Text style={{ color: "#a4bbec", fontSize: 13 }}>‹ Back</Text></View>
+        </If>
+        <If when={stage() === "environment"}>
+          <Text style={{ color: "#8c8c96", fontSize: 12 }}>Environments</Text>
+          <Scroll style={{ maxHeight: 300 }}>
+          <Each of={matchingEnvironments()} key={(entry) => entry.id}>
+            {(item, index) => <View testID={`add-project-environment-${item().id}`} accessibilityLabel={item().label}
+              onMouseEnter={() => highlighted.set(index())} onPress={() => chooseEnvironment(item().id)}
+              hoverStyle={{ backgroundColor: "#29292d" }} style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 10, paddingVertical: 10, borderRadius: 8, backgroundColor: highlighted() === index() ? "#242427" : "transparent" }}>
+              <Image testID={`add-project-environment-icon-${item().id}`} src={item().id === LOCAL_ENVIRONMENT ? monitorIcon : serverIcon} style={{ width: 16, height: 16, tintColor: "#b5b5be" }} />
+              <View style={{ flex: 1, gap: 3 }}>
+                <Text style={{ color: "#ededf0", fontSize: 14, numberOfLines: 1 }}>{item().label}</Text>
+                <Text style={{ color: "#8c8c96", fontSize: 12, numberOfLines: 1 }}>{item().id === LOCAL_ENVIRONMENT ? "This device" : item().id}</Text>
               </View>
-            )}
+            </View>}
           </Each>
-        </View>
+          </Scroll>
+          <If when={matchingEnvironments().length === 0}><Text style={{ color: "#8c8c96", fontSize: 13 }}>{available().length === 0 ? "No connected environments." : "No matching environments."}</Text></If>
+        </If>
+        <If when={stage() === "source"}>
+          <Text style={{ color: "#8c8c96", fontSize: 12 }}>Sources · {chosen()?.label ?? props.environment()}</Text>
+          <If when={sourceMatches()}>
+          <View testID="add-project-local-folder" accessibilityLabel="Local folder" disabled={!(chosen()?.ready ?? false)}
+            onPress={chosen()?.ready ? () => { query.set(""); stage.set("browse"); } : undefined} hoverStyle={{ backgroundColor: "#29292d" }}
+            style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 10, paddingVertical: 10, borderRadius: 8, backgroundColor: "#242427", opacity: chosen()?.ready ? 1 : 0.45 }}>
+            <Image src={folderPlusIcon} style={{ width: 16, height: 16, tintColor: "#b5b5be" }} />
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={{ color: "#ededf0", fontSize: 14 }}>Local folder</Text>
+              <Text style={{ color: "#8c8c96", fontSize: 12 }}>{chosen()?.ready ? "Browse a folder on disk" : "Environment disconnected"}</Text>
+            </View>
+          </View>
+          </If>
+          <If when={!sourceMatches()}><Text style={{ color: "#8c8c96", fontSize: 13 }}>No matching sources.</Text></If>
+        </If>
+        <If when={stage() === "browse"}>
         <Text style={{ color: "#8c8c96", fontSize: 12 }}>Browse folders on {chosen()?.label ?? (props.environment() === LOCAL_ENVIRONMENT ? "This Mac" : props.environment())}.</Text>
         <Input testID="add-project-path" accessibilityLabel="Project folder path" autoFocus value={path()}
           placeholder="/path/to/project" disabled={props.busy() || !(chosen()?.ready ?? false)}
           onChange={(event) => changePath(event.value)} onCompositionChange={(event) => composing.set(event.composing)}
           onSubmit={() => { const row = rows()[highlighted()]; if (row && !composing()) enter(row); }} submitBehavior="submit"
           style={{ height: 36, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: "#343438", backgroundColor: "#141416", color: "#ededf0", fontSize: 13 }} />
+        </If>
       </View>
+      <If when={stage() === "browse"}>
       <Scroll style={{ height: 250, maxHeight: 250, paddingHorizontal: 8 }}>
         <If when={listing() !== null && listing()?.path !== "/"}>
           <View testID="add-project-parent" onPress={() => { const base = listing()?.path; if (base) navigate(parentOf(base)); }} hoverStyle={{ backgroundColor: "#29292d" }} style={{ paddingHorizontal: 12, paddingVertical: 9, borderRadius: 7 }}>
@@ -152,12 +222,13 @@ export function AddProjectDialog(props: {
         <If when={matches().length > rows().length}><Text style={{ color: "#8c8c96", fontSize: 12, padding: 12 }}>Showing 200 folders. Type a prefix to narrow the list.</Text></If>
         <If when={!loading() && browseError() === "" && rows().length === 0}><Text style={{ color: "#8c8c96", fontSize: 13, padding: 12 }}>No matching folders.</Text></If>
       </Scroll>
+      </If>
       <View style={{ borderTopWidth: 1, borderTopColor: "#2a2a2e", padding: 16, gap: 10 }}>
         <If when={props.error() !== ""}><Text testID="add-project-error" style={{ color: "#f0b0a8", fontSize: 12 }}>{props.error()}</Text></If>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Text style={{ flex: 1, color: "#85858e", fontSize: 11 }}>↑ ↓ Navigate   ↵ Open folder</Text>
+          <Text style={{ flex: 1, color: "#85858e", fontSize: 11 }}>{stage() === "browse" ? "↑ ↓ Navigate   ↵ Open folder" : "↑ ↓ Navigate   ↵ Select"}</Text>
           <DialogButton testID="add-project-cancel" label="Cancel" enabled={!props.busy()} onPress={props.onClose} />
-          <DialogButton testID="add-project-submit" label={props.busy() ? "Adding…" : "Add project"} primary enabled={canAdd()} onPress={() => props.onAdd(selectedPath())} />
+          <If when={stage() === "browse"}><DialogButton testID="add-project-submit" label={props.busy() ? "Adding…" : "Add project"} primary enabled={canAdd()} onPress={() => props.onAdd(selectedPath())} /></If>
         </View>
       </View>
     </Dialog>

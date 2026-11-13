@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { startLocalTestThread } from "./spike/test-new-thread";
 
 /** The access permission control on the macOS host: T3 Code's
  * `ComposerPermissionsSection` in the model picker's footer and on the
@@ -17,16 +18,11 @@ async function launch() {
   return app;
 }
 
-/** A thread of its own, which the model picker needs to open at all. A workspace
- * with no project yet asks which one first; Return takes the palette's default. */
+/** A thread of its own, which the model picker needs to open at all. */
 async function launchWithThread() {
   const app = await launch();
-  await app.press("id:sidebar-new-thread");
+  await startLocalTestThread(app);
   await app.wait(500);
-  if (app.shows("id:sidebar-new-thread-dialog")) {
-    await app.keyboard.press("enter");
-    await app.wait(800);
-  }
   await app.wait(500);
   return app;
 }

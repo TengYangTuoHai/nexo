@@ -1934,6 +1934,51 @@ fn registering_a_project_tells_the_daemon_where_its_threads_live() {
 }
 
 #[test]
+fn repository_identity_belongs_to_the_registered_project() {
+    let harness = Harness::new("project-repository");
+    assert!(std::process::Command::new("git")
+        .arg("-C")
+        .arg(&harness.workspace)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    assert!(std::process::Command::new("git")
+        .arg("-C")
+        .arg(&harness.workspace)
+        .args([
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/demo.git"
+        ])
+        .status()
+        .unwrap()
+        .success());
+    let registered = harness.request(
+        "register-repo",
+        Method::ProjectsRegister,
+        json!({ "path": harness.workspace, "projectId": "repo" }),
+    );
+    assert!(registered.ok, "{registered:?}");
+    let result = harness.request(
+        "read-repo",
+        Method::ProjectsRepository,
+        json!({ "projectId": "repo" }),
+    );
+    assert_eq!(
+        result.data.unwrap()["repositoryKey"],
+        "github.com/example/demo"
+    );
+    let missing = harness.request(
+        "missing-repo",
+        Method::ProjectsRepository,
+        json!({ "projectId": "missing" }),
+    );
+    assert!(!missing.ok);
+}
+
+#[test]
 fn registering_a_project_labels_it_from_the_folder_when_nothing_is_given() {
     let harness = Harness::new("projectlabel");
     let answer = harness.request(
