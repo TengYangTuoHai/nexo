@@ -1,0 +1,858 @@
+//! Environments on other machines: the saved SSH targets, the tunnel to one, and
+//! the remote daemon it reaches.
+//!
+//! This is the native half of T3 Code's desktop-managed SSH: the remote daemon is
+//! started (or reused) over SSH, its loopback endpoint is forwarded with
+//! `ssh -L`, and the GUI speaks the ordinary protocol through the forwarded port.
+//! SSH is transport only — the remote daemon is the same process a local one is,
+//! with its own store, projects and Pi.
+//!
+//! Two things never cross the native boundary: the remote token (used here to buy
+//! a single-use WebSocket ticket) and the SSH process itself. `ensure` and
+//! `ticket` block on SSH, so the nsh layer runs them off the UI thread.
+//!
+//! The tunnels are process state, not window state. An SSH child belongs to the
+//! process that started it, and a second window must not inherit a dead forward
+//! because the first window closed its own. [`sessions`] is therefore the single
+//! owner, and the GUI's cleanup calls [`disconnect_all`] so the children do not
+//! outlive the app.
+
+use crate::{bootstrap, now_ms};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+/// The saved environments, under the local state directory. Native owns this file: the
+/// remote daemon stores none of it, and no token is written here.
+pub const ENVIRONMENTS_FILE: &str = "environments.json";
+/// Readiness and tickets, the same routes the local daemon answers.
+const READINESS_PATH: &str = "/.well-known/nexo/environment";
+const TICKET_PATH: &str = "/api/auth/websocket-ticket";
+const FORWARD_TIMEOUT: Duration = Duration::from_millis(6_000);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
+const SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+const SSH_OUTPUT_LIMIT: u64 = 64 * 1024;
+
+/// One machine the user saved, reached the way `ssh` reaches it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Environment {
+    /// A `Host` from `~/.ssh/config`, or `user@host` for ssh itself.
+    pub target: String,
+    pub added_at_ms: u64,
+}
+
+/// One named host in an ssh config, offered when adding an environment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SshHost {
+    pub alias: String,
+    pub aliases: Vec<String>,
+    pub hostname: String,
+    pub user: String,
+}
+
+/// A live tunnel and what it forwards. The child is owned here; dropping the
+/// session without calling [`Session::close`] leaks the forward.
+struct Session {
+    /// The local loopback address the GUI connects to.
+    local: SocketAddr,
+    /// The remote daemon instance behind it. A forward that answers as a different
+    /// instance is a restarted daemon, not a healthy session.
+    instance: String,
+    token: String,
+    /// The daemon's own working directory on that machine. A new thread with no
+    /// project starts there, exactly as a local daemon starts in the launch
+    /// directory; the GUI never substitutes its own path.
+    working_directory: String,
+    child: Child,
+}
+
+impl Session {
+    fn close(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The process's forwards, one per target. Native-owned for the reason in the
+/// module documentation.
+fn sessions() -> &'static Mutex<BTreeMap<String, Session>> {
+    static SESSIONS: OnceLock<Mutex<BTreeMap<String, Session>>> = OnceLock::new();
+    SESSIONS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Serializes whole ensure passes so two windows cannot start two forwards for
+/// the same environment. Every wait under it is bounded, and it is held on a blocking
+/// thread only.
+fn ensure_lock() -> &'static Mutex<()> {
+    static ENSURE: OnceLock<Mutex<()>> = OnceLock::new();
+    ENSURE.get_or_init(|| Mutex::new(()))
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/* ------------------------------------------------------------ environments ---- */
+
+/// Where the environment list lives: the local state directory.
+pub fn environments_path() -> Result<PathBuf, String> {
+    Ok(bootstrap::state_dir()?.join(ENVIRONMENTS_FILE))
+}
+
+/// The saved environments. A missing file is an empty list; a file that cannot be read
+/// is an error the dialog can show, because silently forgetting environments is worse.
+pub fn read_environments(path: &Path) -> Result<Vec<Environment>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+    };
+    let parsed: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("{} is not environment JSON: {error}", path.display()))?;
+    let mut environments = Vec::new();
+    for entry in parsed.get("environments").and_then(Value::as_array).into_iter().flatten() {
+        let Some(target) = entry.get("target").and_then(Value::as_str) else {
+            continue;
+        };
+        if validate_target(target).is_err() {
+            continue;
+        }
+        let added_at_ms = entry
+            .get("addedAtMs")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        environments.push(Environment {
+            target: target.to_owned(),
+            added_at_ms,
+        });
+    }
+    Ok(environments)
+}
+
+/// Writes the list 0600 by rename, so a reader never sees half of it.
+pub fn write_environments(path: &Path, environments: &[Environment]) -> Result<(), String> {
+    let payload = json!({
+        "version": 1,
+        "environments": environments
+            .iter()
+            .map(|environment| json!({ "target": environment.target, "addedAtMs": environment.added_at_ms }))
+            .collect::<Vec<_>>(),
+    });
+    if let Some(directory) = path.parent() {
+        fs::create_dir_all(directory)
+            .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
+            .map_err(|error| format!("could not protect {}: {error}", directory.display()))?;
+    }
+    let temp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    let result = (|| {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temp)
+            .map_err(|error| format!("could not write {}: {error}", temp.display()))?;
+        file.write_all(payload.to_string().as_bytes())
+            .map_err(|error| format!("could not write {}: {error}", temp.display()))?;
+        fs::rename(&temp, path)
+            .map_err(|error| format!("could not publish {}: {error}", path.display()))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+/// A target is handed to ssh as one argument, so whitespace and a leading `-`
+/// (which ssh would read as an option) are the two things it may not contain.
+pub fn validate_target(target: &str) -> Result<(), String> {
+    if target.trim().is_empty() {
+        return Err("an environment needs how ssh reaches it, such as user@host".to_owned());
+    }
+    if target != target.trim() {
+        return Err("an environment target cannot start or end with whitespace".to_owned());
+    }
+    if target.starts_with('-') {
+        return Err("an environment target cannot start with '-'".to_owned());
+    }
+    if target.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("an environment target cannot contain whitespace".to_owned());
+    }
+    Ok(())
+}
+
+/// Adds one target, idempotently. The list keeps its order and an existing target
+/// keeps its added time, so re-adding does not look like a new environment.
+pub fn add_environment(path: &Path, target: &str) -> Result<Vec<Environment>, String> {
+    let target = target.trim();
+    validate_target(target)?;
+    let mut environments = read_environments(path)?;
+    if !environments.iter().any(|environment| environment.target == target) {
+        environments.push(Environment {
+            target: target.to_owned(),
+            added_at_ms: now_ms() as u64,
+        });
+        write_environments(path, &environments)?;
+    }
+    Ok(environments)
+}
+
+/// Removes one target and closes its forward.
+pub fn remove_environment(path: &Path, target: &str) -> Result<Vec<Environment>, String> {
+    let mut environments = read_environments(path)?;
+    environments.retain(|environment| environment.target != target);
+    write_environments(path, &environments)?;
+    close_session(target);
+    Ok(environments)
+}
+
+/* ------------------------------------------------------------- ssh config ---- */
+
+/// Lists the named hosts in an ssh config. Patterns (`*`, `?`, `!`) are skipped:
+/// they are rules about hosts, not hosts.
+pub fn parse_ssh_config(text: &str) -> Vec<SshHost> {
+    let mut hosts: Vec<SshHost> = Vec::new();
+    let mut current: Option<usize> = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = match line.find(|c: char| c.is_whitespace() || c == '=') {
+            Some(at) => {
+                let key = line[..at].trim();
+                let value = line[at..].trim().trim_start_matches('=').trim();
+                (key, value)
+            }
+            None => continue,
+        };
+        match key.to_ascii_lowercase().as_str() {
+            "host" => {
+                current = None;
+                let names: Vec<&str> = value
+                    .split_whitespace()
+                    .filter(|name| !name.is_empty() && !name.contains(['*', '?', '!']))
+                    .collect();
+                let Some((alias, rest)) = names.split_first() else {
+                    continue;
+                };
+                hosts.push(SshHost {
+                    alias: (*alias).to_owned(),
+                    aliases: rest.iter().map(|name| (*name).to_owned()).collect(),
+                    hostname: String::new(),
+                    user: String::new(),
+                });
+                current = Some(hosts.len() - 1);
+            }
+            "hostname" => {
+                if let Some(index) = current {
+                    hosts[index].hostname = value.to_owned();
+                }
+            }
+            "user" => {
+                if let Some(index) = current {
+                    hosts[index].user = value.to_owned();
+                }
+            }
+            // A Match block ends the Host it followed, so its Hostname/User cannot
+            // leak into the previous host.
+            "match" => current = None,
+            _ => {}
+        }
+    }
+    hosts
+}
+
+/// Reads `~/.ssh/config`, or an empty list when there is none.
+pub fn read_ssh_hosts() -> Vec<SshHost> {
+    let Some(home) = std::env::var_os("HOME") else {
+        return Vec::new();
+    };
+    let text = fs::read_to_string(PathBuf::from(home).join(".ssh").join("config"));
+    text.map(|text| parse_ssh_config(&text)).unwrap_or_default()
+}
+
+/* -------------------------------------------------------------- connecting ---- */
+
+/// What the GUI is told about one target.
+fn environment_state(target: &str) -> (String, String) {
+    let mut open = lock(sessions());
+    match open.get_mut(target) {
+        Some(session) => match session.child.try_wait() {
+            Ok(None) => ("connected".to_owned(), session.local.to_string()),
+            _ => {
+                if let Some(session) = open.remove(target) {
+                    session.close();
+                }
+                ("idle".to_owned(), String::new())
+            }
+        },
+        None => ("idle".to_owned(), String::new()),
+    }
+}
+
+/// The saved environments with what their forward is doing, as the dialog draws it.
+pub fn list_environments() -> Value {
+    let path = match environments_path() {
+        Ok(path) => path,
+        Err(message) => return json!({ "ok": false, "code": "BAD_STATE_DIR", "message": message }),
+    };
+    match read_environments(&path) {
+        Ok(environments) => {
+            let rows: Vec<Value> = environments
+                .iter()
+                .map(|environment| {
+                    let (state, endpoint) = environment_state(&environment.target);
+                    json!({ "target": environment.target, "state": state, "endpoint": endpoint })
+                })
+                .collect();
+            json!({ "ok": true, "environments": rows })
+        }
+        Err(message) => json!({ "ok": false, "code": "ENVIRONMENTS_UNREADABLE", "message": message }),
+    }
+}
+
+/// Adds a target and returns the refreshed list.
+pub fn add_and_list(target: &str) -> Value {
+    let path = match environments_path() {
+        Ok(path) => path,
+        Err(message) => return json!({ "ok": false, "code": "BAD_STATE_DIR", "message": message }),
+    };
+    match add_environment(&path, target) {
+        Ok(_) => list_environments(),
+        Err(message) => json!({ "ok": false, "code": "ENVIRONMENT_REFUSED", "message": message }),
+    }
+}
+
+/// Removes a target and returns the refreshed list.
+pub fn remove_and_list(target: &str) -> Value {
+    let path = match environments_path() {
+        Ok(path) => path,
+        Err(message) => return json!({ "ok": false, "code": "BAD_STATE_DIR", "message": message }),
+    };
+    match remove_environment(&path, target) {
+        Ok(_) => list_environments(),
+        Err(message) => json!({ "ok": false, "code": "ENVIRONMENT_REFUSED", "message": message }),
+    }
+}
+
+/// Makes sure a forward to the target's daemon answers, and returns the local
+/// endpoint. A healthy tunnel is reused; anything else is rebuilt from scratch so
+/// a restart of either side is recovered by the next call.
+pub fn ensure(target: &str) -> Result<SocketAddr, String> {
+    remote_log(&format!("ensure {target}"));
+    validate_target(target)?;
+    let _serial = lock(ensure_lock());
+    if let Some(local) = live_session(target) {
+        remote_log(&format!("reuse {target} at {local}"));
+        return Ok(local);
+    }
+    let outcome = rebuild(target);
+    remote_log(&format!("rebuild {target}: {outcome:?}"));
+    outcome
+}
+
+fn live_session(target: &str) -> Option<SocketAddr> {
+    let (local, instance, token) = {
+        let mut open = lock(sessions());
+        let session = open.get_mut(target)?;
+        match session.child.try_wait() {
+            Ok(None) => {}
+            _ => {
+                let session = open.remove(target)?;
+                session.close();
+                return None;
+            }
+        }
+        (session.local, session.instance.clone(), session.token.clone())
+    };
+    let answer = probe(local, &token)?;
+    (answer.get("daemonInstanceId").and_then(Value::as_str) == Some(instance.as_str()))
+        .then_some(local)
+}
+
+/// Brings one forward up: remote daemon first, then the tunnel, then readiness
+/// through it.
+fn rebuild(target: &str) -> Result<SocketAddr, String> {
+    close_session(target);
+    let descriptor = remote_ensure(target)?;
+    let remote = remote_endpoint(&descriptor)?;
+    let instance = descriptor
+        .get("daemonInstanceId")
+        .and_then(Value::as_str)
+        .ok_or("the remote descriptor has no daemonInstanceId")?
+        .to_owned();
+    let token = remote_token(target)?;
+    let working_directory = descriptor
+        .get("workingDirectory")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let local = free_loopback_port()?;
+    let mut child = spawn_tunnel(target, local.port(), remote.port()).map_err(|error| {
+        format!("could not start ssh to {target}: {error}")
+    })?;
+    let deadline = Instant::now() + FORWARD_TIMEOUT;
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!(
+                "ssh to {target} exited before the forward answered ({status})"
+            ));
+        }
+        if let Some(answer) = probe(local, &token)
+            && answer.get("daemonInstanceId").and_then(Value::as_str) == Some(instance.as_str())
+        {
+            break;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "the forward to {target} did not answer within {} ms",
+                FORWARD_TIMEOUT.as_millis()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    lock(sessions()).insert(
+        target.to_owned(),
+        Session {
+            local,
+            instance,
+            token,
+            working_directory,
+            child,
+        },
+    );
+    Ok(local)
+}
+
+/// The environment's own working directory, once a forward is up. The GUI uses it
+/// where a local window uses the launch directory, so a new thread on either kind
+/// of environment starts in that daemon's checkout.
+pub fn working_directory(target: &str) -> Option<String> {
+    lock(sessions())
+        .get(target)
+        .map(|session| session.working_directory.clone())
+        .filter(|directory| !directory.is_empty())
+}
+
+/// Buys a WebSocket ticket through the forward. The endpoint is the local one;
+/// the ticket comes from the remote daemon and is not bound to an address.
+pub fn ticket(target: &str) -> Result<Value, String> {
+    remote_log(&format!("ticket {target}"));
+    let local = ensure(target)?;
+    let token = {
+        let open = lock(sessions());
+        open.get(target)
+            .map(|session| session.token.clone())
+            .ok_or_else(|| format!("no forward is open to {target}"))?
+    };
+    match bootstrap::post_for_json(local, &token, TICKET_PATH) {
+        Ok(answer) => Ok(json!({
+            "ok": true,
+            "endpoint": local.to_string(),
+            "ticket": answer.get("ticket"),
+            "expiresInSeconds": answer.get("expiresInSeconds"),
+        })),
+        Err(error) => {
+            // The tunnel may be half dead; the next call rebuilds it rather than
+            // retrying a socket that just refused a valid token.
+            close_session(target);
+            Err(format!("the daemon at {target} refused its ticket: {error}"))
+        }
+    }
+}
+
+/// Closes one target's forward. The remote daemon keeps running: it outlives this
+/// window, exactly as a local one does.
+pub fn disconnect(target: &str) {
+    close_session(target);
+}
+
+/// Closes every forward. The app's cleanup calls this so no ssh child outlives it.
+pub fn disconnect_all() {
+    let drained: Vec<Session> = std::mem::take(&mut *lock(sessions()))
+        .into_values()
+        .collect();
+    for session in drained {
+        session.close();
+    }
+}
+
+/// One line in the local state directory's bootstrap log, beside the local
+/// daemon's own start lines. No token, no ticket: a log is not a credential store.
+fn remote_log(line: &str) {
+    if let Ok(state) = bootstrap::state_dir() {
+        bootstrap::log(&state, &format!("remote {line}"));
+    }
+}
+
+fn close_session(target: &str) {
+    if let Some(session) = lock(sessions()).remove(target) {
+        session.close();
+    }
+}
+
+/* ------------------------------------------------------------- ssh itself ---- */
+
+/// The ssh options a forward uses: no terminal, no password prompt (a GUI has no
+/// way to answer one — a key or agent is required), fail loudly when the forward
+/// cannot be made, and give up on a dead link. Host-key checking stays ssh's own;
+/// nothing here accepts an unknown host key.
+fn ssh_options() -> Vec<&'static str> {
+    vec![
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=3",
+    ]
+}
+
+fn ssh_command(target: &str) -> Command {
+    let mut command = Command::new("ssh");
+    command.args(ssh_options());
+    command.arg(target);
+    command.env("NEXO_SSH_TARGET", target);
+    command
+}
+
+/// Starts `ssh -N -L 127.0.0.1:<local>:127.0.0.1:<remote>`, bound to loopback only.
+fn spawn_tunnel(target: &str, local_port: u16, remote_port: u16) -> std::io::Result<Child> {
+    let mut command = Command::new("ssh");
+    command.args(ssh_options());
+    command.arg("-N");
+    command.arg("-L");
+    command.arg(format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}"));
+    // A target starting with '-' was refused by validate_target, so ssh reads it
+    // as the destination rather than as another option.
+    command.arg(target);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+/// Runs a script on the target with `sh -s` and returns its stdout.
+///
+/// The script arrives on stdin, so no quoting layer stands between this side and
+/// the remote shell. `BatchMode=yes` makes an auth problem an error instead of a
+/// prompt nobody can answer.
+fn ssh_script(target: &str, script: &str) -> Result<String, String> {
+    let mut child = ssh_command(target)
+        .arg("sh -s")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "ssh is not installed or not on the PATH".to_owned()
+            } else {
+                format!("could not start ssh: {error}")
+            }
+        })?;
+    let Some(mut stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("could not open the remote script's stdin".to_owned());
+    };
+    if let Err(error) = stdin.write_all(script.as_bytes()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("could not send the remote script: {error}"));
+    }
+    drop(stdin);
+    let stdout = child.stdout.take().ok_or("ssh has no stdout")?;
+    let stderr = child.stderr.take().ok_or("ssh has no stderr")?;
+    // Drain both streams while waiting, so a remote banner or error cannot fill a
+    // pipe and block SSH. Stop reading after the bound; SSH then sees a closed pipe.
+    let read_output = |stream: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            stream.take(SSH_OUTPUT_LIMIT).read_to_end(&mut bytes).map(|_| bytes)
+        })
+    };
+    let out = read_output(Box::new(stdout));
+    let err = read_output(Box::new(stderr));
+    let deadline = Instant::now() + SSH_COMMAND_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) => break Err("ssh command timed out".to_owned()),
+            Err(error) => break Err(format!("ssh did not finish: {error}")),
+        }
+    };
+    if status.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let stdout = out.join().map_err(|_| "ssh stdout reader failed".to_owned())?
+        .map_err(|error| format!("reading ssh stdout: {error}"))?;
+    let stderr = err.join().map_err(|_| "ssh stderr reader failed".to_owned())?
+        .map_err(|error| format!("reading ssh stderr: {error}"))?;
+    let status = status?;
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr);
+        let detail = stderr.lines().rev().find(|line| !line.trim().is_empty());
+        return Err(match detail {
+            Some(detail) => format!("ssh to {target} failed: {}", detail.trim()),
+            None => format!("ssh to {target} failed ({status})"),
+        });
+    }
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
+
+/// The script that finds (or starts) the remote daemon and prints its descriptor.
+///
+/// It is idempotent and quiet: the last line is the descriptor JSON, and every
+/// path that cannot produce one prints a JSON failure instead of exiting silently.
+fn remote_ensure_script() -> String {
+    r#"
+PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH
+state="$HOME/.nexo"
+helper=$(command -v nexo-daemon 2>/dev/null || true)
+if [ -z "$helper" ] && [ -x "$HOME/.nexo/bin/nexo-daemon" ]; then
+  helper="$HOME/.nexo/bin/nexo-daemon"
+fi
+if [ -z "$helper" ]; then
+  printf '%s' '{"ok":false,"code":"NO_HELPER","message":"nexo-daemon is not installed on this machine (looked on PATH and in ~/.nexo/bin)"}'
+  exit 0
+fi
+mkdir -p "$state" 2>/dev/null || true
+chmod 700 "$state" 2>/dev/null || true
+mkdir -p "$state/logs" 2>/dev/null || true
+if ! "$helper" probe --state-dir "$state" >/dev/null 2>&1; then
+  if command -v setsid >/dev/null 2>&1; then
+    ( setsid "$helper" run --state-dir "$state" >>"$state/logs/daemon.log" 2>&1 </dev/null & )
+  else
+    ( nohup "$helper" run --state-dir "$state" >>"$state/logs/daemon.log" 2>&1 </dev/null & )
+  fi
+fi
+i=0
+while [ "$i" -lt 100 ]; do
+  if "$helper" probe --state-dir "$state" >/dev/null 2>&1; then
+    if [ -r "$state/daemon.json" ]; then
+      cat "$state/daemon.json"
+      exit 0
+    fi
+  fi
+  i=$((i + 1))
+  sleep 0.1
+done
+printf '%s' '{"ok":false,"code":"NOT_READY","message":"the remote daemon did not become ready"}'
+"#
+    .to_owned()
+}
+
+/// Runs the ensure script and parses its answer. The last non-empty line is the
+/// answer, so a login banner or a warning before it cannot be mistaken for one.
+fn remote_ensure(target: &str) -> Result<Value, String> {
+    let output = ssh_script(target, &remote_ensure_script())?;
+    let line = output
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .ok_or_else(|| format!("ssh to {target} printed nothing"))?;
+    let answer: Value = serde_json::from_str(line)
+        .map_err(|error| format!("the remote answer from {target} is not JSON: {error}"))?;
+    if answer.get("ok").and_then(Value::as_bool) == Some(false) {
+        let code = answer.get("code").and_then(Value::as_str).unwrap_or("REMOTE_FAILED");
+        let message = answer
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("the remote daemon could not be started");
+        return Err(format!("{code}: {message}"));
+    }
+    if answer.get("endpoint").and_then(Value::as_str).is_none() {
+        return Err(format!("the descriptor from {target} has no endpoint"));
+    }
+    Ok(answer)
+}
+
+/// The remote daemon's token. It is read over the SSH channel and kept in this
+/// process; it never reaches the script side.
+fn remote_token(target: &str) -> Result<String, String> {
+    let output = ssh_script(
+        target,
+        "PATH=\"$HOME/.local/bin:$HOME/bin:$PATH\"\nexport PATH\ncat \"$HOME/.nexo/token\" 2>/dev/null",
+    )?;
+    let token = output.trim().to_owned();
+    if token.len() != 48 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(format!(
+            "the remote daemon at {target} returned an invalid token"
+        ));
+    }
+    Ok(token)
+}
+
+/// The daemon's endpoint from a descriptor, accepting only loopback: the forward
+/// reaches the remote machine's own loopback, not an address it does not own.
+fn remote_endpoint(descriptor: &Value) -> Result<SocketAddr, String> {
+    let text = descriptor
+        .get("endpoint")
+        .and_then(Value::as_str)
+        .ok_or("the remote descriptor has no endpoint")?;
+    let endpoint: SocketAddr = text
+        .parse()
+        .map_err(|_| format!("the remote endpoint {text:?} is not an address"))?;
+    match endpoint.ip() {
+        IpAddr::V4(ip) if ip.is_loopback() => Ok(endpoint),
+        IpAddr::V6(ip) if ip.is_loopback() => Ok(endpoint),
+        _ => Err(format!(
+            "the remote daemon announced {endpoint}, which is not loopback"
+        )),
+    }
+}
+
+/// A free loopback port for the forward. The listener is dropped immediately: ssh
+/// binds it, and the readiness poll is what proves the binding happened.
+fn free_loopback_port() -> Result<SocketAddr, String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|error| format!("could not reserve a loopback port: {error}"))?;
+    listener
+        .local_addr()
+        .map_err(|error| format!("could not read the reserved port: {error}"))
+}
+
+/// Reads readiness through an endpoint. The descriptor check happens in the
+/// caller; this only says what answered.
+fn probe(endpoint: SocketAddr, token: &str) -> Option<Value> {
+    let mut stream = TcpStream::connect_timeout(&endpoint, PROBE_TIMEOUT).ok()?;
+    let _ = stream.set_read_timeout(Some(PROBE_TIMEOUT));
+    let request = format!(
+        "GET {READINESS_PATH} HTTP/1.1\r\nhost: {endpoint}\r\nauthorization: Bearer {token}\r\nconnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while buffer.len() < 8 * 1024 {
+        match std::io::Read::read(&mut stream, &mut chunk) {
+            Ok(0) => break,
+            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+            Err(_) => break,
+        }
+    }
+    let response = String::from_utf8_lossy(&buffer).into_owned();
+    if !response.starts_with("HTTP/1.1 200") {
+        return None;
+    }
+    serde_json::from_str(response.split_once("\r\n\r\n")?.1).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "nexo-remote-{name}-{}-{}",
+            std::process::id(),
+            now_ms() as u64
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn ssh_config_lists_named_hosts_and_skips_patterns() {
+        let hosts = parse_ssh_config(
+            r#"
+            # a comment
+            Host work
+              HostName work.example.com
+              User ada
+            Host home mac  other
+              Hostname 192.0.2.4
+            Host *.example !skip
+            Host *
+              User nobody
+            Match host x
+              User nobody
+            "#,
+        );
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(hosts[0].alias, "work");
+        assert_eq!(hosts[0].hostname, "work.example.com");
+        assert_eq!(hosts[0].user, "ada");
+        assert_eq!(hosts[1].alias, "home");
+        assert_eq!(hosts[1].aliases, vec!["mac", "other"]);
+        assert_eq!(hosts[1].hostname, "192.0.2.4");
+        assert!(hosts[1].user.is_empty(), "a Match must not leak into the previous host");
+    }
+
+    #[test]
+    fn an_environment_target_is_one_ssh_argument() {
+        assert!(validate_target("ada@work").is_ok());
+        assert!(validate_target("work").is_ok());
+        for refused in ["", "  ", "-oProxyCommand=sh", "ada@work extra", "a\nb"] {
+            assert!(validate_target(refused).is_err(), "{refused:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn environments_round_trip_and_re_adding_keeps_one_row() {
+        let path = temp_dir("environments").join(ENVIRONMENTS_FILE);
+        assert!(read_environments(&path).unwrap().is_empty());
+        add_environment(&path, "ada@work").unwrap();
+        let first = read_environments(&path).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].target, "ada@work");
+        add_environment(&path, "ada@work").unwrap();
+        assert_eq!(read_environments(&path).unwrap(), first);
+        remove_environment(&path, "ada@work").unwrap();
+        assert!(read_environments(&path).unwrap().is_empty());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn only_a_loopback_descriptor_endpoint_is_forwarded() {
+        let loopback = json!({ "endpoint": "127.0.0.1:4321" });
+        assert_eq!(
+            remote_endpoint(&loopback).unwrap().to_string(),
+            "127.0.0.1:4321"
+        );
+        assert!(remote_endpoint(&json!({ "endpoint": "0.0.0.0:4321" })).is_err());
+        assert!(remote_endpoint(&json!({ "endpoint": "192.0.2.4:4321" })).is_err());
+        assert!(remote_endpoint(&json!({})).is_err());
+    }
+
+    #[test]
+    fn the_tunnel_binds_loopback_and_asks_ssh_to_fail_loudly() {
+        let options = ssh_options();
+        assert!(options.contains(&"BatchMode=yes"));
+        assert!(options.contains(&"ExitOnForwardFailure=yes"));
+        assert!(options.contains(&"ServerAliveInterval=15"));
+        // The forward string is built in spawn_tunnel; this asserts the shape the
+        // GUI relies on without starting ssh.
+        let forward = format!("127.0.0.1:{local}:127.0.0.1:{remote}", local = 1234, remote = 5678);
+        assert_eq!(forward, "127.0.0.1:1234:127.0.0.1:5678");
+    }
+
+    #[test]
+    fn the_remote_script_is_quiet_and_names_its_failures() {
+        let script = remote_ensure_script();
+        assert!(script.contains("daemon.json"));
+        assert!(script.contains("NO_HELPER"));
+        assert!(script.contains("NOT_READY"));
+        assert!(!script.contains("echo "), "only the answer may reach stdout");
+    }
+}

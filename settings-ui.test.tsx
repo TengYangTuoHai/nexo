@@ -31,7 +31,7 @@ test("the dialog opens on General with T3 Code's rail and cards", async () => {
 
   expect(app.shows("id:pi-program-input")).toBe(true);
   expect(app.shows("id:settings-nav-general")).toBe(true);
-  expect(app.shows("id:settings-nav-service")).toBe(true);
+  expect(app.shows("id:settings-nav-environments")).toBe(true);
   expect(app.shows("id:settings-nav-about")).toBe(true);
   // The daemon's own answer is on screen: the program it would exec, and how far it
   // has checked the PATH. Either half can be missing, and the dialog says which.
@@ -39,12 +39,12 @@ test("the dialog opens on General with T3 Code's rail and cards", async () => {
   await app.screenshot("shots/settings-1-dialog.png");
 
   // The rail switches sections in place; the dialog stays open.
-  await app.press("id:settings-nav-service");
+  await app.press("id:settings-nav-environments");
   await app.wait(200);
-  expect(app.shows("id:settings-service")).toBe(true);
+  expect(app.shows("id:settings-environments")).toBe(true);
   expect(app.shows("id:settings-connection")).toBe(true);
   expect(app.shows("id:pi-program-input")).toBe(false);
-  await app.screenshot("shots/settings-2-service.png");
+  await app.screenshot("shots/settings-2-environments.png");
 
   await app.press("id:settings-nav-about");
   await app.wait(200);
@@ -149,4 +149,30 @@ test("a path the daemon accepts becomes what it says it starts", async () => {
       await app.wait(600);
     }
   }
+});
+
+test("the Environments page saves an ssh environment without connecting to it", async () => {
+  const app = await launchSettings();
+  await app.press("id:settings-nav-environments");
+  await app.waitFor("id:settings-environments");
+  await app.wait(250);
+
+  // This computer is always an environment. There is no second "service" page and
+  // no "in use" switch: each row is a daemon with its own connection.
+  expect(app.texts()).toContain("This Mac");
+  expect(app.shows("id:settings-add-environment")).toBe(true);
+  expect(app.shows("id:settings-connection")).toBe(true);
+  await app.screenshot("shots/settings-7-environments.png");
+
+  // A target is saved to the native environment list and connected in the
+  // background; a typo in an unreachable host is still an entry to remove.
+  await app.type("id:environment-target-input", "example@device");
+  await app.press("id:settings-add-environment-confirm");
+  await app.wait(300);
+  expect(app.shows("id:settings-remove-environment-example@device")).toBe(true);
+  await app.screenshot("shots/settings-8-environment-added.png");
+
+  await app.press("id:settings-remove-environment-example@device");
+  await app.wait(300);
+  expect(app.shows("id:settings-remove-environment-example@device")).toBe(false);
 });

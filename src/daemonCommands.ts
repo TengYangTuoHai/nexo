@@ -47,6 +47,7 @@ import type {
   Project,
   Response,
   Retry,
+  Scope,
   ThreadShell,
   ThreadPage,
   TranscriptPage,
@@ -54,7 +55,7 @@ import type {
 
 /** The part of a connection a command needs. `DaemonClient` satisfies it; a test
  * can answer frames without a socket. */
-export type CommandTransport = Pick<DaemonClient, "request">;
+export type CommandTransport = Pick<DaemonClient, "request" | "subscribe" | "unsubscribe">;
 
 /** A command that did not produce the answer it asked for.
  *
@@ -189,6 +190,18 @@ export type WorkspaceProbe = {
 
 export class DaemonCommands {
   constructor(private readonly transport: CommandTransport) {}
+
+  /** Subscribes one scope on this environment's daemon. Subscriptions are frames
+   * rather than commands, but a window still needs them per environment: the
+   * registry hands the GUI one commands object and this is its socket's other half. */
+  subscribe(id: string, scope: Scope): Promise<void> {
+    return this.transport.subscribe(id, scope);
+  }
+
+  /** Cancels a subscription on this environment's daemon. */
+  unsubscribe(id: string): void {
+    this.transport.unsubscribe(id);
+  }
 
   /* ---------------------------------------------------------------- pi ---- */
 
@@ -395,6 +408,14 @@ export class DaemonCommands {
   }
 
   /* ---------------------------------------------------------- workspace ---- */
+
+  /** Lists directories on this environment for the project picker. An empty path starts at home. */
+  browseProjects(path: string): Promise<{ path: string; entries: string[] }> {
+    return this.call("projects.browse", { path }, (value) => {
+      const answer = object(value, "a directory listing");
+      return { path: text(answer, "path"), entries: texts(answer, "entries") };
+    });
+  }
 
   /** The repository one directory belongs to: root, branch, remote, checkouts. */
   probeWorkspace(workspace: string): Promise<WorkspaceProbe> {

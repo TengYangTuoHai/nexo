@@ -193,10 +193,11 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
     let endpoint = listener.local_addr().map_err(StartError::Io)?;
 
     let instance_id = instance::hex_random(12);
+    let environment_id = instance::ensure_environment_id(&state_dir).map_err(StartError::Io)?;
     let readiness = Arc::new(json!({
         "ok": true,
         "kind": "nexo-environment",
-        "environmentId": "local",
+        "environmentId": environment_id,
         "platform": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "daemonVersion": env!("CARGO_PKG_VERSION"),
@@ -204,6 +205,12 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
         "daemonInstanceId": instance_id,
         "storeId": store.store_id(),
         "pid": std::process::id(),
+        // The daemon's own checkout on its machine. A window uses it where it used
+        // to assume the GUI's launch directory, which is the same thing locally and
+        // the remote home directory over SSH.
+        "workingDirectory": std::env::current_dir()
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned()),
         "startedAtMs": instance::now_ms(),
         "capabilities": CAPABILITIES,
     }));

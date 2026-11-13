@@ -1094,6 +1094,10 @@ impl Service {
                 )?;
                 Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
             }
+            Method::ProjectsBrowse => {
+                let path = str_field(&request.payload, "path")?;
+                crate::project_browser::browse(&path)
+            }
             Method::WorkspaceProbe => {
                 let directory = str_field(&request.payload, "workspace")?;
                 let mut workspace = self.workspace_lock();

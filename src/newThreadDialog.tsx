@@ -8,7 +8,11 @@ import { PaletteDialog } from "./paletteDialog";
 import type { PaletteRow } from "./paletteDialog";
 
 export function NewThreadDialog(props: {
-  projects: () => Project[];
+  /** A project carries the environment its daemon listed it on, so choosing a
+   * project also chooses where the thread runs. */
+  projects: () => Array<Project & { environmentId: string }>;
+  /** "This Mac" or the ssh target, for a row's subtitle. */
+  environmentLabel: (environmentId: string) => string;
   /** The project the session on screen belongs to: the palette marks it and starts there. */
   currentProjectId: () => string | null;
   busy: () => boolean;
@@ -23,7 +27,7 @@ export function NewThreadDialog(props: {
     id: project.id,
     icon: folderIcon,
     title: project.label,
-    subtitle: project.path,
+    subtitle: `${project.path} · ${props.environmentLabel(project.environmentId)}`,
     ...(project.id === current ? { note: "Current" } : {}),
   }));
   return (

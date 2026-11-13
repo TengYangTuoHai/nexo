@@ -38,6 +38,7 @@ pub mod events;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pi;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod remote;
 pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod testkit;

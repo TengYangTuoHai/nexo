@@ -3,8 +3,10 @@
  *
  * T3 Code puts settings in a large modal with its sections on a left rail and the
  * chosen section's cards on the right. This is that shell for the settings Nexo
- * actually has: which Pi the daemon starts, the service connection it needs, and
- * the build this window is. A section is a real setting or a real answer — Nexo
+ * actually has: which Pi the daemon starts, the environments this window can
+ * reach, and the build this window is. There is no separate "service" page: the
+ * local daemon is simply the environment called This Mac, and an SSH machine is
+ * another environment with the same projects, threads and Pi settings underneath. A section is a real setting or a real answer — Nexo
  * has no appearance, model-default or thread-policy setting yet, and showing
  * disabled rows for them would promise behavior the app does not have.
  *
@@ -18,15 +20,30 @@
  * business.
  */
 
-import { appInfo, Image, Scroll, signal, Text, View, windowSize } from "nsh";
+import { appInfo, effect, Image, Scroll, signal, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX } from "nsh";
 import { Dialog, Input } from "nsh/base";
-import activityIcon from "../assets/icons/activity.svg";
 import infoIcon from "../assets/icons/info.svg";
+import serverIcon from "../assets/icons/server.svg";
 import settingsIcon from "../assets/icons/settings.svg";
 import xIcon from "../assets/icons/x.svg";
 import type { PiProgram } from "./protocol";
 import type { StartupProblem } from "./startupProblem";
+import {
+  LOCAL_ENVIRONMENT,
+  addEnvironment,
+  beginEnvironments,
+  environmentBusy,
+  environmentDraft,
+  environmentError,
+  environmentSessions,
+  noteEnvironmentDraft,
+  removeEnvironment,
+  retryEnvironment,
+  sshHosts,
+} from "./environments";
+import type { EnvironmentSession, SshHost } from "./environments";
+import type { EnvironmentId } from "./threads";
 
 /** T3 Code's `sm:max-w-[80rem]` modal, narrowed to what three sections need, and
  * its `sm:max-h-[60rem]`, bounded by the window so it never runs off screen. */
@@ -59,16 +76,32 @@ const DANGER_DOT = "#df6a5f";
 const LIVE = "#a4bbec";
 const LIVE_DOT = "#6996d2";
 
-type SettingsSectionId = "general" | "service" | "about";
+type SettingsSectionId = "general" | "environments" | "about";
 
 const SECTIONS: ReadonlyArray<{ id: SettingsSectionId; label: string; icon: ImageAsset }> = [
   { id: "general", label: "General", icon: settingsIcon as ImageAsset },
-  { id: "service", label: "Service", icon: activityIcon as ImageAsset },
+  { id: "environments", label: "Environments", icon: serverIcon as ImageAsset },
   { id: "about", label: "About", icon: infoIcon as ImageAsset },
 ];
 
 /** What this build is. The dialog's About rows never change while it is open. */
 const build = appInfo();
+
+/** Which environment's Pi setting this page is reading. This scopes the settings
+ * page only: every environment keeps its own daemon setting, and no page makes one
+ * machine "the current" one for the app. */
+const settingsEnvironment = signal<EnvironmentId>(LOCAL_ENVIRONMENT);
+
+/** The environment the General page is reading. */
+export function settingsEnvironmentId(): EnvironmentId {
+  return settingsEnvironment();
+}
+
+/** The user picked another environment in the General page. The page's read effect
+ * in the app follows the signal and reads that daemon's answer. */
+export function noteSettingsEnvironment(id: EnvironmentId): void {
+  settingsEnvironment.set(id);
+}
 
 /** The daemon's answer, or null while it has not been read. */
 const program = signal<PiProgram | null>(null);
@@ -93,7 +126,14 @@ export function piSaving(): boolean {
 /** Clears the dialog's daemon answer for a fresh open, so it cannot show the
  * previous open's answer while the new read is in flight. The section on screen is
  * the dialog's own state and starts at General with every mount. */
-export function beginSettings(): void {
+export function beginSettings(environmentId?: EnvironmentId): void {
+  if (environmentId !== undefined) settingsEnvironment.set(environmentId);
+  beginPiRead();
+}
+
+/** Clears the previous read while the new one is in flight. The environment the
+ * page is scoped to is the caller's choice, not something a read resets. */
+export function beginPiRead(): void {
   program.set(null);
   draft.set("");
   saving.set(false);
@@ -124,12 +164,7 @@ export function notePiRefusal(message: string | null): void {
 }
 
 export type SettingsDialogProps = {
-  /** Getter, for live connection state from this dialog's reactive root. */
-  connection: () => string;
-  connectionError: () => string;
   startupProblem: () => StartupProblem | null;
-  canRetry: () => boolean;
-  onRetry: () => void;
   onCopyDetails: () => void;
   onSave: () => void;
   onClear: () => void;
@@ -140,6 +175,12 @@ export function SettingsDialog(props: SettingsDialogProps) {
   /* The section on screen: this dialog's own state, so every open starts at
    * General, the way a settings dialog starts at its first page. */
   const section = signal<SettingsSectionId>("general");
+  /* The remote environment list is native state, so it is read when its page is
+   * opened rather than kept for the dialog's life: another window, or an ssh config
+   * edit, must not be hidden behind a list read on a previous open. */
+  effect(() => {
+    if (section() === "environments") beginEnvironments();
+  });
   /* Every one of these reads its signal where it is used, never into a local: a
    * component's body runs once, and it is the JSX expression that runs again when a
    * signal changes. A local here would be the answer as it was when the dialog
@@ -162,7 +203,8 @@ export function SettingsDialog(props: SettingsDialogProps) {
   // offering an action that was already taken.
   const canSave = () => program() !== null && !saving() && draft().trim() !== configured();
   const canClear = () => program() !== null && !saving() && configured() !== "";
-  const ready = () => props.connection() === "ready";
+  const selectedEnvironment = () => environmentSessions().find((session) => session.id === settingsEnvironment()) ?? null;
+  const ready = () => selectedEnvironment()?.status === "live";
   // The row's wording follows the answer: a daemon that named a program says what it
   // starts, one that could not says what it would start, which is the difference
   // between "this is running" and "this is what you would get".
@@ -174,29 +216,23 @@ export function SettingsDialog(props: SettingsDialogProps) {
   const pathFrom = () =>
     program()?.pathSource === "loginShell" ? "A login shell" : "The daemon's environment";
   const sectionLabel = () => SECTIONS.find((item) => item.id === section())?.label ?? "General";
-  /** The startup problem's words, or a reconnect's, whichever the connection has. */
-  const problemText = () => {
-    const startup = props.startupProblem();
-    if (startup !== null) return startup.message;
-    return props.connectionError();
+  /** This computer's startup problem, which is not an environment row's error. */
+  const startupText = () => props.startupProblem()?.message ?? "";
+  const canCopy = () => props.startupProblem() !== null;
+  const statusLabel = (session: EnvironmentSession) =>
+    session.status === "live" ? "Connected" : session.status === "down" ? "Disconnected" : "Connecting";
+  const environmentName = () => (settingsEnvironment() === LOCAL_ENVIRONMENT ? "this computer" : settingsEnvironment());
+  const environmentDetail = () => {
+    const session = selectedEnvironment();
+    if (session === null) return "";
+    if (session.status === "live") return `Pi settings and projects are read from ${environmentName()} and written back to it.`;
+    if (session.status === "down") return `Nexo cannot reach ${environmentName()}. ${session.error}`;
+    return `Connecting to ${environmentName()}. Its projects and Pi settings load once it answers.`;
   };
-  const canCopy = () => props.startupProblem() !== null || props.connectionError() !== "";
-  const connectionLabel = () =>
-    props.connection() === "ready"
-      ? "Connected"
-      : props.connection() === "starting"
-        ? "Connecting"
-        : "Disconnected";
-  const connectionDetail = () =>
-    props.connection() === "ready"
-      ? "The Nexo service is running. Pi settings are read from it and written back to it."
-      : props.connection() === "starting"
-        ? "Nexo is starting its background service. Pi settings will load once it answers."
-        : "Nexo cannot reach its background service, so Pi settings cannot be read or changed.";
-  const connectionColor = () =>
-    props.connection() === "ready" ? LIVE : props.connection() === "starting" ? MUTED_TEXT : DANGER;
-  const connectionDot = () =>
-    props.connection() === "ready" ? LIVE_DOT : props.connection() === "starting" ? FAINT_TEXT : DANGER_DOT;
+  const statusColor = (session: EnvironmentSession) =>
+    session.status === "live" ? LIVE : session.status === "down" ? DANGER : MUTED_TEXT;
+  const statusDot = (session: EnvironmentSession) =>
+    session.status === "live" ? LIVE_DOT : session.status === "down" ? DANGER_DOT : FAINT_TEXT;
 
   return (
     <Dialog
@@ -325,6 +361,39 @@ export function SettingsDialog(props: SettingsDialogProps) {
               <SettingsSection testID="settings-general" title="Pi program">
                 <SettingsRow
                   first
+                  title="Environment"
+                  description="Pi settings belong to the environment's daemon. Choosing one here reads that daemon; it does not switch the app."
+                >
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingTop: 2 }}>
+                    <Each of={environmentSessions()} key={(session) => session.id}>
+                      {(item) => {
+                        const session = item();
+                        const chosen = settingsEnvironment() === session.id;
+                        return (
+                          <View
+                            testID={`settings-environment-chip-${session.id}`}
+                            onPress={() => noteSettingsEnvironment(session.id)}
+                            hoverStyle={{ backgroundColor: chosen ? HIGHLIGHT : HOVER }}
+                            style={{
+                              height: 26,
+                              paddingHorizontal: 10,
+                              borderRadius: 7,
+                              justifyContent: "center",
+                              borderWidth: 1,
+                              borderColor: chosen ? BORDER : DIVIDER,
+                              backgroundColor: chosen ? HIGHLIGHT : "transparent",
+                            }}
+                          >
+                            <Text style={{ color: chosen ? FOREGROUND : MUTED_TEXT, fontSize: 12 }}>
+                              {session.id === LOCAL_ENVIRONMENT ? "This Mac" : session.label}
+                            </Text>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </SettingsRow>
+                <SettingsRow
                   title="Pi program"
                   description="The Pi Nexo starts for a new thread. Leave it empty to use the `pi` on the PATH the daemon has."
                 >
@@ -360,7 +429,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
 
                     <If when={!ready()}>
                       <Text testID="settings-unavailable" style={{ color: MUTED_TEXT, fontSize: 12, lineHeight: 17 }}>
-                        Reconnect from Service to change this setting.
+                        Reconnect from Environments to change this setting.
                       </Text>
                     </If>
 
@@ -406,48 +475,161 @@ export function SettingsDialog(props: SettingsDialogProps) {
               </SettingsSection>
             </If>
 
-            <If when={section() === "service"}>
-              <SettingsSection testID="settings-service" title="Connection">
-                <SettingsRow
-                  first
-                  title="Nexo service"
-                  description={connectionDetail()}
-                  control={
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <View
-                        style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: connectionDot() }}
+            <If when={section() === "environments"}>
+              <SettingsSection testID="settings-environments" title="Environments">
+                <Each of={environmentSessions()} key={(session) => session.id}>
+                  {(item) => {
+                    const session = item();
+                    const local = session.id === LOCAL_ENVIRONMENT;
+                    return (
+                      <SettingsRow
+                        first={local}
+                        title={local ? "This Mac" : session.label}
+                        description={
+                          local
+                            ? "Projects and threads on this computer."
+                            : session.status === "live"
+                              ? "SSH forward is open; this daemon has its own store, projects and Pi."
+                              : session.error !== ""
+                                ? session.error
+                                : "Not connected. Nexo starts its daemon over SSH when it connects."
+                        }
+                        control={
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                            <ConnectionStatus
+                              testID={local ? "settings-connection" : `settings-connection-${session.id}`}
+                              label={statusLabel(session)}
+                              color={statusColor(session)}
+                              dot={statusDot(session)}
+                            />
+                            <If when={session.status !== "live"}>
+                              <SettingsButton
+                                testID={`settings-retry-${session.id}`}
+                                label="Retry"
+                                enabled={environmentBusy() === null}
+                                onPress={() => {
+                                  void retryEnvironment(session.id);
+                                }}
+                              />
+                            </If>
+                            <If when={!local}>
+                              <SettingsButton
+                                testID={`settings-remove-environment-${session.id}`}
+                                label="Remove"
+                                enabled={environmentBusy() === null}
+                                onPress={() => removeEnvironment(session.id)}
+                              />
+                            </If>
+                          </View>
+                        }
                       />
-                      <Text testID="settings-connection" style={{ color: connectionColor(), fontSize: 12 }}>
-                        {connectionLabel()}
-                      </Text>
-                    </View>
-                  }
-                />
-                <If when={problemText() !== ""}>
+                    );
+                  }}
+                </Each>
+                <If when={startupText() !== ""}>
                   <SettingsRow title="Problem">
-                    <Text testID="settings-service-problem" style={{ color: DANGER, fontSize: 12, lineHeight: 17 }}>
-                      {problemText()}
+                    <Text testID="settings-environment-problem" style={{ color: DANGER, fontSize: 12, lineHeight: 17 }}>
+                      {startupText()}
                     </Text>
                   </SettingsRow>
                 </If>
                 <SettingsRow
-                  title="Recovery"
-                  description="Retry the connection, or copy the details into a report of the problem."
+                  title="Details"
+                  description="Copy the local environment's startup details into a report of the problem."
                 >
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 2 }}>
-                    <SettingsButton
-                      testID="settings-retry"
-                      label="Retry connection"
-                      primary={!ready()}
-                      enabled={props.canRetry()}
-                      onPress={props.onRetry}
-                    />
                     <SettingsButton
                       testID="settings-copy-details"
                       label="Copy details"
                       enabled={canCopy()}
                       onPress={props.onCopyDetails}
                     />
+                  </View>
+                </SettingsRow>
+              </SettingsSection>
+
+              <SettingsSection testID="settings-add-environment" title="Add environment">
+                <SettingsRow
+                  first
+                  title="From your ssh config"
+                  description="Hosts in ~/.ssh/config. Nexo reaches the machine the way ssh does, and starts or reuses its daemon."
+                >
+                  <View style={{ gap: 2, paddingTop: 4 }}>
+                    <If when={sshHosts().length === 0}>
+                      <Text style={{ color: MUTED_TEXT, fontSize: 12, lineHeight: 17, paddingHorizontal: 8, paddingVertical: 6 }}>
+                        Your ssh config lists no hosts.
+                      </Text>
+                    </If>
+                    <Each of={sshHosts()} key={(host) => host.alias}>
+                      {(item) => {
+                        const host = item();
+                        const added = environmentSessions().some((session) => session.id === host.alias);
+                        return (
+                          <View
+                            testID={`settings-ssh-${host.alias}`}
+                            onPress={added ? undefined : () => addEnvironment(host.alias)}
+                            hoverStyle={added ? undefined : { backgroundColor: HOVER }}
+                            style={{
+                              height: 32,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 8,
+                              paddingHorizontal: 8,
+                              borderRadius: 6,
+                              opacity: added ? 0.55 : 1,
+                            }}
+                          >
+                            <Image src={serverIcon} style={{ width: 14, height: 14, flexShrink: 0, tintColor: MUTED_TEXT }} />
+                            <Text style={{ color: FOREGROUND, fontSize: 13 }}>{host.alias}</Text>
+                            <Text style={{ color: MUTED_TEXT, fontSize: 12, flex: 1, minWidth: 0 }}>{hostDetail(host)}</Text>
+                            <Text style={{ color: FAINT_TEXT, fontSize: 12 }}>
+                              {environmentBusy() === host.alias ? "Adding…" : added ? "Added" : "Add"}
+                            </Text>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </SettingsRow>
+                <SettingsRow
+                  title="Or an ssh target"
+                  description="user@host, or an alias that is not in the list above. The machine needs nexo-daemon on its PATH (or in ~/.nexo/bin), and a key ssh can use without asking for a password."
+                >
+                  <View style={{ gap: 8, paddingTop: 2 }}>
+                    <View
+                      style={{
+                        height: 34,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        paddingHorizontal: 10,
+                        borderRadius: 8,
+                        borderWidth: 1,
+                        borderColor: BORDER,
+                        backgroundColor: FIELD,
+                      }}
+                    >
+                      <Input
+                        testID="environment-target-input"
+                        value={environmentDraft()}
+                        placeholder="user@host"
+                        style={{ flex: 1, minWidth: 0, color: FOREGROUND, fontSize: 13 }}
+                        onChange={(event) => noteEnvironmentDraft(event.value)}
+                      />
+                    </View>
+                    <If when={environmentError() !== null}>
+                      <Text testID="settings-environment-error" style={{ color: DANGER, fontSize: 12, lineHeight: 17 }}>
+                        {environmentError() ?? ""}
+                      </Text>
+                    </If>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 2 }}>
+                      <SettingsButton
+                        testID="settings-add-environment-confirm"
+                        label="Add environment"
+                        primary
+                        enabled={environmentDraft().trim() !== "" && environmentBusy() === null}
+                        onPress={() => addEnvironment(environmentDraft())}
+                      />
+                    </View>
                   </View>
                 </SettingsRow>
               </SettingsSection>
@@ -474,6 +656,28 @@ export function SettingsDialog(props: SettingsDialogProps) {
         </View>
       </View>
     </Dialog>
+  );
+}
+
+/** The address under one ssh-config host, or its other names. */
+function hostDetail(host: SshHost): string {
+  if (host.user !== "" || host.hostname !== "") {
+    return `${host.user === "" ? "" : `${host.user}@`}${host.hostname}`;
+  }
+  return host.aliases.length > 0 ? `also ${host.aliases.join(", ")}` : "";
+}
+
+/** An environment's connection: a dot and a word, the same pair the app's banner
+ * uses. The label carries the test id so a screen reader and a test read the same
+ * fact. */
+function ConnectionStatus(props: { testID: string; label: string; color: string; dot: string }) {
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: props.dot }} />
+      <Text testID={props.testID} style={{ color: props.color, fontSize: 12 }}>
+        {props.label}
+      </Text>
+    </View>
   );
 }
 

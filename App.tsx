@@ -3,14 +3,24 @@ import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "n
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
-import { Bootstrap, ProjectFolders } from "nexo/native";
-import { DaemonClient, ticketFromBootstrap } from "./src/daemonClient";
-import type { ConnectionState } from "./src/daemonClient";
+import { Bootstrap } from "nexo/native";
 import { DaemonCommands, DaemonFailure } from "./src/daemonCommands";
 import { DEFAULT_PROJECT_ID } from "./src/protocol";
 import type { Project } from "./src/protocol";
 import { startupProblem } from "./src/startupProblem";
 import type { StartupProblem } from "./src/startupProblem";
+import {
+  LOCAL_ENVIRONMENT,
+  commandsForEnvironment,
+  environmentReady,
+  environmentSession,
+  environmentSessions,
+  retryEnvironment,
+  setEnvironmentHooks,
+  startAllEnvironments,
+  startEnvironment,
+  stopAllEnvironments,
+} from "./src/environments";
 import {
   applyEvents,
   applyThreadPage,
@@ -33,6 +43,7 @@ import {
 import { newThreadProject, nextThreadAfterClose, selectProjectScope, sidebarThreads } from "./src/sidebar";
 import { sidebarThreadMenu } from "./src/sidebarThreadMenu";
 import { projectMark } from "./src/projectIdentity";
+import { scopedProjectId } from "./src/environmentIdentity";
 import {
   readStoredSidebarWidth,
   resolveInitialSidebarWidth,
@@ -61,8 +72,10 @@ import {
   notePiProgram,
   notePiRefusal,
   notePiSaving,
+  beginPiRead,
   piDraft,
   piSaving,
+  settingsEnvironmentId,
   SettingsDialog,
 } from "./src/settingsDialog";
 import {
@@ -85,6 +98,7 @@ import {
 import { activeThreadId, setActiveThread, sidebarRunStatus } from "./src/threads";
 import type {
   ChatMessage,
+  EnvironmentId,
   PendingRuntimeRequest,
   PromptIntent,
   ThreadShell,
@@ -209,32 +223,47 @@ const GUTTER = 20;
 /** T3 Code's `--thread-details-panel-width`: 17.5rem. */
 const DETAILS_WIDTH = 280;
 
-/* The connection. One daemon serves every thread, so there is one socket, one
- * set of subscriptions, and one answer to "is the app usable". The daemon owns
- * the Pi processes: a thread's process is started where its row says it runs, and
- * the GUI never talks to Pi itself. */
+/* The environments. Each one runs its own daemon, so there is one socket and one
+ * shell subscription per environment, and a row says which daemon owns it. The
+ * daemon owns the Pi processes: a thread's process starts where its row says it
+ * runs, and the GUI never talks to Pi itself. */
 const bootstrap = new Bootstrap();
-let client: DaemonClient | null = null;
-let commands: DaemonCommands | null = null;
-/** The daemon's connection, mapped to what the UI says. `live` is the only state
- * where a prompt can go out; `down` says so plainly; everything else is still
- * coming up, which is what the composer's disabled state is for. */
-function connectionOf(state: ConnectionState): string {
-  if (state === "live") return "ready";
-  if (state === "down") return "disconnected";
+/** The state directory this window's local daemon uses, for failure details. */
+const stateDirectory = signal("");
+/** The environment the next new thread starts in when it has no project. T3 Code's
+ * composer "Run on"; opening a thread points it at that thread's environment. */
+const draftEnvironment = signal<EnvironmentId>(LOCAL_ENVIRONMENT);
+/** The environment whose rows this window is looking at. A thread's environment
+ * wins; with no thread, the draft's does. */
+const activeEnvironmentId = computed<EnvironmentId>(() => {
+  const id = activeThreadId();
+  if (id !== null) {
+    const shell = projectedShell(id);
+    if (shell !== null) return shell.environmentId;
+  }
+  return draftEnvironment();
+});
+/** The directory that environment's daemon works in. A local daemon reports the
+ * checkout it was started in; a remote one reports its own home. */
+const homeDirectory = computed(() => environmentSession(activeEnvironmentId())?.workingDirectory ?? "");
+/** The selected environment's connection, mapped to what the UI says. `live` is
+ * the only state where a prompt can go out for that environment. */
+const connection = computed(() => {
+  const session = environmentSession(activeEnvironmentId());
+  if (session === undefined || session === null) return "disconnected";
+  if (session.status === "live") return "ready";
+  if (session.status === "down") return "disconnected";
   return "starting";
-}
-/** The directory the app was launched in: the project's own checkout. A thread
- * in a worktree runs there instead, and a new thread starts back here. */
-const homeDirectory = signal("");
-/** Ticks so the working-exit grace and the row timestamps stay current. */
-const now = signal(Date.now());
-const draft = signal("");
-const connection = signal("starting");
+});
+/** One command failure, shown until the next action clears it. It is the window's
+ * own error, unlike an environment's connection error, which belongs to the row. */
 const connectionError = signal("");
 /** A native startup failure is independent of command errors. Opening settings
  * must not overwrite its cause, and only a new startup attempt clears it. */
 const startupFailure = signal<StartupProblem | null>(null);
+/** Ticks so the working-exit grace and the row timestamps stay current. */
+const now = signal(Date.now());
+const draft = signal("");
 /** Whether the thread on screen has a run going. Read from the daemon's row — the
  * run's status is what says so, including the `queued` stretch between a send and
  * Pi's `agent_start` — so there is no second, optimistic copy of it here. */
@@ -285,6 +314,9 @@ const setup = computed(() => {
 type SidebarPicker = "filter" | "add" | "new";
 const sidebarPanel = signal<SidebarPicker | null>(null);
 const projectScope = signal<string[]>([]);
+/** The environment a project is being added to. The dialog's own choice; adding a
+ * project never moves the app to another environment. */
+const addProjectEnvironment = signal<EnvironmentId>(LOCAL_ENVIRONMENT);
 const projectActionBusy = signal(false);
 const projectActionError = signal("");
 let projectFilterControl: ViewRef | null = null;
@@ -415,39 +447,93 @@ function toggleDetails() {
 
 const projectId = signal<string | null>(null);
 const projectLabel = signal("this folder");
-const projects = signal<Record<string, Project>>({});
-const projectTitle = (id: string) => projects()[id]?.label ?? (id === projectId() ? projectLabel() : id);
+/** A project plus the environment whose daemon owns it. The protocol row has no
+ * environment of its own; this window knows which connection it came from. */
+type ScopedProject = Project & { environmentId: EnvironmentId; daemonId: string };
+function scopeProject(project: Project, environmentId: EnvironmentId): ScopedProject {
+  return { ...project, id: scopedProjectId(environmentId, project.id), daemonId: project.id, environmentId };
+}
+const projects = signal<Record<string, ScopedProject>>({});
+const projectTitle = (id: string) => {
+  const project = projects()[id];
+  if (project === undefined) return id === projectId() ? projectLabel() : id;
+  return project.environmentId === LOCAL_ENVIRONMENT
+    ? project.label
+    : `${project.label} · ${project.environmentId}`;
+};
+/** The environment that owns a project, `null` while its row has not arrived. */
+const projectEnvironment = (id: string | null | undefined): EnvironmentId | null =>
+  id === null || id === undefined ? null : (projects()[id]?.environmentId ?? null);
+/** The commands for a thread, chosen by the daemon that owns its row. */
+function commandsForThread(id: string | null): DaemonCommands | null {
+  if (id === null) return null;
+  const shell = projectedShell(id);
+  return shell === null ? null : commandsForEnvironment(shell.environmentId);
+}
+/** The commands for a project, chosen by the daemon that listed it. */
+function commandsForProject(id: string | null): DaemonCommands | null {
+  const environment = projectEnvironment(id);
+  return environment === null ? null : commandsForEnvironment(environment);
+}
+/** The commands that create a thread with no project: the draft's environment. */
+function draftCommands(): DaemonCommands | null {
+  return commandsForEnvironment(draftEnvironment());
+}
 const projectDirectory = () => {
   const shell = currentShell();
   return shell === null ? homeDirectory() : (projects()[shell.project]?.path ?? "");
 };
 const workspaceDirectory = () => currentShell()?.worktreePath ?? projectDirectory();
-let registration: Promise<string> | null = null;
-let projectGeneration = 0;
-async function currentProject(daemon: DaemonCommands): Promise<string> {
+/** One implicit registration per environment: each daemon names its own checkout,
+ * and two environments must not share the promise that registers them. */
+const registrations = new Map<EnvironmentId, Promise<string>>();
+const projectGenerations = new Map<EnvironmentId, number>();
+async function currentProject(daemon: DaemonCommands, environmentId: EnvironmentId): Promise<string | null> {
   const selected = currentShell();
-  if (selected !== null) return selected.project;
-  if (projectId() !== null) return projectId()!;
-  if (registration !== null) return registration;
-  const pending = daemon.registerProject({ path: homeDirectory() }).then(project => {
-    if (registration === pending) {
-      projectId.set(project.id);
+  if (selected !== null && selected.environmentId === environmentId) return projects()[selected.project]?.daemonId ?? null;
+  if (projectId() !== null && projectEnvironment(projectId()) === environmentId) return projects()[projectId()!]?.daemonId ?? null;
+  const existing = registrations.get(environmentId);
+  if (existing !== undefined) return existing;
+  const session = environmentSession(environmentId);
+  /* Another machine's working directory is its home, not a checkout the user
+   * chose. It is the draft's starting point, not an implicit project. */
+  if (session?.implicitProject !== true || session.workingDirectory === "") return null;
+  const directory = session.workingDirectory;
+  const pending = daemon.registerProject({ path: directory }).then(project => {
+    if (registrations.get(environmentId) === pending) {
+      const scoped = scopeProject(project, environmentId);
+      projectId.set(scoped.id);
       projectLabel.set(project.label);
-      projects.set({ ...projects(), [project.id]: project });
+      projects.set({ ...projects(), [scoped.id]: scoped });
     }
     return project.id;
   });
-  registration = pending;
-  try { return await pending; } finally { if (registration === pending) registration = null; }
+  registrations.set(environmentId, pending);
+  try { return await pending; }
+  finally { if (registrations.get(environmentId) === pending) registrations.delete(environmentId); }
 }
-async function refreshProjects(daemon: DaemonCommands): Promise<void> {
-  const generation = ++projectGeneration;
-  await currentProject(daemon);
-  if (generation !== projectGeneration || commands !== daemon) return;
+/** Reads one environment's projects and merges them into the shared list. Rows of
+ * that environment that the daemon no longer lists are dropped; other
+ * environments' rows are untouched. */
+async function refreshProjects(environmentId: EnvironmentId): Promise<void> {
+  const daemon = commandsForEnvironment(environmentId);
+  if (daemon === null) return;
+  const generation = (projectGenerations.get(environmentId) ?? 0) + 1;
+  projectGenerations.set(environmentId, generation);
+  await currentProject(daemon, environmentId);
+  if (projectGenerations.get(environmentId) !== generation || commandsForEnvironment(environmentId) !== daemon) return;
   const known = await daemon.listProjects();
-  if (generation !== projectGeneration || commands !== daemon) return;
-  projects.set(Object.fromEntries(known.projects.map(project => [project.id, project])));
-  probeWorkspace();
+  if (projectGenerations.get(environmentId) !== generation || commandsForEnvironment(environmentId) !== daemon) return;
+  const next: Record<string, ScopedProject> = {};
+  for (const [id, project] of Object.entries(projects())) {
+    if (project.environmentId !== environmentId) next[id] = project;
+  }
+  for (const project of known.projects) {
+    const scoped = scopeProject(project, environmentId);
+    next[scoped.id] = scoped;
+  }
+  projects.set(next);
+  if (activeEnvironmentId() === environmentId) probeWorkspace();
 }
 
 /** Opening a picker refreshes project metadata, including folders another window added. */
@@ -457,10 +543,11 @@ function openSidebarPanel(mode: SidebarPicker): void {
   settingsOpen.set(false);
   sidebarPanel.set(null);
   projectActionError.set("");
+  if (mode === "add") addProjectEnvironment.set(activeEnvironmentId());
   sidebarPanel.set(mode);
-  const daemon = commands;
-  if (daemon !== null) {
-    void refreshProjects(daemon).catch((error: unknown) => reportFailure("projects.list", error));
+  for (const session of environmentSessions()) {
+    if (session.status !== "live") continue;
+    void refreshProjects(session.id).catch((error: unknown) => reportFailure("projects.list", error));
   }
 }
 
@@ -477,7 +564,7 @@ function selectSidebarProject(id: string | null, multiple: boolean): void {
 }
 
 function newThreadFromSidebar(useCurrent = false): void {
-  if (connection() !== "ready" || projectActionBusy()) return;
+  if (projectActionBusy()) return;
   const target = newThreadProject(
     Object.values(projects()), projectScope(), currentShell()?.project ?? projectId(), useCurrent,
   );
@@ -486,80 +573,104 @@ function newThreadFromSidebar(useCurrent = false): void {
 }
 
 /** Both sidebar creation paths use the same project checkout and UI transition. */
-async function createProjectThread(daemon: DaemonCommands, project: Project): Promise<void> {
+async function createProjectThread(daemon: DaemonCommands, project: ScopedProject): Promise<void> {
   const created = await daemon.createThread({
-    title: "New thread", projectId: project.id, workspace: project.path,
+    title: "New thread", projectId: project.daemonId, workspace: project.path,
   });
-  if (commands !== daemon) return;
+  if (commandsForEnvironment(project.environmentId) !== daemon) return;
   /* The session Pi just started runs what `pi` is configured with. Putting the
    * remembered choice on it before the thread opens is what makes the control
    * name the model the first prompt will run, instead of Pi's default. */
   await applyPreferredSession(daemon, created.threadId);
-  if (commands !== daemon) return;
+  if (commandsForEnvironment(project.environmentId) !== daemon) return;
   if (projectScope().length > 0 && !projectScope().includes(project.id)) projectScope.set([project.id]);
   search.set("");
   draft.set("");
   historyIndex.set(null);
   draftEnvMode.set("local");
   closeSidebarPanel();
-  openThread(created.threadId);
+  openThread(created.threadId, project.environmentId);
 }
 
-/** Ask the window's native chooser first. Cancellation never reaches the daemon.
- * Re-adding a folder keeps its identity and opens its latest unsettled thread. */
-async function chooseSidebarProject(): Promise<void> {
-  const daemon = commands;
-  if (daemon === null || connection() !== "ready" || projectActionBusy()) return;
+/** Opens the project a register call returned: its latest unsettled thread if it
+ * has one, otherwise a new thread in it. The same step for every environment. */
+async function revealProject(daemon: DaemonCommands, project: ScopedProject): Promise<void> {
+  projects.set({ ...projects(), [project.id]: project });
+  // Keep a deliberate scope, but reveal the project that was just opened.
+  if (projectScope().length > 0) projectScope.set([project.id]);
+  search.set("");
+  const latest = allShells()
+    .filter((shell) => shell.project === project.id && !isSettled(shell))
+    .sort((left, right) => lastActivityMs(right) - lastActivityMs(left))[0];
+  if (latest) {
+    closeSidebarPanel();
+    openThread(latest.id);
+    return;
+  }
+  /* Registering succeeded; a thread that could not start is a thread failure, not
+   * an "add project" failure, and must not keep the add dialog open over a project
+   * the daemon already has. */
+  try {
+    await createProjectThread(daemon, project);
+  } catch (error: unknown) {
+    if (commandsForEnvironment(project.environmentId) === daemon) reportFailure("threads.create", error);
+  }
+}
+
+/** Registers one path on one environment's daemon. The dialog names the
+ * environment because the same path may mean different checkouts on two machines. */
+async function registerSidebarProject(environmentId: EnvironmentId, path: string): Promise<void> {
+  const daemon = commandsForEnvironment(environmentId);
+  if (daemon === null || projectActionBusy()) return;
   projectActionBusy.set(true);
   projectActionError.set("");
   try {
-    const path = await new ProjectFolders().choose();
-    if (path === null || commands !== daemon) return;
     const project = await daemon.registerProject({ path });
-    if (commands !== daemon) return;
-    ++projectGeneration;
-    projects.set({ ...projects(), [project.id]: project });
-    // Keep a deliberate scope, but reveal the project that was just opened.
-    if (projectScope().length > 0) projectScope.set([project.id]);
-    search.set("");
-    const latest = allShells()
-      .filter((shell) => shell.project === project.id && !isSettled(shell))
-      .sort((left, right) => lastActivityMs(right) - lastActivityMs(left))[0];
-    if (latest) {
-      closeSidebarPanel();
-      openThread(latest.id);
-    } else {
-      await createProjectThread(daemon, project);
-    }
+    if (commandsForEnvironment(environmentId) !== daemon) return;
+    closeSidebarPanel();
+    await revealProject(daemon, scopeProject(project, environmentId));
   } catch (error: unknown) {
-    if (commands === daemon) {
+    if (commandsForEnvironment(environmentId) === daemon) {
       projectActionError.set(error instanceof Error ? error.message : String(error));
     }
   } finally {
     projectActionBusy.set(false);
   }
 }
+
 const loadingThreads = signal(false);
 const loadingMessages = signal(false);
 async function loadMoreThreads(): Promise<void> {
-  const page = projectedThreadPaging();
-  if (!commands || !page.cursor || loadingThreads()) return;
+  if (loadingThreads()) return;
+  const work: Array<Promise<void>> = [];
+  for (const session of environmentSessions()) {
+    if (session.status !== "live" || session.commands === null) continue;
+    const page = projectedThreadPaging(session.id);
+    if (page.cursor === null) continue;
+    const daemon = session.commands;
+    work.push(
+      daemon
+        .listThreads({ cursor: page.cursor, ...(page.projectId ? { projectId: page.projectId } : {}) })
+        .then((answer) => applyThreadPage(answer, page.cursor!, page.generation, session.id))
+        .catch((error: unknown) => reportFailure("threads.list", error)),
+    );
+  }
+  if (work.length === 0) return;
   loadingThreads.set(true);
-  try { applyThreadPage(await commands.listThreads({ cursor: page.cursor, ...(page.projectId ? { projectId: page.projectId } : {}) }), page.cursor, page.generation); }
-  catch (error) { reportFailure("threads.list", error); }
+  try { await Promise.all(work); }
   finally { loadingThreads.set(false); }
 }
 async function loadOlderMessages(): Promise<void> {
   const id = activeThreadId();
-  if (!commands || !id || loadingMessages()) return;
+  const daemon = commandsForThread(id);
+  if (!daemon || !id || loadingMessages()) return;
   const page = projectedMessagePaging(id);
   if (!page.cursor) return;
   loadingMessages.set(true);
-  try { applyTranscriptPage(await commands.listMessages(id, { cursor: page.cursor }), page.cursor, page.generation); }
+  try { applyTranscriptPage(await daemon.listMessages(id, { cursor: page.cursor }), page.cursor, page.generation); }
   catch (error) { reportFailure("threads.messages", error); }
   finally { loadingMessages.set(false); }
 }
-
 /* The editor's box, from T3 Code's `max-h-52 min-h-[calc(2lh+8px)] leading-relaxed`
  * at its 14px prompt size: 4px of padding either side, two lines at rest. */
 const EDITOR_LINE_HEIGHT = 22.75;
@@ -934,10 +1045,13 @@ const THREAD_SUBSCRIPTION = "s-thread";
 /** The subscription that carries every thread row: the sidebar's whole view. */
 const SHELL_SUBSCRIPTION = "s-shell";
 
-function openThread(id: string) {
+function openThread(id: string, environmentId?: EnvironmentId) {
   // A newly created id can arrive in its response before the shell subscription.
-  // Its thread snapshot supplies the row, just as it supplies the transcript.
+  // Its thread snapshot supplies the row, just as it supplies the transcript, so
+  // the caller that created it passes the environment its response came from.
   const leaving = activeThreadId();
+  const environment = projectedShell(id)?.environmentId ?? environmentId ?? null;
+  if (environment !== null) draftEnvironment.set(environment);
   setActiveThread(id);
   cancelTitleMenu();
   renaming.set(null);
@@ -951,16 +1065,20 @@ function openThread(id: string) {
 
   if (leaving === id) return;
   probeWorkspace();
-  const daemon = client;
-  if (daemon === null) return;
+  const previous = commandsForThread(leaving);
+  const daemon = environment === null ? null : commandsForEnvironment(environment);
   /* The old thread stops being read before the new one starts: the daemon drops a
    * subscription's cursor when it unsubscribes, and two live thread subscriptions
-   * would both be handed transcripts. */
-  daemon.unsubscribe(THREAD_SUBSCRIPTION);
+   * would both be handed transcripts. A thread on another environment unsubscribes
+   * from its own daemon, not from this one. */
+  if (previous !== null) previous.unsubscribe(THREAD_SUBSCRIPTION);
+  if (daemon === null) return;
   void daemon
     .subscribe(THREAD_SUBSCRIPTION, { kind: "thread", threadId: id })
     .then(() => {
-      if (activeThreadId() === id && client === daemon) transcriptList?.scrollToEnd({ animated: false });
+      if (activeThreadId() === id && commandsForEnvironment(environment!) === daemon) {
+        transcriptList?.scrollToEnd({ animated: false });
+      }
     })
     .catch((error: unknown) => {
       connectionError.set(error instanceof Error ? error.message : String(error));
@@ -984,7 +1102,7 @@ function openModelPicker() {
     return;
   }
   const id = activeThreadId();
-  const daemon = commands;
+  const daemon = commandsForThread(id);
   if (id === null || daemon === null) {
     connectionError.set("There is no thread to pick a model for.");
     return;
@@ -1035,7 +1153,7 @@ function openPermissionSelector(): void {
  * session afterwards, so the row follows Pi's answer rather than a guess here. */
 function pickModel(model: PiModel) {
   const id = activeThreadId();
-  const daemon = commands;
+  const daemon = commandsForThread(id);
   if (id === null || daemon === null) return;
   /* Thinking levels belong to the model, so the column cannot keep the old
    * model's, and the level Pi settles on after the switch is its answer to
@@ -1057,7 +1175,7 @@ function pickModel(model: PiModel) {
  * the row mirrors comes back from the daemon's re-read of the session. */
 function pickThinkingLevel(level: string) {
   const id = activeThreadId();
-  const daemon = commands;
+  const daemon = commandsForThread(id);
   if (id === null || daemon === null) return;
   void daemon
     .setThinkingLevel(id, level)
@@ -1098,8 +1216,9 @@ let settingsReadGeneration = 0;
  * reason. On success the panel redraws from the answer, which is the daemon saying
  * what it would exec now — not what this window typed into it. */
 function savePiProgram() {
-  const daemon = commands;
-  if (daemon === null || connection() !== "ready" || piSaving()) return;
+  const environmentId = settingsEnvironmentId();
+  const daemon = commandsForEnvironment(environmentId);
+  if (daemon === null || !environmentReady(environmentId) || piSaving()) return;
   const generation = settingsReadGeneration;
   const named = piDraft().trim();
   notePiSaving(true);
@@ -1206,7 +1325,7 @@ function runSidebarThreadAction(id: string, action: SidebarThreadAction): void {
         : null;
       runThreadCommand(id, "threads.settle", async (daemon) => {
         await daemon.settleThread(id);
-        if (!wasCurrent || commands !== daemon || activeThreadId() !== id) return;
+        if (!wasCurrent || commandsForThread(id) !== daemon || activeThreadId() !== id) return;
         if (next !== null) openThread(next);
         else startNewThread(shell.project);
       });
@@ -1222,7 +1341,7 @@ function runSidebarThreadAction(id: string, action: SidebarThreadAction): void {
 /** Asks before deleting. The row is read again when the answer comes, because a
  * native menu can outlive the thread it was opened on. */
 function askDeleteThread(id: string): void {
-  if (connection() !== "ready" || pendingThreadActions().includes(id)) return;
+  if (commandsForThread(id) === null || pendingThreadActions().includes(id)) return;
   if (projectedShell(id) === null) return;
   deletingThread.set(id);
 }
@@ -1242,7 +1361,7 @@ function confirmDeleteThread(id: string): void {
   const project = projectedShell(id)?.project ?? DEFAULT_PROJECT_ID;
   runThreadCommand(id, "threads.delete", async (daemon) => {
     await daemon.deleteThread(id);
-    if (!wasCurrent || commands !== daemon || activeThreadId() !== id) return;
+    if (!wasCurrent || commandsForThread(id) !== daemon || activeThreadId() !== id) return;
     if (next !== null) openThread(next);
     else startNewThread(project);
   });
@@ -1255,7 +1374,7 @@ function renamingTitle(): string | null {
 }
 
 function startRename(id = activeThreadId(), surface: "header" | "sidebar" = "header") {
-  if (id === null || connection() !== "ready" || pendingThreadActions().includes(id)) return;
+  if (id === null || commandsForThread(id) === null || pendingThreadActions().includes(id)) return;
   const shell = projectedShell(id);
   if (shell === null) return;
   renaming.set({ id: shell.id, title: shell.title, surface });
@@ -1263,8 +1382,8 @@ function startRename(id = activeThreadId(), surface: "header" | "sidebar" = "hea
 
 function commitRename(expectedId = renaming()?.id) {
   const edit = renaming();
-  const daemon = commands;
-  if (edit === null || edit.id !== expectedId || daemon === null || connection() !== "ready") return;
+  const daemon = commandsForThread(edit?.id ?? expectedId ?? null);
+  if (edit === null || edit.id !== expectedId || daemon === null) return;
   renaming.set(null);
   const title = edit.title.trim();
   if (title === "" || title === projectedShell(edit.id)?.title) return;
@@ -1273,11 +1392,11 @@ function commitRename(expectedId = renaming()?.id) {
 
 /** A row has at most one local write in flight, including inline title edits. */
 function runThreadCommand(id: string, method: string, action: (daemon: DaemonCommands) => Promise<unknown>): void {
-  const daemon = commands;
-  if (daemon === null || connection() !== "ready" || pendingThreadActions().includes(id)) return;
+  const daemon = commandsForThread(id);
+  if (daemon === null || pendingThreadActions().includes(id)) return;
   pendingThreadActions.set([...pendingThreadActions(), id]);
   void action(daemon).catch((error: unknown) => {
-    if (commands === daemon) reportFailure(method, error);
+    if (commandsForThread(id) === daemon) reportFailure(method, error);
   }).finally(() => pendingThreadActions.set(pendingThreadActions().filter((pending) => pending !== id)));
 }
 
@@ -1322,7 +1441,8 @@ function allShells(): ThreadShell[] {
 let workspaceProbeGeneration = 0;
 function probeWorkspace() {
   const generation = ++workspaceProbeGeneration;
-  const daemon = commands;
+  const environmentId = activeEnvironmentId();
+  const daemon = commandsForEnvironment(environmentId);
   const directory = workspaceDirectory();
   isGitRepo.set(false);
   repoRoot.set("");
@@ -1335,17 +1455,17 @@ function probeWorkspace() {
   void daemon
     .probeWorkspace(directory)
     .then((probe) => {
-      if (generation !== workspaceProbeGeneration || daemon !== commands) return;
+      if (generation !== workspaceProbeGeneration || daemon !== commandsForEnvironment(environmentId)) return;
       isGitRepo.set(probe.isGitRepo);
       repoRoot.set(probe.repoRoot === "" ? directory : probe.repoRoot);
       repoBranch.set(probe.branch);
       return daemon.branches(probe.repoRoot === "" ? directory : probe.repoRoot);
     })
     .then((answer) => {
-      if (answer && generation === workspaceProbeGeneration && daemon === commands) knownBranches.set(answer.branches);
+      if (answer && generation === workspaceProbeGeneration && daemon === commandsForEnvironment(environmentId)) knownBranches.set(answer.branches);
     })
     .catch(() => {
-      if (generation === workspaceProbeGeneration && daemon === commands) isGitRepo.set(false);
+      if (generation === workspaceProbeGeneration && daemon === commandsForEnvironment(environmentId)) isGitRepo.set(false);
     });
 }
 
@@ -1358,7 +1478,7 @@ function probeWorkspace() {
 function usePreviousWorktree() {
   const id = activeThreadId();
   const shell = currentShell();
-  const daemon = commands;
+  const daemon = commandsForThread(id);
   if (id === null || shell === null || daemon === null) return;
   const seed = resolvePreviousWorktreeSeed(allShells(), shell.worktreePath);
   if (seed === null) return;
@@ -1376,7 +1496,7 @@ function usePreviousWorktree() {
 function removeActiveWorktree() {
   const id = activeThreadId();
   const shell = currentShell();
-  const daemon = commands;
+  const daemon = commandsForThread(id);
   if (id === null || shell === null || shell.worktreePath === null || daemon === null) return;
   void daemon
     .removeWorktree(id, repoRoot(), shell.worktreePath)
@@ -1417,8 +1537,6 @@ function dispatchPrompt(alternateModifier = false, text = draft()) {
     connectionError.set(tooLong);
     return;
   }
-  const daemon = commands;
-  if (daemon === null) return;
 
   const mode = resolveDispatchMode({ running: busy(), alternateModifier });
   if (mode === "send") {
@@ -1433,6 +1551,8 @@ function dispatchPrompt(alternateModifier = false, text = draft()) {
     sendMessage(prompt);
     return;
   }
+  const daemon = commandsForThread(id);
+  if (daemon === null) return;
   const method = mode === "steer" ? "pi.steer" : "pi.followUp";
   const call = mode === "steer" ? daemon.steer(id, prompt) : daemon.followUp(id, prompt);
   void call
@@ -1450,15 +1570,14 @@ function dispatchPrompt(alternateModifier = false, text = draft()) {
  * as every other prompt, so a session with no turn behind it is first put on the
  * model and level the user remembers. */
 function sendMessage(prompt: string, existingId?: string) {
-  const daemon = commands;
-  if (daemon === null || connection() !== "ready") return;
-
   /* Every prompt belongs to a thread; sending into a settled one brings it back. */
   let id = existingId ?? activeThreadId();
   if (id === null || projectedShell(id) === null) {
     void createAndSend(prompt);
     return;
   }
+  const daemon = commandsForThread(id);
+  if (daemon === null) return;
   const shell = projectedShell(id)!;
   if (isSettled(shell)) {
     void daemon.unsettleThread(id).catch((error: unknown) => reportFailure("threads.unsettle", error));
@@ -1492,19 +1611,29 @@ function sendMessage(prompt: string, existingId?: string) {
  * what starts its process, and a runtime opened in the project's checkout first
  * would be stopped and restarted a moment later. */
 async function createAndSend(prompt: string): Promise<void> {
-  const daemon = commands;
+  const environment = draftEnvironment();
+  const daemon = commandsForEnvironment(environment);
   if (daemon === null) return;
   const wantsWorktree = draftEnvMode() === "worktree" && isGitRepo();
   const directory = projectDirectory();
   try {
+    const projectId = await currentProject(daemon, environment);
+    if (projectId === null) {
+      /* This environment has no project yet: adding one is the next step, and the
+       * add dialog opens on the environment the prompt was aimed at. */
+      addProjectEnvironment.set(environment);
+      openSidebarPanel("add");
+      return;
+    }
     const created = await daemon.createThread({
       title: "New thread",
-      projectId: await currentProject(daemon),
+      projectId,
       ...(wantsWorktree ? {} : { workspace: directory }),
     });
     const id = created.threadId;
-    setActiveThread(id);
-    if (client !== null) await client.subscribe(THREAD_SUBSCRIPTION, { kind: "thread", threadId: id });
+    /* `openThread` subscribes the new thread on this environment's daemon; a
+     * second subscribe would be refused as an already-open subscription. */
+    openThread(id, environment);
     if (wantsWorktree) {
       const branch = branchNameFromPrompt(prompt, knownBranches());
       await daemon.createWorktree({
@@ -1581,7 +1710,7 @@ async function sendTo(daemon: DaemonCommands, threadId: string, prompt: string):
     await applyPreferredSession(daemon, threadId);
   }
   const answer = await daemon.send(threadId, prompt);
-  if (activeThreadId() === threadId && commands === daemon) transcriptList?.scrollToEnd({ animated: false });
+  if (activeThreadId() === threadId && commandsForThread(threadId) === daemon) transcriptList?.scrollToEnd({ animated: false });
   /* Pi says when it consumed the prompt itself instead of starting a turn — a
    * slash command, for instance. That is the run's whole life, and the row follows. */
   if (answer.disposition === "handled") probeWorkspace();
@@ -1608,13 +1737,14 @@ function recallPrompt(direction: "backward" | "forward") {
  * one of its own does not leave the next one stranded in it, and its session is
  * Pi's to begin. */
 function startNewThread(targetProjectId?: string) {
-  const daemon = commands;
-  if (daemon === null || connection() !== "ready" || projectActionBusy()) return;
+  if (projectActionBusy()) return;
   const target = projects()[targetProjectId ?? currentShell()?.project ?? projectId() ?? ""];
   if (!target) {
     openSidebarPanel(Object.keys(projects()).length === 0 ? "add" : "new");
     return;
   }
+  const daemon = commandsForEnvironment(target.environmentId);
+  if (daemon === null) return;
   projectActionBusy.set(true);
   projectActionError.set("");
   cancelTitleMenu();
@@ -1627,7 +1757,7 @@ function startNewThread(targetProjectId?: string) {
     try {
       await createProjectThread(daemon, target);
     } catch (error: unknown) {
-      if (commands === daemon) {
+      if (commandsForEnvironment(target.environmentId) === daemon) {
         projectActionError.set(error instanceof Error ? error.message : String(error));
         reportFailure("threads.create", error);
       }
@@ -1645,7 +1775,7 @@ function startNewThread(targetProjectId?: string) {
  * the same as having nothing to stop. */
 function stopRun() {
   const id = activeThreadId();
-  const daemon = commands;
+  const daemon = commandsForThread(id);
   if (id === null || daemon === null) return;
   void daemon
     .clearQueue(id)
@@ -1674,7 +1804,7 @@ function rewriteQueue(
   after: (() => void) | null = null,
 ): boolean {
   const id = activeThreadId();
-  const daemon = commands;
+  const daemon = commandsForThread(id);
   if (id === null || daemon === null || queueBusy()) return false;
   queueBusy.set(true);
   void daemon
@@ -1727,7 +1857,7 @@ function cancelQueueEdit() {
 function sendQueuedNow(row: QueuedPrompt) {
   if (queueBusy()) return;
   const id = activeThreadId();
-  const daemon = commands;
+  const daemon = commandsForThread(id);
   if (id === null || daemon === null) return;
   if (busy()) {
     queueBusy.set(true);
@@ -1765,7 +1895,7 @@ const pendingDialog = computed(() => currentShell()?.pendingRuntimeRequest ?? nu
 function answerDialog(answer: { cancelled?: boolean; confirmed?: boolean; value?: string }) {
   const id = activeThreadId();
   const question = pendingDialog();
-  const daemon = commands;
+  const daemon = commandsForThread(id);
   if (id === null || question === null || daemon === null || dialogBusy()) return;
   dialogBusy.set(true);
   dialogAnswerFor.set(question.id);
@@ -1775,113 +1905,96 @@ function answerDialog(answer: { cancelled?: boolean; confirmed?: boolean; value?
     .then(() => dialogBusy.set(false));
 }
 
-/* The connection's one start path.
- *
- * The daemon is found or started by the bootstrap, which is the only part that may
- * wait for a process: `ensure` can take seconds on a cold start, and it is a
- * promise so the window keeps drawing. The project is registered after the socket
- * opens, because a thread's process starts in its project's checkout and the daemon
- * has to know this checkout's path to answer that at all — the script side has no
- * other way to name it.
- *
- * One shell subscription carries the sidebar; the thread on screen gets its own.
- * Nothing here polls: the daemon pushes whole entities, and the projection replaces
- * its rows as they arrive. */
-let connectionGeneration = 0;
-async function connect(): Promise<void> {
-  const generation = ++connectionGeneration;
-  connection.set("starting");
-  startupFailure.set(null);
-  connectionError.set("");
-  const paths = JSON.parse(bootstrap.paths()) as { workingDirectory?: string; stateDir?: string };
-  const directory = paths.workingDirectory ?? "";
-  homeDirectory.set(directory);
-
-  const ensured = JSON.parse(await bootstrap.ensure()) as { ok?: boolean; code?: string; message?: string };
-  if (generation !== connectionGeneration) return;
-  if (!ensured.ok) {
-    connection.set("disconnected");
-    startupFailure.set(startupProblem(ensured, paths.stateDir));
-    return;
+/** Drops the rows of one environment after its store changed or it went away. The
+ * other environments keep their projects and threads: they are different daemons. */
+function forgetEnvironmentState(environmentId: EnvironmentId): void {
+  ++workspaceProbeGeneration;
+  const next: Record<string, ScopedProject> = {};
+  for (const [id, project] of Object.entries(projects())) {
+    if (project.environmentId !== environmentId) next[id] = project;
   }
+  projects.set(next);
+  if (projectEnvironment(projectId()) === null) projectId.set(null);
+  if (draftEnvironment() === environmentId && environmentSession(environmentId) === null) {
+    draftEnvironment.set(LOCAL_ENVIRONMENT);
+  }
+  const thread = activeThreadId();
+  if (thread !== null && projectedShell(thread) === null) {
+    setActiveThread(null);
+    projectScope.set([]);
+    closeSidebarPanel();
+  } else if (projectScope().some((id) => projects()[id] === undefined)) {
+    projectScope.set(projectScope().filter((id) => projects()[id] !== undefined));
+  }
+}
 
-  let initialized = false;
-  const daemon = new DaemonClient({
-    ticket: async () => {
-      const readiness = JSON.parse(await bootstrap.ensure()) as { ok?: boolean; message?: string };
-      if (!readiness.ok) throw new Error(readiness.message ?? "The daemon could not be started.");
-      return ticketFromBootstrap(bootstrap);
-    },
-    onSnapshot: (snapshot) => {
-      applySnapshot(snapshot);
-      /* A window shows one thread, so the first snapshot of the rows decides which
-       * one — the top of the list, which is the thread most recently worth looking
-       * at. A daemon with no threads leaves the composer on its empty lane. */
+/* The environments' one start path.
+ *
+ * Each daemon is found or started by its own ticket source: the local bootstrap or
+ * the SSH forward. Starting one must not wait for another, so all of them run in
+ * parallel and each failure belongs to its own environment. One shell subscription
+ * per daemon carries that environment's rows; the thread on screen gets its own
+ * subscription on the daemon that owns it. Nothing here polls: the daemon pushes
+ * whole entities, and the projection replaces its rows as they arrive. */
+function startEnvironments(): void {
+  const paths = JSON.parse(bootstrap.paths()) as { stateDir?: string };
+  stateDirectory.set(paths.stateDir ?? "");
+  setEnvironmentHooks({
+    onSnapshot: (environmentId) => {
+      /* The first row of any environment decides which thread a window with none
+       * open shows: the top of the list, the thread most recently worth reading. */
       if (activeThreadId() === null) {
         const first = projectedThreadIds()[0];
         if (first !== undefined) openThread(first);
       }
-      probeWorkspace();
+      void refreshProjects(environmentId).catch((error: unknown) => reportFailure("projects.list", error));
     },
-    onUpdate: applyEvents,
-    onStoreChanged: () => {
-      client?.unsubscribe(THREAD_SUBSCRIPTION);
-      clearProjection();
-      ++projectGeneration;
-      ++workspaceProbeGeneration;
-      projects.set({});
-      projectScope.set([]);
-      closeSidebarPanel();
-      setActiveThread(null);
-      projectId.set(null);
-      registration = null;
-    },
-    onState: (state, detail) => {
-      connection.set(connectionOf(state));
-      if (state === "live") connectionError.set("");
-      if (state === "live" && initialized && commands !== null) {
-        void refreshProjects(commands).catch((error: unknown) => reportFailure("projects.list", error));
+    onState: (environmentId, state, detail) => {
+      if (environmentId === LOCAL_ENVIRONMENT) {
+        if (state === "down") {
+          startupFailure.set(startupProblem({ message: detail }, stateDirectory()));
+          return;
+        }
+        if (state === "live") startupFailure.set(null);
       }
-      /* The daemon's words about a socket that went down are the useful ones; a
-       * reconnect in progress is not an error to show over the transcript. */
-      if (state === "down") connectionError.set(detail);
+      if (state === "live") {
+        void refreshProjects(environmentId).catch((error: unknown) => reportFailure("projects.list", error));
+        if (environmentId === activeEnvironmentId()) {
+          connectionError.set("");
+          probeWorkspace();
+        }
+      }
     },
-    onResync: (_subscriptionId, reason) => {
-      connectionError.set(`The daemon asked for a fresh snapshot (${reason}).`);
+    onStoreChanged: (environmentId) => {
+      forgetEnvironmentState(environmentId);
+    },
+    onResync: (environmentId, reason) => {
+      if (environmentId === activeEnvironmentId()) {
+        connectionError.set(`The daemon asked for a fresh snapshot (${reason}).`);
+      }
     },
   });
-  client = daemon;
-  commands = new DaemonCommands(daemon);
-
-  await daemon.start();
-  await refreshProjects(commands);
-  initialized = true;
-  await daemon.subscribe(SHELL_SUBSCRIPTION, { kind: "shell", projectId: null });
+  void startAllEnvironments();
 }
 
-/** Once a client exists it owns reconnection and pending command receipts. A
- * manual bootstrap retry must never replace that client or resend its actions. */
+/** Tries the environment on screen again. Its rows and its socket are its own, so
+ * the other environments keep working while this one comes back. */
 function retryStartup(): void {
-  if (client !== null || connection() === "starting") return;
-  startConnection();
+  /* The banner is the local daemon's failure, so its Retry is the local daemon's;
+   * with no local failure it retries the environment on screen. */
+  const environmentId = startupFailure() !== null ? LOCAL_ENVIRONMENT : activeEnvironmentId();
+  if (environmentId === LOCAL_ENVIRONMENT) startupFailure.set(null);
+  void startEnvironment(environmentId);
 }
 
-function startConnection(): void {
-  const generation = connectionGeneration + 1;
-  void connect().catch((error: unknown) => {
-    if (generation !== connectionGeneration) return;
-    const message = error instanceof Error ? error.message : String(error);
-    if (client === null) {
-      connection.set("disconnected");
-      startupFailure.set(startupProblem({ message }));
-    } else {
-      connectionError.set(message);
-    }
-  });
-}
+/** The environment's own connection words, or this window's last command failure. */
+const environmentErrorText = computed(() => {
+  const session = environmentSession(activeEnvironmentId());
+  return connectionError() !== "" ? connectionError() : (session?.error ?? "");
+});
 
 function copyStartupDetails(): void {
-  void Clipboard.writeText(startupFailure()?.details ?? connectionError());
+  void Clipboard.writeText(startupFailure()?.details ?? environmentErrorText());
 }
 
 function App() {
@@ -1893,17 +2006,26 @@ function App() {
     win?.set({ titleBar: { style: "hidden", height: BAR_HEIGHT } });
   });
 
-  startConnection();
+  startEnvironments();
+
+  /* Opening settings starts on the environment whose thread is on screen. Choosing
+   * another environment inside the page re-reads that daemon without moving the
+   * window: this effect only runs when the dialog opens or closes. */
+  effect(() => {
+    if (!settingsOpen()) return;
+    beginSettings(activeEnvironmentId());
+  });
 
   // The overlay has its own reactive root. Re-read when an open panel reconnects,
   // and discard a response from an earlier open or connection generation.
   effect(() => {
     const opened = settingsOpen();
-    const ready = connection() === "ready";
+    const environmentId = settingsEnvironmentId();
+    const ready = environmentSession(environmentId)?.status === "live";
     const generation = ++settingsReadGeneration;
-    const daemon = commands;
+    const daemon = commandsForEnvironment(environmentId);
     if (!opened || !ready || daemon === null) return;
-    beginSettings();
+    beginPiRead();
     void daemon.piProgram()
       .then((program) => {
         if (generation === settingsReadGeneration) notePiProgram(program);
@@ -1920,15 +2042,12 @@ function App() {
     if (day !== transcriptDay()) transcriptDay.set(day);
   }, 1000);
   cleanup(() => {
-    ++connectionGeneration;
     ++settingsReadGeneration;
     clearInterval(ticker);
-    const daemon = client;
-    client = null;
-    commands = null;
-    /* The daemon outlives the window — another window may have it open — so this
-     * closes our socket and nothing else. */
-    if (daemon !== null) void daemon.stop();
+    /* Each daemon outlives the window — another window may have it open — so this
+     * closes our sockets and nothing else. The SSH forwards, by contrast, are this
+     * process's, so their children are closed here rather than left behind. */
+    void stopAllEnvironments();
   });
 
   keymap.bind("mod+b", toggleSidebar);
@@ -2135,9 +2254,25 @@ function App() {
       </ResizablePanelGroup>
       <If when={sidebarPanel() === "add"}>
         <AddProjectDialog
+          environments={() =>
+            environmentSessions().map((session) => ({
+              id: session.id,
+              label: session.id === LOCAL_ENVIRONMENT ? "This Mac" : session.label,
+              ready: session.status === "live",
+            }))
+          }
+          environment={() => addProjectEnvironment()}
+          onPickEnvironment={(id) => addProjectEnvironment.set(id)}
           busy={() => projectActionBusy()}
           error={() => projectActionError()}
-          onChooseFolder={() => { void chooseSidebarProject(); }}
+          onAdd={(path) => {
+            void registerSidebarProject(addProjectEnvironment(), path);
+          }}
+          onBrowse={(environment, path) => {
+            const daemon = commandsForEnvironment(environment);
+            if (daemon === null) return Promise.reject(new Error("This environment is disconnected."));
+            return daemon.browseProjects(path);
+          }}
           onClose={closeSidebarPanel}
         />
       </If>
@@ -2156,6 +2291,7 @@ function App() {
       <If when={sidebarPanel() === "new"}>
         <NewThreadDialog
           projects={() => Object.values(projects())}
+          environmentLabel={(id) => (id === LOCAL_ENVIRONMENT ? "This Mac" : id)}
           currentProjectId={() => currentShell()?.project ?? projectId()}
           busy={() => projectActionBusy()}
           error={() => projectActionError()}
@@ -2165,11 +2301,7 @@ function App() {
       </If>
       <If when={settingsOpen()}>
         <SettingsDialog
-          connection={() => connection()}
-          connectionError={() => connectionError()}
           startupProblem={() => startupFailure()}
-          canRetry={() => client === null && connection() === "disconnected"}
-          onRetry={retryStartup}
           onCopyDetails={copyStartupDetails}
           onSave={savePiProgram}
           onClear={() => {
@@ -4568,7 +4700,7 @@ function Composer() {
 
           <If when={!ready()}>
             <Text style={{ color: connection() === "disconnected" ? "#df3c3c" : "#a1a1a1", fontSize: 12, marginRight: 8 }}>
-              {connection() === "disconnected" ? "Nexo service unavailable" : "Connecting to Nexo…"}
+              {connection() === "disconnected" ? "Environment unavailable" : "Connecting to Nexo…"}
             </Text>
           </If>
 

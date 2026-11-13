@@ -17,6 +17,7 @@
  */
 
 import { signal } from "nsh";
+import { scopedProjectId } from "./environmentIdentity";
 import { DEFAULT_PROJECT_ID } from "./protocol";
 import type {
   Call,
@@ -34,6 +35,7 @@ import type {
 } from "./protocol";
 import type {
   ChatMessage,
+  EnvironmentId,
   PendingRuntimeRequest,
   ThreadModel,
   ThreadShell,
@@ -56,6 +58,10 @@ import {
 /** One thread's row and transcript, as the UI wants them. */
 type Row = {
   shell: ThreadShell;
+  /** The daemon that owns this row. Thread ids are UUIDs from one store; the tag
+   * is what routes a command and keeps a snapshot from one environment from
+   * retiring another environment's rows. */
+  environmentId: EnvironmentId;
   /** The runtime row for this thread, `null` when the daemon has none. The
    * question Pi is blocked on lives here, not on the thread row, because it
    * cannot outlive the process that asked it. */
@@ -88,9 +94,17 @@ const rows = new Map<string, Row>();
 const order: string[] = [];
 const versions = new Map<string, number>();
 let nextGeneration = 0;
-let shellCursor: string | null = null;
-let shellGeneration = 0;
-let shellProject: string | null = null;
+/** Each environment's shell paging cursor. A subscription is per daemon, so its
+ * cursor is too; one environment's page must never advance another's. */
+const shellPages = new Map<EnvironmentId, { cursor: string | null; generation: number; project: string | null }>();
+function shellPage(environmentId: EnvironmentId) {
+  let page = shellPages.get(environmentId);
+  if (!page) {
+    page = { cursor: null, generation: ++nextGeneration, project: null };
+    shellPages.set(environmentId, page);
+  }
+  return page;
+}
 function versionKey(threadId: string, entity: string): string { return `${threadId}:${entity}`; }
 function accept(threadId: string, entity: string, seq: number): boolean {
   const key = versionKey(threadId, entity);
@@ -198,7 +212,7 @@ function modelFromProtocol(model: { provider: string; id: string; name: string }
  * The old GUI kept its own override because it also ran auto-settle locally; with
  * the daemon owning the row, the timestamp is the whole story.
  */
-export function shellFromProtocol(row: ProtocolThreadShell): ThreadShell {
+export function shellFromProtocol(row: ProtocolThreadShell, environmentId: EnvironmentId = "local", scoped = false): ThreadShell {
   const run = row.run;
   const runStatus = run === null ? null : statusFromProtocol(run.status);
   const active = run !== null && ACTIVE_RUN.has(run.status);
@@ -207,8 +221,9 @@ export function shellFromProtocol(row: ProtocolThreadShell): ThreadShell {
 
   return {
     id: row.id,
+    environmentId,
     title: row.title,
-    project: row.projectId,
+    project: scoped ? scopedProjectId(environmentId, row.projectId) : row.projectId,
     branch: row.branch,
     worktreePath: row.worktreePath,
     sessionFile: row.sessionFile,
@@ -327,11 +342,20 @@ export function messageFromProtocol(message: Message, carried: ToolCallRow[] = [
 
 /* ------------------------------------------------------------------ applying ---- */
 
-function rowFor(threadId: string): Row {
+function assertThreadOwner(threadId: string, environmentId: EnvironmentId): void {
+  const existing = rows.get(threadId);
+  if (existing !== undefined && existing.environmentId !== environmentId) {
+    throw new Error(`Thread ID collision between environments ${existing.environmentId} and ${environmentId}`);
+  }
+}
+
+function rowFor(threadId: string, environmentId: EnvironmentId = "local"): Row {
+  assertThreadOwner(threadId, environmentId);
   let row = rows.get(threadId);
   if (!row) {
     row = {
-      shell: emptyShell(threadId),
+      shell: emptyShell(threadId, environmentId),
+      environmentId,
       runtime: null,
       messages: [],
       messageIndex: new Map(),
@@ -347,10 +371,11 @@ function rowFor(threadId: string): Row {
   return row;
 }
 
-function emptyShell(threadId: string): ThreadShell {
+function emptyShell(threadId: string, environmentId: EnvironmentId): ThreadShell {
   const now = requiredIso(Date.now());
   return {
     id: threadId,
+    environmentId,
     title: "",
     // A row the daemon has not described yet. The project is the protocol's own
     // default, so a placeholder and the row that replaces it cannot disagree.
@@ -426,11 +451,16 @@ function upsertCall(row: Row, call: Call): void {
  * window has open, and a page cut by a limit is not the whole list, so rows it
  * does not name stay.
  */
-export function applySnapshot(snapshot: Snapshot): void {
+export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId = "local"): void {
+  const scoped = arguments.length > 1;
+  // Validate the entire batch before changing any cursor or row. A duplicated ID
+  // cannot safely be used as a window-global thread key.
+  for (const thread of snapshot.threads.items) assertThreadOwner(thread.id, environmentId);
+  if (snapshot.scope.kind === "thread") assertThreadOwner(snapshot.scope.threadId, environmentId);
   if (snapshot.scope.kind === "thread") {
     const id = snapshot.scope.threadId;
     const shell = snapshot.threads.items.find((entry) => entry.id === id);
-    const row = rowFor(id);
+    const row = rowFor(id, environmentId);
     if (snapshot.throughSeq < row.snapshotSeq) return;
     if (!shell) {
       // A thread scope is that thread's whole story, so a snapshot that names one
@@ -443,7 +473,7 @@ export function applySnapshot(snapshot: Snapshot): void {
     row.snapshotSeq = snapshot.throughSeq;
     row.generation = ++nextGeneration;
     row.nextCursor = snapshot.transcript?.nextCursor ?? null;
-    if (accept(id, "shell", snapshot.throughSeq)) row.shell = shellFromProtocol(shell);
+    if (accept(id, "shell", snapshot.throughSeq)) row.shell = shellFromProtocol(shell, environmentId, scoped);
     // The runtime row is part of a thread scope's answer, and so is the question
     // it may be holding: `null` means the process is waiting on nothing.
     forgetVersions(id, true);
@@ -472,15 +502,17 @@ export function applySnapshot(snapshot: Snapshot): void {
     return;
   }
 
-  shellCursor = snapshot.threads.nextCursor;
-  shellProject = snapshot.scope.projectId;
-  shellGeneration = ++nextGeneration;
-  mergeThreadPage(snapshot.threads);
+  const page = shellPage(environmentId);
+  page.cursor = snapshot.threads.nextCursor;
+  page.project = snapshot.scope.projectId;
+  page.generation = ++nextGeneration;
+  mergeThreadPage(snapshot.threads, environmentId, scoped);
   if (snapshot.threads.nextCursor === null && !snapshot.threads.truncated) {
     const listed = new Set(snapshot.threads.items.map(shell => shell.id));
     for (const id of [...order]) {
       const row = rows.get(id)!;
-      if (listed.has(id) || (shellProject !== null && row.shell.project !== shellProject)
+      if (row.environmentId !== environmentId) continue;
+      if (listed.has(id) || (page.project !== null && row.shell.project !== (scoped ? scopedProjectId(environmentId, page.project) : page.project))
         || (versions.get(versionKey(id, "shell")) ?? -1) > snapshot.throughSeq) continue;
       rows.delete(id);
       forgetVersions(id);
@@ -490,21 +522,27 @@ export function applySnapshot(snapshot: Snapshot): void {
   revision.set(revision() + 1);
 }
 
-function mergeThreadPage(page: ThreadPage): void {
+function mergeThreadPage(page: ThreadPage, environmentId: EnvironmentId = "local", scoped = false): void {
   for (const shell of page.items) {
-    if (accept(shell.id, "shell", shell.throughSeq)) rowFor(shell.id).shell = shellFromProtocol(shell);
+    if (accept(shell.id, "shell", shell.throughSeq)) {
+      rowFor(shell.id, environmentId).shell = shellFromProtocol(shell, environmentId, scoped);
+    }
   }
 }
-export function projectedThreadPaging(): { cursor: string | null; generation: number; projectId: string | null } {
-  revision(); return { cursor: shellCursor, generation: shellGeneration, projectId: shellProject };
+export function projectedThreadPaging(environmentId: EnvironmentId = "local"): { cursor: string | null; generation: number; projectId: string | null } {
+  revision();
+  const page = shellPage(environmentId);
+  return { cursor: page.cursor, generation: page.generation, projectId: page.project };
 }
 export function projectedMessagePaging(id: string): { cursor: string | null; generation: number } {
   revision(); const row = rows.get(id);
   return { cursor: row?.nextCursor ?? null, generation: row?.generation ?? 0 };
 }
-export function applyThreadPage(page: ThreadPage, cursor: string, generation: number): void {
-  if (shellCursor !== cursor || shellGeneration !== generation) return;
-  mergeThreadPage(page); shellCursor = page.nextCursor;
+export function applyThreadPage(page: ThreadPage, cursor: string, generation: number, environmentId: EnvironmentId = "local"): void {
+  const state = shellPage(environmentId);
+  if (state.cursor !== cursor || state.generation !== generation) return;
+  for (const thread of page.items) assertThreadOwner(thread.id, environmentId);
+  mergeThreadPage(page, environmentId, arguments.length > 3); state.cursor = page.nextCursor;
   revision.set(revision() + 1);
 }
 export function applyTranscriptPage(page: TranscriptPage, cursor: string, generation: number): void {
@@ -531,7 +569,8 @@ export function applyTranscriptPage(page: TranscriptPage, cursor: string, genera
 
 /** Applies one entity update. Whole rows, so order between events does not matter
  * beyond a call waiting for the message it belongs to. */
-export function applyEvent(event: ThreadEvent, notify = true): void {
+export function applyEvent(event: ThreadEvent, notify = true, environmentId: EnvironmentId = "local"): void {
+  assertThreadOwner(event.threadId, environmentId);
   const body = event.body;
   const row = rows.get(event.threadId);
   if (body.kind !== "threadUpsert" && event.seq <= (row?.snapshotSeq ?? -1)) return;
@@ -549,20 +588,20 @@ export function applyEvent(event: ThreadEvent, notify = true): void {
         retireThread(body.thread.id);
         break;
       }
-      rowFor(body.thread.id).shell = shellFromProtocol(body.thread);
+      rowFor(body.thread.id, environmentId).shell = shellFromProtocol(body.thread, environmentId, arguments.length > 2);
       break;
     }
     case "messageUpsert": {
-      upsertMessage(rowFor(body.message.threadId), body.message);
+      upsertMessage(rowFor(body.message.threadId, environmentId), body.message);
       break;
     }
     case "callUpsert": {
-      upsertCall(rowFor(body.call.threadId), body.call);
+      upsertCall(rowFor(body.call.threadId, environmentId), body.call);
       break;
     }
     case "messageRemove": {
       // The event names a message; the thread it belongs to is the envelope's.
-      const row = rowFor(event.threadId);
+      const row = rowFor(event.threadId, environmentId);
       row.messages = row.messages.filter((entry) => entry.id !== body.messageId);
       reindex(row);
       if (row.streaming?.id === body.messageId) row.streaming = null;
@@ -574,7 +613,7 @@ export function applyEvent(event: ThreadEvent, notify = true): void {
     case "runUpsert": {
       // A run is part of its thread's row; the thread row carries it. A run event
       // on its own updates the same fields without touching the rest.
-      const row = rowFor(body.run.threadId);
+      const row = rowFor(body.run.threadId, environmentId);
       const shell = row.shell;
       const active = ACTIVE_RUN.has(body.run.status);
       const endedAt = ENDED_RUN.has(body.run.status)
@@ -596,12 +635,12 @@ export function applyEvent(event: ThreadEvent, notify = true): void {
       // The question Pi is blocked on travels with the runtime row, and a
       // sidebar row has to be able to say "waiting on you" rather than showing a
       // spinner. The rest of what a runtime says is T6c's own signal.
-      rowFor(body.runtime.threadId).runtime = body.runtime;
+      rowFor(body.runtime.threadId, environmentId).runtime = body.runtime;
       break;
     case "queueReplace":
       // Pi reports both queues in full, so the newest one replaces the mirror;
       // there is no per-item add/remove to apply.
-      rowFor(body.queue.threadId).queue = body.queue;
+      rowFor(body.queue.threadId, environmentId).queue = body.queue;
       break;
     case "interrupted":
     case "bridgeError":
@@ -611,23 +650,40 @@ export function applyEvent(event: ThreadEvent, notify = true): void {
       break;
     case "worktreeSetup":
       // A whole snapshot, never a stage delta, so the newest one is the answer.
-      rowFor(body.setup.threadId).setup = body.setup;
+      rowFor(body.setup.threadId, environmentId).setup = body.setup;
       break;
   }
   if (notify) revision.set(revision() + 1);
 }
 
 /** One published revision for a complete committed transaction. */
-export function applyEvents(events: ThreadEvent[]): void {
-  for (const event of events) applyEvent(event, false);
+export function applyEvents(events: ThreadEvent[], environmentId: EnvironmentId = "local"): void {
+  for (const event of events) assertThreadOwner(event.threadId, environmentId);
+  for (const event of events) {
+    if (arguments.length > 1) applyEvent(event, false, environmentId);
+    else applyEvent(event, false);
+  }
   if (events.length > 0) revision.set(revision() + 1);
 }
 
-export function clearProjection(): void {
-  rows.clear();
-  versions.clear();
-  order.length = 0;
-  shellCursor = null; shellGeneration = ++nextGeneration; shellProject = null;
+/** Drops one environment's rows, or every environment's when none is named. */
+export function clearProjection(environmentId?: EnvironmentId): void {
+  if (environmentId === undefined) {
+    rows.clear();
+    versions.clear();
+    order.length = 0;
+    shellPages.clear();
+    revision.set(revision() + 1);
+    return;
+  }
+  for (const id of [...order]) {
+    const row = rows.get(id);
+    if (row?.environmentId !== environmentId) continue;
+    rows.delete(id);
+    forgetVersions(id);
+    order.splice(order.indexOf(id), 1);
+  }
+  shellPages.delete(environmentId);
   revision.set(revision() + 1);
 }
 

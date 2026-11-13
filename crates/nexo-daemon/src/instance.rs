@@ -23,6 +23,9 @@ pub const LOCK_FILE: &str = "daemon.lock";
 pub const DESCRIPTOR_FILE: &str = "daemon.json";
 /// The bearer token every HTTP endpoint requires.
 pub const TOKEN_FILE: &str = "token";
+/// The id this environment keeps across restarts, so a client can tell the same
+/// machine from another one even when its endpoint changes.
+pub const ENVIRONMENT_ID_FILE: &str = "environment-id";
 
 pub const DESCRIPTOR_VERSION: u32 = 1;
 
@@ -93,6 +96,21 @@ pub fn ensure_token(state_dir: &Path) -> std::io::Result<String> {
     let token = hex_random(24);
     write_private(state_dir, TOKEN_FILE, &token)?;
     Ok(token)
+}
+
+/// Reads the environment's stable id, minting one the first time. It survives a
+/// daemon restart because the state directory does; a copied state directory is a
+/// clone of the same environment, which is the honest answer for a copy of its data.
+pub fn ensure_environment_id(state_dir: &Path) -> std::io::Result<String> {
+    if let Ok(existing) = fs::read_to_string(state_dir.join(ENVIRONMENT_ID_FILE)) {
+        let existing = existing.trim().to_owned();
+        if !existing.is_empty() {
+            return Ok(existing);
+        }
+    }
+    let id = hex_random(12);
+    write_private(state_dir, ENVIRONMENT_ID_FILE, &id)?;
+    Ok(id)
 }
 
 /// Publishes where the live instance is. Written only after the lock is held and
@@ -284,6 +302,19 @@ mod tests {
         assert_eq!(first.len(), 48);
 
         let metadata = fs::metadata(dir.path().join(TOKEN_FILE)).expect("stat");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn the_environment_id_survives_a_restart_and_is_private() {
+        let dir = TempDir::new("environment-id");
+        prepare_state_dir(dir.path()).expect("state dir");
+        let first = ensure_environment_id(dir.path()).expect("id");
+        let second = ensure_environment_id(dir.path()).expect("id");
+        assert_eq!(first, second, "one environment keeps one id across restarts");
+        assert_eq!(first.len(), 24);
+
+        let metadata = fs::metadata(dir.path().join(ENVIRONMENT_ID_FILE)).expect("stat");
         assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
     }
 

@@ -83,6 +83,7 @@ export class DaemonClient {
   private state: ConnectionState = "idle";
   private generation = 0;
   private storeId: string | null = null;
+  private capabilities: string[] = [];
   private writeTail: Promise<void> = Promise.resolve();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private receiptTimer: ReturnType<typeof setTimeout> | null = null;
@@ -119,6 +120,11 @@ export class DaemonClient {
 
   request(method: Method, payload: JsonValue, options: RequestOptions = {}): Promise<Response> {
     if (!this.connection || this.state !== "live") return Promise.reject(new Error("the daemon is not connected"));
+    // Older daemons close the socket on an unknown method. Check their greeting
+    // before browsing so an out-of-date remote does not lose its connection.
+    if (method === "projects.browse" && !this.capabilities.includes("projectBrowse")) {
+      return Promise.reject(new Error("This environment's daemon needs an update to browse folders."));
+    }
     if (this.requests.size >= 128) return Promise.reject(new Error("too many pending daemon requests"));
     const commandId = options.commandId ?? randomUUID();
     const requestId = randomUUID();
@@ -225,6 +231,7 @@ export class DaemonClient {
         for (const pending of this.requests.values()) this.finish(pending, this.lost(pending, "the daemon store changed"));
       }
       this.storeId = welcome.store.storeId;
+      this.capabilities = welcome.capabilities;
       this.setState("live", endpoint);
       return welcome;
     } catch (error) {

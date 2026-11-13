@@ -3,7 +3,7 @@ import type { Project } from "./protocol";
 import { activeFrom, archivedFrom, isSettled, pinnedFrom, settledFrom, workingFrom } from "./threads";
 import type { ThreadShell } from "./threads";
 
-export function matchingProjects(projects: readonly Project[], query: string): Project[] {
+export function matchingProjects<T extends Project>(projects: readonly T[], query: string): T[] {
   const needle = query.trim().toLowerCase();
   return projects
     .filter((project) => `${project.label} ${project.path}`.toLowerCase().includes(needle))

@@ -13,6 +13,10 @@
 
 import { signal } from "nsh";
 
+/** Identifies the daemon a row belongs to: `local`, or the ssh target of a saved
+ * environment. Rows from different environments share the window, not an id. */
+export type EnvironmentId = string;
+
 export type RunStatus =
   | "preparing"
   | "queued"
@@ -103,6 +107,9 @@ export type PendingRuntimeRequest = {
 /** One sidebar row: everything the list needs, nothing the detail needs. */
 export type ThreadShell = {
   id: string;
+  /** The environment whose daemon owns this thread. Every command for it goes
+   * there, not to whichever environment happens to be in focus. */
+  environmentId: EnvironmentId;
   title: string;
   project: string;
   branch: string | null;

@@ -110,6 +110,46 @@ fn a_failed_local_command_cannot_leak_into_a_later_command() {
     assert_eq!(row.pinned_at_ms, None);
 }
 
+#[test]
+fn project_browser_lists_directories_and_reports_missing_paths() {
+    let harness = Harness::new("browse-projects");
+    let root = &harness.workspace;
+    std::fs::create_dir(root.join("Alpha")).unwrap();
+    std::fs::create_dir(root.join(".hidden")).unwrap();
+    std::fs::write(root.join("file.txt"), "x").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("Alpha"), root.join("linked")).unwrap();
+    let answer = harness.request("browse", Method::ProjectsBrowse, json!({"path": root}));
+    assert!(answer.ok, "{answer:?}");
+    let data = answer.data.unwrap();
+    assert_eq!(data["path"], root.canonicalize().unwrap().to_str().unwrap());
+    let entries = data["entries"].as_array().unwrap();
+    assert!(entries.contains(&json!("Alpha")));
+    assert!(entries.contains(&json!(".hidden")));
+    assert!(!entries.contains(&json!("file.txt")));
+    #[cfg(unix)]
+    assert!(entries.contains(&json!("linked")));
+    let missing = harness.request("missing", Method::ProjectsBrowse, json!({"path": root.join("missing")}));
+    assert!(!missing.ok);
+    let relative = harness.request("relative", Method::ProjectsBrowse, json!({"path": "relative"}));
+    assert!(!relative.ok);
+}
+
+#[test]
+#[ignore = "focused directory browsing workload"]
+fn project_browser_large_directory_workload() {
+    let harness = Harness::new("browse-workload");
+    for index in 0..2_000 {
+        std::fs::create_dir(harness.workspace.join(format!("folder-{index:04}"))).unwrap();
+    }
+    let start = std::time::Instant::now();
+    let answer = harness.request("browse", Method::ProjectsBrowse, json!({"path": harness.workspace}));
+    let elapsed = start.elapsed();
+    assert!(answer.ok, "{answer:?}");
+    assert_eq!(answer.data.unwrap()["entries"].as_array().unwrap().len(), 2_000);
+    println!("2,000 directories: {elapsed:?}");
+}
+
 struct Harness {
     scratch: Scratch,
     store: Arc<Store>,

@@ -24,6 +24,10 @@ class FakeTransport {
   private answer: (method: Method) => Response | Promise<Response> = () => ok({});
   private failure: Error | null = null;
 
+  /** Subscriptions are frames, not commands; a command test never sends one. */
+  subscribe(): Promise<void> { return Promise.resolve(); }
+  unsubscribe(): void {}
+
   /** What the next call of `method` answers with. */
   replies(data: JsonValue): void {
     this.answer = () => ok(data);

@@ -959,3 +959,57 @@ describe("the row still being written is the live row", () => {
     expect(projectedMessages("t-1").map((row) => row.id)).toEqual(["m-1"]);
   });
 });
+
+describe("two environments in one window", () => {
+  test("one daemon's complete shell list only retires its own rows", () => {
+    clearProjection();
+    applySnapshot(shellSnapshot([threadRow({ id: "a", title: "A", throughSeq: 5 })], 10), "env-a");
+    applySnapshot(shellSnapshot([threadRow({ id: "b", title: "B", throughSeq: 15 })], 20), "env-b");
+    expect(projectedShell("a")!.environmentId).toBe("env-a");
+    expect(projectedShell("b")!.environmentId).toBe("env-b");
+    // Both daemons used "p-1" for their project. Their UI keys must differ.
+    expect(projectedShell("a")!.project === projectedShell("b")!.project).toBe(false);
+
+    // A complete list from env-a that has no rows is env-a's answer, not env-b's.
+    applySnapshot(shellSnapshot([], 30), "env-a");
+    expect(projectedShell("a")).toBeNull();
+    expect(projectedShell("b")!.title).toBe("B");
+
+    // Clearing one environment leaves the other environment's rows alone.
+    clearProjection("env-b");
+    expect(projectedThreadIds()).toEqual([]);
+  });
+
+  test("an event keeps the environment its daemon sent it from", () => {
+    clearProjection();
+    applySnapshot(shellSnapshot([threadRow({ id: "a", throughSeq: 5 })], 10), "env-a");
+    applyEvent(
+      event(
+        { kind: "messageUpsert", message: messageRow({ id: "m-a", threadId: "a", content: "from a" }) },
+        11,
+        "a",
+      ),
+      true,
+      "env-a",
+    );
+    expect(projectedMessages("a").map((row) => row.text)).toEqual(["from a"]);
+
+    // A second daemon can list another thread; it stays tagged with that daemon.
+    applySnapshot(shellSnapshot([threadRow({ id: "b", throughSeq: 15 })], 20), "env-b");
+    expect(projectedShell("b")!.environmentId).toBe("env-b");
+  });
+
+  test("a duplicated thread ID cannot overwrite another environment's row", () => {
+    clearProjection();
+    applySnapshot(shellSnapshot([threadRow({ id: "same", title: "first", throughSeq: 5 })], 10), "env-a");
+    let rejected = false;
+    try {
+      applySnapshot(shellSnapshot([threadRow({ id: "same", title: "second", throughSeq: 5 })], 10), "env-b");
+    } catch {
+      rejected = true;
+    }
+    expect(rejected).toBe(true);
+    expect(projectedShell("same")!.title).toBe("first");
+    expect(projectedShell("same")!.environmentId).toBe("env-a");
+  });
+});

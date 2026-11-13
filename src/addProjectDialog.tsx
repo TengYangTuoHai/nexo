@@ -1,52 +1,173 @@
-/** T3's add-project source palette, following `CommandPalette.buildAddProjectSourceGroups`.
- * The window asks the system for a local folder; the other sources wait for cloning. */
-import type { ImageAsset } from "nsh";
+/** Project selection is window-local; directory listings come from the chosen daemon. */
+import { computed, effect, Image, keymap, Scroll, signal, Text, View, windowSize } from "nsh";
+import { Dialog, Input } from "nsh/base";
 import folderPlusIcon from "../assets/icons/folder-plus.svg";
-import gitBranchIcon from "../assets/icons/git-branch.svg";
-import { PaletteDialog } from "./paletteDialog";
-import type { PaletteRow } from "./paletteDialog";
+import { LOCAL_ENVIRONMENT } from "./environments";
+import type { EnvironmentId } from "./threads";
 
-const sources = [
-  { id: "local", label: "Local folder", description: "Browse a folder on disk", icon: folderPlusIcon, keywords: ["local", "folder", "directory", "browse"] },
-  { id: "url", label: "Git URL", description: "Clone from a remote URL", icon: gitBranchIcon, keywords: ["git", "clone", "remote", "repository"] },
-  { id: "github", label: "GitHub repository", description: "Clone a GitHub repository", icon: gitBranchIcon, keywords: ["github", "clone", "repository"] },
-  { id: "gitlab", label: "GitLab repository", description: "Clone a GitLab repository", icon: gitBranchIcon, keywords: ["gitlab", "clone", "repository"] },
-];
-
-/** Only the local folder is a source Nexo can open today. */
-const rows: PaletteRow[] = sources.map((source) => ({
-  id: source.id,
-  icon: source.icon as ImageAsset,
-  title: source.label,
-  subtitle: source.description,
-  keywords: source.keywords,
-  ...(source.id === "local" ? {} : { disabled: true, note: "Unavailable", noteTooltip: "Repository cloning is not available in Nexo yet." }),
-}));
+export type AddProjectEnvironment = { id: EnvironmentId; label: string; ready: boolean };
+type Listing = { path: string; entries: string[] };
 
 export function AddProjectDialog(props: {
+  environments: () => AddProjectEnvironment[];
+  environment: () => EnvironmentId;
+  onPickEnvironment: (id: EnvironmentId) => void;
   busy: () => boolean;
   error: () => string;
-  onChooseFolder: () => void;
+  onAdd: (path: string) => void;
+  onBrowse: (environment: EnvironmentId, path: string) => Promise<Listing>;
   onClose: () => void;
 }) {
+  const path = signal("");
+  const listing = signal<Listing | null>(null);
+  const loading = signal(false);
+  const browseError = signal("");
+  const highlighted = signal(0);
+  const composing = signal(false);
+  let generation = 0;
+  let requested = "";
+  const chosen = () => props.environments().find((entry) => entry.id === props.environment()) ?? null;
+  const parentOf = (value: string) => {
+    const trimmed = value.replace(/\/+$/, "");
+    const index = trimmed.lastIndexOf("/");
+    return index <= 0 ? "/" : trimmed.slice(0, index);
+  };
+  const join = (base: string, name: string) => `${base === "/" ? "" : base}/${name}`;
+  const directoryFor = (value: string) => {
+    const index = value.lastIndexOf("/");
+    return index < 0 ? "" : index === 0 ? "/" : value.slice(0, index);
+  };
+  const filter = () => path().slice(path().lastIndexOf("/") + 1);
+  const matches = computed(() => {
+    const query = filter().toLowerCase();
+    return (listing()?.entries ?? []).filter((name) =>
+      (query.startsWith(".") || !name.startsWith(".")) && name.toLowerCase().startsWith(query));
+  });
+  // Limit mounted rows; typing a prefix can still reach every returned folder.
+  const rows = computed(() => matches().slice(0, 200));
+  const load = (environment: EnvironmentId, directory: string, replacePath: boolean) => {
+    const ticket = ++generation;
+    requested = directory;
+    loading.set(true);
+    browseError.set("");
+    listing.set(null);
+    highlighted.set(0);
+    void props.onBrowse(environment, directory).then((answer) => {
+      if (ticket !== generation) return;
+      listing.set(answer);
+      if (replacePath) path.set(answer.path === "/" ? "/" : `${answer.path}/`);
+      loading.set(false);
+    }).catch((error: unknown) => {
+      if (ticket !== generation) return;
+      browseError.set(error instanceof Error ? error.message : String(error));
+      loading.set(false);
+    });
+  };
+  effect(() => {
+    const environment = props.environment();
+    path.set("");
+    load(environment, "~", true);
+    return () => { generation++; };
+  });
+  const navigate = (directory: string) => {
+    path.set(directory === "/" ? "/" : `${directory}/`);
+    load(props.environment(), directory, true);
+  };
+  const changePath = (value: string) => {
+    path.set(value);
+    highlighted.set(0);
+    const directory = directoryFor(value);
+    if (directory && directory !== requested && directory !== listing()?.path) load(props.environment(), directory, false);
+  };
+  const enter = (name: string) => {
+    const base = listing()?.path;
+    if (base && !props.busy()) navigate(join(base, name));
+  };
+  const selectedPath = () => {
+    const base = listing()?.path;
+    if (!base || loading() || browseError()) return "";
+    const leaf = filter();
+    if (!leaf) return base;
+    return listing()?.entries.includes(leaf) ? join(base, leaf) : "";
+  };
+  const canAdd = () => selectedPath() !== "" && !props.busy() && (chosen()?.ready ?? false);
+  effect(() => {
+    if (composing()) return;
+    const count = rows().length;
+    return keymap.bind({
+      up: () => highlighted.set(Math.max(0, highlighted() - 1)),
+      down: () => highlighted.set(Math.min(Math.max(0, count - 1), highlighted() + 1)),
+    }, { when: "always" });
+  });
   return (
-    <PaletteDialog
-      testID="sidebar-add-project-dialog"
-      backdropTestID="sidebar-add-project-backdrop"
-      group="Sources"
-      placeholder="Add project…"
-      accessibilityLabel="Add project"
-      searchAccessibilityLabel="Search project sources"
-      prefixIcon={folderPlusIcon as ImageAsset}
-      rows={rows}
-      rowTestIDPrefix="sidebar-add-source-"
-      emptyLabel="No matching sources."
-      busy={props.busy}
-      busyLabel="Opening project…"
-      error={props.error}
-      highlight="local"
-      onSelect={(id) => { if (id === "local") props.onChooseFolder(); }}
-      onClose={props.onClose}
-    />
+    <Dialog testID="sidebar-add-project-dialog" animation="none" accessibilityLabel="Add a project"
+      onOpenChange={(event) => { if (!event.open) props.onClose(); }}
+      backdropTestID="sidebar-add-project-backdrop" backdropStyle={{ backgroundColor: "#00000080" }}
+      style={{ position: "absolute", top: Math.max(60, Math.round(windowSize().height * 0.1)), alignSelf: "center", width: 560, maxWidth: "94%", maxHeight: "80%", borderRadius: 16, borderWidth: 1, borderColor: "#343438", backgroundColor: "#171719", overflow: "hidden" }}>
+      <View style={{ padding: 18, gap: 12 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+          <Image src={folderPlusIcon} style={{ width: 18, height: 18, tintColor: "#8c8c96" }} />
+          <Text style={{ color: "#ededf0", fontSize: 14, fontWeight: "600", flex: 1 }}>Add a project</Text>
+        </View>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <Each of={props.environments()} key={(entry) => entry.id}>
+            {(item) => (
+              <View testID={`add-project-environment-${item().id}`}
+                onPress={item().ready && !props.busy() ? () => props.onPickEnvironment(item().id) : undefined}
+                style={{ height: 26, paddingHorizontal: 10, borderRadius: 7, justifyContent: "center", borderWidth: 1, borderColor: "#343438", backgroundColor: item().id === props.environment() ? "rgba(255,255,255,0.06)" : "transparent", opacity: item().ready ? 1 : 0.45 }}>
+                <Text style={{ color: item().id === props.environment() ? "#ededf0" : "#8c8c96", fontSize: 12 }}>{item().label}</Text>
+              </View>
+            )}
+          </Each>
+        </View>
+        <Text style={{ color: "#8c8c96", fontSize: 12 }}>Browse folders on {chosen()?.label ?? (props.environment() === LOCAL_ENVIRONMENT ? "This Mac" : props.environment())}.</Text>
+        <Input testID="add-project-path" accessibilityLabel="Project folder path" autoFocus value={path()}
+          placeholder="/path/to/project" disabled={props.busy() || !(chosen()?.ready ?? false)}
+          onChange={(event) => changePath(event.value)} onCompositionChange={(event) => composing.set(event.composing)}
+          onSubmit={() => { const row = rows()[highlighted()]; if (row && !composing()) enter(row); }} submitBehavior="submit"
+          style={{ height: 36, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: "#343438", backgroundColor: "#141416", color: "#ededf0", fontSize: 13 }} />
+      </View>
+      <Scroll style={{ height: 250, maxHeight: 250, paddingHorizontal: 8 }}>
+        <If when={listing() !== null && listing()?.path !== "/"}>
+          <View testID="add-project-parent" onPress={() => { const base = listing()?.path; if (base) navigate(parentOf(base)); }} hoverStyle={{ backgroundColor: "#29292d" }} style={{ paddingHorizontal: 12, paddingVertical: 9, borderRadius: 7 }}>
+            <Text style={{ color: "#a4bbec", fontSize: 13 }}>↑  Parent folder</Text>
+          </View>
+        </If>
+        <Each of={rows()} key={(name) => name}>
+          {(item, index) => (
+            <View testID={`add-project-folder-${item()}`} accessibilityLabel={`Open ${item()}`} onMouseEnter={() => highlighted.set(index())}
+              onPress={() => enter(item())} hoverStyle={{ backgroundColor: "#29292d" }}
+              style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 7, backgroundColor: highlighted() === index() ? "#242427" : "transparent" }}>
+              <Text style={{ color: "#a4bbec", fontSize: 14 }}>▱</Text>
+              <Text style={{ flex: 1, color: "#e9e9ed", fontSize: 13, numberOfLines: 1 }}>{item()}</Text>
+              <Text style={{ color: "#85858e", fontSize: 13 }}>›</Text>
+            </View>
+          )}
+        </Each>
+        <If when={loading()}><Text style={{ color: "#8c8c96", fontSize: 13, padding: 12 }}>Loading folders…</Text></If>
+        <If when={!loading() && browseError() !== ""}>
+          <Text testID="add-project-browse-error" style={{ color: "#f0b0a8", fontSize: 12, padding: 12 }}>{browseError()}</Text>
+          <View testID="add-project-retry" onPress={() => load(props.environment(), requested, false)} style={{ paddingHorizontal: 12, paddingVertical: 8 }}><Text style={{ color: "#a4bbec", fontSize: 12 }}>Retry</Text></View>
+        </If>
+        <If when={matches().length > rows().length}><Text style={{ color: "#8c8c96", fontSize: 12, padding: 12 }}>Showing 200 folders. Type a prefix to narrow the list.</Text></If>
+        <If when={!loading() && browseError() === "" && rows().length === 0}><Text style={{ color: "#8c8c96", fontSize: 13, padding: 12 }}>No matching folders.</Text></If>
+      </Scroll>
+      <View style={{ borderTopWidth: 1, borderTopColor: "#2a2a2e", padding: 16, gap: 10 }}>
+        <If when={props.error() !== ""}><Text testID="add-project-error" style={{ color: "#f0b0a8", fontSize: 12 }}>{props.error()}</Text></If>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Text style={{ flex: 1, color: "#85858e", fontSize: 11 }}>↑ ↓ Navigate   ↵ Open folder</Text>
+          <DialogButton testID="add-project-cancel" label="Cancel" enabled={!props.busy()} onPress={props.onClose} />
+          <DialogButton testID="add-project-submit" label={props.busy() ? "Adding…" : "Add project"} primary enabled={canAdd()} onPress={() => props.onAdd(selectedPath())} />
+        </View>
+      </View>
+    </Dialog>
   );
+}
+
+function DialogButton(props: { testID: string; label: string; primary?: boolean; enabled: boolean; onPress: () => void }) {
+  return <View testID={props.testID} onPress={props.enabled ? props.onPress : undefined} disabled={!props.enabled}
+    hoverStyle={props.enabled ? { backgroundColor: props.primary ? "#1d4ed8" : "rgba(255,255,255,0.06)" } : undefined}
+    style={{ height: 28, paddingHorizontal: 12, borderRadius: 8, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: props.primary ? "#2563eb" : "#343438", backgroundColor: props.primary ? "#2563eb" : "transparent", opacity: props.enabled ? 1 : 0.45 }}>
+    <Text style={{ color: props.primary ? "#ffffff" : "#ededf0", fontSize: 13 }}>{props.label}</Text>
+  </View>;
 }

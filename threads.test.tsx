@@ -19,7 +19,8 @@ import type { ThreadShell } from "./src/threads";
  * rules read are worth spelling out; the rest are what a row always carries. */
 function shell(overrides: Partial<ThreadShell> = {}): ThreadShell {
   return {
-    id: "t-1",
+    environmentId: "local",
+  id: "t-1",
     title: "A thread",
     project: "nexo",
     branch: null,

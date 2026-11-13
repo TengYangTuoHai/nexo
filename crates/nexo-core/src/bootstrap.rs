@@ -48,7 +48,7 @@ impl Bootstrap {
 
     /// Where the state directory and the helper binary would be.
     pub fn paths(&mut self) -> Value {
-        let state = bootstrap_state_dir();
+        let state = state_dir();
         json!({
             "stateDir": state.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
             "helper": helper_path().map(|path| path.to_string_lossy().into_owned()),
@@ -63,7 +63,7 @@ impl Bootstrap {
 
     /// Reports the daemon that is already running, without starting one.
     pub fn probe(&mut self) -> Value {
-        let state = match bootstrap_state_dir() {
+        let state = match state_dir() {
             Ok(state) => state,
             Err(error) => return error_payload("BAD_STATE_DIR", &error),
         };
@@ -87,7 +87,7 @@ impl Bootstrap {
     /// not a leaked credential. The daemon refuses a WebSocket handshake that
     /// carries a token as a header, because a browser cannot send one there.
     pub fn ticket(&mut self) -> Value {
-        let state = match bootstrap_state_dir() {
+        let state = match state_dir() {
             Ok(state) => state,
             Err(error) => return error_payload("BAD_STATE_DIR", &error),
         };
@@ -142,7 +142,7 @@ impl Bootstrap {
     /// what the nsh boundary does.
     pub fn ensure(&mut self) -> Value {
         let started = Instant::now();
-        let state = match bootstrap_state_dir() {
+        let state = match state_dir() {
             Ok(state) => state,
             Err(error) => return error_payload("BAD_STATE_DIR", &error),
         };
@@ -233,7 +233,7 @@ impl Bootstrap {
     /// the reason a `nexo-daemon stop` CLI matters: when the descriptor is stale,
     /// nothing else can reach the process.
     pub fn stop(&mut self) -> Value {
-        let state = match bootstrap_state_dir() {
+        let state = match state_dir() {
             Ok(state) => state,
             Err(error) => return error_payload("BAD_STATE_DIR", &error),
         };
@@ -359,7 +359,7 @@ fn live_daemon(state: &Path) -> Option<Value> {
 /// Bounded twice over: the request cannot sit on a socket longer than the read
 /// timeout, and the answer is read up to a fixed size. A daemon that has stopped
 /// answering is a failed call, not a hung UI thread.
-fn post_for_json(endpoint: std::net::SocketAddr, token: &str, path: &str) -> Result<Value, String> {
+pub(crate) fn post_for_json(endpoint: std::net::SocketAddr, token: &str, path: &str) -> Result<Value, String> {
     let mut stream = std::net::TcpStream::connect_timeout(&endpoint, Duration::from_millis(800))
         .map_err(|error| format!("connect {endpoint}: {error}"))?;
     stream
@@ -401,7 +401,7 @@ fn read_descriptor(state: &Path) -> Option<Value> {
 }
 
 /// The state directory, 0700: it holds the token and the descriptor.
-fn bootstrap_state_dir() -> Result<PathBuf, String> {
+pub fn state_dir() -> Result<PathBuf, String> {
     let home = std::env::var("HOME").ok();
     let state = state_dir_from(
         home.as_deref(),
@@ -577,7 +577,7 @@ fn lock_exclusive(path: &Path) -> Option<std::fs::File> {
 
 /// Every bootstrap call leaves one line, so a hot reload or a reopened window
 /// leaves evidence of which instance it found.
-fn log(state: &Path, line: &str) {
+pub(crate) fn log(state: &Path, line: &str) {
     if let Ok(mut file) = OpenOptions::new()
         .create(true)
         .append(true)

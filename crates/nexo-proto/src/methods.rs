@@ -55,6 +55,7 @@ pub enum Method {
     /// worktree of it it runs in; only the project says where the rest live.
     ProjectsRegister,
     ProjectsList,
+    ProjectsBrowse,
     WorkspaceProbe,
     WorkspaceBranches,
     WorkspaceCreateWorktree,
@@ -79,7 +80,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 42] = [
+pub const METHODS: [Method; 43] = [
     Method::CommandsGet,
     Method::PiSend,
     Method::PiSteer,
@@ -110,6 +111,7 @@ pub const METHODS: [Method; 42] = [
     Method::ThreadsMessages,
     Method::ProjectsRegister,
     Method::ProjectsList,
+    Method::ProjectsBrowse,
     Method::WorkspaceProbe,
     Method::WorkspaceBranches,
     Method::WorkspaceCreateWorktree,
@@ -158,6 +160,7 @@ impl Method {
             Method::ThreadsMessages => "threads.messages",
             Method::ProjectsRegister => "projects.register",
             Method::ProjectsList => "projects.list",
+            Method::ProjectsBrowse => "projects.browse",
             Method::WorkspaceProbe => "workspace.probe",
             Method::WorkspaceBranches => "workspace.branches",
             Method::WorkspaceCreateWorktree => "workspace.createWorktree",
@@ -185,6 +188,7 @@ impl Method {
                 | Method::PiAvailableThinkingLevels
                 | Method::PiGetMessages
                 | Method::ProjectsList
+                | Method::ProjectsBrowse
                 | Method::WorkspaceProbe
                 | Method::WorkspaceBranches
                 | Method::EnvironmentInfo

@@ -112,6 +112,17 @@ async function flush(): Promise<void> {
 }
 
 describe("the connection layer over an injected transport", () => {
+  test("an older daemon is not sent a directory browsing method it cannot decode", async () => {
+    const { client, socket } = await connected();
+    let message = "";
+    await client.request("projects.browse", { path: "~" }).catch((error: unknown) => {
+      message = error instanceof Error ? error.message : String(error);
+    });
+    expect(message).toContain("needs an update");
+    expect(socket.sent.filter((frame) => frame.kind === "request").length).toBe(0);
+    expect(client.connectionState).toBe("live");
+    await client.stop();
+  });
   test("a snapshot reaches the caller whole, not as invented events", async () => {
     const seen: Snapshot[] = [];
     const events: unknown[] = [];

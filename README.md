@@ -1,6 +1,6 @@
 # Nexo
 
-A dark, T3 Code-inspired coding-agent UI built with NSH TSX and Tailwind classes. Pi runs as a local subprocess in RPC mode (`pi --mode rpc`), but the window never talks to it: a per-machine **daemon** owns the Pi processes, the event log, and the projection of every thread, and the window is one of its subscribers. `src/lib.rs` bootstraps that daemon and exposes the window's native folder chooser; project and thread reads and writes go over the daemon's socket.
+A dark, T3 Code-inspired coding-agent UI built with NSH TSX and Tailwind classes. Pi runs as a local subprocess in RPC mode (`pi --mode rpc`), but the window never talks to it: a per-machine **daemon** owns the Pi processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
 
 ## Requirements
 
@@ -66,13 +66,43 @@ Advanced output selection is available through
 `scripts/package-macos.sh -o /path/to/output`. Releases built here are ad-hoc signed,
 not Developer ID signed or notarized.
 
+## Remote environments
+
+Settings → Environments lists this computer and any saved machines reached over
+SSH. Connecting is `ssh -N -T -L 127.0.0.1:<local>:127.0.0.1:<port>` to the
+remote daemon's loopback endpoint (`crates/nexo-core/src/remote.rs`); the remote
+daemon is started or reused with its own state directory, and the WebSocket ticket
+is bought through the forward. The remote token stays in the native process and
+never reaches the window. A saved environment lives in
+`~/.nexo/environments.json`; removal closes its forward.
+
+There is no "current environment" switch. The local daemon and every saved
+environment are connected side by side, and a project and its threads belong to
+the daemon that lists them. Adding a project asks which environment to create it
+on, and a new thread follows the project's environment; the row carries that
+environment id for every later command and subscription. The daemon keeps one
+stable `environmentId` across restarts, so the identity survives an endpoint
+change; the window tags the rows it receives with the connection they arrived on.
+
+A remote machine needs:
+
+- `nexo-daemon` on its `PATH`, or at `~/.nexo/bin/nexo-daemon`;
+- an SSH key the connection can use without a password prompt (`BatchMode=yes`;
+  the window cannot answer one);
+- Pi on the non-interactive login shell's `PATH`, and the provider sign-in that Pi
+  needs on that machine.
+
+The remote daemon has its own store, projects and Pi sessions; nothing is copied
+from this computer. An unreachable environment stays in the list with its error,
+and its Retry button reconnects only that environment.
+
 ## Session state
 
-There is one source of truth, and it is not in the window. A per-machine daemon
-(`crates/nexo-daemon`) owns the Pi processes, the durable event log, and the
-projection of every thread; a window is a subscriber that sends commands and
-renders what the daemon publishes. Three modules on the TS side split that job, so
-none of them does another's:
+There is one source of truth per environment, and it is not in the window. A
+per-machine daemon (`crates/nexo-daemon`) owns the Pi processes, the durable event
+log, and the projection of every thread; a window subscribes to one or more of them
+and renders what they publish, with every row tagged by the environment it came
+from. Three modules on the TS side split that job, so none of them does another's:
 
 - **`src/daemonClient.ts` — the connection.** The handshake and ticket, one
   request/response pair per call, and the subscriptions with the cursor each has
@@ -94,8 +124,11 @@ none of them does another's:
 rules that turn rows into the Working, Active and Settled shelves. Those rules are
 pure over the list they are given, so the projection and a test call the same
 function. The one piece of state left in a window is which thread it is looking at —
-two windows show two threads. `src/lib.rs` keeps exactly one native class,
-`Bootstrap`: find the daemon, start it if it is not running, and hand back a ticket.
+two windows show two threads. `src/environments.ts` owns one connection per
+environment and feeds each `DaemonClient`'s snapshots into the shared projection
+under that environment's id; `src/lib.rs` keeps the native `Bootstrap` and
+`RemoteEnvironments` classes — find or start the local daemon, open or close an SSH
+forward, and hand back a ticket.
 
 The durable half lives in SQLite (`crates/nexo-store`, `store.db` in the state
 directory — `~/.nexo`, or `NEXO_STATE_DIR`). The log is the truth and the entity
@@ -182,16 +215,16 @@ project-scope combobox, and `handleNewThreadClick` (reference checkout:
   scope. Project search accepts a name or path and shows paths to distinguish
   folders with the same name. The main search remains independent and matches
   project labels, thread titles and branches. Its × clears only the search.
-- **Add project** opens a centered, searchable **Sources** palette, following
-  T3 Code's `CommandPalette.buildAddProjectSourceGroups`. Choosing **Local folder**
-  opens the system directory chooser (macOS's Finder-style `NSOpenPanel`), with
-  one folder per selection. Cancelling returns to Sources without creating a
-  project or changing the composer draft. The daemon validates and canonicalizes
-  the selected directory, persists its identity and opens a thread there.
-  Adding a known folder reuses its latest loaded unsettled thread when available.
-  Chooser and registration failures stay in the palette for retry. The palette
-  disables repeat actions while opening a project. Repository sources are shown
-  as unavailable until Nexo supports cloning.
+- **Add project** opens an in-app directory browser, following T3 Code's path
+  browser. Select an environment, enter a path or filter its folders by prefix,
+  and navigate into a folder or up to its parent. Hidden folders appear when the
+  prefix starts with a dot. The selected environment's daemon reads its own
+  filesystem, validates and canonicalizes the chosen directory, persists its
+  identity and opens a thread there. Adding a known folder reuses its latest
+  loaded unsettled thread when available. Read and registration failures remain
+  visible for retry, and repeat actions are disabled while opening a project.
+  Each environment needs a daemon that advertises `projectBrowse`; an older
+  daemon is asked to update before this browser sends it the new method.
 - **New thread** opens a centered, searchable **Projects** palette when more than
   one project is in scope, following T3 Code's `new-thread-in` command palette
   view, and creates directly when exactly one is. Rows carry the project label
@@ -210,12 +243,10 @@ The filter and the two palettes are window-local UI state; project identities,
 session creation, directory validation, and subprocess ownership remain in the
 daemon. `src/sidebar.ts` holds the pure scope/search/target decisions,
 `src/sidebarProjectPanel.tsx` renders the project scope picker against the filter
-control, and `src/newThreadDialog.tsx` and `src/addProjectDialog.tsx` are the two
-palettes over the centered shell `src/paletteDialog.tsx` owns — the dialog, the
-search field, the row drawing, the busy and error strips and the key hints are
-said once there. `src/project_folders.rs`
-bridges NSH's asynchronous platform directory chooser to TSX, while `App.tsx`
-wires the selection to the existing `DaemonCommands`. The shelf definitions and ordering
+control. `src/newThreadDialog.tsx` uses the centered `src/paletteDialog.tsx`
+for project selection. `src/addProjectDialog.tsx` owns directory browsing UI;
+`crates/nexo-service/src/project_browser.rs` reads directories on the daemon's
+machine, and `App.tsx` wires the selection to `DaemonCommands`. The shelf definitions and ordering
 stay in `src/threads.ts`. Scope and title search apply before the Settled shelf's
 25-row limit and count. They operate on loaded shell pages; **Load more threads**
 remains available to bring older sessions into the list. They never load
@@ -226,20 +257,18 @@ Verification:
 ```sh
 nsh test sidebar.test.tsx
 nsh test threads.test.tsx
-cargo test -p nexo-nsh --lib
-python3 scripts/test-sidebar-macos.py
+cargo test -p nexo-service project_browser
+cargo build -p nexo-daemon
+task_dir=$(mktemp -d -t nexo-project-picker-test)
+export NEXO_STATE_DIR="$task_dir" NEXO_HELPER_PATH="$PWD/target/debug/nexo-daemon" PI_BINARY=/usr/bin/true
+trap 'nsh test spike/project-browser-cleanup.test.tsx; target/debug/nexo-daemon stop --state-dir "$task_dir"; rm -rf "$task_dir"' EXIT
+nsh test add-project-ui.test.tsx --target macos --display 2
 ```
 
-The native acceptance uses isolated SQLite state and a fake Pi, opens real
-macOS windows, checks the source palette, native directory selection and
-cancellation, the new-thread palette, project selection, session creation,
-sending, settled search, re-adding a project, and a second window. The native chooser automation requires
-an unlocked macOS desktop and Accessibility access for the test runner. On a
-locked screen, the script still verifies source-menu rendering, search, closing,
-compact layout and chooser-error recovery; it explicitly records that native
-folder selection was skipped in `shots/sidebar-native-chooser.json`.
-On the full path it verifies persisted project/thread identity and that Pi started in the added
-directory, and writes screenshots and evidence under `shots/sidebar-*`.
+The macOS browser test uses isolated daemon state and captures the folder list,
+navigation and error states under `shots/add-project-browser*.png`. The older
+`scripts/test-sidebar-macos.py` exercises the previous native chooser and needs
+updating before it can cover this flow.
 
 ## Sidebar thread row
 
