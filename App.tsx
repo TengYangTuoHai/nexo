@@ -1,6 +1,6 @@
-import { cleanup, Clipboard, computed, createAnimatedValue, Easing, effect, Image, keymap, LayoutAnimation, List, mount, signal, Scroll, Text, View, windowSize } from "nsh";
+import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, mount, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
-import { Dialog, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap, ProjectFolders } from "nexo/native";
@@ -32,6 +32,7 @@ import {
 } from "./src/daemonProjection";
 import { newThreadProject, nextThreadAfterClose, selectProjectScope, sidebarThreads } from "./src/sidebar";
 import { sidebarThreadMenu } from "./src/sidebarThreadMenu";
+import { projectMark } from "./src/projectIdentity";
 import {
   readStoredSidebarWidth,
   resolveInitialSidebarWidth,
@@ -69,6 +70,7 @@ import {
   noteAvailableModels,
   noteThinkingLevels,
   setCatalogFetching,
+  thinkingLevelLabel,
   type PiModel,
 } from "./src/modelCatalog";
 import {
@@ -80,7 +82,7 @@ import {
   rememberModel,
   rememberThinkingLevel,
 } from "./src/sessionPreference";
-import { activeThreadId, setActiveThread } from "./src/threads";
+import { activeThreadId, setActiveThread, sidebarRunStatus } from "./src/threads";
 import type {
   ChatMessage,
   PendingRuntimeRequest,
@@ -172,6 +174,8 @@ import panelBottomIcon from "./assets/icons/panel-bottom.svg";
 import panelRightIcon from "./assets/icons/panel-right.svg";
 import pencilIcon from "./assets/icons/pencil.svg";
 import pinIcon from "./assets/icons/pin.svg";
+import pinOffIcon from "./assets/icons/pin-off.svg";
+import undoIcon from "./assets/icons/undo-2.svg";
 import redo2Icon from "./assets/icons/redo-2.svg";
 import dshThinkIcon from "./assets/icons/dsh-think.svg";
 import dshBrowseIcon from "./assets/icons/dsh-browse.svg";
@@ -759,20 +763,56 @@ const laneWidth = signal(CONTENT_MAX_WIDTH);
  * current, which would re-render every row's stamp once a second. */
 const transcriptDay = signal(dayStartMs(Date.now()));
 
-/** A row's letter badge, coloured per project. */
-function badgeFor(project: string): { text: string; color: string; bg: string } {
-  const letters = project
-    .split(/[^a-zA-Z0-9]+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? "")
-    .join("");
-  const palette: Record<string, [string, string, string?]> = {
-    nexo: ["#d9b23a", "#2a2412", "NO"],
-    comfyui: ["#4cc3e8", "#15272f"],
-  };
-  const [color, bg, override] = palette[project.toLowerCase()] ?? ["#9a9aa0", "#1b1b1e"];
-  return { text: override ?? (letters || "N"), color, bg };
+/** T3 Code's `ProjectMonogram`: a project's two letters on a tile tinted with the
+ * colour its name hashes to. Its own SVG squeezes one or two glyphs into the same
+ * square with `textLength`; here the size follows the count, which is the same
+ * result without a second text engine. */
+const MONO_FONT = "Menlo";
+function ProjectMark(props: { name: string; size: number }) {
+  const mark = () => projectMark(props.name);
+  const glyphs = () => Array.from(mark().monogram).length;
+  return (
+    <View
+      style={{
+        width: props.size,
+        height: props.size,
+        borderRadius: props.size / 4,
+        backgroundColor: mark().tint,
+        alignItems: "center",
+        justifyContent: "center",
+        flexShrink: 0,
+      }}
+    >
+      <Text
+        style={{
+          color: mark().color,
+          fontFamily: MONO_FONT,
+          fontSize: glyphs() === 1 ? props.size * 0.64 : props.size * 0.5,
+          fontWeight: "700",
+          letterSpacing: glyphs() === 1 ? 0 : -props.size * 0.04,
+        }}
+      >
+        {mark().monogram}
+      </Text>
+    </View>
+  );
+}
+
+/** The arc that turns while something is running: nsh's `spin` loop bound to the
+ * image, made where the spinner is drawn, so it turns only while that view exists
+ * and stops when it goes. A reader who asked for less motion gets the arc still,
+ * which is why the row also says the state in words. */
+function WorkingSpinner(props: { size: number; tint: string; testID?: string }) {
+  const motion = createMotion();
+  void motion.play("spin");
+  cleanup(() => motion.stop());
+  return (
+    <Image
+      testID={props.testID}
+      src={spinnerIcon}
+      style={{ width: props.size, height: props.size, tintColor: props.tint, ...motion.style }}
+    />
+  );
 }
 
 function relativeTime(atMs: number): string {
@@ -2219,14 +2259,14 @@ function Sidebar() {
             <View testID="sidebar-pinned">
               <SectionHeader label="Pinned" count={pinned().length} />
               <Each of={pinned()} key={(shell) => shell.id}>
-                {(shell) => <ThreadRow shell={shell} working={isThreadWorking(shell(), now())} />}
+                {(shell) => <ThreadRow shell={shell} />}
               </Each>
             </View>
           </If>
           <If when={idle().length > 0}>
             <SectionHeader label="Active" count={idle().length} />
             <Each of={idle()} key={(shell) => shell.id}>
-              {(shell) => <ThreadRow shell={shell} working={false} />}
+              {(shell) => <ThreadRow shell={shell} />}
             </Each>
           </If>
           <If when={projectedThreadPaging().cursor !== null}>
@@ -2256,7 +2296,7 @@ function Sidebar() {
             />
             <Scroll testID="sidebar-working-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }}>
               <Each of={workingRows()} key={(shell) => shell.id}>
-                {(shell) => <ThreadRow shell={shell} working />}
+                {(shell) => <ThreadRow shell={shell} />}
               </Each>
             </Scroll>
           </If>
@@ -2269,7 +2309,7 @@ function Sidebar() {
             />
             <Scroll testID="sidebar-settled-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }}>
               <Each of={settledRows()} key={(shell) => shell.id}>
-                {(shell) => <ThreadRow shell={shell} working={false} />}
+                {(shell) => <ThreadRow shell={shell} />}
               </Each>
               <If when={settledShelfOpen() && settled().olderCount > 0}>
                 <Text style={{ color: "#6c6c72", fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
@@ -2289,7 +2329,7 @@ function Sidebar() {
             />
             <Scroll testID="sidebar-archived-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }}>
               <Each of={archivedRows()} key={(shell) => shell.id}>
-                {(shell) => <ThreadRow shell={shell} working={false} />}
+                {(shell) => <ThreadRow shell={shell} />}
               </Each>
               <If when={archivedShelfOpen() && archived().olderCount > 0}>
                 <Text style={{ color: "#6c6c72", fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
@@ -5041,7 +5081,7 @@ function SetupStageRow(props: { stage: () => SetupStage }) {
   return (
     <View class="flex-row items-center" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
       <If when={stage().status === "running"}>
-        <Image src={spinnerIcon} style={{ width: 12, height: 12, tintColor: "#6996d2" }} />
+        <WorkingSpinner size={12} tint="#6996d2" />
       </If>
       <If when={stage().status !== "running"}>
         <Text style={{ color: color(), fontSize: 12, width: 12, textAlign: "center" }}>{glyph()}</Text>
@@ -5166,37 +5206,197 @@ function SectionHeader(props: { label: string; count: number; expanded?: boolean
   );
 }
 
-function ThreadRow(props: { shell: () => ThreadShell; working: boolean }) {
+/** The row's surface and reveal, as T3 Code's `SidebarThreadRow` has them in its
+ * card shape: `sidebar-row-hover` and `sidebar-row-active` are white at 8% and 11%
+ * over black, its `secondary-label` is what the project, the branch and the time are
+ * written in, and a revealed control fades in over 120ms. */
+const ROW_REVEAL_MS = 120;
+const ROW_HOVER = "#141414";
+const ROW_ACTIVE = "#1c1c1c";
+const ROW_TITLE = "#f5f5f5";
+/** T3 Code's `text-foreground/75`: a settled row's title, unlit until the pointer
+ * comes to it (`group-hover:` in the row). */
+const ROW_TITLE_RECEDE = "#b8b8b8";
+const ROW_SECONDARY = "#8f8f8f";
+/** A run in flight, in the blue this app already gives it (`WorkingRow`), and the
+ * indigo T3 Code gives a thread blocked on the person. */
+const RUN_WORKING = "#6996d2";
+const RUN_INPUT = "#a5b4fc";
+
+/** T3 Code's card row (`SidebarThreadRow`, variant `card`): the project and the
+ * row's state on the top line, the title under it, the branch or the run's status
+ * last.
+ *
+ * The pointer does what it does in T3 Code: it lifts the surface, brings a settled
+ * row's title back to full strength, turns a pin into unpin, and takes the time's
+ * place with the row's own action — settle, or un-settle on the Settled shelf — so
+ * a run can be put away from the row itself rather than only from the menu. The
+ * `group-hover:` classes do all of it natively: the pointer draws again without a
+ * re-render per row. */
+function ThreadRow(props: { shell: () => ThreadShell }) {
   const shell = () => props.shell();
-  const badge = () => badgeFor(projectTitle(shell().project));
   const selected = () => shell().id === activeThreadId();
   const editing = () => renaming()?.surface === "sidebar" && renaming()?.id === shell().id;
-  return (
+  /** A settled row recedes and the pointer lifts it back, as T3 Code's does. */
+  const settled = () => isSettled(shell());
+  /** Where the row shows, not what its last run ended as: an archived row is put
+   * away on purpose, so it keeps its time and leaves unarchive to the menu. */
+  const archived = () => shell().archivedAt !== null;
+  /** The run it has in flight, which leads the row instead of its time: T3 Code's
+   * `topStatus`. Null when there is nothing going on. */
+  const run = () => sidebarRunStatus(shell(), now());
+  const runTint = () => {
+    const tone = run()?.tone;
+    if (tone === "working") return RUN_WORKING;
+    if (tone === "input") return RUN_INPUT;
+    return ROW_SECONDARY;
+  };
+  /** The mark beside the label of a run that is not working: a question when it is
+   * blocked on the person, a clock while it waits. The working arc is the spinner. */
+  const runIcon = () => (run()?.tone === "input" ? messageSquareIcon : clockIcon);
+  /** One local write at a time, the same gate the row's menu is built with. */
+  const canAct = () => connection() === "ready" && !pendingThreadActions().includes(shell().id);
+  /** The row's own action holds the keyboard focus. The pointer gives it the slot by
+   * hovering the row; a keyboard gives it the slot by reaching it, and the time has
+   * to leave for it then too, or the two are drawn over each other. */
+  const actionFocused = signal(false);
+  const row = (
     <View
       testID={`sidebar-thread-${shell().id}`}
       accessibilityLabel={shell().title}
       onPress={() => { if (!editing()) openThread(shell().id); }}
       onContextMenu={(event) => openSidebarThreadMenu(shell().id, event.pagePosition)}
-      class="rounded-xl px-3 py-3 active:bg-[#1d1d1f]"
-      style={{ borderRadius: 12, paddingHorizontal: 12, paddingVertical: 12, backgroundColor: selected() ? "#151517" : "transparent" }}
+      class="group"
+      style={{
+        flexDirection: "column",
+        borderRadius: 6,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        backgroundColor: selected() ? ROW_ACTIVE : "transparent",
+        cursor: "pointer",
+      }}
+      /* The row on screen keeps its surface under the pointer; a hovered row does
+       * not, so the two states stay apart. */
+      hoverStyle={{ backgroundColor: selected() ? ROW_ACTIVE : ROW_HOVER }}
+      focusVisibleStyle={{ boxShadow: [{ x: 0, y: 0, blur: 0, spread: 2, color: "rgba(52,107,241,0.75)", inset: true }] }}
     >
-      <View class="flex-row items-center justify-between" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-        <View class="flex-row items-center gap-2" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <View class="rounded px-1" style={{ borderRadius: 4, backgroundColor: badge().bg, paddingHorizontal: 4 }}>
-            <Text style={{ color: badge().color, fontSize: 9, fontWeight: "700" }}>{badge().text}</Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 20 }}>
+        <ProjectMark name={projectTitle(shell().project)} size={14} />
+        {/* T3 Code keeps the pin left of the status slot: the time gives its place
+         * to a wider control under the pointer, and nothing before it moves. */}
+        <If when={shell().pinnedAt !== null}>
+          <View
+            testID={`sidebar-thread-pin-${shell().id}`}
+            accessibilityLabel="Unpin thread"
+            tooltip="Unpin thread"
+            disabled={!canAct()}
+            onPress={() => changeThreadState(shell().id, "unpin")}
+            class="group"
+            style={{ position: "relative", width: 14, height: 14, alignItems: "center", justifyContent: "center", cursor: "pointer" }}
+          >
+            <Image
+              src={pinIcon}
+              class="group-hover:opacity-0"
+              style={{ width: 12, height: 12, tintColor: "#a4bbec", transitionProperty: "opacity", transitionDuration: ROW_REVEAL_MS }}
+            />
+            <Image
+              src={pinOffIcon}
+              class="opacity-0 group-hover:opacity-100"
+              style={{ position: "absolute", width: 12, height: 12, tintColor: "#a4bbec", transitionProperty: "opacity", transitionDuration: ROW_REVEAL_MS }}
+            />
           </View>
-          <Text style={{ color: "#94949a", fontSize: 13 }}>{projectTitle(shell().project)}</Text>
-        </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <If when={shell().pinnedAt !== null}>
-            <Image src={pinIcon} accessibilityLabel="Pinned" style={{ width: 12, height: 12, tintColor: "#a4bbec" }} />
+        </If>
+        <Text style={{ flex: 1, minWidth: 0, color: ROW_SECONDARY, fontSize: 12, numberOfLines: 1 }}>
+          {projectTitle(shell().project)}
+        </Text>
+        <View style={{ position: "relative", height: 20, flexDirection: "row", alignItems: "center", justifyContent: "flex-end" }}>
+          {/* The time, or the run it has in flight: T3 Code gives the row's state
+           * this slot and the time only when there is nothing to report. */}
+          <If when={run() === null}>
+            <Text
+              class="group-hover:opacity-0 group-focus-visible:opacity-0"
+              style={{
+                color: ROW_SECONDARY,
+                fontSize: 12,
+                transitionProperty: "opacity",
+                transitionDuration: ROW_REVEAL_MS,
+                ...(actionFocused() ? { opacity: 0 } : {}),
+              }}
+            >
+              {relativeTime(lastActivityMs(shell()))}
+            </Text>
           </If>
-          <Text style={{ color: "#7d7d83", fontSize: 12 }}>{relativeTime(lastActivityMs(shell()))}</Text>
+          <If when={run() !== null}>
+            <View
+              testID={`sidebar-thread-run-${shell().id}`}
+              class="group-hover:opacity-0 group-focus-visible:opacity-0"
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                transitionProperty: "opacity",
+                transitionDuration: ROW_REVEAL_MS,
+                ...(actionFocused() ? { opacity: 0 } : {}),
+              }}
+            >
+              <If when={run()?.tone === "working"}>
+                <WorkingSpinner size={12} tint={RUN_WORKING} />
+              </If>
+              <If when={run()?.tone !== "working"}>
+                <Image src={runIcon()} style={{ width: 12, height: 12, tintColor: runTint() }} />
+              </If>
+              <Text style={{ color: runTint(), fontSize: 12, fontWeight: "500" }}>{run()?.label}</Text>
+              <If when={run()?.startedAtMs !== null && run()?.tone !== "input"}>
+                <Text style={{ color: ROW_SECONDARY, fontSize: 12 }}>
+                  {formatWorkingDuration(now() - (run()?.startedAtMs ?? now()))}
+                </Text>
+              </If>
+            </View>
+          </If>
+          <If when={!archived()}>
+            <View
+              testID={`sidebar-thread-action-${shell().id}`}
+              accessibilityLabel={settled() ? "Un-settle thread" : "Settle thread"}
+              tooltip={settled() ? "Un-settle thread" : "Settle thread"}
+              disabled={!canAct()}
+              onPress={() => runSidebarThreadAction(shell().id, settled() ? "unsettle" : "settle")}
+              onFocus={() => actionFocused.set(true)}
+              onBlur={() => actionFocused.set(false)}
+              class="opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 focus-visible:opacity-100"
+              style={{
+                position: "absolute",
+                right: -4,
+                top: 0,
+                bottom: 0,
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "center",
+                paddingHorizontal: 4,
+                borderRadius: 4,
+                cursor: "pointer",
+                transitionProperty: "opacity",
+                transitionDuration: ROW_REVEAL_MS,
+              }}
+            >
+              <Image
+                src={settled() ? undoIcon : checkIcon}
+                style={{ width: 13, height: 13, tintColor: "#a3a3a3" }}
+              />
+            </View>
+          </If>
         </View>
       </View>
-      <View style={{ paddingTop: 8 }}>
+      <View style={{ paddingTop: 2 }}>
         <If when={!editing()}>
-          <Text testID={`sidebar-thread-title-${shell().id}`} style={{ color: "#c6c6ca", fontSize: 15, numberOfLines: 1 }}>{shell().title}</Text>
+          <Text
+            testID={`sidebar-thread-title-${shell().id}`}
+            /* The colour is a class, not a style: a style would win over the
+             * `group-hover:` that lifts it back. */
+            class={settled() ? `text-[${ROW_TITLE_RECEDE}] group-hover:text-[${ROW_TITLE}]` : `text-[${ROW_TITLE}]`}
+            style={{ fontSize: 14, fontWeight: "500", numberOfLines: 1 }}
+          >
+            {shell().title}
+          </Text>
         </If>
         <If when={editing()}>
           <SidebarThreadRename
@@ -5210,14 +5410,98 @@ function ThreadRow(props: { shell: () => ThreadShell; working: boolean }) {
           />
         </If>
       </View>
-      <View class="flex-row items-center justify-between" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingTop: 5 }}>
-        <Text style={{ color: "#6f6f75", fontSize: 12 }}>{shell().branch ?? shell().status}</Text>
-        <View class="flex-row items-center gap-2" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <If when={props.working || pendingThreadActions().includes(shell().id)}>
-            <Image testID={`sidebar-thread-busy-${shell().id}`} src={spinnerIcon} style={{ width: 13, height: 13, tintColor: "#6996d2" }} />
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingTop: 2 }}>
+        <Text style={{ flex: 1, minWidth: 0, color: ROW_SECONDARY, fontSize: 12, numberOfLines: 1 }}>
+          {shell().branch ?? shell().status}
+        </Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 0 }}>
+          {/* A local write in flight, not the run: the run is already the row's
+           * top line, and one row does not need to say "busy" twice. */}
+          <If when={pendingThreadActions().includes(shell().id)}>
+            <WorkingSpinner testID={`sidebar-thread-busy-${shell().id}`} size={12} tint={RUN_WORKING} />
           </If>
           <PiMark size={13} />
         </View>
+      </View>
+    </View>
+  );
+  /* T3 Code opens the same card beside the row (`SidebarThreadTooltip`,
+   * `side="right"`): the row's three lines cannot carry the whole title, the branch
+   * and the model, and the lane to its right has room for them. The row stays the
+   * card's trigger, so the pointer resting anywhere on it — a control included —
+   * opens the card, and its own press and menu are unchanged. */
+  return (
+    <HoverCard
+      placement="right"
+      align="start"
+      offset={6}
+      /* A row being renamed has its input where the card would go, and the card's
+       * own Escape would close it instead of leaving the edit. */
+      open={editing() ? false : null}
+      popupStyle={HOVER_CARD}
+      trigger={row}
+    >
+      <ThreadHoverCard shell={props.shell} />
+    </HoverCard>
+  );
+}
+
+/** T3 Code's `ThreadHoverCardPopup` with `variant="glass"`: a small sheet, one step
+ * above the row it belongs to, that reads as a card over the lane, not as part of
+ * the sidebar. */
+const HOVER_CARD = {
+  width: 244,
+  flexDirection: "column" as const,
+  gap: 6,
+  paddingHorizontal: 10,
+  paddingVertical: 8,
+  borderRadius: 10,
+  borderWidth: 1,
+  borderColor: "#2a2a2e",
+  backgroundColor: "#161618",
+  boxShadow: [
+    { x: 0, y: 10, blur: 24, spread: -12, color: "rgba(0,0,0,0.72)" },
+    { x: 0, y: 1, blur: 0, color: "rgba(255,255,255,0.04)", inset: true as const },
+  ],
+};
+
+/** T3 Code's `SidebarThreadTooltip`: what the row cannot say in its three lines —
+ * the whole title, the project, the branch and the model the thread answers with.
+ * Rows only: nothing here takes a press, so the card never competes with the row's
+ * own actions. */
+function ThreadHoverCard(props: { shell: () => ThreadShell }) {
+  const shell = () => props.shell();
+  /** The model as the composer names it, with the thinking level it answers at:
+   * T3 Code's `modelLabel`, which its card shows with the provider's mark. */
+  const model = () => shell().model?.name ?? null;
+  return (
+    <View testID={`sidebar-thread-card-${shell().id}`} style={{ flexDirection: "column", gap: 6 }}>
+      <Text style={{ color: ROW_TITLE, fontSize: 12, fontWeight: "500", lineHeight: 16, numberOfLines: 2 }}>
+        {shell().title}
+      </Text>
+      <View style={{ flexDirection: "column", gap: 4 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <ProjectMark name={projectTitle(shell().project)} size={12} />
+          <Text style={{ flex: 1, minWidth: 0, color: ROW_SECONDARY, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>
+            {projectTitle(shell().project)}
+          </Text>
+        </View>
+        <If when={shell().branch !== null}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Image src={gitBranchIcon} style={{ width: 12, height: 12, tintColor: ROW_SECONDARY }} />
+            <Text style={{ flex: 1, minWidth: 0, color: ROW_SECONDARY, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>
+              {shell().branch ?? ""}
+            </Text>
+          </View>
+        </If>
+        <If when={model() !== null}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <PiMark size={12} />
+            <Text style={{ flex: 1, minWidth: 0, color: ROW_SECONDARY, fontSize: 12, numberOfLines: 1 }}>
+              {`${model() ?? ""}${shell().thinkingLevel === null ? "" : ` · ${thinkingLevelLabel(shell().thinkingLevel ?? "")}`}`}
+            </Text>
+          </View>
+        </If>
       </View>
     </View>
   );

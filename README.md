@@ -235,6 +235,78 @@ folder selection was skipped in `shots/sidebar-native-chooser.json`.
 On the full path it verifies persisted project/thread identity and that Pi started in the added
 directory, and writes screenshots and evidence under `shots/sidebar-*`.
 
+## Sidebar thread row
+
+The row is T3 Code's `SidebarThreadRow` in its card shape, which its Active, Pinned
+and Working shelves use: the project and the row's state on the top line, the title
+under it, the branch or the run's status last. Its surface is T3 Code's
+`sidebar-row-hover` and `sidebar-row-active` (white at 8% and 11% over this window's
+black), its title is 14pt medium, and the project, the branch and the time are the
+12pt `secondary-label` grey a step below it.
+
+The project's mark is T3 Code's `ProjectMonogram`: the two letters `projectMark`
+(`src/projectIdentity.ts`) derives from the project's name — first letter, then the
+first digit, else the last word's first letter, else the last letter — on a tile of
+the colour the name hashes to, with the letters drawn in that colour and the tile at
+14%. Nothing about it is stored: a project added in one window is coloured the same
+in every other.
+
+- **The run leads the row.** While a thread has a run in flight its top-right slot
+  says so — a turning arc and **Working**, **Setting up** or **Queued** in the app's
+  blue, or a muted **Waiting** — with how long it has been at it; a thread blocked
+  on the person says **Input**. An idle row shows when it was last touched instead.
+  The arc is nsh's `spin` loop bound to the image (`WorkingSpinner`), made where it
+  is drawn: it turns only while that row shows a run and stops with it, and a reader
+  who asked for less motion gets it still — which is why the state is also a word.
+  `sidebarRunStatus` in `src/threads.ts` is that rule, and it reads the same
+  `isThreadWorking` the shelves are built from, so a row's state and the shelf it
+  sits on cannot disagree.
+- **The pointer lifts the row.** `hover:` and `group-hover:` classes do all of it
+  natively — the pointer draws again without re-rendering a row: the surface lights
+  up, a settled row's title comes back from 75% to full strength, and the trailing
+  time (or the run's state) gives its place to the row's own action.
+- **The row's action.** Hovering an active row offers **Settle**, hovering a settled
+  one **Un-settle**, in the top-right slot with the same blue-ish grey icon and
+  tooltip — the same `runSidebarThreadAction` the context menu calls, so settling
+  from the row still advances past the thread on screen. An archived row keeps its
+  time: unarchive stays in the menu.
+- **The pin.** A pinned row shows T3 Code's pin between the project's mark and its
+  name, and under the pointer on the pin itself it turns into unpin, which unpins the
+  thread (`group` inside the row's `group`, as T3 Code's `group/unpin`).
+- **The card beside the row.** Resting the pointer on a row opens T3 Code's
+  `SidebarThreadTooltip` on its right (`side="right"`, `align="start"`, 600ms, and
+  gone 300ms after the pointer leaves the row and the card): the whole title, the
+  project, the branch middle-truncated, and the model with the thinking level the
+  thread answers at. It is `nsh/base`'s `HoverCard`, placed in the lane rather than
+  over the rows, and it carries what the row's three lines cannot. A row being
+  renamed keeps it closed: the card's popup would put its own Escape in front of the
+  editor's.
+
+The row takes no state of its own: what it shows is derived from the shell the
+daemon sends, and the pointer costs no JavaScript. `nsh` resolves `hoverStyle`,
+`focusVisibleStyle` and state classes in the core (`hover:` is a state class the
+platform applies), which is why a list of hundreds of rows can be hovered without a
+re-render; the one signal a row holds is whether its action took the keyboard focus,
+which hides the time the way the pointer does so the two are never drawn over each
+other.
+
+Verification:
+
+```sh
+nsh test threads.test.tsx
+nsh test projectIdentity.test.tsx
+STATE=$(mktemp -d -t nexo-r3-qa-row-XXXX)
+cargo run -q -p nexo-daemon --example recovery-fixture -- "$STATE" --sidebar-row
+NEXO_STATE_DIR=$STATE nsh test sidebar-row-ui.test.tsx --target macos --display 2
+```
+
+The UI test seeds four threads in a state directory of its own (one pinned, one the
+row settles), opens real windows, and reads the row at rest, under the pointer, with
+the pin's pointer on it, during a run in flight, and after settling and un-settling
+from the row — then settles and un-settles again to check it goes both ways. Its
+screenshots are `shots/sr-*.png`. The fixture writes no test thread outside that
+directory, so nothing is left in `~/.nexo`.
+
 ## Sidebar thread context menu
 
 Right-clicking a session row opens a native `Menu.popup` at the pointer, following

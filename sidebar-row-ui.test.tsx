@@ -1,0 +1,109 @@
+import { expect, open, test } from "nsh/test";
+
+/** The sidebar row: T3 Code's card row under the pointer — the surface lifting, the
+ * run's state or the time giving its place to settle/un-settle, the title coming up
+ * to full strength, and a pin turning into unpin.
+ *
+ * Five threads are seeded first, in a state directory of their own, so the rows and
+ * their ids are known and no Pi runs:
+ * `STATE=$(mktemp -d -t nexo-r3-qa-row-XXXX) &&
+ *  cargo run -q -p nexo-daemon --example recovery-fixture -- "$STATE" --sidebar-row &&
+ *  NEXO_STATE_DIR=$STATE nsh test sidebar-row-ui.test.tsx --target macos --display 2` */
+async function launch() {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    network: "live",
+  });
+  await app.waitFor("id:thread-sidebar");
+  await app.wait(700);
+  return app;
+}
+
+test("a row lifts under the pointer and offers its own actions", async () => {
+  const app = await launch();
+
+  /* Resting: the pinned shelf, then Active, and no control in sight. */
+  expect(app.shows("id:sidebar-pinned")).toBe(true);
+  expect(app.shows("id:sidebar-thread-qa-row-2")).toBe(true);
+  await app.screenshot("shots/sr-1-rows.png");
+
+  /* An idle row under the pointer: the surface lifts, the title comes up to full
+   * strength, and the settle control takes the time's place. */
+  await app.hover("id:sidebar-thread-qa-row-2");
+  await app.wait(300);
+  await app.screenshot("shots/sr-2-hover.png");
+
+  /* Resting a moment longer opens T3 Code's thread card beside the row: the whole
+   * title, the project, the branch and the model the thread answers with. */
+  await app.wait(800);
+  expect(app.shows("id:sidebar-thread-card-qa-row-2")).toBe(true);
+  expect(app.shows("text:Fake Model · High")).toBe(true);
+  await app.screenshot("shots/sr-3-thread-card.png");
+
+  /* The pin belongs to the row: the row's own hover leaves it a pin, and the pin's
+   * pointer turns it into unpin — T3 Code's `group/unpin`. */
+  await app.hover("id:sidebar-thread-qa-row-4");
+  await app.wait(300);
+  await app.screenshot("shots/sr-4-pinned-hover.png");
+  await app.hover("id:sidebar-thread-pin-qa-row-4");
+  await app.wait(300);
+  await app.screenshot("shots/sr-5-unpin.png");
+  await app.press("id:sidebar-thread-pin-qa-row-4");
+  await app.wait(600);
+  expect(app.shows("id:sidebar-pinned")).toBe(false);
+  await app.screenshot("shots/sr-6-unpinned.png");
+
+  /* Settle from the row itself: the run goes to the Settled shelf, and the row is
+   * still there, now offering the way back. */
+  await app.hover("id:sidebar-thread-qa-row-3");
+  await app.wait(300);
+  await app.screenshot("shots/sr-7-settle-action.png");
+  await app.press("id:sidebar-thread-action-qa-row-3");
+  await app.wait(600);
+  expect(app.shows("id:sidebar-section-settled")).toBe(true);
+  await app.screenshot("shots/sr-8-settled-shelf.png");
+
+  /* A collapsed shelf keeps the row you are looking at, and this one is not it, so
+   * the shelf is opened to read the settled row's own hover. */
+  await app.press("id:sidebar-section-settled");
+  await app.wait(400);
+  expect(app.shows("id:sidebar-thread-qa-row-3")).toBe(true);
+
+  /* Away from the row a settled thread's title recedes to 75%; the pointer brings
+   * it back to full strength, T3 Code's `shouldRecede` and its hover. */
+  await app.hover("id:thread-search");
+  await app.wait(300);
+  expect(app.spanStyle("text:Settled when it is done >> nth=0").color).toBe("#b8b8b8ff");
+  await app.screenshot("shots/sr-9-settled.png");
+
+  await app.hover("id:sidebar-thread-qa-row-3");
+  await app.wait(300);
+  expect(app.spanStyle("text:Settled when it is done >> nth=0").color).toBe("#f5f5f5ff");
+  await app.screenshot("shots/sr-10-unsettle-action.png");
+  await app.press("id:sidebar-thread-action-qa-row-3");
+  await app.wait(600);
+  expect(app.shows("id:sidebar-section-settled")).toBe(false);
+  expect(app.shows("id:sidebar-thread-qa-row-3")).toBe(true);
+  await app.screenshot("shots/sr-11-unsettled.png");
+
+  /* A run in flight leads its row with its state and how long it has been at it,
+   * where an idle row shows the time it was last touched. The fixture's fake Pi
+   * streams its turn slowly, so the row stays working long enough to read. */
+  await app.press("id:sidebar-thread-qa-row-2");
+  await app.wait(600);
+  await app.type("id:composer-input", "Paint the sidebar row");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:sidebar-thread-run-qa-row-2");
+  await app.wait(300);
+  /* The state is the row's own, in the blue the app already gives a working run. */
+  expect(app.spanStyle("id:sidebar-thread-run-qa-row-2 >> text:Working").color).toBe("#6996d2ff");
+  await app.screenshot("shots/sr-12-working.png");
+
+  /* Under the pointer the state gives way to the row's own action, as the time
+   * does on an idle row. */
+  await app.hover("id:sidebar-thread-qa-row-2");
+  await app.wait(300);
+  await app.screenshot("shots/sr-13-working-hover.png");
+});

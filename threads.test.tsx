@@ -8,6 +8,7 @@ import {
   lastActivityMs,
   pinnedFrom,
   setActiveThread,
+  sidebarRunStatus,
   settledFrom,
   workingFrom,
   WORKING_EXIT_GRACE_MS,
@@ -85,6 +86,39 @@ test("a thread blocked on a person is not working", () => {
   /* And it is not idle either: the shelves have to leave it where it is. */
   expect(workingFrom([blocked], T0).map((row) => row.id)).toEqual([]);
   expect(activeFrom([blocked], T0).map((row) => row.id)).toEqual(["t-1"]);
+});
+
+test("a row leads with the run it has in flight, and the time otherwise", () => {
+  /* T3 Code's `topStatus`: the state a run is in before it ends, with the time it
+   * began, so a working row is not read as "last touched a minute ago". */
+  const started = new Date(T0 - 65_000).toISOString();
+  const running = shell({ activityRunStatus: "running", activityRunStartedAt: started });
+  expect(sidebarRunStatus(running, T0)).toEqual({ label: "Working", tone: "working", startedAtMs: T0 - 65_000 });
+
+  /* Each state says which it is, and which of them the person has to answer. */
+  expect(sidebarRunStatus(shell({ activityRunStatus: "preparing" }), T0)?.label).toBe("Setting up");
+  expect(sidebarRunStatus(shell({ activityRunStatus: "queued" }), T0)).toEqual({
+    label: "Queued", tone: "waiting", startedAtMs: null,
+  });
+  expect(sidebarRunStatus(shell({ activityRunStatus: "waiting" }), T0)?.tone).toBe("waiting");
+
+  /* A thread blocked on the user is not working, and that is exactly why it leads
+   * with "Input": it is the row that needs an answer. */
+  const blocked = shell({
+    activityRunStatus: "waiting",
+    pendingRuntimeRequest: {
+      id: "req-1", kind: "confirm", title: "Allow?", message: null, placeholder: null,
+      prefill: null, options: [], expiresAt: null, createdAt: started,
+    },
+  });
+  expect(sidebarRunStatus(blocked, T0)?.label).toBe("Input");
+
+  /* A run that ended keeps its label through the grace, then the row is its own
+   * time again. */
+  const ended = shell({ runEndedAt: new Date(T0).toISOString(), activityRunStartedAt: started });
+  expect(sidebarRunStatus(ended, T0)?.label).toBe("Working");
+  expect(sidebarRunStatus(ended, T0 + WORKING_EXIT_GRACE_MS + 1)).toBeNull();
+  expect(sidebarRunStatus(shell(), T0)).toBeNull();
 });
 
 test("settled is an explicit override, and it beats the working grace", () => {

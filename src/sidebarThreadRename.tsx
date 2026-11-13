@@ -36,7 +36,7 @@ export function SidebarThreadRename(props: {
       onBlur={commit}
       submitBehavior="submit"
       autoFocus
-      style={{ height: 26, color: "#ededed", fontSize: 15, backgroundColor: "#151517", borderWidth: 1, borderColor: "#507ad1", borderRadius: 4, paddingHorizontal: 4, paddingVertical: 2 }}
+      style={{ height: 22, color: "#ededed", fontSize: 14, backgroundColor: "#111112", borderWidth: 1, borderColor: "rgba(52,107,241,0.6)", borderRadius: 4, paddingHorizontal: 4, paddingVertical: 2 }}
     />
   );
 }

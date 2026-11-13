@@ -1,4 +1,5 @@
-//! Isolated data and fake Pi for scripts/test-recovery-macos.py.
+//! Isolated data and fake Pi for `scripts/test-recovery-macos.py` and for the sidebar
+//! row's hover acceptance (`sidebar-row-ui.test.tsx`).
 #[path = "../tests/harness/mod.rs"]
 mod harness;
 use nexo_proto::entities::{LatestMessage, MessageContent, MessageRole};
@@ -18,9 +19,30 @@ fn main() {
         "#!/bin/sh\necho $$ > .qa-pi.pid",
         1,
     );
+    // A run that lasts long enough to read: the fake Pi's turn ends the moment it
+    // starts, which is no way to look at a working row. Its last line is where the
+    // turn settles, so a slow stream goes in front of it.
+    let script = if std::env::args().nth(2).as_deref() == Some("--sidebar-row") {
+        script.replacen(
+            r#"printf '{"type":"agent_settled"}\n'"#,
+            r#"i=0
+            while [ "$i" -lt 40 ]; do
+                sleep 0.5
+                printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"."}}\n'
+                i=$((i + 1))
+            done
+            printf '{"type":"agent_settled"}\n'"#,
+            1,
+        )
+    } else {
+        script
+    };
     std::fs::write(&pi, script).unwrap();
     std::mem::forget(scratch);
-    std::fs::write(workspace.join(".dialog"), "").unwrap();
+    // A question for Pi to block on, except where the run has to stay in flight.
+    if std::env::args().nth(2).as_deref() != Some("--sidebar-row") {
+        std::fs::write(workspace.join(".dialog"), "").unwrap();
+    }
     let store = Store::open(&StoreOptions {
         state_dir: &state,
         daemon_version: "qa",
@@ -34,12 +56,18 @@ fn main() {
             None,
         )
         .unwrap();
-    let sidebar_context_menu = std::env::args().nth(2).as_deref() == Some("--sidebar-context-menu");
+    let mode = std::env::args().nth(2).unwrap_or_default();
+    let sidebar_context_menu = mode == "--sidebar-context-menu";
+    let now = harness::wall_ms();
+    if mode == "--sidebar-row" {
+        seed_sidebar_rows(&store, &project, now);
+        println!("Seeded the sidebar row's four threads in {}", state.display());
+        return;
+    }
     let checkout = state.join("Thread checkout");
     if sidebar_context_menu {
         std::fs::create_dir_all(&checkout).unwrap();
     }
-    let now = harness::wall_ms();
     for index in 0..205 {
         let id = if index == 0 {
             "qa-main".to_owned()
@@ -115,4 +143,48 @@ fn main() {
         if sidebar_context_menu { 206 } else { 205 },
         state.display()
     );
+}
+
+/// The sidebar row's hover acceptance: a handful of threads with names of their own —
+/// one pinned, one that settles — so a row's actions can be read without a run, plus a
+/// fake Pi whose turns stream slowly, so a row can be read while it is working.
+fn seed_sidebar_rows(store: &Store, project: &nexo_proto::entities::Project, now: i64) {
+    let rows = [
+        ("qa-row-1", "Plan the sidebar hover", now - 90_000, None, false),
+        (
+            "qa-row-2",
+            "Check the settle swap",
+            now - 20_000,
+            Some("feature/row-hover"),
+            false,
+        ),
+        ("qa-row-3", "Settled when it is done", now - 200_000, None, false),
+        ("qa-row-4", "Pinned row", now - 60_000, None, true),
+    ];
+    for (id, title, at, branch, pinned) in rows {
+        let mut row = harness::shell(id, title);
+        row.project_id = project.id.clone();
+        row.created_at_ms = now - 1_000_000;
+        row.updated_at_ms = at;
+        row.branch = branch.map(ToOwned::to_owned);
+        // What the row's hover card reads: a model and the level it answers at.
+        row.model = Some(nexo_proto::entities::Model {
+            provider: "fake".into(),
+            id: "fake".into(),
+            name: "Fake Model".into(),
+        });
+        row.thinking_level = Some("high".into());
+        if pinned {
+            row.pinned_at_ms = Some(at);
+        }
+        store
+            .append(Append::new(
+                id,
+                now,
+                vec![EventBody::ThreadUpsert {
+                    thread: Box::new(row),
+                }],
+            ))
+            .unwrap();
+    }
 }

@@ -168,6 +168,33 @@ export function isSettled(shell: ThreadShell): boolean {
   return shell.settledOverride === "settled";
 }
 
+/** What a row says about the run it has in flight: T3 Code's `topStatus`, the state
+ * a run is in before it ends rather than the time the row was last touched. */
+export type SidebarRunStatus = {
+  label: "Setting up" | "Queued" | "Working" | "Waiting" | "Input";
+  /** A run going, one waiting on the machine, or one waiting on the person. */
+  tone: "working" | "waiting" | "input";
+  /** When this run began, for the elapsed time beside the label. Null when the
+   * window never saw it begin, as when it opens on a run already going. */
+  startedAtMs: number | null;
+};
+
+/** The run a row leads with, or null when the row shows the time instead. A thread
+ * blocked on the user is a state of its own even though it is not working: it is
+ * the one the person has to answer. */
+export function sidebarRunStatus(shell: ThreadShell, nowMs: number): SidebarRunStatus | null {
+  const parsed = shell.activityRunStartedAt === null ? Number.NaN : Date.parse(shell.activityRunStartedAt);
+  const startedAtMs = Number.isFinite(parsed) ? parsed : null;
+  if (shell.pendingRuntimeRequest !== null) return { label: "Input", tone: "input", startedAtMs };
+  if (!isThreadWorking(shell, nowMs)) return null;
+  switch (shell.activityRunStatus) {
+    case "preparing": return { label: "Setting up", tone: "working", startedAtMs };
+    case "queued": return { label: "Queued", tone: "waiting", startedAtMs };
+    case "waiting": return { label: "Waiting", tone: "waiting", startedAtMs };
+    default: return { label: "Working", tone: "working", startedAtMs };
+  }
+}
+
 function sendTimeMs(shell: ThreadShell): number {
   const sent = shell.latestUserAuthoredMessageAt ?? shell.latestRunRequestedAt ?? shell.createdAt;
   return Math.max(Date.parse(shell.createdAt) || 0, Date.parse(sent) || 0);
