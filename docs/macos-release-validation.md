@@ -52,7 +52,7 @@
    是否有 `NEXO_HELPER_PATH` 覆盖。
 
 职责保持在原有边界内：构建与分发由脚本负责，helper 发现由 core bootstrap 负责，
-连接及面板交互由 App 接线，设置展示由 `settingsPanel.tsx` 负责。
+连接及面板交互由 App 接线，设置展示由 `settingsDialog.tsx` 负责。
 `startupProblem.ts` 只把原生错误映射为可读提示，不拥有进程或配置。
 
 ## 验证命令

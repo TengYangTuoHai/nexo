@@ -347,7 +347,7 @@ export function checkPathSource(value: unknown, path = "pathSource"): PathSource
  *
  * `resolved` and `problem` are checked as a pair: a value that names a program
  * and also explains why there is none is a daemon contradicting itself, and the
- * settings panel would have to guess which half to draw. */
+ * settings dialog would have to guess which half to draw. */
 export function checkPiProgram(value: unknown, path = "value"): PiProgram {
   const object = record(value, path);
   const program = {

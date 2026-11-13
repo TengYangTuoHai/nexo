@@ -63,8 +63,8 @@ import {
   notePiSaving,
   piDraft,
   piSaving,
-  SettingsPanel,
-} from "./src/settingsPanel";
+  SettingsDialog,
+} from "./src/settingsDialog";
 import {
   clearThinkingLevels,
   noteAvailableModels,
@@ -302,11 +302,10 @@ let permissionControl: ViewRef | null = null;
  * and nsh's native hover style reaches one view, not its children, so the trigger
  * reports the pointer and the word follows it. */
 const modelControlHover = signal(false);
-/** Whether the settings panel is open, and the control it is placed against. What
- * the panel *shows* lives with it (`src/settingsPanel.tsx`): an overlay draws from
- * its own root, so a value handed to it as a prop would be the one it opened with. */
+/** Whether the settings dialog is open. What the dialog *shows* lives with it
+ * (`src/settingsDialog.tsx`): a dialog's content is its own reactive root, so a
+ * value handed to it as a prop would be the one it opened with. */
 const settingsOpen = signal(false);
-let settingsControl: ViewRef | null = null;
 let transcriptList: ListRef | null = null;
 const sidebarOpen = signal(true);
 /** The width the user drags the sidebar to, and the widest this window can give it:
@@ -1071,11 +1070,11 @@ function pickThinkingLevel(level: string) {
     .catch((error: unknown) => reportFailure("pi.setThinkingLevel", error));
 }
 
-/* The settings panel. One setting lives here: which Pi the daemon starts. It is
- * the daemon's row, read when the panel opens and written back through a command,
+/* The settings dialog. One setting lives here: which Pi the daemon starts. It is
+ * the daemon's row, read when the dialog opens and written back through a command,
  * so two windows cannot end up running two different builds of Pi. */
 
-/** Opens the panel against the sidebar's control, or closes it again.
+/** Opens the dialog from the sidebar's control, or closes it again.
  *
  * The read happens on open rather than at startup: the answer is a couple of `stat`
  * calls the daemon makes, not something worth doing before the transcript is on
@@ -2165,9 +2164,9 @@ function App() {
         />
       </If>
       <If when={settingsOpen()}>
-        <SettingsPanel
-          anchor={settingsControl}
+        <SettingsDialog
           connection={() => connection()}
+          connectionError={() => connectionError()}
           startupProblem={() => startupFailure()}
           canRetry={() => client === null && connection() === "disconnected"}
           onRetry={retryStartup}
@@ -2398,9 +2397,6 @@ function Sidebar() {
               src={settingsIcon}
               label="Settings"
               testID="sidebar-settings"
-              ref={(node) => {
-                settingsControl = node;
-              }}
               onPress={openSettings}
             />
             <IconGlyph src={gitBranchIcon} />

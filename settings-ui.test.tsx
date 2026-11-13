@@ -1,13 +1,15 @@
 import { expect, open, test } from "nsh/test";
 
-/** Screenshots of the settings panel on the macOS host, run with
+/** Screenshots of the settings dialog on the macOS host, run with
  * `nsh test settings-ui.test.tsx --target macos --display 2` against a throwaway
  * state directory.
  *
- * The panel is the GUI's only way to say which Pi the daemon starts, and the whole
- * point of it is that it shows the *daemon's* answer rather than the text in its own
- * field. So these cases read what the panel says about the running daemon, and check
- * that a path the daemon refuses is reported instead of remembered. */
+ * The dialog follows T3 Code's settings modal: sections on the left rail, the
+ * chosen section's cards on the right. The one setting Nexo has is the Pi program,
+ * and the point of it is that the dialog shows the *daemon's* answer rather than
+ * the text in its own field. So these cases read what the dialog says about the
+ * running daemon, check that the rail moves between the sections, and check that a
+ * path the daemon refuses is reported instead of remembered. */
 async function launch() {
   const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820, network: "live" });
   await app.waitFor("id:composer-input");
@@ -15,28 +17,54 @@ async function launch() {
   return app;
 }
 
-/** The panel, opened from the sidebar's control. */
+/** The dialog, opened from the sidebar's settings control. */
 async function launchSettings() {
   const app = await launch();
   await app.press("id:sidebar-settings");
-  await app.waitFor("id:settings-panel");
+  await app.waitFor("id:settings-dialog");
   await app.wait(300);
   return app;
 }
 
-test("the panel shows what the daemon would start, not what the field says", async () => {
+test("the dialog opens on General with T3 Code's rail and cards", async () => {
   const app = await launchSettings();
 
   expect(app.shows("id:pi-program-input")).toBe(true);
+  expect(app.shows("id:settings-nav-general")).toBe(true);
+  expect(app.shows("id:settings-nav-service")).toBe(true);
+  expect(app.shows("id:settings-nav-about")).toBe(true);
   // The daemon's own answer is on screen: the program it would exec, and how far it
-  // has checked the PATH. Either half can be missing, and the panel says which.
+  // has checked the PATH. Either half can be missing, and the dialog says which.
   expect(app.shows("id:settings-resolved")).toBe(true);
-  await app.screenshot("shots/settings-1-panel.png");
+  await app.screenshot("shots/settings-1-dialog.png");
 
-  // Escape leaves the panel before it does anything else, the way it leaves a menu.
+  // The rail switches sections in place; the dialog stays open.
+  await app.press("id:settings-nav-service");
+  await app.wait(200);
+  expect(app.shows("id:settings-service")).toBe(true);
+  expect(app.shows("id:settings-connection")).toBe(true);
+  expect(app.shows("id:pi-program-input")).toBe(false);
+  await app.screenshot("shots/settings-2-service.png");
+
+  await app.press("id:settings-nav-about");
+  await app.wait(200);
+  expect(app.shows("id:settings-about")).toBe(true);
+  expect(app.texts()).toContain("Version");
+  await app.screenshot("shots/settings-3-about.png");
+
+  // Escape leaves the dialog, the way it leaves a menu.
   await app.keyboard.press("escape");
   await app.wait(200);
-  expect(app.shows("id:settings-panel")).toBe(false);
+  expect(app.shows("id:settings-dialog")).toBe(false);
+
+  // A new open starts at General again; the close control leaves it too.
+  await app.press("id:sidebar-settings");
+  await app.waitFor("id:settings-dialog");
+  await app.wait(200);
+  expect(app.shows("id:pi-program-input")).toBe(true);
+  await app.press("id:settings-close");
+  await app.wait(200);
+  expect(app.shows("id:settings-dialog")).toBe(false);
 });
 
 test("a path the daemon refuses is reported and not remembered", async () => {
@@ -53,12 +81,12 @@ test("a path the daemon refuses is reported and not remembered", async () => {
   const aimed = `${before}/definitely/not/a/pi`;
   await app.press("id:settings-save");
   await app.wait(600);
-  expect(app.shows("id:settings-panel")).toBe(true);
+  expect(app.shows("id:settings-dialog")).toBe(true);
   expect(app.shows("id:settings-error")).toBe(true);
   expect(app.texts()).toContain(`there is no executable file at ${aimed}`);
-  await app.screenshot("shots/settings-2-refused.png");
+  await app.screenshot("shots/settings-4-refused.png");
 
-  // And the setting is untouched: the panel's answer is still the daemon's, so a
+  // And the setting is untouched: the dialog's answer is still the daemon's, so a
   // refused write cannot leave a window pointing at a program that does not exist.
   expect(app.value("id:pi-program-input")).toBe(aimed);
 
@@ -77,15 +105,15 @@ test("a path the daemon accepts becomes what it says it starts", async () => {
   // starts next.
   const original = app.value("id:pi-program-input") ?? "";
   try {
-    // Start from an empty field: the panel pre-fills the daemon's configured
+    // Start from an empty field: the dialog pre-fills the daemon's configured
     // value, and typing onto it would append, not replace. "Use PATH" clears
     // the setting, which empties the field.
     if (original !== "") {
       await app.press("id:settings-clear");
       await app.wait(300);
     }
-    // Any executable will do: the point is that the panel's answer follows the daemon,
-    // not the field. `/bin/ls` is an executable file on every host this runs on.
+    // Any executable will do: the point is that the dialog's answer follows the
+    // daemon, not the field. `/bin/ls` is an executable file on every host this runs on.
     await app.type("id:pi-program-input", "/bin/ls");
     await app.wait(150);
     await app.press("id:settings-save");
@@ -97,15 +125,15 @@ test("a path the daemon accepts becomes what it says it starts", async () => {
     expect(app.value("id:pi-program-input")).toBe("/bin/ls");
     expect(app.texts()).toContain("Starts");
     expect(app.shows("id:settings-problem")).toBe(false);
-    await app.screenshot("shots/settings-3-set.png");
+    await app.screenshot("shots/settings-5-set.png");
 
-    // Clearing it returns the panel to the PATH search, which is the same as never
+    // Clearing it returns the dialog to the PATH search, which is the same as never
     // having set anything.
     await app.press("id:settings-clear");
     await app.wait(600);
     expect(app.value("id:pi-program-input")).toBe("");
     expect(app.shows("id:settings-problem")).toBe(false);
-    await app.screenshot("shots/settings-4-cleared.png");
+    await app.screenshot("shots/settings-6-cleared.png");
   } finally {
     // Put the daemon back the way it was: clear means the PATH search, and a
     // named program is typed and saved.

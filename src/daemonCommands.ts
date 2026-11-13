@@ -377,7 +377,7 @@ export class DaemonCommands {
   /** Which Pi the daemon would start for a new thread.
    *
    * Read rather than remembered: the setting is the daemon's, and the answer also
-   * says what it would actually exec and why, if nothing, so the settings panel
+   * says what it would actually exec and why, if nothing, so the settings dialog
    * shows one truth instead of the path this window happens to have. */
   piProgram(): Promise<PiProgram> {
     return this.call("environment.piProgram", {}, (value) => checkPiProgram(value, "answer"));
