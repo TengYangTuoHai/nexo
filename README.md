@@ -41,6 +41,12 @@ actual app with isolated state and a fake Pi.
 It launches the extracted app through macOS LaunchServices and also checks recovery
 when a readable helper has lost its execute permission during transfer.
 
+`make install` is the same release for this machine: it packages, quits the
+installed app, stops the daemon, and replaces `/Applications/Nexo.app` with the new
+bundle. Stopping the daemon is what makes the next launch run the daemon from the
+new bundle, so a turn that is running ends with the install. A development
+instance started elsewhere is left alone.
+
 Transfer the ZIP for the destination Mac's architecture, extract it, and copy the
 **whole `Nexo.app`** into Applications. Install and authenticate Pi on that Mac as
 described above; its path can be configured in Nexo's settings once the Nexo
