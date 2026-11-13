@@ -23,14 +23,62 @@ nsh run
 
 If `pi` is not on the app's `PATH`, set `PI_BINARY` to the full executable path before launching `nsh run`.
 
-## Build a macOS release
+## Build macOS and Linux releases
 
-Use the project's release entry point:
+On macOS, build and verify each architecture separately:
 
 ```sh
-make package
-make verify-release
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+scripts/package-macos.sh --arch arm64
+python3 scripts/test-release-macos.py dist/Nexo-macos-arm64.zip
+scripts/package-macos.sh --arch x86_64
+python3 scripts/test-release-macos.py dist/Nexo-macos-x86_64.zip
 ```
+
+The target's daemon must be executable on the build machine for the smoke test:
+Apple Silicon Macs need Rosetta for x86_64. `make package` still builds the host
+architecture, and `make verify-release` verifies that host's ZIP.
+
+On a machine with Docker and Linux arm64/amd64 execution support (on macOS, a
+Linux VM such as Colima supplies it), build each Linux release with:
+
+```sh
+scripts/package-linux-container.sh arm64
+scripts/package-linux-container.sh x86_64
+```
+
+The container builds with Ubuntu 24.04, Rust, NSH 0.5.0, GTK 4, GStreamer and
+WebKitGTK, checks the ELF architecture, exercises the daemon, and launches the
+extracted app under Xvfb using isolated state. On Apple Silicon, start Colima with
+`colima start --cpu 4 --memory 6 --disk 20 --vm-type vz --vz-rosetta` for the x86_64 build. Emulated builds can
+take considerably longer. Linux packages built by this container need glibc 2.39
+or newer, GTK 4.14 or newer, GStreamer and WebKitGTK 6 on the destination machine.
+Set `DOCKER_CONTEXT=colima` for these commands if Colima is not the active Docker
+context. A Linux machine
+with the same build dependencies can run `scripts/package-linux.sh` directly.
+
+Each build produces a complete application archive, a separate
+`nexo-daemon-<platform>-<architecture>.tar.gz`, and SHA-256 files in `dist/`.
+The daemon archive extracts to an executable named `nexo-daemon` suitable for
+`~/.nexo/bin/` or a directory on `PATH`. It is also included in every application
+archive. `dist/Nexo.app` is the last macOS bundle built; use the architecture-named
+ZIPs for distribution. The app and standalone daemon packages come from the same
+build; keep matching versions together.
+
+After committing and pushing the sources used for the builds, create separate
+GitHub Release drafts for the application and daemon, using distinct tags:
+
+```sh
+gh release create v1.0.0 dist/Nexo-macos-* dist/Nexo-linux-* \
+  --target main --title 'Nexo v1.0.0' --notes 'macOS and Linux application packages.' --draft
+gh release create daemon-v0.1.0 dist/nexo-daemon-* \
+  --target main --title 'Nexo daemon v0.1.0' --notes 'Standalone macOS and Linux daemon packages.' --draft
+```
+
+Adjust both tags and titles to the versions being released. Verify the target
+commit, release notes, four platform archives and their checksums in each draft
+before publishing. The app version is in `nsh.json`; the daemon version is in
+`crates/nexo-daemon/Cargo.toml`.
 
 `make package` builds the matching daemon, packages the GUI, installs the daemon at
 `Nexo.app/Contents/Resources/nexo-daemon`, checks CPU architectures, signs both, and

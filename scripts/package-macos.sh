@@ -18,12 +18,14 @@ APP="Nexo"
 ENTRY="."
 OUT="dist"
 HELPER=""
+ARCH="$(uname -m)"
 
 usage() {
   cat <<'TEXT'
-Usage: scripts/package-macos.sh [-o OUT] [--helper PATH]
+Usage: scripts/package-macos.sh [-o OUT] [--arch arm64|x86_64] [--helper PATH]
 
-  -o, --out OUT       Output directory for the .app and release ZIP (default: dist)
+  -o, --out OUT       Output directory for the .app and release archives (default: dist)
+      --arch ARCH     Target architecture (default: this Mac's architecture)
       --helper PATH   Package this daemon binary instead of building one
   -h, --help          Print this message
 
@@ -37,6 +39,7 @@ TEXT
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -o|--out) OUT="$2"; shift 2 ;;
+    --arch) ARCH="$2"; shift 2 ;;
     --helper) HELPER="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage >&2; exit 64 ;;
@@ -49,6 +52,12 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "this script packages a macOS .app; run it on macOS" >&2
   exit 1
 fi
+
+case "$ARCH" in
+  arm64) RUST_TARGET="aarch64-apple-darwin" ;;
+  x86_64) RUST_TARGET="x86_64-apple-darwin" ;;
+  *) echo "unsupported macOS architecture: $ARCH" >&2; exit 64 ;;
+esac
 
 if [[ -n "$HELPER" && ! -x "$HELPER" ]]; then
   echo "--helper points at a file that is not executable: $HELPER" >&2
@@ -88,12 +97,12 @@ done
 
 if [[ -z "$HELPER" ]]; then
   step "Building nexo-daemon (release)"
-  cargo build --release -q -p nexo-daemon
-  HELPER="target/release/nexo-daemon"
+  cargo build --release --locked -q -p nexo-daemon --target "$RUST_TARGET"
+  HELPER="target/$RUST_TARGET/release/nexo-daemon"
 fi
 
 step "Packaging $APP"
-nsh package --target macos "$ENTRY" -o "$STAGING/out"
+nsh package --target macos --arch "$ARCH" "$ENTRY" -o "$STAGING/out"
 
 BUNDLE="$STAGING/out/$APP.app"
 if [[ ! -d "$BUNDLE" ]]; then
@@ -111,8 +120,8 @@ chmod 755 "$BUNDLE/Contents/Resources/nexo-daemon"
 # clearly than saying it here.
 host_arch=$(lipo -archs "$BUNDLE/Contents/MacOS/$APP")
 helper_arch=$(lipo -archs "$BUNDLE/Contents/Resources/nexo-daemon")
-if [[ "$host_arch" != "$helper_arch" ]]; then
-  echo "helper is $helper_arch but the app is $host_arch" >&2
+if [[ "$host_arch" != "$ARCH" || "$helper_arch" != "$ARCH" ]]; then
+  echo "requested $ARCH, but app is $host_arch and helper is $helper_arch" >&2
   exit 1
 fi
 echo "  $helper_arch helper at Contents/Resources/nexo-daemon"
@@ -221,6 +230,12 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
         sys.exit(f"release archive has a damaged entry: {damaged}")
 PY
 
+step "Archiving the standalone daemon"
+DAEMON_ARCHIVE_NAME="nexo-daemon-macos-$ARCH.tar.gz"
+mkdir "$STAGING/daemon"
+cp "$BUNDLE/Contents/Resources/nexo-daemon" "$STAGING/daemon/nexo-daemon"
+tar -czf "$STAGING/$DAEMON_ARCHIVE_NAME" -C "$STAGING/daemon" nexo-daemon
+
 FINAL_BUNDLE="$OUT/$APP.app"
 if [[ -e "$FINAL_BUNDLE" ]]; then
   mv "$FINAL_BUNDLE" "$STAGING/previous.app"
@@ -232,11 +247,13 @@ if ! mv "$BUNDLE" "$FINAL_BUNDLE"; then
   exit 1
 fi
 mv "$ARCHIVE" "$OUT/$ARCHIVE_NAME"
+mv "$STAGING/$DAEMON_ARCHIVE_NAME" "$OUT/$DAEMON_ARCHIVE_NAME"
 (
   cd "$OUT"
   shasum -a 256 "$ARCHIVE_NAME" > "$ARCHIVE_NAME.sha256"
+  shasum -a 256 "$DAEMON_ARCHIVE_NAME" > "$DAEMON_ARCHIVE_NAME.sha256"
 )
 BUNDLE="$FINAL_BUNDLE"
 step "Packaged $BUNDLE"
 codesign -dvv "$BUNDLE" 2>&1 | grep -E '^(Identifier|Format|Signature|Sealed Resources version)' | sed 's/^/  /'
-printf '  Transfer %s (and its .sha256 file) to the other Mac.\n' "$OUT/$ARCHIVE_NAME"
+printf '  Transfer %s and %s (and their .sha256 files).\n' "$OUT/$ARCHIVE_NAME" "$OUT/$DAEMON_ARCHIVE_NAME"
