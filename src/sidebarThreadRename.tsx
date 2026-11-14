@@ -2,7 +2,7 @@
 import { cleanup, effect, keymap } from "nsh";
 import type { InputRef } from "nsh";
 import { Input } from "nsh/base";
-import { t } from "./theme";
+import { palette } from "./theme";
 
 export function SidebarThreadRename(props: {
   value: () => string;
@@ -37,7 +37,7 @@ export function SidebarThreadRename(props: {
       onBlur={commit}
       submitBehavior="submit"
       autoFocus
-      style={{ height: 22, color: t.foreground, fontSize: 14, backgroundColor: t.card, borderWidth: 1, borderColor: t.primary, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 2 }}
+      style={{ height: 22, color: palette.foreground, fontSize: 14, backgroundColor: palette.card, borderWidth: 1, borderColor: palette.primary, borderRadius: 4, paddingHorizontal: 4, paddingVertical: 2 }}
     />
   );
 }

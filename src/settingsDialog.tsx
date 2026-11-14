@@ -24,7 +24,7 @@
 import { appInfo, effect, Image, Scroll, signal, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX } from "nsh";
 import { Dialog, Input } from "nsh/base";
-import { THEME_APPEARANCES, setThemeAppearance, t, themeAppearance, withAlpha } from "./theme";
+import { THEME_APPEARANCES, setThemeAppearance, palette, themeAppearance, withAlpha } from "./theme";
 import infoIcon from "../assets/icons/info.svg";
 import monitorIcon from "../assets/icons/monitor.svg";
 import serverIcon from "../assets/icons/server.svg";
@@ -214,9 +214,9 @@ export function SettingsDialog(props: SettingsDialogProps) {
     return `Connecting to ${environmentName()}. Its projects and Pi settings load once it answers.`;
   };
   const statusColor = (session: EnvironmentSession) =>
-    session.status === "live" ? t.updateForeground : session.status === "down" ? t.errorForeground : t.mutedForeground;
+    session.status === "live" ? palette.updateForeground : session.status === "down" ? palette.errorForeground : palette.mutedForeground;
   const statusDot = (session: EnvironmentSession) =>
-    session.status === "live" ? t.update : session.status === "down" ? t.error : t.secondaryLabel;
+    session.status === "live" ? palette.update : session.status === "down" ? palette.error : palette.secondaryLabel;
 
   return (
     <Dialog
@@ -230,7 +230,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
         if (!event.open) props.onClose();
       }}
       backdropTestID="settings-backdrop"
-      backdropStyle={{ backgroundColor: t.scrim }}
+      backdropStyle={{ backgroundColor: palette.scrim }}
       style={{
         position: "absolute",
         top: Math.max(32, Math.round((windowSize().height - Math.min(DIALOG_HEIGHT, windowSize().height - 96)) / 2)),
@@ -241,8 +241,8 @@ export function SettingsDialog(props: SettingsDialogProps) {
         maxHeight: "88%",
         borderRadius: DIALOG_RADIUS,
         borderWidth: 1,
-        borderColor: t.border,
-        backgroundColor: t.popover,
+        borderColor: palette.border,
+        backgroundColor: palette.popover,
         overflow: "hidden",
       }}
     >
@@ -255,9 +255,9 @@ export function SettingsDialog(props: SettingsDialogProps) {
             paddingHorizontal: 10,
             paddingTop: 12,
             gap: 2,
-            backgroundColor: t.sidebar,
+            backgroundColor: palette.sidebar,
             borderRightWidth: 1,
-            borderRightColor: t.border,
+            borderRightColor: palette.border,
           }}
         >
           <Each of={SECTIONS} key={(item) => item.id}>
@@ -276,9 +276,9 @@ export function SettingsDialog(props: SettingsDialogProps) {
                     gap: 10,
                     paddingHorizontal: 10,
                     borderRadius: 8,
-                    backgroundColor: section() === entry.id ? t.accent : "transparent",
+                    backgroundColor: section() === entry.id ? palette.accent : "transparent",
                   }}
-                  hoverStyle={{ backgroundColor: section() === entry.id ? t.accent : t.accent }}
+                  hoverStyle={{ backgroundColor: section() === entry.id ? palette.accent : palette.accent }}
                 >
                   <Image
                     src={entry.icon}
@@ -286,12 +286,12 @@ export function SettingsDialog(props: SettingsDialogProps) {
                       width: 16,
                       height: 16,
                       flexShrink: 0,
-                      tintColor: section() === entry.id ? t.foreground : t.mutedForeground,
+                      tintColor: section() === entry.id ? palette.foreground : palette.mutedForeground,
                     }}
                   />
                   <Text
                     style={{
-                      color: section() === entry.id ? t.foreground : t.mutedForeground,
+                      color: section() === entry.id ? palette.foreground : palette.mutedForeground,
                       fontSize: 13,
                       fontWeight: section() === entry.id ? "500" : "400",
                     }}
@@ -316,12 +316,12 @@ export function SettingsDialog(props: SettingsDialogProps) {
               paddingLeft: 20,
               paddingRight: 12,
               borderBottomWidth: 1,
-              borderBottomColor: t.border,
+              borderBottomColor: palette.border,
             }}
           >
-            <Text style={{ color: t.secondaryLabel, fontSize: 13 }}>Settings</Text>
-            <Text style={{ color: t.secondaryLabel, fontSize: 13 }}>/</Text>
-            <Text testID="settings-section-title" style={{ color: t.foreground, fontSize: 13, fontWeight: "500" }}>
+            <Text style={{ color: palette.secondaryLabel, fontSize: 13 }}>Settings</Text>
+            <Text style={{ color: palette.secondaryLabel, fontSize: 13 }}>/</Text>
+            <Text testID="settings-section-title" style={{ color: palette.foreground, fontSize: 13, fontWeight: "500" }}>
               {sectionLabel()}
             </Text>
             <View style={{ flex: 1 }} />
@@ -331,9 +331,9 @@ export function SettingsDialog(props: SettingsDialogProps) {
               tooltip="Close"
               accessibilityLabel="Close settings"
               style={{ width: 28, height: 28, borderRadius: 8, alignItems: "center", justifyContent: "center" }}
-              hoverStyle={{ backgroundColor: t.accent }}
+              hoverStyle={{ backgroundColor: palette.accent }}
             >
-              <Image src={xIcon} style={{ width: 15, height: 15, tintColor: t.mutedForeground }} />
+              <Image src={xIcon} style={{ width: 15, height: 15, tintColor: palette.mutedForeground }} />
             </View>
           </View>
 
@@ -357,18 +357,18 @@ export function SettingsDialog(props: SettingsDialogProps) {
                           <View
                             testID={`settings-environment-chip-${session.id}`}
                             onPress={() => noteSettingsEnvironment(session.id)}
-                            hoverStyle={{ backgroundColor: chosen ? t.accent : t.accent }}
+                            hoverStyle={{ backgroundColor: chosen ? palette.accent : palette.accent }}
                             style={{
                               height: 26,
                               paddingHorizontal: 10,
                               borderRadius: 7,
                               justifyContent: "center",
                               borderWidth: 1,
-                              borderColor: chosen ? t.border : t.border,
-                              backgroundColor: chosen ? t.accent : "transparent",
+                              borderColor: chosen ? palette.border : palette.border,
+                              backgroundColor: chosen ? palette.accent : "transparent",
                             }}
                           >
-                            <Text style={{ color: chosen ? t.foreground : t.mutedForeground, fontSize: 12 }}>
+                            <Text style={{ color: chosen ? palette.foreground : palette.mutedForeground, fontSize: 12 }}>
                               {session.id === LOCAL_ENVIRONMENT ? "This Mac" : session.label}
                             </Text>
                           </View>
@@ -390,8 +390,8 @@ export function SettingsDialog(props: SettingsDialogProps) {
                         paddingHorizontal: 10,
                         borderRadius: 8,
                         borderWidth: 1,
-                        borderColor: t.border,
-                        backgroundColor: t.muted,
+                        borderColor: palette.border,
+                        backgroundColor: palette.muted,
                         opacity: ready() ? 1 : 0.5,
                       }}
                     >
@@ -400,19 +400,19 @@ export function SettingsDialog(props: SettingsDialogProps) {
                         value={draft()}
                         placeholder="/path/to/pi"
                         disabled={!ready()}
-                        style={{ flex: 1, minWidth: 0, color: t.foreground, fontSize: 13 }}
+                        style={{ flex: 1, minWidth: 0, color: palette.foreground, fontSize: 13 }}
                         onChange={(event) => notePiDraft(event.value)}
                       />
                     </View>
 
                     <If when={refusal() !== null}>
-                      <Text testID="settings-error" style={{ color: t.errorForeground, fontSize: 12, lineHeight: 17 }}>
+                      <Text testID="settings-error" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 17 }}>
                         {refusal() ?? ""}
                       </Text>
                     </If>
 
                     <If when={!ready()}>
-                      <Text testID="settings-unavailable" style={{ color: t.mutedForeground, fontSize: 12, lineHeight: 17 }}>
+                      <Text testID="settings-unavailable" style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17 }}>
                         Reconnect from Environments to change this setting.
                       </Text>
                     </If>
@@ -451,7 +451,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                 <SettingsRow title="PATH from" control={<SettingsValue value={pathFrom()} muted />} />
                 <If when={problem() !== null}>
                   <SettingsRow title="Problem">
-                    <Text testID="settings-problem" style={{ color: t.errorForeground, fontSize: 12, lineHeight: 17 }}>
+                    <Text testID="settings-problem" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 17 }}>
                       {problem() ?? ""}
                     </Text>
                   </SettingsRow>
@@ -479,7 +479,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                             accessibilityLabel={option.label}
                             accessibilityState={{ selected: chosen() }}
                             onPress={() => setThemeAppearance(option.id)}
-                            hoverStyle={{ backgroundColor: t.accent }}
+                            hoverStyle={{ backgroundColor: palette.accent }}
                             style={{
                               height: 26,
                               paddingHorizontal: 10,
@@ -489,14 +489,14 @@ export function SettingsDialog(props: SettingsDialogProps) {
                               /* T3 Code's picked tile: `border-transparent bg-accent/30
                                * ring-2 ring-inset ring-ring`, so the accent ring is what
                                * marks the pick. */
-                              borderColor: chosen() ? "transparent" : t.border,
-                              backgroundColor: chosen() ? withAlpha(t.accent, 0.3) : "transparent",
+                              borderColor: chosen() ? "transparent" : palette.border,
+                              backgroundColor: chosen() ? withAlpha(palette.accent, 0.3) : "transparent",
                               boxShadow: chosen()
-                                ? [{ x: 0, y: 0, blur: 0, spread: 1, color: t.ring, inset: true }]
+                                ? [{ x: 0, y: 0, blur: 0, spread: 1, color: palette.ring, inset: true }]
                                 : undefined,
                             }}
                           >
-                            <Text style={{ color: chosen() ? t.foreground : t.mutedForeground, fontSize: 12 }}>
+                            <Text style={{ color: chosen() ? palette.foreground : palette.mutedForeground, fontSize: 12 }}>
                               {option.label}
                             </Text>
                           </View>
@@ -561,7 +561,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                 </Each>
                 <If when={startupText() !== ""}>
                   <SettingsRow title="Problem">
-                    <Text testID="settings-environment-problem" style={{ color: t.errorForeground, fontSize: 12, lineHeight: 17 }}>
+                    <Text testID="settings-environment-problem" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 17 }}>
                       {startupText()}
                     </Text>
                   </SettingsRow>
@@ -589,7 +589,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                 >
                   <View style={{ gap: 2, paddingTop: 4 }}>
                     <If when={sshHosts().length === 0}>
-                      <Text style={{ color: t.mutedForeground, fontSize: 12, lineHeight: 17, paddingHorizontal: 8, paddingVertical: 6 }}>
+                      <Text style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17, paddingHorizontal: 8, paddingVertical: 6 }}>
                         Your ssh config lists no hosts.
                       </Text>
                     </If>
@@ -601,7 +601,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                           <View
                             testID={`settings-ssh-${host.alias}`}
                             onPress={added ? undefined : () => addEnvironment(host.alias)}
-                            hoverStyle={added ? undefined : { backgroundColor: t.accent }}
+                            hoverStyle={added ? undefined : { backgroundColor: palette.accent }}
                             style={{
                               height: 32,
                               flexDirection: "row",
@@ -612,10 +612,10 @@ export function SettingsDialog(props: SettingsDialogProps) {
                               opacity: added ? 0.55 : 1,
                             }}
                           >
-                            <Image src={serverIcon} style={{ width: 14, height: 14, flexShrink: 0, tintColor: t.mutedForeground }} />
-                            <Text style={{ color: t.foreground, fontSize: 13 }}>{host.alias}</Text>
-                            <Text style={{ color: t.mutedForeground, fontSize: 12, flex: 1, minWidth: 0 }}>{hostDetail(host)}</Text>
-                            <Text style={{ color: t.secondaryLabel, fontSize: 12 }}>
+                            <Image src={serverIcon} style={{ width: 14, height: 14, flexShrink: 0, tintColor: palette.mutedForeground }} />
+                            <Text style={{ color: palette.foreground, fontSize: 13 }}>{host.alias}</Text>
+                            <Text style={{ color: palette.mutedForeground, fontSize: 12, flex: 1, minWidth: 0 }}>{hostDetail(host)}</Text>
+                            <Text style={{ color: palette.secondaryLabel, fontSize: 12 }}>
                               {environmentBusy() === host.alias ? "Adding…" : added ? "Added" : "Add"}
                             </Text>
                           </View>
@@ -637,20 +637,20 @@ export function SettingsDialog(props: SettingsDialogProps) {
                         paddingHorizontal: 10,
                         borderRadius: 8,
                         borderWidth: 1,
-                        borderColor: t.border,
-                        backgroundColor: t.muted,
+                        borderColor: palette.border,
+                        backgroundColor: palette.muted,
                       }}
                     >
                       <Input
                         testID="environment-target-input"
                         value={environmentDraft()}
                         placeholder="user@host"
-                        style={{ flex: 1, minWidth: 0, color: t.foreground, fontSize: 13 }}
+                        style={{ flex: 1, minWidth: 0, color: palette.foreground, fontSize: 13 }}
                         onChange={(event) => noteEnvironmentDraft(event.value)}
                       />
                     </View>
                     <If when={environmentError() !== null}>
-                      <Text testID="settings-environment-error" style={{ color: t.errorForeground, fontSize: 12, lineHeight: 17 }}>
+                      <Text testID="settings-environment-error" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 17 }}>
                         {environmentError() ?? ""}
                       </Text>
                     </If>
@@ -718,15 +718,15 @@ function ConnectionStatus(props: { testID: string; label: string; color: string;
 function SettingsSection(props: { testID?: string; title: string; children: JSX.Element }) {
   return (
     <View testID={props.testID} style={{ gap: 10 }}>
-      <Text style={{ color: t.foreground, fontSize: 14, fontWeight: "600", paddingHorizontal: 2 }}>
+      <Text style={{ color: palette.foreground, fontSize: 14, fontWeight: "600", paddingHorizontal: 2 }}>
         {props.title}
       </Text>
       <View
         style={{
           borderRadius: GROUP_RADIUS,
           borderWidth: 1,
-          borderColor: t.border,
-          backgroundColor: t.card,
+          borderColor: palette.border,
+          backgroundColor: palette.card,
           overflow: "hidden",
         }}
       >
@@ -752,14 +752,14 @@ function SettingsRow(props: {
         paddingVertical: 14,
         gap: 8,
         borderTopWidth: props.first === true ? 0 : 1,
-        borderTopColor: t.border,
+        borderTopColor: palette.border,
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 16 }}>
         <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-          <Text style={{ color: t.foreground, fontSize: 13, fontWeight: "500" }}>{props.title}</Text>
+          <Text style={{ color: palette.foreground, fontSize: 13, fontWeight: "500" }}>{props.title}</Text>
           <If when={props.description !== undefined}>
-            <Text style={{ color: t.mutedForeground, fontSize: 12, lineHeight: 17 }}>
+            <Text style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17 }}>
               {props.description ?? ""}
             </Text>
           </If>
@@ -782,7 +782,7 @@ function SettingsValue(props: { testID?: string; value: string; muted?: boolean 
     <Text
       testID={props.testID}
       style={{
-        color: props.muted === true ? t.mutedForeground : t.foreground,
+        color: props.muted === true ? palette.mutedForeground : palette.foreground,
         fontSize: 12,
         lineHeight: 17,
         textAlign: "right",
@@ -810,7 +810,7 @@ function SettingsButton(props: {
       onPress={props.enabled ? props.onPress : undefined}
       disabled={!props.enabled}
       accessibilityLabel={props.label}
-      hoverStyle={props.enabled ? { backgroundColor: primary ? withAlpha(t.primary, 0.9) : t.accent } : undefined}
+      hoverStyle={props.enabled ? { backgroundColor: primary ? withAlpha(palette.primary, 0.9) : palette.accent } : undefined}
       style={{
         height: 28,
         paddingHorizontal: 12,
@@ -818,12 +818,12 @@ function SettingsButton(props: {
         alignItems: "center",
         justifyContent: "center",
         borderWidth: 1,
-        borderColor: primary ? t.primary : t.border,
-        backgroundColor: primary ? t.primary : "transparent",
+        borderColor: primary ? palette.primary : palette.border,
+        backgroundColor: primary ? palette.primary : "transparent",
         opacity: props.enabled ? 1 : 0.45,
       }}
     >
-      <Text style={{ color: primary ? t.primaryForeground : t.foreground, fontSize: 13 }}>{props.label}</Text>
+      <Text style={{ color: primary ? palette.primaryForeground : palette.foreground, fontSize: 13 }}>{props.label}</Text>
     </View>
   );
 }

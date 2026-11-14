@@ -17,7 +17,7 @@
 
 import { Image, Overlay, Text, View, computed, effect, keymap, signal } from "nsh";
 import type { ImageAsset, ViewRef } from "nsh";
-import { t, withAlpha } from "./theme";
+import { palette, withAlpha } from "./theme";
 
 import lockIcon from "../assets/icons/lock.svg";
 import penLineIcon from "../assets/icons/pen-line.svg";
@@ -88,8 +88,8 @@ const WIDTH = 288;
 const RADIUS = 10;
 /** T3 Code's segmented control: `bg-input/40` behind the segments, `bg-input/72`
  * on the checked one. */
-const TRACK = () => withAlpha(t.input, 0.4);
-const CHECKED = () => withAlpha(t.input, 0.72);
+const TRACK = () => withAlpha(palette.input, 0.4);
+const CHECKED = () => withAlpha(palette.input, 0.72);
 
 /** The selector, placed against the control that opened it. `onClose` is the
  * caller's way back to its closed state; the pick closes first, then writes. */
@@ -112,8 +112,8 @@ export function PermissionsPopover(props: {
         maxWidth: "100%",
         borderRadius: RADIUS,
         borderWidth: 1,
-        borderColor: t.border,
-        backgroundColor: t.popover,
+        borderColor: palette.border,
+        backgroundColor: palette.popover,
         overflow: "hidden",
       }}
     >
@@ -156,7 +156,7 @@ function PermissionsSection(props: { onPick: (mode: PermissionMode) => void }) {
 
   return (
     <View style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 6 }}>
-      <Text style={{ color: t.mutedForeground, fontSize: 12, fontWeight: "500" }}>Permissions</Text>
+      <Text style={{ color: palette.mutedForeground, fontSize: 12, fontWeight: "500" }}>Permissions</Text>
       <View
         style={{
           height: 28,
@@ -185,7 +185,7 @@ function PermissionsSection(props: { onPick: (mode: PermissionMode) => void }) {
                   alignItems: "center",
                   justifyContent: "center",
                   borderRadius: 6,
-                  backgroundColor: checked() ? CHECKED() : hot() ? t.accent : "transparent",
+                  backgroundColor: checked() ? CHECKED() : hot() ? palette.accent : "transparent",
                 }}
               >
                 <Image
@@ -193,7 +193,7 @@ function PermissionsSection(props: { onPick: (mode: PermissionMode) => void }) {
                   style={{
                     width: 14,
                     height: 14,
-                    tintColor: checked() || hot() ? t.foreground : t.mutedForeground,
+                    tintColor: checked() || hot() ? palette.foreground : palette.mutedForeground,
                   }}
                 />
               </View>
@@ -207,7 +207,7 @@ function PermissionsSection(props: { onPick: (mode: PermissionMode) => void }) {
         <Text
           testID="permission-shown-label"
           style={{
-            color: preview() === null || preview() === permissionMode() ? t.foreground : t.mutedForeground,
+            color: preview() === null || preview() === permissionMode() ? palette.foreground : palette.mutedForeground,
             fontSize: 14,
           }}
         >
@@ -215,7 +215,7 @@ function PermissionsSection(props: { onPick: (mode: PermissionMode) => void }) {
         </Text>
         <Text
           testID="permission-shown-description"
-          style={{ color: t.mutedForeground, fontSize: 12, lineHeight: 16, minHeight: 32 }}
+          style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 16, minHeight: 32 }}
         >
           {shown().description}
         </Text>

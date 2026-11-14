@@ -4,7 +4,7 @@
 import { computed, effect, Image, keymap, Overlay, Scroll, signal, Text, View } from "nsh";
 import type { ViewRef } from "nsh";
 import { Input } from "nsh/base";
-import { t } from "./theme";
+import { palette } from "./theme";
 import type { ProjectGroup } from "./projectGrouping";
 import { LOCAL_ENVIRONMENT } from "./environments";
 import serverIcon from "../assets/icons/server.svg";
@@ -63,13 +63,13 @@ export function SidebarProjectPanel(props: {
       margin={12}
       onPressOutside={props.onClose}
       testID="sidebar-project-panel"
-      style={{ width: 330, maxWidth: "100%", borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.popover, overflow: "hidden" }}
+      style={{ width: 330, maxWidth: "100%", borderRadius: 12, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.popover, overflow: "hidden" }}
     >
       <View style={{ padding: 14, gap: 10 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <Text style={{ color: t.foreground, fontSize: 14, fontWeight: "600" }}>Filter by project</Text>
+          <Text style={{ color: palette.foreground, fontSize: 14, fontWeight: "600" }}>Filter by project</Text>
           <View testID="sidebar-panel-close" accessibilityLabel="Close project picker" onPress={props.onClose} style={{ paddingHorizontal: 6, paddingVertical: 3 }}>
-            <Text style={{ color: t.mutedForeground, fontSize: 15 }}>×</Text>
+            <Text style={{ color: palette.mutedForeground, fontSize: 15 }}>×</Text>
           </View>
         </View>
         <Input
@@ -82,7 +82,7 @@ export function SidebarProjectPanel(props: {
           onSubmit={() => pick(false)}
           submitBehavior="submit"
           placeholder="Search projects…"
-          style={{ height: 36, paddingHorizontal: 10, color: t.foreground, backgroundColor: t.muted, borderRadius: 6, fontSize: 13 }}
+          style={{ height: 36, paddingHorizontal: 10, color: palette.foreground, backgroundColor: palette.muted, borderRadius: 6, fontSize: 13 }}
         />
       </View>
       <Scroll style={{ maxHeight: 300 }}>
@@ -94,35 +94,35 @@ export function SidebarProjectPanel(props: {
               disabled={props.busy()}
               onMouseEnter={() => highlighted.set(index())}
               onPress={(event) => props.onSelect(row().id, event.modifiers.shift)}
-              hoverStyle={{ backgroundColor: t.accent }}
-              style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: highlighted() === index() ? t.accent : "transparent" }}
+              hoverStyle={{ backgroundColor: palette.accent }}
+              style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: highlighted() === index() ? palette.accent : "transparent" }}
             >
-              <Text style={{ width: 16, color: t.primary, fontSize: 14 }}>
+              <Text style={{ width: 16, color: palette.primary, fontSize: 14 }}>
                 {row().id === null ? (props.scope().length === 0 ? "✓" : "▱") : (props.scope().includes(row().id!) ? "✓" : "▱")}
               </Text>
               <View style={{ flex: 1, gap: 3 }}>
-                <Text style={{ color: t.foreground, fontSize: 13, numberOfLines: 1 }}>{row().label}</Text>
+                <Text style={{ color: palette.foreground, fontSize: 13, numberOfLines: 1 }}>{row().label}</Text>
                 <If when={row().path !== ""}>
-                  <Text tooltip={row().path} style={{ color: t.mutedForeground, fontSize: 11, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>{row().remoteLabels.length > 0 ? `${row().remoteLabels.join(", ")} · ${row().path}` : row().path}</Text>
+                  <Text tooltip={row().path} style={{ color: palette.mutedForeground, fontSize: 11, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>{row().remoteLabels.length > 0 ? `${row().remoteLabels.join(", ")} · ${row().path}` : row().path}</Text>
                 </If>
               </View>
               <If when={row().remoteLabels.length > 0}>
-                <Image src={serverIcon} accessibilityLabel={`On ${row().remoteLabels.join(", ")}`} tooltip={row().remoteLabels.join(", ")} style={{ width: 14, height: 14, tintColor: t.iconMuted }} />
+                <Image src={serverIcon} accessibilityLabel={`On ${row().remoteLabels.join(", ")}`} tooltip={row().remoteLabels.join(", ")} style={{ width: 14, height: 14, tintColor: palette.iconMuted }} />
               </If>
             </View>
           )}
         </Each>
         <If when={rows().length === 0}>
-          <Text style={{ color: t.mutedForeground, fontSize: 13, padding: 14 }}>No matching projects.</Text>
+          <Text style={{ color: palette.mutedForeground, fontSize: 13, padding: 14 }}>No matching projects.</Text>
         </If>
       </Scroll>
-      <View style={{ borderTopWidth: 1, borderTopColor: t.border, padding: 12, gap: 10 }}>
-        <Text style={{ color: t.mutedForeground, fontSize: 11 }}>Shift+click or Shift+Return to select multiple.</Text>
+      <View style={{ borderTopWidth: 1, borderTopColor: palette.border, padding: 12, gap: 10 }}>
+        <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>Shift+click or Shift+Return to select multiple.</Text>
         <View testID="sidebar-picker-add-project" onPress={props.onAddProject}>
-          <Text style={{ color: t.updateForeground, fontSize: 13 }}>＋ Add project…</Text>
+          <Text style={{ color: palette.updateForeground, fontSize: 13 }}>＋ Add project…</Text>
         </View>
         <If when={props.error() !== ""}>
-          <Text testID="sidebar-project-error" style={{ color: t.errorForeground, fontSize: 12, lineHeight: 18, numberOfLines: 5 }}>{props.error()}</Text>
+          <Text testID="sidebar-project-error" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 18, numberOfLines: 5 }}>{props.error()}</Text>
         </If>
       </View>
     </Overlay>

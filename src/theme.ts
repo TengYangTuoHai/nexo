@@ -11,7 +11,7 @@
  *
  * The palette below is read through getters rather than held as constants: a
  * `token()` read resolves the theme of the appearance shown, so a module-scope
- * constant would keep the palette it was created with. Reading `t.foreground`
+ * constant would keep the palette it was created with. Reading `palette.foreground`
  * inside a style expression is what makes light and dark reach the UI.
  */
 
@@ -74,7 +74,7 @@ export async function restoreThemeAppearance(): Promise<void> {
  * The palette, by T3 Code's role names. `nsh.json` holds the values; this is the
  * vocabulary the UI reads, one getter per role.
  */
-export const t = {
+export const palette = {
   get background() { return token("background"); },
   get foreground() { return token("foreground"); },
   get card() { return token("card"); },
