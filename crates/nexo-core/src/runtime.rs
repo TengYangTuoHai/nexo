@@ -125,6 +125,10 @@ pub trait Transport: Send + Sync {
     fn work_modes(&self) -> Vec<nexo_proto::entities::WorkModeOption> {
         Vec::new()
     }
+    /// The slash commands this agent advertises, in its own order.
+    fn commands(&self) -> Vec<crate::bridge::SlashCommand> {
+        Vec::new()
+    }
     fn close(&self);
     fn join(&self);
 }
@@ -156,6 +160,10 @@ impl Transport for Bridge {
 
     fn join(&self) {
         Bridge::join(self)
+    }
+
+    fn commands(&self) -> Vec<crate::bridge::SlashCommand> {
+        Bridge::commands(self)
     }
 }
 
@@ -249,6 +257,11 @@ impl RuntimeHandle {
     /// The work modes this runtime's agent offers, straight from the agent.
     pub fn work_modes(&self) -> Vec<nexo_proto::entities::WorkModeOption> {
         self.inner.transport.work_modes()
+    }
+
+    /// The slash commands this runtime's agent advertises.
+    pub fn commands(&self) -> Vec<crate::bridge::SlashCommand> {
+        self.inner.transport.commands()
     }
 
     /// Sends one record and waits for the answer. Holding the thread's dispatch

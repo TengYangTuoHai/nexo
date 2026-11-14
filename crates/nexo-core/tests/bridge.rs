@@ -299,6 +299,23 @@ fn collect(
 
 
 #[test]
+fn the_slash_commands_pi_pushes_are_kept() {
+    let scratch = Scratch::new("commands");
+    let (bridge, _records) = Bridge::start(&config(&scratch, fake_pi(&scratch)), 1).expect("start");
+    assert!(bridge.commands().is_empty(), "nothing pushed yet");
+
+    let _ = bridge.write(json!({ "type": "get_state", "mode": "commands" }));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while bridge.commands().is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let commands = bridge.commands();
+    assert_eq!(commands.len(), 2, "{commands:?}");
+    assert_eq!(commands[0].name, "compact");
+    assert_eq!(commands[0].description, "Compact history");
+}
+
+#[test]
 fn a_flood_that_fills_the_queue_still_reports_the_exit() {
     let scratch = Scratch::new("floodexit");
     let (bridge, records) = Bridge::start(&config(&scratch, fake_pi(&scratch)), 1).expect("start");

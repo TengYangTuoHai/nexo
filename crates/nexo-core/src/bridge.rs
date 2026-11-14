@@ -107,6 +107,17 @@ pub struct BridgeConfig {
     pub extra_env: Vec<(String, String)>,
 }
 
+/// One slash command an agent advertises, as a composer offers it.
+///
+/// Both agents answer with the same shape, and neither is asked for it: Pi pushes
+/// its list once its process is up, a harness host answers a call. The daemon keeps
+/// what the push said so the two read the same way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashCommand {
+    pub name: String,
+    pub description: String,
+}
+
 /// One record read from Pi, stamped with the position it holds in this process
 /// generation.
 #[derive(Debug, Clone, PartialEq)]
@@ -139,6 +150,9 @@ struct Inner {
     stopped: std::sync::atomic::AtomicBool,
     stderr_tail: Mutex<Vec<u8>>,
     readers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// The slash commands Pi last pushed. Pi says them once its process is up, so
+    /// this is the only place they are kept.
+    commands: Mutex<Vec<SlashCommand>>,
     next_request: std::sync::atomic::AtomicU64,
     /// The per-process sequence stamped on every record, shared by the reader and
     /// by records the daemon injects. Two counters would mint the same position
@@ -214,6 +228,7 @@ impl Bridge {
                 stopped: std::sync::atomic::AtomicBool::new(false),
                 stderr_tail: Mutex::new(Vec::new()),
                 readers: Mutex::new(Vec::new()),
+                commands: Mutex::new(Vec::new()),
                 next_request: std::sync::atomic::AtomicU64::new(1),
                 next_seq: std::sync::atomic::AtomicU64::new(0),
             }),
@@ -264,6 +279,12 @@ impl Bridge {
     /// Why the bridge stopped, if it did.
     pub fn closed_reason(&self) -> Option<String> {
         self.inner.closed.lock().expect("closed lock").clone()
+    }
+
+    /// The slash commands Pi pushed, in its own order.
+    #[must_use]
+    pub fn commands(&self) -> Vec<SlashCommand> {
+        self.inner.commands.lock().expect("commands lock").clone()
     }
 
     /// The last bytes Pi wrote to stderr, for a diagnostic that says more than
@@ -504,6 +525,7 @@ fn read_stdout(inner: Arc<Inner>, mut stdout: std::process::ChildStdout, epoch: 
 /// fold sees. Pi answers with `type: "response"` and everything it writes is a
 /// record, so both questions are answered from the same line.
 fn ingest(inner: &Arc<Inner>, epoch: &str, value: Value) {
+    remember_commands(inner, &value);
     if value.get("type").and_then(Value::as_str) == Some("response")
         && let Some(id) = value.get("id").and_then(Value::as_str)
         && let Some(sender) = inner.waiting.lock().expect("waiting lock").remove(id)
@@ -511,6 +533,35 @@ fn ingest(inner: &Arc<Inner>, epoch: &str, value: Value) {
         let _ = sender.send(value.clone());
     }
     deliver(inner, stamp(inner, epoch, value));
+}
+
+/// Keeps the slash commands Pi pushed.
+///
+/// Pi announces them with a record of its own (`available_commands_update`) rather
+/// than answering for them, and the projection ignores that record — it is a
+/// composer affordance, not a transcript row — so the list is kept here.
+fn remember_commands(inner: &Inner, value: &Value) {
+    if value.get("type").and_then(Value::as_str) != Some("available_commands_update") {
+        return;
+    }
+    let Some(rows) = value.get("commands").and_then(Value::as_array) else {
+        return;
+    };
+    let commands: Vec<SlashCommand> = rows
+        .iter()
+        .filter_map(|row| {
+            let name = row.get("name").and_then(Value::as_str)?;
+            Some(SlashCommand {
+                name: name.to_owned(),
+                description: row
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            })
+        })
+        .collect();
+    *inner.commands.lock().expect("commands lock") = commands;
 }
 
 /// Stamps one record with the position it holds in this process generation.

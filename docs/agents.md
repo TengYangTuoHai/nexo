@@ -113,8 +113,9 @@ whatever the profile adds — is a command, not prose: it runs through
 output becomes a row. A line that merely starts with a slash (`/tmp/x is broken`)
 is still a message.
 
-The composer's `/` list is the same catalog (`pi.availableCommands`), opened by
-typing `/` in the draft. Return completes the word while it is still one word; the
+The composer's `/` list is that catalog (`pi.availableCommands`), opened by typing
+`/` in the draft. Pi pushes its list once its process is up and the daemon keeps it;
+a harness host is asked for its own. Return completes the word while it is still one word; the
 next Return sends the line. Escape closes the list and keeps the draft.
 
 A mode the agent changed on its own reaches the row too: the `permissions`
@@ -137,10 +138,10 @@ no usage row, which is a different claim from having spent nothing.
 
 - **Background jobs** (`job/list`, `job/follow`, `job/kill`) are in the protocol
   this route already speaks, and are not projected yet.
-- **Pi's command catalog.** A harness thread's composer offers `/` with the host's
-  own list (`commands/list`). Pi pushes its list as an `available_commands_update`
-  record at startup, and that record is not projected yet, so a Pi thread's `/` list
-  stays empty.
+- **A command list before anything runs.** Both agents answer — Pi from the
+  `available_commands_update` it pushes once its process is up, a harness host from
+  its own `commands/list` — but a thread with no live process offers none, because a
+  query must not start one.
 - **Importing sessions** the harness already has (`session/list`, `session/fork`),
   and **the harness credential store** (`credentials/set`): the daemon does not use
   it, so a route with no credential fails the turn with the harness's own message.

@@ -267,20 +267,6 @@ impl DshSession {
                 "success": true,
                 "data": { "levels": self.state.lock().expect("session state").efforts() },
             })),
-            // The composer's `/` list, in the shape Pi's own answer has.
-            "get_available_commands" => {
-                let commands: Vec<Value> = self
-                    .state
-                    .lock()
-                    .expect("session state")
-                    .commands
-                    .iter()
-                    .map(|command| {
-                        json!({ "name": command.name, "description": command.description })
-                    })
-                    .collect();
-                Ok(json!({ "success": true, "data": { "commands": commands } }))
-            }
             "available_work_modes" => Ok(json!({
                 "success": true,
                 "data": { "modes": self.state.lock().expect("session state").presets.clone() },
@@ -661,6 +647,20 @@ impl Transport for DshSession {
     }
 
     fn join(&self) {}
+
+    /// The host's slash commands, in the order its catalog lists them.
+    fn commands(&self) -> Vec<crate::bridge::SlashCommand> {
+        self.state
+            .lock()
+            .expect("session state")
+            .commands
+            .iter()
+            .map(|command| crate::bridge::SlashCommand {
+                name: command.name.clone(),
+                description: command.description.clone(),
+            })
+            .collect()
+    }
 
     /// The presets this host offers. The daemon answers the picker from here, so a
     /// mode the host defines shows up without a build of this app knowing its name.

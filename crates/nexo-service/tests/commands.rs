@@ -581,6 +581,40 @@ fn accepting_edits_alone_is_refused_for_a_harness_thread_and_allowed_for_pi() {
 }
 
 #[test]
+fn a_command_list_does_not_start_a_process() {
+    let harness = Harness::new("commands-idle");
+    let created = harness.request(
+        "cmd-create",
+        Method::ThreadsCreate,
+        json!({ "title": "No process yet" }),
+    );
+    let thread_id = created.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+    let answer = harness.request(
+        "cmd-commands",
+        Method::PiAvailableCommands,
+        json!({ "threadId": thread_id }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    // Nothing is running, so the agent has said nothing — and a query is not a
+    // reason to start a process.
+    assert_eq!(
+        answer.data.expect("data")["data"]["commands"],
+        json!([]),
+        "an idle thread offers no commands"
+    );
+
+    let missing = harness.request(
+        "cmd-commands-missing",
+        Method::PiAvailableCommands,
+        json!({ "threadId": "t-nope" }),
+    );
+    assert!(!missing.ok, "{missing:?}");
+}
+
+#[test]
 fn a_work_mode_this_daemon_does_not_have_is_refused() {
     let harness = Harness::new("workmode-unknown");
     let created = harness.request(

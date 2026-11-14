@@ -1186,18 +1186,24 @@ impl Service {
             }
             Method::PiAvailableCommands => {
                 let thread_id = thread_of(&request.payload)?;
-                let shell = self
-                    .store
+                self.store
                     .thread(&thread_id)?
                     .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
-                /* An agent that advertises commands answers for itself. Pi pushes
-                 * its list as a record at startup, and that record is not projected
-                 * yet, so a Pi thread answers with none rather than with a guess. */
-                if shell.agent == AgentKind::Pi {
-                    return Ok(json!({ "threadId": thread_id, "data": { "commands": [] } }));
-                }
-                let answer = self.ask_pi(&thread_id, json!({ "type": "get_available_commands" }))?;
-                Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
+                /* Both agents answer for themselves, from their own transport: Pi
+                 * pushes its list once its process is up, a harness host names its
+                 * own. A thread with no process yet has nothing to offer, and
+                 * starting one to list commands is not what a composer asks for. */
+                let commands = match self.live_runtime(&thread_id) {
+                    Some(handle) => handle
+                        .commands()
+                        .into_iter()
+                        .map(|command| {
+                            json!({ "name": command.name, "description": command.description })
+                        })
+                        .collect::<Vec<Value>>(),
+                    None => Vec::new(),
+                };
+                Ok(json!({ "threadId": thread_id, "data": { "commands": commands } }))
             }
             Method::PiAvailableWorkModes => {
                 let thread_id = thread_of(&request.payload)?;
