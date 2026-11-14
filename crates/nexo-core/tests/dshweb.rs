@@ -191,6 +191,15 @@ fn a_slash_command_runs_through_the_host_and_says_what_it_did() {
     // line is a command at all.
     let known = session.work_modes();
     assert!(!known.is_empty(), "the host has presets");
+    let commands = ask(&session, json!({ "type": "get_available_commands" }));
+    let names: Vec<&str> = commands["data"]["commands"]
+        .as_array()
+        .expect("command rows")
+        .iter()
+        .filter_map(|row| row["name"].as_str())
+        .collect();
+    println!("commands: {names:?}");
+    assert!(names.contains(&"permission"), "{names:?}");
 
     let answer = ask(
         &session,

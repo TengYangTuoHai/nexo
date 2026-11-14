@@ -1502,6 +1502,7 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "pi.setThinkingLevel",
   "pi.availableThinkingLevels",
   "pi.availableWorkModes",
+  "pi.availableCommands",
   "pi.refreshState",
   "pi.getMessages",
   "threads.list",

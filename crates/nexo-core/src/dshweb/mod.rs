@@ -267,6 +267,20 @@ impl DshSession {
                 "success": true,
                 "data": { "levels": self.state.lock().expect("session state").efforts() },
             })),
+            // The composer's `/` list, in the shape Pi's own answer has.
+            "get_available_commands" => {
+                let commands: Vec<Value> = self
+                    .state
+                    .lock()
+                    .expect("session state")
+                    .commands
+                    .iter()
+                    .map(|command| {
+                        json!({ "name": command.name, "description": command.description })
+                    })
+                    .collect();
+                Ok(json!({ "success": true, "data": { "commands": commands } }))
+            }
             "available_work_modes" => Ok(json!({
                 "success": true,
                 "data": { "modes": self.state.lock().expect("session state").presets.clone() },

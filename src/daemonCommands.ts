@@ -294,6 +294,11 @@ export class DaemonCommands {
     return this.call("pi.availableWorkModes", { threadId }, readPiData);
   }
 
+  /** The slash commands this thread's agent offers, for the composer's `/` list. */
+  availableCommands(threadId: string): Promise<PiDataAnswer> {
+    return this.call("pi.availableCommands", { threadId }, readPiData);
+  }
+
   /* ------------------------------------------------------------ threads ---- */
 
   /** Opens a thread. A workspace starts its process there; a prompt is sent only

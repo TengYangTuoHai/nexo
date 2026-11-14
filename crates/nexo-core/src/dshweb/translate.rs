@@ -37,6 +37,13 @@ pub struct Meter {
     pub context_size: Count,
 }
 
+/// One of the host's slash commands, as it describes itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandRow {
+    pub name: String,
+    pub description: String,
+}
+
 /// A token figure the host may or may not have reported.
 type Count = Option<u64>;
 
@@ -93,8 +100,8 @@ pub struct Session {
     pub follow_up: Vec<(String, String)>,
     /// What this session has spent, as the host's own meter reports it.
     pub meter: Meter,
-    /// The slash commands this session's host advertises, by name.
-    pub commands: Vec<String>,
+    /// The slash commands this session's host advertises.
+    pub commands: Vec<CommandRow>,
     next_question: u64,
     next_prompt: u64,
 }
@@ -202,8 +209,17 @@ impl Session {
             .unwrap_or_default();
         self.commands = rows
             .iter()
-            .filter_map(|row| row.get("name").and_then(Value::as_str))
-            .map(str::to_owned)
+            .filter_map(|row| {
+                let name = row.get("name").and_then(Value::as_str)?;
+                Some(CommandRow {
+                    name: name.to_owned(),
+                    description: row
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                })
+            })
             .collect();
     }
 
@@ -216,8 +232,8 @@ impl Session {
         let name = rest.split_whitespace().next()?;
         self.commands
             .iter()
-            .find(|known| known.eq_ignore_ascii_case(name))
-            .cloned()
+            .find(|known| known.name.eq_ignore_ascii_case(name))
+            .map(|known| known.name.clone())
     }
 
     /// Takes on the host's permission presets.
@@ -429,12 +445,16 @@ fn projection(state: &mut Session, frame: &Value) -> Vec<Value> {
     let mut named = false;
     let mut queues = false;
     let mut usage = false;
+    let mut preset_changed: Option<String> = None;
     for change in changes {
         let key = change["key"].as_str().unwrap_or("");
         let value = &change["val"];
         match key {
             "permissions" => {
                 if let Some(preset) = value.get("currentValue").and_then(Value::as_str) {
+                    if state.preset.as_deref() != Some(preset) {
+                        preset_changed = Some(preset.to_owned());
+                    }
                     state.preset = Some(preset.to_owned());
                 }
             }
@@ -466,6 +486,9 @@ fn projection(state: &mut Session, frame: &Value) -> Vec<Value> {
         }
     }
     let mut records = Vec::new();
+    if let Some(preset) = &preset_changed {
+        records.push(json!({ "type": "work_mode_update", "mode": preset }));
+    }
     if named {
         records.push(state_record(state));
     }
@@ -904,7 +927,11 @@ mod tests {
     #[test]
     fn only_a_line_that_names_a_known_command_is_one() {
         let mut state = session();
-        state.adopt_commands(&json!([{ "name": "permission" }, { "name": "model" }]));
+        state.adopt_commands(&json!([
+            { "name": "permission", "description": "switch access" },
+            { "name": "model" },
+        ]));
+        assert_eq!(state.commands[0].description, "switch access");
         assert_eq!(state.command_in("/permission read-only"), Some("permission".to_owned()));
         assert_eq!(state.command_in("  /MODEL x"), Some("model".to_owned()));
         // A sentence starting with a path is a sentence.

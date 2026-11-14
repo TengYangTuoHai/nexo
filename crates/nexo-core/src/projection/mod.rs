@@ -326,6 +326,7 @@ impl Projector {
             "agent_failed" => apply_agent_failed(state, record, at_ms),
             "bridge_error" => apply_bridge_error(state, record),
             "usage_update" => apply_usage(state, record),
+            "work_mode_update" => apply_work_mode(state, record),
             "extension_ui_request" => apply_ui_request(state, record, at_ms),
             "extension_ui_response" => apply_ui_response(state, at_ms),
             _ => Vec::new(),
@@ -1781,6 +1782,19 @@ fn apply_bridge_error(state: &mut ThreadState, record: &Value) -> Vec<EventBody>
             .to_owned(),
     });
     events
+}
+
+/// The agent changed the work mode itself — a `/permission` line, or a switch its
+/// own UI made. The row follows the agent, because the agent is what enforces it.
+fn apply_work_mode(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
+    let Some(mode) = record.get("mode").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    if mode.is_empty() || state.shell.work_mode == mode {
+        return Vec::new();
+    }
+    state.shell.work_mode = mode.to_owned();
+    vec![thread_upsert(state)]
 }
 
 /// What the agent has spent. The record carries the whole picture it knows — an

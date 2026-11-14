@@ -59,6 +59,14 @@ import { SidebarThreadRename } from "./src/sidebarThreadRename";
 import { AddProjectDialog } from "./src/addProjectDialog";
 import { NewThreadDialog } from "./src/newThreadDialog";
 import { agentMark } from "./src/agents";
+import {
+  clearCommands,
+  commandQuery,
+  completedDraft,
+  availableCommands,
+  filterCommands,
+  noteCommands,
+} from "./src/composerCommands";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./src/modelPicker";
 import {
@@ -1611,6 +1619,19 @@ function dispatchPrompt(alternateModifier = false, text = draft()) {
   const prompt = text.trim();
   if (!prompt || connection() !== "ready" || projectActionBusy()) return;
 
+  /* Return while a command word is still being typed completes the top row instead
+   * of sending: `/permission` alone is not a line anyone means to run bare. The
+   * second Return, after the space, sends it with its arguments. */
+  const query = commandQuery(text);
+  if (query !== null) {
+    const rows = filterCommands(query);
+    if (rows.length > 0) {
+      draft.set(completedDraft(rows[0].name));
+      historyIndex.set(null);
+      return;
+    }
+  }
+
   const tooLong = promptLengthError(text);
   if (tooLong !== null) {
     connectionError.set(tooLong);
@@ -1682,6 +1703,37 @@ function sendMessage(prompt: string, existingId?: string) {
   }
 
   void sendTo(daemon, id, prompt);
+}
+
+/** Whether the user dismissed the `/` list for the draft they are typing. It comes
+ * back the next time the command word changes, which is what makes Esc a "not now"
+ * rather than "never". */
+const composerCommandsHidden = signal(false);
+const composerCommandsKey = signal("");
+
+/** The thread whose command catalog the composer last asked for. A `/` list is the
+ * agent's, so switching threads has to ask again rather than show the old one. */
+let commandsFetchedFor: string | null = null;
+
+/** The commands the current draft is choosing between, or `null` when the draft is
+ * not typing a command word. */
+function slashRows(): ReturnType<typeof filterCommands> | null {
+  const query = commandQuery(draft());
+  return query === null ? null : filterCommands(query);
+}
+
+/** Asks the thread's agent what commands it has, once per thread. */
+function refreshCommands(): void {
+  const id = activeThreadId();
+  if (id === null || commandsFetchedFor === id) return;
+  const daemon = commandsForThread(id);
+  if (daemon === null) return;
+  commandsFetchedFor = id;
+  clearCommands();
+  void daemon
+    .availableCommands(id)
+    .then((answer) => noteCommands(answer.data))
+    .catch((error: unknown) => reportFailure("pi.availableCommands", error));
 }
 
 /** The thread's first prompt, in a thread that does not exist yet.
@@ -2112,6 +2164,18 @@ function App() {
     refreshWorkModes();
   });
 
+  /* The composer's `/` list: the agent's catalog is asked for the first time a
+   * draft starts naming a command, and hidden-again is forgotten as the word
+   * changes. */
+  effect(() => {
+    const key = `${activeThreadId() ?? ""}:${commandQuery(draft()) ?? ""}`;
+    if (key !== composerCommandsKey()) {
+      composerCommandsKey.set(key);
+      composerCommandsHidden.set(false);
+    }
+    if (commandQuery(draft()) !== null) refreshCommands();
+  });
+
   /* Opening settings starts on the environment whose thread is on screen. Choosing
    * another environment inside the page re-reads that daemon without moving the
    * window: this effect only runs when the dialog opens or closes. */
@@ -2184,6 +2248,12 @@ function App() {
   /* Esc: a rename in the header is what Esc leaves first; then a queued prompt
    * being edited; then Pi's RPC docs: clear the queue, abort, give the text back. */
   keymap.bind("escape", () => {
+    if (composerCommandsHidden() === false && slashRows() !== null) {
+      // Leaving the list is what Esc means while it is open; the draft stays, so
+      // the user can keep typing the line they were writing.
+      composerCommandsHidden.set(true);
+      return;
+    }
     if (sidebarPanel() !== null) {
       if (sidebarPanel() === "add" && projectActionBusy()) return;
       closeSidebarPanel();
@@ -4791,6 +4861,71 @@ function Composer() {
       </If>
       <If when={setupCardVisible()}>
         <WorktreeSetupCard />
+      </If>
+      {/* The `/` list sits on the composer's own card, where T3 Code puts its
+       * command menu: the rows the agent advertises, filtered by the word being
+       * typed. A pick completes the line rather than sending it. */}
+      <If
+        when={
+          !composerCommandsHidden() &&
+          activeThreadId() !== null &&
+          slashRows() !== null &&
+          (slashRows()?.length ?? 0) > 0
+        }
+      >
+        <View
+          testID="composer-commands"
+          class="flex-col overflow-hidden"
+          style={{
+            marginBottom: 8,
+            borderRadius: 12,
+            borderWidth: 1,
+            borderColor: "#29292b",
+            backgroundColor: "#111",
+            overflow: "hidden",
+          }}
+        >
+          <Scroll style={{ maxHeight: 220 }}>
+            <Each of={slashRows() ?? []} key={(command) => command.name}>
+              {(command) => (
+                <View
+                  testID={`composer-command-${command().name}`}
+                  accessibilityLabel={`/${command().name}`}
+                  onPress={() => {
+                    draft.set(completedDraft(command().name));
+                    historyIndex.set(null);
+                  }}
+                  hoverStyle={{ backgroundColor: "rgba(255,255,255,0.06)" }}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "baseline",
+                    gap: 10,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                  }}
+                >
+                  <Text style={{ color: "#f4f4f4", fontSize: 13, fontFamily: "monospace" }}>
+                    {`/${command().name}`}
+                  </Text>
+                  <If when={command().description !== ""}>
+                    <Text
+                      style={{
+                        color: "#6c6c72",
+                        fontSize: 12,
+                        flex: 1,
+                        minWidth: 0,
+                        numberOfLines: 1,
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {command().description}
+                    </Text>
+                  </If>
+                </View>
+              )}
+            </Each>
+          </Scroll>
+        </View>
       </If>
       <View
         testID="composer-card"

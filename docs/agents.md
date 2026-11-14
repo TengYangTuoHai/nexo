@@ -105,6 +105,22 @@ are the host's, they are what an edit or a removal names.
 - A prompt's transcript row is the host's own echo, written when the prompt is
   delivered into a turn — at once for a turn start, later for a queued one.
 
+## Commands
+
+A line that names one of the host's commands — `/permission read-only`, `/compact`,
+whatever the profile adds — is a command, not prose: it runs through
+`commands/execute`, answers `handled` so the fold knows no turn is coming, and its
+output becomes a row. A line that merely starts with a slash (`/tmp/x is broken`)
+is still a message.
+
+The composer's `/` list is the same catalog (`pi.availableCommands`), opened by
+typing `/` in the draft. Return completes the word while it is still one word; the
+next Return sends the line. Escape closes the list and keeps the draft.
+
+A mode the agent changed on its own reaches the row too: the `permissions`
+projection is translated into a `work_mode_update` record, so a `/permission` line
+moves the composer's control without the client asking.
+
 ## Usage
 
 The host's meter is two projections: `tokenUsage` (cumulative provider buckets) and
@@ -121,9 +137,10 @@ no usage row, which is a different claim from having spent nothing.
 
 - **Background jobs** (`job/list`, `job/follow`, `job/kill`) are in the protocol
   this route already speaks, and are not projected yet.
-- **A command picker.** A line that names one of the host's commands runs through
-  `commands/execute` and its output becomes a row, but the composer has no `/`
-  list for either agent — the user has to know the names.
+- **Pi's command catalog.** A harness thread's composer offers `/` with the host's
+  own list (`commands/list`). Pi pushes its list as an `available_commands_update`
+  record at startup, and that record is not projected yet, so a Pi thread's `/` list
+  stays empty.
 - **Importing sessions** the harness already has (`session/list`, `session/fork`),
   and **the harness credential store** (`credentials/set`): the daemon does not use
   it, so a route with no credential fails the turn with the harness's own message.

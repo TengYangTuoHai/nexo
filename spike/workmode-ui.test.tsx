@@ -82,4 +82,16 @@ test("a harness thread shows and switches its work mode", async () => {
   await app.wait(12_000);
   await app.screenshot("shots/workmode-4-usage.png");
   expect(app.shows("id:details-context")).toBe(true);
+
+  /* The `/` list is the agent's own commands. A pick completes the line; the
+   * command runs through the host, and its effect shows up in the mode chip. */
+  await app.type("id:composer-input", "/");
+  await app.waitFor("id:composer-commands", { timeout: 20_000 });
+  await app.waitFor("id:composer-command-permission", { timeout: 20_000 });
+  await app.screenshot("shots/workmode-5-commands.png");
+  await app.press("id:composer-command-permission");
+  await app.type("id:composer-input", "read-only");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Permissions: read-only", { timeout: 30_000 });
+  await app.screenshot("shots/workmode-6-command-ran.png");
 }, 180_000);

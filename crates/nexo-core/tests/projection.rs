@@ -346,6 +346,31 @@ fn a_turn_the_agent_failed_closes_its_run_and_keeps_what_was_said() {
 }
 
 #[test]
+fn a_mode_the_agent_changed_itself_reaches_the_row() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({"threadId": T1, "type": "work_mode_update", "mode": "read-only"}),
+    );
+    assert_eq!(
+        projector.thread(T1).expect("thread").shell.work_mode,
+        "read-only"
+    );
+    assert!(matches!(events.as_slice(), [EventBody::ThreadUpsert { .. }]));
+
+    // The same mode again is not a change: a projection repeats itself.
+    let again = fold(
+        &mut projector,
+        &mut clock,
+        json!({"threadId": T1, "type": "work_mode_update", "mode": "read-only"}),
+    );
+    assert!(again.is_empty(), "{again:?}");
+}
+
+#[test]
 fn what_the_agent_spent_is_one_row_that_only_moves_when_it_changes() {
     let mut projector = Projector::new();
     let mut clock = open_two(&mut projector);

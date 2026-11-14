@@ -816,6 +816,7 @@ export type Method =
   | "pi.setThinkingLevel"
   | "pi.availableThinkingLevels"
   | "pi.availableWorkModes"
+  | "pi.availableCommands"
   | "pi.refreshState"
   | "pi.getMessages"
   | "threads.list"

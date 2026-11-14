@@ -1184,6 +1184,21 @@ impl Service {
                 let answer = self.ask_pi(&thread_id, json!({ "type": "get_available_models" }))?;
                 Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
             }
+            Method::PiAvailableCommands => {
+                let thread_id = thread_of(&request.payload)?;
+                let shell = self
+                    .store
+                    .thread(&thread_id)?
+                    .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+                /* An agent that advertises commands answers for itself. Pi pushes
+                 * its list as a record at startup, and that record is not projected
+                 * yet, so a Pi thread answers with none rather than with a guess. */
+                if shell.agent == AgentKind::Pi {
+                    return Ok(json!({ "threadId": thread_id, "data": { "commands": [] } }));
+                }
+                let answer = self.ask_pi(&thread_id, json!({ "type": "get_available_commands" }))?;
+                Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
+            }
             Method::PiAvailableWorkModes => {
                 let thread_id = thread_of(&request.payload)?;
                 let shell = self
