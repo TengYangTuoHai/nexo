@@ -821,6 +821,85 @@ fn a_prompt_promoted_out_of_the_queue_is_marked_as_a_steer() {
 }
 
 #[test]
+fn a_steer_with_no_turn_running_starts_the_turn() {
+    // The window decides "steer" from a row that may already have moved on: a run
+    // can end between the keystroke and the command. Pi holds a steer until the run
+    // it was aimed at reaches its next step, so with no run there is nothing that
+    // would ever deliver it — the daemon turns it into the turn it was meant for.
+    let mut harness = Harness::new("steer-idle");
+    let thread_id = harness.open_thread("Steer with no run");
+
+    let answer = harness.request(
+        "cmd-steer",
+        Method::PiSteer,
+        json!({ "threadId": thread_id, "text": "keep going" }),
+    );
+    assert!(answer.ok, "{answer:?}");
+
+    let asked = harness.asked();
+    assert!(asked.contains(&"prompt".to_owned()), "{asked:?}");
+    assert!(
+        !asked.contains(&"steer".to_owned()),
+        "a steer with nothing to steer into was still offered as one: {asked:?}"
+    );
+
+    // One row, not two: the daemon records the prompt and Pi's echo of the same
+    // words is the duplicate the projector already answers.
+    assert!(harness.wait_for(|| harness.prompts(&thread_id).len() >= 1));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(
+        harness.prompts(&thread_id),
+        vec![("keep going".to_owned(), Some("turnStart".to_owned()))]
+    );
+}
+
+#[test]
+fn a_steer_into_a_running_turn_waits_for_the_turn_to_take_it() {
+    // While a turn is in flight the prompt really is a steer: Pi holds it until the
+    // run reaches its next step, and its echo is the row. Recording one here would
+    // put the same words in the transcript twice.
+    let mut harness = Harness::new("steer-running");
+    let thread_id = harness.open_thread("Steer with a run");
+    /* A turn that stays open: Pi is blocked on a question, so the run it belongs to
+     * is the one the steer has to reach. */
+    harness.touch(".dialog");
+    let sent = harness.request(
+        "cmd-send",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "start" }),
+    );
+    assert!(sent.ok, "{sent:?}");
+    assert!(
+        harness.wait_for(|| {
+            harness
+                .store
+                .thread(&thread_id)
+                .ok()
+                .flatten()
+                .and_then(|shell| shell.run)
+                .is_some_and(|run| run.is_open())
+        }),
+        "the turn never opened"
+    );
+
+    let answer = harness.request(
+        "cmd-steer",
+        Method::PiSteer,
+        json!({ "threadId": thread_id, "text": "this way instead" }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    assert!(harness.asked().contains(&"steer".to_owned()));
+    assert_eq!(answer.data.expect("data")["disposition"], json!("queued"));
+    assert!(
+        !harness
+            .prompts(&thread_id)
+            .iter()
+            .any(|(text, _)| text == "this way instead"),
+        "the steer got a row before the turn took it"
+    );
+}
+
+#[test]
 fn a_queue_rewrite_that_fails_part_way_reports_what_pi_actually_holds() {
     let mut harness = Harness::new("queuefail");
     let thread_id = harness.open_thread("Queue failure");

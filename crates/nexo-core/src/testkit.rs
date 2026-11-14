@@ -263,6 +263,16 @@ while IFS= read -r line; do
                             printf '%s\n' "$reply" >> .answers.log
                             break
                             ;;
+                        *'"steer"'*)
+                            # A running turn still takes commands: a steer is
+                            # queued behind the turn rather than waiting for the
+                            # question to be answered.
+                            printf 'steer\n' >> .requests.log
+                            printf '%s\n' "$reply" >> .prompts.log
+                            printf 's\t%s\n' "$(field "$reply" message)" >> .queue
+                            printf '{"id":"%s","type":"response","command":"steer","success":true,"data":{"disposition":"queued"}}\n' "$(field "$reply" id)"
+                            emit_queue
+                            ;;
                     esac
                 done
             fi

@@ -128,6 +128,49 @@ describe("rows", () => {
     /* A prompt pulled out of the queue to steer marks too. */
     expect(showsSteerMarker(turns(timelineRows([user("u1", "one", 1, "promoted_queued_to_steer")], null, false))[0])).toBe(true);
   });
+
+  test("a prompt Pi is holding for the turn is a row after the reply it steers", () => {
+    /* The words are the user's the moment Pi has them, so they take their place in
+     * the flow the turn was already writing, and they mark the run as steered. */
+    const rows = turns(
+      timelineRows(
+        [user("u1", "one", 1), assistant("a1", "hi", 2)],
+        { id: "live", text: "still writing", thoughts: [], calls: [] },
+        true,
+        [{ id: "q-s0", text: "this way instead" }],
+      ),
+    );
+    expect(rows.map((row) => row.text)).toEqual(["one", "hi", "still writing", "this way instead"]);
+    const steer = rows[rows.length - 1]!;
+    expect(steer.role).toBe("user");
+    expect(steer.intent).toBe("steer");
+    expect(steer.id).toBe("queue:q-s0");
+    expect(showsSteerMarker(steer)).toBe(true);
+
+    /* Two of them are two rows in the order Pi holds them, and the second one does
+     * not mark the run again. */
+    const pair = turns(
+      timelineRows(
+        [user("u1", "one", 1), assistant("a1", "hi", 2)],
+        null,
+        true,
+        [
+          { id: "q-s0", text: "first steer" },
+          { id: "q-s1", text: "second steer" },
+        ],
+      ),
+    );
+    expect(pair.filter((row) => row.role === "user").map((row) => [row.text, showsSteerMarker(row)])).toEqual([
+      ["one", false],
+      ["first steer", true],
+      ["second steer", false],
+    ]);
+    expect(pair.filter((row) => row.role === "user").map((row) => [row.groupedWithPrevious, row.groupedWithNext])).toEqual([
+      [false, false],
+      [false, true],
+      [true, false],
+    ]);
+  });
 });
 
 describe("the fold", () => {

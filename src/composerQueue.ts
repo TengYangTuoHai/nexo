@@ -97,6 +97,24 @@ export function rewriteOf(rows: readonly QueuedPrompt[]): QueueRewrite {
 /** T3 Code's `QUEUE_VISIBLE_ROWS`: a longer queue shows two rows until opened. */
 export const QUEUE_VISIBLE_ROWS = 3;
 
+/** The prompts Pi holds for the turn that is running, as the transcript shows them.
+ *
+ * Their words are already the user's — Pi accepted them — so they belong in the flow
+ * where they were said, not in a card that waits for a turn. Keeping them here, over
+ * Pi's own queue, is what makes the row appear the moment the daemon has them and
+ * disappear again if the turn never takes them (Esc clears the queue first). */
+export function pendingSteerRows(rows: readonly QueuedPrompt[]): { id: string; text: string }[] {
+  return rows.filter((row) => row.kind === "steering").map((row) => ({ id: row.id, text: row.text }));
+}
+
+/** The queue card's rows: the prompts that wait for the whole turn.
+ *
+ * A follow-up has no transcript row until the turn it waits for ends, which is what
+ * the card is for; a steering prompt has one already and would be said twice. */
+export function followUpRows(rows: readonly QueuedPrompt[]): QueuedPrompt[] {
+  return rows.filter((row) => row.kind === "followUp");
+}
+
 /** The rows on screen: the first two of a longer queue, unless it is opened. */
 export function visibleQueueRows(rows: readonly QueuedPrompt[], expanded: boolean): QueuedPrompt[] {
   return rows.length > QUEUE_VISIBLE_ROWS && !expanded

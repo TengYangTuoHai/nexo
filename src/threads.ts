@@ -178,6 +178,16 @@ export function isSettled(shell: ThreadShell): boolean {
   return shell.settledOverride === "settled";
 }
 
+/** Whether a turn is in flight right now, without the exit grace `isThreadWorking`
+ * keeps for the shelves.
+ *
+ * Only a running turn has a step to steer into: Pi holds a `steer` until the run it
+ * was aimed at reaches its next step, so a prompt offered as one after the run ended
+ * would sit in Pi's queue with nothing to deliver it. */
+export function hasRunInFlight(shell: ThreadShell): boolean {
+  return shell.activityRunStatus !== null;
+}
+
 /** What a row says about the run it has in flight: T3 Code's `topStatus`, the state
  * a run is in before it ends rather than the time the row was last touched. */
 export type SidebarRunStatus = {

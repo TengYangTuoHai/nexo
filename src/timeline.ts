@@ -468,16 +468,28 @@ function liveActivity(items: readonly (ThoughtRow | CallRow)[]): {
   return { activity: "thinking", detail: "" };
 }
 
-/** The rows on screen: the thread's messages and the live reply, grouped the way
- * DeepSeek Harness lays a turn out — thinking and tool calls join a step-process
- * group, prose stands outside it and splits the runs, and a closed turn's groups
- * sit behind a fold row. */
+/** One prompt Pi is holding for the running turn, as the transcript shows it: the
+ * words are already the user's, so they take their place in the flow the moment the
+ * daemon has them, rather than when Pi gets round to delivering them. */
+export type PendingSteer = {
+  id: string;
+  text: string;
+};
+
+/** The rows on screen: the thread's messages, the live reply, and the prompts Pi is
+ * holding for the running turn, grouped the way DeepSeek Harness lays a turn out —
+ * thinking and tool calls join a step-process group, prose stands outside it and
+ * splits the runs, and a closed turn's groups sit behind a fold row. */
 export function timelineRows(
   messages: readonly TranscriptMessage[],
   live: LiveMessage | null,
   /** Whether the turn on screen is still running: its groups title live, and no
    * fold row appears above them. */
   turnOpen: boolean,
+  /** Prompts queued to steer the running turn. They were said after everything
+   * already in the transcript and before anything Pi writes next, so they close the
+   * live reply's turn and open one of their own. */
+  pendingSteers: readonly PendingSteer[] = [],
 ): TranscriptRow[] {
   const rows: TranscriptRow[] = [];
   let turnId = "t0";
@@ -629,6 +641,15 @@ export function timelineRows(
       turnRows.push(liveTimelineRow(live.text));
     }
     for (const call of live.calls) run.push(callRow(call, null));
+  }
+  for (const pending of pendingSteers) {
+    pushMessage({
+      id: `queue:${pending.id}`,
+      role: "user",
+      text: pending.text,
+      at: null,
+      intent: "steer",
+    });
   }
   closeTurn(turnOpen, true);
 

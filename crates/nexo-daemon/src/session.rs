@@ -576,7 +576,8 @@ fn serialized_size(out: &Outbound) -> usize {
 /// the end of a replay carries no entity, so nothing that arrives later could
 /// collapse it — sitting in the window for one would delay the answer to this
 /// client's own request for no reason. That is a fixed 50 ms on every click, and it
-/// is why a page the store reads in 4 ms took 75 ms to come back.
+/// is why a page the store reads in 4 ms took 75 ms to come back. A row a person's
+/// own action wrote is the same case: only Pi's records come in bursts.
 fn coalesce(first: Outbound, queue: &Receiver<Outbound>) -> Vec<Outbound> {
     let mut frames = vec![first];
     if !coalescible(&frames[0]) {
@@ -616,7 +617,19 @@ fn coalesce(first: Outbound, queue: &Receiver<Outbound>) -> Vec<Outbound> {
 }
 
 /// Whether sitting in the window could merge this frame with a later one.
+///
+/// A frame carrying the result of a person's own action is not one of them. Only
+/// Pi's records arrive in bursts — a turn's text, a call's output — and a click has
+/// nothing behind it to merge with, so waiting out the window for one is a fixed
+/// cost on every send, rename and settle. The event says where it came from, so the
+/// rule needs no second signal to agree with: `command_id` is the action's.
 fn coalescible(out: &Outbound) -> bool {
+    let ServerFrame::Update { update } = &out.frame else {
+        return false;
+    };
+    if update.events.iter().any(|event| event.command_id.is_some()) {
+        return false;
+    }
     out.subscription_id
         .as_ref()
         .is_some_and(|subscription_id| coalesce_key(subscription_id, &out.frame).is_some())
@@ -822,6 +835,34 @@ mod tests {
         assert!(
             waited < coalesce_window(),
             "a response must not sit in the coalescing window: waited {waited:?}"
+        );
+    }
+
+    #[test]
+    fn a_persons_own_action_does_not_wait_out_the_window() {
+        // The window is for a run's burst of records. A click has nothing behind it,
+        // and its row is what the person is waiting for, so it goes out at once.
+        let (sender, receiver) = sync_channel(8);
+        let mut commanded = shell_event("t-1", "renamed", 1);
+        if let ServerFrame::Update { update } = &mut commanded {
+            update.events[0].command_id = Some("cmd-1".to_owned());
+        }
+        sender.send(outbound("s-1", commanded)).expect("queue");
+        // A record of Pi's is waiting behind it: a window that was entered would be
+        // filled rather than merely timed.
+        sender
+            .send(outbound("s-1", shell_event("t-1", "a record", 2)))
+            .expect("queue");
+
+        let started = Instant::now();
+        let batch = coalesce(receiver.recv().expect("first"), &receiver);
+        let waited = started.elapsed();
+        drop(sender);
+
+        assert_eq!(batch.len(), 1, "the action's own row is written on its own");
+        assert!(
+            waited < coalesce_window(),
+            "a send must not sit in the coalescing window: waited {waited:?}"
         );
     }
 

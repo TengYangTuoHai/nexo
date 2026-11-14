@@ -1,6 +1,8 @@
 import { describe, expect, test } from "nsh/test";
 import {
   editQueued,
+  followUpRows,
+  pendingSteerRows,
   promoteQueued,
   queueSnapshot,
   requeueAfterEdit,
@@ -61,6 +63,20 @@ describe("queue changes", () => {
       "QUEUE_ALPHA",
       "edited",
     ]);
+  });
+});
+
+describe("where a queued prompt shows", () => {
+  test("a steering prompt is a transcript row, so the card leaves it out", () => {
+    /* Its words are the user's the moment Pi takes them, and Pi holds a steer until
+     * the turn reaches its next step: a card would be the only place it showed up
+     * until then, which is exactly the wait the transcript does not have. */
+    expect(pendingSteerRows(rows())).toEqual([{ id: "q1", text: "QUEUE_GAMMA" }]);
+    expect(followUpRows(rows()).map((row) => row.text)).toEqual(["QUEUE_ALPHA", "QUEUE_BETA"]);
+  });
+  test("a follow-up waits for the whole turn, so it has no row yet", () => {
+    expect(pendingSteerRows(queueSnapshot([], [{ id: "q1", text: "later" }]))).toEqual([]);
+    expect(followUpRows(rows()).every((row) => row.kind === "followUp")).toBe(true);
   });
 });
 
