@@ -105,6 +105,19 @@ are the host's, they are what an edit or a removal names.
 - A prompt's transcript row is the host's own echo, written when the prompt is
   delivered into a turn — at once for a turn start, later for a queued one.
 
+## Continuing a stored conversation
+
+A harness thread can start on a conversation the host already holds. `session/list`
+names them — the host's own titles, their directories, their ids — and the new-thread
+picker offers them after the project. A chosen id is adopted by opening its streams
+and prompting it: the host composes an Agent for a stored session on first use, which
+is why `session/create` (that only reuses a *blank* session) is not the way in.
+
+The list is host-wide, so `pi.availableSessions` asks the pooled host rather than any
+one thread, and booting it on a cold state directory is the one place where listing
+takes seconds. Blank sessions, subagents and fork children are the host's own
+bookkeeping and are left out.
+
 ## Commands
 
 A line that names one of the host's commands — `/permission read-only`, `/compact`,
@@ -158,9 +171,10 @@ no usage row, which is a different claim from having spent nothing.
   `available_commands_update` it pushes once its process is up, a harness host from
   its own `commands/list` — but a thread with no live process offers none, because a
   query must not start one.
-- **Importing sessions** the harness already has (`session/list`, `session/fork`),
-  and **the harness credential store** (`credentials/set`): the daemon does not use
-  it, so a route with no credential fails the turn with the harness's own message.
+- **Forking a conversation** (`session/fork`): a stored one can be continued, not
+  branched.
+- **The harness credential store** (`credentials/set`): the daemon does not use it,
+  so a route with no credential fails the turn with the harness's own message.
 
 ## Verification
 

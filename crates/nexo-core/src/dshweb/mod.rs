@@ -101,9 +101,16 @@ impl DshSession {
             closed: AtomicBool::new(false),
         };
 
-        let session_id = match resume.filter(|id| !id.is_empty()) {
-            Some(stored) => session.open(stored)?,
-            None => session.create()?,
+        /* A stored conversation is adopted by id, not created: the host composes an
+         * Agent for it on first use, so resuming is "open its streams and prompt it".
+         * `session/create` only reuses a *blank* session, which is why it cannot be
+         * the way in. */
+        let (session_id, resumed) = match resume.filter(|id| !id.is_empty()) {
+            Some(stored) => {
+                session.state.lock().expect("session state").id = stored.to_owned();
+                (stored.to_owned(), true)
+            }
+            None => (session.create()?, false),
         };
         // The host-wide frames this session cares about (`waterfall` decisions
         // and `projection` changes) name it, and the host routes them here.
@@ -232,10 +239,16 @@ impl DshSession {
     /// host's own projections, and its catalog from the host's own catalog.
     fn refresh(&self) -> Result<(), String> {
         let session_id = self.state.lock().expect("session state").id.clone();
-        let projections = self.host.rpc(
-            "session/projections",
-            json!({ "request": { "sessionId": session_id } }),
-        )?;
+        // A resumed conversation has no live agent until it is first used, so its
+        // state comes from the follow snapshot instead; the catalog is host-wide
+        // and always answers.
+        let projections = self
+            .host
+            .rpc(
+                "session/projections",
+                json!({ "request": { "sessionId": session_id } }),
+            )
+            .unwrap_or(Value::Null);
         let values = &projections["values"];
         let catalog = self.host.rpc("session/modelCatalog", json!({}))?;
         let presets = self.host.rpc("permissionPresets/catalog", json!({}))?;
@@ -763,6 +776,57 @@ impl Transport for DshSession {
 /// at here.
 fn preset_id(mode: &WorkMode) -> &str {
     mode.as_str()
+}
+
+/// The conversations the harness host for this program already holds.
+///
+/// Host-wide: the sessions live in the host's own store, so this asks the pooled
+/// host directly rather than any one thread's session. Blank sessions, subagents
+/// and fork children are the host's bookkeeping and are not worth resuming; a row
+/// whose working directory is not absolute cannot be resumed into anyway.
+pub fn list_sessions(config: &HostConfig) -> Result<Vec<Value>, String> {
+    let host = host::acquire(config)?;
+    let listed = host.rpc("session/list", json!({ "_request": {} }))?;
+    let rows = listed
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let sessions = rows
+        .iter()
+        .filter(|row| row.get("blank").and_then(Value::as_bool) != Some(true))
+        .filter(|row| row.get("parentSessionId").map_or(true, Value::is_null))
+        .filter(|row| row.get("origin").and_then(Value::as_str) != Some("subagent"))
+        .filter_map(|row| {
+            let id = row.get("sessionId").and_then(Value::as_str)?;
+            let cwd = row.get("cwd").and_then(Value::as_str)?;
+            if !cwd.starts_with('/') {
+                return None;
+            }
+            // Its own generated title, else the directory it worked in, else the id:
+            // a session that never got a title is still worth resuming by where it
+            // ran.
+            let title = row["projections"]["values"]["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    std::path::Path::new(cwd)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+                .unwrap_or_else(|| id.chars().take(8).collect());
+            Some(json!({
+                "sessionId": id,
+                "title": title,
+                "cwd": cwd,
+                "updatedAtMs": row.get("updatedAt").and_then(Value::as_f64),
+                "running": row.get("running").and_then(Value::as_bool).unwrap_or(false),
+            }))
+        })
+        .collect();
+    Ok(sessions)
 }
 
 fn prompt_text(record: &Value) -> &str {

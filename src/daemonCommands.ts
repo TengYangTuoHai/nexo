@@ -300,6 +300,13 @@ export class DaemonCommands {
     return this.call("pi.killJob", { threadId, jobId }, readThread);
   }
 
+  /** The conversations the environment's harness host already holds, so a thread
+   * can resume one instead of starting over. Host-wide: no thread is named, which
+   * is why it has a reader of its own. */
+  availableSessions(): Promise<SessionsAnswer> {
+    return this.call("pi.availableSessions", {}, readSessions);
+  }
+
   /** The slash commands this thread's agent offers, for the composer's `/` list. */
   availableCommands(threadId: string): Promise<PiDataAnswer> {
     return this.call("pi.availableCommands", { threadId }, readPiData);
@@ -315,7 +322,9 @@ export class DaemonCommands {
     workspace?: string;
     /** Which agent runs the thread. The daemon reads an absent field as Pi. */
     agent?: AgentKind;
+    /** A stored conversation to start on: a Pi session file, or a harness id. */
     sessionFile?: string;
+    sessionId?: string;
     prompt?: string;
   }): Promise<CreateAnswer> {
     return this.call("threads.create", input, readCreate);
@@ -664,6 +673,43 @@ function readAttachWorktree(value: unknown): AttachWorktreeAnswer {
     threadId: text(answer, "threadId"),
     worktreePath: text(answer, "worktreePath"),
     branch: optionalText(answer, "branch"),
+  };
+}
+
+/** One stored conversation, as the picker lists it. */
+export type StoredSession = {
+  sessionId: string;
+  title: string;
+  cwd: string;
+  updatedAtMs: number | null;
+};
+
+export type SessionsAnswer = {
+  sessions: StoredSession[];
+  /** Why the host could not be asked, when it could not. */
+  problem: string | null;
+};
+
+function readSessions(value: unknown): SessionsAnswer {
+  const answer = object(value, "a sessions answer");
+  const data = object(answer.data, "sessions");
+  const list = data.sessions;
+  const sessions: StoredSession[] = [];
+  if (Array.isArray(list)) {
+    for (const row of list) {
+      const entry = row as { sessionId?: unknown; title?: unknown; cwd?: unknown; updatedAtMs?: unknown };
+      if (typeof entry.sessionId !== "string" || entry.sessionId === "") continue;
+      sessions.push({
+        sessionId: entry.sessionId,
+        title: typeof entry.title === "string" && entry.title !== "" ? entry.title : entry.sessionId,
+        cwd: typeof entry.cwd === "string" ? entry.cwd : "",
+        updatedAtMs: typeof entry.updatedAtMs === "number" ? entry.updatedAtMs : null,
+      });
+    }
+  }
+  return {
+    sessions,
+    problem: typeof data.problem === "string" && data.problem !== "" ? data.problem : null,
   };
 }
 

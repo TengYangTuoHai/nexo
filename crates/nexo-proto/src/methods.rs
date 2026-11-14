@@ -41,6 +41,10 @@ pub enum Method {
     /// Stops one of this thread's background jobs. A job is not a tool call: it
     /// outlives the call that started it and is addressed by its own id.
     PiKillJob,
+    /// The conversations a harness host already holds, so a thread can resume one
+    /// instead of starting over. Host-wide, not per thread: the store belongs to
+    /// the host.
+    PiAvailableSessions,
     PiRefreshState,
     PiGetMessages,
     ThreadsList,
@@ -95,7 +99,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 48] = [
+pub const METHODS: [Method; 49] = [
     Method::CommandsGet,
     Method::PiSend,
     Method::PiSteer,
@@ -114,6 +118,7 @@ pub const METHODS: [Method; 48] = [
     Method::PiAvailableWorkModes,
     Method::PiAvailableCommands,
     Method::PiKillJob,
+    Method::PiAvailableSessions,
     Method::PiRefreshState,
     Method::PiGetMessages,
     Method::ThreadsList,
@@ -168,6 +173,7 @@ impl Method {
             Method::PiAvailableWorkModes => "pi.availableWorkModes",
             Method::PiAvailableCommands => "pi.availableCommands",
             Method::PiKillJob => "pi.killJob",
+            Method::PiAvailableSessions => "pi.availableSessions",
             Method::PiRefreshState => "pi.refreshState",
             Method::PiGetMessages => "pi.getMessages",
             Method::ThreadsList => "threads.list",
@@ -213,6 +219,7 @@ impl Method {
                 | Method::PiAvailableThinkingLevels
                 | Method::PiAvailableWorkModes
                 | Method::PiAvailableCommands
+                | Method::PiAvailableSessions
                 | Method::PiGetMessages
                 | Method::ProjectsList
                 | Method::ProjectsBrowse

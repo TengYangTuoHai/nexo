@@ -36,8 +36,13 @@ test("choose a device before a project, and return to choose another", async () 
   expect(app.shows("id:sidebar-new-thread-project-local-project")).toBe(false);
   await app.type("label:Search projects to start a thread in", "beta");
   await app.press("id:sidebar-new-thread-project-remote-project");
-  /* What the dialog reports is the pair the daemon needs: which project, and
-   * which agent runs the thread in it. */
+  /* An agent that keeps its own conversations asks which one: a fresh start, or one
+   * the host already has. */
+  await app.waitFor("id:sidebar-new-thread-session-fresh");
+  expect(app.shows("id:sidebar-new-thread-session-sess-1")).toBe(true);
+  await app.press("id:sidebar-new-thread-session-fresh");
+  /* What the dialog reports is what the daemon needs: which project, which agent
+   * runs the thread in it, and which stored conversation to start on. */
   expect(app.texts()).toContain("remote-project:dsh");
 });
 

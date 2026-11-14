@@ -562,7 +562,13 @@ fn snapshot(state: &mut Session, frame: &Value) -> Vec<Value> {
         // session opened, and this keeps what it learned.
         adopt_values(state, values);
     }
-    Vec::new()
+    /* A resumed conversation already has a work mode, and the row has to follow it:
+     * the daemon's record of a thread it has never run would otherwise disagree with
+     * the conversation it just adopted. */
+    match &state.preset {
+        Some(preset) => vec![json!({ "type": "work_mode_update", "mode": preset })],
+        None => Vec::new(),
+    }
 }
 
 fn adopt_values(state: &mut Session, values: &Value) {

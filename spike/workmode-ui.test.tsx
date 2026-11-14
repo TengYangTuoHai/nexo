@@ -42,6 +42,9 @@ test("a harness thread shows and switches its work mode", async () => {
   await app.press("id:sidebar-new-thread-agent-dsh");
   await app.waitFor("label:Search projects to start a thread in", { timeout: 15000 });
   await app.keyboard.press("enter");
+  /* A harness thread asks which conversation: a new one here. */
+  await app.waitFor("id:sidebar-new-thread-session-fresh", { timeout: 90_000 });
+  await app.press("id:sidebar-new-thread-session-fresh");
   /* A cold state directory boots the harness host for the first time, which is
    * seconds of node before the thread exists. */
   await app.waitFor("id:sidebar-new-thread-dialog", { state: "gone", timeout: 90_000 });

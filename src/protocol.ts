@@ -830,6 +830,7 @@ export type Method =
   | "pi.availableWorkModes"
   | "pi.availableCommands"
   | "pi.killJob"
+  | "pi.availableSessions"
   | "pi.refreshState"
   | "pi.getMessages"
   | "threads.list"

@@ -309,3 +309,29 @@ fn a_background_job_is_listed_and_can_be_stopped() {
         None => println!("the model started no background job in this run"),
     }
 }
+
+#[test]
+#[ignore = "needs an installed DeepSeek Harness with at least one stored session"]
+fn a_stored_conversation_can_be_listed_and_resumed() {
+    let sessions = nexo_core::dshweb::list_sessions(&config()).expect("the host's sessions");
+    println!("stored sessions: {}", sessions.len());
+    let Some(first) = sessions.first() else {
+        println!("this harness holds no conversations yet");
+        return;
+    };
+    let id = first["sessionId"].as_str().expect("a session id");
+    assert!(!first["title"].as_str().unwrap_or_default().is_empty());
+
+    // Starting a thread on a stored conversation adopts that exact one, which is
+    // what resuming from the picker means.
+    let (session, _records) = DshSession::start(
+        &config(),
+        2,
+        Path::new(first["cwd"].as_str().expect("a cwd")),
+        Some(id),
+        DSH_WORKSPACE_WRITE.to_owned(),
+    )
+    .expect("the session");
+    let state = ask(&session, json!({ "type": "get_state" }));
+    assert_eq!(state["data"]["sessionId"], json!(id), "{state}");
+}

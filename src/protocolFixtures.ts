@@ -1519,6 +1519,7 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "pi.availableWorkModes",
   "pi.availableCommands",
   "pi.killJob",
+  "pi.availableSessions",
   "pi.refreshState",
   "pi.getMessages",
   "threads.list",

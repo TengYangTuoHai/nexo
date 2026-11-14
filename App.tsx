@@ -616,10 +616,16 @@ async function createProjectThread(
   daemon: DaemonCommands,
   project: ScopedProject,
   agent: AgentKind = preferredAgent(),
+  sessionId?: string,
 ): Promise<void> {
   rememberAgent(agent);
   const created = await daemon.createThread({
-    title: "New thread", projectId: project.daemonId, workspace: project.path, agent,
+    title: "New thread",
+    projectId: project.daemonId,
+    workspace: project.path,
+    agent,
+    // A stored conversation to start on, when the picker offered one.
+    ...(sessionId === undefined ? {} : { sessionId }),
   });
   if (commandsForEnvironment(project.environmentId) !== daemon) return;
   /* The session Pi just started runs what `pi` is configured with. Putting the
@@ -1737,6 +1743,34 @@ function refreshCommands(): void {
     .catch((error: unknown) => reportFailure("pi.availableCommands", error));
 }
 
+/** The conversations the harness host already holds, newest first, and why it
+ * could not be asked when it could not. */
+type HostSession = { sessionId: string; title: string; cwd: string; updatedAtMs: number | null };
+const hostSessions = signal<HostSession[]>([]);
+const hostSessionsProblem = signal<string | null>(null);
+let hostSessionsGeneration = 0;
+
+/** Asks the environment's harness host what it already has. Best effort: a machine
+ * with no harness answers with none, and the dialog offers "Start fresh" anyway. */
+function loadHostSessions(environmentId: EnvironmentId): void {
+  const daemon = commandsForEnvironment(environmentId);
+  if (daemon === null) return;
+  const generation = ++hostSessionsGeneration;
+  hostSessionsProblem.set(null);
+  void daemon
+    .availableSessions()
+    .then((answer) => {
+      if (generation !== hostSessionsGeneration) return;
+      hostSessions.set(answer.sessions);
+      hostSessionsProblem.set(answer.problem);
+    })
+    .catch((error: unknown) => {
+      if (generation !== hostSessionsGeneration) return;
+      hostSessions.set([]);
+      hostSessionsProblem.set(error instanceof Error ? error.message : String(error));
+    });
+}
+
 /** The background jobs the thread on screen is running, newest first. */
 function backgroundJobs(): ReturnType<typeof projectedJobs> {
   const id = activeThreadId();
@@ -1906,7 +1940,11 @@ function recallPrompt(direction: "backward" | "forward") {
  * The daemon starts its process in the project's own checkout, so a thread that had
  * one of its own does not leave the next one stranded in it, and its session is
  * Pi's to begin. */
-function startNewThread(targetProjectId?: string, agent: AgentKind = preferredAgent()) {
+function startNewThread(
+  targetProjectId?: string,
+  agent: AgentKind = preferredAgent(),
+  sessionId?: string,
+) {
   if (projectActionBusy()) return;
   const target = projects()[targetProjectId ?? currentShell()?.project ?? projectId() ?? ""];
   if (!target) {
@@ -1925,7 +1963,7 @@ function startNewThread(targetProjectId?: string, agent: AgentKind = preferredAg
   queueExpanded.set(false);
   void (async () => {
     try {
-      await createProjectThread(daemon, target, agent);
+      await createProjectThread(daemon, target, agent, sessionId);
     } catch (error: unknown) {
       if (commandsForEnvironment(target.environmentId) === daemon) {
         projectActionError.set(error instanceof Error ? error.message : String(error));
@@ -2498,9 +2536,12 @@ function App() {
           groups={() => projectGroups()}
           currentProjectId={() => currentShell()?.project ?? projectId()}
           currentAgent={() => preferredAgent()}
+          sessions={() => hostSessions()}
+          sessionsProblem={() => hostSessionsProblem()}
           busy={() => projectActionBusy()}
           error={() => projectActionError()}
-          onChoose={(id, agent) => startNewThread(id, agent)}
+          onAgent={(_agent, environmentId) => loadHostSessions(environmentId)}
+          onChoose={(id, agent, sessionId) => startNewThread(id, agent, sessionId)}
           onClose={closeSidebarPanel}
         />
       </If>

@@ -20,8 +20,11 @@ function Probe() {
       ]}
       currentProjectId={() => "local-project"}
       currentAgent={() => "pi"}
+      sessions={() => [{ sessionId: "sess-1", title: "A stored conversation", cwd: "/work/a", updatedAtMs: null }]}
+      sessionsProblem={() => null}
+      onAgent={() => {}}
       busy={() => false} error={() => ""}
-      onChoose={(id, agent) => selected.set(`${id}:${agent}`)} onClose={() => {}}
+      onChoose={(id, agent, sessionId) => selected.set(`${id}:${agent}${sessionId === undefined ? "" : `:${sessionId}`}`)} onClose={() => {}}
     />
   </View>;
 }

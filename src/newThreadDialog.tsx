@@ -1,4 +1,5 @@
-/** The new-thread picker chooses a device, then an agent, then a project.
+/** The new-thread picker chooses a device, then an agent, then a project — and for
+ * an agent that keeps its own conversations, one of those or a fresh start.
  *
  * The agent is asked once per thread because a thread keeps it for life: the two
  * agents speak different protocols and keep different sessions, so this is not a
@@ -16,6 +17,14 @@ import { PaletteDialog } from "./paletteDialog";
 import type { PaletteRow } from "./paletteDialog";
 import type { AgentKind } from "./protocol";
 
+/** One conversation the environment's agent already holds. */
+export type StoredSession = {
+  sessionId: string;
+  title: string;
+  cwd: string;
+  updatedAtMs: number | null;
+};
+
 type Environment = { id: string; label: string; ready: boolean };
 
 export function NewThreadDialog(props: {
@@ -25,13 +34,19 @@ export function NewThreadDialog(props: {
   /** The agent the last thread was created with, so the list starts where the
    * user left off instead of at Pi every time. */
   currentAgent: () => AgentKind;
+  /** The conversations the environment's agent already holds, once asked for. */
+  sessions: () => StoredSession[];
+  sessionsProblem: () => string | null;
   busy: () => boolean;
   error: () => string;
-  onChoose: (projectId: string, agent: AgentKind) => void;
+  /** Called when an agent is chosen, so the caller can load what that agent has. */
+  onAgent: (agent: AgentKind, environmentId: string) => void;
+  onChoose: (projectId: string, agent: AgentKind, sessionId?: string) => void;
   onClose: () => void;
 }) {
   const environment = signal<string | null>(null);
   const agent = signal<AgentKind | null>(null);
+  const project = signal<string | null>(null);
   const connectionError = signal("");
   const devices = computed<PaletteRow[]>(() => props.environments().map((entry) => ({
     id: entry.id,
@@ -74,12 +89,16 @@ export function NewThreadDialog(props: {
         currentAgent={props.currentAgent}
         busy={props.busy}
         error={() => connectionError() || props.error()}
-        onChoose={(chosen) => { connectionError.set(""); agent.set(chosen); }}
+        onChoose={(chosen) => {
+          connectionError.set("");
+          agent.set(chosen);
+          props.onAgent(chosen, environment() ?? "");
+        }}
         onBack={() => { connectionError.set(""); environment.set(null); }}
         onClose={props.onClose}
       />
     </If>
-    <If when={environment() !== null && agent() !== null}>
+    <If when={environment() !== null && agent() !== null && project() === null}>
       <NewThreadProjects
         environment={() => props.environments().find((entry) => entry.id === environment()) ?? { id: environment() ?? "", label: environment() ?? "", ready: false }}
         groups={props.groups}
@@ -91,13 +110,78 @@ export function NewThreadDialog(props: {
             connectionError.set("This environment is disconnected. Go back to choose another.");
             return;
           }
+          /* Pi's conversations are resumed by a file the daemon already holds, so
+           * a Pi thread starts fresh here. A harness host keeps its own store, and
+           * one of those conversations can be started on instead. */
+          if (agent() === "dsh") {
+            project.set(id);
+            return;
+          }
           props.onChoose(id, agent() ?? "pi");
         }}
         onBack={() => { connectionError.set(""); agent.set(null); }}
         onClose={props.onClose}
       />
     </If>
+    <If when={environment() !== null && agent() === "dsh" && project() !== null}>
+      <NewThreadSessions
+        sessions={props.sessions}
+        problem={props.sessionsProblem}
+        busy={props.busy}
+        error={() => connectionError() || props.error()}
+        onChoose={(sessionId) => props.onChoose(project() ?? "", "dsh", sessionId)}
+        onBack={() => { connectionError.set(""); project.set(null); }}
+        onClose={props.onClose}
+      />
+    </If>
   </>;
+}
+
+/** Start fresh, or continue one of the conversations the harness host already has. */
+function NewThreadSessions(props: {
+  sessions: () => StoredSession[];
+  problem: () => string | null;
+  busy: () => boolean;
+  error: () => string;
+  onChoose: (sessionId?: string) => void;
+  onBack: () => void;
+  onClose: () => void;
+}) {
+  const rows = computed<PaletteRow[]>(() => [
+    {
+      id: "fresh",
+      icon: squarePenIcon,
+      title: "Start fresh",
+      subtitle: "A new conversation in this project",
+    },
+    ...props.sessions().map((session) => ({
+      id: session.sessionId,
+      icon: folderIcon,
+      title: session.title,
+      subtitle: session.cwd,
+      // What the row is searched by: its title and the directory it ran in.
+      keywords: [session.sessionId.slice(0, 8)],
+    })),
+  ]);
+  return <PaletteDialog
+    testID="sidebar-new-thread-dialog"
+    backdropTestID="sidebar-new-thread-backdrop"
+    group="Conversation"
+    placeholder="Start fresh or continue one…"
+    accessibilityLabel="Stored conversations for a new thread"
+    searchAccessibilityLabel="Search stored conversations"
+    prefixIcon={squarePenIcon}
+    rows={rows}
+    rowTestIDPrefix="sidebar-new-thread-session-"
+    emptyLabel="No stored conversations yet."
+    busy={props.busy}
+    busyLabel="Creating thread…"
+    error={() => props.error() || props.problem() || ""}
+    highlight="fresh"
+    onSelect={(id) => props.onChoose(id === "fresh" ? undefined : id)}
+    onBack={props.onBack}
+    onClose={props.onClose}
+  />;
 }
 
 /** Which agent the thread runs. One row per agent this build can start. */

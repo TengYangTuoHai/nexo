@@ -612,15 +612,20 @@ impl Service {
         // row exists before the runtime starts, so records arriving from Pi land
         // on a thread the projector already knows.
         if let Some(workspace) = workspace {
-            // A stored Pi session is only a resume cursor for a Pi thread: the id
-            // means nothing to DeepSeek Harness, which keeps its own.
+            // Each agent names a conversation its own way: a Pi session file, or a
+            // harness session id. A thread can start on one the daemon has never
+            // seen — that is what resuming a stored conversation means.
             let resume = match agent {
                 AgentKind::Pi => request
                     .payload
                     .get("sessionFile")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
-                AgentKind::Dsh => None,
+                AgentKind::Dsh => request
+                    .payload
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
             };
             self.open_runtime(
                 &thread_id,
@@ -1195,6 +1200,30 @@ impl Service {
                 let thread_id = thread_of(&request.payload)?;
                 let answer = self.ask_pi(&thread_id, json!({ "type": "get_available_models" }))?;
                 Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
+            }
+            Method::PiAvailableSessions => {
+                /* Host-wide, so it asks the harness host this environment would
+                 * start rather than any one thread: the conversations live in the
+                 * host's own store. A machine with no harness answers with none
+                 * rather than an error, because "no sessions yet" is the truth. */
+                let environment = self.environment();
+                let config = match environment.resolve_agent(AgentKind::Dsh) {
+                    Ok(launch) => nexo_core::dshweb::host::HostConfig {
+                        program: launch.program,
+                        path: launch.path,
+                    },
+                    Err(error) => {
+                        return Ok(json!({
+                            "data": { "sessions": Vec::<Value>::new(), "problem": error.to_string() },
+                        }));
+                    }
+                };
+                match nexo_core::dshweb::list_sessions(&config) {
+                    Ok(sessions) => Ok(json!({ "data": { "sessions": sessions } })),
+                    Err(problem) => Ok(json!({
+                        "data": { "sessions": Vec::<Value>::new(), "problem": problem },
+                    })),
+                }
             }
             Method::PiAvailableCommands => {
                 let thread_id = thread_of(&request.payload)?;
