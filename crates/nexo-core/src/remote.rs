@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 pub const ENVIRONMENTS_FILE: &str = "environments.json";
 /// Readiness and tickets, the same routes the local daemon answers.
 const READINESS_PATH: &str = "/.well-known/nexo/environment";
-const TICKET_PATH: &str = "/api/auth/websocket-ticket";
+pub(crate) const TICKET_PATH: &str = "/api/auth/websocket-ticket";
 const FORWARD_TIMEOUT: Duration = Duration::from_millis(6_000);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
 const SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -490,7 +490,7 @@ pub fn disconnect_all() {
 
 /// One line in the local state directory's bootstrap log, beside the local
 /// daemon's own start lines. No token, no ticket: a log is not a credential store.
-fn remote_log(line: &str) {
+pub(crate) fn remote_log(line: &str) {
     if let Ok(state) = bootstrap::state_dir() {
         bootstrap::log(&state, &format!("remote {line}"));
     }
@@ -624,7 +624,7 @@ fn ssh_script(target: &str, script: &str) -> Result<String, String> {
 ///
 /// It is idempotent and quiet: the last line is the descriptor JSON, and every
 /// path that cannot produce one prints a JSON failure instead of exiting silently.
-fn remote_ensure_script() -> String {
+pub(crate) fn remote_ensure_script() -> String {
     r#"
 PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 export PATH
@@ -706,7 +706,7 @@ fn remote_token(target: &str) -> Result<String, String> {
 
 /// The daemon's endpoint from a descriptor, accepting only loopback: the forward
 /// reaches the remote machine's own loopback, not an address it does not own.
-fn remote_endpoint(descriptor: &Value) -> Result<SocketAddr, String> {
+pub(crate) fn remote_endpoint(descriptor: &Value) -> Result<SocketAddr, String> {
     let text = descriptor
         .get("endpoint")
         .and_then(Value::as_str)
@@ -735,7 +735,7 @@ fn free_loopback_port() -> Result<SocketAddr, String> {
 
 /// Reads readiness through an endpoint. The descriptor check happens in the
 /// caller; this only says what answered.
-fn probe(endpoint: SocketAddr, token: &str) -> Option<Value> {
+pub(crate) fn probe(endpoint: SocketAddr, token: &str) -> Option<Value> {
     let mut stream = TcpStream::connect_timeout(&endpoint, PROBE_TIMEOUT).ok()?;
     let _ = stream.set_read_timeout(Some(PROBE_TIMEOUT));
     let request = format!(

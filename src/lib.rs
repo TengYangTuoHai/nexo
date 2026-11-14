@@ -15,7 +15,8 @@ fn native(registry: &mut Registry) {
 }
 
 /// The local daemon's bootstrap: find it, start it if it is not running, and
-/// trade its token for a WebSocket ticket.
+/// trade its token for a WebSocket ticket. A device without a daemon of its own
+/// (a phone) reports `NO_LOCAL_DAEMON` instead of starting one.
 ///
 /// It never holds the daemon, never speaks its protocol, and never stops it from
 /// the GUI — the daemon's own lifetime is its own. `nsh`'s `process.spawn` is
@@ -52,12 +53,36 @@ impl Bootstrap {
     /// belongs to unless its row says otherwise; the script side has no other way
     /// to learn it.
     pub fn paths(&mut self) -> String {
+        #[cfg(target_os = "ios")]
+        {
+            // No helper and no checkout: a phone has neither a daemon to find nor
+            // a project of its own, and saying so is better than naming a path
+            // that does not exist.
+            let state = nexo_core::bootstrap::state_dir()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            return json_of(serde_json::json!({
+                "stateDir": state,
+                "helper": null,
+                "workingDirectory": "",
+            }));
+        }
+        #[cfg(not(target_os = "ios"))]
         serde_json::to_string(&nexo_core::bootstrap::Bootstrap::new().paths())
             .unwrap_or_else(|_| "{}".to_owned())
     }
 
     /// Reports the daemon that is already running, without starting one.
     pub fn probe(&mut self) -> String {
+        #[cfg(target_os = "ios")]
+        {
+            return json_of(serde_json::json!({
+                "ok": true,
+                "live": false,
+                "reason": "NO_LOCAL_DAEMON",
+            }));
+        }
+        #[cfg(not(target_os = "ios"))]
         serde_json::to_string(&nexo_core::bootstrap::Bootstrap::new().probe())
             .unwrap_or_else(|_| "{}".to_owned())
     }
@@ -72,8 +97,15 @@ impl Bootstrap {
     /// not be opened before anything is listening.
     pub async fn ensure(this: Instance<Self>) -> String {
         let _ = this;
-        let report = blocking(|| nexo_core::bootstrap::Bootstrap::new().ensure()).await;
-        json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the bootstrap task was cancelled")))
+        #[cfg(target_os = "ios")]
+        {
+            return json_of(no_local_daemon());
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let report = blocking(|| nexo_core::bootstrap::Bootstrap::new().ensure()).await;
+            json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the bootstrap task was cancelled")))
+        }
     }
 
     /// Trades the running daemon's token for a single-use WebSocket ticket, as
@@ -84,8 +116,15 @@ impl Bootstrap {
     /// asks for a fresh ticket every time.
     pub async fn ticket(this: Instance<Self>) -> String {
         let _ = this;
-        let report = blocking(|| nexo_core::bootstrap::Bootstrap::new().ticket()).await;
-        json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the bootstrap task was cancelled")))
+        #[cfg(target_os = "ios")]
+        {
+            return json_of(no_local_daemon());
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let report = blocking(|| nexo_core::bootstrap::Bootstrap::new().ticket()).await;
+            json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the bootstrap task was cancelled")))
+        }
     }
 
     /// Asks the running daemon to stop.
@@ -93,6 +132,11 @@ impl Bootstrap {
     /// A GUI does not stop the daemon — it may have another window open, and the
     /// daemon outlives all of them. This is the cleanup a test run uses.
     pub fn stop(&mut self) -> String {
+        #[cfg(target_os = "ios")]
+        {
+            return json_of(no_local_daemon());
+        }
+        #[cfg(not(target_os = "ios"))]
         serde_json::to_string(&nexo_core::bootstrap::Bootstrap::new().stop())
             .unwrap_or_else(|_| "{}".to_owned())
     }
@@ -120,34 +164,29 @@ impl RemoteEnvironments {
     /// The named hosts in `~/.ssh/config`, as JSON array items
     /// `{ alias, aliases, hostname, user }`.
     pub fn hosts(&mut self) -> String {
-        let hosts: Vec<serde_json::Value> = nexo_core::remote::read_ssh_hosts()
-            .into_iter()
-            .map(|host| {
-                serde_json::json!({
-                    "alias": host.alias,
-                    "aliases": host.aliases,
-                    "hostname": host.hostname,
-                    "user": host.user,
-                })
-            })
-            .collect();
-        serde_json::to_string(&hosts).unwrap_or_else(|_| "[]".to_owned())
+        environment_hosts()
     }
 
     /// The saved environments and whether each one's forward is up, as
     /// `{ ok, environments: [{ target, state, endpoint }] }`.
     pub fn list(&mut self) -> String {
-        json_of(nexo_core::remote::list_environments())
+        json_of(environment_list())
     }
 
     /// Saves a target and returns the refreshed list.
     pub fn add(&mut self, target: String) -> String {
-        json_of(nexo_core::remote::add_and_list(&target))
+        json_of(environment_add(&target))
+    }
+
+    /// Adds a whole account — host, port, user and one secret — which is how a
+    /// device without an ssh config names a machine. Returns the refreshed list.
+    pub fn add_account(&mut self, account: String) -> String {
+        json_of(environment_add_account(&account))
     }
 
     /// Forgets a target and closes its forward, returning the refreshed list.
     pub fn remove(&mut self, target: String) -> String {
-        json_of(nexo_core::remote::remove_and_list(&target))
+        json_of(environment_remove(&target))
     }
 
     /// Makes sure the target's daemon answers through a forward, as
@@ -156,11 +195,7 @@ impl RemoteEnvironments {
     /// computer's checkout for a thread on another machine.
     pub async fn ensure(this: Instance<Self>, target: String) -> String {
         let _ = this;
-        let report = blocking(move || {
-            nexo_core::remote::ensure(&target)
-                .map(|endpoint| (endpoint.to_string(), nexo_core::remote::working_directory(&target)))
-        })
-        .await;
+        let report = blocking(move || environment_ensure(&target)).await;
         match report {
             Ok(Ok((endpoint, working_directory))) => json_of(serde_json::json!({
                 "ok": true,
@@ -176,7 +211,7 @@ impl RemoteEnvironments {
     /// remote token stays here; the script side receives only the ticket.
     pub async fn ticket(this: Instance<Self>, target: String) -> String {
         let _ = this;
-        let report = blocking(move || nexo_core::remote::ticket(&target)).await;
+        let report = blocking(move || environment_ticket(&target)).await;
         match report {
             Ok(Ok(answer)) => json_of(answer),
             Ok(Err(message)) => json_of(remote_error(&message)),
@@ -186,13 +221,13 @@ impl RemoteEnvironments {
 
     /// Closes one forward. The remote daemon keeps running.
     pub fn disconnect(&mut self, target: String) -> String {
-        nexo_core::remote::disconnect(&target);
+        environment_disconnect(&target);
         String::new()
     }
 
     /// Closes every forward, for the window's cleanup.
     pub fn disconnect_all(&mut self) -> String {
-        nexo_core::remote::disconnect_all();
+        environment_disconnect_all();
         String::new()
     }
 }
@@ -225,6 +260,142 @@ fn json_of(report: serde_json::Value) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 fn error_payload(code: &str, message: &str) -> serde_json::Value {
     serde_json::json!({ "ok": false, "code": code, "message": message })
+}
+
+
+/* --------------------------------------------------- which transport? ---- */
+
+/* A desktop window starts a daemon here and reaches other machines with `ssh`.
+ * A phone does neither: it has no daemon of its own and no `ssh` to start, so
+ * `nexo-core::remote_ssh` talks SSH inside this process. The class shapes above
+ * stay the same; only these calls change. */
+
+/// Whether this device runs a daemon of its own.
+#[cfg(target_os = "ios")]
+pub const LOCAL_DAEMON: bool = false;
+#[cfg(not(target_os = "ios"))]
+pub const LOCAL_DAEMON: bool = true;
+
+/// A path in an error payload, for a device that has no local daemon.
+#[cfg(target_os = "ios")]
+fn no_local_daemon() -> serde_json::Value {
+    error_payload(
+        "NO_LOCAL_DAEMON",
+        "This device controls other machines; it does not run a daemon of its own.",
+    )
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_hosts() -> String {
+    let hosts: Vec<serde_json::Value> = nexo_core::remote::read_ssh_hosts()
+        .into_iter()
+        .map(|host| {
+            serde_json::json!({
+                "alias": host.alias,
+                "aliases": host.aliases,
+                "hostname": host.hostname,
+                "user": host.user,
+            })
+        })
+        .collect();
+    serde_json::to_string(&hosts).unwrap_or_else(|_| "[]".to_owned())
+}
+
+/// A phone has no ssh config: the sheet asks for an account instead.
+#[cfg(target_os = "ios")]
+fn environment_hosts() -> String {
+    "[]".to_owned()
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_list() -> serde_json::Value {
+    nexo_core::remote::list_environments()
+}
+
+#[cfg(target_os = "ios")]
+fn environment_list() -> serde_json::Value {
+    nexo_core::remote_ssh::list_environments()
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_add(target: &str) -> serde_json::Value {
+    nexo_core::remote::add_and_list(target)
+}
+
+/// A device without an ssh config cannot use an ssh-config name; its sheet sends
+/// a whole account, and this path says so rather than saving a name that could
+/// never connect.
+#[cfg(target_os = "ios")]
+fn environment_add(_target: &str) -> serde_json::Value {
+    error_payload(
+        "ACCOUNT_REQUIRED",
+        "Add a machine with its host, user and password or key.",
+    )
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_add_account(_account: &str) -> serde_json::Value {
+    error_payload(
+        "ACCOUNTS_UNSUPPORTED",
+        "This machine adds environments with its ssh config.",
+    )
+}
+
+#[cfg(target_os = "ios")]
+fn environment_add_account(account: &str) -> serde_json::Value {
+    nexo_core::remote_ssh::add_and_list(account)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_remove(target: &str) -> serde_json::Value {
+    nexo_core::remote::remove_and_list(target)
+}
+
+#[cfg(target_os = "ios")]
+fn environment_remove(target: &str) -> serde_json::Value {
+    nexo_core::remote_ssh::remove_and_list(target)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_ensure(target: &str) -> Result<(String, Option<String>), String> {
+    nexo_core::remote::ensure(target)
+        .map(|endpoint| (endpoint.to_string(), nexo_core::remote::working_directory(target)))
+}
+
+#[cfg(target_os = "ios")]
+fn environment_ensure(target: &str) -> Result<(String, Option<String>), String> {
+    nexo_core::remote_ssh::ensure(target)
+        .map(|endpoint| (endpoint.to_string(), nexo_core::remote_ssh::working_directory(target)))
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_ticket(target: &str) -> Result<serde_json::Value, String> {
+    nexo_core::remote::ticket(target)
+}
+
+#[cfg(target_os = "ios")]
+fn environment_ticket(target: &str) -> Result<serde_json::Value, String> {
+    nexo_core::remote_ssh::ticket(target)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_disconnect(target: &str) {
+    nexo_core::remote::disconnect(target);
+}
+
+#[cfg(target_os = "ios")]
+fn environment_disconnect(target: &str) {
+    nexo_core::remote_ssh::disconnect(target);
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_disconnect_all() {
+    nexo_core::remote::disconnect_all();
+}
+
+#[cfg(target_os = "ios")]
+fn environment_disconnect_all() {
+    nexo_core::remote_ssh::disconnect_all();
 }
 
 /* ------------------------------------------------------ web placeholders ---- */
