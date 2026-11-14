@@ -382,6 +382,76 @@ pub struct Run {
     pub outcome_unknown: bool,
 }
 
+/// One background job a thread's agent started, and what became of it.
+///
+/// A job is not a tool call: the call returns while the process keeps going, and
+/// the agent reports the job separately, by id, for as long as the host remembers
+/// it. That is why it is its own row — killing it, and reading its output, are
+/// addressed to that id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Job {
+    pub id: String,
+    pub thread_id: ThreadId,
+    /// The producer's one-line label: what the job is.
+    pub label: String,
+    /// The producer's kind (`bash`, …), as an open string: a host may register
+    /// kinds this build has never seen.
+    pub kind: String,
+    pub status: JobStatus,
+    /// The producer's live progress line while it runs, its terminal reason after.
+    pub detail: Option<String>,
+    #[ts(type = "number")]
+    pub started_at_ms: i64,
+    #[ts(type = "number | null")]
+    pub completed_at_ms: Option<i64>,
+    pub through_seq: Seq,
+}
+
+/// How far a background job has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum JobStatus {
+    Running,
+    Stopping,
+    Completed,
+    Killed,
+    Failed,
+}
+
+impl JobStatus {
+    /// The word the wire uses.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JobStatus::Running => "running",
+            JobStatus::Stopping => "stopping",
+            JobStatus::Completed => "completed",
+            JobStatus::Killed => "killed",
+            JobStatus::Failed => "failed",
+        }
+    }
+
+    /// A word a host used, `None` for one this build does not know.
+    #[must_use]
+    pub fn from_stored(value: &str) -> Option<JobStatus> {
+        match value {
+            "running" => Some(JobStatus::Running),
+            "stopping" => Some(JobStatus::Stopping),
+            "completed" => Some(JobStatus::Completed),
+            "killed" => Some(JobStatus::Killed),
+            "failed" => Some(JobStatus::Failed),
+            _ => None,
+        }
+    }
+
+    /// Whether the job is still doing something.
+    #[must_use]
+    pub fn is_open(self) -> bool {
+        matches!(self, JobStatus::Running | JobStatus::Stopping)
+    }
+}
+
 /// What a thread's agent has spent, and how full its context is.
 ///
 /// Two different questions in one row, because they arrive together and are read

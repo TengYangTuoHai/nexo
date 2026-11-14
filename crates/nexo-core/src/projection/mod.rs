@@ -27,7 +27,8 @@ use nexo_proto::AUTO_SETTLE_AFTER_DAYS;
 use nexo_proto::entities::{
     AgentKind, Call, CallState, ContentBlock, Dialog, DialogKind, IdCounters, LatestMessage,
     Message, MessageContent, MessageRole, Model, PromptIntent, Queue, QueuedPrompt, Run, RunStatus,
-    Runtime, RuntimeState, ThreadShell, ThreadStatus, Usage, WorkMode, work_mode_for_agent,
+    Job, JobStatus, Runtime, RuntimeState, ThreadShell, ThreadStatus, Usage, WorkMode,
+    work_mode_for_agent,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::seq::Seq;
@@ -102,6 +103,9 @@ pub struct ThreadState {
     /// thread that has not run a turn has no usage, which is not the same claim
     /// as having spent nothing.
     pub usage: Option<Usage>,
+    /// The background jobs the agent still lists. A job is a row of its own while
+    /// the host remembers it, and disappears when the host forgets it.
+    pub jobs: Vec<Job>,
     pub runtime: Runtime,
     pub live: LiveTurn,
     pub pending_prompts: Vec<PendingPrompt>,
@@ -158,6 +162,7 @@ impl ThreadState {
                 through_seq: Seq::ZERO,
             },
             usage: None,
+            jobs: Vec::new(),
             runtime: Runtime {
                 id: format!("{id}-rt"),
                 thread_id: id.to_owned(),
@@ -268,6 +273,7 @@ impl Projector {
                     through_seq: nexo_proto::seq::Seq::ZERO,
                 },
                 usage: None,
+                jobs: Vec::new(),
                 runtime: Runtime {
                     id: format!("{thread_id}-rt"),
                     thread_id: thread_id.clone(),
@@ -327,6 +333,8 @@ impl Projector {
             "bridge_error" => apply_bridge_error(state, record),
             "usage_update" => apply_usage(state, record),
             "work_mode_update" => apply_work_mode(state, record),
+            "job_update" => apply_job(state, record),
+            "job_remove" => apply_job_remove(state, record),
             "extension_ui_request" => apply_ui_request(state, record, at_ms),
             "extension_ui_response" => apply_ui_response(state, at_ms),
             _ => Vec::new(),
@@ -1782,6 +1790,77 @@ fn apply_bridge_error(state: &mut ThreadState, record: &Value) -> Vec<EventBody>
             .to_owned(),
     });
     events
+}
+
+/// One background job appeared or changed. The job is kept newest-first, which is
+/// the order a status list reads in.
+fn apply_job(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
+    let (Some(id), Some(label)) = (
+        record.get("id").and_then(Value::as_str),
+        record.get("label").and_then(Value::as_str),
+    ) else {
+        return Vec::new();
+    };
+    let status = record
+        .get("status")
+        .and_then(Value::as_str)
+        .and_then(JobStatus::from_stored)
+        .unwrap_or(JobStatus::Running);
+    let job = Job {
+        id: id.to_owned(),
+        thread_id: state.shell.id.clone(),
+        label: label.to_owned(),
+        kind: record
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        status,
+        detail: record
+            .get("detail")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned),
+        started_at_ms: record
+            .get("startedAt")
+            .and_then(Value::as_i64)
+            .unwrap_or(state.shell.updated_at_ms),
+        completed_at_ms: record.get("completedAt").and_then(Value::as_i64),
+        through_seq: Seq::ZERO,
+    };
+    let existing = state.jobs.iter().position(|row| row.id == job.id);
+    match existing {
+        Some(index) if state.jobs[index] == job => return Vec::new(),
+        Some(index) => {
+            // Keep the list in its own order: a job that changes status does not
+            // become newer than the one started after it.
+            state.jobs[index] = job.clone();
+        }
+        None => {
+            let at = state
+                .jobs
+                .iter()
+                .position(|row| row.started_at_ms < job.started_at_ms)
+                .unwrap_or(state.jobs.len());
+            state.jobs.insert(at, job.clone());
+        }
+    }
+    vec![EventBody::JobUpsert { job }]
+}
+
+/// The host no longer lists a job. A row nobody lists is gone, not finished: its
+/// last status was already sent.
+fn apply_job_remove(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
+    let Some(id) = record.get("id").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let Some(index) = state.jobs.iter().position(|row| row.id == id) else {
+        return Vec::new();
+    };
+    state.jobs.remove(index);
+    vec![EventBody::JobRemove {
+        job_id: id.to_owned(),
+    }]
 }
 
 /// The agent changed the work mode itself — a `/permission` line, or a switch its

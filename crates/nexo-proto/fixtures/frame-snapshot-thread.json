@@ -1,6 +1,19 @@
 {
   "kind": "snapshot",
   "snapshot": {
+    "jobs": [
+      {
+        "completedAtMs": null,
+        "detail": "compiling 3/10",
+        "id": "bash-7a1c",
+        "kind": "bash",
+        "label": "npm run dev",
+        "startedAtMs": 1700000000000,
+        "status": "running",
+        "threadId": "t-1",
+        "throughSeq": 10
+      }
+    ],
     "queue": {
       "followUp": [
         {

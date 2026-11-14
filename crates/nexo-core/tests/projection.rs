@@ -9,8 +9,8 @@
 
 use nexo_core::projection::{MESSAGES_PER_THREAD, Projector, raw};
 use nexo_proto::entities::{
-    AgentKind, CallState, ContentBlock, DialogKind, MessageContent, PromptIntent, RunStatus,
-    RuntimeState, ThreadStatus,
+    AgentKind, CallState, ContentBlock, DialogKind, JobStatus, MessageContent, PromptIntent,
+    RunStatus, RuntimeState, ThreadStatus,
 };
 use nexo_proto::events::EventBody;
 use serde_json::{Value, json};
@@ -368,6 +368,93 @@ fn a_mode_the_agent_changed_itself_reaches_the_row() {
         json!({"threadId": T1, "type": "work_mode_update", "mode": "read-only"}),
     );
     assert!(again.is_empty(), "{again:?}");
+}
+
+#[test]
+fn a_background_job_is_a_row_while_the_host_lists_it() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    let started = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "job_update",
+            "id": "bash-1",
+            "label": "npm run dev",
+            "kind": "bash",
+            "status": "running",
+            "detail": "compiling",
+            "startedAt": 1_700_000_000_000i64,
+        }),
+    );
+    assert!(matches!(started.as_slice(), [EventBody::JobUpsert { .. }]), "{started:?}");
+    assert_eq!(projector.thread(T1).expect("thread").jobs.len(), 1);
+
+    // The same row again is not a change.
+    let again = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "job_update",
+            "id": "bash-1",
+            "label": "npm run dev",
+            "kind": "bash",
+            "status": "running",
+            "detail": "compiling",
+            "startedAt": 1_700_000_000_000i64,
+        }),
+    );
+    assert!(again.is_empty(), "{again:?}");
+
+    // A settled job keeps its place: the list is by start time, not by update.
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "job_update",
+            "id": "bash-2",
+            "label": "sleep 30",
+            "kind": "bash",
+            "status": "running",
+            "startedAt": 1_700_000_001_000i64,
+        }),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "job_update",
+            "id": "bash-1",
+            "label": "npm run dev",
+            "kind": "bash",
+            "status": "completed",
+            "detail": "exit code: 0",
+            "startedAt": 1_700_000_000_000i64,
+            "completedAt": 1_700_000_002_000i64,
+        }),
+    );
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.jobs.len(), 2);
+    assert_eq!(state.jobs[0].id, "bash-2", "newest first");
+    assert_eq!(state.jobs[1].status, JobStatus::Completed);
+
+    // A job the host stopped listing is removed, not kept as finished.
+    let removed = fold(
+        &mut projector,
+        &mut clock,
+        json!({"threadId": T1, "type": "job_remove", "id": "bash-1"}),
+    );
+    assert!(matches!(removed.as_slice(), [EventBody::JobRemove { .. }]), "{removed:?}");
+    assert_eq!(projector.thread(T1).expect("thread").jobs.len(), 1);
+    // Removing a job nobody has is not an event.
+    assert!(
+        fold(&mut projector, &mut clock, json!({"threadId": T1, "type": "job_remove", "id": "nope"})).is_empty()
+    );
 }
 
 #[test]

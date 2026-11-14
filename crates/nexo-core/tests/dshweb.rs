@@ -191,13 +191,10 @@ fn a_slash_command_runs_through_the_host_and_says_what_it_did() {
     // line is a command at all.
     let known = session.work_modes();
     assert!(!known.is_empty(), "the host has presets");
-    let commands = ask(&session, json!({ "type": "get_available_commands" }));
-    let names: Vec<&str> = commands["data"]["commands"]
-        .as_array()
-        .expect("command rows")
-        .iter()
-        .filter_map(|row| row["name"].as_str())
-        .collect();
+    // The composer's list is the transport's own catalog, which `Transport` exposes
+    // for both agents.
+    let commands = session.commands();
+    let names: Vec<&str> = commands.iter().map(|command| command.name.as_str()).collect();
     println!("commands: {names:?}");
     assert!(names.contains(&"permission"), "{names:?}");
 
@@ -231,4 +228,67 @@ fn a_slash_command_runs_through_the_host_and_says_what_it_did() {
     }
     println!("command said: {said}");
     assert!(said.contains("read-only"), "the command's output is a row: {said:?}");
+}
+
+#[test]
+#[ignore = "needs an installed DeepSeek Harness with a working profile"]
+fn the_job_roster_stream_is_accepted() {
+    let (session, records) = open();
+    // Opening a stream is asynchronous: a refused endpoint answers with an error on
+    // the stream rather than failing the call, so the check is that no error came.
+    ask(&session, json!({ "type": "prompt", "message": "Reply with exactly: OK" }));
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        let Ok(record) = records.recv_timeout(Duration::from_millis(300)) else {
+            continue;
+        };
+        match record.value["type"].as_str().unwrap_or("") {
+            "bridge_error" => panic!("the host refused a stream: {}", record.value),
+            "agent_settled" | "agent_failed" => return,
+            _ => {}
+        }
+    }
+    panic!("the turn never settled");
+}
+
+#[test]
+#[ignore = "needs an installed DeepSeek Harness with a working profile"]
+fn a_background_job_is_listed_and_can_be_stopped() {
+    let (session, records) = open();
+    let answer = ask(
+        &session,
+        json!({
+            "type": "prompt",
+            "message": "Start `sleep 60` as a background job with the bash tool, then tell me its job id. Do not wait for it.",
+        }),
+    );
+    assert_eq!(answer["success"], json!(true), "{answer}");
+
+    // Whether the model starts one is its business; what this checks is that a job
+    // the host lists reaches the fold as a row, and that stopping it is accepted.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut job_id = None;
+    while Instant::now() < deadline {
+        let Ok(record) = records.recv_timeout(Duration::from_millis(300)) else {
+            continue;
+        };
+        match record.value["type"].as_str().unwrap_or("") {
+            "job_update" => {
+                job_id = record.value["id"].as_str().map(str::to_owned);
+                break;
+            }
+            "agent_settled" | "agent_failed" => break,
+            "bridge_error" => panic!("the host refused a stream: {}", record.value),
+            _ => {}
+        }
+    }
+    match job_id {
+        Some(job_id) => {
+            let killed = ask(&session, json!({ "type": "kill_job", "jobId": job_id }));
+            println!("kill: {killed}");
+            assert_eq!(killed["success"], json!(true), "{killed}");
+        }
+        None => println!("the model started no background job in this run"),
+    }
 }

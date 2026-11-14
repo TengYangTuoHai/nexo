@@ -129,6 +129,18 @@ impl Service {
             Method::PiQueueSteer => self.pi_queue_steer(request),
             Method::PiClearQueue => self.pi_clear_queue(request),
             Method::PiAnswerDialog => self.pi_answer_dialog(request),
+            Method::PiKillJob => {
+                let thread_id = thread_of(&request.payload)?;
+                let job_id = str_field(&request.payload, "jobId")?;
+                let answer = self.ask_pi(
+                    &thread_id,
+                    json!({ "type": "kill_job", "jobId": job_id }),
+                )?;
+                if answer.get("success").and_then(Value::as_bool) != Some(true) {
+                    return Err(ServiceError::Pi(pi_text(&answer)));
+                }
+                Ok(json!({ "threadId": thread_id, "jobId": job_id, "data": answer.get("data") }))
+            }
             Method::PiAbort => {
                 let thread_id = thread_of(&request.payload)?;
                 let answer = self.ask_live_pi(&thread_id, json!({ "type": "abort" }))?;

@@ -1,6 +1,7 @@
 {
   "kind": "snapshot",
   "snapshot": {
+    "jobs": [],
     "queue": null,
     "runtime": null,
     "scope": {

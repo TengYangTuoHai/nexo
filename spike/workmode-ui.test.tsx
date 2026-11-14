@@ -94,4 +94,20 @@ test("a harness thread shows and switches its work mode", async () => {
   await app.keyboard.press("enter");
   await app.waitFor("label:Permissions: read-only", { timeout: 30_000 });
   await app.screenshot("shots/workmode-6-command-ran.png");
+
+  /* Background work: a job the agent started outlives the call that started it,
+   * and shows above the input with the one action a person can take. Starting one
+   * is the model's choice, so the shot is taken when it happens rather than
+   * asserted — this is the only way to photograph the strip. */
+  await app.type(
+    "id:composer-input",
+    "Start `sleep 60` as a background job with the bash tool, then tell me its job id. Do not wait for it.",
+  );
+  await app.keyboard.press("enter");
+  const sawJob = await app
+    .waitFor("id:background-jobs", { timeout: 60_000 })
+    .then(() => true)
+    .catch(() => false);
+  console.log(`background job shown: ${sawJob}`);
+  if (sawJob) await app.screenshot("shots/workmode-7-background-job.png");
 }, 180_000);

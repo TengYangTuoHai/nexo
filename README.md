@@ -43,9 +43,9 @@ what the host's catalog offers (`read-only`, `workspace-write`,
 `/permission` command, so the sandbox mode and the approval policy change together.
 Steering into a running turn and the prompt queue both work through the host's own
 inbox (`pi.steer` is `session/prompt` with `mode: "steer"`), and the thread details
-card shows the host's own usage meter (context and tokens), and the composer's `/`
-list offers the host's own commands. Background jobs are not projected yet — see
-[docs/agents.md](docs/agents.md).
+card shows the host's own usage meter (context and tokens), the composer's `/` list
+offers the host's own commands, and a background job the agent started appears
+above the input with a Stop button — see [docs/agents.md](docs/agents.md).
 
 What the route does not offer is refused rather than faked, and the refusal is what
 a client shows:

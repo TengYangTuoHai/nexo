@@ -38,6 +38,9 @@ pub enum Method {
     /// The slash commands this thread's agent offers. A command line is run by the
     /// agent's own runner; this is the list a composer offers before it is typed.
     PiAvailableCommands,
+    /// Stops one of this thread's background jobs. A job is not a tool call: it
+    /// outlives the call that started it and is addressed by its own id.
+    PiKillJob,
     PiRefreshState,
     PiGetMessages,
     ThreadsList,
@@ -92,7 +95,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 47] = [
+pub const METHODS: [Method; 48] = [
     Method::CommandsGet,
     Method::PiSend,
     Method::PiSteer,
@@ -110,6 +113,7 @@ pub const METHODS: [Method; 47] = [
     Method::PiAvailableThinkingLevels,
     Method::PiAvailableWorkModes,
     Method::PiAvailableCommands,
+    Method::PiKillJob,
     Method::PiRefreshState,
     Method::PiGetMessages,
     Method::ThreadsList,
@@ -163,6 +167,7 @@ impl Method {
             Method::PiAvailableThinkingLevels => "pi.availableThinkingLevels",
             Method::PiAvailableWorkModes => "pi.availableWorkModes",
             Method::PiAvailableCommands => "pi.availableCommands",
+            Method::PiKillJob => "pi.killJob",
             Method::PiRefreshState => "pi.refreshState",
             Method::PiGetMessages => "pi.getMessages",
             Method::ThreadsList => "threads.list",

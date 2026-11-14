@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -167,6 +167,24 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
                     cache_write_tokens INTEGER,
                     through_seq INTEGER NOT NULL
                 ) WITHOUT ROWID",
+            )
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // Background jobs: one row per job the agent still lists, replaced whole
+        // and removed when the host forgets it.
+        12 => connection
+            .execute_batch(
+                "CREATE TABLE jobs (
+                    id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL REFERENCES threads(id) DEFERRABLE INITIALLY DEFERRED,
+                    label TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    detail TEXT,
+                    started_at_ms INTEGER NOT NULL,
+                    completed_at_ms INTEGER,
+                    through_seq INTEGER NOT NULL
+                ) WITHOUT ROWID;
+                CREATE INDEX jobs_thread ON jobs(thread_id, started_at_ms DESC);",
             )
             .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(

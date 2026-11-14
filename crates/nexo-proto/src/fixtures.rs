@@ -571,6 +571,21 @@ pub fn usage_reported() -> Usage {
     }
 }
 
+/// A background job as a host reports it.
+pub fn job_running() -> Job {
+    Job {
+        id: "bash-7a1c".to_owned(),
+        thread_id: "t-1".to_owned(),
+        label: "npm run dev".to_owned(),
+        kind: "bash".to_owned(),
+        status: JobStatus::Running,
+        detail: Some("compiling 3/10".to_owned()),
+        started_at_ms: 1_700_000_000_000,
+        completed_at_ms: None,
+        through_seq: seq(10),
+    }
+}
+
 pub fn snapshot_thread() -> Snapshot {
     Snapshot {
         subscription_id: "s-thread-1".to_owned(),
@@ -589,6 +604,7 @@ pub fn snapshot_thread() -> Snapshot {
         transcript: Some(transcript_page()),
         queue: Some(queue_two_rows()),
         usage: Some(usage_reported()),
+        jobs: vec![job_running()],
         runtime: Some(runtime_running()),
         setup: Some(worktree_setup_running()),
     }
@@ -604,6 +620,7 @@ pub fn snapshot_shell() -> Snapshot {
         transcript: None,
         queue: None,
         usage: None,
+        jobs: Vec::new(),
         runtime: None,
         setup: None,
     }

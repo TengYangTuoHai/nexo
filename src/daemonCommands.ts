@@ -294,6 +294,12 @@ export class DaemonCommands {
     return this.call("pi.availableWorkModes", { threadId }, readPiData);
   }
 
+  /** Stops one of the thread's background jobs. The row follows the agent's own
+   * roster, which is what reports the settled status. */
+  killJob(threadId: string, jobId: string): Promise<ThreadAnswer> {
+    return this.call("pi.killJob", { threadId, jobId }, readThread);
+  }
+
   /** The slash commands this thread's agent offers, for the composer's `/` list. */
   availableCommands(threadId: string): Promise<PiDataAnswer> {
     return this.call("pi.availableCommands", { threadId }, readPiData);

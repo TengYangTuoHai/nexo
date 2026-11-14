@@ -61,6 +61,8 @@ pub struct DshSession {
     /// The `session/follow` stream this session is reading, so a reopened
     /// session stops the old generation.
     follow: Mutex<Option<String>>,
+    /// The `job/list` roster stream, closed with the session.
+    jobs_stream: Mutex<Option<String>>,
     closed: AtomicBool,
 }
 
@@ -90,6 +92,7 @@ impl DshSession {
             host_frames: Arc::clone(&host_frames),
             cwd: cwd.to_path_buf(),
             follow: Mutex::new(None),
+            jobs_stream: Mutex::new(None),
             closed: AtomicBool::new(false),
         };
 
@@ -162,6 +165,21 @@ impl DshSession {
             Arc::new(move |frame| translate::route(&state, &sink, frame)),
         )?;
         *self.follow.lock().expect("follow lock") = Some(stream);
+
+        // The job roster is a stream of its own: the registry is fenced by session
+        // and keeps settled jobs for the owner's whole life, so it is not part of
+        // the conversation.
+        if let Some(previous) = self.jobs_stream.lock().expect("jobs lock").take() {
+            self.host.close_stream(&previous);
+        }
+        let sink = Arc::clone(&self.records);
+        let state = Arc::clone(&self.state);
+        let roster = self.host.open_stream(
+            "job/list",
+            json!({ "request": { "sessionId": session_id } }),
+            Arc::new(move |frame| translate::route(&state, &sink, frame)),
+        )?;
+        *self.jobs_stream.lock().expect("jobs lock") = Some(roster);
         Ok(())
     }
 
@@ -282,6 +300,9 @@ impl DshSession {
                 record.get("name").and_then(Value::as_str).unwrap_or(""),
             ),
             "extension_ui_response" => self.answer(record),
+            "kill_job" => self.kill_job(
+                record.get("jobId").and_then(Value::as_str).unwrap_or(""),
+            ),
             // Harness addresses one queued item at a time, so clearing is one
             // removal per item. The daemon's own callers (`pi.clearQueue`, and the
             // queue rewrite behind `threads.replaceQueue`) only need the result:
@@ -560,6 +581,26 @@ impl DshSession {
         state.steering.clear();
         state.follow_up.clear();
         Ok(json!({ "success": true, "data": { "removed": removed } }))
+    }
+
+    /// Stops one background job on a person's behalf. The host records the kill and
+    /// reports the settled status on the roster, which is what the row follows.
+    fn kill_job(&self, job_id: &str) -> Result<Value, String> {
+        if job_id.is_empty() {
+            return Ok(json!({
+                "success": false,
+                "error": "the request names no job",
+            }));
+        }
+        let session_id = self.state.lock().expect("session state").id.clone();
+        let answer = self.host.rpc(
+            "job/kill",
+            json!({ "request": { "sessionId": session_id, "jobId": job_id } }),
+        )?;
+        Ok(json!({
+            "success": true,
+            "data": { "outcome": answer.get("outcome").cloned().unwrap_or(json!("requested")) },
+        }))
     }
 
     /// Answers the decision the host is blocked on.

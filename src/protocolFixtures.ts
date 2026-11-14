@@ -176,6 +176,19 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
   "frame-snapshot-thread": {
     "kind": "snapshot",
     "snapshot": {
+      "jobs": [
+        {
+          "completedAtMs": null,
+          "detail": "compiling 3/10",
+          "id": "bash-7a1c",
+          "kind": "bash",
+          "label": "npm run dev",
+          "startedAtMs": 1700000000000,
+          "status": "running",
+          "threadId": "t-1",
+          "throughSeq": 10
+        }
+      ],
       "queue": {
         "followUp": [
           {
@@ -373,6 +386,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
   "frame-snapshot-shell": {
     "kind": "snapshot",
     "snapshot": {
+      "jobs": [],
       "queue": null,
       "runtime": null,
       "scope": {
@@ -1503,6 +1517,7 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "pi.availableThinkingLevels",
   "pi.availableWorkModes",
   "pi.availableCommands",
+  "pi.killJob",
   "pi.refreshState",
   "pi.getMessages",
   "threads.list",

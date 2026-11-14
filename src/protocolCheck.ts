@@ -35,6 +35,7 @@ import type {
   Project,
   Queue,
   Usage,
+  Job,
   QueuedPrompt,
   ReceiptState,
   Request,
@@ -299,6 +300,7 @@ const THREAD_STATUSES = [
 
 const RUNTIME_STATES = ["absent", "starting", "running", "waiting", "stopping", "gone"] as const;
 const AGENT_KINDS = ["pi", "dsh"] as const;
+const JOB_STATUSES = ["running", "stopping", "completed", "killed", "failed"] as const;
 const DIALOG_KINDS = ["select", "confirm", "input", "editor"] as const;
 const MESSAGE_ROLES = ["user", "assistant"] as const;
 const CALL_STATES = ["running", "done", "failed"] as const;
@@ -561,6 +563,22 @@ function checkQueuedPrompt(value: unknown, path: string): QueuedPrompt {
 
 /** A queue, including the empty one: an absent queue and an empty queue are
  * different answers, and only one of them is a protocol error. */
+/** One background job. */
+export function checkJob(value: unknown, path = "value"): Job {
+  const object = record(value, path);
+  return {
+    id: requiredString(object, "id", path),
+    threadId: requiredString(object, "threadId", path),
+    label: requiredString(object, "label", path),
+    kind: requiredString(object, "kind", path),
+    status: enumValue(field(object, "status", path), JOB_STATUSES, `${path}.status`) as Job["status"],
+    detail: optionalString(object, "detail", path),
+    startedAtMs: number(object, "startedAtMs", path),
+    completedAtMs: optionalNumber(object, "completedAtMs", path),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+  };
+}
+
 /** One thread's spend. Every figure may be absent: an agent that reports one and
  * not the other still has something to show. */
 export function checkUsage(value: unknown, path = "value"): Usage {
@@ -663,6 +681,10 @@ export function checkEventBody(value: unknown, path = "value"): EventBody {
       return { kind, queue: checkQueue(field(object, "queue", path), `${path}.queue`) };
     case "usageReplace":
       return { kind, usage: checkUsage(field(object, "usage", path), `${path}.usage`) };
+    case "jobUpsert":
+      return { kind, job: checkJob(field(object, "job", path), `${path}.job`) };
+    case "jobRemove":
+      return { kind, jobId: requiredString(object, "jobId", path) };
     case "messageRemove":
       return { kind, messageId: requiredString(object, "messageId", path) };
     case "interrupted":
@@ -721,6 +743,8 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
   /* Absent on a daemon that has not heard of usage rows yet; absent and `null`
    * both mean the thread has reported nothing, which is the exact answer. */
   const usage = "usage" in object ? object["usage"] : null;
+  /* Absent on a daemon that has never reported a job, which is an empty roster. */
+  const jobs = "jobs" in object ? object["jobs"] : [];
   const runtime = field(object, "runtime", path);
   const setup = field(object, "setup", path);
   return {
@@ -732,6 +756,7 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
     transcript: transcript === null ? null : checkTranscriptPage(transcript, `${path}.transcript`),
     queue: queue === null ? null : checkQueue(queue, `${path}.queue`),
     usage: usage === null ? null : checkUsage(usage, `${path}.usage`),
+    jobs: optionalList(object, "jobs", path, checkJob),
     runtime: runtime === null ? null : checkRuntime(runtime, `${path}.runtime`),
     setup: setup === null ? null : checkWorktreeSetup(setup, `${path}.setup`),
   };

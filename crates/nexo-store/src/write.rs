@@ -598,6 +598,11 @@ fn project(transaction: &Transaction, body: &EventBody) -> Result<(), StoreError
         EventBody::CallUpsert { call } => rows::write_call(transaction, call),
         EventBody::QueueReplace { queue } => rows::write_queue(transaction, queue),
         EventBody::UsageReplace { usage } => rows::write_usage(transaction, usage),
+        EventBody::JobUpsert { job } => rows::write_job(transaction, job),
+        EventBody::JobRemove { job_id } => {
+            transaction.execute("DELETE FROM jobs WHERE id = ?1", [job_id])?;
+            Ok(())
+        }
         EventBody::MessageRemove { message_id } => {
             // A row that is no longer in the transcript takes its calls with it:
             // a call whose message is gone has nothing to attach to.
@@ -630,6 +635,8 @@ fn kind_of(body: &EventBody) -> &'static str {
         EventBody::CallUpsert { .. } => "callUpsert",
         EventBody::QueueReplace { .. } => "queueReplace",
         EventBody::UsageReplace { .. } => "usageReplace",
+        EventBody::JobUpsert { .. } => "jobUpsert",
+        EventBody::JobRemove { .. } => "jobRemove",
         EventBody::MessageRemove { .. } => "messageRemove",
         EventBody::Interrupted { .. } => "interrupted",
         EventBody::BridgeError { .. } => "bridgeError",
@@ -642,6 +649,7 @@ fn kind_of(body: &EventBody) -> &'static str {
 fn affected(body: &EventBody) -> Option<(&'static str, String)> {
     match body {
         EventBody::MessageRemove { message_id } => Some(("message", message_id.clone())),
+        EventBody::JobRemove { job_id } => Some(("job", job_id.clone())),
         _ => body
             .entity_key()
             .map(|key| (kind_of_entity(&key), key.id().to_owned())),
@@ -657,6 +665,7 @@ fn kind_of_entity(key: &EntityKey) -> &'static str {
         EntityKey::Call(_) => "call",
         EntityKey::Queue(_) => "queue",
         EntityKey::Usage(_) => "usage",
+        EntityKey::Job(_) => "job",
         EntityKey::Setup(_) => "setup",
     }
 }

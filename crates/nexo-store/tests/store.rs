@@ -519,6 +519,51 @@ fn a_threads_spend_survives_a_reopen() {
 }
 
 #[test]
+fn a_background_job_is_stored_until_the_host_forgets_it() {
+    let dir = TempDir::new("jobs");
+    let store = dir.open();
+    open_thread(&store, START);
+    let job = nexo_proto::entities::Job {
+        id: "bash-1".to_owned(),
+        thread_id: THREAD.to_owned(),
+        label: "npm run dev".to_owned(),
+        kind: "bash".to_owned(),
+        status: nexo_proto::entities::JobStatus::Running,
+        detail: Some("compiling".to_owned()),
+        started_at_ms: START + 1,
+        completed_at_ms: None,
+        through_seq: Seq::ZERO,
+    };
+    store
+        .append(Append::new(
+            THREAD,
+            START + 2,
+            vec![EventBody::JobUpsert { job }],
+        ))
+        .expect("append");
+    let snapshot = store
+        .snapshot("s-1", &Scope::Thread { thread_id: THREAD.to_owned() })
+        .expect("snapshot");
+    assert_eq!(snapshot.jobs.len(), 1);
+    assert_eq!(snapshot.jobs[0].id, "bash-1");
+    assert_eq!(snapshot.jobs[0].status, nexo_proto::entities::JobStatus::Running);
+
+    store
+        .append(Append::new(
+            THREAD,
+            START + 3,
+            vec![EventBody::JobRemove {
+                job_id: "bash-1".to_owned(),
+            }],
+        ))
+        .expect("append");
+    let snapshot = store
+        .snapshot("s-1", &Scope::Thread { thread_id: THREAD.to_owned() })
+        .expect("snapshot");
+    assert!(snapshot.jobs.is_empty());
+}
+
+#[test]
 fn the_same_pi_record_seen_twice_is_not_counted_twice() {
     let dir = TempDir::new("dedupe");
     let store = dir.open();

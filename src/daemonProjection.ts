@@ -30,6 +30,7 @@ import type {
   ThreadEvent,
   ThreadPage,
   TranscriptPage,
+  Job,
   ThreadShell as ProtocolThreadShell,
   Usage,
   WorktreeSetup,
@@ -91,6 +92,8 @@ type Row = {
   queue: Queue | null;
   /** What this thread has spent, as its agent last reported it. */
   usage: Usage | null;
+  /** The background jobs the thread's agent still lists, newest first. */
+  jobs: Job[];
 };
 
 const rows = new Map<string, Row>();
@@ -370,6 +373,7 @@ function rowFor(threadId: string, environmentId: EnvironmentId = "local"): Row {
       setup: null,
       queue: null,
       usage: null,
+      jobs: [],
     };
     rows.set(threadId, row);
     order.push(threadId);
@@ -496,6 +500,7 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
     row.setup = snapshot.setup;
     row.queue = snapshot.queue;
     row.usage = snapshot.usage;
+    row.jobs = snapshot.jobs;
     if (snapshot.transcript) {
       row.messages = [];
       row.messageIndex.clear();
@@ -652,6 +657,19 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
     case "usageReplace":
       rowFor(body.usage.threadId, environmentId).usage = body.usage;
       break;
+    case "jobUpsert": {
+      const row = rowFor(body.job.threadId, environmentId);
+      const at = row.jobs.findIndex((job) => job.id === body.job.id);
+      // Newest first, the order the roster list is read in.
+      if (at >= 0) row.jobs[at] = body.job;
+      else row.jobs = [...row.jobs, body.job].sort((a, b) => b.startedAtMs - a.startedAtMs);
+      break;
+    }
+    case "jobRemove": {
+      const row = rowFor(event.threadId, environmentId);
+      row.jobs = row.jobs.filter((job) => job.id !== body.jobId);
+      break;
+    }
     case "queueReplace":
       // Pi reports both queues in full, so the newest one replaces the mirror;
       // there is no per-item add/remove to apply.
@@ -712,6 +730,12 @@ export function projectionRevision(): number {
 export function projectedThreadIds(): string[] {
   revision();
   return [...order];
+}
+
+/** The background jobs one thread's agent still lists, newest first. */
+export function projectedJobs(id: string): Job[] {
+  revision();
+  return rows.get(id)?.jobs ?? [];
 }
 
 /** What one thread's agent has spent, or `null` before it has reported anything. */

@@ -34,6 +34,7 @@ import {
   lastActivityMs,
   projectedQueue,
   projectedQueueRevision,
+  projectedJobs,
   projectedUsage,
   projectedMessages,
   projectedSetup,
@@ -1734,6 +1735,22 @@ function refreshCommands(): void {
     .availableCommands(id)
     .then((answer) => noteCommands(answer.data))
     .catch((error: unknown) => reportFailure("pi.availableCommands", error));
+}
+
+/** The background jobs the thread on screen is running, newest first. */
+function backgroundJobs(): ReturnType<typeof projectedJobs> {
+  const id = activeThreadId();
+  return id === null ? [] : projectedJobs(id);
+}
+
+/** Stops one background job. The list follows the agent, so this only asks. */
+function killBackgroundJob(jobId: string): void {
+  const id = activeThreadId();
+  const daemon = commandsForThread(id);
+  if (id === null || daemon === null) return;
+  void daemon
+    .killJob(id, jobId)
+    .catch((error: unknown) => reportFailure("pi.killJob", error));
 }
 
 /** The thread's first prompt, in a thread that does not exist yet.
@@ -4862,6 +4879,69 @@ function Composer() {
       <If when={setupCardVisible()}>
         <WorktreeSetupCard />
       </If>
+      {/* Background work: what the agent started that outlives the call which
+       * started it, with the one action a person can take on it. */}
+      <If when={backgroundJobs().length > 0}>
+        <View
+          testID="background-jobs"
+          class="w-full flex-col"
+          style={{ width: "100%", flexDirection: "column", gap: 6, paddingBottom: 8 }}
+        >
+          <Each of={backgroundJobs()} key={(job) => job.id}>
+            {(job) => (
+              <View
+                testID={`background-job-${job().id}`}
+                class="w-full flex-row items-center"
+                style={{
+                  width: "100%",
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 10,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: "rgba(255,255,255,0.08)",
+                  backgroundColor: "rgba(255,255,255,0.02)",
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                }}
+              >
+                <WorkingSpinner
+                  testID={`background-job-spinner-${job().id}`}
+                  size={10}
+                  tint={job().status === "running" ? RUN_WORKING : "#6c6c72"}
+                />
+                <Text
+                  style={{
+                    color: "#d5d5d8",
+                    fontSize: 12,
+                    flexShrink: 1,
+                    minWidth: 0,
+                    numberOfLines: 1,
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {job().label}
+                </Text>
+                <Text style={{ color: "#6c6c72", fontSize: 11, flex: 1, minWidth: 0, numberOfLines: 1 }}>
+                  {`${job().status}${job().detail === null ? "" : ` · ${job().detail}`}`}
+                </Text>
+                <If when={job().status === "running" || job().status === "stopping"}>
+                  <View
+                    testID={`background-job-kill-${job().id}`}
+                    accessibilityLabel={`Stop ${job().label}`}
+                    onPress={() => killBackgroundJob(job().id)}
+                    hoverStyle={{ backgroundColor: "rgba(255,255,255,0.08)" }}
+                    style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}
+                  >
+                    <Text style={{ color: "#a1a1a1", fontSize: 11 }}>Stop</Text>
+                  </View>
+                </If>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
+
       {/* The `/` list sits on the composer's own card, where T3 Code puts its
        * command menu: the rows the agent advertises, filtered by the word being
        * typed. A pick completes the line rather than sending it. */}

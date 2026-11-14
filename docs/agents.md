@@ -122,6 +122,20 @@ A mode the agent changed on its own reaches the row too: the `permissions`
 projection is translated into a `work_mode_update` record, so a `/permission` line
 moves the composer's control without the client asking.
 
+## Background jobs
+
+A job is not a tool call: the call returns while the process keeps going, and the
+host lists the job separately — by id, for as long as its registry remembers it.
+That is why it is its own entity.
+
+`job/list` is a stream per session and re-sends the **whole set** after every
+lifecycle change. The transport diffs it: a job that is new or moved becomes a
+`job_update` record, and one the host no longer lists becomes `job_remove` — so
+"gone from the roster" is not confused with "finished". The composer shows the
+open ones above the input with a Stop button (`pi.killJob` → `job/kill`); a job's
+output stream (`job/follow`) is not read yet, so a row says what it is doing, not
+what it printed.
+
 ## Usage
 
 The host's meter is two projections: `tokenUsage` (cumulative provider buckets) and
@@ -136,12 +150,12 @@ no usage row, which is a different claim from having spent nothing.
 
 ## What the Harness route does not have yet
 
-- **Background jobs** (`job/list`, `job/follow`, `job/kill`) are in the protocol
-  this route already speaks, and are not projected yet.
 - **A command list before anything runs.** Both agents answer — Pi from the
   `available_commands_update` it pushes once its process is up, a harness host from
   its own `commands/list` — but a thread with no live process offers none, because a
   query must not start one.
+- **A job's output.** The roster says a job is running and what it last said; the
+  bytes it printed arrive on `job/follow`, which is not read yet.
 - **Importing sessions** the harness already has (`session/list`, `session/fork`),
   and **the harness credential store** (`credentials/set`): the daemon does not use
   it, so a route with no credential fails the turn with the harness's own message.

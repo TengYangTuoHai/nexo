@@ -7,8 +7,8 @@
 
 use crate::error::StoreError;
 use nexo_proto::entities::{
-    AgentKind, Call, LatestMessage, Message, Model, Project, Queue, QueuedPrompt, Run, RunStatus,
-    Runtime, ThreadShell, Usage, WorktreeSetup,
+    AgentKind, Call, Job, JobStatus, LatestMessage, Message, Model, Project, Queue, QueuedPrompt,
+    Run, RunStatus, Runtime, ThreadShell, Usage, WorktreeSetup,
 };
 use nexo_proto::seq::Seq;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -29,6 +29,8 @@ pub const RUNTIME_COLUMNS: &str =
     "id, thread_id, state, epoch, started_at_ms, last_error, dialog_json, through_seq";
 pub const RUN_COLUMNS: &str = "id, thread_id, status, requested_at_ms, started_at_ms, \
      completed_at_ms, outcome_unknown";
+pub const JOB_COLUMNS: &str = "id, thread_id, label, kind, status, detail, started_at_ms, \
+     completed_at_ms, through_seq";
 pub const USAGE_COLUMNS: &str = "thread_id, context_used, context_size, input_tokens, \
      output_tokens, cache_read_tokens, cache_write_tokens, through_seq";
 pub const SETUP_COLUMNS: &str = "thread_id, sequence, phase, started_at_ms, ended_at_ms, branch, \
@@ -292,6 +294,47 @@ pub fn read_thread(row: &Row, connection: &Connection) -> Result<ThreadShell, St
         // The work mode's ids belong to the agent, so any word is a mode: the
         // catalog that says which are real is the agent's, not the store's.
         work_mode: row.get::<_, String>(27)?,
+    })
+}
+
+/* --------------------------------------------------------------------- jobs ---- */
+
+pub fn write_job(connection: &Connection, job: &Job) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO jobs(id, thread_id, label, kind, status, detail, started_at_ms, \
+             completed_at_ms, through_seq) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) \
+         ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, label=excluded.label, \
+             kind=excluded.kind, status=excluded.status, detail=excluded.detail, \
+             started_at_ms=excluded.started_at_ms, completed_at_ms=excluded.completed_at_ms, \
+             through_seq=excluded.through_seq",
+        params![
+            job.id,
+            job.thread_id,
+            job.label,
+            job.kind,
+            tag(&job.status)?,
+            job.detail,
+            job.started_at_ms,
+            job.completed_at_ms,
+            seq_to_i64(job.through_seq),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn read_job(row: &Row) -> Result<Job, StoreError> {
+    Ok(Job {
+        id: row.get(0)?,
+        thread_id: row.get(1)?,
+        label: row.get(2)?,
+        kind: row.get(3)?,
+        status: JobStatus::from_stored(&row.get::<_, String>(4)?).ok_or_else(|| {
+            StoreError::Corrupt("a job names a status this build does not know".to_owned())
+        })?,
+        detail: row.get(5)?,
+        started_at_ms: row.get(6)?,
+        completed_at_ms: row.get(7)?,
+        through_seq: seq_from_row(row, 8)?,
     })
 }
 

@@ -102,6 +102,8 @@ pub struct Session {
     pub meter: Meter,
     /// The slash commands this session's host advertises.
     pub commands: Vec<CommandRow>,
+    /// The jobs the host listed last, so a roster that drops one can say which.
+    jobs: Vec<String>,
     next_question: u64,
     next_prompt: u64,
 }
@@ -180,6 +182,49 @@ impl Session {
         };
         self.steering = rows("next-step");
         self.follow_up = rows("next-turn");
+    }
+
+    /// Reconciles the host's job roster with the rows this session already sent.
+    ///
+    /// The host re-sends the whole set after every lifecycle change, so the diff is
+    /// the work: a job that is new or moved becomes an update, and one the host no
+    /// longer lists is gone.
+    pub fn adopt_jobs(&mut self, roster: &Value) -> Vec<Value> {
+        let Some(rows) = roster.as_array() else {
+            return Vec::new();
+        };
+        let mut records = Vec::new();
+        let mut seen: Vec<String> = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(id) = row.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            seen.push(id.to_owned());
+            let record = json!({
+                "type": "job_update",
+                "id": id,
+                "label": row.get("label").and_then(Value::as_str).unwrap_or(id),
+                "kind": row.get("kind").and_then(Value::as_str).unwrap_or_default(),
+                "status": row.get("status").and_then(Value::as_str).unwrap_or("running"),
+                "detail": row
+                    .get("detail")
+                    .or_else(|| row.get("progress"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                "startedAt": row.get("startedAt").and_then(Value::as_i64),
+                "completedAt": row.get("finishedAt").and_then(Value::as_i64),
+            });
+            // The fold drops an unchanged row, so sending it is cheap and keeps the
+            // diff here to "which ids the host still lists".
+            records.push(record);
+        }
+        for gone in self.jobs.drain(..) {
+            if !seen.contains(&gone) {
+                records.push(json!({ "type": "job_remove", "id": gone }));
+            }
+        }
+        self.jobs = seen;
+        records
     }
 
     /// Takes on the host's usage projections, as a bag of projection values.
@@ -333,6 +378,11 @@ impl Session {
 /// One frame from any of this session's streams, translated.
 pub fn route(state: &Mutex<Session>, sink: &Sink, frame: Value) {
     let mut records = match frame.get("type").and_then(Value::as_str).unwrap_or("") {
+        // The job roster: the whole set, after every lifecycle change.
+        "rows" => {
+            let mut state = state.lock().expect("session state");
+            state.adopt_jobs(frame.get("jobs").unwrap_or(&Value::Null))
+        }
         "snapshot" => snapshot(&mut state.lock().expect("session state"), &frame),
         "event" => {
             let mut state = state.lock().expect("session state");
@@ -980,6 +1030,35 @@ mod tests {
         assert_eq!(more[0]["inputTokens"], json!(9_100));
         assert_eq!(more[0]["contextUsed"], json!(12_400));
         assert_eq!(more[0]["contextSize"], json!(200_000));
+    }
+
+    #[test]
+    fn the_job_roster_is_reconciled_by_id() {
+        let mut state = session();
+        let first = state.adopt_jobs(&json!([
+            { "id": "bash-1", "kind": "bash", "label": "npm run dev", "status": "running",
+              "progress": "compiling", "startedAt": 1_700_000_000_000i64 },
+        ]));
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0]["type"], json!("job_update"));
+        assert_eq!(first[0]["detail"], json!("compiling"));
+
+        // The host re-sends the whole set; a job that settled is an update, and one
+        // it dropped is a removal.
+        let second = state.adopt_jobs(&json!([
+            { "id": "bash-1", "kind": "bash", "label": "npm run dev", "status": "completed",
+              "detail": "exit code: 0", "startedAt": 1_700_000_000_000i64,
+              "finishedAt": 1_700_000_002_000i64 },
+            { "id": "bash-2", "kind": "bash", "label": "sleep 30", "status": "running",
+              "startedAt": 1_700_000_001_000i64 },
+        ]));
+        assert_eq!(second.len(), 2, "{second:?}");
+        assert_eq!(second[0]["status"], json!("completed"));
+        assert_eq!(second[1]["id"], json!("bash-2"));
+
+        let empty = state.adopt_jobs(&json!([]));
+        assert_eq!(empty.len(), 2, "both are gone now");
+        assert!(empty.iter().all(|record| record["type"] == json!("job_remove")));
     }
 
     #[test]
