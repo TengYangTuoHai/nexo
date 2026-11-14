@@ -90,24 +90,31 @@ every thread ran with before the field existed.
 The picker draws the label and the description from the catalog — a profile that
 names its presets gets those names — and only the glyph is this side's.
 
+## The queue
+
+The host holds every prompt it has not run yet and reports them in its `inbox`
+projection, with its own item ids. Those reach the transcript as the queue event
+the fold already speaks, so the cards work as they do for Pi — and because the ids
+are the host's, they are what an edit or a removal names.
+
+- `pi.send` is `session/prompt` with `mode: "queue"`; `pi.steer` is the same call
+  with `mode: "steer"`, so a prompt can go into the running turn.
+- `pi.clearQueue` asks for one `session/updateQueue` removal per item. The queue
+  rewrite behind `pi.queueSteer` and `threads.replaceQueue` is therefore clear and
+  re-send, exactly as for Pi, and every client sees the host's next projection.
+- A prompt's transcript row is the host's own echo, written when the prompt is
+  delivered into a turn — at once for a turn start, later for a queued one.
+
 ## What the Harness route does not have yet
 
-- **The queue.** Harness exposes `session/updateQueue` one item at a time (edit,
-  remove, steer), which is a different shape from Pi's clear-and-resend;
-  `pi.clearQueue` and `threads.replaceQueue` are refused until that lands.
-  Steering a running turn itself works: `pi.steer` is `session/prompt` with
-  `mode: "steer"`.
 - **Background jobs** (`job/list`, `job/follow`, `job/kill`) and the **usage
   meters** (`tokenUsage`, `contextPressure`) are in the protocol this route already
   speaks, and are not projected yet.
 - **Slash commands** (`commands/list`, `commands/execute`) are used for
-  `/permission` and nothing else; the composer's `/` picker is still empty for a
-  harness thread.
-- **The preset catalog** in the picker (above), and importing sessions the harness
-  already has (`session/list`, `session/fork`).
-- **The harness credential store.** `credentials/set` can write a provider key into
-  the host; the daemon does not use it, so a route with no credential fails the turn
-  with the harness's own message.
+  `/permission` only; the composer has no command picker at all, for either agent.
+- **Importing sessions** the harness already has (`session/list`, `session/fork`),
+  and **the harness credential store** (`credentials/set`): the daemon does not use
+  it, so a route with no credential fails the turn with the harness's own message.
 
 ## Verification
 

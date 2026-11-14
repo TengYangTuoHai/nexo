@@ -126,6 +126,32 @@ test("a DeepSeek Harness thread opens, lists its models and runs a turn", async 
   );
   expect(row?.workMode).toBe("danger-full-access");
 
+  /* A second prompt while a turn runs goes in as steering — the one thing the
+   * harness queue makes possible that an ACP session could not. */
+  const steered = await client.request("pi.send", {
+    threadId,
+    text: "Write about two hundred words on the history of lighthouses.",
+  });
+  expect(steered.ok).toBe(true);
+  const steer = await client.request("pi.steer", {
+    threadId,
+    text: "Actually reply with just: OK",
+  });
+  expect(steer.ok).toBe(true);
+  const steerDeadline = Date.now() + 120_000;
+  while (Date.now() < steerDeadline) {
+    const shell = seen
+      .flatMap((event) => (event.body.kind === "threadUpsert" ? [event.body.thread] : []))
+      .filter((thread) => thread.id === threadId)
+      .pop();
+    if (["completed", "failed", "cancelled", "interrupted"].includes(shell?.status ?? "")) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  const turns = seen.filter(
+    (event) => event.body.kind === "messageUpsert" && event.body.message.role === "user",
+  ).length;
+  console.log(`user rows after steering: ${turns}`);
+
   await client.request("threads.delete", { threadId });
   await client.stop();
 }, 180_000);
