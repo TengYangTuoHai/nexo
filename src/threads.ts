@@ -46,6 +46,9 @@ export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
   text: string;
+  /** The images the prompt carried, as `data:` URIs an `Image` draws. Only a user
+   * prompt has them; the daemon keeps the bytes Pi was given. */
+  images?: string[];
   /** When it was sent, in Unix ms — Pi's own `timestamp` for a message it sent,
    * the local clock for one we recorded. Null for a row stored before this existed. */
   at: number | null;

@@ -444,6 +444,13 @@ pub enum ContentBlock {
     Text {
         text: String,
     },
+    /// An image a prompt carried, in Pi's own `ImageContent` shape: base64 bytes
+    /// and the media type that decodes them. Pi keeps it in the session file, so
+    /// a row read back from history carries the same picture the sender attached.
+    Image {
+        data: String,
+        mime_type: String,
+    },
     Thinking {
         thinking: String,
     },
@@ -468,6 +475,23 @@ impl MessageContent {
             MessageContent::Blocks(blocks) => Some(blocks),
         }
     }
+}
+
+/// One image a prompt carries, as a request names it.
+///
+/// This is [`ContentBlock::Image`] without the block tag: a prompt's request
+/// already says these are images, so repeating `"type": "image"` on every one
+/// would be a field nothing reads. The daemon checks what arrives against
+/// [`crate::MAX_PROMPT_IMAGES`] and [`crate::MAX_PROMPT_IMAGE_BYTES`] rather than
+/// trusting a client to have done it, because a frame over the budget is refused
+/// by the socket after the work has been done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptImage {
+    /// The image's bytes, base64-encoded.
+    pub data: String,
+    /// What they are: `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
+    pub mime_type: String,
 }
 
 /// One tool call, as an entity in its own right: its result arrives later than

@@ -45,6 +45,7 @@ import type {
   Method,
   PiProgram,
   Project,
+  PromptImage,
   Response,
   Retry,
   Scope,
@@ -207,18 +208,18 @@ export class DaemonCommands {
 
   /** Sends a prompt as a new turn. The daemon records the user's own copy before
    * it asks Pi, so the transcript does not wait on a subprocess. */
-  send(threadId: string, text: string): Promise<SendAnswer> {
-    return this.call("pi.send", { threadId, text }, readSend);
+  send(threadId: string, text: string, images: readonly PromptImage[] = []): Promise<SendAnswer> {
+    return this.call("pi.send", promptPayload(threadId, text, images), readSend);
   }
 
   /** Delivers a prompt into the running turn. */
-  steer(threadId: string, text: string): Promise<SendAnswer> {
-    return this.call("pi.steer", { threadId, text }, readSend);
+  steer(threadId: string, text: string, images: readonly PromptImage[] = []): Promise<SendAnswer> {
+    return this.call("pi.steer", promptPayload(threadId, text, images), readSend);
   }
 
   /** Queues a prompt for after the whole run. */
-  followUp(threadId: string, text: string): Promise<SendAnswer> {
-    return this.call("pi.followUp", { threadId, text }, readSend);
+  followUp(threadId: string, text: string, images: readonly PromptImage[] = []): Promise<SendAnswer> {
+    return this.call("pi.followUp", promptPayload(threadId, text, images), readSend);
   }
 
   /** Promotes one queued prompt to steering by its daemon-side id.
@@ -521,6 +522,16 @@ export class DaemonCommands {
 /** The daemon's own bound on a worktree checkout, plus the socket's share of it.
  * Shorter than that and the client would give up on a daemon that is still right. */
 const WORKTREE_ANSWER_MS = 150_000;
+
+/** The payload of a `pi.send`, `pi.steer` or `pi.followUp`.
+ *
+ * The images are left out when there are none: a prompt with nothing attached is
+ * the common case, and a field the daemon reads as "no images" either way has no
+ * reason to ride on every frame. */
+function promptPayload(threadId: string, text: string, images: readonly PromptImage[]): JsonValue {
+  if (images.length === 0) return { threadId, text };
+  return { threadId, text, images: images.map((image) => ({ data: image.data, mimeType: image.mimeType })) };
+}
 
 /* ------------------------------------------------------------------ readers ---- */
 

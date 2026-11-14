@@ -67,6 +67,7 @@ const decoders: Record<string, (value: unknown) => unknown> = {
   "message-string-content": checkMessage,
   "message-array-content": checkMessage,
   "message-tool-result": checkMessage,
+  "message-with-image": checkMessage,
   "call-running": checkCall,
   "call-result": checkCall,
   "call-failed": checkCall,
@@ -167,6 +168,16 @@ describe("what the decoded values have to be", () => {
     expect(result.type).toBe("toolResult");
     expect(result.tool_call_id).toBe("toolu_01AbCdEf");
     expect(result.is_error).toBe(false);
+  });
+
+  test("a prompt's pictures come through as the blocks Pi keeps", () => {
+    const message = checkMessage(PROTOCOL_FIXTURES["message-with-image"]);
+    if (typeof message.content === "string") throw new Error("expected blocks");
+    expect(message.content.map((block) => block.type)).toEqual(["text", "image"]);
+    const image = message.content[1];
+    if (image.type !== "image") throw new Error("expected an image block");
+    expect(image.data).toBe("AAEC");
+    expect(image.mime_type).toBe("image/png");
   });
 
   test("a row says whether it is still being written", () => {

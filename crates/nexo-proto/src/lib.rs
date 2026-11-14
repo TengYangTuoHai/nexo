@@ -41,6 +41,15 @@ pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 /// [`MAX_FRAME_BYTES`] for the envelope.
 pub const MAX_PAGE_BYTES: usize = 6 * 1024 * 1024;
 
+/// How many images one prompt may carry, and how many decoded bytes they may
+/// add up to. Base64 spends four bytes on every three, so a prompt at this limit
+/// leaves room inside [`MAX_FRAME_BYTES`] for its text and the envelope; a prompt
+/// over it would be refused by the socket after the client had already read the
+/// files. The GUI's `composerImages` mirrors these two numbers so a paste that
+/// cannot be sent is refused before the round trip; this is the copy that decides.
+pub const MAX_PROMPT_IMAGES: usize = 8;
+pub const MAX_PROMPT_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+
 /// How many entities one page carries at most.
 pub const MAX_PAGE_ITEMS: usize = 200;
 

@@ -11,6 +11,7 @@
       "hosts": ["127.0.0.1"]
     },
     "clipboard": true,
+    "picker": true,
     "openUrl": true
   }
 }

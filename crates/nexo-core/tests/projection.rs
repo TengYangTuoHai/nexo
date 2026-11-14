@@ -9,7 +9,8 @@
 
 use nexo_core::projection::{MESSAGES_PER_THREAD, Projector, raw};
 use nexo_proto::entities::{
-    CallState, DialogKind, MessageContent, PromptIntent, RuntimeState, ThreadStatus,
+    CallState, ContentBlock, DialogKind, MessageContent, PromptImage, PromptIntent, RuntimeState,
+    ThreadStatus,
 };
 use nexo_proto::events::EventBody;
 use serde_json::{Value, json};
@@ -173,7 +174,7 @@ fn a_prompt_already_on_screen_is_not_recorded_twice() {
     let mut projector = Projector::new();
     let mut clock = open_two(&mut projector);
 
-    projector.record_prompt(T1, "List the files", Some(PromptIntent::TurnStart), clock.at(100));
+    projector.record_prompt(T1, "List the files", &[], Some(PromptIntent::TurnStart), clock.at(100));
     fold(
         &mut projector,
         &mut clock,
@@ -203,6 +204,85 @@ fn a_prompt_already_on_screen_is_not_recorded_twice() {
     assert_eq!(state.messages[1].intent, None);
     assert_eq!(state.shell.message_count, 2);
     assert!(state.pending_prompts.is_empty());
+}
+
+#[test]
+fn a_prompt_with_images_keeps_them_in_its_row() {
+    // The row the daemon writes is what a reload shows, so the images have to be
+    // part of it: Pi's echo of the same prompt is suppressed and would not supply
+    // them a second time.
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    let image = PromptImage {
+        data: "AAEC".to_owned(),
+        mime_type: "image/png".to_owned(),
+    };
+    projector.record_prompt(
+        T1,
+        "What is in this picture?",
+        std::slice::from_ref(&image),
+        Some(PromptIntent::TurnStart),
+        clock.at(100),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    let row = &state.messages[0];
+    assert_eq!(
+        row.content,
+        MessageContent::Blocks(vec![
+            ContentBlock::Text {
+                text: "What is in this picture?".to_owned(),
+            },
+            ContentBlock::Image {
+                data: image.data.clone(),
+                mime_type: image.mime_type.clone(),
+            },
+        ])
+    );
+    // The row still answers Pi's echo: the echo is matched on the prompt's text,
+    // which the image blocks leave alone.
+    assert_eq!(state.pending_prompts.len(), 1);
+    assert_eq!(state.pending_prompts[0].text, "What is in this picture?");
+}
+
+#[test]
+fn a_prompt_read_back_from_pi_keeps_its_images() {
+    // A thread whose session is resumed is rebuilt from Pi's own messages, and Pi
+    // stores a prompt's images as `ImageContent` blocks. Dropping them here would
+    // take the picture out of a prompt that is still on screen.
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "response",
+            "command": "get_messages",
+            "success": true,
+            "data": {"messages": [
+                {"role": "user", "content": [
+                    {"type": "text", "text": "What is in this picture?"},
+                    {"type": "image", "data": "AAEC", "mimeType": "image/png"},
+                ]},
+            ]},
+        }),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(
+        state.messages[0].content,
+        MessageContent::Blocks(vec![
+            ContentBlock::Text {
+                text: "What is in this picture?".to_owned(),
+            },
+            ContentBlock::Image {
+                data: "AAEC".to_owned(),
+                mime_type: "image/png".to_owned(),
+            },
+        ])
+    );
 }
 
 #[test]
@@ -254,13 +334,13 @@ fn a_prompt_whose_echo_never_comes_is_let_go() {
     let mut projector = Projector::new();
     let mut clock = open_two(&mut projector);
 
-    projector.record_prompt(T1, "/a command of Pi's", Some(PromptIntent::TurnStart), clock.at(100));
+    projector.record_prompt(T1, "/a command of Pi's", &[], Some(PromptIntent::TurnStart), clock.at(100));
     projector.forget_prompt(T1, "/a command of Pi's");
     projector.expect_prompt(T1, "queued, then dropped", PromptIntent::QueuedTurn);
     projector.forget_queued_prompts(T1);
 
     // A prompt that goes out after all that keeps its own intent.
-    projector.record_prompt(T1, "the next one", Some(PromptIntent::TurnStart), clock.at(100));
+    projector.record_prompt(T1, "the next one", &[], Some(PromptIntent::TurnStart), clock.at(100));
     fold(
         &mut projector,
         &mut clock,
@@ -289,7 +369,7 @@ fn writing_into_a_settled_thread_opens_it_again() {
     projector.settle(T1, clock.at(100));
     assert!(projector.thread(T1).expect("thread").shell.settled_at_ms.is_some());
 
-    projector.record_prompt(T1, "One more thing", None, clock.at(100));
+    projector.record_prompt(T1, "One more thing", &[], None, clock.at(100));
     let state = projector.thread(T1).expect("thread");
     assert_eq!(state.shell.settled_at_ms, None);
     assert!(state.shell.unsettled_at_ms.is_some());
@@ -412,7 +492,7 @@ fn an_idle_thread_settles_itself_and_a_recent_one_does_not() {
     // Four days on: the thread that has been touched since then stays, the one
     // nobody has opened goes to the shelf.
     let now = clock.0 + days(nexo_proto::AUTO_SETTLE_AFTER_DAYS) + 60_000;
-    projector.record_prompt(T2, "Still mine", None, now);
+    projector.record_prompt(T2, "Still mine", &[], None, now);
     let settled = projector.auto_settle(now);
 
     assert_eq!(settled.len(), 1);
@@ -636,6 +716,7 @@ fn thinking_and_a_tool_call_keep_their_own_blocks() {
         .iter()
         .map(|block| match block {
             nexo_proto::entities::ContentBlock::Text { .. } => "text",
+            nexo_proto::entities::ContentBlock::Image { .. } => "image",
             nexo_proto::entities::ContentBlock::Thinking { .. } => "thinking",
             nexo_proto::entities::ContentBlock::ToolCall { .. } => "toolCall",
             nexo_proto::entities::ContentBlock::ToolResult { .. } => "toolResult",
@@ -859,7 +940,7 @@ fn a_process_that_went_away_takes_its_unanswered_echoes_with_it() {
     // that will never arrive would strand the thread's process for good.
     let mut projector = Projector::new();
     let mut clock = open_two(&mut projector);
-    projector.record_prompt(T1, "a turn that never started", Some(PromptIntent::TurnStart), clock.at(100));
+    projector.record_prompt(T1, "a turn that never started", &[], Some(PromptIntent::TurnStart), clock.at(100));
     projector.expect_prompt(T1, "queued with the process", PromptIntent::QueuedTurn);
     fold(
         &mut projector,
@@ -1243,7 +1324,7 @@ fn the_transcript_keeps_only_the_recent_window() {
     let mut projector = Projector::new();
     let mut clock = open_two(&mut projector);
     for index in 0..(MESSAGES_PER_THREAD + 50) {
-        projector.record_prompt(T1, &format!("prompt {index}"), None, clock.at(1));
+        projector.record_prompt(T1, &format!("prompt {index}"), &[], None, clock.at(1));
     }
     let state = projector.thread(T1).expect("thread");
     assert_eq!(state.messages.len(), MESSAGES_PER_THREAD);
@@ -1265,7 +1346,7 @@ fn every_entity_an_event_names_is_the_one_it_changed() {
     // overwrite a different row.
     let mut projector = Projector::new();
     let mut clock = open_two(&mut projector);
-    let mut events = projector.record_prompt(T1, "List the files", None, clock.at(100));
+    let mut events = projector.record_prompt(T1, "List the files", &[], None, clock.at(100));
     events.extend(fold(&mut projector, &mut clock, json!({"type": "agent_start"})));
     events.extend(fold(
         &mut projector,

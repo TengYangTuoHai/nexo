@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, mount, signal, Scroll, Text, View, windowSize } from "nsh";
+import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
@@ -6,7 +6,7 @@ import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
 import { DaemonCommands, DaemonFailure } from "./src/daemonCommands";
 import { DEFAULT_PROJECT_ID } from "./src/protocol";
-import type { Project } from "./src/protocol";
+import type { Project, PromptImage } from "./src/protocol";
 import { startupProblem } from "./src/startupProblem";
 import type { StartupProblem } from "./src/startupProblem";
 import {
@@ -113,6 +113,13 @@ import {
   resolveDispatchMode,
   stepPromptHistory,
 } from "./src/composer";
+import {
+  addPastedImages,
+  MAX_DRAFT_IMAGES,
+  promptImages,
+  releaseImages,
+} from "./src/promptImages";
+import type { ComposerImage } from "./src/promptImages";
 import {
   COLLAPSED_FADE_HEIGHT,
   dayStartMs,
@@ -268,6 +275,15 @@ const startupFailure = signal<StartupProblem | null>(null);
 /** Ticks so the working-exit grace and the row timestamps stay current. */
 const now = signal(Date.now());
 const draft = signal("");
+/** Images pasted or picked into the draft. They travel with its text: a send takes
+ * both, and an image that cannot go says why in `draftImageError` instead of
+ * disappearing. */
+const draftImages = signal<ComposerImage[]>([]);
+/** The last image a paste refused, and why. Cleared by the next paste or removal. */
+const draftImageError = signal<string | null>(null);
+/** Names one draft image. The ids only have to tell one from another while the
+ * draft holds them; the daemon mints nothing for an attachment. */
+let nextDraftImageId = 0;
 /** Whether the thread on screen has a run going. Read from the daemon's row — the
  * run's status is what says so, including the `queued` stretch between a send and
  * Pi's `agent_start` — so there is no second, optimistic copy of it here. */
@@ -610,6 +626,7 @@ async function createProjectThread(daemon: DaemonCommands, project: ScopedProjec
   if (projectScope().length > 0 && !expandedProjectScope().includes(project.id)) projectScope.set([project.id]);
   search.set("");
   draft.set("");
+  dropDraftImages(draftImages());
   historyIndex.set(null);
   draftEnvMode.set("local");
   closeSidebarPanel();
@@ -703,6 +720,9 @@ const MIN_EDITOR_HEIGHT = 2 * EDITOR_LINE_HEIGHT + 8;
 const MAX_EDITOR_HEIGHT = 208;
 /* T3 Code's `--chat-content-max-width`: 46rem of transcript and composer. */
 const CONTENT_MAX_WIDTH = 736;
+/** How big a prompt's images are drawn in the bubble: big enough to recognise what
+ * was sent, small enough that several fit on one line of a 46rem lane. */
+const TRANSCRIPT_IMAGE_SIZE = 120;
 /** T3 Code's `px-6`: the lane keeps this much off the chat area's edges when it has
  * to narrow. The transcript list spans the whole chat area — so its scroll bar sits
  * at the main area's right edge — and the lane is centred inside it by these insets. */
@@ -1551,6 +1571,43 @@ function reportFailure(method: string, error: unknown): void {
   connectionError.set(`${method} could not be carried out: ${detail}`);
 }
 
+/** Takes the images a paste or the picker brought. Files that are not images are
+ * left to the input, so a paste of text and a picture still puts its text in. */
+function admitDraftImages(files: readonly File[]) {
+  if (files.length === 0) return;
+  const intake = addPastedImages(draftImages(), files, () => `image-${++nextDraftImageId}`);
+  draftImages.set(intake.images);
+  draftImageError.set(intake.error);
+}
+
+/** Opens the system's image picker: the paperclip's own way in, beside a paste. */
+function pickDraftImages() {
+  void Picker.pickImages({ multiple: true, limit: MAX_DRAFT_IMAGES })
+    .then((picked) => admitDraftImages(picked.map((entry) => entry.file)))
+    .catch((error: unknown) => {
+      draftImageError.set(error instanceof Error ? error.message : String(error));
+    });
+}
+
+/** Removes one image from the draft, giving back the preview it held. */
+function removeDraftImage(id: string) {
+  const image = draftImages().find((entry) => entry.id === id);
+  if (image === undefined) return;
+  releaseImages([image]);
+  draftImages.set(draftImages().filter((entry) => entry !== image));
+  draftImageError.set(null);
+}
+
+/** Lets the draft go of the images it is done with: they were sent, or the draft
+ * they were in was replaced. One pasted since the send stays. */
+function dropDraftImages(dropped: readonly ComposerImage[]) {
+  if (dropped.length === 0) return;
+  const ids = new Set(dropped.map((image) => image.id));
+  releaseImages(dropped);
+  draftImages.set(draftImages().filter((image) => !ids.has(image.id)));
+  draftImageError.set(null);
+}
+
 /** Sends the draft, choosing how as T3 Code's composer does: a new turn while
  * idle, steering into the running one, or a queue for after it (⌘/Ctrl held). */
 function dispatchPrompt(alternateModifier = false, text = draft()) {
@@ -1563,23 +1620,40 @@ function dispatchPrompt(alternateModifier = false, text = draft()) {
     return;
   }
 
-  const mode = resolveDispatchMode({ running: busy(), alternateModifier });
-  if (mode === "send") {
-    sendMessage(prompt);
-    return;
-  }
+  void dispatchPromptWithImages(prompt, alternateModifier);
+}
 
+/** Reads the draft's images and sends them with its text.
+ *
+ * The read is the only part that waits: the bytes go out base64, beside the text,
+ * in the one command that carries both, so a prompt is never sent in halves. */
+async function dispatchPromptWithImages(prompt: string, alternateModifier: boolean) {
+  /* The mode is decided at the keystroke, not after the read: a run that ends
+   * while four megabytes are being read must not turn a steer into a new turn. */
+  const mode = resolveDispatchMode({ running: busy(), alternateModifier });
   const id = activeThreadId();
-  if (id === null) {
+  const images = draftImages();
+  const attached = await promptImages(images).catch((error: unknown) => {
+    connectionError.set(
+      `The pasted images could not be read: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return null;
+  });
+  if (attached === null) return;
+  /* The bytes are in hand, so the draft lets go of them: the previews have nothing
+   * left to show, and a prompt sent twice is not one prompt. */
+  dropDraftImages(images);
+
+  if (mode === "send" || id === null) {
     /* Steering needs a turn to steer into. With no thread on screen there is no
      * run, so this is a new one. */
-    sendMessage(prompt);
+    sendMessage(prompt, attached);
     return;
   }
   const daemon = commandsForThread(id);
   if (daemon === null) return;
   const method = mode === "steer" ? "pi.steer" : "pi.followUp";
-  const call = mode === "steer" ? daemon.steer(id, prompt) : daemon.followUp(id, prompt);
+  const call = mode === "steer" ? daemon.steer(id, prompt, attached) : daemon.followUp(id, prompt, attached);
   void call
     .then(() => {
       draft.set("");
@@ -1594,11 +1668,11 @@ function dispatchPrompt(alternateModifier = false, text = draft()) {
  * worktree's process is up, and the prompt is sent after it through the same path
  * as every other prompt, so a session with no turn behind it is first put on the
  * model and level the user remembers. */
-function sendMessage(prompt: string, existingId?: string) {
+function sendMessage(prompt: string, images: readonly PromptImage[] = [], existingId?: string) {
   /* Every prompt belongs to a thread; sending into a settled one brings it back. */
   let id = existingId ?? activeThreadId();
   if (id === null || projectedShell(id) === null) {
-    void createAndSend(prompt);
+    void createAndSend(prompt, images);
     return;
   }
   const daemon = commandsForThread(id);
@@ -1621,13 +1695,13 @@ function sendMessage(prompt: string, existingId?: string) {
       })
       .then(() => {
         draftEnvMode.set("local");
-        void sendTo(daemon, id, prompt);
+        void sendTo(daemon, id, prompt, images);
       })
       .catch((error: unknown) => reportFailure("workspace.createWorktree", error));
     return;
   }
 
-  void sendTo(daemon, id, prompt);
+  void sendTo(daemon, id, prompt, images);
 }
 
 /** The thread's first prompt, in a thread that does not exist yet.
@@ -1635,7 +1709,7 @@ function sendMessage(prompt: string, existingId?: string) {
  * A thread aimed at a new checkout is created without a workspace: the checkout is
  * what starts its process, and a runtime opened in the project's checkout first
  * would be stopped and restarted a moment later. */
-async function createAndSend(prompt: string): Promise<void> {
+async function createAndSend(prompt: string, images: readonly PromptImage[]): Promise<void> {
   const environment = draftEnvironment();
   const daemon = commandsForEnvironment(environment);
   if (daemon === null) return;
@@ -1670,7 +1744,7 @@ async function createAndSend(prompt: string): Promise<void> {
       });
       draftEnvMode.set("local");
     }
-    await sendTo(daemon, id, prompt);
+    await sendTo(daemon, id, prompt, images);
   } catch (error: unknown) {
     reportFailure("threads.create", error);
   }
@@ -1720,7 +1794,12 @@ async function applyPreferredSession(daemon: DaemonCommands, threadId: string): 
  * and the row are called the same thing before the turn starts. The transcript row
  * for the prompt is the daemon's — it records what it sent and answers Pi's echo
  * with the intent it went out with — so nothing here writes one. */
-async function sendTo(daemon: DaemonCommands, threadId: string, prompt: string): Promise<void> {
+async function sendTo(
+  daemon: DaemonCommands,
+  threadId: string,
+  prompt: string,
+  images: readonly PromptImage[],
+): Promise<void> {
   if (projectedShell(threadId)?.title === "New thread") {
     await daemon.renameThread(threadId, shorten(prompt));
   }
@@ -1734,7 +1813,7 @@ async function sendTo(daemon: DaemonCommands, threadId: string, prompt: string):
   if (projectedMessages(threadId).length === 0 && projectedStreaming(threadId) === null) {
     await applyPreferredSession(daemon, threadId);
   }
-  const answer = await daemon.send(threadId, prompt);
+  const answer = await daemon.send(threadId, prompt, images);
   if (activeThreadId() === threadId && commandsForThread(threadId) === daemon) transcriptList?.scrollToEnd({ animated: false });
   /* Pi says when it consumed the prompt itself instead of starting a turn — a
    * slash command, for instance. That is the run's whole life, and the row follows. */
@@ -1856,6 +1935,9 @@ function beginQueueEdit(row: QueuedPrompt) {
   const removed = editQueued(queue(), row);
   if (!rewriteQueue(removed.rewrite, () => {
     editingQueueRow.set(row);
+    /* Pi's queue holds text, so the images a draft was holding are not the edited
+     * row's: the composer starts this edit with the row alone. */
+    dropDraftImages(draftImages());
     draft.set(removed.text);
     historyIndex.set(null);
   })) {
@@ -1871,6 +1953,7 @@ function cancelQueueEdit() {
   if (!rewriteQueue(requeueAfterEdit(queue(), row, text === "" ? row.text : text))) return;
   editingQueueRow.set(null);
   draft.set("");
+  dropDraftImages(draftImages());
 }
 
 /** T3 Code's "Send now": pull the row out of the queue and deliver it into the
@@ -1893,7 +1976,9 @@ function sendQueuedNow(row: QueuedPrompt) {
     return;
   }
   const promoted = promoteQueued(queue(), row);
-  rewriteQueue(promoted.rewrite, () => sendMessage(promoted.text, id));
+  /* A queued prompt is text: Pi's queue holds what it will say, and the images it
+   * came with went with the turn that queued it. */
+  rewriteQueue(promoted.rewrite, () => sendMessage(promoted.text, [], id));
 }
 
 /** The text typed into Pi's `input` / `editor` question, and the question it was
@@ -3055,11 +3140,28 @@ function SteerMarker() {
  * reply but read with `lineBreaks` and with HTML shown as text, at 14pt on
  * 22.75pt leading — the colour T3 Code's markdown settles to on the message
  * surface. A prompt over 600 characters or 8 lines folds to `max-h-44`, its last
- * 28pt fading out behind a mask. */
+ * 28pt fading out behind a mask. The images the prompt carried sit above its
+ * text, in the order they were sent. */
 function PromptBody(props: { row: () => TimelineRow }) {
   const folded = () => props.row().collapsible && !expandedPrompts().includes(props.row().id);
+  const images = () => props.row().images ?? [];
   return (
     <View style={{ position: "relative" }}>
+      <If when={images().length > 0}>
+        <View
+          testID="turn-images"
+          style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingBottom: 8 }}
+        >
+          <Each of={images()} key="index">
+            {(src) => (
+              <Image
+                src={src()}
+                style={{ width: TRANSCRIPT_IMAGE_SIZE, height: TRANSCRIPT_IMAGE_SIZE, borderRadius: 8, backgroundColor: "#161616" }}
+              />
+            )}
+          </Each>
+        </View>
+      </If>
       <MarkdownBody text={folded() ? foldedPrompt(props.row().text) : props.row().text} breaks={true} html={false} />
       <If when={folded()}>
         <View
@@ -4651,10 +4753,54 @@ function QueueAction(props: {
   );
 }
 
+/** One image the draft holds: its preview, and the button that takes it out. T3
+ * Code's attachment chip, at the 56pt a thumbnail needs to be worth looking at. */
+function DraftImage(props: { image: () => ComposerImage }) {
+  const hovered = signal(false);
+  return (
+    <View
+      testID={`draft-image-${props.image().id}`}
+      onMouseEnter={() => hovered.set(true)}
+      onMouseLeave={() => hovered.set(false)}
+      style={{ position: "relative", width: 56, height: 56 }}
+    >
+      <Image
+        src={props.image().preview}
+        style={{ width: 56, height: 56, borderRadius: 10, backgroundColor: "#161616" }}
+      />
+      <View
+        testID={`draft-image-remove-${props.image().id}`}
+        accessibilityLabel="Remove image"
+        onPress={() => removeDraftImage(props.image().id)}
+        hoverStyle={{ backgroundColor: "rgba(0,0,0,0.88)" }}
+        style={{
+          position: "absolute",
+          top: 3,
+          right: 3,
+          width: 18,
+          height: 18,
+          borderRadius: 9,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: "rgba(0,0,0,0.62)",
+          opacity: hovered() ? 1 : 0,
+          transitionProperty: "opacity",
+          transitionDuration: 120,
+        }}
+      >
+        <Image src={xIcon} style={{ width: 9, height: 9, tintColor: "#ededee" }} />
+      </View>
+    </View>
+  );
+}
+
 function Composer() {
   const ready = () => connection() === "ready";
   const running = () => busy();
   const hasDraft = () => draft().trim() !== "";
+  /* What the draft says about itself: a paste it refused, or a prompt over Pi's
+   * limit. One line, because either one is the reason a send would be lost. */
+  const notice = () => draftImageError() ?? tooLong();
   /* T3 Code: Stop while the composer holds text stays a send button, so a steer
    * is one click away; only an empty composer shows the red stop. */
   const showStop = () => running() && !hasDraft();
@@ -4686,6 +4832,16 @@ function Composer() {
         }}
       >
         <View class="w-full" style={{ width: "100%", paddingHorizontal: 16, paddingTop: 14, paddingBottom: 8 }}>
+          <If when={draftImages().length > 0}>
+            <View
+              testID="composer-images"
+              style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingBottom: 10 }}
+            >
+              <Each of={draftImages()} key={(image) => image.id}>
+                {(image) => <DraftImage image={image} />}
+              </Each>
+            </View>
+          </If>
           <Input
             testID="composer-input"
             readonly={projectActionBusy() || permissionsMenu() === "composer"}
@@ -4694,6 +4850,7 @@ function Composer() {
               draft.set(event.value);
               historyIndex.set(null);
             }}
+            onPaste={(event) => admitDraftImages(event.files)}
             onSubmit={() => dispatchPrompt(false)}
             placeholder="Ask anything. @ files, $ skills, / commands"
             multiline
@@ -4713,15 +4870,16 @@ function Composer() {
               borderWidth: 0,
             }}
           />
-          <If when={tooLong() !== null}>
-            <Text style={{ color: "#df3c3c", fontSize: 12, paddingHorizontal: 12, paddingBottom: 8 }}>{tooLong()}</Text>
+          <If when={notice() !== null}>
+            <Text testID="composer-notice" style={{ color: "#df3c3c", fontSize: 12, paddingHorizontal: 12, paddingBottom: 8 }}>{notice()}</Text>
           </If>
         </View>
 
         <View class="flex-row items-center w-full" style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: 8, paddingBottom: 8 }}>
           <View
-            onPress={() => connectionError.set("File attachments will be added after the Pi RPC chat path.")}
-            accessibilityLabel="Attach files"
+            testID="composer-attach"
+            onPress={pickDraftImages}
+            accessibilityLabel="Attach images"
             class="items-center justify-center"
             hoverStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
             activeStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}

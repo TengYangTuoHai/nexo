@@ -43,6 +43,7 @@ import type {
 } from "./threads";
 import type { SetupSnapshot } from "./workspace";
 import { setupSnapshotFromProtocol } from "./workspace";
+import { imageSource } from "./promptImages";
 import type { QueuedPrompt } from "./composerQueue";
 import { queueSnapshot } from "./composerQueue";
 import {
@@ -278,14 +279,23 @@ const INTENTS: Record<ProtocolPromptIntent, ChatMessage["intent"]> = {
   promotedQueuedToSteer: "promoted_queued_to_steer",
 };
 
-function textOf(message: Message): string {
-  if (typeof message.content === "string") return message.content;
+/** What one row's body says: its prose, and the images a prompt carried as sources
+ * an `Image` draws. One pass, because every projection update of a row goes through
+ * it and both answers come from the same blocks. */
+function bodyOf(message: Message): { text: string; images: string[] } {
+  if (typeof message.content === "string") return { text: message.content, images: [] };
   let text = "";
+  const images: string[] = [];
   for (const block of message.content) {
     // Thinking and tool calls are their own parts of a row; only prose joins.
     if (block.type === "text") text += block.text;
+    // The daemon keeps a prompt's images base64, the way Pi does; a `data:` URI is
+    // that string behind its type.
+    else if (block.type === "image" && block.data !== "") {
+      images.push(imageSource({ data: block.data, mimeType: block.mime_type }));
+    }
   }
-  return text;
+  return { text, images };
 }
 
 /** The thought being written into this row right now, `null` when the last thing
@@ -329,10 +339,12 @@ function callFromProtocol(call: Call): ToolCallRow {
 /** One protocol message into one transcript row, keeping any calls already held
  * for it. */
 export function messageFromProtocol(message: Message, carried: ToolCallRow[] = []): ChatMessage {
+  const body = bodyOf(message);
   return {
     id: message.id,
     role: message.role,
-    text: textOf(message),
+    text: body.text,
+    ...(body.images.length === 0 ? {} : { images: body.images }),
     at: message.atMs,
     intent: intentFromProtocol(message.intent),
     calls: carried,
@@ -746,7 +758,7 @@ export function projectedStreaming(id: string): StreamingRow | null {
   const carried = row.messages.find((entry) => entry.id === live.id);
   return {
     id: live.id,
-    text: textOf(live),
+    text: bodyOf(live).text,
     thought: currentThought(live),
     thoughts: thoughtBlocks(live),
     calls: [...(carried?.calls ?? [])],

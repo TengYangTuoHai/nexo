@@ -26,8 +26,8 @@ pub mod raw;
 use nexo_proto::AUTO_SETTLE_AFTER_DAYS;
 use nexo_proto::entities::{
     Call, CallState, ContentBlock, Dialog, DialogKind, IdCounters, LatestMessage, Message,
-    MessageContent, MessageRole, Model, PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime,
-    RuntimeState, ThreadShell, ThreadStatus,
+    MessageContent, MessageRole, Model, PromptImage, PromptIntent, Queue, QueuedPrompt, Run,
+    RunStatus, Runtime, RuntimeState, ThreadShell, ThreadStatus,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::seq::Seq;
@@ -316,6 +316,7 @@ impl Projector {
         &mut self,
         thread_id: &str,
         text: &str,
+        images: &[PromptImage],
         intent: Option<PromptIntent>,
         at_ms: i64,
     ) -> Vec<EventBody> {
@@ -325,7 +326,7 @@ impl Projector {
         let message = push_message(
             state,
             MessageRole::User,
-            MessageContent::Text(text.to_owned()),
+            prompt_content(text, images),
             at_ms,
             intent,
             None,
@@ -1179,6 +1180,25 @@ fn apply_get_messages(state: &mut ThreadState, data: Option<&Value>, at_ms: i64)
     events
 }
 
+/// The body a prompt's row is written with: the prose alone when nothing is
+/// attached, and Pi's own block list — the text first, then the images — when
+/// something is. The shape is Pi's, so a row restored from a session file and a
+/// row this daemon recorded read the same way to a client.
+fn prompt_content(text: &str, images: &[PromptImage]) -> MessageContent {
+    if images.is_empty() {
+        return MessageContent::Text(text.to_owned());
+    }
+    let mut blocks = Vec::with_capacity(images.len() + 1);
+    blocks.push(ContentBlock::Text {
+        text: text.to_owned(),
+    });
+    blocks.extend(images.iter().map(|image| ContentBlock::Image {
+        data: image.data.clone(),
+        mime_type: image.mime_type.clone(),
+    }));
+    MessageContent::Blocks(blocks)
+}
+
 /// Pi's content blocks, read as protocol blocks. A block of a kind this
 /// projection does not know is dropped rather than guessed at.
 fn blocks_from_content(content: Option<&Value>) -> MessageContent {
@@ -1197,6 +1217,18 @@ fn blocks_from_content(content: Option<&Value>) -> MessageContent {
             Some("text") => out.push(ContentBlock::Text {
                 text: block
                     .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            }),
+            Some("image") => out.push(ContentBlock::Image {
+                data: block
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                mime_type: block
+                    .get("mimeType")
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
@@ -1320,7 +1352,8 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
     let role = message.and_then(|m| m.get("role")).and_then(Value::as_str);
     match role.unwrap_or("") {
         "user" => {
-            let text = raw::content_text(message.and_then(|m| m.get("content")));
+            let content = message.and_then(|m| m.get("content"));
+            let text = raw::content_text(content);
             if text.is_empty() {
                 return Vec::new();
             }
@@ -1337,7 +1370,7 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
             let row = push_message(
                 state,
                 MessageRole::User,
-                MessageContent::Text(text),
+                blocks_from_content(content),
                 at_ms,
                 remembered.flatten(),
                 None,

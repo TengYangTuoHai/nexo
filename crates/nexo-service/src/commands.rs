@@ -10,13 +10,14 @@ use crate::Service;
 use crate::error::ServiceError;
 use nexo_core::runtime::RuntimeHandle;
 use nexo_proto::DEFAULT_PROJECT_ID;
-use nexo_proto::entities::{DialogKind, PromptIntent, Queue};
+use nexo_proto::entities::{DialogKind, PromptImage, PromptIntent, Queue};
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::error::{Error, ErrorCode, Retry};
 use nexo_proto::methods::Method;
 use nexo_proto::pages::PageRequest;
 use nexo_proto::receipt::Replay;
 use nexo_proto::seq::Seq;
+use nexo_proto::{MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES};
 use nexo_store::Claim;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -225,7 +226,8 @@ impl Service {
     fn pi_send(&self, request: &Request) -> Result<Value, ServiceError> {
         let thread_id = thread_of(&request.payload)?;
         let text = prompt_of(&request.payload)?;
-        let answer = self.send_turn_prompt(&thread_id, &text, &request.command_id)?;
+        let images = images_of(&request.payload)?;
+        let answer = self.send_turn_prompt(&thread_id, &text, &images, &request.command_id)?;
         Ok(json!({ "threadId": thread_id, "disposition": disposition_of(&answer) }))
     }
 
@@ -238,6 +240,7 @@ impl Service {
     ) -> Result<Value, ServiceError> {
         let thread_id = thread_of(&request.payload)?;
         let text = prompt_of(&request.payload)?;
+        let images = images_of(&request.payload)?;
 
         // The prompt is remembered *before* Pi is asked. The fold runs on its own
         // thread, so Pi's echo can reach the projector before this call's answer
@@ -246,7 +249,7 @@ impl Service {
         let handle = self.runtime(&thread_id)?;
         self.projector_lock()
             .expect_prompt(&thread_id, &text, intent);
-        let answer = self.ask_handle(&handle, json!({ "type": kind, "message": text }))?;
+        let answer = self.ask_handle(&handle, prompt_record(kind, &text, &images))?;
         if answer.get("success").and_then(Value::as_bool) != Some(true) {
             // Pi never took the prompt, so its echo is never coming.
             self.forget_echo(&thread_id, &text);
@@ -267,16 +270,23 @@ impl Service {
         &self,
         thread_id: &str,
         text: &str,
+        images: &[PromptImage],
         command_id: &str,
     ) -> Result<Value, ServiceError> {
         let handle = self.runtime(thread_id)?;
 
         let at_ms = self.now();
         self.mutate(thread_id, at_ms, Some(command_id), None, |projector| {
-            Ok(projector.record_prompt(thread_id, text, Some(PromptIntent::TurnStart), at_ms))
+            Ok(projector.record_prompt(
+                thread_id,
+                text,
+                images,
+                Some(PromptIntent::TurnStart),
+                at_ms,
+            ))
         })?;
 
-        let answer = self.ask_handle(&handle, json!({ "type": "prompt", "message": text }))?;
+        let answer = self.ask_handle(&handle, prompt_record("prompt", text, images))?;
         if answer.get("success").and_then(Value::as_bool) != Some(true) {
             self.forget_echo(thread_id, text);
             return Err(ServiceError::Pi(pi_text(&answer)));
@@ -609,7 +619,8 @@ impl Service {
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
         {
-            self.send_turn_prompt(&thread_id, text, &request.command_id)?;
+            let images = images_of(&request.payload)?;
+            self.send_turn_prompt(&thread_id, text, &images, &request.command_id)?;
         }
 
         let shell = self.store.thread(&thread_id)?;
@@ -802,7 +813,8 @@ impl Service {
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
         {
-            self.send_turn_prompt(&thread_id, text, &request.command_id)?;
+            let images = images_of(&request.payload)?;
+            self.send_turn_prompt(&thread_id, text, &images, &request.command_id)?;
         }
 
         Ok(json!({ "threadId": thread_id, "worktreePath": worktree_path }))
@@ -1328,6 +1340,91 @@ fn prompt_of(payload: &Value) -> Result<String, ServiceError> {
         ));
     }
     Ok(text)
+}
+
+/// The images a prompt carries, and the budget they are held to.
+///
+/// The daemon checks this itself even though the GUI checks a paste before it
+/// accepts one: the numbers [`MAX_PROMPT_IMAGES`] and [`MAX_PROMPT_IMAGE_BYTES`]
+/// exist because a frame above them cannot be sent at all, so a client that
+/// skipped its own check would have its request refused by the socket after the
+/// files had been read.
+fn images_of(payload: &Value) -> Result<Vec<PromptImage>, ServiceError> {
+    let Some(value) = payload.get("images") else {
+        return Ok(Vec::new());
+    };
+    let items = value.as_array().ok_or_else(|| {
+        ServiceError::BadRequest("images has to be a list of { data, mimeType }".to_owned())
+    })?;
+    if items.len() > MAX_PROMPT_IMAGES {
+        return Err(ServiceError::BadRequest(format!(
+            "a prompt carries at most {MAX_PROMPT_IMAGES} images"
+        )));
+    }
+    let mut images = Vec::with_capacity(items.len());
+    let mut bytes = 0;
+    for item in items {
+        let data = item
+            .get("data")
+            .and_then(Value::as_str)
+            .filter(|data| !data.is_empty())
+            .ok_or_else(|| {
+                ServiceError::BadRequest("an image carries no base64 data".to_owned())
+            })?;
+        let mime_type = item
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !PROMPT_IMAGE_TYPES.contains(&mime_type) {
+            return Err(ServiceError::BadRequest(format!(
+                "{mime_type:?} is not an image a prompt can carry; use {}",
+                PROMPT_IMAGE_TYPES.join(", ")
+            )));
+        }
+        bytes += base64_bytes(data);
+        images.push(PromptImage {
+            data: data.to_owned(),
+            mime_type: mime_type.to_owned(),
+        });
+    }
+    if bytes > MAX_PROMPT_IMAGE_BYTES {
+        return Err(ServiceError::BadRequest(format!(
+            "a prompt's images total at most {} MiB",
+            MAX_PROMPT_IMAGE_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(images)
+}
+
+/// What Pi can be shown. Its `ImageContent` carries these four; anything else
+/// fails the whole turn rather than the one attachment, so it is refused here.
+const PROMPT_IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/// The bytes a base64 string decodes to, without decoding it: four characters
+/// carry three bytes. Padding rounds the other way, which for a budget check is
+/// the safe direction.
+fn base64_bytes(encoded: &str) -> usize {
+    encoded.len() * 3 / 4
+}
+
+/// The RPC record that sends a prompt to Pi, with the images it carries.
+fn prompt_record(kind: &str, text: &str, images: &[PromptImage]) -> Value {
+    let mut record = json!({ "type": kind, "message": text });
+    if !images.is_empty() {
+        record["images"] = Value::Array(
+            images
+                .iter()
+                .map(|image| {
+                    json!({
+                        "type": "image",
+                        "data": image.data,
+                        "mimeType": image.mime_type,
+                    })
+                })
+                .collect(),
+        );
+    }
+    record
 }
 
 /// A string that may legitimately be empty, unlike [`str_field`]. Answering an

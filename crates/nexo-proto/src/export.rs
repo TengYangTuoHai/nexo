@@ -190,6 +190,7 @@ pub fn typescript_types() -> String {
         decl::<entities::DialogKind>(),
         decl::<entities::MessageRole>(),
         decl::<entities::ContentBlock>(),
+        decl::<entities::PromptImage>(),
         decl::<entities::MessageContent>(),
         decl::<entities::Message>(),
         decl::<entities::CallState>(),

@@ -271,6 +271,11 @@ export type ContentBlock = {
   text: string,
 }
   | {
+  "type": "image",
+  data: string,
+  mime_type: string,
+}
+  | {
   "type": "thinking",
   thinking: string,
 }
@@ -286,6 +291,17 @@ export type ContentBlock = {
   tool_name: string,
   is_error: boolean,
   result: JsonValue,
+};
+
+export type PromptImage = {
+  /**
+   * The image's bytes, base64-encoded.
+   */
+  data: string,
+  /**
+   * What they are: `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
+   */
+  mimeType: string,
 };
 
 export type MessageContent = string

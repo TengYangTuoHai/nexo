@@ -14,8 +14,10 @@ const TITLES = [
   "Two ways to check this",
   "Answer in Markdown",
   "Reply with exactly the Markdown",
+  "Reply with the single word ok",
   "line 1 of a prompt long enough",
   "List the files in this folder",
+  "What does this icon look like",
   "Say one short sentence about",
   "Describe how this repository",
   "Call the shell tool twice",
@@ -28,6 +30,10 @@ const TITLES = [
 /** A thread made and never written to: a test pressed `New thread` and moved on.
  * Named exactly that by the daemon, and idle. */
 const EMPTY_TITLE = "New thread";
+
+/** A row the rename test left carrying its marker. Left behind, a second run of
+ * that test finds two of them and fails on a state it made itself. */
+const RENAMED_TITLE = "New thread (kept)";
 
 type Row = { id: string; title: string; status?: string };
 
@@ -46,6 +52,7 @@ test("delete the threads the UI tests wrote", async () => {
       ...rows.items.filter(
         (row) =>
           TITLES.some((title) => row.title.includes(title)) ||
+          row.title === RENAMED_TITLE ||
           (row.title === EMPTY_TITLE && row.status === "idle"),
       ),
     );
