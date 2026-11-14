@@ -37,6 +37,53 @@ pub struct Meter {
     pub context_size: Count,
 }
 
+/// One job as the roster and its output stream describe it together.
+///
+/// The roster carries the lifecycle and the output stream carries the bytes, so the
+/// row is the two folded: a roster frame that changed nothing still keeps the tail
+/// that was already read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobRow {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub status: String,
+    pub detail: Option<String>,
+    pub started_at: Stamp,
+    pub completed_at: Stamp,
+    /// The last chunk of what it printed, clipped.
+    pub output: String,
+}
+
+impl JobRow {
+    /// The row as the fold's record.
+    fn record(&self) -> Value {
+        json!({
+            "type": "job_update",
+            "id": self.id,
+            "label": self.label,
+            "kind": self.kind,
+            "status": self.status,
+            "detail": self.detail,
+            "output": if self.output.is_empty() { Value::Null } else { json!(self.output) },
+            "startedAt": self.started_at,
+            "completedAt": self.completed_at,
+        })
+    }
+
+    /// Whether a follow stream for it is still worth reading.
+    fn is_open(&self) -> bool {
+        matches!(self.status.as_str(), "running" | "stopping")
+    }
+}
+
+/// An epoch-millisecond stamp the roster may or may not have carried.
+type Stamp = Option<i64>;
+
+/// How much of a job's output a row keeps. A job is a status line, not a terminal:
+/// the tail says what it is doing now.
+pub const JOB_OUTPUT_CHARS: usize = 600;
+
 /// One of the host's slash commands, as it describes itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandRow {
@@ -102,8 +149,8 @@ pub struct Session {
     pub meter: Meter,
     /// The slash commands this session's host advertises.
     pub commands: Vec<CommandRow>,
-    /// The jobs the host listed last, so a roster that drops one can say which.
-    jobs: Vec<String>,
+    /// The jobs the host listed last, with the tail of what each printed.
+    jobs: Vec<JobRow>,
     next_question: u64,
     next_prompt: u64,
 }
@@ -193,38 +240,104 @@ impl Session {
         let Some(rows) = roster.as_array() else {
             return Vec::new();
         };
-        let mut records = Vec::new();
-        let mut seen: Vec<String> = Vec::with_capacity(rows.len());
+        let previous = std::mem::take(&mut self.jobs);
+        let mut next: Vec<JobRow> = Vec::with_capacity(rows.len());
         for row in rows {
             let Some(id) = row.get("id").and_then(Value::as_str) else {
                 continue;
             };
-            seen.push(id.to_owned());
-            let record = json!({
-                "type": "job_update",
-                "id": id,
-                "label": row.get("label").and_then(Value::as_str).unwrap_or(id),
-                "kind": row.get("kind").and_then(Value::as_str).unwrap_or_default(),
-                "status": row.get("status").and_then(Value::as_str).unwrap_or("running"),
-                "detail": row
+            let keep = previous.iter().find(|known| known.id == id);
+            next.push(JobRow {
+                id: id.to_owned(),
+                label: row
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or(id)
+                    .to_owned(),
+                kind: row
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                status: row
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("running")
+                    .to_owned(),
+                detail: row
                     .get("detail")
                     .or_else(|| row.get("progress"))
-                    .cloned()
-                    .unwrap_or(Value::Null),
-                "startedAt": row.get("startedAt").and_then(Value::as_i64),
-                "completedAt": row.get("finishedAt").and_then(Value::as_i64),
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                started_at: row.get("startedAt").and_then(Value::as_i64),
+                completed_at: row.get("finishedAt").and_then(Value::as_i64),
+                // The roster says nothing about bytes; the tail already read stays.
+                output: keep.map(|known| known.output.clone()).unwrap_or_default(),
             });
-            // The fold drops an unchanged row, so sending it is cheap and keeps the
-            // diff here to "which ids the host still lists".
-            records.push(record);
         }
-        for gone in self.jobs.drain(..) {
-            if !seen.contains(&gone) {
-                records.push(json!({ "type": "job_remove", "id": gone }));
+        let mut records: Vec<Value> = next.iter().map(JobRow::record).collect();
+        for gone in previous {
+            if !next.iter().any(|row| row.id == gone.id) {
+                records.push(json!({ "type": "job_remove", "id": gone.id }));
             }
         }
-        self.jobs = seen;
+        self.jobs = next;
         records
+    }
+
+    /// The jobs whose output stream is still worth reading.
+    #[must_use]
+    pub fn open_job_ids(&self) -> Vec<String> {
+        self.jobs
+            .iter()
+            .filter(|row| row.is_open())
+            .map(|row| row.id.clone())
+            .collect()
+    }
+
+    /// One frame of a job's output stream: the bytes it printed, or its settled
+    /// status. Either way the row is re-sent with its tail.
+    pub fn job_frame(&mut self, job_id: &str, frame: &Value) -> Option<Value> {
+        let index = self.jobs.iter().position(|row| row.id == job_id)?;
+        match frame.get("type").and_then(Value::as_str)? {
+            "opened" => None,
+            "output" => {
+                let chunks = frame.get("chunks").and_then(Value::as_array)?;
+                let added: String = chunks
+                    .iter()
+                    .filter_map(|chunk| chunk.get("text").and_then(Value::as_str))
+                    .collect();
+                if added.is_empty() {
+                    return None;
+                }
+                let row = &mut self.jobs[index];
+                row.output.push_str(&added);
+                // Keep the tail: a job can print for hours.
+                let count = row.output.chars().count();
+                if count > JOB_OUTPUT_CHARS {
+                    let kept: String = row.output.chars().skip(count - JOB_OUTPUT_CHARS).collect();
+                    row.output = kept;
+                }
+                Some(row.record())
+            }
+            "status" => {
+                let view = frame.get("job")?;
+                let row = &mut self.jobs[index];
+                row.status = view
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or(row.status.as_str())
+                    .to_owned();
+                row.detail = view
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| row.detail.clone());
+                row.completed_at = view.get("finishedAt").and_then(Value::as_i64);
+                Some(row.record())
+            }
+            _ => None,
+        }
     }
 
     /// Takes on the host's usage projections, as a bag of projection values.
@@ -1030,6 +1143,47 @@ mod tests {
         assert_eq!(more[0]["inputTokens"], json!(9_100));
         assert_eq!(more[0]["contextUsed"], json!(12_400));
         assert_eq!(more[0]["contextSize"], json!(200_000));
+    }
+
+    #[test]
+    fn a_jobs_output_stream_fills_the_tail_the_roster_does_not_carry() {
+        let mut state = session();
+        state.adopt_jobs(&json!([
+            { "id": "bash-1", "kind": "bash", "label": "npm run dev", "status": "running",
+              "startedAt": 1_700_000_000_000i64 },
+        ]));
+        assert_eq!(state.open_job_ids(), vec!["bash-1".to_owned()]);
+
+        let first = state
+            .job_frame(
+                "bash-1",
+                &json!({ "type": "output", "chunks": [
+                    { "at": 0, "text": "ready in 412 ms\n", "channel": "stdout" },
+                ], "next": 17 }),
+            )
+            .expect("a row");
+        assert_eq!(first["output"], json!("ready in 412 ms\n"));
+
+        // A roster frame that repeats the job keeps the bytes already read.
+        let again = state.adopt_jobs(&json!([
+            { "id": "bash-1", "kind": "bash", "label": "npm run dev", "status": "running",
+              "startedAt": 1_700_000_000_000i64 },
+        ]));
+        assert_eq!(again[0]["output"], json!("ready in 412 ms\n"));
+
+        // The settled status closes the row, and no output stream is worth opening.
+        let settled = state
+            .job_frame(
+                "bash-1",
+                &json!({ "type": "status", "job": {
+                    "id": "bash-1", "status": "completed", "detail": "exit code: 0",
+                    "finishedAt": 1_700_000_002_000i64,
+                }}),
+            )
+            .expect("a row");
+        assert_eq!(settled["status"], json!("completed"));
+        assert_eq!(settled["completedAt"], json!(1_700_000_002_000i64));
+        assert!(state.open_job_ids().is_empty());
     }
 
     #[test]

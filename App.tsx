@@ -1743,6 +1743,17 @@ function backgroundJobs(): ReturnType<typeof projectedJobs> {
   return id === null ? [] : projectedJobs(id);
 }
 
+/** The last line a job printed, for the one-line status strip: what it is doing
+ * now is the tail, not the head. */
+function lastLine(output: Option<String>,): string {
+  if (output === null || output === undefined) return "";
+  const lines = output.trimEnd().split("\n");
+  const last = (lines[lines.length - 1] ?? "").trim();
+  if (last === "") return "";
+  const clipped = last.length > 60 ? `${last.slice(0, 60)}…` : last;
+  return ` · ${clipped}`;
+}
+
 /** Stops one background job. The list follows the agent, so this only asks. */
 function killBackgroundJob(jobId: string): void {
   const id = activeThreadId();
@@ -4922,8 +4933,11 @@ function Composer() {
                 >
                   {job().label}
                 </Text>
-                <Text style={{ color: "#6c6c72", fontSize: 11, flex: 1, minWidth: 0, numberOfLines: 1 }}>
-                  {`${job().status}${job().detail === null ? "" : ` · ${job().detail}`}`}
+                <Text
+                  testID={`background-job-line-${job().id}`}
+                  style={{ color: "#6c6c72", fontSize: 11, flex: 1, minWidth: 0, numberOfLines: 1 }}
+                >
+                  {`${job().status}${job().detail === null ? "" : ` · ${job().detail}`}${lastLine(job().output)}`}
                 </Text>
                 <If when={job().status === "running" || job().status === "stopping"}>
                   <View

@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -186,6 +186,11 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
                 ) WITHOUT ROWID;
                 CREATE INDEX jobs_thread ON jobs(thread_id, started_at_ms DESC);",
             )
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // A job's output tail: the last few hundred characters it printed, so a
+        // row can say what it is doing without the whole log crossing the wire.
+        13 => connection
+            .execute_batch("ALTER TABLE jobs ADD COLUMN output TEXT")
             .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(
             "no migration is defined for schema {other}"

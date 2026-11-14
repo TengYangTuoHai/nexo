@@ -1821,6 +1821,11 @@ fn apply_job(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
             .and_then(Value::as_str)
             .filter(|text| !text.is_empty())
             .map(str::to_owned),
+        output: record
+            .get("output")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned),
         started_at_ms: record
             .get("startedAt")
             .and_then(Value::as_i64)

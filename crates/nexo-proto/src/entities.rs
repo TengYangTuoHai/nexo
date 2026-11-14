@@ -401,6 +401,9 @@ pub struct Job {
     pub status: JobStatus,
     /// The producer's live progress line while it runs, its terminal reason after.
     pub detail: Option<String>,
+    /// The tail of what the job printed: the last few hundred characters, so a
+    /// person can see what it is doing without the whole log crossing the wire.
+    pub output: Option<String>,
     #[ts(type = "number")]
     pub started_at_ms: i64,
     #[ts(type = "number | null")]

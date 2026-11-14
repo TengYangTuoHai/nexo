@@ -530,6 +530,7 @@ fn a_background_job_is_stored_until_the_host_forgets_it() {
         kind: "bash".to_owned(),
         status: nexo_proto::entities::JobStatus::Running,
         detail: Some("compiling".to_owned()),
+        output: Some("vite ready in 412 ms\n".to_owned()),
         started_at_ms: START + 1,
         completed_at_ms: None,
         through_seq: Seq::ZERO,
@@ -547,6 +548,10 @@ fn a_background_job_is_stored_until_the_host_forgets_it() {
     assert_eq!(snapshot.jobs.len(), 1);
     assert_eq!(snapshot.jobs[0].id, "bash-1");
     assert_eq!(snapshot.jobs[0].status, nexo_proto::entities::JobStatus::Running);
+    assert_eq!(
+        snapshot.jobs[0].output.as_deref(),
+        Some("vite ready in 412 ms\n")
+    );
 
     store
         .append(Append::new(

@@ -131,10 +131,14 @@ That is why it is its own entity.
 `job/list` is a stream per session and re-sends the **whole set** after every
 lifecycle change. The transport diffs it: a job that is new or moved becomes a
 `job_update` record, and one the host no longer lists becomes `job_remove` — so
-"gone from the roster" is not confused with "finished". The composer shows the
-open ones above the input with a Stop button (`pi.killJob` → `job/kill`); a job's
-output stream (`job/follow`) is not read yet, so a row says what it is doing, not
-what it printed.
+"gone from the roster" is not confused with "finished". The composer shows the open ones above the input with a Stop button
+(`pi.killJob` → `job/kill`) and the last line it printed.
+
+Output comes from `job/follow`, one stream per running job, read from offset zero
+and clipped to the tail (`JOB_OUTPUT_CHARS`): a job is a status line, not a
+terminal, and a job that printed for an hour must not carry an hour of bytes on
+every row update. The tail outlives a roster frame that says nothing new, because
+the roster carries the lifecycle and the stream carries the bytes.
 
 ## Usage
 
@@ -154,8 +158,6 @@ no usage row, which is a different claim from having spent nothing.
   `available_commands_update` it pushes once its process is up, a harness host from
   its own `commands/list` — but a thread with no live process offers none, because a
   query must not start one.
-- **A job's output.** The roster says a job is running and what it last said; the
-  bytes it printed arrive on `job/follow`, which is not read yet.
 - **Importing sessions** the harness already has (`session/list`, `session/fork`),
   and **the harness credential store** (`credentials/set`): the daemon does not use
   it, so a route with no credential fails the turn with the harness's own message.

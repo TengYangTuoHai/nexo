@@ -63,6 +63,10 @@ pub struct DshSession {
     follow: Mutex<Option<String>>,
     /// The `job/list` roster stream, closed with the session.
     jobs_stream: Mutex<Option<String>>,
+    /// The job ids whose output stream this session already opened. A stream closes
+    /// by itself when the host settles the job, but reopening one every roster frame
+    /// would spray streams.
+    job_follows: Arc<Mutex<std::collections::HashSet<String>>>,
     closed: AtomicBool,
 }
 
@@ -93,6 +97,7 @@ impl DshSession {
             cwd: cwd.to_path_buf(),
             follow: Mutex::new(None),
             jobs_stream: Mutex::new(None),
+            job_follows: Arc::new(Mutex::new(std::collections::HashSet::new())),
             closed: AtomicBool::new(false),
         };
 
@@ -174,10 +179,50 @@ impl DshSession {
         }
         let sink = Arc::clone(&self.records);
         let state = Arc::clone(&self.state);
+        let host = Arc::clone(&self.host);
+        let follows = Arc::clone(&self.job_follows);
         let roster = self.host.open_stream(
             "job/list",
             json!({ "request": { "sessionId": session_id } }),
-            Arc::new(move |frame| translate::route(&state, &sink, frame)),
+            Arc::new(move |frame| {
+                if frame.get("type").and_then(Value::as_str) != Some("rows") {
+                    translate::route(&state, &sink, frame);
+                    return;
+                }
+                let records = state
+                    .lock()
+                    .expect("session state")
+                    .adopt_jobs(frame.get("jobs").unwrap_or(&Value::Null));
+                // A running job has bytes to read; its stream closes by itself once
+                // the host settles it, so each id is opened once.
+                let open = state.lock().expect("session state").open_job_ids();
+                for job_id in open {
+                    let mut follows = follows.lock().expect("follows lock");
+                    if !follows.insert(job_id.clone()) {
+                        continue;
+                    }
+                    drop(follows);
+                    let sink = Arc::clone(&sink);
+                    let state = Arc::clone(&state);
+                    let id = job_id.clone();
+                    let _ = host.open_stream(
+                        "job/follow",
+                        json!({
+                            "request": { "sessionId": session_id, "jobId": job_id },
+                        }),
+                        Arc::new(move |frame| {
+                            if let Some(record) =
+                                state.lock().expect("session state").job_frame(&id, &frame)
+                            {
+                                sink(record);
+                            }
+                        }),
+                    );
+                }
+                for record in records {
+                    sink(record);
+                }
+            }),
         )?;
         *self.jobs_stream.lock().expect("jobs lock") = Some(roster);
         Ok(())

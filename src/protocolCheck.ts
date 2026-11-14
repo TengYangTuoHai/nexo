@@ -573,6 +573,7 @@ export function checkJob(value: unknown, path = "value"): Job {
     kind: requiredString(object, "kind", path),
     status: enumValue(field(object, "status", path), JOB_STATUSES, `${path}.status`) as Job["status"],
     detail: optionalString(object, "detail", path),
+    output: optionalString(object, "output", path),
     startedAtMs: number(object, "startedAtMs", path),
     completedAtMs: optionalNumber(object, "completedAtMs", path),
     throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),

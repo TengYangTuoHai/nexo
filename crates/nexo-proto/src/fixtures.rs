@@ -580,6 +580,7 @@ pub fn job_running() -> Job {
         kind: "bash".to_owned(),
         status: JobStatus::Running,
         detail: Some("compiling 3/10".to_owned()),
+        output: Some("vite v6.0.0  ready in 412 ms\n".to_owned()),
         started_at_ms: 1_700_000_000_000,
         completed_at_ms: None,
         through_seq: seq(10),

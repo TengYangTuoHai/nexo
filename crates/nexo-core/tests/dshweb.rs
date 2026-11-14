@@ -260,7 +260,7 @@ fn a_background_job_is_listed_and_can_be_stopped() {
         &session,
         json!({
             "type": "prompt",
-            "message": "Start `sleep 60` as a background job with the bash tool, then tell me its job id. Do not wait for it.",
+            "message": "Start `for i in 1 2 3 4 5; do echo tick-$i; sleep 1; done` as a background job with the bash tool, then tell me its job id. Do not wait for it.",
         }),
     );
     assert_eq!(answer["success"], json!(true), "{answer}");
@@ -285,6 +285,23 @@ fn a_background_job_is_listed_and_can_be_stopped() {
     }
     match job_id {
         Some(job_id) => {
+            // Its output stream fills the tail the roster does not carry.
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let mut said = String::new();
+            while Instant::now() < deadline {
+                let Ok(record) = records.recv_timeout(Duration::from_millis(300)) else {
+                    continue;
+                };
+                if record.value["type"] == json!("job_update")
+                    && record.value["id"] == json!(job_id)
+                    && record.value["output"].as_str().is_some_and(|text| !text.is_empty())
+                {
+                    said = record.value["output"].as_str().unwrap_or_default().to_owned();
+                    break;
+                }
+            }
+            println!("job output: {said:?}");
+
             let killed = ask(&session, json!({ "type": "kill_job", "jobId": job_id }));
             println!("kill: {killed}");
             assert_eq!(killed["success"], json!(true), "{killed}");

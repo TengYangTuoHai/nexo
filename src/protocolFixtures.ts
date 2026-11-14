@@ -183,6 +183,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
           "id": "bash-7a1c",
           "kind": "bash",
           "label": "npm run dev",
+          "output": "vite v6.0.0  ready in 412 ms\n",
           "startedAtMs": 1700000000000,
           "status": "running",
           "threadId": "t-1",

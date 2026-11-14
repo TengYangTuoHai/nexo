@@ -101,7 +101,7 @@ test("a harness thread shows and switches its work mode", async () => {
    * asserted — this is the only way to photograph the strip. */
   await app.type(
     "id:composer-input",
-    "Start `sleep 60` as a background job with the bash tool, then tell me its job id. Do not wait for it.",
+    "Start `for i in 1 2 3 4 5; do echo tick-$i; sleep 1; done` as a background job with the bash tool, then tell me its job id. Do not wait for it.",
   );
   await app.keyboard.press("enter");
   const sawJob = await app
@@ -109,5 +109,10 @@ test("a harness thread shows and switches its work mode", async () => {
     .then(() => true)
     .catch(() => false);
   console.log(`background job shown: ${sawJob}`);
-  if (sawJob) await app.screenshot("shots/workmode-7-background-job.png");
+  if (sawJob) {
+    /* The row carries the tail of what the job printed, once its output stream has
+     * been read. */
+    await app.wait(4000);
+    await app.screenshot("shots/workmode-7-background-job.png");
+  }
 }, 180_000);
