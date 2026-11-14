@@ -1,6 +1,6 @@
 # Nexo
 
-A dark, T3 Code-inspired coding-agent UI built with NSH TSX and Tailwind classes. Pi runs as a local subprocess in RPC mode (`pi --mode rpc`), but the window never talks to it: a per-machine **daemon** owns the Pi processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
+A T3 Code-inspired coding-agent UI in light and dark appearances, built with NSH TSX and Tailwind classes. Pi runs as a local subprocess in RPC mode (`pi --mode rpc`), but the window never talks to it: a per-machine **daemon** owns the Pi processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
 
 ## Requirements
 
@@ -218,6 +218,47 @@ visible message, item count, and the pin/settle fields. Opening a row is a
 `subscribe` plus, on the daemon's side, `switch_session` and `get_messages` against
 that thread's Pi process. A run that was going when the daemon stopped is marked
 `interrupted` at recovery — a run cannot outlive the process that ran it.
+
+## Theme
+
+The window follows the system's appearance until someone picks one. Settings →
+Appearance offers System, Light and Dark, and the pick is kept in the app's storage
+(`theme_appearance`, T3 Code's `t3code:theme-appearance-mode` in its own storage), so
+the next window opens in it. `App.tsx` reads that value once at startup, beside the
+sidebar's width, and applies it with nsh's `setColorScheme`, which repaints the
+classes, the palette and the platform's own controls at once.
+
+The palettes are T3 Code's `apps/web/src/index.css` roles, written into `nsh.json`
+`"theme"`'s `cssVars`, light and dark: canvas, card, border, the muted and secondary
+labels, the sidebar's rows and control surface, the message bubble and code surfaces,
+the error/warning/info/success/update roles, and the diff tints. A role that T3 Code
+derives is derived here the same way — `color-mix(in srgb, var(--card) 90%, ...)`, a
+white 8% border — so the two look alike rather than merely being close. Because they
+are nsh's own tokens, its components (dialogs, inputs, panels) and the app's classes
+(`bg-background`, `text-muted-foreground`, `hover:bg-accent`) follow the appearance
+without any code of ours in between.
+
+`src/theme.ts` owns what `nsh.json` cannot:
+
+- the appearance the user picked, kept across launches;
+- `t`, the palette by role name, read through getters. `token()` resolves the theme of
+  the appearance shown, so a module-scope constant would keep the palette it was born
+  with; reading `t.foreground` inside a style expression is what makes a light/dark
+  switch reach the UI. Styles built at module scope therefore live in functions
+  (`hoverCard()`, `markdownStyles()`), and a value read once in a component's body is
+  read where it is drawn (`chosen()` in the appearance picker);
+- `withAlpha`, for the roles T3 Code fades: T3 Code's `bg-input/40` behind a segmented
+  control is `withAlpha(t.input, 0.4)` over a token that is already translucent.
+
+Verification:
+
+```sh
+scripts/test.sh theme-ui.test.tsx --target macos --display 2
+```
+
+It opens the window in the light appearance, reads a muted line's colour, switches to
+Dark from the settings page and reads it again, then checks the kept value outranks
+the system's appearance on the next launch.
 
 ## Sidebar width
 
@@ -807,8 +848,8 @@ thread's messages make, how they group, what folds, how a turn stamps itself —
   else. The whole header shimmers while the call runs; a failed call turns its summary red
   and says the first line of what the tool printed. An edit or write waits its `+N −M` at
   the line's end, tinted only once the row is open or under the pointer.
-- **A call opens to its card** — the variant's chat card on the dark code-block surface
-  (`rgb(27,27,28)`, 16pt radius, 4pt in from the row's left edge): the terminal for a
+- **A call opens to its card** — the variant's chat card on the code-block surface
+  (`--code-background`, 16pt radius, 4pt in from the row's left edge): the terminal for a
   command (the command over a `$` in the gutter, a Failed pill, the output scrolling under
   a hairline to 224pt), the diff for an edit or write (the path in the toolbar, removals
   and adds tinted and ruled at the left, three lines of context, nine lines kept past

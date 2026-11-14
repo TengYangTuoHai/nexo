@@ -19,13 +19,14 @@
 import { openUrl } from "nsh";
 import { TextView } from "nsh/base";
 import type { TextViewClasses, TextViewStyles } from "nsh/base";
+import { t, withAlpha } from "./theme";
 
 /** T3 Code's `.chat-markdown` body: `text-sm leading-relaxed`, the foreground at
  * 90% (`text-foreground/[calc(90%+…)]`), which is the colour the transcript's own
  * rows already sit in. */
 const BODY_FONT_SIZE = 14;
 const BODY_LINE_HEIGHT = 22.75;
-const BODY_FOREGROUND = "rgba(245,245,245,0.9)";
+
 /** `p, ul, ol, blockquote, pre, .chat-markdown-table-container { margin: 0.65rem 0 }`,
  * which collapses to one gap between blocks: the column's gap, and none above the
  * first block or below the last. */
@@ -34,22 +35,16 @@ const BLOCK_GAP = 10.4;
  * top margin less the column's gap, and the bottom one covered by it already. */
 const HEADING_MARGIN_TOP = 9.6;
 const HEADING_LINE = 1.3;
-/** `color: var(--contrast-foreground)`, which settles to the theme's foreground. */
-const HEADING_FOREGROUND = "#f5f5f5";
-/** `h6 { color: var(--contrast-muted-foreground) }`. */
-const HEADING_MUTED = "#a3a3a3";
 /** `ul, ol { padding-inline-start: 1.25rem }` and `li + li { margin-top: 0.25rem }`. */
 const LIST_INDENT = 20;
 const LIST_ITEM_GAP = 4;
-/** A marker carries the row's own colour: T3 Code sets no `::marker` colour. */
-const LIST_MARKER_FOREGROUND = BODY_FOREGROUND;
 /** `blockquote { border-inline-start: 2px solid currentColor 35%; padding-inline-start: 0.8rem; color: inherit }`. */
-const QUOTE_BORDER = "rgba(245,245,245,0.32)";
 const QUOTE_PADDING = 12.8;
-/** The code block's frame: `rounded-lg border border-transparent bg-input/32` in
- * the dark theme — `--input` is white at 11%, so the frame is white at 3.5%. */
+/** The code block's frame: `rounded-lg border border-transparent`, on T3 Code's
+ * own `bg-input/32` — the palette's code surface instead of a white tint, so the
+ * frame is a surface in both appearances. */
 const CODE_RADIUS = 8;
-const CODE_SURFACE = "rgba(255,255,255,0.035)";
+
 /** `.chat-markdown pre { padding: 0.8rem 0.9rem }`, which the framed block keeps. */
 const CODE_PADDING_X = 14.4;
 const CODE_PADDING_Y = 12.8;
@@ -59,22 +54,13 @@ const CODE_FONT_SIZE = 13;
 const CODE_LINE_HEIGHT = 17.9;
 /** `:not(pre) > code { background: contrast-foreground 10%; color: contrast-foreground;
  * font-size: 0.85em; border-radius: 0.25rem }`. */
-const INLINE_CODE_SURFACE = "rgba(245,245,245,0.1)";
-const INLINE_CODE_FOREGROUND = "#f5f5f5";
 const INLINE_CODE_RADIUS = 4;
 const INLINE_CODE_SIZE = 11.9;
-/** `a:not(.chat-markdown-file-link…) { color: var(--info-foreground) }`, blue-400
- * in the dark theme; `a { text-decoration: none }`, the dotted underline coming
- * on hover. */
-const LINK_FOREGROUND = "#60a5fa";
-/** `hr { border-color: var(--contrast-muted-foreground) }`, and no margin of its
- * own: Tailwind's preflight zeroes it, and the block gap is the room it gets. */
-const RULE_FOREGROUND = "#a3a3a3";
 /** `th, td { padding: 0.45rem 0.75rem }` and the row lines at 60% of `--border`. */
 const TABLE_PADDING_X = 12;
 const TABLE_PADDING_Y = 7.2;
 const TABLE_HEADER_PADDING_Y = 8.8;
-const TABLE_RULE = "rgba(255,255,255,0.05)";
+
 /** `.chat-markdown table { font-size: 0.875rem }`, one step under the prose. */
 const TABLE_FONT_SIZE = 14;
 const TABLE_LINE_HEIGHT = 21;
@@ -82,92 +68,100 @@ const TABLE_LINE_HEIGHT = 21;
 /** T3 Code's `.chat-markdown`, part by part. The text view's own typography is
  * its default reading measure (15pt on 25.5pt lines); every part of it is set
  * here instead, so the transcript reads as one body of prose at the size its
- * rows already use. */
-const MARKDOWN_STYLES: TextViewStyles = {
-  root: {
-    fontSize: BODY_FONT_SIZE,
-    lineHeight: BODY_LINE_HEIGHT,
-    color: BODY_FOREGROUND,
-    gap: BLOCK_GAP,
-  },
-  heading: {
-    fontWeight: 600,
-    letterSpacing: 0,
-    marginTop: HEADING_MARGIN_TOP,
-    color: HEADING_FOREGROUND,
-  },
-  heading1: { fontSize: 20, lineHeight: 20 * HEADING_LINE },
-  heading2: { fontSize: 18, lineHeight: 18 * HEADING_LINE },
-  heading3: { fontSize: 16, lineHeight: 16 * HEADING_LINE },
-  heading4: { fontSize: 14, lineHeight: 14 * HEADING_LINE },
-  heading5: { fontSize: 14, lineHeight: 14 * HEADING_LINE },
-  heading6: { fontSize: 14, lineHeight: 14 * HEADING_LINE, color: HEADING_MUTED },
-  blockquote: {
-    borderLeftWidth: 2,
-    borderLeftColor: QUOTE_BORDER,
-    paddingLeft: QUOTE_PADDING,
-    color: BODY_FOREGROUND,
-  },
-  list: { gap: LIST_ITEM_GAP },
-  listItem: { paddingLeft: LIST_INDENT },
-  listMarker: { color: LIST_MARKER_FOREGROUND },
-  taskMarker: { borderColor: "rgba(245,245,245,0.32)" },
-  taskMarkerChecked: { backgroundColor: LINK_FOREGROUND, borderColor: LINK_FOREGROUND },
-  codeBlock: {
-    borderRadius: CODE_RADIUS,
-    borderWidth: 1,
-    borderColor: "transparent",
-    backgroundColor: CODE_SURFACE,
-    fontSize: CODE_FONT_SIZE,
-    lineHeight: CODE_LINE_HEIGHT,
-  },
-  codeBlockCode: {
-    paddingLeft: CODE_PADDING_X,
-    paddingRight: CODE_PADDING_X,
-    paddingTop: CODE_PADDING_Y,
-    paddingBottom: CODE_PADDING_Y,
-    fontSize: CODE_FONT_SIZE,
-    lineHeight: CODE_LINE_HEIGHT,
-  },
-  code: {
-    fontSize: INLINE_CODE_SIZE,
-    lineHeight: INLINE_CODE_SIZE * HEADING_LINE,
-    backgroundColor: INLINE_CODE_SURFACE,
-    color: INLINE_CODE_FOREGROUND,
-    borderRadius: INLINE_CODE_RADIUS,
-  },
-  strong: { fontWeight: 700 },
-  link: {
-    color: LINK_FOREGROUND,
-    textDecorationLine: "none",
-  },
-  rule: {
-    borderTopWidth: 1,
-    borderTopColor: RULE_FOREGROUND,
-    marginTop: 0,
-    marginBottom: 0,
-  },
-  table: { fontSize: TABLE_FONT_SIZE, lineHeight: TABLE_LINE_HEIGHT },
-  tableHead: { backgroundColor: "transparent" },
-  tableCell: {
-    paddingLeft: TABLE_PADDING_X,
-    paddingRight: TABLE_PADDING_X,
-    paddingTop: TABLE_PADDING_Y,
-    paddingBottom: TABLE_PADDING_Y,
-    borderRightWidth: 0,
-    borderBottomWidth: 1,
-    borderColor: TABLE_RULE,
-    fontSize: TABLE_FONT_SIZE,
-    lineHeight: TABLE_LINE_HEIGHT,
-  },
-  tableHeaderCell: {
-    paddingTop: TABLE_HEADER_PADDING_Y,
-    paddingBottom: TABLE_HEADER_PADDING_Y,
-    fontWeight: 600,
-    color: HEADING_FOREGROUND,
-  },
-  footnotes: { color: HEADING_MUTED, fontSize: 12 },
-};
+ * rows already use.
+ *
+ * The parts read the palette where they are drawn — the prose at 90% of the
+ * foreground, headings in it, h6 and the rules muted, links the info foreground,
+ * the code frame a surface (`bg-input/32` in T3 Code) — because a text view keeps
+ * the styles it is given: a light/dark switch has to build them again. */
+function markdownStyles(): TextViewStyles {
+  const body = withAlpha(t.foreground, 0.9);
+  return {
+    root: {
+      fontSize: BODY_FONT_SIZE,
+      lineHeight: BODY_LINE_HEIGHT,
+      color: body,
+      gap: BLOCK_GAP,
+    },
+    heading: {
+      fontWeight: 600,
+      letterSpacing: 0,
+      marginTop: HEADING_MARGIN_TOP,
+      color: t.foreground,
+    },
+    heading1: { fontSize: 20, lineHeight: 20 * HEADING_LINE },
+    heading2: { fontSize: 18, lineHeight: 18 * HEADING_LINE },
+    heading3: { fontSize: 16, lineHeight: 16 * HEADING_LINE },
+    heading4: { fontSize: 14, lineHeight: 14 * HEADING_LINE },
+    heading5: { fontSize: 14, lineHeight: 14 * HEADING_LINE },
+    heading6: { fontSize: 14, lineHeight: 14 * HEADING_LINE, color: t.mutedForeground },
+    blockquote: {
+      borderLeftWidth: 2,
+      borderLeftColor: withAlpha(t.foreground, 0.32),
+      paddingLeft: QUOTE_PADDING,
+      color: body,
+    },
+    list: { gap: LIST_ITEM_GAP },
+    listItem: { paddingLeft: LIST_INDENT },
+    listMarker: { color: body },
+    taskMarker: { borderColor: withAlpha(t.foreground, 0.32) },
+    taskMarkerChecked: { backgroundColor: t.primary, borderColor: t.primary },
+    codeBlock: {
+      borderRadius: CODE_RADIUS,
+      borderWidth: 1,
+      borderColor: "transparent",
+      backgroundColor: t.codeBackground,
+      fontSize: CODE_FONT_SIZE,
+      lineHeight: CODE_LINE_HEIGHT,
+    },
+    codeBlockCode: {
+      paddingLeft: CODE_PADDING_X,
+      paddingRight: CODE_PADDING_X,
+      paddingTop: CODE_PADDING_Y,
+      paddingBottom: CODE_PADDING_Y,
+      fontSize: CODE_FONT_SIZE,
+      lineHeight: CODE_LINE_HEIGHT,
+    },
+    code: {
+      fontSize: INLINE_CODE_SIZE,
+      lineHeight: INLINE_CODE_SIZE * HEADING_LINE,
+      backgroundColor: withAlpha(t.foreground, 0.1),
+      color: t.foreground,
+      borderRadius: INLINE_CODE_RADIUS,
+    },
+    strong: { fontWeight: 700 },
+    link: {
+      color: t.infoForeground,
+      textDecorationLine: "none",
+    },
+    rule: {
+      borderTopWidth: 1,
+      borderTopColor: t.mutedForeground,
+      marginTop: 0,
+      marginBottom: 0,
+    },
+    table: { fontSize: TABLE_FONT_SIZE, lineHeight: TABLE_LINE_HEIGHT },
+    tableHead: { backgroundColor: "transparent" },
+    tableCell: {
+      paddingLeft: TABLE_PADDING_X,
+      paddingRight: TABLE_PADDING_X,
+      paddingTop: TABLE_PADDING_Y,
+      paddingBottom: TABLE_PADDING_Y,
+      borderRightWidth: 0,
+      borderBottomWidth: 1,
+      borderColor: withAlpha(t.border, 0.6),
+      fontSize: TABLE_FONT_SIZE,
+      lineHeight: TABLE_LINE_HEIGHT,
+    },
+    tableHeaderCell: {
+      paddingTop: TABLE_HEADER_PADDING_Y,
+      paddingBottom: TABLE_HEADER_PADDING_Y,
+      fontWeight: 600,
+      color: t.foreground,
+    },
+    footnotes: { color: t.mutedForeground, fontSize: 12 },
+  };
+}
 
 /** The dotted underline T3 Code gives a link under the pointer
  * (`background-image: radial-gradient(…)` repeated along its bottom). */
@@ -286,7 +280,7 @@ export function MarkdownBody(props: {
       testID={props.testID}
       markdown={props.breaks ? promptMarkdown(props.text) : props.text}
       options={{ streaming: props.streaming ?? false, html: props.html ?? true }}
-      styles={MARKDOWN_STYLES}
+      styles={markdownStyles()}
       classes={MARKDOWN_CLASSES}
       selectable
       links="report"
