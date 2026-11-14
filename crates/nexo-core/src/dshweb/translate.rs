@@ -93,6 +93,8 @@ pub struct Session {
     pub follow_up: Vec<(String, String)>,
     /// What this session has spent, as the host's own meter reports it.
     pub meter: Meter,
+    /// The slash commands this session's host advertises, by name.
+    pub commands: Vec<String>,
     next_question: u64,
     next_prompt: u64,
 }
@@ -189,6 +191,33 @@ impl Session {
             self.meter.context_used = figure("projectedTokens").or_else(|| figure("pressureTokens"));
             self.meter.context_size = figure("contextWindow");
         }
+    }
+
+    /// Takes on the host's slash-command catalog.
+    pub fn adopt_commands(&mut self, catalog: &Value) {
+        let rows = catalog
+            .as_array()
+            .cloned()
+            .or_else(|| catalog.get("commands").and_then(Value::as_array).cloned())
+            .unwrap_or_default();
+        self.commands = rows
+            .iter()
+            .filter_map(|row| row.get("name").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect();
+    }
+
+    /// The command a typed line names, when it names one this session has. A line
+    /// that merely starts with a slash is not a command: `/tmp/x is broken` is a
+    /// sentence, and sending it through the command runner would lose it.
+    #[must_use]
+    pub fn command_in(&self, line: &str) -> Option<String> {
+        let rest = line.trim_start().strip_prefix('/')?;
+        let name = rest.split_whitespace().next()?;
+        self.commands
+            .iter()
+            .find(|known| known.eq_ignore_ascii_case(name))
+            .cloned()
     }
 
     /// Takes on the host's permission presets.
@@ -870,6 +899,19 @@ mod tests {
         );
         assert_eq!(records[0]["type"], json!("agent_failed"));
         assert!(!state.turn_open);
+    }
+
+    #[test]
+    fn only_a_line_that_names_a_known_command_is_one() {
+        let mut state = session();
+        state.adopt_commands(&json!([{ "name": "permission" }, { "name": "model" }]));
+        assert_eq!(state.command_in("/permission read-only"), Some("permission".to_owned()));
+        assert_eq!(state.command_in("  /MODEL x"), Some("model".to_owned()));
+        // A sentence starting with a path is a sentence.
+        assert_eq!(state.command_in("/tmp/x is broken"), None);
+        // An unknown word is not a command this session has.
+        assert_eq!(state.command_in("/deploy now"), None);
+        assert_eq!(state.command_in("no slash at all"), None);
     }
 
     #[test]

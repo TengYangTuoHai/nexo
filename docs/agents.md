@@ -121,8 +121,9 @@ no usage row, which is a different claim from having spent nothing.
 
 - **Background jobs** (`job/list`, `job/follow`, `job/kill`) are in the protocol
   this route already speaks, and are not projected yet.
-- **Slash commands** (`commands/list`, `commands/execute`) are used for
-  `/permission` only; the composer has no command picker at all, for either agent.
+- **A command picker.** A line that names one of the host's commands runs through
+  `commands/execute` and its output becomes a row, but the composer has no `/`
+  list for either agent — the user has to know the names.
 - **Importing sessions** the harness already has (`session/list`, `session/fork`),
   and **the harness credential store** (`credentials/set`): the daemon does not use
   it, so a route with no credential fails the turn with the harness's own message.

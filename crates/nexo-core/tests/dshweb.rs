@@ -182,3 +182,44 @@ fn a_mode_switch_after_a_turn_answers() {
     println!("switch took {:?}: {answer}", started.elapsed());
     assert_eq!(answer["success"], json!(true), "{answer}");
 }
+
+#[test]
+#[ignore = "needs an installed DeepSeek Harness with a working profile"]
+fn a_slash_command_runs_through_the_host_and_says_what_it_did() {
+    let (session, records) = open();
+    // The host advertises its commands, and the catalog is what decides whether a
+    // line is a command at all.
+    let known = session.work_modes();
+    assert!(!known.is_empty(), "the host has presets");
+
+    let answer = ask(
+        &session,
+        json!({ "type": "prompt", "message": "/permission read-only" }),
+    );
+    assert_eq!(answer["data"]["disposition"], json!("handled"), "{answer}");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut said = String::new();
+    while Instant::now() < deadline {
+        let Ok(record) = records.recv_timeout(Duration::from_millis(300)) else {
+            continue;
+        };
+        if record.value["type"] == json!("message_end")
+            && record.value["message"]["role"] == json!("assistant")
+        {
+            said = record.value["message"]["content"]
+                .as_array()
+                .map(|blocks| {
+                    blocks
+                        .iter()
+                        .filter_map(|block| block.get("text").and_then(|text| text.as_str()))
+                        .collect::<Vec<&str>>()
+                        .join("")
+                })
+                .unwrap_or_default();
+            break;
+        }
+    }
+    println!("command said: {said}");
+    assert!(said.contains("read-only"), "the command's output is a row: {said:?}");
+}

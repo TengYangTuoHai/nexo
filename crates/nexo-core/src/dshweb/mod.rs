@@ -176,9 +176,14 @@ impl DshSession {
         let values = &projections["values"];
         let catalog = self.host.rpc("session/modelCatalog", json!({}))?;
         let presets = self.host.rpc("permissionPresets/catalog", json!({}))?;
+        let commands = self
+            .host
+            .rpc("commands/list", json!({ "agentId": session_id }))
+            .unwrap_or(Value::Null);
         let mut state = self.state.lock().expect("session state");
         state.adopt_projections(values, &catalog);
         state.adopt_presets(&presets);
+        state.adopt_commands(&commands);
         Ok(())
     }
 
@@ -319,9 +324,22 @@ impl DshSession {
     /// One prompt into the session's inbox: `queue` for the next turn, `steer`
     /// for the running one. Harness takes the prompt at once and runs it in its
     /// own time, which is the same contract Pi's `prompt` has.
+    ///
+    /// A line that names one of the host's slash commands is a command, not a
+    /// message: it runs through `commands/execute` and answers "handled", which is
+    /// how the fold learns no turn is coming. What the command said becomes a row,
+    /// because a command whose output nobody sees is a command nobody can use.
     fn prompt(&self, text: &str, mode: &str) -> Result<Value, String> {
         if text.trim().is_empty() {
             return Ok(json!({ "success": false, "error": "there is nothing to send" }));
+        }
+        let command = self
+            .state
+            .lock()
+            .expect("session state")
+            .command_in(text);
+        if let Some(command) = command {
+            return self.run_command(&command, text);
         }
         let session_id = self.state.lock().expect("session state").id.clone();
         let request_id = self.state.lock().expect("session state").next_prompt();
@@ -340,6 +358,36 @@ impl DshSession {
         // prompt is delivered — immediately for a turn start, later for a queued
         // one. Sending one here as well would put every prompt on screen twice.
         Ok(json!({ "success": true, "data": { "disposition": "started" } }))
+    }
+
+    /// Runs one of the host's slash commands, and shows what it said.
+    fn run_command(&self, command: &str, line: &str) -> Result<Value, String> {
+        let session_id = self.state.lock().expect("session state").id.clone();
+        let answer = self.host.rpc(
+            "commands/execute",
+            json!({
+                "agentId": session_id,
+                "line": line.trim(),
+                "submittedAttachments": [],
+            }),
+        )?;
+        let text = answer["result"]["text"]
+            .as_str()
+            .filter(|text| !text.trim().is_empty());
+        match text {
+            Some(text) => self.emit(json!({
+                "type": "message_end",
+                "message": {
+                    "role": "assistant",
+                    "content": [{ "type": "text", "text": text }],
+                },
+            })),
+            // A command that says nothing (a model picker, a mode switch) leaves the
+            // row the user typed, and nothing else.
+            None => {}
+        }
+        let _ = command;
+        Ok(json!({ "success": true, "data": { "disposition": "handled" } }))
     }
 
     /// Stops the running turn. Harness reports the end through the journal, so
