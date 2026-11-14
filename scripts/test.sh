@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Runs the app's tests against a state directory of this run's own.
+#
+# `nsh test` on its own starts (or reuses) the daemon at `~/.nexo`, the one the
+# app's window uses: a UI test that presses "New thread" or sends a prompt writes
+# rows beside the person's real sessions, and those rows outlive the test window.
+# The daemon owns them, so only its `threads.delete` can take them away again —
+# see `spike/daemon-cleanup.test.tsx` for a run that already did that.
+#
+# This wrapper gives the run a temporary state directory with its own daemon and
+# stops and removes both when the run ends. It builds the daemon the isolated app
+# has to start (the test host looks for a helper beside itself, not on `PATH`),
+# so the tests exercise the checkout they are running from.
+#
+# Arguments go to `nsh test` unchanged, e.g.
+#   scripts/test.sh                                   every test file
+#   scripts/test.sh topbar-ui.test.tsx --target macos --display 2
+#
+# `NEXO_STATE_DIR` from the caller is used as-is and left alone: its daemon keeps
+# running and the directory stays, which is what a caller inspecting a run wants.
+# `NEXO_HELPER_PATH` from the caller is used instead of the debug build.
+
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+if [[ -n "${NEXO_HELPER_PATH:-}" ]]; then
+  HELPER="$NEXO_HELPER_PATH"
+else
+  cargo build -q -p nexo-daemon
+  HELPER="$PWD/target/debug/nexo-daemon"
+fi
+if [[ ! -x "$HELPER" ]]; then
+  echo "the daemon for the tests is not executable: $HELPER" >&2
+  exit 1
+fi
+
+if [[ -n "${NEXO_STATE_DIR:-}" ]]; then
+  STATE="$NEXO_STATE_DIR"
+  owned=0
+else
+  STATE=$(mktemp -d "${TMPDIR:-/tmp}/nexo-test-XXXXXX")
+  owned=1
+fi
+
+cleanup() {
+  if [[ "$owned" == 1 ]]; then
+    "$HELPER" stop --state-dir "$STATE" >/dev/null 2>&1 || true
+    rm -rf "$STATE"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# The screenshot tests write here, and `.gitignore` keeps the folder out of a
+# checkout; a fresh clone would fail them on a missing directory.
+mkdir -p shots
+
+printf 'test state: %s\n' "$STATE" >&2
+NEXO_STATE_DIR="$STATE" NEXO_HELPER_PATH="$HELPER" nsh test "$@"

@@ -65,6 +65,7 @@ Explain the specific structural limitation, the problems a direct implementation
 - Fully implement the agreed requirements, including relevant error handling and necessary resource cleanup.
 - Keep changes focused. Small, well-scoped structural improvements are allowed; unrelated changes are not.
 - Run relevant tests and checks for behavior changes. New tests should verify observable behavior or meaningful boundaries rather than restating the implementation.
+- Run the app's tests through `scripts/test.sh` (or `make test`), which gives the run a temporary state directory and daemon of its own. A bare `nsh test` connects to the daemon at `~/.nexo`, so every thread a UI test creates lands beside the person's real sessions.
 - Validate the performance impact of changes to critical paths and report the evidence and any remaining uncertainty.
 - Update affected callers, tests, and documentation when changing interfaces, state models, or usage.
 - If the UI changes, including layout, styling, components, or interaction states, run the updated application and provide screenshots of the relevant interfaces and key states with a brief explanation at the end of the task. Use actual screenshots of the updated application, not mockups or old screenshots. If environment limitations prevent running the application or taking screenshots, state the reason and identify the visual verification that remains incomplete.

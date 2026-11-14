@@ -23,6 +23,19 @@ nsh run
 
 If `pi` is not on the app's `PATH`, set `PI_BINARY` to the full executable path before launching `nsh run`.
 
+## Tests
+
+Run the suite through `scripts/test.sh` (or `make test`). It gives the run a state directory of its own — a temporary folder with its own daemon, stopped and removed when the run ends — and builds the daemon that the isolated app has to start:
+
+```sh
+scripts/test.sh                                   # every test file
+scripts/test.sh topbar-ui.test.tsx --target macos --display 2
+```
+
+Arguments reach `nsh test` unchanged. The screenshot tests need a real platform (`--target macos --display 2`); the ones that send prompts need Pi on `PATH`.
+
+`nsh test` on its own connects to the daemon at `~/.nexo`, where the person's real sessions live. A UI test that presses **New thread** or sends a prompt then writes rows beside them, and those rows outlive the test window: the daemon owns them, so only its `threads.delete` takes them away. `spike/daemon-cleanup.test.tsx` is the manual cleanup for a run that started before this wrapper.
+
 ## Build macOS and Linux releases
 
 On macOS, build and verify each architecture separately:
