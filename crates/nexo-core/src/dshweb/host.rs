@@ -62,7 +62,10 @@ pub type Sink = Arc<dyn Fn(Value) + Send + Sync>;
 /// One connected host.
 pub struct Host {
     http: Http,
-    socket: Mutex<WsClient>,
+    /// The stream socket. Reads and writes lock different halves, so this is
+    /// shared rather than locked: a reader waiting for a frame must not make a
+    /// writer wait.
+    socket: Arc<WsClient>,
     child: Mutex<Option<Child>>,
     /// Held open and never written to. See the module note.
     stdin: Mutex<Option<ChildStdin>>,
@@ -160,7 +163,7 @@ impl Host {
 
         let host = Arc::new(Host {
             http,
-            socket: Mutex::new(socket),
+            socket: Arc::new(socket),
             child: Mutex::new(Some(child)),
             stdin: Mutex::new(stdin),
             stderr_tail,
@@ -248,8 +251,7 @@ impl Host {
 
     /// Writes one frame to the socket.
     fn write(&self, frame: Value) -> Result<(), String> {
-        let socket = self.socket.lock().expect("socket lock");
-        socket
+        self.socket
             .send_text(&frame.to_string())
             .map_err(|error| format!("the stream socket could not be written: {error}"))
     }
@@ -384,10 +386,7 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         self.close("the harness host was stopped");
-        {
-            let socket = self.socket.lock().expect("socket lock");
-            socket.send_close();
-        }
+        self.socket.send_close();
         // Closing the death pipe is the polite path: the host reads EOF and
         // leaves on its own. The kill after the grace is for one that does not.
         if let Some(stdin) = self.stdin.lock().expect("stdin lock").take() {
@@ -515,10 +514,7 @@ fn read_socket(host: Weak<Host>) {
         let Some(strong) = host.upgrade() else {
             return;
         };
-        let read = {
-            let mut socket = strong.socket.lock().expect("socket lock");
-            socket.read()
-        };
+        let read = strong.socket.read();
         match read {
             Ok(Frame::Text(text)) => {
                 let value: Value = match serde_json::from_str(&text) {
@@ -545,8 +541,7 @@ fn read_socket(host: Weak<Host>) {
                 }
             }
             Ok(Frame::Ping(payload)) => {
-                let socket = strong.socket.lock().expect("socket lock");
-                let _ = socket.send_pong(&payload);
+                let _ = strong.socket.send_pong(&payload);
             }
             Ok(Frame::Close) | Ok(_) => {
                 strong.close("the harness stopped streaming");

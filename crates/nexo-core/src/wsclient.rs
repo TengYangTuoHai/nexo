@@ -86,13 +86,15 @@ const OP_PING: u8 = 0x9;
 const OP_PONG: u8 = 0xa;
 
 /// One connected client socket.
+///
+/// Reads and writes take **different** locks: a socket that is waiting for the
+/// next frame (which is most of its life) must never make a writer wait, and a
+/// writer must never stall the reader.
 pub struct WsClient {
-    /// The read half. It is the caller's thread that blocks here, so it is held
-    /// without a lock; writes take the `writer` lock instead.
-    reader: TcpStream,
+    reader: Mutex<TcpStream>,
     /// Bytes that arrived with the handshake response and belong to the first
     /// frame.
-    pending: Vec<u8>,
+    pending: Mutex<Vec<u8>>,
     writer: Mutex<TcpStream>,
     /// Set past a frame this client refused, so a caller that ignores one error
     /// cannot read the middle of a message as a frame.
@@ -164,8 +166,8 @@ impl WsClient {
         }
 
         Ok(WsClient {
-            reader: stream,
-            pending,
+            reader: Mutex::new(stream),
+            pending: Mutex::new(pending),
             writer: Mutex::new(writer),
             broken: Mutex::new(None),
         })
@@ -191,7 +193,7 @@ impl WsClient {
 
     /// Reads one message. Blocking, and bounded by the read timeout the caller
     /// set on the socket.
-    pub fn read(&mut self) -> Result<Frame, WsError> {
+    pub fn read(&self) -> Result<Frame, WsError> {
         let mut message: Vec<u8> = Vec::new();
         let mut kind: Option<u8> = None;
         loop {
@@ -274,7 +276,7 @@ impl WsClient {
         Ok(())
     }
 
-    fn read_frame(&mut self) -> Result<(bool, u8, Vec<u8>), WsError> {
+    fn read_frame(&self) -> Result<(bool, u8, Vec<u8>), WsError> {
         let head = self.take(2)?;
         let fin = head[0] & 0x80 != 0;
         let opcode = head[0] & 0x0f;
@@ -312,15 +314,21 @@ impl WsClient {
     /// A read that times out before anything of this frame arrived is reported as
     /// [`WsError::Idle`]: the frame has not started, so the socket is still in a
     /// known place and a long-lived reader can simply try again.
-    fn take(&mut self, count: usize) -> Result<Vec<u8>, WsError> {
+    fn take(&self, count: usize) -> Result<Vec<u8>, WsError> {
+        let mut reader = self.reader.lock().map_err(|_| {
+            WsError::Io("the socket's read lock was poisoned".to_owned())
+        })?;
+        let mut pending = self.pending.lock().map_err(|_| {
+            WsError::Io("the socket's pending buffer was poisoned".to_owned())
+        })?;
         let mut out = Vec::with_capacity(count);
-        if !self.pending.is_empty() {
-            let taken = count.min(self.pending.len());
-            out.extend(self.pending.drain(..taken));
+        if !pending.is_empty() {
+            let taken = count.min(pending.len());
+            out.extend(pending.drain(..taken));
         }
         while out.len() < count {
             let mut buffer = vec![0_u8; (count - out.len()).min(64 * 1024)];
-            let read = match self.reader.read(&mut buffer) {
+            let read = match reader.read(&mut buffer) {
                 Ok(read) => read,
                 Err(error)
                     if matches!(
