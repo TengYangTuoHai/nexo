@@ -1743,6 +1743,80 @@ function refreshCommands(): void {
     .catch((error: unknown) => reportFailure("pi.availableCommands", error));
 }
 
+/** What the harness host needs to authenticate, and which of those it has. The
+ * values are never read back; each field is a write waiting to happen. */
+const harnessCredentials = signal<HarnessCredential[]>([]);
+const harnessCredentialsProblem = signal<string | null>(null);
+const harnessCredentialsBusy = signal(false);
+const harnessCredentialDrafts = signal<Record<string, string>>({});
+let harnessCredentialsGeneration = 0;
+
+function credentialDraft(reference: string): string {
+  return harnessCredentialDrafts()[reference] ?? "";
+}
+
+function noteCredentialDraft(reference: string, value: string): void {
+  harnessCredentialDrafts.set({ ...harnessCredentialDrafts(), [reference]: value });
+}
+
+/** Asks the selected environment's harness what it needs. The host may have to boot,
+ * so this is a page-open cost, not a render one. */
+function loadHarnessCredentials(): void {
+  const daemon = commandsForEnvironment(settingsEnvironmentId());
+  if (daemon === null) return;
+  const generation = ++harnessCredentialsGeneration;
+  harnessCredentialsBusy.set(true);
+  harnessCredentialsProblem.set(null);
+  void daemon
+    .harnessCredentials()
+    .then((answer) => {
+      if (generation !== harnessCredentialsGeneration) return;
+      harnessCredentials.set(answer.credentials);
+      harnessCredentialsProblem.set(answer.problem);
+    })
+    .catch((error: unknown) => {
+      if (generation !== harnessCredentialsGeneration) return;
+      harnessCredentials.set([]);
+      harnessCredentialsProblem.set(error instanceof Error ? error.message : String(error));
+    })
+    .finally(() => {
+      if (generation === harnessCredentialsGeneration) harnessCredentialsBusy.set(false);
+    });
+}
+
+/** Writes one key to the host and re-reads what it says it has. */
+function saveHarnessCredential(reference: string): void {
+  const daemon = commandsForEnvironment(settingsEnvironmentId());
+  const value = credentialDraft(reference).trim();
+  if (daemon === null || value === "" || harnessCredentialsBusy()) return;
+  harnessCredentialsBusy.set(true);
+  harnessCredentialsProblem.set(null);
+  void daemon
+    .setHarnessCredential(reference, value)
+    .then(() => {
+      noteCredentialDraft(reference, "");
+    })
+    .then(() => loadHarnessCredentials())
+    .catch((error: unknown) => {
+      harnessCredentialsProblem.set(error instanceof Error ? error.message : String(error));
+      harnessCredentialsBusy.set(false);
+    });
+}
+
+function clearHarnessCredential(reference: string): void {
+  const daemon = commandsForEnvironment(settingsEnvironmentId());
+  if (daemon === null || harnessCredentialsBusy()) return;
+  harnessCredentialsBusy.set(true);
+  harnessCredentialsProblem.set(null);
+  void daemon
+    .clearHarnessCredential(reference)
+    .then(() => loadHarnessCredentials())
+    .catch((error: unknown) => {
+      harnessCredentialsProblem.set(error instanceof Error ? error.message : String(error));
+      harnessCredentialsBusy.set(false);
+    });
+}
+
 /** The conversations the harness host already holds, newest first, and why it
  * could not be asked when it could not. */
 type HostSession = { sessionId: string; title: string; cwd: string; updatedAtMs: number | null };
@@ -2547,6 +2621,14 @@ function App() {
       </If>
       <If when={settingsOpen()}>
         <SettingsDialog
+          credentials={() => harnessCredentials()}
+          credentialsProblem={() => harnessCredentialsProblem()}
+          credentialsBusy={() => harnessCredentialsBusy()}
+          credentialDraft={credentialDraft}
+          onCredentialDraft={noteCredentialDraft}
+          onSaveCredential={saveHarnessCredential}
+          onClearCredential={clearHarnessCredential}
+          onHarnessOpen={loadHarnessCredentials}
           startupProblem={() => startupFailure()}
           onCopyDetails={copyStartupDetails}
           onSave={savePiProgram}

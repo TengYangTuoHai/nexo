@@ -31,10 +31,11 @@ process is shared rather than per thread: its own model and reasoning-effort
 catalog, permission prompts as the daemon's dialogs, and cancel through the turn's
 own cancellation. It needs the `dsh` CLI on the daemon's
 `PATH` (or `DSH_BINARY` pointing at it) with a working web profile: the host has to
-come up and advertise a model catalog. The profile reads its provider credentials
-from its own store or from the launching environment, so a harness that boots but
-fails its first turn usually needs `DEEPSEEK_API_KEY` (or the profile's provider
-route) exported where the daemon starts.
+come up and advertise a model catalog. The profile reads its provider credentials from
+its own store or from the launching environment. Settings → Harness lists the
+references the host names and which are set, and stores a key you paste there in the
+host's own store; a route with no key still fails its first turn with the harness's
+own message.
 
 A harness thread runs under a work mode, and for a harness thread that mode *is* the
 host's own permission preset — it starts on `workspace-write`, and the picker lists

@@ -76,10 +76,11 @@ const DANGER_DOT = "#df6a5f";
 const LIVE = "#a4bbec";
 const LIVE_DOT = "#6996d2";
 
-type SettingsSectionId = "general" | "environments" | "about";
+type SettingsSectionId = "general" | "harness" | "environments" | "about";
 
 const SECTIONS: ReadonlyArray<{ id: SettingsSectionId; label: string; icon: ImageAsset }> = [
   { id: "general", label: "General", icon: settingsIcon as ImageAsset },
+  { id: "harness", label: "Harness", icon: settingsIcon as ImageAsset },
   { id: "environments", label: "Environments", icon: serverIcon as ImageAsset },
   { id: "about", label: "About", icon: infoIcon as ImageAsset },
 ];
@@ -163,7 +164,27 @@ export function notePiRefusal(message: string | null): void {
   refusal.set(message);
 }
 
+/** One credential the harness host's providers name. */
+export type HarnessCredentialRow = {
+  reference: string;
+  provider: string;
+  configured: boolean;
+  source: string | null;
+  writable: boolean;
+};
+
 export type SettingsDialogProps = {
+  /** What the harness host says it needs, and which of those are set. */
+  credentials: () => HarnessCredentialRow[];
+  credentialsProblem: () => string | null;
+  credentialsBusy: () => boolean;
+  /** The value being typed for one reference, kept by the caller. */
+  credentialDraft: (reference: string) => string;
+  onCredentialDraft: (reference: string, value: string) => void;
+  onSaveCredential: (reference: string) => void;
+  onClearCredential: (reference: string) => void;
+  /** Asked for when the Harness page opens: the host may have to boot. */
+  onHarnessOpen: () => void;
   startupProblem: () => StartupProblem | null;
   onCopyDetails: () => void;
   onSave: () => void;
@@ -180,6 +201,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
    * edit, must not be hidden behind a list read on a previous open. */
   effect(() => {
     if (section() === "environments") beginEnvironments();
+    if (section() === "harness") props.onHarnessOpen();
   });
   /* Every one of these reads its signal where it is used, never into a local: a
    * component's body runs once, and it is the JSX expression that runs again when a
@@ -475,6 +497,96 @@ export function SettingsDialog(props: SettingsDialogProps) {
               </SettingsSection>
             </If>
 
+            <If when={section() === "harness"}>
+              <SettingsSection testID="settings-harness" title="DeepSeek Harness access">
+                <SettingsRow
+                  first
+                  title="Keys"
+                  description="The harness reads these from its own store. What is typed here goes to the host; this window never reads a value back."
+                >
+                  <View style={{ gap: 10, paddingTop: 2 }}>
+                    <If when={props.credentialsProblem() !== null}>
+                      <Text testID="settings-harness-problem" style={{ color: DANGER, fontSize: 12, lineHeight: 18 }}>
+                        {props.credentialsProblem() ?? ""}
+                      </Text>
+                    </If>
+                    <If when={props.credentials().length === 0 && props.credentialsProblem() === null}>
+                      <Text style={{ color: MUTED_TEXT, fontSize: 12, lineHeight: 18 }}>
+                        {props.credentialsBusy() ? "Asking the harness…" : "This harness names no keys."}
+                      </Text>
+                    </If>
+                    <Each of={props.credentials()} key={(row) => row.reference}>
+                      {(item) => {
+                        const row = item();
+                        return (
+                          <View style={{ gap: 6 }}>
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                              <Text style={{ color: FOREGROUND, fontSize: 12, fontFamily: "monospace" }}>
+                                {row.reference}
+                              </Text>
+                              <Text style={{ color: MUTED_TEXT, fontSize: 11, flex: 1, minWidth: 0 }}>
+                                {`${row.provider} · ${row.configured ? (row.source === null ? "set" : `set (${row.source})`) : "not set"}`}
+                              </Text>
+                              <If when={row.configured && row.writable && !props.credentialsBusy()}>
+                                <View
+                                  testID={`settings-harness-clear-${row.reference}`}
+                                  accessibilityLabel={`Clear ${row.reference}`}
+                                  onPress={() => props.onClearCredential(row.reference)}
+                                  hoverStyle={{ backgroundColor: HOVER }}
+                                  style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}
+                                >
+                                  <Text style={{ color: MUTED_TEXT, fontSize: 11 }}>Clear</Text>
+                                </View>
+                              </If>
+                            </View>
+                            <View
+                              style={{
+                                height: 34,
+                                flexDirection: "row",
+                                alignItems: "center",
+                                paddingHorizontal: 10,
+                                borderRadius: 8,
+                                borderWidth: 1,
+                                borderColor: BORDER,
+                                backgroundColor: FIELD,
+                                opacity: row.writable ? 1 : 0.5,
+                              }}
+                            >
+                              <Input
+                                testID={`settings-harness-input-${row.reference}`}
+                                value={props.credentialDraft(row.reference)}
+                                placeholder={row.configured ? "Replace the stored key" : "Paste the key"}
+                                disabled={!row.writable || props.credentialsBusy()}
+                                style={{ flex: 1, minWidth: 0, color: FOREGROUND, fontSize: 13 }}
+                                onChange={(event) => props.onCredentialDraft(row.reference, event.value)}
+                              />
+                              <View
+                                testID={`settings-harness-save-${row.reference}`}
+                                accessibilityLabel={`Save ${row.reference}`}
+                                onPress={() => props.onSaveCredential(row.reference)}
+                                hoverStyle={{ backgroundColor: HOVER }}
+                                style={{
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 4,
+                                  borderRadius: 6,
+                                  backgroundColor: HIGHLIGHT,
+                                  opacity:
+                                    row.writable && !props.credentialsBusy() && props.credentialDraft(row.reference).trim() !== ""
+                                      ? 1
+                                      : 0.4,
+                                }}
+                              >
+                                <Text style={{ color: FOREGROUND, fontSize: 11 }}>Save</Text>
+                              </View>
+                            </View>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </SettingsRow>
+              </SettingsSection>
+            </If>
             <If when={section() === "environments"}>
               <SettingsSection testID="settings-environments" title="Environments">
                 <Each of={environmentSessions()} key={(session) => session.id}>

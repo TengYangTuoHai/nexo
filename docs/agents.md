@@ -173,8 +173,9 @@ no usage row, which is a different claim from having spent nothing.
   query must not start one.
 - **Forking a conversation** (`session/fork`): a stored one can be continued, not
   branched.
-- **The harness credential store** (`credentials/set`): the daemon does not use it,
-  so a route with no credential fails the turn with the harness's own message.
+- **Nothing else from the settings page.** Nexo reads the credential references and
+  writes them; renaming models, provider routes and other harness settings stays in
+  the harness's own web page.
 
 ## Verification
 
@@ -203,8 +204,18 @@ thread and reads the mode back from the row the daemon broadcasts.
 
 ## Credentials
 
-`dsh web` resolves its model routes from its own profile: a route with no credential
-fails the turn, and the daemon reports that as `agent_failed` so the thread ends
-`failed` with the reason published rather than sitting in "working" forever. Export
-the key where the daemon starts (e.g. `DEEPSEEK_API_KEY`) or configure the profile's
-own route.
+A harness route with no key fails its turn with the harness's own message, which
+names the reference it wanted. The Settings dialog's Harness page closes that gap:
+it reads the references the host's own settings declare — a namespace with one
+provider names `apiKeyEnv` directly, a namespace with several names one per provider
+— asks the credential store which are set, and offers a field per reference. A value
+goes one way only: `credentials/set` stores it in the host's store and no read path
+brings it back, so the page can show "set (file)" but never the key.
+
+A reference that is not configured yet is still writable, which is the case that
+matters: the default route's `DEEPSEEK_API_KEY` is exactly that on a fresh machine.
+
+A route the page cannot help with — one whose key the harness takes from its own
+profile file rather than the credential store — still fails its turn with the
+harness's own message. The daemon reports that as `agent_failed`, so the thread ends
+`failed` with the reason shown rather than sitting in "working" forever.

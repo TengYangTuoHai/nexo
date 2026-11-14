@@ -129,6 +129,26 @@ impl Service {
             Method::PiQueueSteer => self.pi_queue_steer(request),
             Method::PiClearQueue => self.pi_clear_queue(request),
             Method::PiAnswerDialog => self.pi_answer_dialog(request),
+            Method::PiSetHarnessCredential => {
+                let reference = credential_reference(&request.payload)?;
+                let value = str_field(&request.payload, "value")?;
+                if value.trim().is_empty() {
+                    return Err(ServiceError::BadRequest(
+                        "a credential needs a value".to_owned(),
+                    ));
+                }
+                let config = self.harness_host()?;
+                nexo_core::dshweb::set_credential(&config, &reference, &value)
+                    .map_err(ServiceError::BadRequest)?;
+                Ok(json!({ "reference": reference }))
+            }
+            Method::PiClearHarnessCredential => {
+                let reference = credential_reference(&request.payload)?;
+                let config = self.harness_host()?;
+                nexo_core::dshweb::clear_credential(&config, &reference)
+                    .map_err(ServiceError::BadRequest)?;
+                Ok(json!({ "reference": reference }))
+            }
             Method::PiKillJob => {
                 let thread_id = thread_of(&request.payload)?;
                 let job_id = str_field(&request.payload, "jobId")?;
@@ -1201,6 +1221,17 @@ impl Service {
                 let answer = self.ask_pi(&thread_id, json!({ "type": "get_available_models" }))?;
                 Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
             }
+            Method::PiHarnessCredentials => {
+                /* The host's own settings name the providers and the references
+                 * they read; the host's credential store says which are set.
+                 * Values never come back, so this is a state read, not a secret. */
+                match self.harness_credentials() {
+                    Ok(credentials) => Ok(json!({ "data": { "credentials": credentials } })),
+                    Err(problem) => Ok(json!({
+                        "data": { "credentials": Vec::<Value>::new(), "problem": problem },
+                    })),
+                }
+            }
             Method::PiAvailableSessions => {
                 /* Host-wide, so it asks the harness host this environment would
                  * start rather than any one thread: the conversations live in the
@@ -1465,7 +1496,49 @@ enum LocalChange {
     Unarchive,
 }
 
+/* ---------------------------------------------------------------- credentials ---- */
+
+impl Service {
+    /// Where this environment's harness host is, or why there is none.
+    fn harness_host(&self) -> Result<nexo_core::dshweb::host::HostConfig, ServiceError> {
+        let environment = self.environment();
+        let launch = environment
+            .resolve_agent(AgentKind::Dsh)
+            .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+        Ok(nexo_core::dshweb::host::HostConfig {
+            program: launch.program,
+            path: launch.path,
+        })
+    }
+
+    fn harness_credentials(&self) -> Result<Vec<Value>, String> {
+        let config = self
+            .harness_host()
+            .map_err(|error| error.to_string())?;
+        nexo_core::dshweb::credentials(&config)
+    }
+}
+
 /* ------------------------------------------------------------------ helpers ---- */
+
+/// A credential reference the way a host names one: an upper-case environment-
+/// variable-shaped word. Anything else is a settings bug, not a key.
+fn credential_reference(payload: &Value) -> Result<String, ServiceError> {
+    let reference = str_field(payload, "reference")?;
+    let valid = reference
+        .chars()
+        .all(|character| character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_')
+        && reference
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_uppercase());
+    if !valid {
+        return Err(ServiceError::BadRequest(format!(
+            "{reference} is not a credential reference; a host names them like environment variables"
+        )));
+    }
+    Ok(reference)
+}
 
 fn thread_id_of(payload: &Value) -> Option<String> {
     payload

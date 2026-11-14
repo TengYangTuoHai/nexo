@@ -595,6 +595,18 @@ describe("what a thread has spent", () => {
 });
 
 describe("the mapping keeps its vocabulary honest", () => {
+  test("a snapshot from before jobs still parses as an empty roster", () => {
+    const { jobs: _jobs, usage: _usage, ...older } = {
+      ...shellSnapshot([threadRow()]),
+      usage: null,
+      jobs: [],
+    } as Record<string, unknown>;
+    const checked = checkServerFrame({ kind: "snapshot", snapshot: older }) as {
+      snapshot: { jobs: unknown[] };
+    };
+    expect(checked.snapshot.jobs).toEqual([]);
+  });
+
   test("the row's agent and work mode survive the frame check", () => {
     // Both fields arrived after the first protocol version, and the checker
     // rebuilds every row it validates: a field it does not know about is a field

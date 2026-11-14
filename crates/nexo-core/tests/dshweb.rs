@@ -335,3 +335,50 @@ fn a_stored_conversation_can_be_listed_and_resumed() {
     let state = ask(&session, json!({ "type": "get_state" }));
     assert_eq!(state["data"]["sessionId"], json!(id), "{state}");
 }
+
+#[test]
+#[ignore = "needs an installed DeepSeek Harness; reads the host's credential state"]
+fn the_hosts_credential_references_are_listed_without_their_values() {
+    let credentials = nexo_core::dshweb::credentials(&config()).expect("credential rows");
+    for row in &credentials {
+        println!(
+            "{} ({}) configured={} writable={}",
+            row["reference"].as_str().unwrap_or_default(),
+            row["provider"].as_str().unwrap_or_default(),
+            row["configured"].as_bool().unwrap_or(false),
+            row["writable"].as_bool().unwrap_or(false),
+        );
+        // A reference is a name; nothing here may carry a stored value.
+        assert!(row.get("value").is_none());
+        assert!(row.get("secret").is_none());
+    }
+}
+
+#[test]
+#[ignore = "writes one throwaway reference into the host's credential store, then removes it"]
+fn a_credential_can_be_stored_and_removed() {
+    const REFERENCE: &str = "NEXO_SMOKE_TEST_KEY";
+    let config = config();
+    let host = nexo_core::dshweb::host::acquire(&config).expect("host");
+    let described = host
+        .rpc("credentials/describe", json!({ "refs": [REFERENCE] }))
+        .expect("describe");
+    if described[REFERENCE]["writable"].as_bool() != Some(true) {
+        println!("this provider does not write {REFERENCE}; nothing to check");
+        return;
+    }
+
+    nexo_core::dshweb::set_credential(&config, REFERENCE, "nexo-smoke-value").expect("set");
+    let after = host
+        .rpc("credentials/describe", json!({ "refs": [REFERENCE] }))
+        .expect("describe");
+    assert_eq!(after[REFERENCE]["configured"], json!(true));
+    // The value itself never comes back.
+    assert!(after[REFERENCE].get("value").is_none());
+
+    nexo_core::dshweb::clear_credential(&config, REFERENCE).expect("unset");
+    let cleared = host
+        .rpc("credentials/describe", json!({ "refs": [REFERENCE] }))
+        .expect("describe");
+    assert_eq!(cleared[REFERENCE]["configured"], json!(false));
+}

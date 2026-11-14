@@ -808,7 +808,7 @@ export type ServerFrame = {
 };
 
 export const PROTOCOL_VERSION = 2 as const;
-export const ACTION_METHODS: readonly Method[] = ["pi.send", "pi.steer", "pi.followUp", "pi.queueSteer", "pi.clearQueue", "pi.answerDialog", "pi.abort", "pi.newSession", "pi.switchSession", "pi.setSessionName", "pi.setModel", "pi.setThinkingLevel", "pi.killJob", "pi.refreshState", "threads.create", "threads.rename", "threads.settle", "threads.unsettle", "threads.replaceQueue", "threads.archive", "threads.unarchive", "threads.delete", "threads.pin", "threads.setWorkMode", "projects.register", "workspace.createWorktree", "workspace.removeWorktree", "workspace.attachWorktree", "environment.setPiProgram"];
+export const ACTION_METHODS: readonly Method[] = ["pi.send", "pi.steer", "pi.followUp", "pi.queueSteer", "pi.clearQueue", "pi.answerDialog", "pi.abort", "pi.newSession", "pi.switchSession", "pi.setSessionName", "pi.setModel", "pi.setThinkingLevel", "pi.killJob", "pi.setHarnessCredential", "pi.clearHarnessCredential", "pi.refreshState", "threads.create", "threads.rename", "threads.settle", "threads.unsettle", "threads.replaceQueue", "threads.archive", "threads.unarchive", "threads.delete", "threads.pin", "threads.setWorkMode", "projects.register", "workspace.createWorktree", "workspace.removeWorktree", "workspace.attachWorktree", "environment.setPiProgram"];
 
 /** Every method this protocol accepts. */
 export type Method =
@@ -831,6 +831,9 @@ export type Method =
   | "pi.availableCommands"
   | "pi.killJob"
   | "pi.availableSessions"
+  | "pi.harnessCredentials"
+  | "pi.setHarnessCredential"
+  | "pi.clearHarnessCredential"
   | "pi.refreshState"
   | "pi.getMessages"
   | "threads.list"

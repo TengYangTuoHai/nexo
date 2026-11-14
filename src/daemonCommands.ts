@@ -300,6 +300,20 @@ export class DaemonCommands {
     return this.call("pi.killJob", { threadId, jobId }, readThread);
   }
 
+  /** The credentials the environment's harness host needs, and which are set. No
+   * method here returns a value. */
+  harnessCredentials(): Promise<HarnessCredentialsAnswer> {
+    return this.call("pi.harnessCredentials", {}, readHarnessCredentials);
+  }
+
+  setHarnessCredential(reference: string, value: string): Promise<{ reference: string }> {
+    return this.call("pi.setHarnessCredential", { reference, value }, readCredential);
+  }
+
+  clearHarnessCredential(reference: string): Promise<{ reference: string }> {
+    return this.call("pi.clearHarnessCredential", { reference }, readCredential);
+  }
+
   /** The conversations the environment's harness host already holds, so a thread
    * can resume one instead of starting over. Host-wide: no thread is named, which
    * is why it has a reader of its own. */
@@ -689,6 +703,54 @@ export type SessionsAnswer = {
   /** Why the host could not be asked, when it could not. */
   problem: string | null;
 };
+
+export type HarnessCredential = {
+  reference: string;
+  provider: string;
+  configured: boolean;
+  source: string | null;
+  writable: boolean;
+};
+
+export type HarnessCredentialsAnswer = {
+  credentials: HarnessCredential[];
+  problem: string | null;
+};
+
+function readHarnessCredentials(value: unknown): HarnessCredentialsAnswer {
+  const answer = object(value, "a credentials answer");
+  const data = object(answer.data, "credentials");
+  const list = data.credentials;
+  const credentials: HarnessCredential[] = [];
+  if (Array.isArray(list)) {
+    for (const row of list) {
+      const entry = row as {
+        reference?: unknown;
+        provider?: unknown;
+        configured?: unknown;
+        source?: unknown;
+        writable?: unknown;
+      };
+      if (typeof entry.reference !== "string" || entry.reference === "") continue;
+      credentials.push({
+        reference: entry.reference,
+        provider: typeof entry.provider === "string" ? entry.provider : "",
+        configured: entry.configured === true,
+        source: typeof entry.source === "string" ? entry.source : null,
+        writable: entry.writable === true,
+      });
+    }
+  }
+  return {
+    credentials,
+    problem: typeof data.problem === "string" && data.problem !== "" ? data.problem : null,
+  };
+}
+
+function readCredential(value: unknown): { reference: string } {
+  const answer = object(value, "a credential answer");
+  return { reference: text(answer, "reference") };
+}
 
 function readSessions(value: unknown): SessionsAnswer {
   const answer = object(value, "a sessions answer");

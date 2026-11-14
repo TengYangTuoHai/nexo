@@ -117,29 +117,13 @@ impl DshSession {
         host.attach_session(&session_id, Arc::clone(&host_frames));
         session.follow()?;
         session.refresh()?;
-        session.apply_work_mode(&work_mode)?;
+        /* A resumed conversation already holds its own work mode, and its snapshot
+         * reports it; a fresh one starts on the row's. */
+        if !resumed {
+            session.apply_work_mode(&work_mode)?;
+        }
         session.emit_state();
         Ok((session, records))
-    }
-
-    /// Opens the stored session, adopting it by id. Harness keeps the
-    /// conversation; the daemon keeps the transcript it shows.
-    fn open(&self, session_id: &str) -> Result<String, String> {
-        let answer = self.host.rpc(
-            "session/create",
-            json!({
-                "request": {
-                    "cwd": self.cwd.to_string_lossy(),
-                    "sessionId": session_id,
-                },
-            }),
-        )?;
-        let id = answer["sessionId"]
-            .as_str()
-            .unwrap_or(session_id)
-            .to_owned();
-        self.state.lock().expect("session state").id = id.clone();
-        Ok(id)
     }
 
     fn create(&self) -> Result<String, String> {
@@ -570,8 +554,10 @@ impl DshSession {
                 "error": "the request names no session to switch to",
             }));
         }
-        let id = self.open(session_id)?;
-        self.rebind(&id)?;
+        // Adopted by id, like a resume: the host composes an Agent for a stored
+        // session when it is first used, so there is nothing to create.
+        self.state.lock().expect("session state").id = session_id.to_owned();
+        self.rebind(session_id)?;
         Ok(json!({ "success": true, "data": self.state_value() }))
     }
 
@@ -769,6 +755,88 @@ impl Transport for DshSession {
 }
 
 /* ------------------------------------------------------------------ plumbing ---- */
+
+/// One credential the host's providers name, and whether it is set.
+///
+/// The refs come from the host's own settings: every provider that declares an
+/// `apiKeyEnv` needs that reference. Values never come back — the host describes
+/// presence, never content — which is why this is a read of state, not of secrets.
+pub fn credentials(config: &HostConfig) -> Result<Vec<Value>, String> {
+    let host = host::acquire(config)?;
+    let settings = host.rpc("settings/describe", json!({}))?;
+    let mut refs: Vec<(String, String)> = Vec::new();
+    for namespace in settings
+        .get("namespaces")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(value) = namespace.get("value") else {
+            continue;
+        };
+        // Two shapes declare a reference: a namespace with one provider names it
+        // directly, and a namespace holding several names one per provider.
+        let mut declared: Vec<(String, String)> = Vec::new();
+        if let Some(reference) = value.get("apiKeyEnv").and_then(Value::as_str) {
+            let provider = namespace
+                .get("ns")
+                .and_then(Value::as_str)
+                .unwrap_or("harness");
+            declared.push((reference.to_owned(), provider.to_owned()));
+        }
+        for (provider, entry) in value
+            .get("providers")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(reference) = entry.get("apiKeyEnv").and_then(Value::as_str) {
+                declared.push((reference.to_owned(), provider.clone()));
+            }
+        }
+        for (reference, provider) in declared {
+            if reference.is_empty() || refs.iter().any(|(known, _)| known == &reference) {
+                continue;
+            }
+            refs.push((reference, provider));
+        }
+    }
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names: Vec<&str> = refs.iter().map(|(reference, _)| reference.as_str()).collect();
+    let described = host.rpc("credentials/describe", json!({ "refs": names }))?;
+    Ok(refs
+        .into_iter()
+        .map(|(reference, provider)| {
+            let info = &described[&reference];
+            json!({
+                "reference": reference,
+                "provider": provider,
+                "configured": info.get("configured").and_then(Value::as_bool).unwrap_or(false),
+                "source": info.get("source").and_then(Value::as_str),
+                "writable": info.get("writable").and_then(Value::as_bool).unwrap_or(false),
+            })
+        })
+        .collect())
+}
+
+/// Stores one credential in the host's own store.
+pub fn set_credential(config: &HostConfig, reference: &str, value: &str) -> Result<(), String> {
+    let host = host::acquire(config)?;
+    host.rpc(
+        "credentials/set",
+        json!({ "ref": reference, "value": value }),
+    )
+    .map(|_| ())
+}
+
+/// Removes one credential from the host's own store.
+pub fn clear_credential(config: &HostConfig, reference: &str) -> Result<(), String> {
+    let host = host::acquire(config)?;
+    host.rpc("credentials/unset", json!({ "ref": reference }))
+        .map(|_| ())
+}
 
 /// The work mode is the host's own preset, and the host's catalog is the list of
 /// ids that exist: a preset this build has never heard of is still a preset, and

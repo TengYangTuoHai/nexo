@@ -757,7 +757,7 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
     transcript: transcript === null ? null : checkTranscriptPage(transcript, `${path}.transcript`),
     queue: queue === null ? null : checkQueue(queue, `${path}.queue`),
     usage: usage === null ? null : checkUsage(usage, `${path}.usage`),
-    jobs: optionalList(object, "jobs", path, checkJob),
+    jobs: "jobs" in object ? optionalList(object, "jobs", path, checkJob) : [],
     runtime: runtime === null ? null : checkRuntime(runtime, `${path}.runtime`),
     setup: setup === null ? null : checkWorktreeSetup(setup, `${path}.setup`),
   };

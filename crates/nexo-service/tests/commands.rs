@@ -581,6 +581,30 @@ fn accepting_edits_alone_is_refused_for_a_harness_thread_and_allowed_for_pi() {
 }
 
 #[test]
+fn a_credential_reference_is_a_name_a_host_would_use() {
+    let harness = Harness::new("credentials");
+    let missing = harness.request(
+        "cmd-credential-bad",
+        Method::PiSetHarnessCredential,
+        json!({ "reference": "deepseek key", "value": "x" }),
+    );
+    assert!(!missing.ok, "{missing:?}");
+    assert_eq!(
+        missing.error.expect("an error").code,
+        nexo_proto::error::ErrorCode::BadRequest
+    );
+
+    // The host is asked only after the request is well-formed, and this machine's
+    // harness is not the test's business: what is pinned here is the refusal.
+    let empty = harness.request(
+        "cmd-credential-empty",
+        Method::PiSetHarnessCredential,
+        json!({ "reference": "DEEPSEEK_API_KEY", "value": "   " }),
+    );
+    assert!(!empty.ok, "{empty:?}");
+}
+
+#[test]
 fn a_command_list_does_not_start_a_process() {
     let harness = Harness::new("commands-idle");
     let created = harness.request(

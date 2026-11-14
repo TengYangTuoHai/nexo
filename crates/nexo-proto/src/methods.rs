@@ -45,6 +45,13 @@ pub enum Method {
     /// instead of starting over. Host-wide, not per thread: the store belongs to
     /// the host.
     PiAvailableSessions,
+    /// The credentials this environment's harness host needs, with which are
+    /// configured. Values never travel the other way.
+    PiHarnessCredentials,
+    /// Stores one credential in the host's own store.
+    PiSetHarnessCredential,
+    /// Removes one.
+    PiClearHarnessCredential,
     PiRefreshState,
     PiGetMessages,
     ThreadsList,
@@ -99,7 +106,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 49] = [
+pub const METHODS: [Method; 52] = [
     Method::CommandsGet,
     Method::PiSend,
     Method::PiSteer,
@@ -119,6 +126,9 @@ pub const METHODS: [Method; 49] = [
     Method::PiAvailableCommands,
     Method::PiKillJob,
     Method::PiAvailableSessions,
+    Method::PiHarnessCredentials,
+    Method::PiSetHarnessCredential,
+    Method::PiClearHarnessCredential,
     Method::PiRefreshState,
     Method::PiGetMessages,
     Method::ThreadsList,
@@ -174,6 +184,9 @@ impl Method {
             Method::PiAvailableCommands => "pi.availableCommands",
             Method::PiKillJob => "pi.killJob",
             Method::PiAvailableSessions => "pi.availableSessions",
+            Method::PiHarnessCredentials => "pi.harnessCredentials",
+            Method::PiSetHarnessCredential => "pi.setHarnessCredential",
+            Method::PiClearHarnessCredential => "pi.clearHarnessCredential",
             Method::PiRefreshState => "pi.refreshState",
             Method::PiGetMessages => "pi.getMessages",
             Method::ThreadsList => "threads.list",
@@ -220,6 +233,7 @@ impl Method {
                 | Method::PiAvailableWorkModes
                 | Method::PiAvailableCommands
                 | Method::PiAvailableSessions
+                | Method::PiHarnessCredentials
                 | Method::PiGetMessages
                 | Method::ProjectsList
                 | Method::ProjectsBrowse
