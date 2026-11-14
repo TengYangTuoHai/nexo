@@ -54,6 +54,11 @@ pub struct Session {
     streamed: HashSet<String>,
     /// Decisions the host is waiting on, by the dialog id a client was shown.
     questions: HashMap<String, String>,
+    /// The prompts the host is holding, as it holds them: steering first, then the
+    /// next turn's. Their ids are the host's, which is what an edit or a removal
+    /// names.
+    pub steering: Vec<(String, String)>,
+    pub follow_up: Vec<(String, String)>,
     next_question: u64,
     next_prompt: u64,
 }
@@ -103,6 +108,35 @@ impl Session {
                     .unwrap_or_default()
             })
             .unwrap_or_default()
+    }
+
+    /// Takes on the host's pending prompts: the ones it will deliver into the
+    /// running turn, and the ones queued for the next.
+    pub fn adopt_inbox(&mut self, inbox: &Value) {
+        let rows = |key: &str| -> Vec<(String, String)> {
+            inbox
+                .get(key)
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            let id = item.get("id").and_then(Value::as_str)?;
+                            let text = item
+                                .get("content")?
+                                .as_array()?
+                                .iter()
+                                .filter_map(|block| block.get("text").and_then(Value::as_str))
+                                .collect::<Vec<&str>>()
+                                .join("");
+                            (!text.trim().is_empty()).then(|| (id.to_owned(), text))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        self.steering = rows("next-step");
+        self.follow_up = rows("next-turn");
     }
 
     /// Takes on the host's permission presets.
@@ -272,6 +306,9 @@ fn snapshot(state: &mut Session, frame: &Value) -> Vec<Value> {
 }
 
 fn adopt_values(state: &mut Session, values: &Value) {
+    if let Some(inbox) = values.get("inbox").filter(|value| value.is_object()) {
+        state.adopt_inbox(inbox);
+    }
     if let Some(selection) = values.get("modelSelection") {
         if let Some(used) = selection.get("lastUsed").filter(|value| value.is_object()) {
             state.adopt_selection(used);
@@ -308,6 +345,7 @@ fn projection(state: &mut Session, frame: &Value) -> Vec<Value> {
         .map(|changes| changes.as_slice())
         .unwrap_or_default();
     let mut named = false;
+    let mut queues = false;
     for change in changes {
         let key = change["key"].as_str().unwrap_or("");
         let value = &change["val"];
@@ -328,10 +366,39 @@ fn projection(state: &mut Session, frame: &Value) -> Vec<Value> {
                     state.title = Some(title.to_owned());
                 }
             }
+            // The prompts the host is holding, addressed by its own item ids.
+            "inbox" => {
+                if value.is_object() {
+                    state.adopt_inbox(value);
+                    queues = true;
+                }
+            }
             _ => {}
         }
     }
-    if named { vec![state_record(state)] } else { Vec::new() }
+    let mut records = Vec::new();
+    if named {
+        records.push(state_record(state));
+    }
+    if queues {
+        records.push(queue_record(state));
+    }
+    records
+}
+
+/// The two queues, as the fold's one queue event.
+fn queue_record(state: &Session) -> Value {
+    let rows = |items: &[(String, String)]| -> Vec<Value> {
+        items
+            .iter()
+            .map(|(id, text)| json!({ "id": id, "text": text }))
+            .collect()
+    };
+    json!({
+        "type": "queue_update",
+        "steering": rows(&state.steering),
+        "followUp": rows(&state.follow_up),
+    })
 }
 
 fn state_record(state: &Session) -> Value {
@@ -430,6 +497,30 @@ fn event(state: &mut Session, event: &Value) -> Vec<Value> {
                 "toolCallId": id,
                 "isError": failed,
                 "result": { "content": data["message"]["content"].clone() },
+            })]
+        }
+        // The user's own prompt, echoed when the host delivers it into a turn —
+        // immediately for a turn start, later for a queued one. That is the row the
+        // transcript shows, and the intent it was sent with comes from the daemon's
+        // own expectation of it.
+        "user/message" => {
+            let is_prompt = data["source"]["kind"].as_str() == Some("user");
+            let text = data["content"]
+                .as_array()
+                .map(|blocks| {
+                    blocks
+                        .iter()
+                        .filter_map(|block| block.get("text").and_then(Value::as_str))
+                        .collect::<Vec<&str>>()
+                        .join("")
+                })
+                .unwrap_or_default();
+            if !is_prompt || text.trim().is_empty() {
+                return Vec::new();
+            }
+            vec![json!({
+                "type": "message_end",
+                "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
             })]
         }
         // Harness names its own sessions, and the row follows that name while it
@@ -702,6 +793,77 @@ mod tests {
         );
         assert_eq!(records[0]["type"], json!("agent_failed"));
         assert!(!state.turn_open);
+    }
+
+    #[test]
+    fn the_hosts_queue_rows_keep_their_own_ids() {
+        let mut state = session();
+        let records = projection(
+            &mut state,
+            &json!({
+                "type": "projection",
+                "sessionId": "session-1",
+                "changes": [{
+                    "key": "inbox",
+                    "val": {
+                        "next-step": [{
+                            "id": "item-1",
+                            "role": "user",
+                            "content": [{ "type": "text", "text": "this instead" }],
+                            "source": { "kind": "user" },
+                        }],
+                        "next-turn": [{
+                            "id": "item-2",
+                            "role": "user",
+                            "content": [{ "type": "text", "text": "and then that" }],
+                            "source": { "kind": "user" },
+                        }],
+                    },
+                }],
+            }),
+        );
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["type"], json!("queue_update"));
+        assert_eq!(
+            records[0]["steering"],
+            json!([{ "id": "item-1", "text": "this instead" }])
+        );
+        assert_eq!(
+            records[0]["followUp"],
+            json!([{ "id": "item-2", "text": "and then that" }])
+        );
+    }
+
+    #[test]
+    fn a_prompt_is_echoed_when_the_host_delivers_it_and_context_is_not() {
+        let mut state = session();
+        let prompt = event(
+            &mut state,
+            &json!({
+                "type": "user/message",
+                "data": {
+                    "role": "user",
+                    "content": [{ "type": "text", "text": "list the files" }],
+                    "source": { "kind": "user", "rpcId": "nexo-1" },
+                },
+            }),
+        );
+        assert_eq!(prompt[0]["type"], json!("message_end"));
+        assert_eq!(prompt[0]["message"]["role"], json!("user"));
+
+        // The host also writes context in as user messages; those are not rows.
+        let context = event(
+            &mut state,
+            &json!({
+                "type": "user/message",
+                "data": {
+                    "role": "user",
+                    "content": [{ "type": "text", "text": "Current runtime context." }],
+                    "source": { "kind": "runtime-context" },
+                },
+            }),
+        );
+        assert!(context.is_empty());
     }
 
     #[test]

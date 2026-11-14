@@ -1284,9 +1284,13 @@ fn apply_queue_update(state: &mut ThreadState, record: &Value) -> Vec<EventBody>
     vec![EventBody::QueueReplace { queue }]
 }
 
-/// One of Pi's two queues, as rows. Pi reports the whole queue each time, so the
-/// ids are positional: they only have to be stable within one snapshot, which is
-/// the only thing a client compares them across.
+/// One of the two queues, as rows.
+///
+/// Pi reports the whole queue each time as plain text, so its ids are positional:
+/// they only have to be stable within one snapshot, which is the only thing a
+/// client compares them across. An agent that owns the queue's items — DeepSeek
+/// Harness addresses them one at a time — sends `{ id, text }` instead, and its ids
+/// are kept verbatim because they are what an edit or a removal names.
 fn read_queue(record: &Value, key: &str, kind: &str, thread_id: &str) -> Vec<QueuedPrompt> {
     record
         .get(key)
@@ -1295,11 +1299,24 @@ fn read_queue(record: &Value, key: &str, kind: &str, thread_id: &str) -> Vec<Que
             items
                 .iter()
                 .enumerate()
-                .filter_map(|(index, item)| {
-                    item.as_str().map(|text| QueuedPrompt {
+                .filter_map(|(index, item)| match item {
+                    Value::String(text) => Some(QueuedPrompt {
                         id: format!("{thread_id}-q{kind}{index}"),
-                        text: text.to_owned(),
-                    })
+                        text: text.clone(),
+                    }),
+                    Value::Object(fields) => fields
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(|text| QueuedPrompt {
+                            id: fields
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .filter(|id| !id.is_empty())
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| format!("{thread_id}-q{kind}{index}")),
+                            text: text.to_owned(),
+                        }),
+                    _ => None,
                 })
                 .collect()
         })

@@ -157,3 +157,28 @@ fn a_write_outside_the_workspace_asks_and_the_answer_lets_it_run() {
     }
     panic!("the turn never settled");
 }
+
+#[test]
+#[ignore = "needs an installed DeepSeek Harness with a working profile"]
+fn a_mode_switch_after_a_turn_answers() {
+    let (session, records) = open();
+    ask(&session, json!({ "type": "prompt", "message": "Reply with exactly: OK" }));
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        let Ok(record) = records.recv_timeout(Duration::from_millis(500)) else {
+            continue;
+        };
+        if record.value["type"] == json!("agent_settled") {
+            break;
+        }
+    }
+    let started = Instant::now();
+    let answer = session
+        .request(
+            json!({ "type": "set_work_mode", "mode": "danger-full-access" }),
+            Duration::from_secs(30),
+        )
+        .expect("an answer");
+    println!("switch took {:?}: {answer}", started.elapsed());
+    assert_eq!(answer["success"], json!(true), "{answer}");
+}

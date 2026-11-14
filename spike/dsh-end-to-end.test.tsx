@@ -112,16 +112,19 @@ test("a DeepSeek Harness thread opens, lists its models and runs a turn", async 
 
   /* The work mode is the host's own preset: switching it is the `/permission`
    * command, and the row follows the host's answer rather than the request. */
+  const modes = await client.request("pi.availableWorkModes", { threadId });
+  const offered = (modes.data as { data?: { modes?: { id: string }[] } }).data?.modes ?? [];
+  expect(offered.map((mode) => mode.id)).toContain("danger-full-access");
   const switched = await client.request("threads.setWorkMode", {
     threadId,
-    workMode: "fullAccess",
+    workMode: "danger-full-access",
   });
   expect(switched.ok).toBe(true);
   const after = await client.request("threads.list", { limit: 50 });
   const row = (after.data as { items: { id: string; workMode?: string }[] }).items.find(
     (entry) => entry.id === threadId,
   );
-  expect(row?.workMode).toBe("fullAccess");
+  expect(row?.workMode).toBe("danger-full-access");
 
   await client.request("threads.delete", { threadId });
   await client.stop();

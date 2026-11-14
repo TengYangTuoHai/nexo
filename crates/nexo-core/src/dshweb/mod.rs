@@ -277,16 +277,11 @@ impl DshSession {
                 record.get("name").and_then(Value::as_str).unwrap_or(""),
             ),
             "extension_ui_response" => self.answer(record),
-            // The queue is the next slice: Harness exposes it as
-            // `session/updateQueue` one item at a time, which is a different
-            // shape from Pi's clear-and-resend and needs its own projection work.
-            "clear_queue" => Ok(json!({
-                "success": false,
-                "error": format!(
-                    "{} has no clear-queue call for this build; wait for the turn to finish",
-                    host::DISPLAY_NAME
-                ),
-            })),
+            // Harness addresses one queued item at a time, so clearing is one
+            // removal per item. The daemon's own callers (`pi.clearQueue`, and the
+            // queue rewrite behind `threads.replaceQueue`) only need the result:
+            // the queue itself reaches every client through the host's projection.
+            "clear_queue" => self.clear_queue(),
             "get_messages" => Ok(json!({
                 "success": false,
                 "error": format!(
@@ -341,12 +336,9 @@ impl DshSession {
                 },
             }),
         )?;
-        // The user's own words: the daemon recorded the row already, so this echo
-        // only releases the prompt it is waiting for. Pi sends the same record.
-        self.emit(json!({
-            "type": "message_end",
-            "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
-        }));
+        // The row is the host's own echo, which arrives on the journal when the
+        // prompt is delivered — immediately for a turn start, later for a queued
+        // one. Sending one here as well would put every prompt on screen twice.
         Ok(json!({ "success": true, "data": { "disposition": "started" } }))
     }
 
@@ -484,6 +476,44 @@ impl DshSession {
         Ok(json!({ "success": true }))
     }
 
+    /// Drops every prompt the host is holding.
+    ///
+    /// The removals go in one at a time because that is the shape the host gives —
+    /// and a removal that fails is reported rather than retried, since the queue
+    /// shown by the next projection is the truth either way.
+    fn clear_queue(&self) -> Result<Value, String> {
+        let (session_id, items) = {
+            let state = self.state.lock().expect("session state");
+            (
+                state.id.clone(),
+                state
+                    .steering
+                    .iter()
+                    .chain(state.follow_up.iter())
+                    .map(|(id, _)| id.clone())
+                    .collect::<Vec<String>>(),
+            )
+        };
+        let mut removed = 0usize;
+        for item in items {
+            self.host.rpc(
+                "session/updateQueue",
+                json!({
+                    "request": {
+                        "sessionId": session_id,
+                        "itemId": item,
+                        "action": { "kind": "remove" },
+                    },
+                }),
+            )?;
+            removed += 1;
+        }
+        let mut state = self.state.lock().expect("session state");
+        state.steering.clear();
+        state.follow_up.clear();
+        Ok(json!({ "success": true, "data": { "removed": removed } }))
+    }
+
     /// Answers the decision the host is blocked on.
     fn answer(&self, record: &Value) -> Result<Value, String> {
         let dialog_id = record.get("id").and_then(Value::as_str).unwrap_or_default();
@@ -549,7 +579,8 @@ impl Transport for DshSession {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        if let Some(stream) = self.follow.lock().expect("follow lock").take() {
+        let previous = self.follow.lock().expect("follow lock").take();
+        if let Some(stream) = previous {
             self.host.close_stream(&stream);
         }
         let session_id = self.state.lock().expect("session state").id.clone();
