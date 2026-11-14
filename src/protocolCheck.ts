@@ -283,6 +283,8 @@ const THREAD_STATUSES = [
 ] as const;
 
 const RUNTIME_STATES = ["absent", "starting", "running", "waiting", "stopping", "gone"] as const;
+const AGENT_KINDS = ["pi", "dsh"] as const;
+const WORK_MODES = ["supervised", "autoAcceptEdits", "fullAccess"] as const;
 const DIALOG_KINDS = ["select", "confirm", "input", "editor"] as const;
 const MESSAGE_ROLES = ["user", "assistant"] as const;
 const CALL_STATES = ["running", "done", "failed"] as const;
@@ -399,6 +401,14 @@ export function checkThreadShell(value: unknown, path = "value"): ThreadShell {
     id: requiredString(object, "id", path),
     projectId: requiredString(object, "projectId", path),
     title: requiredString(object, "title", path),
+    /* Both fields arrived after the first protocol version, so an absent one is
+     * the value that build behaved as: Pi, and no permission prompts. */
+    agent: enumValue(field(object, "agent", path) ?? "pi", AGENT_KINDS, `${path}.agent`),
+    workMode: enumValue(
+      field(object, "workMode", path) ?? "fullAccess",
+      WORK_MODES,
+      `${path}.workMode`,
+    ),
     branch: optionalString(object, "branch", path),
     worktreePath: optionalString(object, "worktreePath", path),
     sessionFile: optionalString(object, "sessionFile", path),

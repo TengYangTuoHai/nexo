@@ -9,7 +9,7 @@
  */
 import { describe, expect, test } from "nsh/test";
 import { PROTOCOL_FIXTURES } from "./src/protocolFixtures";
-import { checkServerFrame } from "./src/protocolCheck";
+import { checkServerFrame, checkThreadShell } from "./src/protocolCheck";
 import {
   applyEvent,
   applySnapshot,
@@ -114,6 +114,8 @@ function threadRow(overrides: Partial<ThreadShell> = {}): ThreadShell {
     id: "t-1",
     projectId: "p-1",
     title: "A thread",
+    agent: "pi",
+    workMode: "fullAccess",
     branch: "main",
     worktreePath: null,
     sessionFile: null,
@@ -547,6 +549,43 @@ describe("the daemon projection follows live events", () => {
 });
 
 describe("the mapping keeps its vocabulary honest", () => {
+  test("the row's agent and work mode survive the frame check", () => {
+    // Both fields arrived after the first protocol version, and the checker
+    // rebuilds every row it validates: a field it does not know about is a field
+    // the window never sees, which is how a harness thread once read as Pi with
+    // no mode at all.
+    const checked = checkServerFrame({
+      kind: "update",
+      update: {
+        subscriptionId: "s-1",
+        storeId: "store-1",
+        throughSeq: 2,
+        events: [
+          {
+            seq: 1,
+            epoch: null,
+            epochSeq: null,
+            threadId: "t-1",
+            atMs: T0,
+            commandId: null,
+            body: {
+              kind: "threadUpsert",
+              thread: threadRow({ agent: "dsh", workMode: "supervised" }),
+            },
+          },
+        ],
+      },
+    });
+    const update = (checked as { update: { events: { body: { thread: ThreadShell } }[] } }).update;
+    expect(update.events[0].body.thread.agent).toBe("dsh");
+    expect(update.events[0].body.thread.workMode).toBe("supervised");
+
+    // A daemon written before the fields existed still parses, as what it was.
+    const legacy = shellFromProtocol(checkThreadShell({ ...threadRow(), agent: undefined, workMode: undefined }));
+    expect(legacy.agent).toBe("pi");
+    expect(legacy.workMode).toBe("fullAccess");
+  });
+
   test("the protocol's camelCase status and intent reach the app's own words", () => {
     const shell = shellFromProtocol(
       threadRow({ status: "rolledBack", run: runRow({ status: "rolledBack", completedAtMs: T0 }) }),

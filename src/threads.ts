@@ -12,6 +12,7 @@
  */
 
 import { signal } from "nsh";
+import type { AgentKind, WorkMode } from "./protocol";
 
 /** Identifies the daemon a row belongs to: `local`, or the ssh target of a saved
  * environment. Rows from different environments share the window, not an id. */
@@ -115,6 +116,13 @@ export type ThreadShell = {
   branch: string | null;
   /** The managed worktree this thread runs in, null for the project's own checkout. */
   worktreePath: string | null;
+  /** Which agent program runs this thread. It cannot change once the thread has a
+   * conversation: the two agents speak different protocols and keep different
+   * sessions. */
+  agent: AgentKind;
+  /** What this thread may do without asking. Enforced by the daemon where the
+   * agent asks, so it belongs to the thread and not to a window. */
+  workMode: WorkMode;
   /** Pi's own session, so a row can be resumed with `switch_session`. */
   sessionFile: string | null;
   sessionId: string | null;

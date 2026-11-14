@@ -19,8 +19,9 @@ function Probe() {
         { id: "offline", label: "Offline server", ready: false },
       ]}
       currentProjectId={() => "local-project"}
+      currentAgent={() => "pi"}
       busy={() => false} error={() => ""}
-      onChoose={(id) => selected.set(id)} onClose={() => {}}
+      onChoose={(id, agent) => selected.set(`${id}:${agent}`)} onClose={() => {}}
     />
   </View>;
 }

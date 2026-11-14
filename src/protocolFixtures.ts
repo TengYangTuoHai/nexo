@@ -240,6 +240,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
       "threads": {
         "items": [
           {
+            "agent": "pi",
             "archivedAtMs": null,
             "branch": "main",
             "createdAtMs": 1699999940000,
@@ -277,6 +278,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
             "title": "List the files in this folder",
             "unsettledAtMs": null,
             "updatedAtMs": 1700000001200,
+            "workMode": "fullAccess",
             "worktreePath": null
           }
         ],
@@ -373,6 +375,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
       "threads": {
         "items": [
           {
+            "agent": "pi",
             "archivedAtMs": null,
             "branch": "main",
             "createdAtMs": 1699999940000,
@@ -410,9 +413,11 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
             "title": "List the files in this folder",
             "unsettledAtMs": null,
             "updatedAtMs": 1700000001200,
+            "workMode": "fullAccess",
             "worktreePath": null
           },
           {
+            "agent": "pi",
             "archivedAtMs": null,
             "branch": "daemon/transport",
             "createdAtMs": 1699999880000,
@@ -441,6 +446,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
             "title": "Add the daemon transport",
             "unsettledAtMs": null,
             "updatedAtMs": 1699999970000,
+            "workMode": "fullAccess",
             "worktreePath": "/Users/dev/.nexo/worktrees/nexo-nsh/daemon-transport-0a1b2c3d4e5f6071"
           }
         ],
@@ -987,6 +993,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "throughSeq": 20
   },
   "thread-shell": {
+    "agent": "pi",
     "archivedAtMs": null,
     "branch": "main",
     "createdAtMs": 1699999940000,
@@ -1024,9 +1031,11 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "title": "List the files in this folder",
     "unsettledAtMs": null,
     "updatedAtMs": 1700000001200,
+    "workMode": "fullAccess",
     "worktreePath": null
   },
   "thread-shell-worktree": {
+    "agent": "pi",
     "archivedAtMs": null,
     "branch": "daemon/transport",
     "createdAtMs": 1699999880000,
@@ -1055,6 +1064,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "title": "Add the daemon transport",
     "unsettledAtMs": null,
     "updatedAtMs": 1699999970000,
+    "workMode": "fullAccess",
     "worktreePath": "/Users/dev/.nexo/worktrees/nexo-nsh/daemon-transport-0a1b2c3d4e5f6071"
   },
   "project": {
@@ -1167,6 +1177,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
   "thread-page": {
     "items": [
       {
+        "agent": "pi",
         "archivedAtMs": null,
         "branch": "main",
         "createdAtMs": 1699999940000,
@@ -1204,9 +1215,11 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "title": "List the files in this folder",
         "unsettledAtMs": null,
         "updatedAtMs": 1700000001200,
+        "workMode": "fullAccess",
         "worktreePath": null
       },
       {
+        "agent": "pi",
         "archivedAtMs": null,
         "branch": "daemon/transport",
         "createdAtMs": 1699999880000,
@@ -1235,6 +1248,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "title": "Add the daemon transport",
         "unsettledAtMs": null,
         "updatedAtMs": 1699999970000,
+        "workMode": "fullAccess",
         "worktreePath": "/Users/dev/.nexo/worktrees/nexo-nsh/daemon-transport-0a1b2c3d4e5f6071"
       }
     ],
@@ -1488,6 +1502,7 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "threads.unarchive",
   "threads.delete",
   "threads.pin",
+  "threads.setWorkMode",
   "threads.messages",
   "projects.register",
   "projects.list",

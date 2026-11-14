@@ -41,7 +41,9 @@ import {
   checkTranscriptPage,
 } from "./protocolCheck";
 import type {
+  AgentKind,
   JsonValue,
+  WorkMode,
   Method,
   PiProgram,
   Project,
@@ -294,10 +296,18 @@ export class DaemonCommands {
     title: string;
     projectId?: string;
     workspace?: string;
+    /** Which agent runs the thread. The daemon reads an absent field as Pi. */
+    agent?: AgentKind;
     sessionFile?: string;
     prompt?: string;
   }): Promise<CreateAnswer> {
     return this.call("threads.create", input, readCreate);
+  }
+
+  /** Sets how much this thread may do without asking. The daemon tells the agent
+   * first and writes the row second, so a refusal leaves both unchanged. */
+  setWorkMode(threadId: string, workMode: WorkMode): Promise<ThreadAnswer> {
+    return this.call("threads.setWorkMode", { threadId, workMode }, readThread);
   }
 
   renameThread(threadId: string, title: string): Promise<RenameAnswer> {

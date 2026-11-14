@@ -5,10 +5,11 @@ import { startLocalTestThread } from "./spike/test-new-thread";
  * `ComposerPermissionsSection` in the model picker's footer and on the
  * composer's chip, opened by the `composer.mode` shortcut.
  *
- * The mode is the window's for now — Pi has no permission setting to enforce —
- * so this checks the control, not a session's behaviour. It opens the real app
- * and creates a thread for the picker, so run it against a state directory of
- * its own and remove that directory afterwards:
+ * The mode is the thread's: the daemon answers an agent's permission asks
+ * according to the row, and `spike/workmode-ui.test.tsx` covers what that means
+ * for a DeepSeek Harness thread. Pi enforces nothing, so what this checks is the
+ * control a Pi thread offers. It opens the real app and creates a thread for the
+ * picker, so run it against a state directory of its own and remove it afterwards:
  * `NEXO_STATE_DIR=$(mktemp -d) nsh test permissions-ui.test.tsx --target macos --display 2`. */
 async function launch() {
   const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820, network: "live" });

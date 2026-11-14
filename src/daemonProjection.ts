@@ -226,6 +226,8 @@ export function shellFromProtocol(row: ProtocolThreadShell, environmentId: Envir
     project: scoped ? scopedProjectId(environmentId, row.projectId) : row.projectId,
     branch: row.branch,
     worktreePath: row.worktreePath,
+    agent: row.agent,
+    workMode: row.workMode,
     sessionFile: row.sessionFile,
     sessionId: row.sessionId,
     model: modelFromProtocol(row.model),
@@ -382,6 +384,11 @@ function emptyShell(threadId: string, environmentId: EnvironmentId): ThreadShell
     project: DEFAULT_PROJECT_ID,
     branch: null,
     worktreePath: null,
+    // A row the daemon has not described yet: Pi and full access are what the
+    // fields default to on the wire, and the row that replaces this one carries
+    // the real answer.
+    agent: "pi",
+    workMode: "fullAccess",
     sessionFile: null,
     sessionId: null,
     model: null,

@@ -6,7 +6,7 @@ import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
 import { DaemonCommands, DaemonFailure } from "./src/daemonCommands";
 import { DEFAULT_PROJECT_ID } from "./src/protocol";
-import type { Project } from "./src/protocol";
+import type { AgentKind, Project } from "./src/protocol";
 import { startupProblem } from "./src/startupProblem";
 import type { StartupProblem } from "./src/startupProblem";
 import {
@@ -57,15 +57,16 @@ import type { SidebarThreadAction } from "./src/sidebarThreadMenu";
 import { SidebarThreadRename } from "./src/sidebarThreadRename";
 import { AddProjectDialog } from "./src/addProjectDialog";
 import { NewThreadDialog } from "./src/newThreadDialog";
+import { agentMark, workModesFor } from "./src/agents";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./src/modelPicker";
 import {
   PermissionsPopover,
   closePermissionsMenu,
   defaultPermissionMode,
-  permissionMode,
   permissionOption,
   permissionsMenu,
+  type PermissionMode,
 } from "./src/permissions";
 import { MarkdownBody, promptHasList } from "./src/markdownView";
 import {
@@ -91,9 +92,11 @@ import {
 import {
   forgetModel,
   forgetThinkingLevel,
+  preferredAgent,
   preferredModel,
   preferredThinkingLevel,
   readStoredPreference,
+  rememberAgent,
   rememberModel,
   rememberThinkingLevel,
 } from "./src/sessionPreference";
@@ -597,15 +600,20 @@ function newThreadFromSidebar(useCurrent = false): void {
 }
 
 /** Both sidebar creation paths use the same project checkout and UI transition. */
-async function createProjectThread(daemon: DaemonCommands, project: ScopedProject): Promise<void> {
+async function createProjectThread(
+  daemon: DaemonCommands,
+  project: ScopedProject,
+  agent: AgentKind = preferredAgent(),
+): Promise<void> {
+  rememberAgent(agent);
   const created = await daemon.createThread({
-    title: "New thread", projectId: project.daemonId, workspace: project.path,
+    title: "New thread", projectId: project.daemonId, workspace: project.path, agent,
   });
   if (commandsForEnvironment(project.environmentId) !== daemon) return;
   /* The session Pi just started runs what `pi` is configured with. Putting the
    * remembered choice on it before the thread opens is what makes the control
    * name the model the first prompt will run, instead of Pi's default. */
-  await applyPreferredSession(daemon, created.threadId);
+  await applyPreferredSession(daemon, created.threadId, agent);
   if (commandsForEnvironment(project.environmentId) !== daemon) return;
   if (projectScope().length > 0 && !expandedProjectScope().includes(project.id)) projectScope.set([project.id]);
   search.set("");
@@ -1156,6 +1164,40 @@ function closeModelPicker(): void {
   closePermissionsMenu();
 }
 
+/** What this thread may do without asking, as its row says. No thread means no
+ * claim: nothing is running that a mode could apply to. */
+function threadWorkMode(): PermissionMode {
+  return currentShell()?.workMode ?? defaultPermissionMode;
+}
+
+/** The modes this thread's agent can honour. Pi enforces none of them, so all
+ * three are offered as the preference they are; DeepSeek Harness asks, so only the
+ * two it can act on are. */
+function threadWorkModes(): readonly PermissionMode[] {
+  return workModesFor(currentShell()?.agent ?? "pi");
+}
+
+/** Whether the composer shows the mode under the input.
+ *
+ * T3 Code shows it only while the thread is off the default, and for Pi that is
+ * the whole story. DeepSeek Harness runs supervised by default, so its control is
+ * always there: it is the only place the mode can be seen before a tool asks. */
+function showsWorkMode(): boolean {
+  const shell = currentShell();
+  if (shell === null) return false;
+  return shell.agent === "dsh" || shell.workMode !== defaultPermissionMode;
+}
+
+/** Writes the mode where both the row and the running agent follow it. */
+function pickWorkMode(mode: PermissionMode): void {
+  const id = activeThreadId();
+  const daemon = commandsForThread(id);
+  if (id === null || daemon === null) return;
+  void daemon
+    .setWorkMode(id, mode)
+    .catch((error: unknown) => reportFailure("threads.setWorkMode", error));
+}
+
 /** T3 Code's `composer.mode`: opens the permission selector, or closes it again.
  * While the picker is open its footer owns the trigger, so the key opens that
  * selector rather than a second one against the composer. With the chip gone —
@@ -1653,6 +1695,7 @@ async function createAndSend(prompt: string): Promise<void> {
     const created = await daemon.createThread({
       title: "New thread",
       projectId,
+      agent: preferredAgent(),
       ...(wantsWorktree ? {} : { workspace: directory }),
     });
     const id = created.threadId;
@@ -1687,7 +1730,17 @@ async function createAndSend(prompt: string): Promise<void> {
  * offers, or a level the chosen model does not have, is dropped and the prompt
  * goes ahead without it rather than failing. The model goes first, because the
  * levels belong to it. */
-async function applyPreferredSession(daemon: DaemonCommands, threadId: string): Promise<void> {
+async function applyPreferredSession(
+  daemon: DaemonCommands,
+  threadId: string,
+  agent: AgentKind = projectedShell(threadId)?.agent ?? "pi",
+): Promise<void> {
+  /* The remembered model and level are Pi's: DeepSeek Harness names its models
+   * itself and reports them through its own catalog, so a Pi model id would be
+   * refused there — and forgetting the preference on that refusal would lose the
+   * user's choice for their Pi threads too. The caller says which agent the thread
+   * runs, because at creation time the row may not have arrived yet. */
+  if (agent !== "pi") return;
   let applied = false;
   const model = preferredModel();
   if (model !== null) {
@@ -1761,7 +1814,7 @@ function recallPrompt(direction: "backward" | "forward") {
  * The daemon starts its process in the project's own checkout, so a thread that had
  * one of its own does not leave the next one stranded in it, and its session is
  * Pi's to begin. */
-function startNewThread(targetProjectId?: string) {
+function startNewThread(targetProjectId?: string, agent: AgentKind = preferredAgent()) {
   if (projectActionBusy()) return;
   const target = projects()[targetProjectId ?? currentShell()?.project ?? projectId() ?? ""];
   if (!target) {
@@ -1780,7 +1833,7 @@ function startNewThread(targetProjectId?: string) {
   queueExpanded.set(false);
   void (async () => {
     try {
-      await createProjectThread(daemon, target);
+      await createProjectThread(daemon, target, agent);
     } catch (error: unknown) {
       if (commandsForEnvironment(target.environmentId) === daemon) {
         projectActionError.set(error instanceof Error ? error.message : String(error));
@@ -2325,9 +2378,10 @@ function App() {
           environments={() => environmentSessions().map((session) => ({ id: session.id, label: session.id === LOCAL_ENVIRONMENT ? "This Mac" : session.label, ready: session.status === "live" }))}
           groups={() => projectGroups()}
           currentProjectId={() => currentShell()?.project ?? projectId()}
+          currentAgent={() => preferredAgent()}
           busy={() => projectActionBusy()}
           error={() => projectActionError()}
-          onChoose={(id) => startNewThread(id)}
+          onChoose={(id, agent) => startNewThread(id, agent)}
           onClose={closeSidebarPanel}
         />
       </If>
@@ -2350,12 +2404,18 @@ function App() {
           currentLevel={currentShell()?.thinkingLevel ?? null}
           onPickModel={pickModel}
           onPickLevel={pickThinkingLevel}
+          workMode={threadWorkMode}
+          workModes={threadWorkModes()}
+          onPickWorkMode={pickWorkMode}
           onClose={closeModelPicker}
         />
       </If>
       <If when={permissionsMenu() === "composer"}>
         <PermissionsPopover
-          anchor={permissionMode() !== defaultPermissionMode ? permissionControl : modelControl}
+          anchor={showsWorkMode() ? permissionControl : modelControl}
+          mode={threadWorkMode}
+          modes={threadWorkModes()}
+          onPick={pickWorkMode}
           onClose={closePermissionsMenu}
         />
       </If>
@@ -4751,25 +4811,25 @@ function Composer() {
                   bright={modelMenuOpen() || modelControlHover()}
                 />
               }
-              icon={<PiMark size={16} />}
+              icon={<PiMark size={16} {...agentMark(currentShell()?.agent ?? "pi")} />}
               maxWidth={224}
             />
             {/* T3 Code shows this chip only while the thread's mode differs from
              * the default: the presence of the chip is the signal that this thread
              * is not running Full access. It opens the same selector the picker's
              * footer does. */}
-            <If when={permissionMode() !== defaultPermissionMode}>
+            <If when={showsWorkMode()}>
               <ComposerControl
                 testID="permissions-control"
                 ref={(node) => {
                   permissionControl = node;
                 }}
-                accessibilityLabel={`Permissions: ${permissionOption(permissionMode()).label}`}
+                accessibilityLabel={`Permissions: ${permissionOption(threadWorkMode()).label}`}
                 onPress={openPermissionSelector}
-                label={permissionOption(permissionMode()).label}
+                label={permissionOption(threadWorkMode()).label}
                 icon={
                   <Image
-                    src={permissionOption(permissionMode()).icon}
+                    src={permissionOption(threadWorkMode()).icon}
                     style={{ width: 12, height: 12, tintColor: "#a1a1a1" }}
                   />
                 }
@@ -5632,7 +5692,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
             <Image testID={`sidebar-thread-environment-${shell().id}`} src={serverIcon} accessibilityLabel={`On ${environmentLabel(shell().environmentId)}`}
               tooltip={environmentLabel(shell().environmentId)} style={{ width: 14, height: 14, tintColor: ROW_SECONDARY }} />
           </If>
-          <PiMark size={13} />
+          <PiMark size={13} {...agentMark(shell().agent)} />
         </View>
       </View>
     </View>
@@ -5714,7 +5774,7 @@ function ThreadHoverCard(props: { shell: () => ThreadShell }) {
         </If>
         <If when={model() !== null}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <PiMark size={12} />
+            <PiMark size={12} {...agentMark(shell().agent)} />
             <Text style={{ flex: 1, minWidth: 0, color: ROW_SECONDARY, fontSize: 12, numberOfLines: 1 }}>
               {`${model() ?? ""}${shell().thinkingLevel === null ? "" : ` · ${thinkingLevelLabel(shell().thinkingLevel ?? "")}`}`}
             </Text>

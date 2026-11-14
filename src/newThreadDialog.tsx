@@ -1,13 +1,20 @@
-/** The new-thread picker first chooses a device, then one of its projects. */
+/** The new-thread picker chooses a device, then an agent, then a project.
+ *
+ * The agent is asked once per thread because a thread keeps it for life: the two
+ * agents speak different protocols and keep different sessions, so this is not a
+ * setting that can be changed on a thread that already has a conversation. */
 import { computed, signal } from "nsh";
 import folderIcon from "../assets/icons/folder.svg";
 import monitorIcon from "../assets/icons/monitor.svg";
 import serverIcon from "../assets/icons/server.svg";
 import squarePenIcon from "../assets/icons/square-pen.svg";
+import { AGENT_CHOICES } from "./agents";
+import type { AgentChoice } from "./agents";
 import { LOCAL_ENVIRONMENT } from "./environments";
 import type { ProjectGroup } from "./projectGrouping";
 import { PaletteDialog } from "./paletteDialog";
 import type { PaletteRow } from "./paletteDialog";
+import type { AgentKind } from "./protocol";
 
 type Environment = { id: string; label: string; ready: boolean };
 
@@ -15,12 +22,16 @@ export function NewThreadDialog(props: {
   environments: () => Environment[];
   groups: () => ProjectGroup[];
   currentProjectId: () => string | null;
+  /** The agent the last thread was created with, so the list starts where the
+   * user left off instead of at Pi every time. */
+  currentAgent: () => AgentKind;
   busy: () => boolean;
   error: () => string;
-  onChoose: (projectId: string) => void;
+  onChoose: (projectId: string, agent: AgentKind) => void;
   onClose: () => void;
 }) {
   const environment = signal<string | null>(null);
+  const agent = signal<AgentKind | null>(null);
   const connectionError = signal("");
   const devices = computed<PaletteRow[]>(() => props.environments().map((entry) => ({
     id: entry.id,
@@ -57,7 +68,18 @@ export function NewThreadDialog(props: {
         onClose={props.onClose}
       />
     </If>
-    <If when={environment() !== null}>
+    <If when={environment() !== null && agent() === null}>
+      <NewThreadAgents
+        environment={() => props.environments().find((entry) => entry.id === environment()) ?? { id: environment() ?? "", label: environment() ?? "", ready: false }}
+        currentAgent={props.currentAgent}
+        busy={props.busy}
+        error={() => connectionError() || props.error()}
+        onChoose={(chosen) => { connectionError.set(""); agent.set(chosen); }}
+        onBack={() => { connectionError.set(""); environment.set(null); }}
+        onClose={props.onClose}
+      />
+    </If>
+    <If when={environment() !== null && agent() !== null}>
       <NewThreadProjects
         environment={() => props.environments().find((entry) => entry.id === environment()) ?? { id: environment() ?? "", label: environment() ?? "", ready: false }}
         groups={props.groups}
@@ -69,13 +91,56 @@ export function NewThreadDialog(props: {
             connectionError.set("This environment is disconnected. Go back to choose another.");
             return;
           }
-          props.onChoose(id);
+          props.onChoose(id, agent() ?? "pi");
         }}
-        onBack={() => { connectionError.set(""); environment.set(null); }}
+        onBack={() => { connectionError.set(""); agent.set(null); }}
         onClose={props.onClose}
       />
     </If>
   </>;
+}
+
+/** Which agent the thread runs. One row per agent this build can start. */
+function NewThreadAgents(props: {
+  environment: () => Environment;
+  currentAgent: () => AgentKind;
+  busy: () => boolean;
+  error: () => string;
+  onChoose: (agent: AgentKind) => void;
+  onBack: () => void;
+  onClose: () => void;
+}) {
+  const rows = computed<PaletteRow[]>(() =>
+    AGENT_CHOICES.map((choice) => ({
+      id: choice.id,
+      icon: choice.icon,
+      title: choice.title,
+      subtitle: choice.subtitle,
+      ...(choice.id === props.currentAgent() ? { subtitlePrefix: "Last used ·" } : {}),
+    })),
+  );
+  return <PaletteDialog
+    testID="sidebar-new-thread-dialog"
+    backdropTestID="sidebar-new-thread-backdrop"
+    group={`Agent · ${props.environment().label}`}
+    placeholder="Run this thread with…"
+    accessibilityLabel="Agents for a new thread"
+    searchAccessibilityLabel="Search agents to run a thread with"
+    prefixIcon={squarePenIcon}
+    rows={rows}
+    rowTestIDPrefix="sidebar-new-thread-agent-"
+    emptyLabel="No agents to choose from."
+    busy={props.busy}
+    busyLabel="Creating thread…"
+    error={props.error}
+    highlight={rows().find((row) => row.id === props.currentAgent())?.id ?? rows()[0]?.id ?? null}
+    onSelect={(id) => {
+      const choice: AgentChoice | undefined = AGENT_CHOICES.find((entry) => entry.id === id);
+      if (choice) props.onChoose(choice.id);
+    }}
+    onBack={props.onBack}
+    onClose={props.onClose}
+  />;
 }
 
 function NewThreadProjects(props: {

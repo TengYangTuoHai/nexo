@@ -121,6 +121,17 @@ export type ThreadShell = {
   id: string,
   projectId: string,
   title: string,
+  /**
+   * Which agent runs this thread. Defaulted on the wire so a client written
+   * before the field existed still parses a row, and so an older daemon's row
+   * reads as Pi — the only agent that build could have started.
+   */
+  agent: AgentKind,
+  /**
+   * What this thread may do without asking. The daemon is the one that answers
+   * the agent's questions, so the value lives here rather than in a window.
+   */
+  workMode: WorkMode,
   branch: string | null,
   /**
    * The managed worktree this thread runs in; `null` for the project's own checkout.
@@ -777,7 +788,7 @@ export type ServerFrame = {
 };
 
 export const PROTOCOL_VERSION = 2 as const;
-export const ACTION_METHODS: readonly Method[] = ["pi.send", "pi.steer", "pi.followUp", "pi.queueSteer", "pi.clearQueue", "pi.answerDialog", "pi.abort", "pi.newSession", "pi.switchSession", "pi.setSessionName", "pi.setModel", "pi.setThinkingLevel", "pi.refreshState", "threads.create", "threads.rename", "threads.settle", "threads.unsettle", "threads.replaceQueue", "threads.archive", "threads.unarchive", "threads.delete", "threads.pin", "projects.register", "workspace.createWorktree", "workspace.removeWorktree", "workspace.attachWorktree", "environment.setPiProgram"];
+export const ACTION_METHODS: readonly Method[] = ["pi.send", "pi.steer", "pi.followUp", "pi.queueSteer", "pi.clearQueue", "pi.answerDialog", "pi.abort", "pi.newSession", "pi.switchSession", "pi.setSessionName", "pi.setModel", "pi.setThinkingLevel", "pi.refreshState", "threads.create", "threads.rename", "threads.settle", "threads.unsettle", "threads.replaceQueue", "threads.archive", "threads.unarchive", "threads.delete", "threads.pin", "threads.setWorkMode", "projects.register", "workspace.createWorktree", "workspace.removeWorktree", "workspace.attachWorktree", "environment.setPiProgram"];
 
 /** Every method this protocol accepts. */
 export type Method =
@@ -808,6 +819,7 @@ export type Method =
   | "threads.unarchive"
   | "threads.delete"
   | "threads.pin"
+  | "threads.setWorkMode"
   | "threads.messages"
   | "projects.register"
   | "projects.list"

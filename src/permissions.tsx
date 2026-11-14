@@ -4,11 +4,13 @@
  * footer.
  *
  * The modes are T3 Code's, minus `auto`: that one names a provider's own review,
- * and Pi has none. Nothing enforces the choice yet either — Pi exposes no
- * permission setting and does not ask before tool calls — so the value here is
- * this window's, kept in one signal so the chip, the picker footer and the
- * selector cannot disagree. When the daemon owns a per-thread mode, its
- * projection replaces `permissionMode` and the rest of this module follows.
+ * and neither agent here has one. The *value* is the thread's and lives on its
+ * row, because it decides what the daemon allows without asking: a window that
+ * kept its own copy would be a second answer to the same question, and two
+ * windows would disagree about what a running thread may do.
+ *
+ * This module draws the control and reports what was picked; the caller owns
+ * where that is written and which modes the thread's agent can honour.
  *
  * Both triggers open the same popover, and a pick closes it before the mode
  * changes, so a chip that appears or goes with the new mode is never the anchor
@@ -17,12 +19,14 @@
 
 import { Image, Overlay, Text, View, computed, effect, keymap, signal } from "nsh";
 import type { ImageAsset, ViewRef } from "nsh";
+import type { WorkMode } from "./protocol";
 
 import lockIcon from "../assets/icons/lock.svg";
 import penLineIcon from "../assets/icons/pen-line.svg";
 import shieldOffIcon from "../assets/icons/shield-off.svg";
 
-export type PermissionMode = "supervised" | "autoAcceptEdits" | "fullAccess";
+/** The protocol's own word for the mode, under the name this UI has used for it. */
+export type PermissionMode = WorkMode;
 
 export type PermissionOption = {
   mode: PermissionMode;
@@ -31,8 +35,8 @@ export type PermissionOption = {
   icon: ImageAsset;
 };
 
-/** What a new thread runs with, and the mode the composer does not show a chip
- * for: T3 Code's `defaultRuntimeMode`. */
+/** What a thread runs with when nothing else is known: T3 Code's
+ * `defaultRuntimeMode`, and the mode the composer does not show a chip for. */
 export const defaultPermissionMode: PermissionMode = "fullAccess";
 
 /** T3 Code's `runtimeModeConfig`, in its left-to-right order. */
@@ -57,7 +61,9 @@ const options: Record<PermissionMode, PermissionOption> = {
   },
 };
 
-const permissionModes: readonly PermissionMode[] = [
+/** T3 Code's modes in its left-to-right order. Every mode here exists for some
+ * agent; `workModesFor` (`src/agents.ts`) is which ones this thread's can honour. */
+export const permissionModes: readonly PermissionMode[] = [
   "supervised",
   "autoAcceptEdits",
   "fullAccess",
@@ -66,10 +72,6 @@ const permissionModes: readonly PermissionMode[] = [
 export function permissionOption(mode: PermissionMode): PermissionOption {
   return options[mode];
 }
-
-/** The mode this window shows. The daemon is the source of truth once a thread
- * has a mode it can enforce; until then this is the only one. */
-export const permissionMode = signal<PermissionMode>(defaultPermissionMode);
 
 /** Which trigger has the selector open, or none. One at a time, so two menus
  * cannot be on screen pointing at different controls. */
@@ -99,6 +101,13 @@ const MUTED_TEXT = "#6c6c72";
 export function PermissionsPopover(props: {
   anchor: ViewRef | null;
   onClose: () => void;
+  /** What this thread runs with now, as its row says. */
+  mode: () => PermissionMode;
+  /** Writes the pick where the caller keeps it. */
+  onPick: (mode: PermissionMode) => void;
+  /** The modes this thread's agent can honour, left to right. A mode it cannot
+   * act on is not offered: a choice nothing keeps is worse than no choice. */
+  modes?: readonly PermissionMode[];
   testID?: string;
 }) {
   return (
@@ -121,9 +130,11 @@ export function PermissionsPopover(props: {
       }}
     >
       <PermissionsSection
+        mode={props.mode}
+        modes={props.modes ?? permissionModes}
         onPick={(mode) => {
           props.onClose();
-          permissionMode.set(mode);
+          props.onPick(mode);
         }}
       />
     </Overlay>
@@ -133,23 +144,27 @@ export function PermissionsPopover(props: {
 /** T3 Code's section: a row of mode icons with the shown mode's name and
  * description under it. Hover or the arrow keys preview a mode before a pick;
  * the pick itself is a press or Return. */
-function PermissionsSection(props: { onPick: (mode: PermissionMode) => void }) {
+function PermissionsSection(props: {
+  mode: () => PermissionMode;
+  modes: readonly PermissionMode[];
+  onPick: (mode: PermissionMode) => void;
+}) {
   const preview = signal<PermissionMode | null>(null);
-  const shown = computed(() => permissionOption(preview() ?? permissionMode()));
+  const shown = computed(() => permissionOption(preview() ?? props.mode()));
 
   /* The same keys the model picker takes while it is open: Left and Right walk
    * the row without wrapping, as T3 Code's menu does at its ends. The handlers
    * read the signals when they run, so the bindings are made once rather than
    * remade on every preview. */
   const move = (step: number) => {
-    const at = permissionModes.indexOf(preview() ?? permissionMode());
-    const next = permissionModes[Math.min(Math.max(at + step, 0), permissionModes.length - 1)];
+    const at = props.modes.indexOf(preview() ?? props.mode());
+    const next = props.modes[Math.min(Math.max(at + step, 0), props.modes.length - 1)];
     preview.set(next);
   };
   effect(() => {
     const offLeft = keymap.bind("left", () => move(-1), { when: "always" });
     const offRight = keymap.bind("right", () => move(1), { when: "always" });
-    const offPick = keymap.bind("enter", () => props.onPick(preview() ?? permissionMode()), { when: "always" });
+    const offPick = keymap.bind("enter", () => props.onPick(preview() ?? props.mode()), { when: "always" });
     return () => {
       offLeft();
       offRight();
@@ -170,10 +185,10 @@ function PermissionsSection(props: { onPick: (mode: PermissionMode) => void }) {
           backgroundColor: TRACK,
         }}
       >
-        <Each of={permissionModes} key={(mode) => mode}>
+        <Each of={props.modes} key={(mode) => mode}>
           {(entry) => {
             const option = permissionOption(entry());
-            const checked = () => permissionMode() === option.mode;
+            const checked = () => props.mode() === option.mode;
             const hot = () => preview() === option.mode;
             return (
               <View
@@ -210,7 +225,7 @@ function PermissionsSection(props: { onPick: (mode: PermissionMode) => void }) {
         <Text
           testID="permission-shown-label"
           style={{
-            color: preview() === null || preview() === permissionMode() ? FOREGROUND : MUTED_TEXT,
+            color: preview() === null || preview() === props.mode() ? FOREGROUND : MUTED_TEXT,
             fontSize: 14,
           }}
         >
