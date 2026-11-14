@@ -44,6 +44,8 @@ pub fn thread_shell() -> ThreadShell {
     ThreadShell {
         id: "t-1".to_owned(),
         project_id: "p-1".to_owned(),
+        agent: AgentKind::Pi,
+        work_mode: WorkMode::FullAccess,
         title: "List the files in this folder".to_owned(),
         branch: Some("main".to_owned()),
         worktree_path: None,
@@ -90,6 +92,8 @@ pub fn thread_shell_worktree() -> ThreadShell {
     ThreadShell {
         id: "t-2".to_owned(),
         project_id: "p-1".to_owned(),
+        agent: AgentKind::Pi,
+        work_mode: WorkMode::FullAccess,
         title: "Add the daemon transport".to_owned(),
         branch: Some("daemon/transport".to_owned()),
         worktree_path: Some(

@@ -46,6 +46,98 @@ pub type SubscriptionId = String;
 pub type RunId = String;
 pub type StoreId = String;
 
+/// Which agent program runs one thread.
+///
+/// A thread owns its agent for life: the two speak different transports, keep
+/// different session identities, and resuming a conversation across them is not a
+/// thing either can do. The row therefore names the agent, the daemon starts that
+/// one, and a thread created before this field existed reads as [`AgentKind::Pi`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentKind {
+    /// Pi, over its RPC mode.
+    #[default]
+    Pi,
+    /// DeepSeek Harness, over its resident web host.
+    Dsh,
+}
+
+impl AgentKind {
+    /// The word the wire and the store use.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentKind::Pi => "pi",
+            AgentKind::Dsh => "dsh",
+        }
+    }
+
+    /// The agent a stored row names, `None` for a word this build does not know.
+    #[must_use]
+    pub fn from_stored(value: &str) -> Option<AgentKind> {
+        match value {
+            "pi" => Some(AgentKind::Pi),
+            "dsh" => Some(AgentKind::Dsh),
+            _ => None,
+        }
+    }
+}
+
+/// How much an agent may do without asking a person.
+///
+/// The words are T3 Code's, and they are the thread's rather than the window's:
+/// what a conversation may run unattended is a decision about that conversation,
+/// and an agent that can enforce it has to be told, not guessed at. Pi asks nothing
+/// before a tool call and so enforces nothing; DeepSeek Harness asks through its
+/// protocol, and the daemon answers those asks according to this mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkMode {
+    /// Ask before commands and file changes.
+    Supervised,
+    /// Auto-approve edits, ask before other actions. Only an agent that says which
+    /// kind of action a call is can honour this.
+    AutoAcceptEdits,
+    /// Allow commands and edits without prompts, which is what a thread ran with
+    /// before this field existed.
+    #[default]
+    FullAccess,
+}
+
+impl WorkMode {
+    /// The word the wire and the store use.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WorkMode::Supervised => "supervised",
+            WorkMode::AutoAcceptEdits => "autoAcceptEdits",
+            WorkMode::FullAccess => "fullAccess",
+        }
+    }
+
+    /// The mode a stored row names, `None` for a word this build does not know.
+    #[must_use]
+    pub fn from_stored(value: &str) -> Option<WorkMode> {
+        match value {
+            "supervised" => Some(WorkMode::Supervised),
+            "autoAcceptEdits" => Some(WorkMode::AutoAcceptEdits),
+            "fullAccess" => Some(WorkMode::FullAccess),
+            _ => None,
+        }
+    }
+
+    /// What a freshly created thread of this agent runs with: the strictest mode
+    /// the agent can act on. Pi cannot ask, so a supervised Pi thread would only
+    /// show a promise nothing keeps.
+    #[must_use]
+    pub fn for_agent(agent: AgentKind) -> WorkMode {
+        match agent {
+            AgentKind::Pi => WorkMode::FullAccess,
+            AgentKind::Dsh => WorkMode::Supervised,
+        }
+    }
+}
+
 /// A checkout the user works in.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +230,15 @@ pub struct ThreadShell {
     pub id: ThreadId,
     pub project_id: ProjectId,
     pub title: String,
+    /// Which agent runs this thread. Defaulted on the wire so a client written
+    /// before the field existed still parses a row, and so an older daemon's row
+    /// reads as Pi — the only agent that build could have started.
+    #[serde(default)]
+    pub agent: AgentKind,
+    /// What this thread may do without asking. The daemon is the one that answers
+    /// the agent's questions, so the value lives here rather than in a window.
+    #[serde(default)]
+    pub work_mode: WorkMode,
     pub branch: Option<String>,
     /// The managed worktree this thread runs in; `null` for the project's own checkout.
     pub worktree_path: Option<String>,
@@ -202,6 +303,7 @@ impl ThreadShell {
     pub fn is_archived(&self) -> bool {
         self.archived_at_ms.is_some()
     }
+
 
     /// Whether someone has deleted this thread. A deleted row answers no question
     /// a person can act on, so every layer that offers an action asks this first.

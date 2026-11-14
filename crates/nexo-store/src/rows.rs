@@ -7,8 +7,8 @@
 
 use crate::error::StoreError;
 use nexo_proto::entities::{
-    Call, LatestMessage, Message, Model, Project, Queue, QueuedPrompt, Run, RunStatus, Runtime,
-    ThreadShell, WorktreeSetup,
+    AgentKind, Call, LatestMessage, Message, Model, Project, Queue, QueuedPrompt, Run, RunStatus,
+    Runtime, ThreadShell, WorkMode, WorktreeSetup,
 };
 use nexo_proto::seq::Seq;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -20,7 +20,7 @@ pub const THREAD_COLUMNS: &str = "id, project_id, title, branch, worktree_path, 
      session_id, model_provider, model_id, model_name, thinking_level, status, run_id, \
      latest_message_id, latest_message_role, latest_message_text, latest_message_at_ms, \
      message_count, created_at_ms, updated_at_ms, settled_at_ms, unsettled_at_ms, pinned_at_ms, \
-     archived_at_ms, deleted_at_ms, through_seq";
+     archived_at_ms, deleted_at_ms, through_seq, agent, work_mode";
 pub const MESSAGE_COLUMNS: &str = "id, thread_id, run_id, role, content_json, thinking_json, \
      at_ms, intent, stop_reason, streaming, through_seq";
 pub const CALL_COLUMNS: &str = "id, thread_id, message_id, name, arguments_json, state, output, \
@@ -182,8 +182,8 @@ pub fn write_thread(connection: &Connection, thread: &ThreadShell) -> Result<(),
              model_provider, model_id, model_name, thinking_level, status, run_id, \
              latest_message_id, latest_message_role, latest_message_text, latest_message_at_ms, \
              message_count, created_at_ms, updated_at_ms, settled_at_ms, unsettled_at_ms, \
-             pinned_at_ms, archived_at_ms, deleted_at_ms, through_seq) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26) \
+             pinned_at_ms, archived_at_ms, deleted_at_ms, through_seq, agent, work_mode) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28) \
          ON CONFLICT(id) DO UPDATE SET \
              project_id=excluded.project_id, title=excluded.title, branch=excluded.branch, \
              worktree_path=excluded.worktree_path, session_file=excluded.session_file, \
@@ -196,7 +196,8 @@ pub fn write_thread(connection: &Connection, thread: &ThreadShell) -> Result<(),
              updated_at_ms=excluded.updated_at_ms, settled_at_ms=excluded.settled_at_ms, \
              unsettled_at_ms=excluded.unsettled_at_ms, pinned_at_ms=excluded.pinned_at_ms, \
              archived_at_ms=excluded.archived_at_ms, deleted_at_ms=excluded.deleted_at_ms, \
-             through_seq=excluded.through_seq",
+             through_seq=excluded.through_seq, agent=excluded.agent, \
+             work_mode=excluded.work_mode",
         params![
             thread.id,
             thread.project_id,
@@ -228,6 +229,8 @@ pub fn write_thread(connection: &Connection, thread: &ThreadShell) -> Result<(),
             thread.archived_at_ms,
             thread.deleted_at_ms,
             seq_to_i64(thread.through_seq),
+            thread.agent.as_str(),
+            thread.work_mode.as_str(),
         ],
     )?;
     Ok(())
@@ -279,6 +282,16 @@ pub fn read_thread(row: &Row, connection: &Connection) -> Result<ThreadShell, St
         archived_at_ms: row.get(23)?,
         deleted_at_ms: row.get(24)?,
         through_seq: seq_from_row(row, 25)?,
+        // A word this build does not know is a row a newer daemon wrote; reading
+        // it as Pi would start the wrong agent on a thread, so it is refused.
+        agent: AgentKind::from_stored(&row.get::<_, String>(26)?).ok_or_else(|| {
+            StoreError::Corrupt("a thread names an agent this build does not know".to_owned())
+        })?,
+        // Same rule for the work mode: a word this build does not know cannot be
+        // enforced, and guessing would silently pick a different mode.
+        work_mode: WorkMode::from_stored(&row.get::<_, String>(27)?).ok_or_else(|| {
+            StoreError::Corrupt("a thread names a work mode this build does not know".to_owned())
+        })?,
     })
 }
 

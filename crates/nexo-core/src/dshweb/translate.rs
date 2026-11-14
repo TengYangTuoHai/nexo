@@ -1,0 +1,741 @@
+//! What one Harness session says, in the records the daemon's fold reads.
+//!
+//! The journal is durable events; the deltas are process-local frames on the same
+//! socket. Both land here, and neither is forwarded as it is: the fold above this
+//! speaks one vocabulary (`message_update`, `message_end`, `tool_execution_start`,
+//! `agent_start`, `extension_ui_request`, `process_exit`), and this module is
+//! where Harness's own words become those.
+//!
+//! Every function here is pure over a session's state and one frame, which is what
+//! lets the tests drive them without a host.
+
+use super::host::{self, Sink};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+
+/// The label the dialog offers for "let it run", and the one the daemon matches
+/// an answer back through.
+pub const ALLOW_LABEL: &str = "Allow once";
+/// The label for refusing.
+pub const DENY_LABEL: &str = "Deny";
+
+/// One model as the host's catalog names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRow {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+    /// The efforts this exact route declares, in the host's order.
+    pub efforts: Vec<String>,
+}
+
+/// The route a session runs with, until the host names one.
+type MaybeModel = Option<ModelRow>;
+
+/// What one session has learned about itself.
+#[derive(Debug, Default)]
+pub struct Session {
+    pub id: String,
+    pub model: MaybeModel,
+    pub effort: Option<String>,
+    /// The host's permission preset, e.g. `workspace-write`.
+    pub preset: Option<String>,
+    /// The name the host gave the session, once it has one.
+    pub title: Option<String>,
+    catalog: Vec<ModelRow>,
+    /// Whether a turn is running, so an abort can say whether it stopped one.
+    pub turn_open: bool,
+    /// Attempts whose text already streamed, so a committed message only closes
+    /// the row it belongs to.
+    streamed: HashSet<String>,
+    /// Decisions the host is waiting on, by the dialog id a client was shown.
+    questions: HashMap<String, String>,
+    next_question: u64,
+    next_prompt: u64,
+}
+
+impl Session {
+    /// A prompt request id. The host keeps it on the message it accepts, which is
+    /// how a client tells its own prompt apart from injected context.
+    pub fn next_prompt(&mut self) -> String {
+        self.next_prompt += 1;
+        format!("nexo-{}", self.next_prompt)
+    }
+
+    /// The model as the row names it.
+    #[must_use]
+    pub fn model_value(&self) -> Value {
+        match &self.model {
+            Some(model) => json!({
+                "provider": model.provider,
+                "id": model.id,
+                "name": model.name,
+            }),
+            None => Value::Null,
+        }
+    }
+
+    /// Every route the catalog offers, flattened for the picker.
+    #[must_use]
+    pub fn models(&self) -> Vec<Value> {
+        self.catalog
+            .iter()
+            .map(|model| {
+                json!({ "provider": model.provider, "id": model.id, "name": model.name })
+            })
+            .collect()
+    }
+
+    /// The efforts the current route declares.
+    #[must_use]
+    pub fn efforts(&self) -> Vec<String> {
+        self.model
+            .as_ref()
+            .map(|current| {
+                self.catalog
+                    .iter()
+                    .find(|row| row.provider == current.provider && row.id == current.id)
+                    .map(|row| row.efforts.clone())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Reads the host's projections: the route the session runs with, its effort,
+    /// and its permission preset.
+    pub fn adopt_projections(&mut self, values: &Value, catalog: &Value) {
+        // The catalog is a separate host call. A caller that only has a
+        // projection keeps the routes it already knows.
+        if catalog.get("groups").is_some() {
+            self.catalog = catalog_models(catalog);
+        }
+        if let Some(selection) = values.get("modelSelection") {
+            if let Some(used) = selection.get("lastUsed").filter(|value| value.is_object()) {
+                self.adopt_selection(used);
+            } else if let Some(next) = selection.get("next").filter(|value| value.is_object()) {
+                self.adopt_selection(next);
+            }
+        }
+        if let Some(preset) = values
+            .get("permissions")
+            .and_then(|permissions| permissions.get("currentValue"))
+            .and_then(Value::as_str)
+        {
+            self.preset = Some(preset.to_owned());
+        }
+    }
+
+    /// Takes on a route a projection just named. The projection carries either
+    /// the selection itself or the `lastUsed`/`next` pair around it.
+    pub fn adopt_projection_selection(&mut self, value: &Value) {
+        let selection = value
+            .get("lastUsed")
+            .filter(|value| value.is_object())
+            .or_else(|| value.get("next").filter(|value| value.is_object()))
+            .unwrap_or(value);
+        self.adopt_selection(selection);
+    }
+
+    /// Takes on a route the host accepted.
+    pub fn adopt_selection(&mut self, selection: &Value) {
+        let Some(provider) = selection.get("provider").and_then(Value::as_str) else {
+            return;
+        };
+        let Some(model) = selection.get("model").and_then(Value::as_str) else {
+            return;
+        };
+        let name = self
+            .catalog
+            .iter()
+            .find(|row| row.provider == provider && row.id == model)
+            .map(|row| row.name.clone())
+            .unwrap_or_else(|| model.to_owned());
+        self.model = Some(ModelRow {
+            provider: provider.to_owned(),
+            id: model.to_owned(),
+            name,
+            efforts: Vec::new(),
+        });
+        self.effort = selection
+            .get("reasoningEffort")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+    }
+
+    /// Removes the decision a dialog id was showing, returning the host's own id
+    /// for it. `None` means nothing was waiting on that question any more.
+    pub fn take_question(&mut self, dialog_id: &str) -> Option<String> {
+        self.questions.remove(dialog_id)
+    }
+}
+
+/// One frame from any of this session's streams, translated.
+pub fn route(state: &Mutex<Session>, sink: &Sink, frame: Value) {
+    let mut records = match frame.get("type").and_then(Value::as_str).unwrap_or("") {
+        "snapshot" => snapshot(&mut state.lock().expect("session state"), &frame),
+        "event" => {
+            let mut state = state.lock().expect("session state");
+            event(&mut state, frame.get("event").unwrap_or(&Value::Null))
+        }
+        "assistant-stream" => {
+            let mut state = state.lock().expect("session state");
+            chunk(&mut state, frame.get("frame").unwrap_or(&Value::Null))
+        }
+        "projection" => {
+            let mut state = state.lock().expect("session state");
+            projection(&mut state, &frame)
+        }
+        "baseline" => {
+            let mut state = state.lock().expect("session state");
+            baseline(&mut state, &frame)
+        }
+        "waterfall" => {
+            let mut state = state.lock().expect("session state");
+            waterfall(&mut state, &frame)
+        }
+        "closed" => vec![json!({
+            "type": "process_exit",
+            "epoch": "",
+            "reason": frame["reason"].as_str().unwrap_or("the harness stopped"),
+            "stopped": false,
+        })],
+        "error" => vec![json!({
+            "type": "bridge_error",
+            "error": frame["error"]["message"]
+                .as_str()
+                .or_else(|| frame["message"].as_str())
+                .unwrap_or("DeepSeek Harness rejected a stream request"),
+        })],
+        // A stream generation ended: nothing more will arrive on it. The session
+        // keeps its rows; the fold learns nothing new from an end.
+        "end" => Vec::new(),
+        other => {
+            eprintln!("nexo-dsh: an unhandled session frame `{other}`");
+            Vec::new()
+        }
+    };
+    records.retain(|record| record.get("type").is_some());
+    for record in records {
+        sink(record);
+    }
+}
+
+/// The opening frame of a follow stream: the session's header and its state.
+///
+/// The records it carries are deliberately dropped. They are the host's copy of
+/// the conversation, and this daemon owns one already — replaying them would
+/// duplicate every row of a resumed session.
+fn snapshot(state: &mut Session, frame: &Value) -> Vec<Value> {
+    if state.id.is_empty()
+        && let Some(id) = frame["header"]["id"].as_str()
+    {
+        state.id = id.to_owned();
+    }
+    if let Some(projections) = frame.get("projections")
+        && let Some(values) = projections.get("values")
+    {
+        // The catalog is not part of a snapshot; the caller asked for it when the
+        // session opened, and this keeps what it learned.
+        adopt_values(state, values);
+    }
+    Vec::new()
+}
+
+fn adopt_values(state: &mut Session, values: &Value) {
+    if let Some(selection) = values.get("modelSelection") {
+        if let Some(used) = selection.get("lastUsed").filter(|value| value.is_object()) {
+            state.adopt_selection(used);
+        }
+    }
+    if let Some(preset) = values
+        .get("permissions")
+        .and_then(|permissions| permissions.get("currentValue"))
+        .and_then(Value::as_str)
+    {
+        state.preset = Some(preset.to_owned());
+    }
+}
+
+/// The host-wide control stream's opening frame, for every session it names.
+fn baseline(state: &mut Session, frame: &Value) -> Vec<Value> {
+    let Some(projections) = frame["value"]["projections"].as_object() else {
+        return Vec::new();
+    };
+    let Some(entry) = projections.get(&state.id) else {
+        return Vec::new();
+    };
+    if let Some(values) = entry.get("values") {
+        adopt_values(state, values);
+    }
+    Vec::new()
+}
+
+/// One projection frame: the route, the effort, the permission preset, or the
+/// title. The host batches changes per frame under `changes`.
+fn projection(state: &mut Session, frame: &Value) -> Vec<Value> {
+    let changes = frame["changes"]
+        .as_array()
+        .map(|changes| changes.as_slice())
+        .unwrap_or_default();
+    let mut named = false;
+    for change in changes {
+        let key = change["key"].as_str().unwrap_or("");
+        let value = &change["val"];
+        match key {
+            "permissions" => {
+                if let Some(preset) = value.get("currentValue").and_then(Value::as_str) {
+                    state.preset = Some(preset.to_owned());
+                }
+            }
+            "modelSelection" => {
+                if value.get("lastUsed").is_some() || value.get("provider").is_some() {
+                    state.adopt_projection_selection(value);
+                    named = true;
+                }
+            }
+            "title" => {
+                if let Some(title) = value.as_str().filter(|title| !title.trim().is_empty()) {
+                    state.title = Some(title.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    if named { vec![state_record(state)] } else { Vec::new() }
+}
+
+fn state_record(state: &Session) -> Value {
+    json!({
+        "type": "response",
+        "command": "get_state",
+        "success": true,
+        "data": {
+            "sessionId": state.id,
+            "sessionFile": Value::Null,
+            "model": state.model_value(),
+            "thinkingLevel": state.effort,
+        },
+    })
+}
+
+/// One durable event of the journal.
+fn event(state: &mut Session, event: &Value) -> Vec<Value> {
+    let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+    let data = event.get("data").cloned().unwrap_or(Value::Null);
+    match kind {
+        "turn/start" => {
+            state.turn_open = true;
+            vec![json!({ "type": "agent_start" })]
+        }
+        "turn/end" => {
+            state.turn_open = false;
+            let reason = data["reason"]["kind"].as_str().unwrap_or("completed");
+            if matches!(reason, "completed" | "max-tokens") {
+                vec![json!({ "type": "agent_settled" })]
+            } else {
+                vec![json!({
+                    "type": "agent_failed",
+                    "error": format!(
+                        "{} ended the turn: {reason}",
+                        host::DISPLAY_NAME
+                    ),
+                })]
+            }
+        }
+        // The committed message closes the row the deltas opened. It is sent even
+        // when its text already streamed: the fold's row is only a row once it is
+        // closed, and a step that said nothing but called a tool is exactly the
+        // case where that matters.
+        "assistant/message" => {
+            let message = &data["message"];
+            let Some(id) = message.get("id").and_then(Value::as_str) else {
+                return Vec::new();
+            };
+            let content = message["content"]
+                .as_array()
+                .map(|blocks| {
+                    blocks
+                        .iter()
+                        .filter_map(block_value)
+                        .collect::<Vec<Value>>()
+                })
+                .unwrap_or_default();
+            vec![json!({
+                "type": "message_end",
+                "message": {
+                    "role": "assistant",
+                    "id": id,
+                    "content": content,
+                    "timestamp": event["time"].as_i64(),
+                },
+            })]
+        }
+        "tool/call" => {
+            let Some(id) = data.get("callId").and_then(Value::as_str) else {
+                return Vec::new();
+            };
+            let arguments = data
+                .get("arguments")
+                .and_then(Value::as_str)
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .filter(Value::is_object)
+                .unwrap_or(Value::Null);
+            vec![json!({
+                "type": "tool_execution_start",
+                "toolCallId": id,
+                "toolName": data.get("name").and_then(Value::as_str).unwrap_or("a tool"),
+                "args": arguments,
+            })]
+        }
+        "tool/result" => {
+            let Some(id) = data.get("message")
+                .and_then(|message| message.get("toolCallId"))
+                .and_then(Value::as_str)
+            else {
+                return Vec::new();
+            };
+            let failed = data["message"]["isError"].as_bool().unwrap_or(false);
+            vec![json!({
+                "type": "tool_execution_end",
+                "toolCallId": id,
+                "isError": failed,
+                "result": { "content": data["message"]["content"].clone() },
+            })]
+        }
+        // Harness names its own sessions, and the row follows that name while it
+        // is still the default: the projection records it from a `get_state`
+        // answer, which is the same route a renamed session takes.
+        "session/title" => match data.get("title").and_then(Value::as_str) {
+            Some(title) if !title.trim().is_empty() => {
+                let mut record = state_record(state);
+                record["data"]["sessionName"] = json!(title);
+                vec![record]
+            }
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// One content block, in the shape the transcript's blocks have.
+fn block_value(block: &Value) -> Option<Value> {
+    match block.get("type").and_then(Value::as_str)? {
+        "text" => Some(json!({
+            "type": "text",
+            "text": block.get("text").and_then(Value::as_str).unwrap_or_default(),
+        })),
+        "reasoning" => Some(json!({
+            "type": "thinking",
+            "thinking": block.get("text").and_then(Value::as_str).unwrap_or_default(),
+        })),
+        "tool-call" => {
+            let id = block.get("id").and_then(Value::as_str)?;
+            let name = block.get("name").and_then(Value::as_str)?;
+            let arguments = block
+                .get("arguments")
+                .and_then(Value::as_str)
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .filter(Value::is_object)
+                .unwrap_or(Value::Null);
+            Some(json!({
+                "type": "toolCall",
+                "id": id,
+                "name": name,
+                "arguments": arguments,
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// One process-local assistant frame: the token deltas.
+fn chunk(state: &mut Session, frame: &Value) -> Vec<Value> {
+    match frame.get("type").and_then(Value::as_str).unwrap_or("") {
+        "start" => {
+            if let Some(attempt) = frame.get("attemptId").and_then(Value::as_str) {
+                state.streamed.remove(attempt);
+            }
+            Vec::new()
+        }
+        "end" => {
+            if let Some(attempt) = frame.get("attemptId").and_then(Value::as_str) {
+                state.streamed.insert(attempt.to_owned());
+            }
+            Vec::new()
+        }
+        "chunk" => {
+            let chunk = &frame["chunk"];
+            match chunk.get("type").and_then(Value::as_str).unwrap_or("") {
+                "text-delta" => delta("text_delta", chunk),
+                "reasoning-delta" => delta("thinking_delta", chunk),
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn delta(kind: &str, chunk: &Value) -> Vec<Value> {
+    let text = chunk.get("text").and_then(Value::as_str).unwrap_or("");
+    if text.is_empty() {
+        return Vec::new();
+    }
+    vec![json!({
+        "type": "message_update",
+        "assistantMessageEvent": { "type": kind, "delta": text },
+    })]
+}
+
+/// A decision the host wants made: it becomes the daemon's dialog, and the answer
+/// goes back with the host's own event id.
+fn waterfall(state: &mut Session, frame: &Value) -> Vec<Value> {
+    let Some(event_id) = frame.get("eventId").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    match frame.get("event").and_then(Value::as_str).unwrap_or("") {
+        "approval/request" => {
+            state.next_question += 1;
+            let dialog_id = format!("dsh-q{}", state.next_question);
+            state
+                .questions
+                .insert(dialog_id.clone(), event_id.to_owned());
+            let tool = frame["request"]["toolName"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .unwrap_or("a tool");
+            let reason = frame["request"]["reason"]
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("{} is asking to run {tool}", host::DISPLAY_NAME));
+            vec![json!({
+                "type": "extension_ui_request",
+                "id": dialog_id,
+                "method": "select",
+                "title": format!("Allow {tool}?"),
+                "message": reason,
+                "options": [ALLOW_LABEL, DENY_LABEL],
+            })]
+        }
+        // A structured question needs an answer shape this daemon has no dialog
+        // for yet. Declining moves the host's chain on rather than leaving a turn
+        // blocked on a question nobody was shown.
+        other => {
+            eprintln!("nexo-dsh: declining a `{other}` the daemon cannot surface");
+            Vec::new()
+        }
+    }
+}
+
+/// The host's model catalog, flattened to the rows the picker draws.
+fn catalog_models(catalog: &Value) -> Vec<ModelRow> {
+    let mut rows = Vec::new();
+    let Some(groups) = catalog.get("groups").and_then(Value::as_array) else {
+        return rows;
+    };
+    for group in groups {
+        let provider = group.get("id").and_then(Value::as_str).unwrap_or_default();
+        let Some(models) = group.get("models").and_then(Value::as_array) else {
+            continue;
+        };
+        for model in models {
+            let Some(id) = model.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let name = model
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(id);
+            let efforts = model["reasoning"]["efforts"]
+                .as_array()
+                .map(|efforts| {
+                    efforts
+                        .iter()
+                        .filter_map(|effort| effort.get("id").and_then(Value::as_str))
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            rows.push(ModelRow {
+                provider: provider.to_owned(),
+                id: id.to_owned(),
+                name: name.to_owned(),
+                efforts,
+            });
+        }
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session() -> Session {
+        Session {
+            id: "session-1".to_owned(),
+            ..Session::default()
+        }
+    }
+
+    #[test]
+    fn a_streamed_text_delta_becomes_a_text_delta_record() {
+        let mut state = session();
+        let records = chunk(
+            &mut state,
+            &json!({
+                "type": "chunk",
+                "chunk": { "type": "text-delta", "text": "Hel" },
+            }),
+        );
+        assert_eq!(
+            records,
+            vec![json!({
+                "type": "message_update",
+                "assistantMessageEvent": { "type": "text_delta", "delta": "Hel" },
+            })]
+        );
+        let thoughts = chunk(
+            &mut state,
+            &json!({
+                "type": "chunk",
+                "chunk": { "type": "reasoning-delta", "text": "thinking" },
+            }),
+        );
+        assert_eq!(thoughts[0]["assistantMessageEvent"]["type"], json!("thinking_delta"));
+    }
+
+    #[test]
+    fn a_committed_message_carries_its_blocks_in_the_transcripts_shape() {
+        let mut state = session();
+        let records = event(
+            &mut state,
+            &json!({
+                "type": "assistant/message",
+                "time": 1_700_000_000_000_i64,
+                "data": {
+                    "message": {
+                        "id": "a-1",
+                        "role": "assistant",
+                        "content": [
+                            { "type": "reasoning", "text": "plan" },
+                            { "type": "text", "text": "Listing them." },
+                            { "type": "tool-call", "id": "call-1", "name": "bash",
+                              "arguments": "{\"command\":\"ls\"}" },
+                        ],
+                    },
+                },
+            }),
+        );
+        let content = &records[0]["message"]["content"];
+        assert_eq!(content[0], json!({ "type": "thinking", "thinking": "plan" }));
+        assert_eq!(content[1], json!({ "type": "text", "text": "Listing them." }));
+        assert_eq!(
+            content[2],
+            json!({ "type": "toolCall", "id": "call-1", "name": "bash",
+                     "arguments": { "command": "ls" } })
+        );
+    }
+
+    #[test]
+    fn a_tool_call_and_its_result_are_one_lifecycle() {
+        let mut state = session();
+        let started = event(
+            &mut state,
+            &json!({
+                "type": "tool/call",
+                "data": { "callId": "c-1", "name": "bash", "arguments": "{\"command\":\"ls\"}" },
+            }),
+        );
+        assert_eq!(started[0]["type"], json!("tool_execution_start"));
+        assert_eq!(started[0]["args"], json!({ "command": "ls" }));
+
+        let ended = event(
+            &mut state,
+            &json!({
+                "type": "tool/result",
+                "data": { "message": { "toolCallId": "c-1", "isError": false,
+                                       "content": [{ "type": "text", "text": "a.txt" }] } },
+            }),
+        );
+        assert_eq!(ended[0]["type"], json!("tool_execution_end"));
+        assert_eq!(ended[0]["isError"], json!(false));
+    }
+
+    #[test]
+    fn a_turn_that_failed_is_closed_as_failed_not_completed() {
+        let mut state = session();
+        let records = event(
+            &mut state,
+            &json!({ "type": "turn/end", "data": { "reason": { "kind": "error" } } }),
+        );
+        assert_eq!(records[0]["type"], json!("agent_failed"));
+        assert!(!state.turn_open);
+    }
+
+    #[test]
+    fn a_permission_ask_becomes_a_dialog_and_keeps_the_hosts_id() {
+        let mut state = session();
+        let records = waterfall(
+            &mut state,
+            &json!({
+                "type": "waterfall",
+                "eventId": "evt-1",
+                "event": "approval/request",
+                "request": { "toolName": "bash", "reason": "writes outside the workspace" },
+                "agentId": "session-1",
+            }),
+        );
+        let dialog = &records[0];
+        assert_eq!(dialog["type"], json!("extension_ui_request"));
+        assert_eq!(dialog["method"], json!("select"));
+        assert_eq!(dialog["options"], json!([ALLOW_LABEL, DENY_LABEL]));
+        let id = dialog["id"].as_str().expect("a dialog id").to_owned();
+        assert_eq!(state.take_question(&id).as_deref(), Some("evt-1"));
+        assert_eq!(state.take_question(&id), None, "an answer is taken once");
+    }
+
+    #[test]
+    fn the_catalog_is_flattened_with_the_efforts_each_route_declares() {
+        let rows = catalog_models(&json!({
+            "groups": [{
+                "id": "magpie",
+                "name": "Magpie",
+                "models": [
+                    { "id": "a", "name": "A", "reasoning": { "efforts": [{ "id": "low" }, { "id": "high" }] } },
+                    { "id": "b" },
+                ],
+            }],
+        }));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].provider, "magpie");
+        assert_eq!(rows[0].efforts, vec!["low".to_owned(), "high".to_owned()]);
+        assert_eq!(rows[1].name, "b");
+    }
+
+    #[test]
+    fn the_rows_model_and_efforts_follow_the_projection() {
+        let mut state = session();
+        state.catalog = catalog_models(&json!({
+            "groups": [{ "id": "p", "models": [
+                { "id": "m", "name": "Model M", "reasoning": { "efforts": [{ "id": "low" }] } },
+            ]}],
+        }));
+        state.adopt_projections(
+            &json!({
+                "modelSelection": { "lastUsed": { "provider": "p", "model": "m", "reasoningEffort": "low" } },
+                "permissions": { "currentValue": "workspace-write" },
+            }),
+            &Value::Null,
+        );
+        assert_eq!(
+            state.model_value(),
+            json!({ "provider": "p", "id": "m", "name": "Model M" })
+        );
+        assert_eq!(state.effort.as_deref(), Some("low"));
+        assert_eq!(state.efforts(), vec!["low".to_owned()]);
+        assert_eq!(state.preset.as_deref(), Some("workspace-write"));
+    }
+}

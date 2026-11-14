@@ -1,0 +1,142 @@
+# Agents
+
+A thread runs one agent program. Which one is decided when the thread is created
+and never changes, because the two speak different transports and keep different
+session identities — there is no conversation to carry across.
+
+| Agent | Program | Transport | Session identity |
+|---|---|---|---|
+| Pi | `pi --mode rpc` | one JSON record per line over stdio, id-correlated | a session file |
+| DeepSeek Harness | `dsh web --host 127.0.0.1 --port 0` | its browser API: unary HTTP calls plus one multiplexed WebSocket | a session id |
+
+`AgentKind` in `crates/nexo-proto/src/entities.rs` is the wire and store word
+(`pi`, `dsh`); the thread row carries it, and a row written before the field existed
+reads as Pi because that was the only agent the older build could start.
+
+## The Harness host
+
+Unlike Pi, Harness is a resident server: `dsh web` serves many sessions and every
+session names its own working directory, so **one process serves every thread**.
+`crates/nexo-core/src/dshweb/host.rs` owns it:
+
+1. it prints `dsh web: http://127.0.0.1:PORT/?token=…` once it is listening;
+2. `GET /?token=…` trades that token for a `dsh-auth-*` cookie (`303`), which every
+   later request presents;
+3. `POST /api/<method>` takes one `client-request` envelope and answers
+   `server-response`, `ok` or `error`;
+4. `/api/remote.mux` carries every stream of every session as `item` frames tagged
+   with the `streamId` this client minted.
+
+The child is started with its stdin held open and never written to: when the daemon
+dies without cleanup, that end closes with the process and the host reads EOF as
+"no client left". Hosts are pooled by binary (`host::acquire`), so every pi… every
+harness thread shares one, and the last session to let go stops it.
+
+The two clients underneath are hand-written for the same reason the daemon's
+WebSocket server is: no runtime crate is pulled in. `crates/nexo-core/src/wsclient.rs`
+is the client half of the handshake, `crates/nexo-core/src/http.rs` is the HTTP/1.1
+client, and both share `crates/nexo-core/src/codec.rs` with the daemon's server.
+
+## One record vocabulary
+
+`crates/nexo-core/src/projection/` folds one dialect of records — `message_update`,
+`message_end`, `tool_execution_start`, `tool_execution_end`, `agent_start`,
+`agent_settled`, `agent_failed`, `extension_ui_request`, `process_exit`,
+`bridge_error`, plus the `response` records a command's answer travels in. Pi's own
+RPC speaks it directly. Harness does not, so
+`crates/nexo-core/src/dshweb/translate.rs` translates its journals:
+
+| Harness | The daemon's record |
+|---|---|
+| `turn/start` · `turn/end` (`completed` / `max-tokens` / other) | `agent_start` · `agent_settled` / `agent_failed` |
+| `assistant-stream` chunks (`text-delta`, `reasoning-delta`) | `message_update` with `text_delta` / `thinking_delta` |
+| `assistant/message` (durable, with text / reasoning / tool-call blocks) | `message_end` |
+| `tool/call` · `tool/result` | `tool_execution_start` · `tool_execution_end` |
+| `session/title` | a `get_state` answer carrying `sessionName` |
+| `waterfall` `approval/request` | `extension_ui_request` (a `select` dialog) |
+| host closed | `process_exit` |
+
+A committed `assistant/message` closes the row the deltas opened; its text is not
+re-sent as deltas, and a step that said nothing but called a tool still produces a
+row. The opening `snapshot`'s records are **dropped**: they are the host's copy of
+the conversation, and this daemon owns one — replaying them would duplicate every
+row of a resumed session.
+
+The seam for both agents is the `Transport` trait in
+`crates/nexo-core/src/runtime.rs`: epoch, liveness, ask, write, stop.
+
+## Work mode
+
+`ThreadShell.work_mode` — `supervised`, `autoAcceptEdits` or `fullAccess` — is the
+thread's, written by `threads.setWorkMode` and stored on its row.
+
+For Harness it is applied as the host's own **permission preset**, which bundles a
+sandbox mode with an approval policy:
+
+| App mode | Harness preset |
+|---|---|
+| `supervised` | `workspace-write` |
+| `fullAccess` | `danger-full-access` |
+| `autoAcceptEdits` | refused — no preset separates edits from commands |
+
+Switching is the `/permission <preset>` command; the current value comes back in the
+`permissions` projection. A harness thread starts `supervised`, a Pi thread starts
+`fullAccess` (what every thread ran with before the field existed). Pi never asks
+before a tool, so its mode is a preference nothing enforces.
+
+Harness also publishes the whole preset catalog
+(`permissionPresets/catalog`, which includes `read-only`). The picker does not read
+it yet: the app's three modes are defined on this side, and `read-only` has no
+counterpart among them.
+
+## What the Harness route does not have yet
+
+- **The queue.** Harness exposes `session/updateQueue` one item at a time (edit,
+  remove, steer), which is a different shape from Pi's clear-and-resend;
+  `pi.clearQueue` and `threads.replaceQueue` are refused until that lands.
+  Steering a running turn itself works: `pi.steer` is `session/prompt` with
+  `mode: "steer"`.
+- **Background jobs** (`job/list`, `job/follow`, `job/kill`) and the **usage
+  meters** (`tokenUsage`, `contextPressure`) are in the protocol this route already
+  speaks, and are not projected yet.
+- **Slash commands** (`commands/list`, `commands/execute`) are used for
+  `/permission` and nothing else; the composer's `/` picker is still empty for a
+  harness thread.
+- **The preset catalog** in the picker (above), and importing sessions the harness
+  already has (`session/list`, `session/fork`).
+- **The harness credential store.** `credentials/set` can write a provider key into
+  the host; the daemon does not use it, so a route with no credential fails the turn
+  with the harness's own message.
+
+## Verification
+
+The translation, the framing and the host's handshake are covered by unit tests
+beside the code, so the daemon's side runs without a harness, a network or a model.
+The real host is covered by `crates/nexo-core/tests/dshweb.rs`, which is `#[ignore]`d
+because it needs an installed Harness with a working profile:
+
+```sh
+cargo test -p nexo-core --test dshweb -- --ignored --nocapture
+```
+
+It opens a session, reads the profile's own catalog, runs a turn to its end, and
+switches the work mode to `full-access`. The same three things are checked through a
+scratch daemon of this build by `spike/dsh-end-to-end.test.tsx`:
+
+```sh
+cargo build -p nexo-daemon
+cp target/debug/nexo-daemon .nsh/rust/target/debug/nexo-daemon
+codesign -s - --force .nsh/rust/target/debug/nexo-daemon  # a copied binary is killed on launch
+NEXO_STATE_DIR=$(mktemp -d) nsh test spike/dsh-end-to-end.test.tsx
+```
+
+`spike/workmode-ui.test.tsx` drives the real app's work-mode control on a harness
+thread and reads the mode back from the row the daemon broadcasts.
+
+## Credentials
+
+`dsh web` resolves its model routes from its own profile: a route with no credential
+fails the turn, and the daemon reports that as `agent_failed` so the thread ends
+`failed` with the reason published rather than sitting in "working" forever. Export
+the key where the daemon starts (e.g. `DEEPSEEK_API_KEY`) or configure the profile's
+own route.

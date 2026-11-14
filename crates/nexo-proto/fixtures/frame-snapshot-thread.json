@@ -65,6 +65,7 @@
     "threads": {
       "items": [
         {
+          "agent": "pi",
           "archivedAtMs": null,
           "branch": "main",
           "createdAtMs": 1699999940000,
@@ -102,6 +103,7 @@
           "title": "List the files in this folder",
           "unsettledAtMs": null,
           "updatedAtMs": 1700000001200,
+          "workMode": "fullAccess",
           "worktreePath": null
         }
       ],

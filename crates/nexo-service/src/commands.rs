@@ -10,7 +10,7 @@ use crate::Service;
 use crate::error::ServiceError;
 use nexo_core::runtime::RuntimeHandle;
 use nexo_proto::DEFAULT_PROJECT_ID;
-use nexo_proto::entities::{DialogKind, PromptIntent, Queue};
+use nexo_proto::entities::{AgentKind, DialogKind, PromptIntent, Queue, WorkMode};
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::error::{Error, ErrorCode, Retry};
 use nexo_proto::methods::Method;
@@ -191,6 +191,7 @@ impl Service {
             Method::ThreadsUnsettle => self.threads_local(request, LocalChange::Unsettle),
             Method::ThreadsReplaceQueue => self.threads_replace_queue(request),
             Method::ThreadsPin => self.threads_local(request, LocalChange::Pin),
+            Method::ThreadsSetWorkMode => self.threads_set_work_mode(request),
             Method::ThreadsArchive => self.threads_local(request, LocalChange::Archive),
             Method::ThreadsUnarchive => self.threads_local(request, LocalChange::Unarchive),
             Method::ThreadsDelete => self.threads_delete(request),
@@ -574,6 +575,10 @@ impl Service {
             requested_project.unwrap_or(DEFAULT_PROJECT_ID).to_owned()
         };
 
+        // Which agent runs this thread is a creation-time decision: the two speak
+        // different transports and keep different session identities, so a thread
+        // cannot change its mind later without losing its conversation.
+        let agent = agent_field(&request.payload)?;
         let thread_id = format!("t{}", uuid::Uuid::new_v4());
         let at_ms = self.now();
         self.mutate(
@@ -583,7 +588,7 @@ impl Service {
             None,
             |projector| {
                 projector
-                    .open(&thread_id, &project_id, &title, at_ms)
+                    .open(&thread_id, &project_id, &title, agent, at_ms)
                     .map(|body| vec![body])
                     .ok_or_else(|| ServiceError::BadRequest("a thread needs a title".to_owned()))
             },
@@ -593,12 +598,23 @@ impl Service {
         // row exists before the runtime starts, so records arriving from Pi land
         // on a thread the projector already knows.
         if let Some(workspace) = workspace {
-            let resume = request
-                .payload
-                .get("sessionFile")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            self.open_runtime(&thread_id, &workspace, resume.as_deref())?;
+            // A stored Pi session is only a resume cursor for a Pi thread: the id
+            // means nothing to DeepSeek Harness, which keeps its own.
+            let resume = match agent {
+                AgentKind::Pi => request
+                    .payload
+                    .get("sessionFile")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                AgentKind::Dsh => None,
+            };
+            self.open_runtime(
+                &thread_id,
+                &workspace,
+                agent,
+                WorkMode::for_agent(agent),
+                resume.as_deref(),
+            )?;
         }
 
         // A thread created with a first prompt sends it only after the runtime is
@@ -617,6 +633,61 @@ impl Service {
             "threadId": thread_id,
             "thread": shell.map(serde_json::to_value).transpose().expect("a shell is JSON"),
         }))
+    }
+
+    /// `threads.setWorkMode`: how much this thread may do without asking.
+    ///
+    /// The process is told first and the row second. A row that says "supervised"
+    /// while the running agent still auto-approves would be a claim about work that
+    /// is not going to happen that way, and the row is what the UI draws.
+    ///
+    /// Two refusals, both about honesty rather than policy:
+    ///
+    /// * a mode this build does not know, because a mode nothing enforces must not
+    ///   be stored as if it were;
+    /// * `autoAcceptEdits` on an agent that cannot tell an edit from a command. Its
+    ///   permission requests name the call but not the kind, so the promise would be
+    ///   empty.
+    fn threads_set_work_mode(&self, request: &Request) -> Result<Value, ServiceError> {
+        let thread_id = thread_of(&request.payload)?;
+        let word = str_field(&request.payload, "workMode")?;
+        let mode = WorkMode::from_stored(&word).ok_or_else(|| {
+            ServiceError::BadRequest(format!("this daemon has no work mode called {word}"))
+        })?;
+        let shell = self
+            .store
+            .thread(&thread_id)?
+            .filter(|shell| !shell.is_deleted())
+            .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+        if shell.agent == AgentKind::Dsh && mode == WorkMode::AutoAcceptEdits {
+            return Err(ServiceError::BadRequest(
+                "DeepSeek Harness asks for approval per call without saying whether it is an \
+                 edit or a command, so edits cannot be accepted on their own; use supervised or \
+                 full access"
+                    .to_owned(),
+            ));
+        }
+
+        // An agent that cannot ask has nothing to be told. Pi ignores the value, so
+        // the runtime is only written to when there is a live process that acts on it.
+        if shell.agent == AgentKind::Dsh {
+            if let Some(handle) = self.live_runtime(&thread_id) {
+                self.ask_handle(
+                    &handle,
+                    json!({ "type": "set_work_mode", "mode": mode.as_str() }),
+                )?;
+            }
+        }
+
+        let at_ms = self.now();
+        self.mutate(
+            &thread_id,
+            at_ms,
+            Some(&request.command_id),
+            None,
+            |projector| Ok(projector.set_work_mode(&thread_id, mode, at_ms)),
+        )?;
+        Ok(json!({ "threadId": thread_id, "workMode": mode.as_str() }))
     }
 
     fn threads_rename(&self, request: &Request) -> Result<Value, ServiceError> {
@@ -791,7 +862,9 @@ impl Service {
         self.open_runtime(
             &thread_id,
             std::path::Path::new(&worktree_path),
-            shell.session_file.as_deref(),
+            shell.agent,
+            shell.work_mode,
+            crate::resume_of(&shell).as_deref(),
         )?;
 
         // The prompt that made the user want a separate checkout is sent last: a
@@ -957,7 +1030,9 @@ impl Service {
         self.open_runtime(
             &thread_id,
             std::path::Path::new(&path),
-            shell.session_file.as_deref(),
+            shell.agent,
+            shell.work_mode,
+            crate::resume_of(&shell).as_deref(),
         )?;
 
         Ok(json!({
@@ -1328,6 +1403,26 @@ fn prompt_of(payload: &Value) -> Result<String, ServiceError> {
         ));
     }
     Ok(text)
+}
+
+/// Which agent a request asks a new thread to run.
+///
+/// Absent means Pi: every client written before the field existed was creating Pi
+/// threads, and a client that leaves it out is asking for the same thing. A word
+/// this build does not know is refused rather than defaulted, because starting the
+/// wrong agent would write a transcript nobody can resume.
+fn agent_field(payload: &Value) -> Result<AgentKind, ServiceError> {
+    match payload.get("agent") {
+        None | Some(Value::Null) => Ok(AgentKind::Pi),
+        Some(value) => {
+            let word = value.as_str().ok_or_else(|| {
+                ServiceError::BadRequest("agent has to be a name, or null for pi".to_owned())
+            })?;
+            AgentKind::from_stored(word).ok_or_else(|| {
+                ServiceError::BadRequest(format!("this daemon has no agent called {word}"))
+            })
+        }
+    }
 }
 
 /// A string that may legitimately be empty, unlike [`str_field`]. Answering an

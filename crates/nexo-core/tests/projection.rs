@@ -9,7 +9,8 @@
 
 use nexo_core::projection::{MESSAGES_PER_THREAD, Projector, raw};
 use nexo_proto::entities::{
-    CallState, DialogKind, MessageContent, PromptIntent, RuntimeState, ThreadStatus,
+    AgentKind, CallState, ContentBlock, DialogKind, MessageContent, PromptIntent, RunStatus,
+    RuntimeState, ThreadStatus,
 };
 use nexo_proto::events::EventBody;
 use serde_json::{Value, json};
@@ -41,8 +42,8 @@ fn fold(projector: &mut Projector, clock: &mut Clock, record: Value) -> Vec<Even
 
 fn open_two(projector: &mut Projector) -> Clock {
     let clock = Clock(1_700_000_000_000i64);
-    projector.open(T1, "nexo-nsh", "List the files", clock.0);
-    projector.open(T2, "nexo-nsh", "Add the transport", clock.0);
+    projector.open(T1, "nexo-nsh", "List the files", AgentKind::Pi, clock.0);
+    projector.open(T2, "nexo-nsh", "Add the transport", AgentKind::Pi, clock.0);
     clock
 }
 
@@ -89,8 +90,8 @@ fn ids_are_minted_from_the_fold_not_from_the_clock() {
 
     let mut second = Projector::new();
     let mut clock = Clock(1_800_000_000_000i64);
-    second.open(T1, "nexo-nsh", "List the files", clock.0);
-    second.open(T2, "nexo-nsh", "Add the transport", clock.0);
+    second.open(T1, "nexo-nsh", "List the files", AgentKind::Pi, clock.0);
+    second.open(T2, "nexo-nsh", "Add the transport", AgentKind::Pi, clock.0);
     for record in &records {
         fold(&mut second, &mut clock, record.clone());
     }
@@ -295,6 +296,55 @@ fn writing_into_a_settled_thread_opens_it_again() {
     assert!(state.shell.unsettled_at_ms.is_some());
 }
 
+#[test]
+fn a_turn_the_agent_failed_closes_its_run_and_keeps_what_was_said() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"threadId": T1, "type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "message_update",
+            "assistantMessageEvent": {"type": "text_delta", "delta": "Looking into it."},
+        }),
+    );
+
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "agent_failed",
+            "error": "the model route has no credentials",
+        }),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    // Not "working" any more: the run is closed and says how.
+    assert_eq!(state.shell.status, ThreadStatus::Failed);
+    let run = state.shell.run.as_ref().expect("a run");
+    assert_eq!(run.status, RunStatus::Failed);
+    assert!(run.completed_at_ms.is_some());
+    // The text a client already showed stays, under its finished row.
+    assert!(
+        state.messages.iter().any(|message| message
+            .content
+            .blocks()
+            .is_some_and(|blocks| blocks
+                .iter()
+                .any(|block| matches!(block, ContentBlock::Text { text } if text == "Looking into it.")))),
+        "{:?}",
+        state.messages
+    );
+    // And the reason reaches the client as its own event, not only as status.
+    assert!(
+        events.iter().any(|event| matches!(event, EventBody::BridgeError { message } if message.contains("credentials"))),
+        "{events:?}"
+    );
+}
+
 /* ----------------------------------------------------------- lifecycle ---- */
 
 #[test]
@@ -431,8 +481,8 @@ fn an_idle_thread_settles_itself_and_a_recent_one_does_not() {
 fn auto_settle_skips_pinned_blocked_and_deliberately_reopened_threads() {
     let mut projector = Projector::new();
     let mut clock = open_two(&mut projector);
-    projector.open("t-3", "nexo-nsh", "Waiting on a person", clock.0);
-    projector.open("t-4", "nexo-nsh", "Brought back by hand", clock.0);
+    projector.open("t-3", "nexo-nsh", "Waiting on a person", AgentKind::Pi, clock.0);
+    projector.open("t-4", "nexo-nsh", "Brought back by hand", AgentKind::Pi, clock.0);
     for thread_id in [T1, T2, "t-3", "t-4"] {
         fold(&mut projector, &mut clock, json!({"threadId": thread_id, "type": "agent_start"}));
         fold(&mut projector, &mut clock, json!({"threadId": thread_id, "type": "agent_settled"}));
@@ -1093,7 +1143,7 @@ fn get_state_mirrors_the_session_and_the_model() {
     assert_eq!(projector.thread(T2).expect("thread").shell.title, "My own title");
 
     // A thread nobody named takes Pi's session name.
-    projector.open("t-new", "nexo-nsh", "New thread", clock.0);
+    projector.open("t-new", "nexo-nsh", "New thread", AgentKind::Pi, clock.0);
     fold(
         &mut projector,
         &mut clock,

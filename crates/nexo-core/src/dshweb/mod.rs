@@ -1,0 +1,649 @@
+//! DeepSeek Harness over its resident web host: one session on a shared
+//! [`host::Host`], translated into the records the daemon's fold already reads.
+//!
+//! Harness is not a stdio agent. Its client surface is the browser's own: unary
+//! calls over HTTP, and one multiplexed socket that carries every stream of every
+//! session. That shape is why this module looks the way it does:
+//!
+//! * **The host is shared, the session is not.** One `dsh web` process serves
+//!   every thread; a thread is a session id inside it (see [`host`]).
+//! * **A turn is a journal, not a reply.** `session/follow` streams durable
+//!   events (the user's message, each model step, tool calls and results, the
+//!   turn's end) plus process-local `assistant-stream` frames that carry the
+//!   token deltas. Both are translated here into the record vocabulary the fold
+//!   knows, which is what keeps the projection, the store and the protocol
+//!   unchanged by a second agent.
+//! * **The durable message wins.** A streamed step also commits an
+//!   `assistant/message`; the text was already sent, so the committed copy only
+//!   closes the row — including a step that said nothing and only called a tool.
+//! * **A decision is the client's.** When Harness wants to run something its
+//!   sandbox does not cover, it asks the client (a `waterfall` on the host-wide
+//!   events stream) and waits. The daemon turns that into its dialog and answers
+//!   with `$events/result`.
+//! * **Work modes are the host's presets.** `workspace-write` and
+//!   `danger-full-access` bundle the sandbox and the approval policy; switching is
+//!   the `/permission` command, and the current value is the `permissions`
+//!   projection. `read-only` is offered by the host but has no equivalent in this
+//!   app's three modes, so it is not one of them.
+
+pub mod host;
+mod translate;
+
+pub use translate::ALLOW_LABEL;
+
+use crate::bridge::{Record, MAX_BUFFERED_RECORDS};
+use crate::runtime::Transport;
+use host::{Host, HostConfig, Sink};
+use nexo_proto::entities::WorkMode;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use translate::Session;
+
+/// How long the record that ends a session waits for a slot in a full queue.
+const FINAL_DELIVERY_WAIT: Duration = Duration::from_secs(5);
+
+/// One session of one host, as the daemon's transport.
+pub struct DshSession {
+    host: Arc<Host>,
+    /// The generation stamped on this session's records. The daemon compares it
+    /// against the live runtime's, so it has to be the same string the sink mints.
+    epoch: String,
+    state: Arc<Mutex<Session>>,
+    records: Sink,
+    /// The same records, wrapped in this session's translation. Host-wide frames
+    /// (a projection, a decision) arrive on their own streams and take this road.
+    host_frames: Sink,
+    cwd: PathBuf,
+    /// The `session/follow` stream this session is reading, so a reopened
+    /// session stops the old generation.
+    follow: Mutex<Option<String>>,
+    closed: AtomicBool,
+}
+
+impl DshSession {
+    /// Boots or joins a host, opens this thread's session there, and starts
+    /// reading its journal.
+    pub fn start(
+        config: &HostConfig,
+        generation: u64,
+        cwd: &Path,
+        resume: Option<&str>,
+        work_mode: WorkMode,
+    ) -> Result<(DshSession, Receiver<Record>), String> {
+        let host = host::acquire(config)?;
+        let (sink, records, epoch) = record_sink(generation);
+        let state = Arc::new(Mutex::new(Session::default()));
+        let host_frames: Sink = {
+            let state = Arc::clone(&state);
+            let sink = Arc::clone(&sink);
+            Arc::new(move |frame| translate::route(&state, &sink, frame))
+        };
+        let session = DshSession {
+            host: Arc::clone(&host),
+            epoch: epoch.clone(),
+            state: Arc::clone(&state),
+            records: Arc::clone(&sink),
+            host_frames: Arc::clone(&host_frames),
+            cwd: cwd.to_path_buf(),
+            follow: Mutex::new(None),
+            closed: AtomicBool::new(false),
+        };
+
+        let session_id = match resume.filter(|id| !id.is_empty()) {
+            Some(stored) => session.open(stored)?,
+            None => session.create()?,
+        };
+        // The host-wide frames this session cares about (`waterfall` decisions
+        // and `projection` changes) name it, and the host routes them here.
+        host.attach_session(&session_id, Arc::clone(&host_frames));
+        session.follow()?;
+        session.refresh()?;
+        session.apply_work_mode(work_mode)?;
+        session.emit_state();
+        Ok((session, records))
+    }
+
+    /// Opens the stored session, adopting it by id. Harness keeps the
+    /// conversation; the daemon keeps the transcript it shows.
+    fn open(&self, session_id: &str) -> Result<String, String> {
+        let answer = self.host.rpc(
+            "session/create",
+            json!({
+                "request": {
+                    "cwd": self.cwd.to_string_lossy(),
+                    "sessionId": session_id,
+                },
+            }),
+        )?;
+        let id = answer["sessionId"]
+            .as_str()
+            .unwrap_or(session_id)
+            .to_owned();
+        self.state.lock().expect("session state").id = id.clone();
+        Ok(id)
+    }
+
+    fn create(&self) -> Result<String, String> {
+        let answer = self.host.rpc(
+            "session/create",
+            json!({ "request": { "cwd": self.cwd.to_string_lossy() } }),
+        )?;
+        let id = answer["sessionId"]
+            .as_str()
+            .ok_or_else(|| format!("{} opened no session", host::DISPLAY_NAME))?
+            .to_owned();
+        self.state.lock().expect("session state").id = id.clone();
+        Ok(id)
+    }
+
+    /// Reads this session's journal, with the process-local assistant stream the
+    /// token deltas travel on.
+    fn follow(&self) -> Result<(), String> {
+        let session_id = self.state.lock().expect("session state").id.clone();
+        if let Some(previous) = self.follow.lock().expect("follow lock").take() {
+            self.host.close_stream(&previous);
+        }
+        let sink = Arc::clone(&self.records);
+        let state = Arc::clone(&self.state);
+        let stream = self.host.open_stream(
+            "session/follow",
+            json!({
+                "request": {
+                    "address": { "kind": "session", "sessionId": session_id },
+                    // Without this the socket carries the durable journal only:
+                    // the text would arrive once, when the step is over.
+                    "assistantStream": true,
+                },
+            }),
+            Arc::new(move |frame| translate::route(&state, &sink, frame)),
+        )?;
+        *self.follow.lock().expect("follow lock") = Some(stream);
+        Ok(())
+    }
+
+    /// Reads the session's model, its efforts and its permission preset from the
+    /// host's own projections, and its catalog from the host's own catalog.
+    fn refresh(&self) -> Result<(), String> {
+        let session_id = self.state.lock().expect("session state").id.clone();
+        let projections = self.host.rpc(
+            "session/projections",
+            json!({ "request": { "sessionId": session_id } }),
+        )?;
+        let values = &projections["values"];
+        let catalog = self.host.rpc("session/modelCatalog", json!({}))?;
+        self.state
+            .lock()
+            .expect("session state")
+            .adopt_projections(values, &catalog);
+        Ok(())
+    }
+
+    /// Applies the app's work mode as the host preset it stands for.
+    fn apply_work_mode(&self, mode: WorkMode) -> Result<(), String> {
+        let preset = preset_of(mode)?;
+        let current = self
+            .state
+            .lock()
+            .expect("session state")
+            .preset
+            .clone();
+        if current.as_deref() == Some(preset) {
+            return Ok(());
+        }
+        let session_id = self.state.lock().expect("session state").id.clone();
+        self.host.rpc(
+            "commands/execute",
+            json!({
+                "agentId": session_id,
+                "line": format!("/permission {preset}"),
+                "submittedAttachments": [],
+            }),
+        )?;
+        self.state.lock().expect("session state").preset = Some(preset.to_owned());
+        Ok(())
+    }
+
+    /// The state the fold needs about this session: which one it is, what it runs
+    /// with, and what it may do without asking.
+    fn state_value(&self) -> Value {
+        let state = self.state.lock().expect("session state");
+        json!({
+            "sessionId": state.id,
+            "sessionFile": Value::Null,
+            "model": state.model_value(),
+            "thinkingLevel": state.effort,
+        })
+    }
+
+    fn emit_state(&self) {
+        self.emit(json!({
+            "type": "response",
+            "command": "get_state",
+            "success": true,
+            "data": self.state_value(),
+        }));
+    }
+
+    fn emit(&self, record: Value) {
+        self.records(record);
+    }
+
+    /// One record into the fold's queue. The sink owns the queue and the
+    /// sequence; this is the one place a session writes to it.
+    fn records(&self, record: Value) {
+        (self.records)(record);
+    }
+
+    fn command(&self, record: &Value) -> Result<Value, String> {
+        let command = record.get("type").and_then(Value::as_str).unwrap_or("");
+        let answer = match command {
+            "prompt" => self.prompt(prompt_text(record), "queue"),
+            "steer" => self.prompt(prompt_text(record), "steer"),
+            "follow_up" => self.prompt(prompt_text(record), "queue"),
+            "abort" => self.abort(),
+            "get_state" => Ok(self.state_value_answer()),
+            "set_model" => self.set_model(
+                record.get("provider").and_then(Value::as_str).unwrap_or(""),
+                record.get("modelId").and_then(Value::as_str).unwrap_or(""),
+                None,
+            ),
+            "set_thinking_level" => self.set_effort(
+                record.get("level").and_then(Value::as_str).unwrap_or(""),
+            ),
+            "get_available_models" => Ok(json!({
+                "success": true,
+                "data": { "models": self.state.lock().expect("session state").models() },
+            })),
+            "get_available_thinking_levels" => Ok(json!({
+                "success": true,
+                "data": { "levels": self.state.lock().expect("session state").efforts() },
+            })),
+            "set_work_mode" => self.set_work_mode(
+                record.get("mode").and_then(Value::as_str).unwrap_or(""),
+            ),
+            "new_session" => self.new_session(),
+            "switch_session" => self.switch_session(
+                record.get("sessionPath").and_then(Value::as_str).unwrap_or(""),
+            ),
+            "set_session_name" => self.rename(
+                record.get("name").and_then(Value::as_str).unwrap_or(""),
+            ),
+            "extension_ui_response" => self.answer(record),
+            // The queue is the next slice: Harness exposes it as
+            // `session/updateQueue` one item at a time, which is a different
+            // shape from Pi's clear-and-resend and needs its own projection work.
+            "clear_queue" => Ok(json!({
+                "success": false,
+                "error": format!(
+                    "{} has no clear-queue call for this build; wait for the turn to finish",
+                    host::DISPLAY_NAME
+                ),
+            })),
+            "get_messages" => Ok(json!({
+                "success": false,
+                "error": format!(
+                    "{} does not replay a session's transcript; this daemon's store is the transcript",
+                    host::DISPLAY_NAME
+                ),
+            })),
+            other => Ok(json!({
+                "success": false,
+                "error": format!("{} has no answer for `{other}`", host::DISPLAY_NAME),
+            })),
+        }?;
+        if matches!(
+            command,
+            "prompt" | "steer" | "follow_up" | "abort" | "get_state" | "set_model"
+        ) {
+            self.emit_response(command, &answer);
+        }
+        Ok(answer)
+    }
+
+    fn emit_response(&self, command: &str, answer: &Value) {
+        let mut record = answer.clone();
+        if let Value::Object(ref mut object) = record {
+            object.insert("type".to_owned(), json!("response"));
+            object.insert("command".to_owned(), json!(command));
+        }
+        self.emit(record);
+    }
+
+    fn state_value_answer(&self) -> Value {
+        json!({ "success": true, "data": self.state_value() })
+    }
+
+    /// One prompt into the session's inbox: `queue` for the next turn, `steer`
+    /// for the running one. Harness takes the prompt at once and runs it in its
+    /// own time, which is the same contract Pi's `prompt` has.
+    fn prompt(&self, text: &str, mode: &str) -> Result<Value, String> {
+        if text.trim().is_empty() {
+            return Ok(json!({ "success": false, "error": "there is nothing to send" }));
+        }
+        let session_id = self.state.lock().expect("session state").id.clone();
+        let request_id = self.state.lock().expect("session state").next_prompt();
+        self.host.rpc(
+            "session/prompt",
+            json!({
+                "request": {
+                    "requestId": request_id,
+                    "sessionId": session_id,
+                    "mode": mode,
+                    "content": [{ "type": "text", "text": text }],
+                },
+            }),
+        )?;
+        // The user's own words: the daemon recorded the row already, so this echo
+        // only releases the prompt it is waiting for. Pi sends the same record.
+        self.emit(json!({
+            "type": "message_end",
+            "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+        }));
+        Ok(json!({ "success": true, "data": { "disposition": "started" } }))
+    }
+
+    /// Stops the running turn. Harness reports the end through the journal, so
+    /// this only asks; the fold learns how it ended from `turn/end`.
+    fn abort(&self) -> Result<Value, String> {
+        let session_id = self.state.lock().expect("session state").id.clone();
+        let running = self.state.lock().expect("session state").turn_open;
+        self.host.rpc(
+            "session/cancel",
+            json!({ "request": { "sessionId": session_id } }),
+        )?;
+        Ok(json!({ "success": true, "aborted": running }))
+    }
+
+    fn set_model(
+        &self,
+        provider: &str,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Result<Value, String> {
+        if provider.is_empty() || model.is_empty() {
+            return Ok(json!({
+                "success": false,
+                "error": "that model carries no provider and id to send",
+            }));
+        }
+        let session_id = self.state.lock().expect("session state").id.clone();
+        let effort = effort
+            .map(str::to_owned)
+            .or_else(|| self.state.lock().expect("session state").effort.clone());
+        let mut selection = json!({ "sessionId": session_id, "provider": provider, "model": model });
+        if let Some(effort) = &effort {
+            selection["reasoningEffort"] = json!(effort);
+        }
+        let answer = self
+            .host
+            .rpc("session/selectModel", json!({ "request": selection }))?;
+        let selected = &answer["selected"];
+        let mut state = self.state.lock().expect("session state");
+        state.adopt_selection(selected);
+        Ok(json!({
+            "success": true,
+            "data": { "model": state.model_value() },
+        }))
+    }
+
+    /// Sets the reasoning effort of the current route. The effort belongs to the
+    /// model, so the host is asked to select the same model with a new effort
+    /// rather than told about an effort on its own.
+    fn set_effort(&self, level: &str) -> Result<Value, String> {
+        let (provider, model) = {
+            let state = self.state.lock().expect("session state");
+            match &state.model {
+                Some(model) => (model.provider.clone(), model.id.clone()),
+                None => {
+                    return Ok(json!({
+                        "success": false,
+                        "error": format!("{} has not named this session's model yet", host::DISPLAY_NAME),
+                    }));
+                }
+            }
+        };
+        if level.is_empty() {
+            return Ok(json!({
+                "success": false,
+                "error": "the request names no thinking level",
+            }));
+        }
+        self.set_model(&provider, &model, Some(level))
+    }
+
+    fn set_work_mode(&self, mode: &str) -> Result<Value, String> {
+        let Some(mode) = WorkMode::from_stored(mode) else {
+            return Ok(json!({
+                "success": false,
+                "error": format!("{} has no work mode called {mode}", host::DISPLAY_NAME),
+            }));
+        };
+        match preset_of(mode) {
+            Ok(_) => {}
+            Err(error) => return Ok(json!({ "success": false, "error": error })),
+        }
+        self.apply_work_mode(mode)?;
+        Ok(json!({ "success": true }))
+    }
+
+    fn new_session(&self) -> Result<Value, String> {
+        let id = self.create()?;
+        self.rebind(&id)?;
+        Ok(json!({ "success": true, "data": { "sessionId": id } }))
+    }
+
+    fn switch_session(&self, session_id: &str) -> Result<Value, String> {
+        if session_id.is_empty() {
+            return Ok(json!({
+                "success": false,
+                "error": "the request names no session to switch to",
+            }));
+        }
+        let id = self.open(session_id)?;
+        self.rebind(&id)?;
+        Ok(json!({ "success": true, "data": self.state_value() }))
+    }
+
+    /// Points every registration at a session that replaced this one: the old
+    /// follow stream and the old host routing are for a conversation that is no
+    /// longer on screen.
+    fn rebind(&self, session_id: &str) -> Result<(), String> {
+        let previous = self.state.lock().expect("session state").id.clone();
+        if previous != session_id {
+            self.host.detach_session(&previous);
+        }
+        self.host
+            .attach_session(session_id, Arc::clone(&self.host_frames));
+        self.follow()?;
+        self.refresh()?;
+        self.emit_state();
+        Ok(())
+    }
+
+    fn rename(&self, name: &str) -> Result<Value, String> {
+        if name.trim().is_empty() {
+            return Ok(json!({ "success": false, "error": "a session needs a name" }));
+        }
+        let session_id = self.state.lock().expect("session state").id.clone();
+        self.host.rpc(
+            "session/rename",
+            json!({ "request": { "sessionId": session_id, "title": name } }),
+        )?;
+        Ok(json!({ "success": true }))
+    }
+
+    /// Answers the decision the host is blocked on.
+    fn answer(&self, record: &Value) -> Result<Value, String> {
+        let dialog_id = record.get("id").and_then(Value::as_str).unwrap_or_default();
+        let cancelled = record
+            .get("cancelled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let value = record.get("value").and_then(Value::as_str);
+        let allowed = !cancelled
+            && value.is_some_and(|label| label.eq_ignore_ascii_case(translate::ALLOW_LABEL));
+        let event_id = {
+            let mut state = self.state.lock().expect("session state");
+            state.take_question(dialog_id)
+        };
+        let Some(event_id) = event_id else {
+            return Ok(json!({
+                "success": false,
+                "error": "that question has already been answered or replaced",
+            }));
+        };
+        self.host.answer(
+            &event_id,
+            json!({
+                "kind": "result",
+                "value": if allowed { "allowed-once" } else { "rejected" },
+            }),
+        )?;
+        Ok(json!({ "success": true }))
+    }
+}
+
+impl Transport for DshSession {
+    fn epoch(&self) -> &str {
+        &self.epoch
+    }
+
+    fn is_alive(&self) -> bool {
+        !self.closed.load(Ordering::SeqCst) && self.host.closed_reason().is_none()
+    }
+
+    fn stderr_tail(&self) -> String {
+        self.host.stderr_tail()
+    }
+
+    fn request(&self, record: Value, _timeout: Duration) -> Result<Value, crate::bridge::BridgeError> {
+        // The command is translated, not forwarded: Harness has no request/reply
+        // per turn, and the answer here is this module's.
+        self.command(&record)
+            .map_err(crate::bridge::BridgeError::Gone)
+    }
+
+    fn write(&self, record: Value) -> Result<(), crate::bridge::BridgeError> {
+        match record.get("type").and_then(Value::as_str) {
+            Some("extension_ui_response") => self
+                .command(&record)
+                .map(|_| ())
+                .map_err(crate::bridge::BridgeError::Gone),
+            _ => Ok(()),
+        }
+    }
+
+    fn close(&self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(stream) = self.follow.lock().expect("follow lock").take() {
+            self.host.close_stream(&stream);
+        }
+        let session_id = self.state.lock().expect("session state").id.clone();
+        if !session_id.is_empty() {
+            self.host.detach_session(&session_id);
+        }
+        // The runtime row is told the process is gone. The host itself stays up:
+        // it serves every other thread, and stopping it here would take them down
+        // with this one.
+        self.emit(json!({
+            "type": "process_exit",
+            "epoch": "",
+            "reason": "the daemon retired this thread's session",
+            "stopped": true,
+        }));
+    }
+
+    fn join(&self) {}
+}
+
+/* ------------------------------------------------------------------ plumbing ---- */
+
+/// The app's three modes against the host's presets. Harness bundles a sandbox
+/// mode with an approval policy under one name, and two of those bundles answer
+/// the question this app asks: ask first, or do not ask.
+fn preset_of(mode: WorkMode) -> Result<&'static str, String> {
+    match mode {
+        WorkMode::Supervised => Ok("workspace-write"),
+        WorkMode::FullAccess => Ok("danger-full-access"),
+        WorkMode::AutoAcceptEdits => Err(format!(
+            "{} bundles the sandbox with the approval policy, so accepting edits alone is not \
+             one of its presets; use supervised or full access",
+            host::DISPLAY_NAME
+        )),
+    }
+}
+
+fn prompt_text(record: &Value) -> &str {
+    record.get("message").and_then(Value::as_str).unwrap_or("")
+}
+
+/// The bounded queue and sequence a session's records travel on, shaped like the
+/// stdio bridge's so the fold sees one kind of stream.
+fn record_sink(generation: u64) -> (Sink, Receiver<Record>, String) {
+    let (sender, receiver) = sync_channel(MAX_BUFFERED_RECORDS);
+    let epoch = format!("dsh-{generation}");
+    let epoch_value = epoch.clone();
+    let sequence = Arc::new(AtomicU64::new(0));
+    let sink: Sink = Arc::new(move |record: Value| {
+        let record = Record {
+            epoch: epoch.clone(),
+            epoch_seq: sequence.fetch_add(1, Ordering::SeqCst) + 1,
+            value: record,
+        };
+        match sender.try_send(record) {
+            Ok(()) => {}
+            // The fold stopped reading. Saying so once, on the stream, is what
+            // turns a stalled consumer into a visible gap instead of a session
+            // that quietly stopped recording.
+            Err(TrySendError::Full(record)) => {
+                let final_record = Record {
+                    epoch: record.epoch.clone(),
+                    epoch_seq: record.epoch_seq + 1,
+                    value: json!({
+                        "type": "bridge_error",
+                        "error": "the daemon's fold is not keeping up with this session",
+                    }),
+                };
+                let deadline = std::time::Instant::now() + FINAL_DELIVERY_WAIT;
+                let mut pending = final_record;
+                loop {
+                    match sender.try_send(pending) {
+                        Ok(()) => break,
+                        Err(TrySendError::Full(given)) => {
+                            pending = given;
+                            if std::time::Instant::now() >= deadline {
+                                eprintln!(
+                                    "nexo-dsh: the fold never took this session's overflow notice"
+                                );
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(TrySendError::Disconnected(_)) => return,
+                    }
+                }
+            }
+            Err(TrySendError::Disconnected(_)) => {}
+        }
+    });
+    (sink, receiver, epoch_value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_apps_modes_map_to_the_hosts_presets() {
+        assert_eq!(preset_of(WorkMode::Supervised).unwrap(), "workspace-write");
+        assert_eq!(preset_of(WorkMode::FullAccess).unwrap(), "danger-full-access");
+        let error = preset_of(WorkMode::AutoAcceptEdits).expect_err("not a preset");
+        assert!(error.contains("supervised"), "{error}");
+    }
+}

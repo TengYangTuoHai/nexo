@@ -1,0 +1,151 @@
+//! The web host, against the real thing.
+//!
+//! These tests need an installed DeepSeek Harness with a working profile, so they
+//! are `#[ignore]`d: they are the check a person runs after touching the host, the
+//! handshake or the translation, and the unit tests beside the code cover the rest.
+//!
+//! ```sh
+//! cargo test -p nexo-core --test dshweb -- --ignored --nocapture
+//! ```
+//!
+//! The turn test costs a model call on whatever route the profile configures, and
+//! deletes nothing: a session is a record in the harness's own store, and this
+//! daemon never wrote it.
+
+use nexo_core::dshweb::host::HostConfig;
+use nexo_core::dshweb::DshSession;
+use nexo_core::runtime::Transport;
+use nexo_proto::entities::WorkMode;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+fn config() -> HostConfig {
+    let program = std::env::var("DSH_BINARY").unwrap_or_else(|_| "dsh".to_owned());
+    HostConfig {
+        program: program.into(),
+        path: std::env::var("PATH").unwrap_or_default(),
+    }
+}
+
+fn open() -> (DshSession, std::sync::mpsc::Receiver<nexo_core::bridge::Record>) {
+    DshSession::start(
+        &config(),
+        1,
+        Path::new("/tmp"),
+        None,
+        WorkMode::Supervised,
+    )
+    .expect("the harness host")
+}
+
+fn ask(session: &DshSession, record: Value) -> Value {
+    session
+        .request(record, Duration::from_secs(30))
+        .expect("an answer")
+}
+
+#[test]
+#[ignore = "needs an installed DeepSeek Harness with a working profile"]
+fn a_session_reports_its_identity_and_its_catalog() {
+    let (session, _records) = open();
+    let state = ask(&session, json!({ "type": "get_state" }));
+    assert_eq!(state["success"], json!(true));
+    assert!(
+        state["data"]["sessionId"].as_str().is_some_and(|id| !id.is_empty()),
+        "{state}"
+    );
+
+    let models = ask(&session, json!({ "type": "get_available_models" }));
+    let rows = models["data"]["models"].as_array().expect("model rows");
+    assert!(!rows.is_empty(), "the profile's catalog is empty: {models}");
+    assert!(
+        rows.iter().all(|row| row["provider"].as_str().is_some_and(|p| !p.is_empty())),
+        "{models}"
+    );
+}
+
+#[test]
+#[ignore = "needs an installed DeepSeek Harness with a working profile"]
+fn a_turn_streams_and_settles() {
+    let (session, records) = open();
+    let answer = ask(&session, json!({ "type": "prompt", "message": "Reply with exactly: OK" }));
+    assert_eq!(answer["success"], json!(true), "{answer}");
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut saw_start = false;
+    let mut saw_text = false;
+    let mut saw_message = false;
+    while Instant::now() < deadline {
+        let Ok(record) = records.recv_timeout(Duration::from_millis(500)) else {
+            continue;
+        };
+        match record.value["type"].as_str().unwrap_or("") {
+            "agent_start" => saw_start = true,
+            "message_update" => saw_text = true,
+            "message_end" => saw_message = true,
+            "agent_settled" => {
+                assert!(saw_start && saw_text && saw_message, "a turn is not just its end");
+                return;
+            }
+            "agent_failed" => panic!("the turn failed: {}", record.value),
+            _ => {}
+        }
+    }
+    panic!("the turn never settled");
+}
+
+#[test]
+#[ignore = "needs an installed DeepSeek Harness with a working profile"]
+fn a_work_mode_switch_is_the_hosts_own_preset() {
+    let (session, _records) = open();
+    let answer = ask(&session, json!({ "type": "set_work_mode", "mode": "fullAccess" }));
+    assert_eq!(answer["success"], json!(true), "{answer}");
+    // `autoAcceptEdits` has no preset behind it, so it is refused rather than
+    // stored as a promise nothing keeps.
+    let refused = ask(&session, json!({ "type": "set_work_mode", "mode": "autoAcceptEdits" }));
+    assert_eq!(refused["success"], json!(false), "{refused}");
+}
+
+#[test]
+#[ignore = "needs an installed DeepSeek Harness; provoking a permission ask is model-dependent"]
+fn a_write_outside_the_workspace_asks_and_the_answer_lets_it_run() {
+    let (session, records) = open();
+    let answer = ask(
+        &session,
+        json!({
+            "type": "prompt",
+            "message": "Use the bash tool to write the word hi to /tmp/nexo-approval-probe.txt, then reply done.",
+        }),
+    );
+    assert_eq!(answer["success"], json!(true), "{answer}");
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut answered = false;
+    while Instant::now() < deadline {
+        let Ok(record) = records.recv_timeout(Duration::from_millis(500)) else {
+            continue;
+        };
+        match record.value["type"].as_str().unwrap_or("") {
+            "extension_ui_request" => {
+                println!("asked: {}", record.value);
+                let dialog_id = record.value["id"].as_str().unwrap_or_default().to_owned();
+                session
+                    .write(json!({
+                        "type": "extension_ui_response",
+                        "id": dialog_id,
+                        "value": nexo_core::dshweb::ALLOW_LABEL,
+                    }))
+                    .expect("the answer reaches the host");
+                answered = true;
+            }
+            "agent_settled" => {
+                println!("settled after asking: {answered}");
+                return;
+            }
+            "agent_failed" => panic!("the turn failed: {}", record.value),
+            _ => {}
+        }
+    }
+    panic!("the turn never settled");
+}

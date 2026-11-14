@@ -30,11 +30,17 @@ pub fn now_ms() -> f64 {
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bootstrap;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod codec;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod bridge;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod dshweb;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod env;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod events;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod http;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pi;
 #[cfg(not(target_arch = "wasm32"))]
@@ -44,5 +50,7 @@ pub mod runtime;
 pub mod testkit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod projection;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod wsclient;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod workspace;

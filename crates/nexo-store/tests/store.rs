@@ -7,9 +7,10 @@
 //! reset the file; and paging walks the indexes rather than sorting the table.
 
 use nexo_proto::entities::{
-    Call, CallState, Dialog, DialogKind, IdCounters, LatestMessage, Message, MessageContent,
-    MessageRole, Model, PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState,
-    SetupPhase, SetupStage, SetupStageStatus, ThreadShell, ThreadStatus, WorktreeSetup,
+    AgentKind, Call, CallState, Dialog, DialogKind, IdCounters, LatestMessage, Message,
+    MessageContent, MessageRole, Model, PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime,
+    RuntimeState, SetupPhase, SetupStage, SetupStageStatus, ThreadShell, ThreadStatus, WorkMode,
+    WorktreeSetup,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::pages::PageRequest;
@@ -68,6 +69,8 @@ fn shell(at_ms: i64) -> ThreadShell {
     ThreadShell {
         id: THREAD.to_owned(),
         project_id: PROJECT.to_owned(),
+        agent: AgentKind::Pi,
+        work_mode: WorkMode::FullAccess,
         title: "List the files".to_owned(),
         branch: None,
         worktree_path: None,
@@ -452,6 +455,31 @@ fn a_deleted_thread_leaves_every_listing_and_keeps_its_own_log() {
         )),
         "a window catching up was never told the row is gone: {:?}",
         replay.events.iter().map(|event| &event.body).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_thread_remembers_which_agent_it_runs() {
+    // The agent decides which program a restart starts and which session it
+    // resumes, so it has to survive the store rather than a process.
+    let dir = TempDir::new("agent-kind");
+    let store = dir.open();
+    open_thread(&store, START);
+
+    let mut dsh = shell(START);
+    dsh.agent = AgentKind::Dsh;
+    store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![EventBody::ThreadUpsert {
+                thread: Box::new(dsh),
+            }],
+        ))
+        .expect("append");
+    assert_eq!(
+        store.thread(THREAD).expect("read").expect("a thread").agent,
+        AgentKind::Dsh
     );
 }
 

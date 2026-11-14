@@ -49,6 +49,10 @@ pub enum Method {
     /// names it stays readable; see [`crate::entities::ThreadShell::deleted_at_ms`].
     ThreadsDelete,
     ThreadsPin,
+    /// Sets how much this thread's agent may do without asking a person. The
+    /// daemon enforces it where the agent asks; an agent that cannot ask ignores
+    /// it, which is why the value is the row's and not a window's.
+    ThreadsSetWorkMode,
     ThreadsMessages,
     /// Names the checkout a project is, so the daemon can start a thread's Pi
     /// process there. A thread row says which project it belongs to and which
@@ -81,7 +85,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 44] = [
+pub const METHODS: [Method; 45] = [
     Method::CommandsGet,
     Method::PiSend,
     Method::PiSteer,
@@ -109,6 +113,7 @@ pub const METHODS: [Method; 44] = [
     Method::ThreadsUnarchive,
     Method::ThreadsDelete,
     Method::ThreadsPin,
+    Method::ThreadsSetWorkMode,
     Method::ThreadsMessages,
     Method::ProjectsRegister,
     Method::ProjectsList,
@@ -159,6 +164,7 @@ impl Method {
             Method::ThreadsUnarchive => "threads.unarchive",
             Method::ThreadsDelete => "threads.delete",
             Method::ThreadsPin => "threads.pin",
+            Method::ThreadsSetWorkMode => "threads.setWorkMode",
             Method::ThreadsMessages => "threads.messages",
             Method::ProjectsRegister => "projects.register",
             Method::ProjectsList => "projects.list",

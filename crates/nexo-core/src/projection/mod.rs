@@ -25,9 +25,9 @@ pub mod raw;
 
 use nexo_proto::AUTO_SETTLE_AFTER_DAYS;
 use nexo_proto::entities::{
-    Call, CallState, ContentBlock, Dialog, DialogKind, IdCounters, LatestMessage, Message,
-    MessageContent, MessageRole, Model, PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime,
-    RuntimeState, ThreadShell, ThreadStatus,
+    AgentKind, Call, CallState, ContentBlock, Dialog, DialogKind, IdCounters, LatestMessage,
+    Message, MessageContent, MessageRole, Model, PromptIntent, Queue, QueuedPrompt, Run, RunStatus,
+    Runtime, RuntimeState, ThreadShell, ThreadStatus, WorkMode,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::seq::Seq;
@@ -111,12 +111,21 @@ pub struct ThreadState {
 }
 
 impl ThreadState {
-    fn new(id: &str, project: &str, title: &str, at_ms: i64) -> Self {
+    fn new(
+        id: &str,
+        project: &str,
+        title: &str,
+        agent: AgentKind,
+        work_mode: WorkMode,
+        at_ms: i64,
+    ) -> Self {
         ThreadState {
             shell: ThreadShell {
                 id: id.to_owned(),
                 project_id: project.to_owned(),
                 title: title.to_owned(),
+                agent,
+                work_mode,
                 branch: None,
                 worktree_path: None,
                 session_file: None,
@@ -208,12 +217,17 @@ impl Projector {
         thread_id: &str,
         project: &str,
         title: &str,
+        agent: AgentKind,
         at_ms: i64,
     ) -> Option<EventBody> {
         if self.threads.contains_key(thread_id) {
             return None;
         }
-        let state = ThreadState::new(thread_id, project, title, at_ms);
+        // A thread starts on the strictest mode its agent can honour: Pi cannot
+        // ask before a tool, so its threads start on what they ran with before the
+        // field existed.
+        let work_mode = WorkMode::for_agent(agent);
+        let state = ThreadState::new(thread_id, project, title, agent, work_mode, at_ms);
         let row = thread_upsert(&state).clone();
         self.threads.insert(thread_id.to_owned(), state);
         self.order.push(thread_id.to_owned());
@@ -303,6 +317,7 @@ impl Projector {
             "agent_start" => apply_agent_start(state, at_ms),
             "agent_settled" => apply_agent_settled(state, at_ms),
             "process_exit" => apply_process_exit(state, record, at_ms),
+            "agent_failed" => apply_agent_failed(state, record, at_ms),
             "bridge_error" => apply_bridge_error(state, record),
             "extension_ui_request" => apply_ui_request(state, record, at_ms),
             "extension_ui_response" => apply_ui_response(state, at_ms),
@@ -419,6 +434,20 @@ impl Projector {
             return Vec::new();
         };
         state.shell.model = Some(model);
+        touch(state, at_ms);
+        vec![thread_upsert(state)]
+    }
+
+    /// Changes what this thread may do without asking. The store keeps it with the
+    /// row; the runtime is told separately, because the value outlives a process.
+    pub fn set_work_mode(&mut self, thread_id: &str, mode: WorkMode, at_ms: i64) -> Vec<EventBody> {
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return Vec::new();
+        };
+        if state.shell.work_mode == mode {
+            return Vec::new();
+        }
+        state.shell.work_mode = mode;
         touch(state, at_ms);
         vec![thread_upsert(state)]
     }
@@ -1683,6 +1712,35 @@ fn apply_process_exit(state: &mut ThreadState, record: &Value, at_ms: i64) -> Ve
     events.extend(run_upsert(state));
     events.push(thread_upsert(state));
     events.push(runtime_upsert(state));
+    events
+}
+
+/// The agent ended a turn in failure.
+///
+/// Pi reports this by exiting, and the exit closes the run. A transport that
+/// outlives its failed turn — DeepSeek Harness, whose host serves many sessions —
+/// has no exit to report, so it says so on the stream instead. Without this the run would stay open and
+/// the thread would read as working forever, with nothing to see and no way to
+/// send the next prompt.
+fn apply_agent_failed(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
+    let message = record
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("the agent failed this turn")
+        .to_owned();
+    let mut events = Vec::new();
+    finalize_draft(state, at_ms, &mut events);
+    state.live = LiveTurn::default();
+    if let Some(run) = state.shell.run.as_mut().filter(|run| run.is_open()) {
+        run.status = RunStatus::Failed;
+        run.completed_at_ms = Some(at_ms);
+    }
+    state.shell.status = ThreadStatus::Failed;
+    touch(state, at_ms);
+    events.extend(run_upsert(state));
+    events.push(thread_upsert(state));
+    events.push(EventBody::BridgeError { message });
     events
 }
 

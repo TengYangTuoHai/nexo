@@ -4,6 +4,7 @@
 use nexo_core::testkit::{Scratch, asked_in, fake_pi, session_file_in, wait_until};
 use nexo_core::env::{Environment, EnvironmentConfig};
 use nexo_core::runtime::{RuntimeError, RuntimeManager, RuntimeSpec, StartOutcome};
+use nexo_proto::entities::{AgentKind, WorkMode};
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -21,6 +22,8 @@ fn spec(scratch: &Scratch, name: &str) -> RuntimeSpec {
     std::fs::create_dir_all(&workspace).expect("workspace");
     RuntimeSpec {
         thread_id: name.to_owned(),
+        agent: AgentKind::Pi,
+        work_mode: WorkMode::FullAccess,
         workspace,
         resume_session: None,
     }
@@ -76,6 +79,8 @@ fn a_workspace_that_is_gone_is_reported_before_anything_starts() {
     let mut runtimes = manager(&scratch, 4);
     let thread = RuntimeSpec {
         thread_id: "gone".to_owned(),
+        agent: AgentKind::Pi,
+        work_mode: WorkMode::FullAccess,
         workspace: scratch.path().join("not-here"),
         resume_session: None,
     };
@@ -160,6 +165,8 @@ fn a_restarted_runtime_resumes_the_session_it_had() {
     // The next ask comes from stored state, which carries the session file.
     let resumed = RuntimeSpec {
         thread_id: "t1".to_owned(),
+        agent: AgentKind::Pi,
+        work_mode: WorkMode::FullAccess,
         workspace: thread.workspace.clone(),
         resume_session: Some(session.clone()),
     };
@@ -207,6 +214,8 @@ fn a_process_that_dies_is_replaced_on_the_next_ask() {
 
     let resumed = RuntimeSpec {
         thread_id: "t1".to_owned(),
+        agent: AgentKind::Pi,
+        work_mode: WorkMode::FullAccess,
         workspace: thread.workspace.clone(),
         resume_session: handle.session_file(),
     };
@@ -377,6 +386,8 @@ fn a_runtime_starts_in_the_checkout_it_was_given() {
     let outcome = runtimes
         .ensure(&RuntimeSpec {
             thread_id: "spaced".to_owned(),
+            agent: AgentKind::Pi,
+            work_mode: WorkMode::FullAccess,
             workspace: workspace.clone(),
             resume_session: None,
         })
@@ -411,6 +422,8 @@ fn a_thread_that_moves_checkout_gets_a_process_in_the_new_one() {
     // checkout has to replace the process rather than reuse it.
     let moved = RuntimeSpec {
         thread_id: "mover".to_owned(),
+        agent: AgentKind::Pi,
+        work_mode: WorkMode::FullAccess,
         workspace: elsewhere.clone(),
         resume_session: first.session_file(),
     };

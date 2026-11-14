@@ -160,6 +160,8 @@ pub fn shell(thread_id: &str, title: &str) -> nexo_proto::entities::ThreadShell 
     nexo_proto::entities::ThreadShell {
         id: thread_id.to_owned(),
         project_id: "local".to_owned(),
+        agent: nexo_proto::entities::AgentKind::Pi,
+        work_mode: nexo_proto::entities::WorkMode::FullAccess,
         title: title.to_owned(),
         branch: None,
         worktree_path: None,

@@ -330,6 +330,9 @@ fn a_flood_that_fills_the_queue_still_reports_the_exit() {
     assert!(read >= MAX_BUFFERED_RECORDS, "the queue was filled first: read {read}");
     // The stream was cut short, and the exit says so rather than looking like a
     // clean close: a transcript that stops mid-turn has to be known to be partial.
-    assert_eq!(bridge.closed_reason().as_deref(), Some("Pi's event stream was not consumed"));
-    assert_eq!(exit["reason"], json!("Pi's event stream was not consumed"));
+    assert_eq!(
+        bridge.closed_reason().as_deref(),
+        Some("the agent's event stream was not consumed")
+    );
+    assert_eq!(exit["reason"], json!("the agent's event stream was not consumed"));
 }

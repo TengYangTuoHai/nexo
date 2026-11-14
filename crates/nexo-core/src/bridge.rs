@@ -73,15 +73,17 @@ pub enum BridgeError {
 impl std::fmt::Display for BridgeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            BridgeError::Spawn(reason) => write!(f, "Pi could not be started: {reason}"),
-            BridgeError::Gone(reason) => write!(f, "Pi is no longer running: {reason}"),
+            BridgeError::Spawn(reason) => write!(f, "the agent could not be started: {reason}"),
+            BridgeError::Gone(reason) => write!(f, "the agent is no longer running: {reason}"),
             BridgeError::Timeout(id) => write!(
                 f,
-                "Pi did not answer request {id} in time; whether it ran is not known"
+                "the agent did not answer request {id} in time; whether it ran is not known"
             ),
-            BridgeError::Write(reason) => write!(f, "Pi's input could not be written: {reason}"),
+            BridgeError::Write(reason) => {
+                write!(f, "the agent's input could not be written: {reason}")
+            }
             BridgeError::Saturated => {
-                write!(f, "Pi's event stream was not consumed quickly enough")
+                write!(f, "the agent's event stream was not consumed quickly enough")
             }
         }
     }
@@ -89,7 +91,7 @@ impl std::fmt::Display for BridgeError {
 
 impl std::error::Error for BridgeError {}
 
-/// How to start one Pi process.
+/// How to start one agent process.
 #[derive(Debug, Clone)]
 pub struct BridgeConfig {
     /// The program to exec, already resolved. Passed as one argument, never
@@ -138,6 +140,10 @@ struct Inner {
     stderr_tail: Mutex<Vec<u8>>,
     readers: Mutex<Vec<std::thread::JoinHandle<()>>>,
     next_request: std::sync::atomic::AtomicU64,
+    /// The per-process sequence stamped on every record, shared by the reader and
+    /// by records the daemon injects. Two counters would mint the same position
+    /// twice, and the store dedupes on the pair.
+    next_seq: std::sync::atomic::AtomicU64,
 }
 
 impl Bridge {
@@ -209,6 +215,7 @@ impl Bridge {
                 stderr_tail: Mutex::new(Vec::new()),
                 readers: Mutex::new(Vec::new()),
                 next_request: std::sync::atomic::AtomicU64::new(1),
+                next_seq: std::sync::atomic::AtomicU64::new(0),
             }),
         };
 
@@ -268,12 +275,16 @@ impl Bridge {
 
     /// Writes one record. The id is added when the record does not carry one, and
     /// returned so the caller can wait for its answer.
-    pub fn write(&self, mut record: Value) -> Result<String, BridgeError> {
+    pub fn write(&self, record: Value) -> Result<String, BridgeError> {
+        self.send(record).map(|id| id.unwrap_or_default())
+    }
+
+    fn send(&self, mut record: Value) -> Result<Option<String>, BridgeError> {
         if let Some(reason) = self.closed_reason() {
             return Err(BridgeError::Gone(reason));
         }
         let id = match record.get("id").and_then(Value::as_str) {
-            Some(id) => id.to_owned(),
+            Some(id) => Some(id.to_owned()),
             None => {
                 let id = format!(
                     "nexo-{}-{}",
@@ -283,7 +294,7 @@ impl Bridge {
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 );
                 record["id"] = Value::String(id.clone());
-                id
+                Some(id)
             }
         };
 
@@ -298,7 +309,7 @@ impl Bridge {
             .map_err(|error| {
                 // A write that fails means the process is gone; say so, and wake
                 // anyone waiting.
-                self.inner.fail("Pi's input closed");
+                self.inner.fail("the agent's input closed");
                 BridgeError::Write(error.to_string())
             })?;
         Ok(id)
@@ -422,12 +433,12 @@ impl Inner {
 
 /* ------------------------------------------------------------------ reading ---- */
 
-/// Reads Pi's output one record at a time, assembling each line from chunks so an
-/// over-long record is noticed while it arrives rather than after it is buffered.
+/// Reads the agent's output one record at a time, assembling each line from
+/// chunks so an over-long record is noticed while it arrives rather than after it
+/// has been buffered.
 fn read_stdout(inner: Arc<Inner>, mut stdout: std::process::ChildStdout, epoch: String) {
     let mut buffer = [0_u8; 8 * 1024];
     let mut line: Vec<u8> = Vec::new();
-    let mut seq: u64 = 0;
     let mut oversize = false;
 
     loop {
@@ -448,13 +459,13 @@ fn read_stdout(inner: Arc<Inner>, mut stdout: std::process::ChildStdout, epoch: 
 
             if newline.is_none() {
                 if line.len() > MAX_RECORD_BYTES {
-                    skip_oversize(&mut line, &epoch, &inner, &mut oversize, &mut seq);
+                    skip_oversize(&mut line, &inner, &epoch, &mut oversize);
                 }
                 continue;
             }
 
             if line.len() > MAX_RECORD_BYTES {
-                skip_oversize(&mut line, &epoch, &inner, &mut oversize, &mut seq);
+                skip_oversize(&mut line, &inner, &epoch, &mut oversize);
                 continue;
             }
             let text = String::from_utf8_lossy(&line).into_owned();
@@ -463,82 +474,72 @@ fn read_stdout(inner: Arc<Inner>, mut stdout: std::process::ChildStdout, epoch: 
             if trimmed.is_empty() {
                 continue;
             }
-            seq += 1;
             let value = match serde_json::from_str::<Value>(trimmed) {
                 Ok(value) => value,
                 // A record that is not JSON is reported, not fatal: one bad line
                 // must not end a thread's transcript.
                 Err(error) => serde_json::json!({
                     "type": "bridge_error",
-                    "error": format!("Pi wrote a record that is not JSON: {error}"),
+                    "error": format!("the agent wrote a record that is not JSON: {error}"),
                     "line": trimmed.chars().take(200).collect::<String>(),
                 }),
             };
-            deliver(&inner, Record { epoch: epoch.clone(), epoch_seq: seq, value });
+            ingest(&inner, &epoch, value);
         }
     }
 
     // The output closed. Report the exit, then wake everyone still waiting.
-    let reason = inner.closed_reason_or("Pi closed its output");
-    deliver_final(
-        &inner,
-        Record {
-            epoch: epoch.clone(),
-            epoch_seq: seq + 1,
-            value: serde_json::json!({
-                "type": "process_exit",
-                "epoch": epoch,
-                "reason": reason,
-                "stopped": inner.stopped.load(std::sync::atomic::Ordering::SeqCst),
-            }),
-        },
-    );
+    let reason = inner.closed_reason_or("the agent closed its output");
+    let exit = serde_json::json!({
+        "type": "process_exit",
+        "epoch": epoch,
+        "reason": reason,
+        "stopped": inner.stopped.load(std::sync::atomic::Ordering::SeqCst),
+    });
+    deliver_final(&inner, stamp(&inner, &epoch, exit));
     inner.fail(&reason);
 }
 
-fn skip_oversize(
-    line: &mut Vec<u8>,
-    epoch: &str,
-    inner: &Arc<Inner>,
-    oversize: &mut bool,
-    seq: &mut u64,
-) {
+/// Routes one line: the answer to whoever is waiting for it, then the record the
+/// fold sees. Pi answers with `type: "response"` and everything it writes is a
+/// record, so both questions are answered from the same line.
+fn ingest(inner: &Arc<Inner>, epoch: &str, value: Value) {
+    if value.get("type").and_then(Value::as_str) == Some("response")
+        && let Some(id) = value.get("id").and_then(Value::as_str)
+        && let Some(sender) = inner.waiting.lock().expect("waiting lock").remove(id)
+    {
+        let _ = sender.send(value.clone());
+    }
+    deliver(inner, stamp(inner, epoch, value));
+}
+
+/// Stamps one record with the position it holds in this process generation.
+fn stamp(inner: &Inner, epoch: &str, value: Value) -> Record {
+    Record {
+        epoch: epoch.to_owned(),
+        epoch_seq: inner.next_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1,
+        value,
+    }
+}
+
+fn skip_oversize(line: &mut Vec<u8>, inner: &Arc<Inner>, epoch: &str, oversize: &mut bool) {
     if *oversize {
         line.clear();
         return;
     }
     *oversize = true;
     line.clear();
-    *seq += 1;
-    deliver(
-        inner,
-        Record {
-            epoch: epoch.to_owned(),
-            epoch_seq: *seq,
-            value: serde_json::json!({
-                "type": "bridge_error",
-                "error": format!("Pi wrote a record larger than {MAX_RECORD_BYTES} bytes; it was skipped"),
-            }),
-        },
-    );
+    let record = serde_json::json!({
+        "type": "bridge_error",
+        "error": format!("the agent wrote a record larger than {MAX_RECORD_BYTES} bytes; it was skipped"),
+    });
+    deliver(inner, stamp(inner, epoch, record));
 }
 
 /// Hands one record to the ingest side, or declares the runtime failing when that
 /// side cannot keep up. Silently dropping a record is the one thing not allowed:
 /// the transcript would look complete and not be.
 fn deliver(inner: &Arc<Inner>, record: Record) {
-    // A response for a waiting caller is delivered directly; it still goes to the
-    // stream, because the transcript records what Pi said.
-    if let Some(id) = record
-        .value
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|_| record.value.get("type").and_then(Value::as_str) == Some("response"))
-        && let Some(sender) = inner.waiting.lock().expect("waiting lock").remove(id)
-    {
-        let _ = sender.send(record.value.clone());
-    }
-
     match inner.sink.try_send(record) {
         Ok(()) => {}
         Err(TrySendError::Full(_)) => {
@@ -547,7 +548,7 @@ fn deliver(inner: &Arc<Inner>, record: Record) {
             // reason, and the record that closes the stream carries it, so the fold
             // and the user learn the transcript is incomplete rather than merely
             // short.
-            inner.fail("Pi's event stream was not consumed");
+            inner.fail("the agent's event stream was not consumed");
             inner.shutdown_process();
         }
         // Nobody is listening: the runtime is finished.
@@ -581,7 +582,7 @@ fn deliver_final(inner: &Arc<Inner>, record: Record) {
                     // be incomplete. The fold cannot be told — telling it needs the
                     // slot that is not there — so this goes to the daemon's log.
                     eprintln!(
-                        "nexo-bridge: the exit of Pi process {} could not be handed to the \
+                        "nexo-bridge: the exit of process {} could not be handed to the \
                          fold; its transcript is incomplete (last record read: {})",
                         record.epoch, record.epoch_seq
                     );
@@ -605,7 +606,7 @@ impl Inner {
     }
 }
 
-/// Keeps the last [`STDERR_TAIL_BYTES`] of Pi's stderr.
+/// Keeps the last [`STDERR_TAIL_BYTES`] of the agent's stderr.
 fn drain_stderr(inner: Arc<Inner>, mut stderr: std::process::ChildStderr) {
     let mut buffer = [0_u8; 8 * 1024];
     while let Ok(read) = stderr.read(&mut buffer) {

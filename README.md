@@ -1,6 +1,6 @@
 # Nexo
 
-A dark, T3 Code-inspired coding-agent UI built with NSH TSX and Tailwind classes. Pi runs as a local subprocess in RPC mode (`pi --mode rpc`), but the window never talks to it: a per-machine **daemon** owns the Pi processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
+A dark, T3 Code-inspired coding-agent UI built with NSH TSX and Tailwind classes. Each thread runs an agent — Pi as a per-thread subprocess in RPC mode (`pi --mode rpc`), DeepSeek Harness as a session on its resident web host (`dsh web`) — but the window never talks to either: a per-machine **daemon** owns the agent processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
 
 ## Requirements
 
@@ -22,6 +22,38 @@ nsh run
 ```
 
 If `pi` is not on the app's `PATH`, set `PI_BINARY` to the full executable path before launching `nsh run`.
+
+### DeepSeek Harness
+
+A thread can also run DeepSeek Harness, chosen when the thread is created. The
+daemon starts `dsh web` once and every harness thread is a session on it, so the
+process is shared rather than per thread: its own model and reasoning-effort
+catalog, permission prompts as the daemon's dialogs, and cancel through the turn's
+own cancellation. It needs the `dsh` CLI on the daemon's
+`PATH` (or `DSH_BINARY` pointing at it) with a working web profile: the host has to
+come up and advertise a model catalog. The profile reads its provider credentials
+from its own store or from the launching environment, so a harness that boots but
+fails its first turn usually needs `DEEPSEEK_API_KEY` (or the profile's provider
+route) exported where the daemon starts.
+
+A harness thread runs under a work mode, which is the host's own permission preset:
+`supervised` (the default) is `workspace-write`, and `fullAccess` is
+`danger-full-access` — switching is the harness's `/permission` command. The third
+mode T3 Code offers, `autoAcceptEdits`, is refused for a harness thread: no preset
+separates edits from commands. Steering into a running turn works
+(`pi.steer` → `session/prompt` with `mode: "steer"`); the queue cards and the
+background-job and usage meters are not projected yet — see
+[docs/agents.md](docs/agents.md).
+
+What the route does not offer is refused rather than faked, and the refusal is what
+a client shows:
+
+- clearing or rewriting the pending queue (the host exposes it one item at a time),
+- replaying a session's transcript (the daemon's own store is the transcript).
+
+Each thread runs its own `dsh` process, the same way each Pi thread runs its own
+`pi`; `dsh` is the heavier of the two to start, so keep the number of live harness
+threads small.
 
 ## Build macOS and Linux releases
 
