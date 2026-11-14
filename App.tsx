@@ -57,15 +57,17 @@ import type { SidebarThreadAction } from "./src/sidebarThreadMenu";
 import { SidebarThreadRename } from "./src/sidebarThreadRename";
 import { AddProjectDialog } from "./src/addProjectDialog";
 import { NewThreadDialog } from "./src/newThreadDialog";
-import { agentMark, workModesFor } from "./src/agents";
+import { agentMark } from "./src/agents";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./src/modelPicker";
 import {
   PermissionsPopover,
+  availableWorkModes,
   closePermissionsMenu,
   defaultPermissionMode,
-  permissionOption,
+  noteWorkModes,
   permissionsMenu,
+  workModeOption,
   type PermissionMode,
 } from "./src/permissions";
 import { MarkdownBody, promptHasList } from "./src/markdownView";
@@ -1141,6 +1143,7 @@ function openModelPicker() {
     return;
   }
   closePermissionsMenu();
+  refreshWorkModes();
   beginModelPicker(currentShell()?.model ?? null);
   setCatalogFetching(true);
   modelMenuOpen.set(true);
@@ -1170,11 +1173,17 @@ function threadWorkMode(): PermissionMode {
   return currentShell()?.workMode ?? defaultPermissionMode;
 }
 
-/** The modes this thread's agent can honour. Pi enforces none of them, so all
- * three are offered as the preference they are; DeepSeek Harness asks, so only the
- * two it can act on are. */
-function threadWorkModes(): readonly PermissionMode[] {
-  return workModesFor(currentShell()?.agent ?? "pi");
+/** Asks the thread's agent which modes it offers, and keeps the answer for the
+ * control. The ids are the agent's: Pi answers with this app's three words, a
+ * harness host with its own presets. */
+function refreshWorkModes(): void {
+  const id = activeThreadId();
+  const daemon = commandsForThread(id);
+  if (id === null || daemon === null) return;
+  void daemon
+    .availableWorkModes(id)
+    .then((answer) => noteWorkModes(answer.data))
+    .catch((error: unknown) => reportFailure("pi.availableWorkModes", error));
 }
 
 /** Whether the composer shows the mode under the input.
@@ -1195,6 +1204,7 @@ function pickWorkMode(mode: PermissionMode): void {
   if (id === null || daemon === null) return;
   void daemon
     .setWorkMode(id, mode)
+    .then(() => refreshWorkModes())
     .catch((error: unknown) => reportFailure("threads.setWorkMode", error));
 }
 
@@ -1209,6 +1219,7 @@ function openPermissionSelector(): void {
     return;
   }
   if (sidebarPanel() !== null || settingsOpen()) return;
+  refreshWorkModes();
   if (modelMenuOpen()) {
     permissionsMenu.set("picker");
     return;
@@ -2091,6 +2102,15 @@ function App() {
 
   startEnvironments();
 
+  /* The work-mode chip labels itself from the agent's catalog, not from the id on
+   * the row, so the catalog is read as soon as a thread is on screen. It costs one
+   * command and starts nothing: a thread with no live agent answers with the
+   * presets its agent is known to ship. */
+  effect(() => {
+    if (activeThreadId() === null) return;
+    refreshWorkModes();
+  });
+
   /* Opening settings starts on the environment whose thread is on screen. Choosing
    * another environment inside the page re-reads that daemon without moving the
    * window: this effect only runs when the dialog opens or closes. */
@@ -2405,7 +2425,7 @@ function App() {
           onPickModel={pickModel}
           onPickLevel={pickThinkingLevel}
           workMode={threadWorkMode}
-          workModes={threadWorkModes()}
+          workOptions={availableWorkModes()}
           onPickWorkMode={pickWorkMode}
           onClose={closeModelPicker}
         />
@@ -2414,7 +2434,7 @@ function App() {
         <PermissionsPopover
           anchor={showsWorkMode() ? permissionControl : modelControl}
           mode={threadWorkMode}
-          modes={threadWorkModes()}
+          options={availableWorkModes()}
           onPick={pickWorkMode}
           onClose={closePermissionsMenu}
         />
@@ -4824,12 +4844,12 @@ function Composer() {
                 ref={(node) => {
                   permissionControl = node;
                 }}
-                accessibilityLabel={`Permissions: ${permissionOption(threadWorkMode()).label}`}
+                accessibilityLabel={`Permissions: ${workModeOption(threadWorkMode()).label}`}
                 onPress={openPermissionSelector}
-                label={permissionOption(threadWorkMode()).label}
+                label={workModeOption(threadWorkMode()).label}
                 icon={
                   <Image
-                    src={permissionOption(threadWorkMode()).icon}
+                    src={workModeOption(threadWorkMode()).icon}
                     style={{ width: 12, height: 12, tintColor: "#a1a1a1" }}
                   />
                 }

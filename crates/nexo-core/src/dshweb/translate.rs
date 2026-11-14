@@ -10,6 +10,7 @@
 //! lets the tests drive them without a host.
 
 use super::host::{self, Sink};
+use nexo_proto::entities::WorkModeOption;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -44,6 +45,8 @@ pub struct Session {
     /// The name the host gave the session, once it has one.
     pub title: Option<String>,
     catalog: Vec<ModelRow>,
+    /// The permission presets the host offers, from its own catalog.
+    pub presets: Vec<WorkModeOption>,
     /// Whether a turn is running, so an abort can say whether it stopped one.
     pub turn_open: bool,
     /// Attempts whose text already streamed, so a committed message only closes
@@ -100,6 +103,32 @@ impl Session {
                     .unwrap_or_default()
             })
             .unwrap_or_default()
+    }
+
+    /// Takes on the host's permission presets.
+    pub fn adopt_presets(&mut self, catalog: &Value) {
+        let Some(options) = catalog.get("options").and_then(Value::as_array) else {
+            return;
+        };
+        self.presets = options
+            .iter()
+            .filter_map(|option| {
+                let id = option.get("value").and_then(Value::as_str)?;
+                let name = option
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(id);
+                Some(WorkModeOption {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    description: option
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                })
+            })
+            .collect();
     }
 
     /// Reads the host's projections: the route the session runs with, its effort,

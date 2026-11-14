@@ -67,27 +67,28 @@ The seam for both agents is the `Transport` trait in
 
 ## Work mode
 
-`ThreadShell.work_mode` — `supervised`, `autoAcceptEdits` or `fullAccess` — is the
-thread's, written by `threads.setWorkMode` and stored on its row.
+`ThreadShell.work_mode` is the thread's, written by `threads.setWorkMode` and stored
+on its row. It is an **id the agent owns**, not a closed enum: `pi.availableWorkModes`
+answers with the catalog that is real right now, and only those ids are accepted.
 
-For Harness it is applied as the host's own **permission preset**, which bundles a
-sandbox mode with an approval policy:
+| Agent | Catalog | Enforced by |
+|---|---|---|
+| Pi | T3 Code's `supervised`, `autoAcceptEdits`, `fullAccess` | nothing — Pi never asks before a tool |
+| DeepSeek Harness | the host's `permissionPresets/catalog` (`read-only`, `workspace-write`, `danger-full-access` by default) | the host, which bundles a sandbox mode with an approval policy |
 
-| App mode | Harness preset |
-|---|---|
-| `supervised` | `workspace-write` |
-| `fullAccess` | `danger-full-access` |
-| `autoAcceptEdits` | refused — no preset separates edits from commands |
+A harness work mode is the host's own preset: switching runs `/permission <id>`
+through `commands/execute`, and the current value comes back in the `permissions`
+projection. The daemon stores whatever the host's catalog lists — including presets
+this build has never heard of — because the ids belong to the host.
 
-Switching is the `/permission <preset>` command; the current value comes back in the
-`permissions` projection. A harness thread starts `supervised`, a Pi thread starts
-`fullAccess` (what every thread ran with before the field existed). Pi never asks
-before a tool, so its mode is a preference nothing enforces.
+A thread with no live agent answers the catalog question with what its agent is
+known to ship (Pi's three, or the harness's default presets), so a reclaimed thread
+can still be given a mode before its process exists; a live agent's answer replaces
+it. A harness thread starts `workspace-write` and a Pi thread `fullAccess`, what
+every thread ran with before the field existed.
 
-Harness also publishes the whole preset catalog
-(`permissionPresets/catalog`, which includes `read-only`). The picker does not read
-it yet: the app's three modes are defined on this side, and `read-only` has no
-counterpart among them.
+The picker draws the label and the description from the catalog — a profile that
+names its presets gets those names — and only the glyph is this side's.
 
 ## What the Harness route does not have yet
 

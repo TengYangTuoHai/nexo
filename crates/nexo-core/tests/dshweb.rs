@@ -15,7 +15,7 @@
 use nexo_core::dshweb::host::HostConfig;
 use nexo_core::dshweb::DshSession;
 use nexo_core::runtime::Transport;
-use nexo_proto::entities::WorkMode;
+use nexo_proto::entities::DSH_WORKSPACE_WRITE;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -34,7 +34,7 @@ fn open() -> (DshSession, std::sync::mpsc::Receiver<nexo_core::bridge::Record>) 
         1,
         Path::new("/tmp"),
         None,
-        WorkMode::Supervised,
+        DSH_WORKSPACE_WRITE.to_owned(),
     )
     .expect("the harness host")
 }
@@ -99,10 +99,18 @@ fn a_turn_streams_and_settles() {
 #[ignore = "needs an installed DeepSeek Harness with a working profile"]
 fn a_work_mode_switch_is_the_hosts_own_preset() {
     let (session, _records) = open();
-    let answer = ask(&session, json!({ "type": "set_work_mode", "mode": "fullAccess" }));
+
+    // The catalog is the host's, and it is what the picker offers.
+    let modes = session.work_modes();
+    let ids: Vec<&str> = modes.iter().map(|mode| mode.id.as_str()).collect();
+    println!("work modes: {ids:?}");
+    assert!(ids.contains(&"workspace-write"), "{ids:?}");
+
+    let answer = ask(&session, json!({ "type": "set_work_mode", "mode": "danger-full-access" }));
     assert_eq!(answer["success"], json!(true), "{answer}");
-    // `autoAcceptEdits` has no preset behind it, so it is refused rather than
-    // stored as a promise nothing keeps.
+
+    // An id the host does not offer is refused rather than stored as a promise
+    // nothing keeps.
     let refused = ask(&session, json!({ "type": "set_work_mode", "mode": "autoAcceptEdits" }));
     assert_eq!(refused["success"], json!(false), "{refused}");
 }

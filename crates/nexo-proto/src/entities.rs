@@ -83,58 +83,108 @@ impl AgentKind {
     }
 }
 
-/// How much an agent may do without asking a person.
+/// How much an agent may do without asking a person: an id the agent owns.
 ///
-/// The words are T3 Code's, and they are the thread's rather than the window's:
-/// what a conversation may run unattended is a decision about that conversation,
-/// and an agent that can enforce it has to be told, not guessed at. Pi asks nothing
-/// before a tool call and so enforces nothing; DeepSeek Harness asks through its
-/// protocol, and the daemon answers those asks according to this mode.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum WorkMode {
-    /// Ask before commands and file changes.
-    Supervised,
-    /// Auto-approve edits, ask before other actions. Only an agent that says which
-    /// kind of action a call is can honour this.
-    AutoAcceptEdits,
-    /// Allow commands and edits without prompts, which is what a thread ran with
-    /// before this field existed.
-    #[default]
-    FullAccess,
+/// The choice is the thread's rather than the window's: what a conversation may run
+/// unattended is a decision about that conversation, and the agent that enforces it
+/// has to be told, not guessed at.
+///
+/// The ids belong to the agent. Pi asks nothing before a tool call and so enforces
+/// nothing; its three ids are T3 Code's words for a preference. DeepSeek Harness
+/// defines permission presets that bundle a sandbox mode with an approval policy,
+/// and it owns the list — `read-only`, `workspace-write`, `danger-full-access` —
+/// which is why this is an open id rather than a closed enum: a host may name
+/// presets this build has never seen. [`WorkModeOption`] is the catalog that says
+/// which ids exist right now.
+pub type WorkMode = String;
+
+/// T3 Code's "allow anything without asking", which is what a Pi thread ran with
+/// before the field existed.
+pub const PI_FULL_ACCESS: &str = "fullAccess";
+/// The host preset a harness thread starts on: the workspace is writable, and
+/// anything outside it asks.
+pub const DSH_WORKSPACE_WRITE: &str = "workspace-write";
+
+/// What a freshly created thread of this agent runs with: T3 Code's default for an
+/// agent that cannot ask, and the host's own default preset for one that can.
+#[must_use]
+pub fn work_mode_for_agent(agent: AgentKind) -> WorkMode {
+    match agent {
+        AgentKind::Pi => PI_FULL_ACCESS.to_owned(),
+        AgentKind::Dsh => DSH_WORKSPACE_WRITE.to_owned(),
+    }
 }
 
-impl WorkMode {
-    /// The word the wire and the store use.
+/// One selectable work mode, as the agent that defines it describes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkModeOption {
+    /// The id `threads.setWorkMode` takes.
+    pub id: String,
+    /// The label a person reads.
+    pub name: String,
+    /// One sentence on what it means, when the agent says.
+    pub description: Option<String>,
+}
+
+impl WorkModeOption {
+    /// The presets a stock harness configures, for a thread whose host is not
+    /// running.
+    ///
+    /// A live host answers with its own catalog and that answer wins — this list is
+    /// only what a thread can be given *before* its process exists, and refusing
+    /// every id in that window would make a reclaimed thread's mode impossible to
+    /// set. The names are the harness's shipped defaults; a profile that configures
+    /// its own presets is described by its own host, not here.
     #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            WorkMode::Supervised => "supervised",
-            WorkMode::AutoAcceptEdits => "autoAcceptEdits",
-            WorkMode::FullAccess => "fullAccess",
-        }
+    pub fn dsh_catalog() -> Vec<WorkModeOption> {
+        vec![
+            // The names are the ids, because that is what the host itself
+            // reports: a profile may give a preset a display name, and until one
+            // does, the chip must not read differently before and after the host
+            // comes up.
+            WorkModeOption {
+                id: "read-only".to_owned(),
+                name: "read-only".to_owned(),
+                description: Some("Read, and run nothing that writes.".to_owned()),
+            },
+            WorkModeOption {
+                id: DSH_WORKSPACE_WRITE.to_owned(),
+                name: DSH_WORKSPACE_WRITE.to_owned(),
+                description: Some("Write inside the workspace; anything else asks.".to_owned()),
+            },
+            WorkModeOption {
+                id: "danger-full-access".to_owned(),
+                name: "danger-full-access".to_owned(),
+                description: Some("Write anywhere without asking.".to_owned()),
+            },
+        ]
     }
 
-    /// The mode a stored row names, `None` for a word this build does not know.
+    /// The modes a Pi thread offers: T3 Code's three, none of which Pi enforces.
+    ///
+    /// They live here rather than in the UI because the daemon is what validates a
+    /// choice: a window that offered a mode this daemon refuses would be offering a
+    /// button that cannot work.
     #[must_use]
-    pub fn from_stored(value: &str) -> Option<WorkMode> {
-        match value {
-            "supervised" => Some(WorkMode::Supervised),
-            "autoAcceptEdits" => Some(WorkMode::AutoAcceptEdits),
-            "fullAccess" => Some(WorkMode::FullAccess),
-            _ => None,
-        }
-    }
-
-    /// What a freshly created thread of this agent runs with: the strictest mode
-    /// the agent can act on. Pi cannot ask, so a supervised Pi thread would only
-    /// show a promise nothing keeps.
-    #[must_use]
-    pub fn for_agent(agent: AgentKind) -> WorkMode {
-        match agent {
-            AgentKind::Pi => WorkMode::FullAccess,
-            AgentKind::Dsh => WorkMode::Supervised,
-        }
+    pub fn pi_catalog() -> Vec<WorkModeOption> {
+        vec![
+            WorkModeOption {
+                id: "supervised".to_owned(),
+                name: "Supervised".to_owned(),
+                description: Some("Ask before commands and file changes.".to_owned()),
+            },
+            WorkModeOption {
+                id: "autoAcceptEdits".to_owned(),
+                name: "Auto-accept edits".to_owned(),
+                description: Some("Auto-approve edits, ask before other actions.".to_owned()),
+            },
+            WorkModeOption {
+                id: PI_FULL_ACCESS.to_owned(),
+                name: "Full access".to_owned(),
+                description: Some("Allow commands and edits without prompts.".to_owned()),
+            },
+        ]
     }
 }
 

@@ -196,7 +196,7 @@ pub fn coalesce_window() -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexo_proto::entities::{AgentKind, ThreadShell, ThreadStatus, WorkMode};
+    use nexo_proto::entities::{AgentKind, PI_FULL_ACCESS, ThreadShell, ThreadStatus};
     use nexo_proto::events::EventBody;
 
     fn shell(thread_id: &str, title: &str) -> ThreadShell {
@@ -204,7 +204,7 @@ mod tests {
             id: thread_id.to_owned(),
             project_id: "p-1".to_owned(),
             agent: AgentKind::Pi,
-            work_mode: WorkMode::FullAccess,
+            work_mode: PI_FULL_ACCESS.to_owned(),
             title: title.to_owned(),
             branch: None,
             worktree_path: None,

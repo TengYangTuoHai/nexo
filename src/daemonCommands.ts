@@ -288,6 +288,12 @@ export class DaemonCommands {
     return this.call("pi.availableThinkingLevels", { threadId }, readPiData);
   }
 
+  /** The work modes this thread's agent offers, and the one the thread runs. The
+   * ids belong to the agent: a harness host names its own permission presets. */
+  availableWorkModes(threadId: string): Promise<PiDataAnswer> {
+    return this.call("pi.availableWorkModes", { threadId }, readPiData);
+  }
+
   /* ------------------------------------------------------------ threads ---- */
 
   /** Opens a thread. A workspace starts its process there; a prompt is sent only

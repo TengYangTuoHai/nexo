@@ -102,7 +102,7 @@ impl DshSession {
         host.attach_session(&session_id, Arc::clone(&host_frames));
         session.follow()?;
         session.refresh()?;
-        session.apply_work_mode(work_mode)?;
+        session.apply_work_mode(&work_mode)?;
         session.emit_state();
         Ok((session, records))
     }
@@ -175,16 +175,16 @@ impl DshSession {
         )?;
         let values = &projections["values"];
         let catalog = self.host.rpc("session/modelCatalog", json!({}))?;
-        self.state
-            .lock()
-            .expect("session state")
-            .adopt_projections(values, &catalog);
+        let presets = self.host.rpc("permissionPresets/catalog", json!({}))?;
+        let mut state = self.state.lock().expect("session state");
+        state.adopt_projections(values, &catalog);
+        state.adopt_presets(&presets);
         Ok(())
     }
 
     /// Applies the app's work mode as the host preset it stands for.
-    fn apply_work_mode(&self, mode: WorkMode) -> Result<(), String> {
-        let preset = preset_of(mode)?;
+    fn apply_work_mode(&self, mode: &WorkMode) -> Result<(), String> {
+        let preset = preset_id(mode);
         let current = self
             .state
             .lock()
@@ -261,6 +261,10 @@ impl DshSession {
             "get_available_thinking_levels" => Ok(json!({
                 "success": true,
                 "data": { "levels": self.state.lock().expect("session state").efforts() },
+            })),
+            "available_work_modes" => Ok(json!({
+                "success": true,
+                "data": { "modes": self.state.lock().expect("session state").presets.clone() },
             })),
             "set_work_mode" => self.set_work_mode(
                 record.get("mode").and_then(Value::as_str).unwrap_or(""),
@@ -415,18 +419,22 @@ impl DshSession {
         self.set_model(&provider, &model, Some(level))
     }
 
+    /// Applies a work mode by the preset id the host's catalog lists.
     fn set_work_mode(&self, mode: &str) -> Result<Value, String> {
-        let Some(mode) = WorkMode::from_stored(mode) else {
+        let mode = mode.to_owned();
+        let offered = self.state.lock().expect("session state").presets.clone();
+        if !offered.is_empty() && !offered.iter().any(|option| option.id == mode) {
+            let names: Vec<&str> = offered.iter().map(|option| option.id.as_str()).collect();
             return Ok(json!({
                 "success": false,
-                "error": format!("{} has no work mode called {mode}", host::DISPLAY_NAME),
+                "error": format!(
+                    "{} has no work mode called {mode}; it offers {}",
+                    host::DISPLAY_NAME,
+                    names.join(", ")
+                ),
             }));
-        };
-        match preset_of(mode) {
-            Ok(_) => {}
-            Err(error) => return Ok(json!({ "success": false, "error": error })),
         }
-        self.apply_work_mode(mode)?;
+        self.apply_work_mode(&mode)?;
         Ok(json!({ "success": true }))
     }
 
@@ -560,23 +568,22 @@ impl Transport for DshSession {
     }
 
     fn join(&self) {}
+
+    /// The presets this host offers. The daemon answers the picker from here, so a
+    /// mode the host defines shows up without a build of this app knowing its name.
+    fn work_modes(&self) -> Vec<nexo_proto::entities::WorkModeOption> {
+        self.state.lock().expect("session state").presets.clone()
+    }
 }
 
 /* ------------------------------------------------------------------ plumbing ---- */
 
-/// The app's three modes against the host's presets. Harness bundles a sandbox
-/// mode with an approval policy under one name, and two of those bundles answer
-/// the question this app asks: ask first, or do not ask.
-fn preset_of(mode: WorkMode) -> Result<&'static str, String> {
-    match mode {
-        WorkMode::Supervised => Ok("workspace-write"),
-        WorkMode::FullAccess => Ok("danger-full-access"),
-        WorkMode::AutoAcceptEdits => Err(format!(
-            "{} bundles the sandbox with the approval policy, so accepting edits alone is not \
-             one of its presets; use supervised or full access",
-            host::DISPLAY_NAME
-        )),
-    }
+/// The work mode is the host's own preset, and the host's catalog is the list of
+/// ids that exist: a preset this build has never heard of is still a preset, and
+/// one the host does not offer is refused where it is applied rather than guessed
+/// at here.
+fn preset_id(mode: &WorkMode) -> &str {
+    mode.as_str()
 }
 
 fn prompt_text(record: &Value) -> &str {
@@ -640,10 +647,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_apps_modes_map_to_the_hosts_presets() {
-        assert_eq!(preset_of(WorkMode::Supervised).unwrap(), "workspace-write");
-        assert_eq!(preset_of(WorkMode::FullAccess).unwrap(), "danger-full-access");
-        let error = preset_of(WorkMode::AutoAcceptEdits).expect_err("not a preset");
-        assert!(error.contains("supervised"), "{error}");
+    fn the_mode_is_the_preset_the_host_names() {
+        // No translation table lives here any more: whatever the host's catalog
+        // lists is what the row stores and what `/permission` is given.
+        assert_eq!(preset_id(&"workspace-write".to_owned()), "workspace-write");
+        assert_eq!(preset_id(&"danger-full-access".to_owned()), "danger-full-access");
+        assert_eq!(preset_id(&"read-only".to_owned()), "read-only");
     }
 }

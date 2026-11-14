@@ -8,7 +8,7 @@
 use crate::error::StoreError;
 use nexo_proto::entities::{
     AgentKind, Call, LatestMessage, Message, Model, Project, Queue, QueuedPrompt, Run, RunStatus,
-    Runtime, ThreadShell, WorkMode, WorktreeSetup,
+    Runtime, ThreadShell, WorktreeSetup,
 };
 use nexo_proto::seq::Seq;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -287,11 +287,9 @@ pub fn read_thread(row: &Row, connection: &Connection) -> Result<ThreadShell, St
         agent: AgentKind::from_stored(&row.get::<_, String>(26)?).ok_or_else(|| {
             StoreError::Corrupt("a thread names an agent this build does not know".to_owned())
         })?,
-        // Same rule for the work mode: a word this build does not know cannot be
-        // enforced, and guessing would silently pick a different mode.
-        work_mode: WorkMode::from_stored(&row.get::<_, String>(27)?).ok_or_else(|| {
-            StoreError::Corrupt("a thread names a work mode this build does not know".to_owned())
-        })?,
+        // The work mode's ids belong to the agent, so any word is a mode: the
+        // catalog that says which are real is the agent's, not the store's.
+        work_mode: row.get::<_, String>(27)?,
     })
 }
 

@@ -27,7 +27,7 @@ use nexo_proto::AUTO_SETTLE_AFTER_DAYS;
 use nexo_proto::entities::{
     AgentKind, Call, CallState, ContentBlock, Dialog, DialogKind, IdCounters, LatestMessage,
     Message, MessageContent, MessageRole, Model, PromptIntent, Queue, QueuedPrompt, Run, RunStatus,
-    Runtime, RuntimeState, ThreadShell, ThreadStatus, WorkMode,
+    Runtime, RuntimeState, ThreadShell, ThreadStatus, WorkMode, work_mode_for_agent,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::seq::Seq;
@@ -226,7 +226,7 @@ impl Projector {
         // A thread starts on the strictest mode its agent can honour: Pi cannot
         // ask before a tool, so its threads start on what they ran with before the
         // field existed.
-        let work_mode = WorkMode::for_agent(agent);
+        let work_mode = work_mode_for_agent(agent);
         let state = ThreadState::new(thread_id, project, title, agent, work_mode, at_ms);
         let row = thread_upsert(&state).clone();
         self.threads.insert(thread_id.to_owned(), state);
@@ -440,7 +440,8 @@ impl Projector {
 
     /// Changes what this thread may do without asking. The store keeps it with the
     /// row; the runtime is told separately, because the value outlives a process.
-    pub fn set_work_mode(&mut self, thread_id: &str, mode: WorkMode, at_ms: i64) -> Vec<EventBody> {
+    pub fn set_work_mode(&mut self, thread_id: &str, mode: &str, at_ms: i64) -> Vec<EventBody> {
+        let mode = mode.to_owned();
         let Some(state) = self.threads.get_mut(thread_id) else {
             return Vec::new();
         };

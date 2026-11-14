@@ -3,14 +3,16 @@
  * popover, opened from the composer's permission chip or the model picker's
  * footer.
  *
- * The modes are T3 Code's, minus `auto`: that one names a provider's own review,
- * and neither agent here has one. The *value* is the thread's and lives on its
- * row, because it decides what the daemon allows without asking: a window that
- * kept its own copy would be a second answer to the same question, and two
- * windows would disagree about what a running thread may do.
+ * The *modes* belong to the thread's agent, and the daemon reports them: Pi's are
+ * T3 Code's own three (minus `auto`, a provider's review neither agent has), and a
+ * DeepSeek Harness host names its permission presets — `read-only`,
+ * `workspace-write`, `danger-full-access` — which bundle a sandbox mode with an
+ * approval policy. The *value* is the thread's and lives on its row, because it
+ * decides what the daemon allows without asking: a window that kept its own copy
+ * would be a second answer to the same question.
  *
- * This module draws the control and reports what was picked; the caller owns
- * where that is written and which modes the thread's agent can honour.
+ * This module draws the control and reports what was picked; the caller owns where
+ * that is written and which modes the thread's agent offers.
  *
  * Both triggers open the same popover, and a pick closes it before the mode
  * changes, so a chip that appears or goes with the new mode is never the anchor
@@ -28,6 +30,7 @@ import shieldOffIcon from "../assets/icons/shield-off.svg";
 /** The protocol's own word for the mode, under the name this UI has used for it. */
 export type PermissionMode = WorkMode;
 
+/** One selectable mode, as the daemon described it plus the mark this UI draws. */
 export type PermissionOption = {
   mode: PermissionMode;
   label: string;
@@ -39,38 +42,80 @@ export type PermissionOption = {
  * `defaultRuntimeMode`, and the mode the composer does not show a chip for. */
 export const defaultPermissionMode: PermissionMode = "fullAccess";
 
-/** T3 Code's `runtimeModeConfig`, in its left-to-right order. */
-const options: Record<PermissionMode, PermissionOption> = {
-  supervised: {
-    mode: "supervised",
-    label: "Supervised",
-    description: "Ask before commands and file changes.",
-    icon: lockIcon,
-  },
-  autoAcceptEdits: {
-    mode: "autoAcceptEdits",
-    label: "Auto-accept edits",
-    description: "Auto-approve edits, ask before other actions.",
-    icon: penLineIcon,
-  },
-  fullAccess: {
-    mode: "fullAccess",
-    label: "Full access",
-    description: "Allow commands and edits without prompts.",
-    icon: shieldOffIcon,
-  },
+/** The marks a mode is drawn with.
+ *
+ * The label and the description come from the agent — a harness host defines its
+ * own presets — but a glyph cannot: this table names the ids it knows and falls
+ * back to the padlock for the rest, which is never misleading about *when* a mode
+ * asks. */
+const ICONS: Record<string, ImageAsset> = {
+  supervised: lockIcon,
+  autoAcceptEdits: penLineIcon,
+  fullAccess: shieldOffIcon,
+  "read-only": lockIcon,
+  "workspace-write": penLineIcon,
+  "danger-full-access": shieldOffIcon,
 };
 
-/** T3 Code's modes in its left-to-right order. Every mode here exists for some
- * agent; `workModesFor` (`src/agents.ts`) is which ones this thread's can honour. */
-export const permissionModes: readonly PermissionMode[] = [
-  "supervised",
-  "autoAcceptEdits",
-  "fullAccess",
-];
+/** One mode row from the daemon's catalog. */
+export type WorkModeRow = { id: string; name: string; description: string | null };
 
-export function permissionOption(mode: PermissionMode): PermissionOption {
-  return options[mode];
+/** The daemon's rows as the selector draws them, in the order the agent listed. */
+export function permissionOptionsFrom(rows: WorkModeRow[]): PermissionOption[] {
+  return rows.map((row) => ({
+    mode: row.id,
+    label: row.name,
+    description: row.description ?? "",
+    icon: ICONS[row.id] ?? lockIcon,
+  }));
+}
+
+/** The option for one mode id, when the catalog has it. */
+export function permissionOptionIn(
+  options: PermissionOption[],
+  mode: PermissionMode,
+): PermissionOption | null {
+  return options.find((option) => option.mode === mode) ?? null;
+}
+
+/** The catalog the daemon last reported for the thread on screen. */
+const catalog = signal<PermissionOption[]>([]);
+
+/** The modes the current thread's agent offers, as it named them. */
+export function availableWorkModes(): PermissionOption[] {
+  return catalog();
+}
+
+/** Folds a `pi.availableWorkModes` answer: `{ modes: [{id, name, description}] }`. */
+export function noteWorkModes(raw: unknown): void {
+  if (typeof raw !== "object" || raw === null) return;
+  const rows = (raw as { modes?: unknown }).modes;
+  if (!Array.isArray(rows)) return;
+  const parsed: WorkModeRow[] = [];
+  for (const row of rows) {
+    if (typeof row !== "object" || row === null) continue;
+    const entry = row as { id?: unknown; name?: unknown; description?: unknown };
+    if (typeof entry.id !== "string" || entry.id === "") continue;
+    parsed.push({
+      id: entry.id,
+      name: typeof entry.name === "string" && entry.name !== "" ? entry.name : entry.id,
+      description: typeof entry.description === "string" ? entry.description : null,
+    });
+  }
+  catalog.set(permissionOptionsFrom(parsed));
+}
+
+/** One mode as the control draws it, falling back to its id before the catalog
+ * has arrived — a mode is a claim about the thread, not about this window. */
+export function workModeOption(mode: PermissionMode): PermissionOption {
+  return (
+    permissionOptionIn(availableWorkModes(), mode) ?? {
+      mode,
+      label: mode,
+      description: "",
+      icon: lockIcon,
+    }
+  );
 }
 
 /** Which trigger has the selector open, or none. One at a time, so two menus
@@ -105,9 +150,8 @@ export function PermissionsPopover(props: {
   mode: () => PermissionMode;
   /** Writes the pick where the caller keeps it. */
   onPick: (mode: PermissionMode) => void;
-  /** The modes this thread's agent can honour, left to right. A mode it cannot
-   * act on is not offered: a choice nothing keeps is worse than no choice. */
-  modes?: readonly PermissionMode[];
+  /** The modes this thread's agent offers, left to right, as it named them. */
+  options: PermissionOption[];
   testID?: string;
 }) {
   return (
@@ -131,7 +175,7 @@ export function PermissionsPopover(props: {
     >
       <PermissionsSection
         mode={props.mode}
-        modes={props.modes ?? permissionModes}
+        options={props.options}
         onPick={(mode) => {
           props.onClose();
           props.onPick(mode);
@@ -146,19 +190,30 @@ export function PermissionsPopover(props: {
  * the pick itself is a press or Return. */
 function PermissionsSection(props: {
   mode: () => PermissionMode;
-  modes: readonly PermissionMode[];
+  options: PermissionOption[];
   onPick: (mode: PermissionMode) => void;
 }) {
   const preview = signal<PermissionMode | null>(null);
-  const shown = computed(() => permissionOption(preview() ?? props.mode()));
+  const modes = computed(() => props.options.map((option) => option.mode));
+  const shown = computed(() => {
+    const current = preview() ?? props.mode();
+    return (
+      props.options.find((option) => option.mode === current) ?? {
+        mode: current,
+        label: current,
+        description: "",
+        icon: lockIcon,
+      }
+    );
+  });
 
   /* The same keys the model picker takes while it is open: Left and Right walk
    * the row without wrapping, as T3 Code's menu does at its ends. The handlers
    * read the signals when they run, so the bindings are made once rather than
    * remade on every preview. */
   const move = (step: number) => {
-    const at = props.modes.indexOf(preview() ?? props.mode());
-    const next = props.modes[Math.min(Math.max(at + step, 0), props.modes.length - 1)];
+    const at = modes().indexOf(preview() ?? props.mode());
+    const next = modes()[Math.min(Math.max(at + step, 0), modes().length - 1)];
     preview.set(next);
   };
   effect(() => {
@@ -185,9 +240,10 @@ function PermissionsSection(props: {
           backgroundColor: TRACK,
         }}
       >
-        <Each of={props.modes} key={(mode) => mode}>
+        <Each of={modes()} key={(mode) => mode}>
           {(entry) => {
-            const option = permissionOption(entry());
+            const option = props.options.find((option) => option.mode === entry());
+            if (option === undefined) return null;
             const checked = () => props.mode() === option.mode;
             const hot = () => preview() === option.mode;
             return (

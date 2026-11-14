@@ -36,27 +36,32 @@ test("a harness thread shows and switches its work mode", async () => {
   await app.press("id:sidebar-new-thread-agent-dsh");
   await app.waitFor("label:Search projects to start a thread in", { timeout: 15000 });
   await app.keyboard.press("enter");
-  await app.waitFor("id:sidebar-new-thread-dialog", { state: "gone", timeout: 20000 });
-  await app.waitFor("id:permissions-control", { timeout: 20000 });
-  await app.wait(600);
+  /* A cold state directory boots the harness host for the first time, which is
+   * seconds of node before the thread exists. */
+  await app.waitFor("id:sidebar-new-thread-dialog", { state: "gone", timeout: 90_000 });
+  await app.waitFor("id:permissions-control", { timeout: 30_000 });
+  /* The chip labels itself from the catalog the agent reports, so it fills a
+   * moment after the row does. The host's own names are the preset ids. */
+  await app.waitFor("label:Permissions: workspace-write", { timeout: 30_000 });
 
-  /* A harness thread asks before a tool until someone says otherwise, and the chip
-   * says so before anything has run. */
-  expect(app.shows("label:Permissions: Supervised")).toBe(true);
+  /* A harness thread starts on the host's default preset, and the chip says so
+   * before anything has run. The presets are the host's own names now. */
+  expect(app.shows("label:Permissions: workspace-write")).toBe(true);
   await app.screenshot("shots/workmode-1-supervised.png");
 
   await app.press("id:permissions-control");
   await app.waitFor("id:permissions-menu");
   await app.wait(250);
-  /* Two modes, not three: the harness's ask names the call but not its kind, so
-   * "auto-accept edits" is a promise it cannot keep and is not offered. */
-  expect(app.shows("id:permission-option-supervised")).toBe(true);
-  expect(app.shows("id:permission-option-fullAccess")).toBe(true);
-  expect(app.shows("id:permission-option-autoAcceptEdits")).toBe(false);
+  /* The host's own catalog, including the read-only preset this app's three
+   * T3 words have no name for. */
+  expect(app.shows("id:permission-option-read-only")).toBe(true);
+  expect(app.shows("id:permission-option-workspace-write")).toBe(true);
+  expect(app.shows("id:permission-option-danger-full-access")).toBe(true);
+  expect(app.shows("id:permission-option-supervised")).toBe(false);
   await app.screenshot("shots/workmode-2-selector.png");
 
-  await app.press("id:permission-option-fullAccess");
+  await app.press("id:permission-option-danger-full-access");
   await app.wait(1000);
-  expect(app.shows("label:Permissions: Full access")).toBe(true);
+  expect(app.shows("label:Permissions: danger-full-access")).toBe(true);
   await app.screenshot("shots/workmode-3-full-access.png");
 }, 180_000);

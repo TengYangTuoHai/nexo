@@ -10,7 +10,9 @@ use crate::Service;
 use crate::error::ServiceError;
 use nexo_core::runtime::RuntimeHandle;
 use nexo_proto::DEFAULT_PROJECT_ID;
-use nexo_proto::entities::{AgentKind, DialogKind, PromptIntent, Queue, WorkMode};
+use nexo_proto::entities::{
+    AgentKind, DialogKind, PromptIntent, Queue, WorkModeOption, work_mode_for_agent,
+};
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::error::{Error, ErrorCode, Retry};
 use nexo_proto::methods::Method;
@@ -612,7 +614,7 @@ impl Service {
                 &thread_id,
                 &workspace,
                 agent,
-                WorkMode::for_agent(agent),
+                work_mode_for_agent(agent),
                 resume.as_deref(),
             )?;
         }
@@ -637,46 +639,37 @@ impl Service {
 
     /// `threads.setWorkMode`: how much this thread may do without asking.
     ///
-    /// The process is told first and the row second. A row that says "supervised"
-    /// while the running agent still auto-approves would be a claim about work that
-    /// is not going to happen that way, and the row is what the UI draws.
-    ///
-    /// Two refusals, both about honesty rather than policy:
-    ///
-    /// * a mode this build does not know, because a mode nothing enforces must not
-    ///   be stored as if it were;
-    /// * `autoAcceptEdits` on an agent that cannot tell an edit from a command. Its
-    ///   permission requests name the call but not the kind, so the promise would be
-    ///   empty.
+    /// The ids belong to the agent, so they are checked against the catalog it
+    /// offers right now — a host's presets are the host's to name, and a daemon
+    /// that kept its own list would refuse the ones it has not heard of. The
+    /// process is told first and the row second: a row that says one thing while
+    /// the running agent does another would be a claim about work that is not going
+    /// to happen that way.
     fn threads_set_work_mode(&self, request: &Request) -> Result<Value, ServiceError> {
         let thread_id = thread_of(&request.payload)?;
-        let word = str_field(&request.payload, "workMode")?;
-        let mode = WorkMode::from_stored(&word).ok_or_else(|| {
-            ServiceError::BadRequest(format!("this daemon has no work mode called {word}"))
-        })?;
+        let mode = str_field(&request.payload, "workMode")?;
         let shell = self
             .store
             .thread(&thread_id)?
             .filter(|shell| !shell.is_deleted())
             .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
-        if shell.agent == AgentKind::Dsh && mode == WorkMode::AutoAcceptEdits {
-            return Err(ServiceError::BadRequest(
-                "DeepSeek Harness asks for approval per call without saying whether it is an \
-                 edit or a command, so edits cannot be accepted on their own; use supervised or \
-                 full access"
-                    .to_owned(),
-            ));
+
+        let offered = self.work_modes_for(&shell.agent, &thread_id)?;
+        if !offered.iter().any(|option| option.id == mode) {
+            let names: Vec<&str> = offered.iter().map(|option| option.id.as_str()).collect();
+            return Err(ServiceError::BadRequest(format!(
+                "this thread's agent has no work mode called {mode}; it offers {}",
+                names.join(", ")
+            )));
         }
 
         // An agent that cannot ask has nothing to be told. Pi ignores the value, so
         // the runtime is only written to when there is a live process that acts on it.
-        if shell.agent == AgentKind::Dsh {
-            if let Some(handle) = self.live_runtime(&thread_id) {
-                self.ask_handle(
-                    &handle,
-                    json!({ "type": "set_work_mode", "mode": mode.as_str() }),
-                )?;
-            }
+        if let Some(handle) = self.live_runtime(&thread_id) {
+            self.ask_handle(
+                &handle,
+                json!({ "type": "set_work_mode", "mode": mode.as_str() }),
+            )?;
         }
 
         let at_ms = self.now();
@@ -685,9 +678,39 @@ impl Service {
             at_ms,
             Some(&request.command_id),
             None,
-            |projector| Ok(projector.set_work_mode(&thread_id, mode, at_ms)),
+            |projector| Ok(projector.set_work_mode(&thread_id, &mode, at_ms)),
         )?;
-        Ok(json!({ "threadId": thread_id, "workMode": mode.as_str() }))
+        Ok(json!({ "threadId": thread_id, "workMode": mode }))
+    }
+
+    /// What a thread's agent offers as work modes right now.
+    ///
+    /// Pi's three are this app's own vocabulary — it enforces none of them. An
+    /// agent that defines its own presets answers for itself, and its answer can
+    /// only come from a live process: the catalog lives in the agent, not in this
+    /// build. A thread with no live process answers with Pi's list until the agent
+    /// starts, which is what the picker shows before anything has run.
+    fn work_modes_for(
+        &self,
+        agent: &AgentKind,
+        thread_id: &str,
+    ) -> Result<Vec<WorkModeOption>, ServiceError> {
+        if *agent == AgentKind::Pi {
+            return Ok(WorkModeOption::pi_catalog());
+        }
+        match self.live_runtime(thread_id) {
+            Some(handle) => {
+                let modes = handle.work_modes();
+                // A host that composes no permission service answers nothing; the
+                // shipped presets are what such a thread can be given.
+                Ok(if modes.is_empty() {
+                    WorkModeOption::dsh_catalog()
+                } else {
+                    modes
+                })
+            }
+            None => Ok(WorkModeOption::dsh_catalog()),
+        }
     }
 
     fn threads_rename(&self, request: &Request) -> Result<Value, ServiceError> {
@@ -863,7 +886,7 @@ impl Service {
             &thread_id,
             std::path::Path::new(&worktree_path),
             shell.agent,
-            shell.work_mode,
+            shell.work_mode.clone(),
             crate::resume_of(&shell).as_deref(),
         )?;
 
@@ -1031,7 +1054,7 @@ impl Service {
             &thread_id,
             std::path::Path::new(&path),
             shell.agent,
-            shell.work_mode,
+            shell.work_mode.clone(),
             crate::resume_of(&shell).as_deref(),
         )?;
 
@@ -1160,6 +1183,18 @@ impl Service {
                 let thread_id = thread_of(&request.payload)?;
                 let answer = self.ask_pi(&thread_id, json!({ "type": "get_available_models" }))?;
                 Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
+            }
+            Method::PiAvailableWorkModes => {
+                let thread_id = thread_of(&request.payload)?;
+                let shell = self
+                    .store
+                    .thread(&thread_id)?
+                    .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+                let modes = self.work_modes_for(&shell.agent, &thread_id)?;
+                Ok(json!({
+                    "threadId": thread_id,
+                    "data": { "modes": modes, "current": shell.work_mode },
+                }))
             }
             Method::PiAvailableThinkingLevels => {
                 let thread_id = thread_of(&request.payload)?;

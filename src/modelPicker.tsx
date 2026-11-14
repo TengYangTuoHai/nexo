@@ -33,8 +33,9 @@ import {
 import {
   PermissionsPopover,
   closePermissionsMenu,
-  permissionOption,
   type PermissionMode,
+  type PermissionOption,
+  workModeOption,
   permissionsMenu,
 } from "./permissions";
 
@@ -136,8 +137,8 @@ export type ModelPickerProps = {
   onPickLevel: (level: string) => void;
   /** This thread's work mode, as its row says. */
   workMode: () => PermissionMode;
-  /** The work modes this thread's agent can honour. */
-  workModes: readonly PermissionMode[];
+  /** The work modes this thread's agent offers, as it named them. */
+  workOptions: PermissionOption[];
   onPickWorkMode: (mode: PermissionMode) => void;
   onClose: () => void;
 };
@@ -297,7 +298,7 @@ export function ModelPicker(props: ModelPickerProps) {
             anchor={footerTrigger()}
             onClose={closePermissionsMenu}
             mode={props.workMode}
-            modes={props.workModes}
+            options={props.workOptions}
             onPick={props.onPickWorkMode}
             testID="picker-permissions-menu"
           />
@@ -331,7 +332,7 @@ function PickerFooter(props: {
       <View
         ref={props.anchor}
         testID="picker-permissions"
-        accessibilityLabel={`Permissions: ${permissionOption(props.mode()).label}`}
+        accessibilityLabel={`Permissions: ${workModeOption(props.mode()).label}`}
         onPress={() => permissionsMenu.set(permissionsMenu() === "picker" ? null : "picker")}
         hoverStyle={{ backgroundColor: HIGHLIGHT }}
         style={{
@@ -344,10 +345,10 @@ function PickerFooter(props: {
         }}
       >
         <Image
-          src={permissionOption(props.mode()).icon}
+          src={workModeOption(props.mode()).icon}
           style={{ width: 14, height: 14, flexShrink: 0, tintColor: TRIGGER_MUTED }}
         />
-        <Text style={{ color: TRIGGER_MUTED, fontSize: 12 }}>{permissionOption(props.mode()).label}</Text>
+        <Text style={{ color: TRIGGER_MUTED, fontSize: 12 }}>{workModeOption(props.mode()).label}</Text>
         <Image
           src={chevronDownIcon}
           style={{ width: 12, height: 12, flexShrink: 0, tintColor: MUTED_TEXT, transform: "rotate(180deg)" }}

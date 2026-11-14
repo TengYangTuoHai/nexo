@@ -9,7 +9,7 @@
 import type { ImageAsset } from "nsh";
 import dshMark from "../assets/icons/dsh-sparkle.svg";
 import piMark from "../assets/pi-mark.svg";
-import type { AgentKind, WorkMode } from "./protocol";
+import type { AgentKind } from "./protocol";
 
 export type AgentChoice = {
   id: AgentKind;
@@ -41,14 +41,3 @@ export function agentMark(agent: AgentKind): { src: ImageAsset; tint?: string } 
   return agent === "dsh" ? { src: dshMark, tint: "#a1a1a1" } : { src: piMark };
 }
 
-/** The work modes one agent can honour, in T3 Code's order.
- *
- * Pi asks nothing before a tool call, so all three are offered as the preference
- * they are — the window records it and Pi cannot act on it. DeepSeek Harness asks
- * through its protocol and the daemon answers, but its ask names the call without
- * its kind, so accepting edits alone is not something it can promise. */
-export function workModesFor(agent: AgentKind): readonly WorkMode[] {
-  return agent === "dsh"
-    ? ["supervised", "fullAccess"]
-    : ["supervised", "autoAcceptEdits", "fullAccess"];
-}

@@ -31,6 +31,10 @@ pub enum Method {
     PiAvailableModels,
     PiSetThinkingLevel,
     PiAvailableThinkingLevels,
+    /// The work modes this thread's agent offers right now, and the one it runs.
+    /// The ids belong to the agent: Pi's are this app's vocabulary, a harness
+    /// host's are its own permission presets.
+    PiAvailableWorkModes,
     PiRefreshState,
     PiGetMessages,
     ThreadsList,
@@ -85,7 +89,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 45] = [
+pub const METHODS: [Method; 46] = [
     Method::CommandsGet,
     Method::PiSend,
     Method::PiSteer,
@@ -101,6 +105,7 @@ pub const METHODS: [Method; 45] = [
     Method::PiAvailableModels,
     Method::PiSetThinkingLevel,
     Method::PiAvailableThinkingLevels,
+    Method::PiAvailableWorkModes,
     Method::PiRefreshState,
     Method::PiGetMessages,
     Method::ThreadsList,
@@ -152,6 +157,7 @@ impl Method {
             Method::PiAvailableModels => "pi.availableModels",
             Method::PiSetThinkingLevel => "pi.setThinkingLevel",
             Method::PiAvailableThinkingLevels => "pi.availableThinkingLevels",
+            Method::PiAvailableWorkModes => "pi.availableWorkModes",
             Method::PiRefreshState => "pi.refreshState",
             Method::PiGetMessages => "pi.getMessages",
             Method::ThreadsList => "threads.list",
@@ -195,6 +201,7 @@ impl Method {
                 | Method::ThreadsMessages
                 | Method::PiAvailableModels
                 | Method::PiAvailableThinkingLevels
+                | Method::PiAvailableWorkModes
                 | Method::PiGetMessages
                 | Method::ProjectsList
                 | Method::ProjectsBrowse

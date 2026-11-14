@@ -580,8 +580,10 @@ describe("the mapping keeps its vocabulary honest", () => {
     expect(update.events[0].body.thread.agent).toBe("dsh");
     expect(update.events[0].body.thread.workMode).toBe("supervised");
 
-    // A daemon written before the fields existed still parses, as what it was.
-    const legacy = shellFromProtocol(checkThreadShell({ ...threadRow(), agent: undefined, workMode: undefined }));
+    // A daemon written before the fields existed still parses, as what it was:
+    // the keys are absent, not empty.
+    const { agent: _agent, workMode: _workMode, ...legacyRow } = threadRow();
+    const legacy = shellFromProtocol(checkThreadShell(legacyRow));
     expect(legacy.agent).toBe("pi");
     expect(legacy.workMode).toBe("fullAccess");
   });

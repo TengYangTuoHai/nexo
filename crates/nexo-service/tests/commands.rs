@@ -478,7 +478,7 @@ fn a_thread_row_names_the_agent_it_will_run() {
 }
 
 #[test]
-fn a_harness_thread_starts_supervised_and_keeps_what_it_is_given() {
+fn a_harness_thread_starts_on_the_hosts_default_preset_and_keeps_what_it_is_given() {
     let harness = Harness::new("workmode");
     let created = harness.request(
         "cmd-create",
@@ -496,14 +496,16 @@ fn a_harness_thread_starts_supervised_and_keeps_what_it_is_given() {
             .expect("read")
             .expect("a thread")
             .work_mode,
-        nexo_proto::entities::WorkMode::Supervised,
+        nexo_proto::entities::DSH_WORKSPACE_WRITE.to_owned(),
         "a harness thread asks before a tool until someone says otherwise"
     );
 
+    // The id is the host's own preset, not one of T3 Code's words: the catalog is
+    // the host's, so the daemon stores what it was given.
     let changed = harness.request(
         "cmd-workmode",
         Method::ThreadsSetWorkMode,
-        json!({ "threadId": thread_id, "workMode": "fullAccess" }),
+        json!({ "threadId": thread_id, "workMode": "danger-full-access" }),
     );
     assert!(changed.ok, "{changed:?}");
     assert_eq!(
@@ -513,7 +515,7 @@ fn a_harness_thread_starts_supervised_and_keeps_what_it_is_given() {
             .expect("read")
             .expect("a thread")
             .work_mode,
-        nexo_proto::entities::WorkMode::FullAccess
+        "danger-full-access"
     );
 }
 
@@ -538,6 +540,24 @@ fn accepting_edits_alone_is_refused_for_a_harness_thread_and_allowed_for_pi() {
     assert_eq!(
         refused.error.expect("an error").code,
         nexo_proto::error::ErrorCode::BadRequest
+    );
+
+    // What the host's own presets name — including the one this app's three modes
+    // have no word for — is accepted and stored as it is.
+    let readonly = harness.request(
+        "cmd-workmode-dsh-readonly",
+        Method::ThreadsSetWorkMode,
+        json!({ "threadId": harness_id, "workMode": "read-only" }),
+    );
+    assert!(readonly.ok, "{readonly:?}");
+    assert_eq!(
+        harness
+            .store
+            .thread(&harness_id)
+            .expect("read")
+            .expect("a thread")
+            .work_mode,
+        "read-only"
     );
 
     // Pi enforces nothing, so the same word is not a promise there either — it is

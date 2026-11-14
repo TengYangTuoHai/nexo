@@ -120,6 +120,11 @@ pub trait Transport: Send + Sync {
     fn request(&self, record: Value, timeout: Duration) -> Result<Value, BridgeError>;
     /// Sends one record and waits for nothing.
     fn write(&self, record: Value) -> Result<(), BridgeError>;
+    /// The work modes this agent offers right now. Empty means the agent defines
+    /// none and the daemon's own vocabulary is the catalog.
+    fn work_modes(&self) -> Vec<nexo_proto::entities::WorkModeOption> {
+        Vec::new()
+    }
     fn close(&self);
     fn join(&self);
 }
@@ -239,6 +244,11 @@ impl RuntimeHandle {
 
     pub fn stderr_tail(&self) -> String {
         self.inner.transport.stderr_tail()
+    }
+
+    /// The work modes this runtime's agent offers, straight from the agent.
+    pub fn work_modes(&self) -> Vec<nexo_proto::entities::WorkModeOption> {
+        self.inner.transport.work_modes()
     }
 
     /// Sends one record and waits for the answer. Holding the thread's dispatch
@@ -404,7 +414,7 @@ impl RuntimeManager {
                         generation,
                         &spec.workspace,
                         spec.resume_session.as_deref(),
-                        spec.work_mode,
+                        spec.work_mode.clone(),
                     )
                     .map_err(RuntimeError::Startup)
                     .map(|(session, records)| {

@@ -36,14 +36,14 @@ from its own store or from the launching environment, so a harness that boots bu
 fails its first turn usually needs `DEEPSEEK_API_KEY` (or the profile's provider
 route) exported where the daemon starts.
 
-A harness thread runs under a work mode, which is the host's own permission preset:
-`supervised` (the default) is `workspace-write`, and `fullAccess` is
-`danger-full-access` — switching is the harness's `/permission` command. The third
-mode T3 Code offers, `autoAcceptEdits`, is refused for a harness thread: no preset
-separates edits from commands. Steering into a running turn works
-(`pi.steer` → `session/prompt` with `mode: "steer"`); the queue cards and the
-background-job and usage meters are not projected yet — see
-[docs/agents.md](docs/agents.md).
+A harness thread runs under a work mode, and for a harness thread that mode *is* the
+host's own permission preset — it starts on `workspace-write`, and the picker lists
+what the host's catalog offers (`read-only`, `workspace-write`,
+`danger-full-access`; a profile may name its own). Switching runs the harness's
+`/permission` command, so the sandbox mode and the approval policy change together.
+Steering into a running turn works (`pi.steer` → `session/prompt` with
+`mode: "steer"`); the queue cards and the background-job and usage meters are not
+projected yet — see [docs/agents.md](docs/agents.md).
 
 What the route does not offer is refused rather than faked, and the refusal is what
 a client shows:

@@ -165,6 +165,20 @@ function requiredString(object: Record<string, unknown>, key: string, path: stri
   return string(field(object, key, path), `${path}.${key}`);
 }
 
+/** A string whose key may be absent, which means the value the Rust side defaults
+ * to: a row written before the field existed still has to parse. */
+function defaultedString(
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+  fallback: string,
+): string {
+  if (!(key in object)) return fallback;
+  const value = object[key];
+  if (value === null) return fallback;
+  return string(value, `${path}.${key}`);
+}
+
 function optionalString(object: Record<string, unknown>, key: string, path: string): string | null {
   const value = field(object, key, path);
   if (value === null) return null;
@@ -284,7 +298,6 @@ const THREAD_STATUSES = [
 
 const RUNTIME_STATES = ["absent", "starting", "running", "waiting", "stopping", "gone"] as const;
 const AGENT_KINDS = ["pi", "dsh"] as const;
-const WORK_MODES = ["supervised", "autoAcceptEdits", "fullAccess"] as const;
 const DIALOG_KINDS = ["select", "confirm", "input", "editor"] as const;
 const MESSAGE_ROLES = ["user", "assistant"] as const;
 const CALL_STATES = ["running", "done", "failed"] as const;
@@ -403,12 +416,15 @@ export function checkThreadShell(value: unknown, path = "value"): ThreadShell {
     title: requiredString(object, "title", path),
     /* Both fields arrived after the first protocol version, so an absent one is
      * the value that build behaved as: Pi, and no permission prompts. */
-    agent: enumValue(field(object, "agent", path) ?? "pi", AGENT_KINDS, `${path}.agent`),
-    workMode: enumValue(
-      field(object, "workMode", path) ?? "fullAccess",
-      WORK_MODES,
-      `${path}.workMode`,
+    agent: enumValue(
+      defaultedString(object, "agent", path, "pi"),
+      AGENT_KINDS,
+      `${path}.agent`,
     ),
+    /* The ids belong to the agent — a harness host names its own permission
+     * presets — so any non-empty word is a mode. The catalog that says which are
+     * real comes from the daemon, and the picker only offers those. */
+    workMode: defaultedString(object, "workMode", path, "fullAccess"),
     branch: optionalString(object, "branch", path),
     worktreePath: optionalString(object, "worktreePath", path),
     sessionFile: optionalString(object, "sessionFile", path),

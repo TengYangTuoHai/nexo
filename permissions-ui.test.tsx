@@ -49,6 +49,8 @@ test("the picker's footer opens the permission selector", async () => {
 
   await app.press("id:picker-permissions");
   await app.waitFor("id:picker-permissions-menu");
+  /* The modes are the daemon's answer now, so the sheet fills when it arrives. */
+  await app.waitFor("id:permission-option-supervised", { timeout: 15000 });
   await app.wait(250);
   expect(optionCount(app)).toBe(3);
   expect(app.shows("text:Permissions")).toBe(true);

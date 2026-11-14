@@ -8,9 +8,9 @@
 
 use nexo_proto::entities::{
     AgentKind, Call, CallState, Dialog, DialogKind, IdCounters, LatestMessage, Message,
-    MessageContent, MessageRole, Model, PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime,
-    RuntimeState, SetupPhase, SetupStage, SetupStageStatus, ThreadShell, ThreadStatus, WorkMode,
-    WorktreeSetup,
+    MessageContent, MessageRole, Model, PI_FULL_ACCESS, PromptIntent, Queue, QueuedPrompt, Run,
+    RunStatus, Runtime, RuntimeState, SetupPhase, SetupStage, SetupStageStatus, ThreadShell,
+    ThreadStatus, WorktreeSetup,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::pages::PageRequest;
@@ -70,7 +70,7 @@ fn shell(at_ms: i64) -> ThreadShell {
         id: THREAD.to_owned(),
         project_id: PROJECT.to_owned(),
         agent: AgentKind::Pi,
-        work_mode: WorkMode::FullAccess,
+        work_mode: PI_FULL_ACCESS.to_owned(),
         title: "List the files".to_owned(),
         branch: None,
         worktree_path: None,
@@ -468,6 +468,7 @@ fn a_thread_remembers_which_agent_it_runs() {
 
     let mut dsh = shell(START);
     dsh.agent = AgentKind::Dsh;
+    dsh.work_mode = nexo_proto::entities::DSH_WORKSPACE_WRITE.to_owned();
     store
         .append(Append::new(
             THREAD,

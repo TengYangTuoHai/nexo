@@ -396,7 +396,7 @@ impl Service {
             thread_id,
             &workspace,
             shell.agent,
-            shell.work_mode,
+            shell.work_mode.clone(),
             resume_of(&shell).as_deref(),
         )?;
         self.live_runtime(thread_id)

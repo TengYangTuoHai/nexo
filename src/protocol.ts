@@ -131,7 +131,7 @@ export type ThreadShell = {
    * What this thread may do without asking. The daemon is the one that answers
    * the agent's questions, so the value lives here rather than in a window.
    */
-  workMode: WorkMode,
+  workMode: string,
   branch: string | null,
   /**
    * The managed worktree this thread runs in; `null` for the project's own checkout.
@@ -807,6 +807,7 @@ export type Method =
   | "pi.availableModels"
   | "pi.setThinkingLevel"
   | "pi.availableThinkingLevels"
+  | "pi.availableWorkModes"
   | "pi.refreshState"
   | "pi.getMessages"
   | "threads.list"
