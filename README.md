@@ -1,6 +1,6 @@
 # Nexo
 
-A T3 Code-inspired coding-agent UI in light and dark appearances, built with NSH TSX and Tailwind classes. Pi runs as a local subprocess in RPC mode (`pi --mode rpc`), but the window never talks to it: a per-machine **daemon** owns the Pi processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
+A T3 Code-inspired coding-agent UI in light and dark appearances and three languages, built with NSH TSX and Tailwind classes. Pi runs as a local subprocess in RPC mode (`pi --mode rpc`), but the window never talks to it: a per-machine **daemon** owns the Pi processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
 
 ## Requirements
 
@@ -241,14 +241,14 @@ without any code of ours in between.
 `src/theme.ts` owns what `nsh.json` cannot:
 
 - the appearance the user picked, kept across launches;
-- `t`, the palette by role name, read through getters. `token()` resolves the theme of
+- `palette`, the palette by role name, read through getters. `token()` resolves the theme of
   the appearance shown, so a module-scope constant would keep the palette it was born
-  with; reading `t.foreground` inside a style expression is what makes a light/dark
+  with; reading `palette.foreground` inside a style expression is what makes a light/dark
   switch reach the UI. Styles built at module scope therefore live in functions
   (`hoverCard()`, `markdownStyles()`), and a value read once in a component's body is
   read where it is drawn (`chosen()` in the appearance picker);
 - `withAlpha`, for the roles T3 Code fades: T3 Code's `bg-input/40` behind a segmented
-  control is `withAlpha(t.input, 0.4)` over a token that is already translucent.
+  control is `withAlpha(palette.input, 0.4)` over a token that is already translucent.
 
 Verification:
 
@@ -259,6 +259,42 @@ scripts/test.sh theme-ui.test.tsx --target macos --display 2
 It opens the window in the light appearance, reads a muted line's colour, switches to
 Dark from the settings page and reads it again, then checks the kept value outranks
 the system's appearance on the next launch.
+
+## Language
+
+The window shows its text in the system's language until someone picks one. Settings →
+General offers Follow system, English, 简体中文 and 日本語; the pick is kept in the app's
+storage (`language`) and applied with nsh's `setLocale`, so every view follows at once
+and the next window opens in it. Following the system uses the first of the user's
+preferred languages the app has text for; a system language the app has no text for
+reads English, which is what `t` falls back to.
+
+The text lives in `locales/` — `en.json`, `zh.json` and `ja.json` — in rust-i18n's format,
+which nsh bundles into the app, and `nsh.json` `"locales"` declares to macOS so system
+UI (menus, the edit menu) follows it too. Keys are grouped by area
+(`sidebar.newThread`, `settings.language.description`), `%{name}` fills an argument, a
+key a language lacks comes from English, and a count picks `.one` or `.many` where the
+language has two forms. `t` reads the language, so every view that shows a text
+follows a pick without a reload. `App.tsx` watches `localeSettings()`, because the
+platform reports the system's languages after the window is up and that report is the
+surface's again: a kept pick is put back on it.
+
+`src/i18n.ts` owns what the catalogs cannot: the picker's order and each language's
+own name, the kept choice, and its storage.
+
+Data stays as it is, rather than being translated: thread titles, prompts and tool
+output, and what the daemon and Pi report. The catalogs hold the window's own words.
+
+Verification:
+
+```sh
+scripts/test.sh i18n-ui.test.tsx --target macos --display 2
+```
+
+It opens the window under a Chinese and a Japanese system and under one the app has no
+text for, reads the words the sidebar and settings pages carry, then picks each
+language there and checks the pick reaches every view, is kept, and outranks the
+system on the next launch.
 
 ## Sidebar width
 
