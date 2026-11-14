@@ -71,16 +71,17 @@ test("a row lifts under the pointer and offers its own actions", async () => {
   await app.wait(400);
   expect(app.shows("id:sidebar-thread-qa-row-3")).toBe(true);
 
-  /* Away from the row a settled thread's title recedes to 75%; the pointer brings
-   * it back to full strength, T3 Code's `shouldRecede` and its hover. */
+  /* Away from the row a settled thread's title recedes to the sidebar's muted
+   * foreground; the pointer brings it back to full strength, T3 Code's
+   * `shouldRecede` and its hover. */
   await app.hover("id:thread-search");
   await app.wait(300);
-  expect(app.spanStyle("text:Settled when it is done >> nth=0").color).toBe("#b8b8b8ff");
+  expect(app.spanStyle("text:Settled when it is done >> nth=0").color).toBe("#a3a3a3ff");
   await app.screenshot("shots/sr-9-settled.png");
 
   await app.hover("id:sidebar-thread-qa-row-3");
   await app.wait(300);
-  expect(app.spanStyle("text:Settled when it is done >> nth=0").color).toBe("#f5f5f5ff");
+  expect(app.spanStyle("text:Settled when it is done >> nth=0").color).toBe("#f1f3f7ff");
   await app.screenshot("shots/sr-10-unsettle-action.png");
   await app.press("id:sidebar-thread-action-qa-row-3");
   await app.wait(600);
@@ -97,8 +98,8 @@ test("a row lifts under the pointer and offers its own actions", async () => {
   await app.keyboard.press("enter");
   await app.waitFor("id:sidebar-thread-run-qa-row-2");
   await app.wait(300);
-  /* The state is the row's own, in the blue the app already gives a working run. */
-  expect(app.spanStyle("id:sidebar-thread-run-qa-row-2 >> text:Working").color).toBe("#6996d2ff");
+  /* The state is the row's own, in the palette's `--update` blue. */
+  expect(app.spanStyle("id:sidebar-thread-run-qa-row-2 >> text:Working").color).toBe("#366bf1ff");
   await app.screenshot("shots/sr-12-working.png");
 
   /* Under the pointer the state gives way to the row's own action, as the time
