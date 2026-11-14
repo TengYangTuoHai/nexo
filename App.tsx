@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
+import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
@@ -58,13 +58,16 @@ import { SidebarThreadRename } from "./src/sidebarThreadRename";
 import { AddProjectDialog } from "./src/addProjectDialog";
 import { NewThreadDialog } from "./src/newThreadDialog";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
+import { setLocale, t } from "nsh/i18n";
 import { restoreThemeAppearance, palette, withAlpha } from "./src/theme";
+import { appLanguage, restoreAppLanguage } from "./src/i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./src/modelPicker";
 import {
   PermissionsPopover,
   closePermissionsMenu,
   defaultPermissionMode,
   permissionMode,
+  permissionLabel,
   permissionOption,
   permissionsMenu,
 } from "./src/permissions";
@@ -476,7 +479,9 @@ function toggleDetails() {
 }
 
 const projectId = signal<string | null>(null);
-const projectLabel = signal("this folder");
+const projectLabel = signal<string | null>(null);
+/** What the headline calls the place a prompt goes when no project is open. */
+const draftProjectLabel = () => projectLabel() ?? t("app.thisFolder");
 /** A project plus the environment whose daemon owns it. The protocol row has no
  * environment of its own; this window knows which connection it came from. */
 type ScopedProject = Project & { environmentId: EnvironmentId; daemonId: string };
@@ -498,12 +503,12 @@ const projectGroupLabels = computed(() => {
 });
 const selectedGroups = computed(() => selectedProjectGroups(projectGroups(), projectScope()));
 const expandedProjectScope = computed(() => expandProjectScope(projectGroups(), projectScope()));
-const projectName = (id: string) => projectGroupByMember().get(id)?.label ?? projects()[id]?.label ?? (id === projectId() ? projectLabel() : id);
-const environmentLabel = (id: EnvironmentId) => id === LOCAL_ENVIRONMENT ? "This Mac" : (environmentSession(id)?.label ?? id);
-const sidebarEnvironmentLabels = computed(() => Object.fromEntries(environmentSessions().map((session) => [session.id, session.id === LOCAL_ENVIRONMENT ? "This Mac" : session.label])));
+const projectName = (id: string) => projectGroupByMember().get(id)?.label ?? projects()[id]?.label ?? (id === projectId() ? draftProjectLabel() : id);
+const environmentLabel = (id: EnvironmentId) => id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : (environmentSession(id)?.label ?? id);
+const sidebarEnvironmentLabels = computed(() => Object.fromEntries(environmentSessions().map((session) => [session.id, session.id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : session.label])));
 const projectTitle = (id: string) => {
   const project = projects()[id];
-  if (project === undefined) return id === projectId() ? projectLabel() : id;
+  if (project === undefined) return id === projectId() ? draftProjectLabel() : id;
   return project.environmentId === LOCAL_ENVIRONMENT
     ? project.label
     : `${project.label} · ${project.environmentId}`;
@@ -625,7 +630,7 @@ function newThreadFromSidebar(useCurrent = false): void {
 /** Both sidebar creation paths use the same project checkout and UI transition. */
 async function createProjectThread(daemon: DaemonCommands, project: ScopedProject): Promise<void> {
   const created = await daemon.createThread({
-    title: "New thread", projectId: project.daemonId, workspace: project.path,
+    title: t("sidebar.newThread"), projectId: project.daemonId, workspace: project.path,
   });
   if (commandsForEnvironment(project.environmentId) !== daemon) return;
   /* The session Pi just started runs what `pi` is configured with. Putting the
@@ -820,25 +825,12 @@ const ACTIVITY_ICONS: Record<ProcessActivity | "thinking", ImageAsset> = {
  * thinking, a tool and the chevron alike, so the ink of one row stands as far from
  * its text as another's and a stack of rows reads as one column. */
 const DISCLOSURE_GLYPH = 14;
-/** The live title, DSH's `message.stepProcess.*` (English locale). */
-const LIVE_TITLES: Record<ProcessActivity | "thinking", string> = {
-  thinking: "Analyzing the request",
-  read: "Reading files",
-  search: "Searching code",
-  write: "Writing files",
-  edit: "Editing files",
-  commands: "Running commands",
-  tools: "Calling tools",
-};
-/** A tool row's title and glyph — DSH's `tool.title.*` and variant icons. */
-const TOOL_TITLES: Record<ToolVariant, string> = {
-  read: "Read",
-  search: "Search",
-  bash: "Bash",
-  write: "Write",
-  edit: "Edit",
-  others: "Tool call",
-};
+/** The live title, DSH's `message.stepProcess.*`, in the language the app shows.
+ * Read while drawing, never held: a table made at import keeps the language it was
+ * made in. */
+const liveTitle = (activity: ProcessActivity | "thinking") => t(`transcript.live.${activity}`);
+/** A tool row's title, DSH's `tool.title.*`. */
+const toolTitle = (variant: ToolVariant) => t(`transcript.tool.${variant}`);
 const TOOL_ICONS: Record<ToolVariant, ImageAsset> = {
   read: dshBrowseIcon,
   search: dshSearchIcon,
@@ -1144,7 +1136,7 @@ function openModelPicker() {
   const id = activeThreadId();
   const daemon = commandsForThread(id);
   if (id === null || daemon === null) {
-    connectionError.set("There is no thread to pick a model for.");
+    connectionError.set(t("composer.noThreadForModel"));
     return;
   }
   closePermissionsMenu();
@@ -1273,7 +1265,7 @@ function savePiProgram() {
       notePiRefusal(
         error instanceof DaemonFailure
           ? error.message
-          : `environment.setPiProgram could not be carried out: ${error instanceof Error ? error.message : String(error)}`,
+          : t("errors.methodFailed", { method: "environment.setPiProgram", detail: error instanceof Error ? error.message : String(error) }),
       );
     })
     .finally(() => {
@@ -1300,18 +1292,18 @@ function threadMenuItems(): MenuItem[] {
   if (shell === null) return [];
   const branch = shell.branch;
   return [
-    { label: "Rename thread", onSelect: startRename },
+    { label: t("threadMenu.rename"), onSelect: startRename },
     isSettled(shell)
-      ? { label: "Un-settle thread", onSelect: () => settle(shell.id, false) }
-      : { label: "Settle thread", onSelect: () => settle(shell.id, true) },
+      ? { label: t("threadMenu.unsettle"), onSelect: () => settle(shell.id, false) }
+      : { label: t("threadMenu.settle"), onSelect: () => settle(shell.id, true) },
     { type: "separator" },
     {
-      label: "Copy path",
+      label: t("threadMenu.copyPath"),
       onSelect: () => void Clipboard.writeText(shell.worktreePath ?? projects()[shell.project]?.path ?? ""),
     },
     ...(branch === null
       ? []
-      : [{ label: "Copy branch", onSelect: () => void Clipboard.writeText(branch) }]),
+      : [{ label: t("threadMenu.copyBranch"), onSelect: () => void Clipboard.writeText(branch) }]),
   ];
 }
 
@@ -1546,7 +1538,7 @@ function removeActiveWorktree() {
 
 function shorten(text: string): string {
   const clean = text.replace(/\s+/g, " ").trim();
-  return clean.length > 32 ? `${clean.slice(0, 32)}…` : clean || "New thread";
+  return clean.length > 32 ? `${clean.slice(0, 32)}…` : clean || t("sidebar.newThread");
 }
 
 /* What a failed command means for the window. The daemon's message is written for
@@ -1563,7 +1555,7 @@ function reportFailure(method: string, error: unknown): void {
     return;
   }
   const detail = error instanceof Error ? error.message : String(error);
-  connectionError.set(`${method} could not be carried out: ${detail}`);
+  connectionError.set(t("errors.methodFailed", { method, detail }));
 }
 
 /** Takes the images a paste or the picker brought. Files that are not images are
@@ -1630,7 +1622,7 @@ async function dispatchPromptWithImages(prompt: string, alternateModifier: boole
   const images = draftImages();
   const attached = await promptImages(images).catch((error: unknown) => {
     connectionError.set(
-      `The pasted images could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      t("errors.pastedImages", { error: error instanceof Error ? error.message : String(error) }),
     );
     return null;
   });
@@ -1720,7 +1712,7 @@ async function createAndSend(prompt: string, images: readonly PromptImage[]): Pr
       return;
     }
     const created = await daemon.createThread({
-      title: "New thread",
+      title: t("sidebar.newThread"),
       projectId,
       ...(wantsWorktree ? {} : { workspace: directory }),
     });
@@ -2089,7 +2081,7 @@ function startEnvironments(): void {
     },
     onResync: (environmentId, reason) => {
       if (environmentId === activeEnvironmentId()) {
-        connectionError.set(`The daemon asked for a fresh snapshot (${reason}).`);
+        connectionError.set(t("errors.snapshotRequested", { reason }));
       }
     },
   });
@@ -2140,6 +2132,16 @@ function App() {
   });
 
   startEnvironments();
+
+  /* The platform reports the user's languages once the window is up, which
+   * replaces whatever language the surface asked for while starting: the window's
+   * own choice is put back on that report, and again on any later one, while
+   * following the system keeps handing the window to it. */
+  effect(() => {
+    localeSettings();
+    const chosen = appLanguage();
+    setLocale(chosen === "system" ? null : chosen);
+  });
 
   /* Opening settings starts on the environment whose thread is on screen. Choosing
    * another environment inside the page re-reads that daemon without moving the
@@ -2271,7 +2273,7 @@ function App() {
       <ResizablePanelGroup
         axis="horizontal"
         handleClass="w-[2px] bg-transparent group-hover:bg-border group-active:bg-muted-foreground"
-        handleAccessibilityLabel="Resize sidebar"
+        handleAccessibilityLabel={t("sidebar.resize")}
       >
         <ResizablePanel
           testID="sidebar-panel"
@@ -2300,10 +2302,10 @@ function App() {
             >
               <View class="w-full items-center" style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH, alignItems: "center" }}>
                 <Text style={{ color: palette.foreground, fontSize: 30, fontWeight: "400", letterSpacing: -0.75, textAlign: "center", lineHeight: 36 }}>
-                  {`What should we build in ${currentShell() ? projectTitle(currentShell()!.project) : projectLabel()}?`}
+                  {t("app.headline", { project: currentShell() ? projectTitle(currentShell()!.project) : draftProjectLabel() })}
                 </Text>
                 <View style={{ paddingTop: 8, paddingBottom: 20 }}>
-                  <Text style={{ color: palette.mutedForeground, fontSize: 14 }}>or start without a project</Text>
+                  <Text style={{ color: palette.mutedForeground, fontSize: 14 }}>{t("app.orStartWithoutProject")}</Text>
                 </View>
                 <Composer />
               </View>
@@ -2321,8 +2323,8 @@ function App() {
                * list spans the chat area so its scroll bar sits at the area's right
                * edge; the lane is centred by the content's insets. */}
               <If when={activeThreadId() !== null && projectedMessagePaging(activeThreadId()!).cursor !== null}>
-                <View testID="load-older-messages" accessibilityLabel="Load older messages" onPress={() => { void loadOlderMessages(); }} style={{ paddingVertical: 10, alignItems: "center" }}>
-                  <Text style={{ color: palette.mutedForeground, fontSize: 13 }}>{loadingMessages() ? "Loading earlier messages…" : "Load older messages"}</Text>
+                <View testID="load-older-messages" accessibilityLabel={t("header.loadOlder")} onPress={() => { void loadOlderMessages(); }} style={{ paddingVertical: 10, alignItems: "center" }}>
+                  <Text style={{ color: palette.mutedForeground, fontSize: 13 }}>{loadingMessages() ? t("header.loadingEarlier") : t("header.loadOlder")}</Text>
                 </View>
               </If>
               <List
@@ -2374,8 +2376,8 @@ function App() {
             <Text style={{ color: palette.errorForeground, fontSize: 14, fontWeight: "500" }}>{startupFailure()?.title ?? ""}</Text>
             <Text style={{ color: palette.errorForeground, fontSize: 13 }}>{startupFailure()?.message ?? ""}</Text>
             <View style={{ flexDirection: "row", gap: 16 }}>
-              <View testID="startup-retry" onPress={retryStartup}><Text style={{ color: palette.foreground, fontSize: 13 }}>Retry connection</Text></View>
-              <View testID="startup-copy-details" onPress={copyStartupDetails}><Text style={{ color: palette.foreground, fontSize: 13 }}>Copy details</Text></View>
+              <View testID="startup-retry" onPress={retryStartup}><Text style={{ color: palette.foreground, fontSize: 13 }}>{t("app.retryConnection")}</Text></View>
+              <View testID="startup-copy-details" onPress={copyStartupDetails}><Text style={{ color: palette.foreground, fontSize: 13 }}>{t("common.copyDetails")}</Text></View>
             </View>
           </View>
         </If>
@@ -2391,7 +2393,7 @@ function App() {
           environments={() =>
             environmentSessions().map((session) => ({
               id: session.id,
-              label: session.id === LOCAL_ENVIRONMENT ? "This Mac" : session.label,
+              label: session.id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : session.label,
               ready: session.status === "live",
             }))
           }
@@ -2404,7 +2406,7 @@ function App() {
           }}
           onBrowse={(environment, path) => {
             const daemon = commandsForEnvironment(environment);
-            if (daemon === null) return Promise.reject(new Error("This environment is disconnected."));
+            if (daemon === null) return Promise.reject(new Error(t("environment.isDisconnected")));
             return daemon.browseProjects(path);
           }}
           onClose={closeSidebarPanel}
@@ -2425,7 +2427,7 @@ function App() {
       </If>
       <If when={sidebarPanel() === "new"}>
         <NewThreadDialog
-          environments={() => environmentSessions().map((session) => ({ id: session.id, label: session.id === LOCAL_ENVIRONMENT ? "This Mac" : session.label, ready: session.status === "live" }))}
+          environments={() => environmentSessions().map((session) => ({ id: session.id, label: session.id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : session.label, ready: session.status === "live" }))}
           groups={() => projectGroups()}
           currentProjectId={() => currentShell()?.project ?? projectId()}
           busy={() => projectActionBusy()}
@@ -2486,13 +2488,13 @@ function SidebarBrand() {
       }}
       onLayout={(event) => sidebarBrandWidth.set(event.bounds.size.width)}
     >
-      <IconButton src={sidebarIcon} label="Hide sidebar" onPress={toggleSidebar} />
+      <IconButton src={sidebarIcon} label={t("sidebar.hide")} onPress={toggleSidebar} />
       <View class="flex-row items-center gap-2" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Image src={nexoIcon} style={{ width: 22, height: 22 }} />
         <Text style={{ color: palette.foreground, fontSize: 16, fontWeight: "600" }}>Nexo</Text>
       </View>
-      <IconButton src={arrowLeftIcon} label="Back" onPress={() => {}} />
-      <IconButton src={arrowRightIcon} label="Forward" onPress={() => {}} />
+      <IconButton src={arrowLeftIcon} label={t("sidebar.back")} onPress={() => {}} />
+      <IconButton src={arrowRightIcon} label={t("sidebar.forward")} onPress={() => {}} />
     </View>
   );
 }
@@ -2539,22 +2541,22 @@ function Sidebar() {
           testID="thread-search"
           value={search()}
           onChange={(event) => search.set(event.value)}
-          placeholder="Search"
+          placeholder={t("sidebar.search")}
           style={{ flex: 1, height: 34, color: palette.foreground, fontSize: 15, backgroundColor: "transparent", padding: 0, borderWidth: 0 }}
         />
         <If when={search().length > 0}>
-          <IconButton src={xIcon} label="Clear search" testID="sidebar-clear-search" onPress={() => search.set("")} />
+          <IconButton src={xIcon} label={t("sidebar.clearSearch")} testID="sidebar-clear-search" onPress={() => search.set("")} />
         </If>
-        <IconButton src={filterIcon} label="Filter" testID="sidebar-filter" ref={(node) => { projectFilterControl = node; }} tint={projectScope().length > 0 ? palette.updateForeground : undefined} onPress={() => sidebarPanel() === "filter" ? closeSidebarPanel() : openSidebarPanel("filter")} />
-        <IconButton src={folderPlusIcon} label="Add project" testID="sidebar-add-project" disabled={connection() !== "ready" || projectActionBusy()} onPress={() => sidebarPanel() === "add" ? closeSidebarPanel() : openSidebarPanel("add")} />
-        <IconButton src={composeIcon} label="New thread" testID="sidebar-new-thread" disabled={!environmentSessions().some((session) => session.status === "live") || projectActionBusy()} onPress={(event) => newThreadFromSidebar(event.modifiers.shift)} />
+        <IconButton src={filterIcon} label={t("sidebar.filter")} testID="sidebar-filter" ref={(node) => { projectFilterControl = node; }} tint={projectScope().length > 0 ? palette.updateForeground : undefined} onPress={() => sidebarPanel() === "filter" ? closeSidebarPanel() : openSidebarPanel("filter")} />
+        <IconButton src={folderPlusIcon} label={t("sidebar.addProject")} testID="sidebar-add-project" disabled={connection() !== "ready" || projectActionBusy()} onPress={() => sidebarPanel() === "add" ? closeSidebarPanel() : openSidebarPanel("add")} />
+        <IconButton src={composeIcon} label={t("sidebar.newThread")} testID="sidebar-new-thread" disabled={!environmentSessions().some((session) => session.status === "live") || projectActionBusy()} onPress={(event) => newThreadFromSidebar(event.modifiers.shift)} />
       </View>
       <If when={projectScope().length > 0}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 22, paddingBottom: 8 }}>
           <Text testID="sidebar-project-scope" style={{ flex: 1, color: palette.updateForeground, fontSize: 12, numberOfLines: 1 }}>
             {selectedGroups().map((group) => group.label).join(", ")}
           </Text>
-          <View testID="sidebar-clear-scope" accessibilityLabel="Show all projects" onPress={() => projectScope.set([])} style={{ padding: 4 }}>
+          <View testID="sidebar-clear-scope" accessibilityLabel={t("sidebar.showAllProjects")} onPress={() => projectScope.set([])} style={{ padding: 4 }}>
             <Text style={{ color: palette.mutedForeground, fontSize: 13 }}>×</Text>
           </View>
         </View>
@@ -2563,26 +2565,26 @@ function Sidebar() {
         <View class="gap-1 px-3" style={{ gap: 4, paddingHorizontal: 12 }}>
           <If when={pinned().length > 0}>
             <View testID="sidebar-pinned">
-              <SectionHeader label="Pinned" count={pinned().length} />
+              <SectionHeader id="pinned" label={t("sidebar.pinned")} count={pinned().length} />
               <Each of={pinned()} key={(shell) => shell.id}>
                 {(shell) => <ThreadRow shell={shell} />}
               </Each>
             </View>
           </If>
           <If when={idle().length > 0}>
-            <SectionHeader label="Active" count={idle().length} />
+            <SectionHeader id="active" label={t("sidebar.active")} count={idle().length} />
             <Each of={idle()} key={(shell) => shell.id}>
               {(shell) => <ThreadRow shell={shell} />}
             </Each>
           </If>
           <If when={environmentSessions().some((session) => projectedThreadPaging(session.id).cursor !== null)}>
-            <View testID="load-more-threads" accessibilityLabel="Load more threads" onPress={() => { void loadMoreThreads(); }} style={{ paddingVertical: 12, paddingHorizontal: 10 }}>
-              <Text style={{ color: palette.mutedForeground, fontSize: 13 }}>{loadingThreads() ? "Loading threads…" : "Load more threads"}</Text>
+            <View testID="load-more-threads" accessibilityLabel={t("sidebar.loadMore")} onPress={() => { void loadMoreThreads(); }} style={{ paddingVertical: 12, paddingHorizontal: 10 }}>
+              <Text style={{ color: palette.mutedForeground, fontSize: 13 }}>{loadingThreads() ? t("sidebar.loading") : t("sidebar.loadMore")}</Text>
             </View>
           </If>
           <If when={connection() === "ready" && view().total === 0}>
             <Text style={{ color: palette.mutedForeground, fontSize: 13, paddingHorizontal: 10, paddingTop: 14, lineHeight: 20 }}>
-              {projectedThreadIds().length === 0 ? "No threads yet. Create a thread or send a prompt." : "No threads match the current filters."}
+              {projectedThreadIds().length === 0 ? t("sidebar.empty") : t("sidebar.noMatching")}
             </Text>
           </If>
         </View>
@@ -2595,7 +2597,8 @@ function Sidebar() {
         <View testID="sidebar-shelves" class="gap-1 px-3" style={{ gap: 4, paddingHorizontal: 12, flexShrink: 0 }}>
           <If when={working().length > 0}>
             <SectionHeader
-              label="Working"
+              id="working"
+              label={t("sidebar.working")}
               count={working().length}
               expanded={workingShelfOpen()}
               onToggle={() => workingShelfOpen.set(!workingShelfOpen())}
@@ -2608,7 +2611,8 @@ function Sidebar() {
           </If>
           <If when={settled().listed.length > 0}>
             <SectionHeader
-              label="Settled"
+              id="settled"
+              label={t("sidebar.settled")}
               count={settled().listed.length + settled().olderCount}
               expanded={settledShelfOpen()}
               onToggle={() => settledShelfOpen.set(!settledShelfOpen())}
@@ -2619,7 +2623,9 @@ function Sidebar() {
               </Each>
               <If when={settledShelfOpen() && settled().olderCount > 0}>
                 <Text style={{ color: palette.mutedForeground, fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
-                  {`${settled().olderCount} older settled threads`}
+                  {settled().olderCount === 1
+                    ? t("sidebar.olderSettled.one", { count: settled().olderCount })
+                    : t("sidebar.olderSettled.many", { count: settled().olderCount })}
                 </Text>
               </If>
             </Scroll>
@@ -2628,7 +2634,8 @@ function Sidebar() {
               in none of the others, and unarchiving puts it back where it was. */}
           <If when={archived().listed.length > 0}>
             <SectionHeader
-              label="Archived"
+              id="archived"
+              label={t("sidebar.archived")}
               count={archived().listed.length + archived().olderCount}
               expanded={archivedShelfOpen()}
               onToggle={() => archivedShelfOpen.set(!archivedShelfOpen())}
@@ -2639,7 +2646,9 @@ function Sidebar() {
               </Each>
               <If when={archivedShelfOpen() && archived().olderCount > 0}>
                 <Text style={{ color: palette.mutedForeground, fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
-                  {`${archived().olderCount} older archived threads`}
+                  {archived().olderCount === 1
+                    ? t("sidebar.olderArchived.one", { count: archived().olderCount })
+                    : t("sidebar.olderArchived.many", { count: archived().olderCount })}
                 </Text>
               </If>
             </Scroll>
@@ -2662,7 +2671,7 @@ function Sidebar() {
           <View class="flex-row items-center gap-2" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <IconButton
               src={settingsIcon}
-              label="Settings"
+              label={t("sidebar.settings")}
               testID="sidebar-settings"
               onPress={openSettings}
             />
@@ -2699,7 +2708,7 @@ function TopBar() {
     >
       <If when={!sidebarOpen()}>
         <View style={{ paddingRight: 12 }}>
-          <IconButton src={sidebarIcon} label="Show sidebar" onPress={toggleSidebar} />
+          <IconButton src={sidebarIcon} label={t("sidebar.show")} onPress={toggleSidebar} />
         </View>
       </If>
       <View
@@ -2713,7 +2722,7 @@ function TopBar() {
         <View
           testID="header-project"
           onPress={() => startNewThread()}
-          tooltip={`New thread in ${(currentShell() ? projectTitle(currentShell()!.project) : projectLabel())}`}
+          tooltip={t("header.newThreadIn", { project: currentShell() ? projectTitle(currentShell()!.project) : draftProjectLabel() })}
           class="flex-row items-center"
           style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}
         >
@@ -2721,13 +2730,13 @@ function TopBar() {
           <Text
             style={{ color: palette.mutedForeground, fontSize: 14, fontWeight: "500", maxWidth: 160, numberOfLines: 1 }}
           >
-            {(currentShell() ? projectTitle(currentShell()!.project) : projectLabel())}
+            {(currentShell() ? projectTitle(currentShell()!.project) : draftProjectLabel())}
           </Text>
         </View>
         <Text style={{ color: palette.mutedForeground, fontSize: 14, flexShrink: 0 }}>/</Text>
         <View
           testID="thread-title"
-          tooltip={currentShell()?.title ?? "New thread"}
+          tooltip={currentShell()?.title ?? t("sidebar.newThread")}
           onPress={(event) => {
             /* A draft has no thread to act on: only a thread has a menu. */
             if (currentShell() === null) return;
@@ -2749,7 +2758,7 @@ function TopBar() {
             <Text
               style={{ color: palette.foreground, fontSize: 14, fontWeight: "500", flexShrink: 1, numberOfLines: 1 }}
             >
-              {currentShell()?.title ?? "New thread"}
+              {currentShell()?.title ?? t("sidebar.newThread")}
             </Text>
           </If>
           <If when={editing() !== null}>
@@ -2805,23 +2814,26 @@ function TopBar() {
         style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}
       >
         <HeaderToggle
+          id="thread-details"
           src={squareMenuIcon}
-          label="Thread details"
+          label={t("header.threadDetails")}
           pressed={detailsOpen()}
           onPress={toggleDetails}
         />
         <HeaderToggle
+          id="terminal-drawer"
           src={panelBottomIcon}
-          label="Terminal drawer"
+          label={t("header.terminalDrawer")}
           disabled
-          unavailable="Terminal drawer is unavailable"
+          unavailable={t("header.terminalUnavailable")}
           onPress={() => {}}
         />
         <HeaderToggle
+          id="right-panel"
           src={panelRightIcon}
-          label="Right panel"
+          label={t("header.rightPanel")}
           disabled
-          unavailable="Right panel is unavailable"
+          unavailable={t("header.rightPanelUnavailable")}
           onPress={() => {}}
         />
       </View>
@@ -2854,12 +2866,12 @@ function ThreadDetailsCard() {
   const branch = () => {
     const s = shell();
     if (s === null) return "";
-    return s.branch ?? repoBranch() ?? "no branch";
+    return s.branch ?? repoBranch() ?? t("header.noBranch");
   };
   const sessionFile = () => {
     const s = shell();
     if (s === null) return "";
-    return s.sessionFile === null ? "no session yet" : (s.sessionFile.split(/[\\/]/).pop() ?? "");
+    return s.sessionFile === null ? t("header.noSession") : (s.sessionFile.split(/[\\/]/).pop() ?? "");
   };
   return (
     <View
@@ -2887,7 +2899,7 @@ function ThreadDetailsCard() {
         <View onLayout={(event) => detailsContent.set(event.bounds.size.height)}>
           <If when={shell() === null}>
             <Text style={{ color: palette.mutedForeground, fontSize: 13, lineHeight: 20, paddingHorizontal: 14, paddingTop: 12 }}>
-              No thread open.
+              {t("app.noThreadOpen")}
             </Text>
           </If>
           <If when={shell() !== null}>
@@ -2907,11 +2919,11 @@ function ThreadDetailsCard() {
             {/* Where T3 Code closes with usage and context, Nexo reports the Pi
              * session those numbers would come from. */}
             <DetailsGroup separated={true}>
-              <DetailsRow testID="details-model" icon={piMark} tint={null} label={shell()!.model?.name ?? "Choose model"} />
-              <DetailsRow icon={activityIcon} label="Status" trailing={shell()!.activityRunStatus ?? shell()!.status} />
-              <DetailsRow icon={messageSquareIcon} label="Messages" trailing={`${shell()!.itemCount}`} />
-              <DetailsRow icon={clockIcon} label="Last activity" trailing={relativeTime(lastActivityMs(shell()!))} />
-              <DetailsRow icon={calendarClockIcon} label="Created" trailing={relativeTime(Date.parse(shell()!.createdAt))} />
+              <DetailsRow testID="details-model" icon={piMark} tint={null} label={shell()!.model?.name ?? t("model.choose")} />
+              <DetailsRow icon={activityIcon} label={t("header.status")} trailing={shell()!.activityRunStatus ?? shell()!.status} />
+              <DetailsRow icon={messageSquareIcon} label={t("header.messages")} trailing={`${shell()!.itemCount}`} />
+              <DetailsRow icon={clockIcon} label={t("header.lastActivity")} trailing={relativeTime(lastActivityMs(shell()!))} />
+              <DetailsRow icon={calendarClockIcon} label={t("header.created")} trailing={relativeTime(Date.parse(shell()!.createdAt))} />
               <DetailsRow icon={fileTextIcon} label={sessionFile()} />
             </DetailsGroup>
           </If>
@@ -3012,6 +3024,9 @@ function DetailsRow(props: {
  * does not exist yet is disabled and says so in its tooltip. */
 function HeaderToggle(props: {
   src: ImageAsset;
+  /** What the toggle is, kept out of its words: a test finds it by this, whatever
+   * language the UI shows. */
+  id: string;
   label: string;
   pressed?: boolean;
   disabled?: boolean;
@@ -3021,12 +3036,12 @@ function HeaderToggle(props: {
   const off = props.disabled === true;
   return (
     <View
-      testID={`header-toggle-${props.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
+      testID={`header-toggle-${props.id}`}
       onPress={props.onPress}
       accessibilityLabel={props.label}
       accessibilityState={{ pressed: props.pressed === true, disabled: off }}
       disabled={off}
-      tooltip={off ? (props.unavailable ?? `${props.label} is unavailable`) : props.label}
+      tooltip={off ? (props.unavailable ?? t("header.unavailable", { label: props.label })) : props.label}
       hoverStyle={{ backgroundColor: palette.accent }}
       style={{
         width: 28,
@@ -3145,7 +3160,7 @@ function SteerMarker() {
   return (
     <View
       testID="turn-steer-marker"
-      tooltip="Steered the active turn"
+      tooltip={t("transcript.steered")}
       style={{ flexDirection: "row", alignItems: "center", gap: 4, marginRight: 4 }}
     >
       <Image src={redo2Icon} style={{ width: 12, height: 12, tintColor: palette.mutedForeground }} />
@@ -3205,7 +3220,7 @@ function PromptFoldToggle(props: { row: () => TimelineRow }) {
     <View
       testID={`turn-fold-${props.row().id}`}
       onPress={() => togglePromptFold(props.row().id)}
-      accessibilityLabel={open() ? "Show less" : "Show full message"}
+      accessibilityLabel={open() ? t("transcript.showLess") : t("transcript.showFull")}
       hoverStyle={{ backgroundColor: palette.accent }}
       style={{
         height: 24,
@@ -3216,7 +3231,7 @@ function PromptFoldToggle(props: { row: () => TimelineRow }) {
         justifyContent: "center",
       }}
     >
-      <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{open() ? "Show less" : "Show full message"}</Text>
+      <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{open() ? t("transcript.showLess") : t("transcript.showFull")}</Text>
     </View>
   );
 }
@@ -3251,8 +3266,8 @@ function CopyPromptButton(props: { row: () => TimelineRow }) {
     <View
       testID={`turn-copy-${props.row().id}`}
       onPress={() => copyPrompt(props.row().id, props.row().text)}
-      accessibilityLabel="Copy message"
-      tooltip={copied() ? "Copied" : "Copy message"}
+      accessibilityLabel={t("transcript.copyMessage")}
+      tooltip={copied() ? t("transcript.copied") : t("transcript.copyMessage")}
       hoverStyle={{ backgroundColor: palette.accent }}
       style={{
         width: 24,
@@ -3298,7 +3313,9 @@ function TimelineCell(props: { item: () => TranscriptItem }) {
  * working when this client did not see the start (opening a thread mid-run). */
 function workingLabel(): string {
   const started = runStartedAt();
-  return started === null ? "Working…" : `Working for ${formatWorkingDuration(now() - started)}`;
+  return started === null
+    ? t("transcript.working")
+    : t("transcript.workingFor", { duration: formatWorkingDuration(now() - started) });
 }
 
 /** T3 Code's working row: while a run is going, one line under the transcript
@@ -3369,7 +3386,7 @@ function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
           transitionDuration: ROW_COLOR_MS,
         }}
       >
-        Think
+        {t("transcript.think")}
       </Text>
       <If when={preview()}>
         <View
@@ -3421,7 +3438,7 @@ function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
     <If when={!hidden()}>
       <View
         testID={running() ? "thinking-row" : `think-row-${row().id}`}
-        accessibilityLabel="Think"
+        accessibilityLabel={t("transcript.think")}
         onPress={() => toggleOpen(expandedThoughts, (ids) => expandedThoughts.set(ids), row().id)}
         onMouseEnter={() => hover.set(true)}
         onMouseLeave={() => {
@@ -3601,7 +3618,7 @@ function StepProcessGroup(props: { row: () => ProcessRow }) {
   );
   const title = computed(() => {
     if (!row().running) return processGroupTitle(row());
-    const label = LIVE_TITLES[row().activity];
+    const label = liveTitle(row().activity);
     return row().detail === "" ? label : `${label} · ${row().detail}`;
   });
   /* A group that only thought is titled by that thought, so its line is not the
@@ -3663,7 +3680,7 @@ function StepProcessGroup(props: { row: () => ProcessRow }) {
     >
       <View
         testID={`process-group-${row().id}`}
-        accessibilityLabel={thinkingOnly() ? "Think" : title()}
+        accessibilityLabel={thinkingOnly() ? t("transcript.think") : title()}
         onPress={() => {
           /* The fold list keeps the id across the turn's end: a group opened while
            * it ran stays open once it closes. */
@@ -3764,7 +3781,10 @@ function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
   const color = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
   const completed = () => {
     const duration = row().durationMs;
-    return duration === null ? "Completed" : `Completed in ${formatRunDuration(duration)}`;
+    if (duration === null) return t("transcript.completed");
+    return [t("transcript.completedInPrefix"), formatRunDuration(duration), t("transcript.completedInSuffix")]
+      .filter((part) => part !== "")
+      .join(" ");
   };
   return (
     <View
@@ -3783,6 +3803,7 @@ function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
         flexDirection: "row",
         alignItems: "center",
         height: TURN_FOLD_HEIGHT,
+        gap: 4,
         borderBottomWidth: 0.5,
         borderBottomColor: palette.border,
         marginTop: TURN_FOLD_GAP,
@@ -3799,7 +3820,7 @@ function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
           transitionDuration: ROW_COLOR_MS,
         }}
       >
-        {row().durationMs === null ? "Completed" : "Completed in "}
+        {row().durationMs === null ? t("transcript.completed") : t("transcript.completedInPrefix")}
       </Text>
       <If when={row().durationMs}>{(duration) => (
         <Text
@@ -3815,12 +3836,23 @@ function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
           {formatRunDuration(duration())}
         </Text>
       )}</If>
+      <If when={row().durationMs}>{() => (
+        <Text
+          style={{
+            color: color(),
+            fontSize: GROUP_TITLE_FONT_SIZE,
+            lineHeight: WORK_LINE_HEIGHT,
+            flexShrink: 0,
+          }}
+        >
+          {t("transcript.completedInSuffix")}
+        </Text>
+      )}</If>
       <Image
         src={dshChevronIcon}
         style={{
           width: 14,
           height: 14,
-          marginLeft: 4,
           flexShrink: 0,
           tintColor: color(),
           rotate: open() ? 180 : 0,
@@ -3865,7 +3897,7 @@ function ToolRowView(props: { call: () => CallRow }) {
           transitionDuration: ROW_COLOR_MS,
         }}
       >
-        {TOOL_TITLES[call().variant]}
+        {toolTitle(call().variant)}
       </Text>
       <If when={summary() !== ""}>
         <View
@@ -3906,7 +3938,7 @@ function ToolRowView(props: { call: () => CallRow }) {
           flexShrink: 0,
         }}
       >
-        {TOOL_TITLES[call().variant]}
+        {toolTitle(call().variant)}
       </Text>
       <If when={summary() !== ""}>
         <View
@@ -3940,7 +3972,7 @@ function ToolRowView(props: { call: () => CallRow }) {
   return (
     <View
       testID={`tool-row-${call().id}`}
-      accessibilityLabel={TOOL_TITLES[call().variant]}
+      accessibilityLabel={toolTitle(call().variant)}
       onPress={() => toggleOpen(expandedCalls, (ids) => expandedCalls.set(ids), call().id)}
       onMouseEnter={() => hover.set(true)}
       onMouseLeave={() => {
@@ -4094,7 +4126,7 @@ function TerminalCard(props: { call: () => CallRow }) {
               flexShrink: 0,
             }}
           >
-            Failed
+            {t("transcript.failed")}
           </Text>
         </If>
       </View>
@@ -4107,7 +4139,7 @@ function TerminalCard(props: { call: () => CallRow }) {
             lineHeight: TERMINAL_LINE_HEIGHT,
           }}
         >
-          {call().output ?? "No output"}
+          {call().output ?? t("transcript.noOutput")}
         </Text>
       </Scroll>
     </View>
@@ -4204,7 +4236,7 @@ function DiffCard(props: { call: () => CallRow }) {
               lineHeight: DIFF_LINE_HEIGHT,
             }}
           >
-            … {shown().hidden} more lines
+            {shown().hidden === 1 ? t("transcript.moreLines.one", { count: shown().hidden }) : t("transcript.moreLines.many", { count: shown().hidden })}
           </Text>
         </View>
       </If>
@@ -4315,7 +4347,7 @@ function ReadCard(props: { call: () => CallRow }) {
               lineHeight: CARD_LINE_HEIGHT,
             }}
           >
-            … {shown().hidden} more lines
+            {shown().hidden === 1 ? t("transcript.moreLines.one", { count: shown().hidden }) : t("transcript.moreLines.many", { count: shown().hidden })}
           </Text>
         </View>
       </If>
@@ -4393,7 +4425,7 @@ function SearchCard(props: { call: () => CallRow }) {
               lineHeight: SEARCH_LINE_HEIGHT,
             }}
           >
-            … {shown().hidden} more lines
+            {shown().hidden === 1 ? t("transcript.moreLines.one", { count: shown().hidden }) : t("transcript.moreLines.many", { count: shown().hidden })}
           </Text>
         </View>
       </If>
@@ -4464,7 +4496,7 @@ function IoCard(props: { call: () => CallRow }) {
               lineHeight: IO_LINE_HEIGHT,
             }}
           >
-            {call().output ?? (call().running ? "Running…" : "No output")}
+            {call().output ?? (call().running ? t("transcript.running") : t("transcript.noOutput"))}
           </Text>
         </Scroll>
       </View>
@@ -4571,7 +4603,7 @@ function AssistantTurn(props: { row: () => TimelineRow }) {
             testID={`assistant-text-${row().id}`}
             style={{ color: messageForeground(), fontSize: PROMPT_FONT_SIZE, lineHeight: PROMPT_LINE_HEIGHT }}
           >
-            (empty response)
+            {t("transcript.emptyResponse")}
           </Text>
         ) : (
           <MarkdownBody
@@ -4667,7 +4699,7 @@ function QueuedRuns() {
             style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 4, paddingBottom: 4 }}
           >
             <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>
-              {queueExpanded() ? "Show fewer" : `Show all ${queue().length} queued`}
+              {queueExpanded() ? t("transcript.showLess") : t("transcript.showAllQueued", { count: queue().length })}
             </Text>
           </View>
         </If>
@@ -4713,21 +4745,21 @@ function QueuedRunRow(props: { row: QueuedPrompt }) {
       </View>
       <View class="flex-row items-center" style={{ flexDirection: "row", alignItems: "center", gap: 2, paddingRight: 4 }}>
         <Text style={{ color: palette.secondaryLabel, fontSize: 11, paddingHorizontal: 4 }}>
-          {props.row.kind === "steering" ? "This turn" : "After it"}
+          {props.row.kind === "steering" ? t("transcript.thisTurn") : t("transcript.afterIt")}
         </Text>
         <If when={isEditingQueueRow(props.row)}>
-          <Text style={{ color: palette.mutedForeground, fontSize: 12, paddingHorizontal: 4 }}>Editing in the composer</Text>
-          <QueueAction label="Cancel" onPress={cancelQueueEdit} />
+          <Text style={{ color: palette.mutedForeground, fontSize: 12, paddingHorizontal: 4 }}>{t("transcript.editingInComposer")}</Text>
+          <QueueAction label={t("common.cancel")} onPress={cancelQueueEdit} />
         </If>
         <If when={!isEditingQueueRow(props.row)}>
-          <QueueAction icon={arrowUpIcon} label="Send now" onPress={() => sendQueuedNow(props.row)} disabled={() => queueBusy()} />
+          <QueueAction icon={arrowUpIcon} label={t("transcript.sendNow")} onPress={() => sendQueuedNow(props.row)} disabled={() => queueBusy()} />
           <QueueAction
             icon={pencilIcon}
-            accessibilityLabel="Edit queued message"
+            accessibilityLabel={t("transcript.editQueued")}
             onPress={() => beginQueueEdit(props.row)}
             disabled={() => queueBusy() || editingQueueRow() !== null}
           />
-          <QueueAction icon={xIcon} accessibilityLabel="Remove from queue" onPress={() => removeQueued(props.row)} disabled={() => queueBusy()} />
+          <QueueAction icon={xIcon} accessibilityLabel={t("transcript.removeFromQueue")} onPress={() => removeQueued(props.row)} disabled={() => queueBusy()} />
         </If>
       </View>
     </View>
@@ -4788,7 +4820,7 @@ function DraftImage(props: { image: () => ComposerImage }) {
       />
       <View
         testID={`draft-image-remove-${props.image().id}`}
-        accessibilityLabel="Remove image"
+        accessibilityLabel={t("transcript.removeImage")}
         onPress={() => removeDraftImage(props.image().id)}
         /* A chip over an image keeps a dark fill in both appearances: it sits on
          * the picture, not on a themed surface. */
@@ -4872,7 +4904,7 @@ function Composer() {
             }}
             onPaste={(event) => admitDraftImages(event.files)}
             onSubmit={() => dispatchPrompt(false)}
-            placeholder="Ask anything. @ files, $ skills, / commands"
+            placeholder={t("composer.askAnything")}
             multiline
             submitBehavior="submit"
             autoFocus
@@ -4899,7 +4931,7 @@ function Composer() {
           <View
             testID="composer-attach"
             onPress={pickDraftImages}
-            accessibilityLabel="Attach images"
+            accessibilityLabel={t("composer.attachImages")}
             class="items-center justify-center"
             hoverStyle={{ backgroundColor: palette.accent }}
             activeStyle={{ backgroundColor: palette.accent }}
@@ -4910,7 +4942,7 @@ function Composer() {
 
           <If when={!ready()}>
             <Text style={{ color: connection() === "disconnected" ? palette.error : palette.mutedForeground, fontSize: 12, marginRight: 8 }}>
-              {connection() === "disconnected" ? "Environment unavailable" : "Connecting to Nexo…"}
+              {connection() === "disconnected" ? t("environment.unavailable") : t("environment.connectingToNexo")}
             </Text>
           </If>
 
@@ -4922,7 +4954,7 @@ function Composer() {
               }}
               onPress={openModelPicker}
               onHoverChange={(hovered) => modelControlHover.set(hovered)}
-              label={currentShell()?.model?.name ?? "Choose model"}
+              label={currentShell()?.model?.name ?? t("model.choose")}
               suffix={
                 <ModelEffort
                   level={currentShell()?.thinkingLevel ?? null}
@@ -4942,9 +4974,9 @@ function Composer() {
                 ref={(node) => {
                   permissionControl = node;
                 }}
-                accessibilityLabel={`Permissions: ${permissionOption(permissionMode()).label}`}
+                accessibilityLabel={t("permissions.prefix", { label: permissionLabel(permissionMode()) })}
                 onPress={openPermissionSelector}
-                label={permissionOption(permissionMode()).label}
+                label={permissionLabel(permissionMode())}
                 icon={
                   <Image
                     src={permissionOption(permissionMode()).icon}
@@ -4960,7 +4992,7 @@ function Composer() {
             <View
               testID="composer-stop"
               onPress={stopRun}
-              accessibilityLabel="Stop generation"
+              accessibilityLabel={t("transcript.stop")}
               class="items-center justify-center"
               hoverStyle={{ backgroundColor: palette.error }}
               style={{
@@ -4988,7 +5020,7 @@ function Composer() {
               onPress={() => dispatchPrompt(alternateModifier())}
               onPressDown={(event) => alternateModifier.set(event.modifiers.platform || event.modifiers.control)}
               onPressUp={() => alternateModifier.set(false)}
-              accessibilityLabel={running() ? (mode() === "queue" ? "Queue message" : "Steer message") : "Submit message"}
+              accessibilityLabel={running() ? (mode() === "queue" ? t("transcript.queueMessage") : t("transcript.steerMessage")) : t("transcript.submitMessage")}
               class="items-center justify-center"
               hoverStyle={{ backgroundColor: ready() && hasDraft() ? withAlpha(palette.primary, 0.9) : palette.muted, transform: "scale(1.05)" }}
               style={{
@@ -5025,7 +5057,7 @@ function Composer() {
       >
         <WorkspaceControl />
         <Text style={{ color: palette.secondaryLabel, fontSize: 12 }}>
-          {projectDirectory().split(/[\\/]/).pop() || "Workspace"}
+          {projectDirectory().split(/[\\/]/).pop() || t("workspace.title")}
         </Text>
         <If when={currentShell() !== null && (currentShell()!.branch !== null || currentShell()!.worktreePath !== null)}>
           <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>
@@ -5073,7 +5105,7 @@ function WorkspaceControl() {
         if (!interactive()) return;
         workspaceMenuOpen.set(!workspaceMenuOpen());
       }}
-      accessibilityLabel="Choose workspace"
+      accessibilityLabel={t("workspace.choose")}
       hoverStyle={{ backgroundColor: interactive() ? palette.accent : "transparent" }}
       style={{
         flexDirection: "row",
@@ -5107,7 +5139,7 @@ function WorkspaceMenu() {
       class="absolute z-20 rounded-2xl border border-border bg-card p-2"
       style={{ position: "absolute", left: 8, bottom: 34, zIndex: 20, width: 300, borderRadius: 16, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.card, padding: 8 }}
     >
-      <Text style={{ color: palette.secondaryLabel, fontSize: 11, paddingHorizontal: 8, paddingTop: 4, paddingBottom: 6 }}>WORKSPACE</Text>
+      <Text style={{ color: palette.secondaryLabel, fontSize: 11, paddingHorizontal: 8, paddingTop: 4, paddingBottom: 6 }}>{t("workspace.header")}</Text>
       <MenuRow
         iconSrc={folderIcon}
         iconTint={palette.mutedForeground}
@@ -5142,14 +5174,14 @@ function WorkspaceMenu() {
       <View style={{ height: 1, backgroundColor: palette.border, marginVertical: 8 }} />
       <MenuRow
         icon="↻"
-        title="Start from the remote tip"
-        trailing={startFromOrigin() ? "on" : "off"}
+        title={t("workspace.startFromRemoteTip")}
+        trailing={startFromOrigin() ? t("workspace.on") : t("workspace.off")}
         onPress={() => startFromOrigin.set(!startFromOrigin())}
       />
       <If when={current !== null}>
         <MenuRow
           icon={"✕"}
-          title={`Remove ${formatWorktreePathForDisplay(current!)}`}
+          title={t("workspace.remove", { path: formatWorktreePathForDisplay(current!) })}
           onPress={() => {
             workspaceMenuOpen.set(false);
             removeActiveWorktree();
@@ -5239,10 +5271,10 @@ function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
     >
       <View class="flex-row items-center justify-between" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
         <Text style={{ color: palette.foreground, fontSize: 13, fontWeight: "500" }}>
-          {question().title ?? "Pi is asking"}
+          {question().title ?? t("transcript.piAsking")}
         </Text>
         <If when={Number.isFinite(leftMs())}>
-          <Text style={{ color: palette.secondaryLabel, fontSize: 12 }}>{`answering itself in ${Math.max(0, Math.ceil(leftMs() / 1000))}s`}</Text>
+          <Text style={{ color: palette.secondaryLabel, fontSize: 12 }}>{t("transcript.answeringIn", { seconds: Math.max(0, Math.ceil(leftMs() / 1000)) })}</Text>
         </If>
       </View>
       <If when={question().message !== null}>
@@ -5285,12 +5317,12 @@ function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
         </Each>
       </View>
       <View class="flex-row items-center justify-end" style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6, paddingTop: 8 }}>
-        <DialogAction label="Cancel" disabled={() => dialogBusy()} onPress={() => answerDialog({ cancelled: true })} />
+        <DialogAction label={t("common.cancel")} disabled={() => dialogBusy()} onPress={() => answerDialog({ cancelled: true })} />
         <If when={question().kind === "confirm"}>
-          <DialogAction label="Confirm" primary disabled={() => dialogBusy()} onPress={() => answerDialog({ confirmed: true })} />
+          <DialogAction label={t("common.confirm")} primary disabled={() => dialogBusy()} onPress={() => answerDialog({ confirmed: true })} />
         </If>
         <If when={needsText()}>
-          <DialogAction label="Answer" primary disabled={() => dialogBusy()} onPress={() => answerDialog({ value: typed() })} />
+          <DialogAction label={t("transcript.answer")} primary disabled={() => dialogBusy()} onPress={() => answerDialog({ value: typed() })} />
         </If>
       </View>
     </View>
@@ -5362,21 +5394,21 @@ function DeleteThreadDialog() {
         style={{ position: "absolute", top: Math.max(80, windowSize().height * 0.22), alignSelf: "center", width: 430, maxWidth: "92%", borderRadius: 16, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.popover, padding: 18, gap: 9 }}
       >
         <Text testID="delete-thread-title" style={{ color: palette.foreground, fontSize: 15, lineHeight: 21 }}>
-          {`Delete "${shell()?.title ?? ""}"?`}
+          {t("dialogs.deleteThread.title", { title: shell()?.title ?? "" })}
         </Text>
         <Text testID="delete-thread-detail" style={{ color: palette.mutedForeground, fontSize: 13, lineHeight: 19 }}>
-          This ends the thread and clears its whole conversation. There is no undo.
+          {t("dialogs.deleteThread.body")}
         </Text>
         <If when={shell()?.worktreePath !== null && shell()?.worktreePath !== undefined}>
           <Text style={{ color: palette.secondaryLabel, fontSize: 12, lineHeight: 18 }}>
-            Its checkout stays on disk; remove it from the workspace when you want it gone.
+            {t("dialogs.deleteThread.checkout")}
           </Text>
         </If>
         <View class="flex-row items-center justify-end" style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6, paddingTop: 6 }}>
-          <DialogAction testID="delete-thread-cancel" label="Cancel" disabled={() => false} onPress={() => deletingThread.set(null)} />
+          <DialogAction testID="delete-thread-cancel" label={t("common.cancel")} disabled={() => false} onPress={() => deletingThread.set(null)} />
           <DialogAction
             testID="delete-thread-delete"
-            label="Delete"
+            label={t("common.delete")}
             primary
             destructive
             disabled={() => false}
@@ -5565,10 +5597,10 @@ function MenuRow(props: {
   );
 }
 
-function SectionHeader(props: { label: string; count: number; expanded?: boolean; onToggle?: () => void }) {
+function SectionHeader(props: { id: string; label: string; count: number; expanded?: boolean; onToggle?: () => void }) {
   return (
     <View
-      testID={`sidebar-section-${props.label.toLowerCase()}`}
+      testID={`sidebar-section-${props.id}`}
       onPress={props.onToggle}
       class="flex-row items-center justify-between active:bg-accent"
       style={{
@@ -5668,8 +5700,8 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
         <If when={shell().pinnedAt !== null}>
           <View
             testID={`sidebar-thread-pin-${shell().id}`}
-            accessibilityLabel="Unpin thread"
-            tooltip="Unpin thread"
+            accessibilityLabel={t("threadMenu.unpin")}
+            tooltip={t("threadMenu.unpin")}
             disabled={!canAct()}
             onPress={() => changeThreadState(shell().id, "unpin")}
             class="group"
@@ -5726,7 +5758,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
               <If when={run()?.tone !== "working"}>
                 <Image src={runIcon()} style={{ width: 12, height: 12, tintColor: runTint() }} />
               </If>
-              <Text style={{ color: runTint(), fontSize: 12, fontWeight: "500" }}>{run()?.label}</Text>
+              <Text style={{ color: runTint(), fontSize: 12, fontWeight: "500" }}>{run() === null ? "" : t(`transcript.run.${run()!.label}`)}</Text>
               <If when={run()?.startedAtMs !== null && run()?.tone !== "input"}>
                 <Text style={{ color: palette.sidebarMutedForeground, fontSize: 12 }}>
                   {formatWorkingDuration(now() - (run()?.startedAtMs ?? now()))}
@@ -5737,8 +5769,8 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
           <If when={!archived()}>
             <View
               testID={`sidebar-thread-action-${shell().id}`}
-              accessibilityLabel={settled() ? "Un-settle thread" : "Settle thread"}
-              tooltip={settled() ? "Un-settle thread" : "Settle thread"}
+              accessibilityLabel={settled() ? t("threadMenu.unsettle") : t("threadMenu.settle")}
+              tooltip={settled() ? t("threadMenu.unsettle") : t("threadMenu.settle")}
               disabled={!canAct()}
               onPress={() => runSidebarThreadAction(shell().id, settled() ? "unsettle" : "settle")}
               onFocus={() => actionFocused.set(true)}
@@ -5802,7 +5834,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
             <WorkingSpinner testID={`sidebar-thread-busy-${shell().id}`} size={12} tint={palette.update} />
           </If>
           <If when={shell().environmentId !== LOCAL_ENVIRONMENT}>
-            <Image testID={`sidebar-thread-environment-${shell().id}`} src={serverIcon} accessibilityLabel={`On ${environmentLabel(shell().environmentId)}`}
+            <Image testID={`sidebar-thread-environment-${shell().id}`} src={serverIcon} accessibilityLabel={t("sidebar.onEnvironment", { environment: environmentLabel(shell().environmentId) })}
               tooltip={environmentLabel(shell().environmentId)} style={{ width: 14, height: 14, tintColor: palette.sidebarMutedForeground }} />
           </If>
           <PiMark size={13} />
@@ -5942,8 +5974,9 @@ function IconButton(props: {
   );
 }
 
-/* The window opens in the appearance the last one was left in. Reading it is one
- * storage read, and mounting after it is what keeps a light window from painting
- * itself dark for a frame; until it lands, `nsh.json` `"appearance"` is `system`,
- * which is what a launch with nothing kept should follow. */
-void restoreThemeAppearance().finally(() => mount(App));
+/* The window opens in the appearance and language the last one was left in.
+ * Reading them is one storage read each, and mounting after it is what keeps a
+ * light window from painting itself dark for a frame; until they land,
+ * `nsh.json` `"appearance"` and the system's language are what a launch with
+ * nothing kept should follow. */
+void Promise.all([restoreThemeAppearance(), restoreAppLanguage()]).finally(() => mount(App));

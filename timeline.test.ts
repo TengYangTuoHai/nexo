@@ -503,15 +503,16 @@ describe("the timestamp", () => {
     expect(formatPromptTimestampTooltip(null)).toBe("");
   });
 
-  test("the tooltip spells the day out, with its ordinal", () => {
+  test("the tooltip spells the day out", () => {
     const at = new Date(2025, 10, 1, 9, 40).getTime();
     const tooltip = formatPromptTimestampTooltip(at);
     expect(tooltip).toContain(timeOf(at));
-    expect(tooltip).toContain("1st");
-    expect(tooltip).toMatch(/November/);
+    /* The day and its month are Intl's, in the order the app's language writes
+     * dates; an English ordinal suffix belongs to English grammar alone. */
+    expect(tooltip).toContain(
+      new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long", year: "numeric" }).format(new Date(at)),
+    );
     expect(tooltip).toContain("2025");
-    expect(formatPromptTimestampTooltip(new Date(2025, 10, 2, 9, 40).getTime())).toContain("2nd");
-    expect(formatPromptTimestampTooltip(new Date(2025, 10, 11, 9, 40).getTime())).toContain("11th");
   });
 
   test("the stamp does not move while the ticker runs", () => {

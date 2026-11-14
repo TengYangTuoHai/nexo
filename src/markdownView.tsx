@@ -16,6 +16,7 @@
  * diagrams, and a task list that writes its new state back to the message.
  */
 
+import { t } from "nsh/i18n";
 import { openUrl } from "nsh";
 import { TextView } from "nsh/base";
 import type { TextViewClasses, TextViewStyles } from "nsh/base";
@@ -285,7 +286,7 @@ export function MarkdownBody(props: {
       selectable
       links="report"
       onLinkPress={(event) => openMarkdownLink(event.url)}
-      codeBlockActions={[{ id: "copy", label: "Copy code" }]}
+      codeBlockActions={[{ id: "copy", label: t("markdown.copyCode") }]}
       style={{
         width: "100%",
         minWidth: 0,

@@ -6,6 +6,8 @@
  * they can be tested without a renderer or a repository.
  */
 
+import { t } from "nsh/i18n";
+
 /** What the composer's workspace control offers for the next turn. */
 export type EnvMode = "local" | "worktree";
 
@@ -76,15 +78,15 @@ export function setupSnapshotFromProtocol(setup: {
 export function setupStageLabel(id: string): string {
   switch (id) {
     case "fetch":
-      return "Fetch base branch";
+      return t("workspace.setup.fetchBase");
     case "checkout":
-      return "Check out files";
+      return t("workspace.setup.checkoutFiles");
     case "submodules":
-      return "Init submodules";
+      return t("workspace.setup.initSubmodules");
     case "setup-script":
-      return "Run setup script";
+      return t("workspace.setup.runSetupScript");
     case "agent":
-      return "Start agent";
+      return t("workspace.setup.startAgent");
     default:
       return id;
   }
@@ -94,13 +96,13 @@ export function setupStageLabel(id: string): string {
 export function setupHeaderLabel(snapshot: SetupSnapshot): string {
   switch (snapshot.phase) {
     case "running":
-      return "Setting up worktree…";
+      return t("workspace.setup.running");
     case "done":
       return snapshot.stages.some((stage) => stage.status === "failed")
-        ? "Worktree ready, setup failed"
-        : "Worktree ready";
+        ? t("workspace.setup.readyFailed")
+        : t("workspace.setup.ready");
     case "failed":
-      return "Worktree setup failed";
+      return t("workspace.setup.failed");
   }
 }
 
@@ -118,19 +120,19 @@ export function setupBlocksSend(snapshot: SetupSnapshot | null): boolean {
 /* ------------------------------------------------------------ labelling ---- */
 
 export function resolveEnvModeLabel(mode: EnvMode): string {
-  return mode === "worktree" ? "New worktree" : "Current checkout";
+  return mode === "worktree" ? t("workspace.newWorktree") : t("workspace.currentCheckout");
 }
 
 export function resolveCurrentWorkspaceLabel(worktreePath: string | null): string {
-  return worktreePath ? "Current worktree" : resolveEnvModeLabel("local");
+  return worktreePath ? t("workspace.currentWorktree") : resolveEnvModeLabel("local");
 }
 
 export function resolveLockedWorkspaceLabel(
   worktreePath: string | null,
   effectiveEnvMode: EnvMode,
 ): string {
-  if (worktreePath) return "Worktree";
-  return effectiveEnvMode === "worktree" ? resolveEnvModeLabel("worktree") : "Local checkout";
+  if (worktreePath) return t("workspace.worktree");
+  return effectiveEnvMode === "worktree" ? resolveEnvModeLabel("worktree") : t("workspace.localCheckout");
 }
 
 /**
@@ -171,11 +173,11 @@ export function resolvePreviousWorktreeSeed(
 }
 
 export function resolvePreviousWorktreeLabel(seed: PreviousWorktreeSeed): string {
-  if (seed.branch === null) return "Previous worktree";
+  if (seed.branch === null) return t("workspace.previousWorktreePlain");
   /* A long branch name should not turn one menu row into three lines. */
   const branch =
     seed.branch.length > 28 ? `${seed.branch.slice(0, 27).replace(/[-/]$/, "")}…` : seed.branch;
-  return `Previous worktree (${branch})`;
+  return t("workspace.previousWorktree", { branch });
 }
 
 /* --------------------------------------------------------------- naming ---- */

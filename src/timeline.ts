@@ -4,6 +4,7 @@
  * stands outside it, and a closed turn folds its groups behind a duration row
  * (`TurnProcessNodeView`). Presentation reads these and decides nothing itself. */
 
+import { t } from "nsh/i18n";
 import type { ChatMessage, PromptIntent } from "./threads";
 
 /** The reply still streaming in, shown as one assistant row. */
@@ -716,15 +717,6 @@ function timeOf(date: Date): string {
   return timeFormatter().format(date);
 }
 
-function ordinal(n: number): string {
-  const ones = n % 10;
-  const tens = n % 100;
-  if (ones === 1 && tens !== 11) return `${n}st`;
-  if (ones === 2 && tens !== 12) return `${n}nd`;
-  if (ones === 3 && tens !== 13) return `${n}rd`;
-  return `${n}th`;
-}
-
 /** The day count T3 Code's `calendarDay` compares: whole days in the local zone. */
 function dayIndex(date: Date): number {
   return Math.floor(dayStartMs(date.getTime()) / 86_400_000);
@@ -746,18 +738,20 @@ export function formatPromptTime(at: number | null, nowMs: number): string {
   const time = timeOf(date);
   const dayDiff = dayIndex(new Date(nowMs)) - dayIndex(date);
   if (dayDiff <= 0) return time;
-  if (dayDiff === 1) return `yesterday at ${time}`;
+  if (dayDiff === 1) return t("time.yesterdayAt", { time });
   const sameYear = date.getFullYear() === new Date(nowMs).getFullYear();
   const day = (sameYear ? dateFormatter : dateWithYearFormatter)().format(date);
-  return `${day} ${time}`;
+  return t("time.dayAt", { day, time });
 }
 
-/** The tooltip's fuller form, T3 Code's `formatChatTimestampTooltip`:
- * "10:40 AM, 5th November 2025". */
+/** The tooltip's fuller form, T3 Code's `formatChatTimestampTooltip`: the time
+ * and the day spelled out ("10:40 AM, November 5, 2025"). The date's order and
+ * month name are Intl's, so the tooltip reads as the app's language writes dates;
+ * an ordinal suffix like "5th" is English grammar and stays out of it. */
 export function formatPromptTimestampTooltip(at: number | null): string {
   if (at === null) return "";
   const date = new Date(at);
-  return `${timeOf(date)}, ${ordinal(date.getDate())} ${longDateFormatter().format(date)}`;
+  return t("time.tooltip", { time: timeOf(date), date: longDateFormatter().format(date) });
 }
 
 /** How long the run has been going, T3 Code's working timer
@@ -770,9 +764,9 @@ export function formatWorkingDuration(elapsedMs: number): string {
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const rest = seconds % 60;
-  if (hours > 0) parts.push(`${hours}h`);
-  if (minutes > 0) parts.push(`${minutes}m`);
-  if (rest > 0) parts.push(`${rest}s`);
+  if (hours > 0) parts.push(t("time.hours", { count: hours }));
+  if (minutes > 0) parts.push(t("time.minutes", { count: minutes }));
+  if (rest > 0) parts.push(t("time.seconds", { count: rest }));
   return parts.join(" ");
 }
 
@@ -784,34 +778,32 @@ export function formatRunDuration(elapsedMs: number): string {
   const minutes = Math.floor(total / 60) % 60;
   const seconds = total % 60;
   const parts: string[] = [];
-  if (hours > 0) parts.push(`${hours}h `);
-  if (total >= 60) parts.push(`${minutes}m `);
-  parts.push(`${seconds}s`);
-  return parts.join("");
+  if (hours > 0) parts.push(t("time.hours", { count: hours }));
+  if (total >= 60) parts.push(t("time.minutes", { count: minutes }));
+  parts.push(t("time.seconds", { count: seconds }));
+  return parts.join(" ");
 }
 
 /** The closed group's title, DeepSeek Harness's `processTitle`: the top three
  * kinds, said once each, the rest counted as "etc.". */
 export function processTitle(counts: readonly { kind: ProcessActivity; count: number }[]): string {
-  const labels = counts.slice(0, 3).map(({ kind }) => DONE_LABELS[kind]);
+  const labels = counts.slice(0, 3).map(({ kind }) => processKindLabel(kind));
   const first = labels[0];
-  if (first === undefined) return DONE_LABELS.thinking;
+  if (first === undefined) return processKindLabel("thinking");
   const second = labels[1];
   if (second === undefined) return first;
-  if (labels.length === 2) return `${first} and ${lower(second)}`;
-  const title = [first, ...labels.slice(1).map(lower)].join(", ");
-  return counts.length > 3 ? `${title}, etc.` : title;
+  /* The kinds after the first are written as a continuation of the sentence:
+   * English lowercases them, a language without case leaves them as they are. */
+  if (labels.length === 2) return t("process.pair", { first, second: lower(second) });
+  const title = [first, ...labels.slice(1).map(lower)].join(t("process.separator"));
+  return counts.length > 3 ? t("process.etc", { title }) : title;
 }
 
-const DONE_LABELS: Record<ProcessActivity | "thinking", string> = {
-  thinking: "Analysis completed",
-  read: "Read files",
-  search: "Searched code",
-  write: "Wrote files",
-  edit: "Edited files",
-  commands: "Ran commands",
-  tools: "Called tools",
-};
+/** What a settled group did, one kind at a time: DSH's counts, in the language
+ * the app shows. Read while drawing, never held in a table. */
+export function processKindLabel(kind: ProcessActivity | "thinking"): string {
+  return t(`process.${kind}`);
+}
 
 /** One thought's line the way a header shows it: the block's first line, without
  * its signature envelope or bold markers — the settled preview the Think row
@@ -832,9 +824,9 @@ export function processGroupTitle(row: ProcessRow): string {
     const item = row.items[index]!;
     if (item.kind !== "thought") continue;
     const preview = thoughtPreview(item.text);
-    return preview === "" ? DONE_LABELS.thinking : preview;
+    return preview === "" ? processKindLabel("thinking") : preview;
   }
-  return DONE_LABELS.thinking;
+  return processKindLabel("thinking");
 }
 
 function lower(text: string): string {

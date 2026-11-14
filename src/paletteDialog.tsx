@@ -6,6 +6,7 @@ import { computed, Image, signal, Text, View, windowSize } from "nsh";
 import type { ImageAsset } from "nsh";
 import { Command, Dialog } from "nsh/base";
 import type { CommandRef } from "nsh/base";
+import { t } from "nsh/i18n";
 import { palette } from "./theme";
 
 /** One palette row: what it is, never what choosing it does. */
@@ -117,13 +118,13 @@ export function PaletteDialog(props: {
       </If>
       <View style={{ flexDirection: "row", gap: 18, paddingHorizontal: 18, paddingVertical: 12, borderTopWidth: 1, borderTopColor: palette.border }}>
         <If when={props.onBack !== undefined}>
-          <View testID="sidebar-new-thread-back" accessibilityLabel="Choose another environment" onPress={!busy() ? props.onBack : undefined}>
-            <Text style={{ color: palette.updateForeground, fontSize: 11 }}>‹ Back</Text>
+          <View testID="sidebar-new-thread-back" accessibilityLabel={t("dialogs.palette.chooseAnother")} onPress={!busy() ? props.onBack : undefined}>
+            <Text style={{ color: palette.updateForeground, fontSize: 11 }}>{t("common.back")}</Text>
           </View>
         </If>
-        <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>↑ ↓ Navigate</Text>
-        <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>↵ Select</Text>
-        <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>{query() ? "Esc Clear search" : "Esc Close"}</Text>
+        <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>{t("common.navigate")}</Text>
+        <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>{t("common.select")}</Text>
+        <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>{query() ? t("common.clearSearch") : t("common.closeDialog")}</Text>
       </View>
     </Dialog>
   );

@@ -4,6 +4,7 @@
 import { computed, effect, Image, keymap, Overlay, Scroll, signal, Text, View } from "nsh";
 import type { ViewRef } from "nsh";
 import { Input } from "nsh/base";
+import { t } from "nsh/i18n";
 import { palette } from "./theme";
 import type { ProjectGroup } from "./projectGrouping";
 import { LOCAL_ENVIRONMENT } from "./environments";
@@ -36,7 +37,7 @@ export function SidebarProjectPanel(props: {
         }] : [];
       });
     if ("all projects".includes(needle)) {
-      items.unshift({ id: null, testId: "all", label: "All projects", path: "", remoteLabels: [] });
+      items.unshift({ id: null, testId: "all", label: t("dialogs.projectPanel.all"), path: "", remoteLabels: [] });
     }
     return items;
   });
@@ -67,21 +68,21 @@ export function SidebarProjectPanel(props: {
     >
       <View style={{ padding: 14, gap: 10 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <Text style={{ color: palette.foreground, fontSize: 14, fontWeight: "600" }}>Filter by project</Text>
-          <View testID="sidebar-panel-close" accessibilityLabel="Close project picker" onPress={props.onClose} style={{ paddingHorizontal: 6, paddingVertical: 3 }}>
+          <Text style={{ color: palette.foreground, fontSize: 14, fontWeight: "600" }}>{t("dialogs.projectPanel.filter")}</Text>
+          <View testID="sidebar-panel-close" accessibilityLabel={t("dialogs.projectPanel.close")} onPress={props.onClose} style={{ paddingHorizontal: 6, paddingVertical: 3 }}>
             <Text style={{ color: palette.mutedForeground, fontSize: 15 }}>×</Text>
           </View>
         </View>
         <Input
           testID="sidebar-project-query"
-          accessibilityLabel="Search projects"
+          accessibilityLabel={t("dialogs.projectPanel.search")}
           autoFocus
           value={query()}
           onChange={(event) => { query.set(event.value); highlighted.set(0); }}
           onCompositionChange={(event) => composing.set(event.composing)}
           onSubmit={() => pick(false)}
           submitBehavior="submit"
-          placeholder="Search projects…"
+          placeholder={t("dialogs.projectPanel.searchPlaceholder")}
           style={{ height: 36, paddingHorizontal: 10, color: palette.foreground, backgroundColor: palette.muted, borderRadius: 6, fontSize: 13 }}
         />
       </View>
@@ -107,19 +108,19 @@ export function SidebarProjectPanel(props: {
                 </If>
               </View>
               <If when={row().remoteLabels.length > 0}>
-                <Image src={serverIcon} accessibilityLabel={`On ${row().remoteLabels.join(", ")}`} tooltip={row().remoteLabels.join(", ")} style={{ width: 14, height: 14, tintColor: palette.iconMuted }} />
+                <Image src={serverIcon} accessibilityLabel={t("sidebar.onEnvironment", { environment: row().remoteLabels.join(", ") })} tooltip={row().remoteLabels.join(", ")} style={{ width: 14, height: 14, tintColor: palette.iconMuted }} />
               </If>
             </View>
           )}
         </Each>
         <If when={rows().length === 0}>
-          <Text style={{ color: palette.mutedForeground, fontSize: 13, padding: 14 }}>No matching projects.</Text>
+          <Text style={{ color: palette.mutedForeground, fontSize: 13, padding: 14 }}>{t("dialogs.projectPanel.noMatching")}</Text>
         </If>
       </Scroll>
       <View style={{ borderTopWidth: 1, borderTopColor: palette.border, padding: 12, gap: 10 }}>
-        <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>Shift+click or Shift+Return to select multiple.</Text>
+        <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>{t("dialogs.projectPanel.multiSelect")}</Text>
         <View testID="sidebar-picker-add-project" onPress={props.onAddProject}>
-          <Text style={{ color: palette.updateForeground, fontSize: 13 }}>＋ Add project…</Text>
+          <Text style={{ color: palette.updateForeground, fontSize: 13 }}>{t("dialogs.projectPanel.add")}</Text>
         </View>
         <If when={props.error() !== ""}>
           <Text testID="sidebar-project-error" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 18, numberOfLines: 5 }}>{props.error()}</Text>

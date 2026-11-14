@@ -25,12 +25,9 @@ export type ThemeAppearance = "system" | "light" | "dark";
 export const THEME_APPEARANCE_STORAGE_KEY = "theme_appearance";
 
 /** The order T3 Code's appearance picker offers: following the system first, then
- * the two the user can pin. */
-export const THEME_APPEARANCES: ReadonlyArray<{ id: ThemeAppearance; label: string }> = [
-  { id: "system", label: "System" },
-  { id: "light", label: "Light" },
-  { id: "dark", label: "Dark" },
-];
+ * the two the user can pin. The picker's words are the UI's (`settings.theme.*`),
+ * so each appearance has a stable id here and a name where it is shown. */
+export const THEME_APPEARANCES: ReadonlyArray<ThemeAppearance> = ["system", "light", "dark"];
 
 /** What the user picked. The theme shown follows it; the system only decides the
  * appearance while it is `system`. */

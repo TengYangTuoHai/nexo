@@ -181,7 +181,8 @@ export function isSettled(shell: ThreadShell): boolean {
 /** What a row says about the run it has in flight: T3 Code's `topStatus`, the state
  * a run is in before it ends rather than the time the row was last touched. */
 export type SidebarRunStatus = {
-  label: "Setting up" | "Queued" | "Working" | "Waiting" | "Input";
+  /** Which state the run is in; the row reads its words (`transcript.run.*`). */
+  label: "preparing" | "queued" | "working" | "waiting" | "input";
   /** A run going, one waiting on the machine, or one waiting on the person. */
   tone: "working" | "waiting" | "input";
   /** When this run began, for the elapsed time beside the label. Null when the
@@ -195,13 +196,13 @@ export type SidebarRunStatus = {
 export function sidebarRunStatus(shell: ThreadShell, nowMs: number): SidebarRunStatus | null {
   const parsed = shell.activityRunStartedAt === null ? Number.NaN : Date.parse(shell.activityRunStartedAt);
   const startedAtMs = Number.isFinite(parsed) ? parsed : null;
-  if (shell.pendingRuntimeRequest !== null) return { label: "Input", tone: "input", startedAtMs };
+  if (shell.pendingRuntimeRequest !== null) return { label: "input", tone: "input", startedAtMs };
   if (!isThreadWorking(shell, nowMs)) return null;
   switch (shell.activityRunStatus) {
-    case "preparing": return { label: "Setting up", tone: "working", startedAtMs };
-    case "queued": return { label: "Queued", tone: "waiting", startedAtMs };
-    case "waiting": return { label: "Waiting", tone: "waiting", startedAtMs };
-    default: return { label: "Working", tone: "working", startedAtMs };
+    case "preparing": return { label: "preparing", tone: "working", startedAtMs };
+    case "queued": return { label: "queued", tone: "waiting", startedAtMs };
+    case "waiting": return { label: "waiting", tone: "waiting", startedAtMs };
+    default: return { label: "working", tone: "working", startedAtMs };
   }
 }
 

@@ -21,6 +21,7 @@ import { Image, Overlay, Scroll, Text, View, computed, effect, keymap, signal } 
 import type { ScrollRef, ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import { palette, withAlpha } from "./theme";
+import { t } from "nsh/i18n";
 import type { ThreadModel } from "./threads";
 import {
   availableModels,
@@ -34,6 +35,7 @@ import {
 import {
   PermissionsPopover,
   closePermissionsMenu,
+  permissionLabel,
   permissionMode,
   permissionOption,
   permissionsMenu,
@@ -304,7 +306,7 @@ function PickerFooter(props: { anchor: (node: ViewRef) => void }) {
       <View
         ref={props.anchor}
         testID="picker-permissions"
-        accessibilityLabel={`Permissions: ${permissionOption(permissionMode()).label}`}
+        accessibilityLabel={t("permissions.prefix", { label: permissionLabel(permissionMode()) })}
         onPress={() => permissionsMenu.set(permissionsMenu() === "picker" ? null : "picker")}
         hoverStyle={{ backgroundColor: palette.accent }}
         style={{
@@ -320,7 +322,7 @@ function PickerFooter(props: { anchor: (node: ViewRef) => void }) {
           src={permissionOption(permissionMode()).icon}
           style={{ width: 14, height: 14, flexShrink: 0, tintColor: palette.mutedForeground }}
         />
-        <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{permissionOption(permissionMode()).label}</Text>
+        <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{permissionLabel(permissionMode())}</Text>
         <Image
           src={chevronDownIcon}
           style={{ width: 12, height: 12, flexShrink: 0, tintColor: palette.mutedForeground, transform: "rotate(180deg)" }}
@@ -398,7 +400,7 @@ function SearchRow() {
          * into a search behind it would filter a list nobody can see. */
         readonly={permissionsMenu() === "picker"}
         value={query()}
-        placeholder="Search models…"
+        placeholder={t("model.search")}
         autoFocus
         onChange={(e) => {
           query.set(e.value);
@@ -448,7 +450,7 @@ function ModelRow(props: {
       </Text>
       <If when={props.selected}>
         <Image
-          accessibilityLabel="Current model"
+          accessibilityLabel={t("model.current")}
           src={checkIcon}
           style={{ width: 14, height: 14, tintColor: palette.foreground, flexShrink: 0 }}
         />
@@ -493,7 +495,7 @@ function ThinkingColumn(props: {
           paddingHorizontal: 12,
         }}
       >
-        <Text style={{ color: palette.mutedForeground, fontSize: 14, flexShrink: 0 }}>Thinking</Text>
+        <Text style={{ color: palette.mutedForeground, fontSize: 14, flexShrink: 0 }}>{t("model.thinking")}</Text>
         <Text
           style={{
             color: palette.mutedForeground,

@@ -2,6 +2,7 @@
 import { cleanup, effect, keymap } from "nsh";
 import type { InputRef } from "nsh";
 import { Input } from "nsh/base";
+import { t } from "nsh/i18n";
 import { palette } from "./theme";
 
 export function SidebarThreadRename(props: {
@@ -27,7 +28,7 @@ export function SidebarThreadRename(props: {
   return (
     <Input
       testID="sidebar-thread-rename"
-      accessibilityLabel="Thread title"
+      accessibilityLabel={t("dialogs.rename.label")}
       ref={(node) => { input = node; node.setSelection(0, props.value().length); }}
       value={props.value()}
       onChange={(event) => props.onChange(event.value)}
