@@ -781,22 +781,25 @@ thread's messages make, how they group, what folds, how a turn stamps itself —
   `ChatGroupSeat`. A turn's thinking blocks and calls, in the order they came, make one
   group; a non-empty assistant reply closes the run and stands outside it, and calls after
   that open a new group in the same turn. The group's header is one 24pt line: the
-  activity glyph in a 16pt box — which trades places with a chevron under the pointer or
-  once open, over 100ms — and a title. While the turn runs the title says the live
+  activity glyph at 14pt in a 16pt box — thinking, a tool's glyph and the chevron it
+  trades places with under the pointer or once open (over 100ms) are one size, so their
+  text starts in one column — and a title. While the turn runs the title says the live
   activity ("Running commands · ls -la", the current call's summary after the separator)
   and shimmers; once closed it counts the kinds, most called first, top three only
-  ("Ran commands, read files, searched code, etc." — `processTitle`). The running group
-  is always open; a closed one opens on click and stays as left. Its body is capped at
-  400pt (`min(400px, 50vh)`), scrolls inside itself with 24pt fades at the edges content
-  runs past, and rides to its end as calls land while the turn runs.
+  ("Ran commands, read files, searched code, etc." — `processTitle`). The group starts
+  folded and a click opens it and leaves it as left, as DSH's own rows do: while the
+  turn runs the header alone is the live line, and its rows — the Think rows and the
+  calls — wait behind it. Its body is capped at 400pt (`min(400px, 50vh)`), scrolls
+  inside itself with 24pt fades at the edges content runs past, and rides to its end as
+  calls land while the turn runs.
 - **A closed turn folds behind a duration row** — DeepSeek Harness's
   `TurnProcessNodeView`: "Completed in 12s" (the duration in the code face, whole seconds
   always said), a hairline under it, 33pt tall with 16pt of air above, the chevron turning
   as it opens. A turn that is still running never gets one. The newest closed turn's fold
   starts open and the next prompt closes it — DSH's `next-input` timing — while older
   turns' folds start closed; a click opens or closes either, remembered by fold id. The
-  group's own body starts collapsed once the turn closes ("Ran commands" — click to see
-  the rows).
+  group's own body stays folded — while the turn runs and after it ("Ran commands" —
+  click to see the rows).
 - **Tool calls are DSH tool rows.** A call is one 24pt `ToolRow`: the tool's glyph trading
   places with a chevron, the tool's title ("Bash", "Read", "Search", "Edit", "Write",
   "Tool"), a 2pt dot, and the summary — what the call was on, not what it printed: the

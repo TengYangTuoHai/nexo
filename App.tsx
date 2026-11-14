@@ -810,7 +810,7 @@ const DSH_SECONDARY = "rgb(207,211,214)";
 const DSH_SHIMMER = "rgba(255,255,255,0.45)";
 const DSH_BORDER_L2 = "rgba(255,255,255,0.12)";
 /** The glyph a step-process group leads with, per activity — DSH's
- * `PROCESS_ICONS`: 16pt for thinking, 14pt for everything else. */
+ * `PROCESS_ICONS`. */
 const ACTIVITY_ICONS: Record<ProcessActivity | "thinking", ImageAsset> = {
   thinking: dshThinkIcon,
   read: dshBrowseIcon,
@@ -820,15 +820,10 @@ const ACTIVITY_ICONS: Record<ProcessActivity | "thinking", ImageAsset> = {
   commands: dshApiIcon,
   tools: dshSparkleIcon,
 };
-const ACTIVITY_GLYPH_SIZE: Record<ProcessActivity | "thinking", number> = {
-  thinking: 16,
-  read: 14,
-  search: 14,
-  write: 14,
-  edit: 14,
-  commands: 14,
-  tools: 14,
-};
+/** The one size every disclosure row draws its glyph at, inside `GROUP_LEADING_BOX`:
+ * thinking, a tool and the chevron alike, so the ink of one row stands as far from
+ * its text as another's and a stack of rows reads as one column. */
+const DISCLOSURE_GLYPH = 14;
 /** The live title, DSH's `message.stepProcess.*` (English locale). */
 const LIVE_TITLES: Record<ProcessActivity | "thinking", string> = {
   thinking: "Analyzing the request",
@@ -872,9 +867,10 @@ const SHIMMER_MASK =
   " rgba(0,0,0,0) 100%)";
 
 /* DeepSeek Harness's ReasoningRow metrics: a 24pt collapsed line (WORK_LINE_HEIGHT)
- * with a 14pt glyph in a 16pt box, 13pt secondary text, a 2pt dot between title and
- * summary, a 48pt fade at a streaming summary's right edge, a 1.5s highlight sweep,
- * and the opened body indented under the title (leading 16 + gap 6 + row padding 2). */
+ * with a 14pt glyph in a 16pt box (`DISCLOSURE_GLYPH` in `GROUP_LEADING_BOX`), 13pt
+ * secondary text, a 2pt dot between title and summary, a 48pt fade at a streaming
+ * summary's right edge, a 1.5s highlight sweep, and the opened body indented under
+ * the title (leading 16 + gap 6 + row padding 2). */
 const THINK_FONT_SIZE = 13;
 const THINK_SUMMARY_LINE_HEIGHT = 20;
 const THINK_BODY_FONT_SIZE = 13;
@@ -3460,7 +3456,7 @@ function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
         >
           <DisclosureLeading
             icon={dshThinkIcon}
-            glyph={16}
+            glyph={DISCLOSURE_GLYPH}
             open={open}
             hover={hover}
             color={label()}
@@ -3601,14 +3597,15 @@ function DisclosureLeading(props: {
  * commands · ls -la") and the counted kinds once it closes ("Ran commands, Read
  * files"), shimmering while it runs. The body is capped and scrolls inside
  * itself, faded at whichever edge content runs past, and rides to its end as
- * calls land while the turn runs. The running group is always open; a closed
- * one opens on click and stays as left. */
+ * calls land while the turn runs. The group starts folded even while it runs, as
+ * DSH's reasoning rows do: the header is the live line, and the rows along with it
+ * wait for a click. */
 function StepProcessGroup(props: { row: () => ProcessRow }) {
   /* The group grows while its turn runs — members land, the title follows — so
    * everything is read from `row()` where it is drawn. */
   const row = () => props.row();
   let bodyRef: ScrollRef | null = null;
-  const open = () => row().running || expandedProcessGroups().includes(row().id);
+  const open = () => expandedProcessGroups().includes(row().id);
   const hover = signal(false);
   const color = computed(() => (hover() ? DSH_SECONDARY : DSH_TERTIARY));
   const activity = computed<ProcessActivity | "thinking">(
@@ -3680,9 +3677,8 @@ function StepProcessGroup(props: { row: () => ProcessRow }) {
         testID={`process-group-${row().id}`}
         accessibilityLabel={thinkingOnly() ? "Think" : title()}
         onPress={() => {
-          /* The running group never folds: DSH's `alwaysOpen` — a turn still
-           * under way has nothing to hide. */
-          if (row().running) return;
+          /* The fold list keeps the id across the turn's end: a group opened while
+           * it ran stays open once it closes. */
           toggleOpen(expandedProcessGroups, (ids) => expandedProcessGroups.set(ids), row().id);
         }}
         style={{
@@ -3696,7 +3692,7 @@ function StepProcessGroup(props: { row: () => ProcessRow }) {
       >
         <DisclosureLeading
           icon={ACTIVITY_ICONS[activity()]}
-          glyph={ACTIVITY_GLYPH_SIZE[activity()]}
+          glyph={DISCLOSURE_GLYPH}
           open={open}
           hover={hover}
           color={color()}
