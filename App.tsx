@@ -223,719 +223,230 @@ import spinnerIcon from "./assets/icons/spinner.svg";
 import squareMenuIcon from "./assets/icons/square-menu.svg";
 import stopIcon from "./assets/icons/stop.svg";
 import xIcon from "./assets/icons/x.svg";
-
-/** The app draws its own title bar, so the system's bar goes away; the window
- * controls stay in the area `titleBar()` reports. T3 Code's `--workspace-topbar-
- * height` is 52pt, and its sidebar header and chat header share it. macOS answers
- * a request above 44pt with its regular chrome — 66pt tall, 40pt for a shorter
- * one — so 52 is not a height this window can have; the bars take what AppKit
- * actually gives them, from one constant, which keeps them on the same line. */
-const BAR_HEIGHT = 66;
-/** The bar's height at the platform's actual value, which the window's request for
- * a bar of `BAR_HEIGHT` can round. */
-const barHeight = () => titleBar().height || BAR_HEIGHT;
-/** T3 Code's `--workspace-gutter` at `sm` and up: 1.25rem, the header's padding. */
-const GUTTER = 20;
-/** T3 Code's `--thread-details-panel-width`: 17.5rem. */
-const DETAILS_WIDTH = 280;
-
-/* The environments. Each one runs its own daemon, so there is one socket and one
- * shell subscription per environment, and a row says which daemon owns it. The
- * daemon owns the Pi processes: a thread's process starts where its row says it
- * runs, and the GUI never talks to Pi itself. */
-const bootstrap = new Bootstrap();
-/** The state directory this window's local daemon uses, for failure details. */
-const stateDirectory = signal("");
-/** The environment the next new thread starts in when it has no project. T3 Code's
- * composer "Run on"; opening a thread points it at that thread's environment. */
-const draftEnvironment = signal<EnvironmentId>(LOCAL_ENVIRONMENT);
-/** A thread a notification asked for before the window could show it. A press can
- * open the app, and the thread's daemon takes a moment to answer; this is the one
- * thing kept across that gap. */
-const requestedThread = signal<{ environmentId: EnvironmentId; threadId: string } | null>(null);
-/** The environment whose rows this window is looking at. A thread's environment
- * wins; with no thread, the draft's does. */
-const activeEnvironmentId = computed<EnvironmentId>(() => {
-  const id = activeThreadId();
-  if (id !== null) {
-    const shell = projectedShell(id);
-    if (shell !== null) return shell.environmentId;
-  }
-  return draftEnvironment();
-});
-/** The directory that environment's daemon works in. A local daemon reports the
- * checkout it was started in; a remote one reports its own home. */
-const homeDirectory = computed(() => environmentSession(activeEnvironmentId())?.workingDirectory ?? "");
-/** The selected environment's connection, mapped to what the UI says. `live` is
- * the only state where a prompt can go out for that environment. */
-const connection = computed(() => {
-  const session = environmentSession(activeEnvironmentId());
-  if (session === undefined || session === null) return "disconnected";
-  if (session.status === "live") return "ready";
-  if (session.status === "down") return "disconnected";
-  return "starting";
-});
-/** One command failure, shown until the next action clears it. It is the window's
- * own error, unlike an environment's connection error, which belongs to the row. */
-const connectionError = signal("");
-/** A native startup failure is independent of command errors. Opening settings
- * must not overwrite its cause, and only a new startup attempt clears it. */
-const startupFailure = signal<StartupProblem | null>(null);
-/** Ticks so the working-exit grace and the row timestamps stay current. */
-const now = signal(Date.now());
-const draft = signal("");
-/** Images pasted or picked into the draft. They travel with its text: a send takes
- * both, and an image that cannot go says why in `draftImageError` instead of
- * disappearing. */
-const draftImages = signal<ComposerImage[]>([]);
-/** The last image a paste refused, and why. Cleared by the next paste or removal. */
-const draftImageError = signal<string | null>(null);
-/** Names one draft image. The ids only have to tell one from another while the
- * draft holds them; the daemon mints nothing for an attachment. */
-let nextDraftImageId = 0;
-/** Whether the thread on screen has a run going. Read from the daemon's row — the
- * run's status is what says so, including the `queued` stretch between a send and
- * Pi's `agent_start` — so there is no second, optimistic copy of it here. */
-const busy = computed(() => {
-  const id = activeThreadId();
-  const shell = id === null ? null : projectedShell(id);
-  return shell !== null && isThreadWorking(shell, now());
-});
-/** ⌘/Ctrl held on the primary button, which flips steer and queue as T3 Code's does. */
-const alternateModifier = signal(false);
-/** Which recalled prompt the draft holds (null: the draft is the user's own). */
-const historyIndex = signal<number | null>(null);
-/** The thread on screen's queue, as the daemon mirrors it. Pi reports both queues
- * in full, so the newest one is the whole answer; the ids it carries are what
- * "Send now" addresses a row by. */
-const queue = computed(() => {
-  const id = activeThreadId();
-  return id === null ? [] : projectedQueue(id);
-});
-/** A queued prompt whose text is sitting in the composer to be rewritten. */
-const editingQueueRow = signal<QueuedPrompt | null>(null);
-/** A queue change is in flight. The daemon answers a replacement with the queue it
- * ended up holding, so this only stops two edits being sent at once; the mirror
- * itself is the daemon's, not something this window waits to agree with. */
-const queueBusy = signal(false);
-/** T3 Code collapses a long queue to two rows until you open it. */
-const queueExpanded = signal(false);
-const search = signal("");
-/** Where the next thread runs, as T3 Code's composer choice: the project's own
- * checkout, or a new managed worktree. A thread already in a worktree is locked. */
-const draftEnvMode = signal<EnvMode>("local");
-const isGitRepo = signal(false);
-const repoRoot = signal("");
-const repoBranch = signal<string | null>(null);
-const knownBranches = signal<string[]>([]);
-/** Start a new checkout from the base branch's remote tip, T3 Code's default. The
- * choice is this window's; it travels to the daemon as `startFromOrigin`. */
-const startFromOrigin = signal(true);
-const workspaceMenuOpen = signal(false);
-/** The worktree setup the thread on screen has in flight, from its row. `null` is
- * the daemon's answer that the thread never asked for a checkout. */
-const setup = computed(() => {
-  const id = activeThreadId();
-  return id === null ? null : projectedSetup(id);
-});
-/** Which of the sidebar's project pickers this window has open: the scope panel
- * against the filter control, or one of the two centered palettes. */
-type SidebarPicker = "filter" | "add" | "new";
-const sidebarPanel = signal<SidebarPicker | null>(null);
-const projectScope = signal<string[]>([]);
-/** The environment a project is being added to. The dialog's own choice; adding a
- * project never moves the app to another environment. */
-const addProjectEnvironment = signal<EnvironmentId>(LOCAL_ENVIRONMENT);
-const projectActionBusy = signal(false);
-const projectActionError = signal("");
-let projectFilterControl: ViewRef | null = null;
-/** The model picker, open or not. T3 Code's popover is placed against the
- * composer's own control, which hands over its view as its ref. The ref is a
- * plain variable, not a signal: it arrives during layout, and setting a signal
- * then would re-render the view that carries it. */
-const modelMenuOpen = signal(false);
-let modelControl: ViewRef | null = null;
-/** The composer's permission chip, which its selector is placed against while it
- * is on screen (T3 Code's `ComposerFooterModeControls`). */
-let permissionControl: ViewRef | null = null;
-/** Whether the pointer is over the model control. T3 Code brightens the trigger's
- * effort word with the trigger itself (`group-hover/model-trigger:text-foreground`),
- * and nsh's native hover style reaches one view, not its children, so the trigger
- * reports the pointer and the word follows it. */
-const modelControlHover = signal(false);
-/** Whether the settings dialog is open. What the dialog *shows* lives with it
- * (`src/settingsDialog.tsx`): a dialog's content is its own reactive root, so a
- * value handed to it as a prop would be the one it opened with. */
-const settingsOpen = signal(false);
-let transcriptList: ListRef | null = null;
-const sidebarOpen = signal(true);
-/** The width the user drags the sidebar to, and the widest this window can give it:
- * T3 Code's `sidebarWidth` and `resolveThreadSidebarMaximumWidth`, read again as the
- * window is resized. The panel keeps wanting this width while a narrow window makes
- * it shrink, and takes it back when there is room — T3 Code's clamped CSS variable
- * does the same. */
-const sidebarWidth = signal(resolveInitialSidebarWidth(null, windowSize().width));
-/** T3 Code's `brandWidth`: what the sidebar's brand row needs to stay whole, read
- * off the probe the root draws. Zero until the first layout. */
-const sidebarBrandWidth = signal(0);
-/** An open shelf's rows scroll inside this box, so a long shelf cannot take the
- * thread list's room: the shelves share 45% of the sidebar, one shelf at most this. */
-const SHELF_ROWS_MIN = 120;
-const SHELF_ROWS_MAX = 320;
-/** T3 Code's `sidebarMinimumWidth` and `sidebarMaximumWidth`: the floor is 13rem or
- * the brand row, whichever is wider, and the ceiling is what the window leaves the
- * chat lane over that floor. */
-const sidebarMinWidth = computed(() => resolveSidebarMinimumWidth(sidebarBrandWidth()));
-const sidebarMaxWidth = computed(() => resolveSidebarMaximumWidth(windowSize().width, sidebarMinWidth()));
-/* The width a previous window left behind, once per launch: reading it is a step
- * off the render path, and a window that opens before it lands only ever starts at
- * the default. */
-
-void readStoredSidebarWidth().then((stored) => {
-  if (stored === null) return;
-  sidebarWidth.set(resolveInitialSidebarWidth(stored, windowSize().width));
-});
-/* The model and level a previous window picked last, read once per launch beside
- * the sidebar's width: a session that starts before it lands uses Pi's defaults. */
-void readStoredPreference();
-/** T3 Code's thread details panel, opened from the header's panel controls. */
-const detailsOpen = signal(false);
-/** A title edit belongs to one row and surface; sidebar edits never change the route. */
-const renaming = signal<{ id: string; title: string; surface: "header" | "sidebar" } | null>(null);
-const pendingThreadActions = signal<string[]>([]);
-/** T3 Code reveals the title's chevron only while the pointer is over the title. */
-const titleHover = signal(false);
-/** The sidebar's own height: the open shelves' shared scroll budget is a share of it. */
-const sidebarHeight = signal(0);
-/** T3 keeps Working and Settled as bottom shelves, collapsed until you open them. */
-const workingShelfOpen = signal(false);
-const settledShelfOpen = signal(false);
-const archivedShelfOpen = signal(false);
-/** The thread whose deletion this window is asking about, by its id: the dialog
- * reads the row from the projection rather than holding a copy of it, so what it
- * names is what the sidebar shows at the moment the question is asked. */
-const deletingThread = signal<string | null>(null);
-/** The transcript row under the pointer: T3 Code reveals a turn's timestamp and
- * copy button on the row's hover, and hides them again once it has left. */
-const hoveredRow = signal<string | null>(null);
-/** When the run the working row reports on started, from the thread's row. Null
- * when the row has no run in progress, which is what "Working…" without a duration
- * means. */
-const runStartedAt = computed(() => {
-  const shell = currentShell();
-  const at = shell === null ? null : shell.activityRunStartedAt;
-  return at === null ? null : Date.parse(at);
-});
-/** The turn whose prompt was just copied; its button keeps the check a moment. */
-const copiedRow = signal<string | null>(null);
-/** Long prompts fold to T3 Code's `max-h-44`; these ids are the ones opened again. */
-const expandedPrompts = signal<string[]>([]);
-/** Which closed turns have their step process opened again, keyed by the fold
- * row's id. DeepSeek Harness keeps this per Turn in its UI-state store; a turn
- * that is still running is always open and never listed here. */
-const expandedTurnFolds = signal<string[]>([]);
-/** And the other way: the newest closed turn's fold starts open — DSH's
- * `next-input` timing — until the next prompt closes it, or a click does. These
- * are the ones a person closed by hand before that happened. */
-const collapsedTurnFolds = signal<string[]>([]);
-/** Which step-process group shows its rows. DSH keeps this per group in the
- * component; here it is keyed by id, so it survives a cell being reused. */
-const expandedProcessGroups = signal<string[]>([]);
-/** Which tool call's card is open, and which message's thinking is. T3 Code
- * keeps both per row in its UI-state store; here they are keyed by id. */
-const expandedCalls = signal<string[]>([]);
-const expandedThoughts = signal<string[]>([]);
-
-/** Open or fold one of those: the same rule for a group, a call's output and a
- * message's thinking. */
-function toggleOpen(list: () => string[], write: (ids: string[]) => void, id: string): void {
-  const open = list();
-  write(open.includes(id) ? open.filter((item) => item !== id) : [...open, id]);
-}
-
-/** Slide the sidebar in and out, animating the frames the next commit moves. */
-function toggleSidebar() {
-  LayoutAnimation.configureNext({
-    duration: 260,
-    update: { type: "easeInEaseOut" },
-    create: { type: "easeOut", property: "opacity" },
-    delete: { type: "easeIn", property: "opacity" },
-  });
-  sidebarOpen.set(!sidebarOpen());
-}
-
-/** The same slide for the details panel. */
-function toggleDetails() {
-  LayoutAnimation.configureNext({
-    duration: 260,
-    update: { type: "easeInEaseOut" },
-    create: { type: "easeOut", property: "opacity" },
-    delete: { type: "easeIn", property: "opacity" },
-  });
-  detailsOpen.set(!detailsOpen());
-}
-
-const projectId = signal<string | null>(null);
-const projectLabel = signal("this folder");
-/** A project plus the environment whose daemon owns it. The protocol row has no
- * environment of its own; this window knows which connection it came from. */
-type ScopedProject = Project & { environmentId: EnvironmentId; daemonId: string };
-function scopeProject(project: Project, environmentId: EnvironmentId): ScopedProject {
-  return { ...project, id: scopedProjectId(environmentId, project.id), daemonId: project.id, environmentId };
-}
-const projects = signal<Record<string, ScopedProject>>({});
-const projectRepositories = new ProjectRepositories();
-const projectGroups = computed(() => groupProjects(Object.values(projects()), (id) => projectRepositories.key(id)));
-const projectGroupByMember = computed(() => {
-  const byMember = new Map<string, ReturnType<typeof projectGroups>[number]>();
-  for (const group of projectGroups()) for (const member of group.members) byMember.set(member.id, group);
-  return byMember;
-});
-const projectGroupLabels = computed(() => {
-  const labels: Record<string, string> = {};
-  for (const [id, group] of projectGroupByMember()) labels[id] = group.label;
-  return labels;
-});
-const selectedGroups = computed(() => selectedProjectGroups(projectGroups(), projectScope()));
-const expandedProjectScope = computed(() => expandProjectScope(projectGroups(), projectScope()));
-const projectName = (id: string) => projectGroupByMember().get(id)?.label ?? projects()[id]?.label ?? (id === projectId() ? projectLabel() : id);
-const environmentLabel = (id: EnvironmentId) => id === LOCAL_ENVIRONMENT ? "This Mac" : (environmentSession(id)?.label ?? id);
-const sidebarEnvironmentLabels = computed(() => Object.fromEntries(environmentSessions().map((session) => [session.id, session.id === LOCAL_ENVIRONMENT ? "This Mac" : session.label])));
-const projectTitle = (id: string) => {
-  const project = projects()[id];
-  if (project === undefined) return id === projectId() ? projectLabel() : id;
-  return project.environmentId === LOCAL_ENVIRONMENT
-    ? project.label
-    : `${project.label} · ${project.environmentId}`;
-};
-/** The environment that owns a project, `null` while its row has not arrived. */
-const projectEnvironment = (id: string | null | undefined): EnvironmentId | null =>
-  id === null || id === undefined ? null : (projects()[id]?.environmentId ?? null);
-/** The commands for a thread, chosen by the daemon that owns its row. */
-function commandsForThread(id: string | null): DaemonCommands | null {
-  if (id === null) return null;
-  const shell = projectedShell(id);
-  return shell === null ? null : commandsForEnvironment(shell.environmentId);
-}
-/** The commands for a project, chosen by the daemon that listed it. */
-function commandsForProject(id: string | null): DaemonCommands | null {
-  const environment = projectEnvironment(id);
-  return environment === null ? null : commandsForEnvironment(environment);
-}
-/** The commands that create a thread with no project: the draft's environment. */
-function draftCommands(): DaemonCommands | null {
-  return commandsForEnvironment(draftEnvironment());
-}
-const projectDirectory = () => {
-  const shell = currentShell();
-  return shell === null ? homeDirectory() : (projects()[shell.project]?.path ?? "");
-};
-const workspaceDirectory = () => currentShell()?.worktreePath ?? projectDirectory();
-/** One implicit registration per environment: each daemon names its own checkout,
- * and two environments must not share the promise that registers them. */
-const registrations = new Map<EnvironmentId, Promise<string>>();
-const projectGenerations = new Map<EnvironmentId, number>();
-async function currentProject(daemon: DaemonCommands, environmentId: EnvironmentId): Promise<string | null> {
-  const selected = currentShell();
-  if (selected !== null && selected.environmentId === environmentId) return projects()[selected.project]?.daemonId ?? null;
-  if (projectId() !== null && projectEnvironment(projectId()) === environmentId) return projects()[projectId()!]?.daemonId ?? null;
-  const existing = registrations.get(environmentId);
-  if (existing !== undefined) return existing;
-  const session = environmentSession(environmentId);
-  /* Another machine's working directory is its home, not a checkout the user
-   * chose. It is the draft's starting point, not an implicit project. */
-  if (session?.implicitProject !== true || session.workingDirectory === "") return null;
-  const directory = session.workingDirectory;
-  const pending = daemon.registerProject({ path: directory }).then(project => {
-    if (registrations.get(environmentId) === pending) {
-      const scoped = scopeProject(project, environmentId);
-      projectId.set(scoped.id);
-      projectLabel.set(project.label);
-      projects.set({ ...projects(), [scoped.id]: scoped });
-    }
-    return project.id;
-  });
-  registrations.set(environmentId, pending);
-  try { return await pending; }
-  finally { if (registrations.get(environmentId) === pending) registrations.delete(environmentId); }
-}
-/** Reads one environment's projects and merges them into the shared list. Rows of
- * that environment that the daemon no longer lists are dropped; other
- * environments' rows are untouched. */
-async function refreshProjects(environmentId: EnvironmentId): Promise<void> {
-  const daemon = commandsForEnvironment(environmentId);
-  if (daemon === null) return;
-  const generation = (projectGenerations.get(environmentId) ?? 0) + 1;
-  projectGenerations.set(environmentId, generation);
-  await currentProject(daemon, environmentId);
-  if (projectGenerations.get(environmentId) !== generation || commandsForEnvironment(environmentId) !== daemon) return;
-  const known = await daemon.listProjects();
-  if (projectGenerations.get(environmentId) !== generation || commandsForEnvironment(environmentId) !== daemon) return;
-  const next: Record<string, ScopedProject> = {};
-  for (const [id, project] of Object.entries(projects())) {
-    if (project.environmentId !== environmentId) next[id] = project;
-  }
-  for (const project of known.projects) {
-    const scoped = scopeProject(project, environmentId);
-    next[scoped.id] = scoped;
-  }
-  projects.set(next);
-  projectRepositories.refresh(environmentId, daemon, Object.values(next).filter((project) => project.environmentId === environmentId));
-  if (activeEnvironmentId() === environmentId) probeWorkspace();
-}
-
-/** Opening a picker refreshes project metadata, including folders another window added. */
-function openSidebarPanel(mode: SidebarPicker): void {
-  if (projectActionBusy()) return;
-  closeModelPicker();
-  settingsOpen.set(false);
-  sidebarPanel.set(null);
-  projectActionError.set("");
-  if (mode === "add") addProjectEnvironment.set(activeEnvironmentId());
-  sidebarPanel.set(mode);
-  for (const session of environmentSessions()) {
-    if (session.status !== "live") continue;
-    void refreshProjects(session.id).catch((error: unknown) => reportFailure("projects.list", error));
-  }
-}
-
-function closeSidebarPanel(): void {
-  sidebarPanel.set(null);
-}
-
-/** The scope panel answers with the projects the sidebar lists; a plain choice
- * closes it, a Shift one keeps it open to add another. */
-function selectSidebarProject(id: string | null, multiple: boolean): void {
-  if (projectActionBusy()) return;
-  const next = selectProjectScope(selectedGroups().map((group) => group.id), id, multiple);
-  const byId = new Map(projectGroups().map((group) => [group.id, group]));
-  projectScope.set(next.flatMap((key) => { const group = byId.get(key); return group ? [group.representative.id] : []; }));
-  if (!multiple) closeSidebarPanel();
-}
-
-function newThreadFromSidebar(useCurrent = false): void {
-  if (projectActionBusy()) return;
-  if (useCurrent) {
-    const target = projects()[currentShell()?.project ?? projectId() ?? ""] ?? Object.values(projects())[0];
-    if (target) { startNewThread(target.id); return; }
-  }
-  openSidebarPanel("new");
-}
-
-/** Both sidebar creation paths use the same project checkout and UI transition. */
-async function createProjectThread(daemon: DaemonCommands, project: ScopedProject): Promise<void> {
-  const created = await daemon.createThread({
-    title: "New thread", projectId: project.daemonId, workspace: project.path,
-  });
-  if (commandsForEnvironment(project.environmentId) !== daemon) return;
-  /* The session Pi just started runs what `pi` is configured with. Putting the
-   * remembered choice on it before the thread opens is what makes the control
-   * name the model the first prompt will run, instead of Pi's default. */
-  await applyPreferredSession(daemon, created.threadId);
-  if (commandsForEnvironment(project.environmentId) !== daemon) return;
-  if (projectScope().length > 0 && !expandedProjectScope().includes(project.id)) projectScope.set([project.id]);
-  search.set("");
-  draft.set("");
-  dropDraftImages(draftImages());
-  historyIndex.set(null);
-  draftEnvMode.set("local");
-  closeSidebarPanel();
-  openThread(created.threadId, project.environmentId);
-}
-
-/** Opens the project a register call returned: its latest unsettled thread if it
- * has one, otherwise a new thread in it. The same step for every environment. */
-async function revealProject(daemon: DaemonCommands, project: ScopedProject): Promise<void> {
-  projects.set({ ...projects(), [project.id]: project });
-  projectRepositories.refresh(project.environmentId, daemon, Object.values(projects()).filter((entry) => entry.environmentId === project.environmentId));
-  // Keep a deliberate scope, but reveal the project that was just opened.
-  if (projectScope().length > 0) projectScope.set([project.id]);
-  search.set("");
-  const latest = allShells()
-    .filter((shell) => shell.project === project.id && !isSettled(shell))
-    .sort((left, right) => lastActivityMs(right) - lastActivityMs(left))[0];
-  if (latest) {
-    closeSidebarPanel();
-    openThread(latest.id);
-    return;
-  }
-  /* Registering succeeded; a thread that could not start is a thread failure, not
-   * an "add project" failure, and must not keep the add dialog open over a project
-   * the daemon already has. */
-  try {
-    await createProjectThread(daemon, project);
-  } catch (error: unknown) {
-    if (commandsForEnvironment(project.environmentId) === daemon) reportFailure("threads.create", error);
-  }
-}
-
-/** Registers one path on one environment's daemon. The dialog names the
- * environment because the same path may mean different checkouts on two machines. */
-async function registerSidebarProject(environmentId: EnvironmentId, path: string): Promise<void> {
-  const daemon = commandsForEnvironment(environmentId);
-  if (daemon === null || projectActionBusy()) return;
-  projectActionBusy.set(true);
-  projectActionError.set("");
-  try {
-    const project = await daemon.registerProject({ path });
-    if (commandsForEnvironment(environmentId) !== daemon) return;
-    closeSidebarPanel();
-    await revealProject(daemon, scopeProject(project, environmentId));
-  } catch (error: unknown) {
-    if (commandsForEnvironment(environmentId) === daemon) {
-      projectActionError.set(error instanceof Error ? error.message : String(error));
-    }
-  } finally {
-    projectActionBusy.set(false);
-  }
-}
-
-const loadingThreads = signal(false);
-const loadingMessages = signal(false);
-async function loadMoreThreads(): Promise<void> {
-  if (loadingThreads()) return;
-  const work: Array<Promise<void>> = [];
-  for (const session of environmentSessions()) {
-    if (session.status !== "live" || session.commands === null) continue;
-    const page = projectedThreadPaging(session.id);
-    if (page.cursor === null) continue;
-    const daemon = session.commands;
-    work.push(
-      daemon
-        .listThreads({ cursor: page.cursor, ...(page.projectId ? { projectId: page.projectId } : {}) })
-        .then((answer) => applyThreadPage(answer, page.cursor!, page.generation, session.id))
-        .catch((error: unknown) => reportFailure("threads.list", error)),
-    );
-  }
-  if (work.length === 0) return;
-  loadingThreads.set(true);
-  try { await Promise.all(work); }
-  finally { loadingThreads.set(false); }
-}
-async function loadOlderMessages(): Promise<void> {
-  const id = activeThreadId();
-  const daemon = commandsForThread(id);
-  if (!daemon || !id || loadingMessages()) return;
-  const page = projectedMessagePaging(id);
-  if (!page.cursor) return;
-  loadingMessages.set(true);
-  try { applyTranscriptPage(await daemon.listMessages(id, { cursor: page.cursor }), page.cursor, page.generation); }
-  catch (error) { reportFailure("threads.messages", error); }
-  finally { loadingMessages.set(false); }
-}
-/* The editor's box, from T3 Code's `max-h-52 min-h-[calc(2lh+8px)] leading-relaxed`
- * at its 14px prompt size: 4px of padding either side, two lines at rest. */
-const EDITOR_LINE_HEIGHT = 22.75;
-const MIN_EDITOR_HEIGHT = 2 * EDITOR_LINE_HEIGHT + 8;
-const MAX_EDITOR_HEIGHT = 208;
-/* T3 Code's `--chat-content-max-width`: 46rem of transcript and composer. */
-const CONTENT_MAX_WIDTH = 736;
-/** How big a prompt's images are drawn in the bubble: big enough to recognise what
- * was sent, small enough that several fit on one line of a 46rem lane. */
-const TRANSCRIPT_IMAGE_SIZE = 120;
-/** T3 Code's `px-6`: the lane keeps this much off the chat area's edges when it has
- * to narrow. The transcript list spans the whole chat area — so its scroll bar sits
- * at the main area's right edge — and the lane is centred inside it by these insets. */
-const LANE_MIN_INSET = 24;
-
-/* T3 Code's user turn (`TimelineUserMessageRow.tsx`): the bubble is
- * `--message-surface` — neutral-950 at 92% with white — with a 16pt radius
- * (`rounded-2xl`), 12pt of padding (`p-3`), and 6pt corners (`rounded-md`) on the
- * sides two of our own turns meet. Its text is `text-sm leading-relaxed` at 90% of
- * the foreground, the colour `--contrast-message-foreground` settles to. */
-const BUBBLE_RADIUS = 16;
-const BUBBLE_JOINT_RADIUS = 6;
-const BUBBLE_PADDING = 12;
-/** The bubble and the actions under it take 80% of the lane (`max-w-[80%]`). */
-const TURN_MAX_WIDTH = "80%" as const;
-const PROMPT_FONT_SIZE = 14;
-const PROMPT_LINE_HEIGHT = 22.75;
-/** A row carries its own spacing: T3 Code's `pb-4`, or `pb-1` between two turns
- * that group; the timeline itself opens and closes with 16pt (`h-4`). */
-const ROW_GAP = 16;
-const ROW_JOINT_GAP = 4;
-const TIMELINE_INSET = 16;
-/** T3 Code puts a grouped turn's actions beside the bubble, not under it, once its
- * `@container` reaches 37rem; they take 20% of it less the 8pt that holds them off
- * the bubble (`me-2`, `max-w-[calc(20cqw-0.5rem)]`). */
-const ACTIONS_FLOAT_MIN_LANE = 592;
-const ACTIONS_FLOAT_MARGIN = 8;
-/** T3 Code's `ACTIONS_REVEAL_CLASS_NAME`: the actions fade in over 200ms. */
-const ACTIONS_REVEAL_MS = 200;
-/** The fold's fade, T3 Code's `COLLAPSED_USER_MESSAGE_FADE_HEIGHT_REM`: its last
- * 1.75rem fades into the bubble's own surface, saying the text goes on. T3 Code
- * masks the text out; nsh paints the surface back over it, which on a flat bubble
- * is the same picture. */
-const collapsedFade = () =>
-  `linear-gradient(to bottom, ${withAlpha(t.messageSurface, 0)}, ${t.messageSurface})`;
-/** How long a copy button keeps its check (T3 Code's `ANCHORED_COPY_TOAST_TIMEOUT_MS`). */
-const COPY_FEEDBACK_MS = 1000;
-/** T3 Code's assistant row is markdown on the canvas, `px-1 py-0.5`: 4pt of side
- * padding, 2pt above and below, no bubble and no width cap. */
-const ROW_PADDING_X = 4;
-const ROW_PADDING_Y = 2;
-/** Its meta line sits 6pt under the prose (`mt-1.5`). */
-const META_MARGIN_TOP = 6;
-/** A row's own bottom spacing: `pb-4`, or `pb-2` when it carries no meta line. */
-const ROW_GAP_NO_META = 8;
-/** A turn's own text, `--contrast-message-foreground` at 90% of the foreground. */
-const messageForeground = () => withAlpha(t.foreground, 0.9);
-
-/** T3 Code's working row: a 24pt line (`h-6`) over a hairline of `--border`,
- * `pt-1 pb-2`, its label 14pt muted with tabular figures. */
-const WORKING_LINE_HEIGHT = 24;
-const WORKING_PADDING_TOP = 4;
-const WORKING_PADDING_BOTTOM = 8;
-
-/** nsh's `List` recycles rows near the viewport, like T3 Code's `LegendList`;
- * this is the height it assumes for a row it has not measured yet. */
-const ESTIMATED_ROW_HEIGHT = 140;
-/** T3 Code's `maintainScrollAtEnd`, as nsh's `autoscrollToBottomThreshold`: a
- * transcript at the end of its content — or within this many points of it —
- * stays there as a reply streams in; scrolled up, it holds what is on screen. */
-const FOLLOW_END_THRESHOLD = 120;
-/** The disclosure row's line box: a 24pt row (`WORK_LINE_HEIGHT`) with a 16pt
- * leading box and 6pt of gap — T3 Code's `WorkLogLine` measure, kept as the
- * DeepSeek Harness row's own line height. */
-const WORK_LINE_HEIGHT = 24;
-const WORK_GAP = 6;
-
-/** DeepSeek Harness's label tiers — `--dsw-alias-label-tertiary` for a process
- * row, `--dsw-alias-label-secondary` under the pointer, its shimmer for the sweep
- * — are the palette's muted foreground, foreground and foreground; its
- * `--dsw-alias-border-l2` hairlines are `t.border`. */
-
-/** The glyph a step-process group leads with, per activity — DSH's
- * `PROCESS_ICONS`. */
-const ACTIVITY_ICONS: Record<ProcessActivity | "thinking", ImageAsset> = {
-  thinking: dshThinkIcon,
-  read: dshBrowseIcon,
-  search: dshSearchIcon,
-  write: dshEditIcon,
-  edit: dshEditIcon,
-  commands: dshApiIcon,
-  tools: dshSparkleIcon,
-};
-/** The one size every disclosure row draws its glyph at, inside `GROUP_LEADING_BOX`:
- * thinking, a tool and the chevron alike, so the ink of one row stands as far from
- * its text as another's and a stack of rows reads as one column. */
-const DISCLOSURE_GLYPH = 14;
-/** The live title, DSH's `message.stepProcess.*` (English locale). */
-const LIVE_TITLES: Record<ProcessActivity | "thinking", string> = {
-  thinking: "Analyzing the request",
-  read: "Reading files",
-  search: "Searching code",
-  write: "Writing files",
-  edit: "Editing files",
-  commands: "Running commands",
-  tools: "Calling tools",
-};
-/** A tool row's title and glyph — DSH's `tool.title.*` and variant icons. */
-const TOOL_TITLES: Record<ToolVariant, string> = {
-  read: "Read",
-  search: "Search",
-  bash: "Bash",
-  write: "Write",
-  edit: "Edit",
-  others: "Tool call",
-};
-const TOOL_ICONS: Record<ToolVariant, ImageAsset> = {
-  read: dshBrowseIcon,
-  search: dshSearchIcon,
-  bash: dshApiIcon,
-  write: dshEditIcon,
-  edit: dshEditIcon,
-  others: dshSparkleIcon,
-};
-/** T3 Code's live shimmer (`live-activity-focus`): a 4.5rem band, the label's own
- * text in the full-strength colour, swept across the muted line in 2.2s. */
-const SHIMMER_BAND = 72;
-const SHIMMER_MS = 2200;
-const SHIMMER_MASK =
-  "linear-gradient(to right," +
-  " rgba(0,0,0,0) 0," +
-  " rgba(0,0,0,0.12) 10.8," +
-  " rgba(0,0,0,0.55) 25.2," +
-  " rgba(0,0,0,1) 36," +
-  " rgba(0,0,0,0.55) 46.8," +
-  " rgba(0,0,0,0.12) 61.2," +
-  " rgba(0,0,0,0) 72," +
-  " rgba(0,0,0,0) 100%)";
-
-/* DeepSeek Harness's ReasoningRow metrics: a 24pt collapsed line (WORK_LINE_HEIGHT)
- * with a 14pt glyph in a 16pt box (`DISCLOSURE_GLYPH` in `GROUP_LEADING_BOX`), 13pt
- * secondary text, a 2pt dot between title and summary, a 48pt fade at a streaming
- * summary's right edge, a 1.5s highlight sweep, and the opened body indented under
- * the title (leading 16 + gap 6 + row padding 2). */
-const THINK_FONT_SIZE = 13;
-const THINK_SUMMARY_LINE_HEIGHT = 20;
-const THINK_BODY_FONT_SIZE = 13;
-const THINK_BODY_LINE_HEIGHT = 20;
-const THINK_DOT_SIZE = 2;
-const THINK_DOT_MARGIN = 8;
-const THINK_FADE_WIDTH = 48;
-/** The fade a streaming summary ends in: the canvas, transparent to solid. */
-const thinkFade = () => `linear-gradient(to right, ${withAlpha(t.background, 0)}, ${t.background})`;
-const THINK_BODY_INDENT = 24;
-const THINK_SWEEP_MS = 1500;
-const THINK_SWEEP_MASK =
-  "linear-gradient(105deg, rgba(0,0,0,0) 0%, rgba(0,0,0,1) 40%, rgba(0,0,0,1) 60%, rgba(0,0,0,0) 100%)";
-const ROW_COLOR_MS = 100;
-
-/* DeepSeek Harness's step-process group: a 14pt title over the 24pt row height
- * (`--dsh-content-font-size`), a body capped at 400pt (`min(400px, 50vh)`) with
- * 24pt fades at its scrolled edges and 4pt between member rows, the header 8pt
- * off the body once open, and a closed turn's fold: a 33pt row over a hairline
- * with 16pt of air above it. */
-const GROUP_TITLE_FONT_SIZE = 14;
-const GROUP_LEADING_BOX = 16;
-const GROUP_BODY_MAX_HEIGHT = 400;
-const GROUP_BODY_FADE = 24;
-const GROUP_BODY_GAP = 4;
-const GROUP_HEADER_OPEN_PADDING = 8;
-/** DSH's flow gap: a running group sits this far under the prompt, and a group
- * that follows prose sits this far under the reply. */
-const PROCESS_FLOW_GAP = 4;
-const TURN_FOLD_HEIGHT = 33;
-const TURN_FOLD_GAP = 16;
-/* The cards read the palette: `--dsw-alias-markdown-code-block` and its banner
- * are the code surfaces, its label tiers the foreground and muted foreground, and
- * its diff tints the diff surfaces. */
-
-const CARD_INDENT = 4;
-const CARD_FONT_SIZE = 11;
-const CARD_LINE_HEIGHT = 19;
-const TERMINAL_LINE_HEIGHT = 18;
-const TERMINAL_OUTPUT_MAX_HEIGHT = 224;
-const DIFF_LINE_HEIGHT = 19;
-const IO_LINE_HEIGHT = 16;
-const SEARCH_LINE_HEIGHT = 22;
-/* DSH's chat caps: a diff keeps nine lines (5+4), a read and a search eight
- * (4+4); the terminal is capped by its 224pt scroll instead. */
-const DIFF_MAX_LINES = 9;
-const READ_MAX_LINES = 8;
-const SEARCH_MAX_LINES = 8;
-
-/** The transcript lane's width, which decides where a grouped turn's actions sit. */
-const laneWidth = signal(CONTENT_MAX_WIDTH);
-/** The transcript list's viewport width, which places the lane inside the chat area. */
-const transcriptWidth = signal(CONTENT_MAX_WIDTH + LANE_MIN_INSET * 2);
-
-/** How far the lane sits from the chat area's edges: `LANE_MIN_INSET`, widening to
- * centre a lane narrower than `CONTENT_MAX_WIDTH`. */
-function laneInset(): number {
-  return Math.max(LANE_MIN_INSET, (transcriptWidth() - CONTENT_MAX_WIDTH) / 2);
-}
-
-/** The lane's width in a transcript viewport of `width`: the inset leaves it either
- * side of the centre. */
-function laneWidthOf(width: number): number {
-  return Math.min(CONTENT_MAX_WIDTH, width - LANE_MIN_INSET * 2);
-}
-/** The start of the current day. A turn's stamp is day-aware, so it changes when the
- * day does — not on every tick of the clock that keeps the sidebar's relative times
- * current, which would re-render every row's stamp once a second. */
-const transcriptDay = signal(dayStartMs(Date.now()));
+import {
+  BAR_HEIGHT,
+  barHeight,
+  GUTTER,
+  DETAILS_WIDTH,
+  activeEnvironmentId,
+  connection,
+  connectionError,
+  startupFailure,
+  now,
+  draft,
+  draftImages,
+  draftImageError,
+  busy,
+  alternateModifier,
+  historyIndex,
+  queue,
+  editingQueueRow,
+  queueBusy,
+  queueExpanded,
+  search,
+  draftEnvMode,
+  isGitRepo,
+  repoRoot,
+  repoBranch,
+  startFromOrigin,
+  workspaceMenuOpen,
+  setup,
+  sidebarPanel,
+  projectScope,
+  addProjectEnvironment,
+  projectActionBusy,
+  projectActionError,
+  modelMenuOpen,
+  modelControl,
+  permissionControl,
+  modelControlHover,
+  settingsOpen,
+  sidebarOpen,
+  sidebarWidth,
+  sidebarBrandWidth,
+  SHELF_ROWS_MIN,
+  SHELF_ROWS_MAX,
+  sidebarMinWidth,
+  sidebarMaxWidth,
+  detailsOpen,
+  renaming,
+  pendingThreadActions,
+  titleHover,
+  sidebarHeight,
+  workingShelfOpen,
+  settledShelfOpen,
+  archivedShelfOpen,
+  deletingThread,
+  hoveredRow,
+  runStartedAt,
+  copiedRow,
+  expandedPrompts,
+  expandedTurnFolds,
+  collapsedTurnFolds,
+  expandedProcessGroups,
+  expandedCalls,
+  expandedThoughts,
+  toggleOpen,
+  toggleSidebar,
+  toggleDetails,
+  projectId,
+  projectLabel,
+  projects,
+  projectRepositories,
+  projectGroups,
+  projectGroupLabels,
+  selectedGroups,
+  expandedProjectScope,
+  projectName,
+  environmentLabel,
+  sidebarEnvironmentLabels,
+  projectTitle,
+  projectDirectory,
+  openSidebarPanel,
+  closeSidebarPanel,
+  selectSidebarProject,
+  newThreadFromSidebar,
+  registerSidebarProject,
+  loadingThreads,
+  loadingMessages,
+  loadMoreThreads,
+  loadOlderMessages,
+  EDITOR_LINE_HEIGHT,
+  MIN_EDITOR_HEIGHT,
+  MAX_EDITOR_HEIGHT,
+  CONTENT_MAX_WIDTH,
+  TRANSCRIPT_IMAGE_SIZE,
+  LANE_MIN_INSET,
+  BUBBLE_RADIUS,
+  BUBBLE_JOINT_RADIUS,
+  BUBBLE_PADDING,
+  TURN_MAX_WIDTH,
+  PROMPT_FONT_SIZE,
+  PROMPT_LINE_HEIGHT,
+  ROW_GAP,
+  ROW_JOINT_GAP,
+  TIMELINE_INSET,
+  ACTIONS_FLOAT_MIN_LANE,
+  ACTIONS_FLOAT_MARGIN,
+  ACTIONS_REVEAL_MS,
+  collapsedFade,
+  COPY_FEEDBACK_MS,
+  ROW_PADDING_X,
+  ROW_PADDING_Y,
+  META_MARGIN_TOP,
+  ROW_GAP_NO_META,
+  messageForeground,
+  WORKING_LINE_HEIGHT,
+  WORKING_PADDING_TOP,
+  WORKING_PADDING_BOTTOM,
+  ESTIMATED_ROW_HEIGHT,
+  FOLLOW_END_THRESHOLD,
+  WORK_LINE_HEIGHT,
+  WORK_GAP,
+  ACTIVITY_ICONS,
+  DISCLOSURE_GLYPH,
+  LIVE_TITLES,
+  TOOL_TITLES,
+  TOOL_ICONS,
+  SHIMMER_BAND,
+  SHIMMER_MS,
+  SHIMMER_MASK,
+  THINK_FONT_SIZE,
+  THINK_SUMMARY_LINE_HEIGHT,
+  THINK_BODY_FONT_SIZE,
+  THINK_BODY_LINE_HEIGHT,
+  THINK_DOT_SIZE,
+  THINK_DOT_MARGIN,
+  THINK_FADE_WIDTH,
+  thinkFade,
+  THINK_BODY_INDENT,
+  THINK_SWEEP_MS,
+  THINK_SWEEP_MASK,
+  ROW_COLOR_MS,
+  GROUP_TITLE_FONT_SIZE,
+  GROUP_LEADING_BOX,
+  GROUP_BODY_MAX_HEIGHT,
+  GROUP_BODY_FADE,
+  GROUP_BODY_GAP,
+  GROUP_HEADER_OPEN_PADDING,
+  PROCESS_FLOW_GAP,
+  TURN_FOLD_HEIGHT,
+  TURN_FOLD_GAP,
+  CARD_INDENT,
+  CARD_FONT_SIZE,
+  CARD_LINE_HEIGHT,
+  TERMINAL_LINE_HEIGHT,
+  TERMINAL_OUTPUT_MAX_HEIGHT,
+  DIFF_LINE_HEIGHT,
+  IO_LINE_HEIGHT,
+  SEARCH_LINE_HEIGHT,
+  DIFF_MAX_LINES,
+  READ_MAX_LINES,
+  SEARCH_MAX_LINES,
+  laneWidth,
+  transcriptWidth,
+  laneInset,
+  laneWidthOf,
+  transcriptDay,
+  relativeTime,
+  currentShell,
+  transcript,
+  runningThoughtId,
+  visibleRows,
+  openThread,
+  openModelPicker,
+  closeModelPicker,
+  openPermissionSelector,
+  pickModel,
+  pickThinkingLevel,
+  openSettings,
+  savePiProgram,
+  cancelTitleMenu,
+  openThreadMenu,
+  scheduleTitleMenu,
+  openSidebarThreadMenu,
+  runSidebarThreadAction,
+  confirmDeleteThread,
+  renamingTitle,
+  startRename,
+  commitRename,
+  changeThreadState,
+  settle,
+  cancelRename,
+  allShells,
+  usePreviousWorktree,
+  removeActiveWorktree,
+  admitDraftImages,
+  pickDraftImages,
+  removeDraftImage,
+  dispatchPrompt,
+  recallPrompt,
+  startNewThread,
+  stopRun,
+  removeQueued,
+  beginQueueEdit,
+  cancelQueueEdit,
+  sendQueuedNow,
+  dialogAnswer,
+  dialogAnswerFor,
+  dialogBusy,
+  pendingDialog,
+  answerDialog,
+  startEnvironments,
+  retryStartup,
+  copyStartupDetails,
+  projectFilterControlView,
+  modelControlView,
+  permissionControlView,
+  transcriptListView,
+  setTranscriptList,
+  beginSettingsRead,
+  settingsReadIsCurrent,
+  invalidateSettingsReads,
+  setProjectFilterControl,
+  setModelControl,
+  setPermissionControl,
+} from "./src/appModel";
 
 /** T3 Code's `ProjectMonogram`: a project's two letters on a tile tinted with the
  * colour its name hashes to. Its own SVG squeezes one or two glyphs into the same
@@ -989,1147 +500,6 @@ function WorkingSpinner(props: { size: number; tint: string; testID?: string }) 
   );
 }
 
-function relativeTime(atMs: number): string {
-  const minutes = Math.max(0, Math.round((now() - atMs) / 60_000));
-  if (minutes < 1) return "now";
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.round(hours / 24)}d`;
-}
-
-/** The thread on screen, as the daemon's row says it. `null` before the daemon
- * has answered, and for a thread the daemon does not have. */
-function currentShell(): ThreadShell | null {
-  const id = activeThreadId();
-  return id === null ? null : projectedShell(id);
-}
-
-/** The conversation on screen: the thread's stored messages. The reply still
- * being written is not one of them — the projection keeps it apart, so
- * `transcriptRows` adds it as a row of its own. */
-function transcript(): ChatMessage[] {
-  const id = activeThreadId();
-  return id === null ? [] : projectedMessages(id);
-}
-
-/** The reply still being written, as the daemon's row says it: the text streamed
- * so far, the thought it is inside, and the calls it has asked for. `null` when
- * nothing is being written. This is the only place the live row's parts are read,
- * which is what keeps the app from holding a second copy of a run's progress. */
-const liveRow = computed(() => {
-  const id = activeThreadId();
-  return id === null ? null : projectedStreaming(id);
-});
-
-/** The one Think row still moving: the last thinking block of the row being
- * written, and only while thinking is what the stream is inside. The projection
- * says so by whether that row ends in a thinking block, so there is no separate
- * "is it thinking" flag to keep in step with the stream. */
-const runningThoughtId = computed(() => {
-  const live = liveRow();
-  if (live === null || live.thought === null || live.thoughts.length === 0) return null;
-  return `thought:${live.id}:${live.thoughts.length - 1}`;
-});
-
-/** The transcript as the list shows it: the thread's messages and the live reply,
- * grouped DeepSeek Harness's way — thinking and tool calls join a step-process
- * group, prose stands outside it, and a closed turn's groups sit behind a fold.
- * A turn that is still running titles its groups live and gets no fold; the run
- * state is read from the shell rather than from `busy()`, which follows the clock:
- * a scan of the transcript must not be paid for once a second. */
-const transcriptRows = computed(() => {
-  const shell = currentShell();
-  const turnOpen = shell !== null && shell.activityRunStatus !== null;
-  const live = liveRow();
-  return timelineRows(
-    transcript(),
-    live === null
-      ? null
-      : { id: live.id, text: live.text, thoughts: live.thoughts, calls: live.calls },
-    turnOpen,
-  );
-});
-
-/** A closed turn's groups sit behind its fold: they are in the list only while
- * the fold is open — by default for the newest closed turn, by click for the
- * older ones. The running turn's groups always show. */
-const visibleRows = computed(() => {
-  const rows = transcriptRows();
-  const opened = expandedTurnFolds();
-  const closed = collapsedTurnFolds();
-  const openTurns = new Set(
-    rows
-      .filter(
-        (row) =>
-          row.kind === "turnFold" &&
-          (row.openByDefault ? !closed.includes(row.id) : opened.includes(row.id)),
-      )
-      .map((row) => (row.kind === "turnFold" ? row.turnId : "")),
-  );
-  return rows.filter(
-    (row) => row.kind !== "process" || row.running || openTurns.has(row.turnId),
-  );
-});
-
-/* One thread on screen. The daemon owns the process and the transcript, so
- * opening a thread is a subscription: the snapshot it answers with is the
- * transcript, and the process is started where the thread's row says it runs.
- * There is nothing here to switch, resume or re-read by hand. */
-
-/** The subscription id of the thread on screen. One at a time: a window shows one
- * thread, and a second thread subscription would replay a transcript nobody reads. */
-const THREAD_SUBSCRIPTION = "s-thread";
-/** The subscription that carries every thread row: the sidebar's whole view. */
-const SHELL_SUBSCRIPTION = "s-shell";
-
-function openThread(id: string, environmentId?: EnvironmentId) {
-  // A newly created id can arrive in its response before the shell subscription.
-  // Its thread snapshot supplies the row, just as it supplies the transcript, so
-  // the caller that created it passes the environment its response came from.
-  const leaving = activeThreadId();
-  const environment = projectedShell(id)?.environmentId ?? environmentId ?? null;
-  if (environment !== null) draftEnvironment.set(environment);
-  setActiveThread(id);
-  // The person is looking at the thread, so its banner has nothing left to say.
-  if (environment !== null) dismissThreadNotification(environment, id);
-  cancelTitleMenu();
-  renaming.set(null);
-  connectionError.set("");
-  /* A model picker belongs to the thread it was opened against: its thinking
-   * levels are that thread's model's, and its anchor is the thread that is leaving. */
-  closeModelPicker();
-  clearThinkingLevels();
-  editingQueueRow.set(null);
-  queueExpanded.set(false);
-
-  if (leaving === id) return;
-  probeWorkspace();
-  const previous = commandsForThread(leaving);
-  const daemon = environment === null ? null : commandsForEnvironment(environment);
-  /* The old thread stops being read before the new one starts: the daemon drops a
-   * subscription's cursor when it unsubscribes, and two live thread subscriptions
-   * would both be handed transcripts. A thread on another environment unsubscribes
-   * from its own daemon, not from this one. */
-  if (previous !== null) previous.unsubscribe(THREAD_SUBSCRIPTION);
-  if (daemon === null) return;
-  void daemon
-    .subscribe(THREAD_SUBSCRIPTION, { kind: "thread", threadId: id })
-    .then(() => {
-      if (activeThreadId() === id && commandsForEnvironment(environment!) === daemon) {
-        transcriptList?.scrollToEnd({ animated: false });
-      }
-    })
-    .catch((error: unknown) => {
-      connectionError.set(error instanceof Error ? error.message : String(error));
-    });
-}
-
-/* The model picker. The catalog is Pi's and the choice is the thread's: opening
- * asks the daemon what the thread's process has, and a pick is a command the
- * daemon carries out on that thread's session. */
-
-/** Opens the picker against the composer's control, or closes it again.
- *
- * The catalog is asked for rather than kept, and the daemon brings the thread's
- * process up to answer: a model list exists nowhere else, so refusing to start a
- * process would leave the picker with nothing to show rather than with an answer.
- * The answer arrives as a promise, so opening the popover never waits on a
- * subprocess on the thread that draws it. */
-function openModelPicker() {
-  if (modelMenuOpen()) {
-    closeModelPicker();
-    return;
-  }
-  const id = activeThreadId();
-  const daemon = commandsForThread(id);
-  if (id === null || daemon === null) {
-    connectionError.set("There is no thread to pick a model for.");
-    return;
-  }
-  closePermissionsMenu();
-  beginModelPicker(currentShell()?.model ?? null);
-  setCatalogFetching(true);
-  modelMenuOpen.set(true);
-  void daemon
-    .availableModels(id)
-    .then((answer) => {
-      noteAvailableModels(answer.data);
-      /* The catalog may have been empty when the popover opened: put the
-       * highlight on the thread's model once its row exists. */
-      focusModel(currentShell()?.model ?? null);
-    })
-    .then(() => daemon.availableThinkingLevels(id))
-    .then((answer) => noteThinkingLevels(answer.data))
-    .catch((error: unknown) => reportFailure("pi.availableModels", error));
-}
-
-/** Closes the model picker and whatever its footer opened, so a selector cannot
- * outlive the popover it was placed in. */
-function closeModelPicker(): void {
-  modelMenuOpen.set(false);
-  closePermissionsMenu();
-}
-
-/** T3 Code's `composer.mode`: opens the permission selector, or closes it again.
- * While the picker is open its footer owns the trigger, so the key opens that
- * selector rather than a second one against the composer. With the chip gone —
- * the mode is the default — the selector opens against the model control, which
- * is what the chip would sit beside. */
-function openPermissionSelector(): void {
-  if (permissionsMenu() !== null) {
-    closePermissionsMenu();
-    return;
-  }
-  if (sidebarPanel() !== null || settingsOpen()) return;
-  if (modelMenuOpen()) {
-    permissionsMenu.set("picker");
-    return;
-  }
-  permissionsMenu.set("composer");
-}
-
-/** Points this thread's session at one of Pi's models. The daemon re-reads the
- * session afterwards, so the row follows Pi's answer rather than a guess here. */
-function pickModel(model: PiModel) {
-  const id = activeThreadId();
-  const daemon = commandsForThread(id);
-  if (id === null || daemon === null) return;
-  /* Thinking levels belong to the model, so the column cannot keep the old
-   * model's, and the level Pi settles on after the switch is its answer to
-   * report, not the one the thread had. */
-  clearThinkingLevels();
-  void daemon
-    .setModel(id, model.provider, model.id)
-    .then(() => {
-      /* Pi accepted the model, so it is what the sessions after this one start
-       * from rather than a choice this thread alone remembers. */
-      rememberModel(model);
-    })
-    .then(() => daemon.availableThinkingLevels(id))
-    .then((answer) => noteThinkingLevels(answer.data))
-    .catch((error: unknown) => reportFailure("pi.setModel", error));
-}
-
-/** Sets the session's thinking level. Pi answers with success alone, so the level
- * the row mirrors comes back from the daemon's re-read of the session. */
-function pickThinkingLevel(level: string) {
-  const id = activeThreadId();
-  const daemon = commandsForThread(id);
-  if (id === null || daemon === null) return;
-  void daemon
-    .setThinkingLevel(id, level)
-    .then(() => {
-      /* The level is the user's choice for the sessions that follow too, not
-       * only this thread's. */
-      rememberThinkingLevel(level);
-    })
-    .then(() => daemon.refreshState(id))
-    .catch((error: unknown) => reportFailure("pi.setThinkingLevel", error));
-}
-
-/* The settings dialog. One setting lives here: which Pi the daemon starts. It is
- * the daemon's row, read when the dialog opens and written back through a command,
- * so two windows cannot end up running two different builds of Pi. */
-
-/** Opens the dialog from the sidebar's control, or closes it again.
- *
- * The read happens on open rather than at startup: the answer is a couple of `stat`
- * calls the daemon makes, not something worth doing before the transcript is on
- * screen, and a panel that opened with a stale path would show a program the daemon
- * had stopped using. */
-function openSettings() {
-  if (settingsOpen()) {
-    settingsOpen.set(false);
-    return;
-  }
-  closePermissionsMenu();
-  settingsOpen.set(true);
-}
-
-let settingsReadGeneration = 0;
-
-/** Names the Pi in the field, or clears the setting when the field is empty.
- *
- * The panel stays open on a refusal and shows the daemon's words: a rejected path is
- * something to fix and retry, and closing would throw away both the draft and the
- * reason. On success the panel redraws from the answer, which is the daemon saying
- * what it would exec now — not what this window typed into it. */
-function savePiProgram() {
-  const environmentId = settingsEnvironmentId();
-  const daemon = commandsForEnvironment(environmentId);
-  if (daemon === null || !environmentReady(environmentId) || piSaving()) return;
-  const generation = settingsReadGeneration;
-  const named = piDraft().trim();
-  notePiSaving(true);
-  notePiRefusal(null);
-  void daemon
-    .setPiProgram(named === "" ? null : named)
-    .then((program) => {
-      if (generation === settingsReadGeneration) notePiProgram(program);
-    })
-    .catch((error: unknown) => {
-      if (generation !== settingsReadGeneration) return;
-      notePiRefusal(
-        error instanceof DaemonFailure
-          ? error.message
-          : `environment.setPiProgram could not be carried out: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    })
-    .finally(() => {
-      if (generation === settingsReadGeneration) notePiSaving(false);
-    });
-}
-
-/* The header's thread actions, T3 Code's `ChatHeader` menu: a single click on the
- * title opens it, a double click renames, and a right click on the breadcrumb
- * opens it at the pointer. The click is delayed past the rename interval so a
- * double click never leaves a menu open behind the input. */
-const TITLE_MENU_OPEN_DELAY_MS = 500;
-let titleMenuTimer: ReturnType<typeof setTimeout> | null = null;
-
-function cancelTitleMenu() {
-  if (titleMenuTimer === null) return;
-  clearTimeout(titleMenuTimer);
-  titleMenuTimer = null;
-}
-
-/** The actions Nexo can actually take on the thread on screen. */
-function threadMenuItems(): MenuItem[] {
-  const shell = currentShell();
-  if (shell === null) return [];
-  const branch = shell.branch;
-  return [
-    { label: "Rename thread", onSelect: startRename },
-    isSettled(shell)
-      ? { label: "Un-settle thread", onSelect: () => settle(shell.id, false) }
-      : { label: "Settle thread", onSelect: () => settle(shell.id, true) },
-    { type: "separator" },
-    {
-      label: "Copy path",
-      onSelect: () => void Clipboard.writeText(shell.worktreePath ?? projects()[shell.project]?.path ?? ""),
-    },
-    ...(branch === null
-      ? []
-      : [{ label: "Copy branch", onSelect: () => void Clipboard.writeText(branch) }]),
-  ];
-}
-
-function openThreadMenu(at: { x: number; y: number }) {
-  const items = threadMenuItems();
-  if (items.length === 0) return;
-  void Menu.popup(items, at);
-}
-
-function scheduleTitleMenu(at: { x: number; y: number }) {
-  cancelTitleMenu();
-  titleMenuTimer = setTimeout(() => {
-    titleMenuTimer = null;
-    openThreadMenu(at);
-  }, TITLE_MENU_OPEN_DELAY_MS);
-}
-
-/** The pointer's row owns the menu, even when another conversation is on screen. */
-function openSidebarThreadMenu(id: string, at: { x: number; y: number }): void {
-  const shell = projectedShell(id);
-  if (shell === null) return;
-  cancelTitleMenu();
-  const items = sidebarThreadMenu({
-    shell, project: projects()[shell.project], scope: expandedProjectScope(),
-    canMutate: environmentReady(shell.environmentId) && !pendingThreadActions().includes(id),
-    working: isThreadWorking(shell, now()),
-    onAction: (action) => runSidebarThreadAction(id, action),
-  });
-  void Menu.popup(items, at).catch((error: unknown) => reportFailure("thread menu", error));
-}
-
-function runSidebarThreadAction(id: string, action: SidebarThreadAction): void {
-  // A native menu may outlive a projection update or reconnection.
-  const shell = projectedShell(id);
-  if (shell === null) return;
-  const project = projects()[shell.project];
-  let copied: string | null = null;
-  switch (action) {
-    case "filter-by-project":
-      if (project) projectScope.set(expandedProjectScope().includes(project.id) ? [] : [project.id]);
-      return;
-    case "copy-path": copied = shell.worktreePath ?? project?.path ?? null; break;
-    case "copy-branch": copied = shell.branch; break;
-    case "copy-thread-id": copied = id; break;
-    case "rename": startRename(id, "sidebar"); return;
-    case "delete": askDeleteThread(id); return;
-    case "settle": {
-      const wasCurrent = activeThreadId() === id;
-      const next = wasCurrent
-        ? nextThreadAfterClose(sidebarThreads(allShells(), projects(), expandedProjectScope(), search(), now(), sidebarEnvironmentLabels(), projectGroupLabels()), id)
-        : null;
-      runThreadCommand(id, "threads.settle", async (daemon) => {
-        await daemon.settleThread(id);
-        if (!wasCurrent || commandsForThread(id) !== daemon || activeThreadId() !== id) return;
-        if (next !== null) openThread(next);
-        else startNewThread(shell.project);
-      });
-      return;
-    }
-    default: changeThreadState(id, action); return;
-  }
-  if (copied !== null) {
-    void Clipboard.writeText(copied).catch((error: unknown) => reportFailure("copy", error));
-  }
-}
-
-/** Asks before deleting. The row is read again when the answer comes, because a
- * native menu can outlive the thread it was opened on. */
-function askDeleteThread(id: string): void {
-  if (commandsForThread(id) === null || pendingThreadActions().includes(id)) return;
-  if (projectedShell(id) === null) return;
-  deletingThread.set(id);
-}
-
-/** Ends a thread.
- *
- * Deleting takes the row out of every list the daemon answers, so a window left
- * looking at it would be showing a conversation with nothing to send it to: the
- * next row in the sidebar takes the screen, and an empty sidebar starts a new
- * thread the way settling out of the last one does. */
-function confirmDeleteThread(id: string): void {
-  deletingThread.set(null);
-  const wasCurrent = activeThreadId() === id;
-  const next = wasCurrent
-    ? nextThreadAfterClose(sidebarThreads(allShells(), projects(), expandedProjectScope(), search(), now(), sidebarEnvironmentLabels(), projectGroupLabels()), id)
-    : null;
-  const project = projectedShell(id)?.project ?? DEFAULT_PROJECT_ID;
-  runThreadCommand(id, "threads.delete", async (daemon) => {
-    await daemon.deleteThread(id);
-    if (!wasCurrent || commandsForThread(id) !== daemon || activeThreadId() !== id) return;
-    if (next !== null) openThread(next);
-    else startNewThread(project);
-  });
-}
-
-/** The title being renamed, only while it is the header of the thread on screen. */
-function renamingTitle(): string | null {
-  const edit = renaming();
-  return edit !== null && edit.surface === "header" && edit.id === activeThreadId() ? edit.title : null;
-}
-
-function startRename(id = activeThreadId(), surface: "header" | "sidebar" = "header") {
-  if (id === null || commandsForThread(id) === null || pendingThreadActions().includes(id)) return;
-  const shell = projectedShell(id);
-  if (shell === null) return;
-  renaming.set({ id: shell.id, title: shell.title, surface });
-}
-
-function commitRename(expectedId = renaming()?.id) {
-  const edit = renaming();
-  const daemon = commandsForThread(edit?.id ?? expectedId ?? null);
-  if (edit === null || edit.id !== expectedId || daemon === null) return;
-  renaming.set(null);
-  const title = edit.title.trim();
-  if (title === "" || title === projectedShell(edit.id)?.title) return;
-  runThreadCommand(edit.id, "threads.rename", (current) => current.renameThread(edit.id, title));
-}
-
-/** A row has at most one local write in flight, including inline title edits. */
-function runThreadCommand(id: string, method: string, action: (daemon: DaemonCommands) => Promise<unknown>): void {
-  const daemon = commandsForThread(id);
-  if (daemon === null || pendingThreadActions().includes(id)) return;
-  pendingThreadActions.set([...pendingThreadActions(), id]);
-  void action(daemon).catch((error: unknown) => {
-    if (commandsForThread(id) === daemon) reportFailure(method, error);
-  }).finally(() => pendingThreadActions.set(pendingThreadActions().filter((pending) => pending !== id)));
-}
-
-/** Publish no optimistic state: every shelf follows the daemon's committed row. */
-function changeThreadState(
-  id: string,
-  action: "pin" | "unpin" | "settle" | "unsettle" | "archive" | "unarchive",
-): void {
-  const method = action === "pin" || action === "unpin" ? "threads.pin" : `threads.${action}`;
-  runThreadCommand(id, method, (daemon) => {
-    if (action === "pin" || action === "unpin") return daemon.pinThread(id, action === "pin");
-    if (action === "archive") return daemon.archiveThread(id);
-    if (action === "unarchive") return daemon.unarchiveThread(id);
-    return action === "settle" ? daemon.settleThread(id) : daemon.unsettleThread(id);
-  });
-}
-
-function settle(threadId: string, toSettled: boolean) {
-  changeThreadState(threadId, toSettled ? "settle" : "unsettle");
-}
-
-function cancelRename() {
-  renaming.set(null);
-}
-
-/** Every thread's row, for the workspace choices that span threads. */
-function allShells(): ThreadShell[] {
-  const shells: ThreadShell[] = [];
-  for (const id of projectedThreadIds()) {
-    const shell = projectedShell(id);
-    if (shell !== null) shells.push(shell);
-  }
-  return shells;
-}
-
-/** Re-reads the selected thread's workspace: repository, branch and branches.
- *
- * The daemon answers, so this is a promise and never blocks the thread that draws
- * the window — it runs when the connection comes up and when the workspace menu is
- * opened. A failure says the repository is not there rather than leaving the menu
- * showing a branch that was read before the checkout moved. */
-let workspaceProbeGeneration = 0;
-function probeWorkspace() {
-  const generation = ++workspaceProbeGeneration;
-  const environmentId = activeEnvironmentId();
-  const daemon = commandsForEnvironment(environmentId);
-  const directory = workspaceDirectory();
-  isGitRepo.set(false);
-  repoRoot.set("");
-  repoBranch.set(null);
-  knownBranches.set([]);
-  if (daemon === null || directory === "") {
-    isGitRepo.set(false);
-    return;
-  }
-  void daemon
-    .probeWorkspace(directory)
-    .then((probe) => {
-      if (generation !== workspaceProbeGeneration || daemon !== commandsForEnvironment(environmentId)) return;
-      isGitRepo.set(probe.isGitRepo);
-      repoRoot.set(probe.repoRoot === "" ? directory : probe.repoRoot);
-      repoBranch.set(probe.branch);
-      return daemon.branches(probe.repoRoot === "" ? directory : probe.repoRoot);
-    })
-    .then((answer) => {
-      if (answer && generation === workspaceProbeGeneration && daemon === commandsForEnvironment(environmentId)) knownBranches.set(answer.branches);
-    })
-    .catch(() => {
-      if (generation === workspaceProbeGeneration && daemon === commandsForEnvironment(environmentId)) isGitRepo.set(false);
-    });
-}
-
-/** T3 Code's reuse choice: work in a checkout another thread already made.
- *
- * The daemon checks the path against the repository's own list of checkouts and
- * reads the branch off it, so the row cannot end up naming a directory the thread
- * has no claim on. The thread's process follows the row: the daemon stops the one
- * rooted in the checkout being left and starts one in the new one. */
-function usePreviousWorktree() {
-  const id = activeThreadId();
-  const shell = currentShell();
-  const daemon = commandsForThread(id);
-  if (id === null || shell === null || daemon === null) return;
-  const seed = resolvePreviousWorktreeSeed(allShells(), shell.worktreePath);
-  if (seed === null) return;
-  void daemon
-    .attachWorktree(id, repoRoot(), seed.worktreePath)
-    .then(() => probeWorkspace())
-    .catch((error: unknown) => reportFailure("workspace.attachWorktree", error));
-}
-
-/** Removes the active thread's checkout.
- *
- * Which thread may delete it is the daemon's question to answer — it has every
- * row — so the local orphan check is gone and a `CONFLICT` is read from the
- * refusal, which names the thread still on the checkout. */
-function removeActiveWorktree() {
-  const id = activeThreadId();
-  const shell = currentShell();
-  const daemon = commandsForThread(id);
-  if (id === null || shell === null || shell.worktreePath === null || daemon === null) return;
-  void daemon
-    .removeWorktree(id, repoRoot(), shell.worktreePath)
-    .then(() => probeWorkspace())
-    .catch((error: unknown) => reportFailure("workspace.removeWorktree", error));
-}
-
-function shorten(text: string): string {
-  const clean = text.replace(/\s+/g, " ").trim();
-  return clean.length > 32 ? `${clean.slice(0, 32)}…` : clean || "New thread";
-}
-
-/* What a failed command means for the window. The daemon's message is written for
- * a person, so it is shown rather than replaced; the two cases where the code
- * changes what the app does are named here rather than at every call site. */
-function reportFailure(method: string, error: unknown): void {
-  if (error instanceof DaemonFailure) {
-    /* A thread with no process has nothing to abort and no queue to clear. That is
-     * an answer, not a fault to show, and Esc is the key that hits it most often. */
-    if (error.code === "RUNTIME_GONE" && (method === "pi.abort" || method === "pi.clearQueue")) {
-      return;
-    }
-    connectionError.set(error.message);
-    return;
-  }
-  const detail = error instanceof Error ? error.message : String(error);
-  connectionError.set(`${method} could not be carried out: ${detail}`);
-}
-
-/** Takes the images a paste or the picker brought. Files that are not images are
- * left to the input, so a paste of text and a picture still puts its text in. */
-function admitDraftImages(files: readonly File[]) {
-  if (files.length === 0) return;
-  const intake = addPastedImages(draftImages(), files, () => `image-${++nextDraftImageId}`);
-  draftImages.set(intake.images);
-  draftImageError.set(intake.error);
-}
-
-/** Opens the system's image picker: the paperclip's own way in, beside a paste. */
-function pickDraftImages() {
-  void Picker.pickImages({ multiple: true, limit: MAX_DRAFT_IMAGES })
-    .then((picked) => admitDraftImages(picked.map((entry) => entry.file)))
-    .catch((error: unknown) => {
-      draftImageError.set(error instanceof Error ? error.message : String(error));
-    });
-}
-
-/** Removes one image from the draft, giving back the preview it held. */
-function removeDraftImage(id: string) {
-  const image = draftImages().find((entry) => entry.id === id);
-  if (image === undefined) return;
-  releaseImages([image]);
-  draftImages.set(draftImages().filter((entry) => entry !== image));
-  draftImageError.set(null);
-}
-
-/** Lets the draft go of the images it is done with: they were sent, or the draft
- * they were in was replaced. One pasted since the send stays. */
-function dropDraftImages(dropped: readonly ComposerImage[]) {
-  if (dropped.length === 0) return;
-  const ids = new Set(dropped.map((image) => image.id));
-  releaseImages(dropped);
-  draftImages.set(draftImages().filter((image) => !ids.has(image.id)));
-  draftImageError.set(null);
-}
-
-/** Sends the draft, choosing how as T3 Code's composer does: a new turn while
- * idle, steering into the running one, or a queue for after it (⌘/Ctrl held). */
-function dispatchPrompt(alternateModifier = false, text = draft()) {
-  const prompt = text.trim();
-  if (!prompt || connection() !== "ready" || projectActionBusy()) return;
-
-  const tooLong = promptLengthError(text);
-  if (tooLong !== null) {
-    connectionError.set(tooLong);
-    return;
-  }
-
-  void dispatchPromptWithImages(prompt, alternateModifier);
-}
-
-/** Reads the draft's images and sends them with its text.
- *
- * The read is the only part that waits: the bytes go out base64, beside the text,
- * in the one command that carries both, so a prompt is never sent in halves. */
-async function dispatchPromptWithImages(prompt: string, alternateModifier: boolean) {
-  /* The mode is decided at the keystroke, not after the read: a run that ends
-   * while four megabytes are being read must not turn a steer into a new turn. */
-  const mode = resolveDispatchMode({ running: busy(), alternateModifier });
-  const id = activeThreadId();
-  const images = draftImages();
-  const attached = await promptImages(images).catch((error: unknown) => {
-    connectionError.set(
-      `The pasted images could not be read: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    return null;
-  });
-  if (attached === null) return;
-  /* The bytes are in hand, so the draft lets go of them: the previews have nothing
-   * left to show, and a prompt sent twice is not one prompt. */
-  dropDraftImages(images);
-
-  if (mode === "send" || id === null) {
-    /* Steering needs a turn to steer into. With no thread on screen there is no
-     * run, so this is a new one. */
-    sendMessage(prompt, attached);
-    return;
-  }
-  const daemon = commandsForThread(id);
-  if (daemon === null) return;
-  const method = mode === "steer" ? "pi.steer" : "pi.followUp";
-  const call = mode === "steer" ? daemon.steer(id, prompt, attached) : daemon.followUp(id, prompt, attached);
-  void call
-    .then(() => {
-      draft.set("");
-      historyIndex.set(null);
-    })
-    .catch((error: unknown) => reportFailure(method, error));
-}
-
-/** Puts a prompt into a thread, making the thread when there is none.
- *
- * The daemon owns the checkout's setup: `workspace.createWorktree` returns once the
- * worktree's process is up, and the prompt is sent after it through the same path
- * as every other prompt, so a session with no turn behind it is first put on the
- * model and level the user remembers. */
-function sendMessage(prompt: string, images: readonly PromptImage[] = [], existingId?: string) {
-  /* Every prompt belongs to a thread; sending into a settled one brings it back. */
-  let id = existingId ?? activeThreadId();
-  if (id === null || projectedShell(id) === null) {
-    void createAndSend(prompt, images);
-    return;
-  }
-  const daemon = commandsForThread(id);
-  if (daemon === null) return;
-  const shell = projectedShell(id)!;
-  if (isSettled(shell)) {
-    void daemon.unsettleThread(id).catch((error: unknown) => reportFailure("threads.unsettle", error));
-  }
-
-  const wantsWorktree = shell.worktreePath === null && draftEnvMode() === "worktree" && isGitRepo();
-  if (wantsWorktree) {
-    const branch = branchNameFromPrompt(prompt, knownBranches());
-    void daemon
-      .createWorktree({
-        threadId: id,
-        workspace: repoRoot(),
-        branch,
-        baseRef: repoBranch() ?? "HEAD",
-        startFromOrigin: startFromOrigin(),
-      })
-      .then(() => {
-        draftEnvMode.set("local");
-        void sendTo(daemon, id, prompt, images);
-      })
-      .catch((error: unknown) => reportFailure("workspace.createWorktree", error));
-    return;
-  }
-
-  void sendTo(daemon, id, prompt, images);
-}
-
-/** The thread's first prompt, in a thread that does not exist yet.
- *
- * A thread aimed at a new checkout is created without a workspace: the checkout is
- * what starts its process, and a runtime opened in the project's checkout first
- * would be stopped and restarted a moment later. */
-async function createAndSend(prompt: string, images: readonly PromptImage[]): Promise<void> {
-  const environment = draftEnvironment();
-  const daemon = commandsForEnvironment(environment);
-  if (daemon === null) return;
-  const wantsWorktree = draftEnvMode() === "worktree" && isGitRepo();
-  const directory = projectDirectory();
-  try {
-    const projectId = await currentProject(daemon, environment);
-    if (projectId === null) {
-      /* This environment has no project yet: adding one is the next step, and the
-       * add dialog opens on the environment the prompt was aimed at. */
-      addProjectEnvironment.set(environment);
-      openSidebarPanel("add");
-      return;
-    }
-    const created = await daemon.createThread({
-      title: "New thread",
-      projectId,
-      ...(wantsWorktree ? {} : { workspace: directory }),
-    });
-    const id = created.threadId;
-    /* `openThread` subscribes the new thread on this environment's daemon; a
-     * second subscribe would be refused as an already-open subscription. */
-    openThread(id, environment);
-    if (wantsWorktree) {
-      const branch = branchNameFromPrompt(prompt, knownBranches());
-      await daemon.createWorktree({
-        threadId: id,
-        workspace: repoRoot(),
-        branch,
-        baseRef: repoBranch() ?? "HEAD",
-        startFromOrigin: startFromOrigin(),
-      });
-      draftEnvMode.set("local");
-    }
-    await sendTo(daemon, id, prompt, images);
-  } catch (error: unknown) {
-    reportFailure("threads.create", error);
-  }
-}
-
-/** Puts the model and thinking level the user picked last on a session that has
- * not run a turn yet: when the thread opens, and again before its first prompt.
- *
- * Pi starts every session on what it is configured with, so without this the
- * choices a thread made would be forgotten by the next one. A thread opens on
- * the preference so the control and the session agree before anything runs; the
- * first prompt applies it again for an empty thread that was already open when
- * the preference was read. The write is best-effort: a model this Pi no longer
- * offers, or a level the chosen model does not have, is dropped and the prompt
- * goes ahead without it rather than failing. The model goes first, because the
- * levels belong to it. */
-async function applyPreferredSession(daemon: DaemonCommands, threadId: string): Promise<void> {
-  let applied = false;
-  const model = preferredModel();
-  if (model !== null) {
-    try {
-      await daemon.setModel(threadId, model.provider, model.id);
-      applied = true;
-    } catch {
-      forgetModel();
-    }
-  }
-  const level = preferredThinkingLevel();
-  if (level !== null) {
-    try {
-      await daemon.setThinkingLevel(threadId, level);
-      applied = true;
-    } catch {
-      forgetThinkingLevel();
-    }
-  }
-  /* The shell names what Pi reports, so the control only shows the level once Pi
-   * has answered with it: the set commands promise success, not the state. */
-  if (applied) {
-    await daemon.refreshState(threadId).catch(() => undefined);
-  }
-}
-
-/** One turn into a thread that exists, and the title its prompt gives it.
- *
- * The rename goes first: `threads.rename` also names Pi's session, so the session
- * and the row are called the same thing before the turn starts. The transcript row
- * for the prompt is the daemon's — it records what it sent and answers Pi's echo
- * with the intent it went out with — so nothing here writes one. */
-async function sendTo(
-  daemon: DaemonCommands,
-  threadId: string,
-  prompt: string,
-  images: readonly PromptImage[],
-): Promise<void> {
-  if (projectedShell(threadId)?.title === "New thread") {
-    await daemon.renameThread(threadId, shorten(prompt));
-  }
-  draft.set("");
-  historyIndex.set(null);
-  connectionError.set("");
-  /* A thread with no turn behind it is a session Pi has not written to yet, so
-   * this is the moment the remembered model can still decide what it runs with.
-   * Threads made here were put on it when they opened; this covers an empty one
-   * that predates the preference, and a new checkout whose prompt is sent here. */
-  if (projectedMessages(threadId).length === 0 && projectedStreaming(threadId) === null) {
-    await applyPreferredSession(daemon, threadId);
-  }
-  const answer = await daemon.send(threadId, prompt, images);
-  if (activeThreadId() === threadId && commandsForThread(threadId) === daemon) transcriptList?.scrollToEnd({ animated: false });
-  /* Pi says when it consumed the prompt itself instead of starting a turn — a
-   * slash command, for instance. That is the run's whole life, and the row follows. */
-  if (answer.disposition === "handled") probeWorkspace();
-}
-
-/** ArrowUp/ArrowDown through the prompts already sent. */
-function recallPrompt(direction: "backward" | "forward") {
-  const id = activeThreadId();
-  const entries = promptHistoryEntries(id === null ? [] : projectedMessages(id));
-  const step = stepPromptHistory({
-    direction,
-    entries,
-    index: historyIndex(),
-    current: draft(),
-  });
-  if (step === null) return;
-  historyIndex.set(step.index);
-  draft.set(step.prompt);
-}
-
-/** Opens a thread that has not been written in yet.
- *
- * The daemon starts its process in the project's own checkout, so a thread that had
- * one of its own does not leave the next one stranded in it, and its session is
- * Pi's to begin. */
-function startNewThread(targetProjectId?: string) {
-  if (projectActionBusy()) return;
-  const target = projects()[targetProjectId ?? currentShell()?.project ?? projectId() ?? ""];
-  if (!target) {
-    openSidebarPanel(Object.keys(projects()).length === 0 ? "add" : "new");
-    return;
-  }
-  const daemon = commandsForEnvironment(target.environmentId);
-  if (daemon === null) return;
-  projectActionBusy.set(true);
-  projectActionError.set("");
-  cancelTitleMenu();
-  renaming.set(null);
-  connectionError.set("");
-  closeModelPicker();
-  editingQueueRow.set(null);
-  queueExpanded.set(false);
-  void (async () => {
-    try {
-      await createProjectThread(daemon, target);
-    } catch (error: unknown) {
-      if (commandsForEnvironment(target.environmentId) === daemon) {
-        projectActionError.set(error instanceof Error ? error.message : String(error));
-        reportFailure("threads.create", error);
-      }
-    } finally {
-      projectActionBusy.set(false);
-    }
-  })();
-}
-
-/** Esc on a running thread: stop the turn, and give back what was never read.
- *
- * An abort leaves Pi's queued prompts for the next turn, so they are cleared first
- * and put back in the composer — the daemon hands their text back, which is the
- * only place it can be had from. A thread with no process refuses both, and that is
- * the same as having nothing to stop. */
-function stopRun() {
-  const id = activeThreadId();
-  const daemon = commandsForThread(id);
-  if (id === null || daemon === null) return;
-  // The person asked for this, so the completion it produces is not announced.
-  quietThreadNotification(id);
-  void daemon
-    .clearQueue(id)
-    .then((answer) => {
-      if (answer.cleared.length > 0 && draft().trim() === "") draft.set(answer.cleared.join("\n\n"));
-      editingQueueRow.set(null);
-    })
-    .catch((error: unknown) => reportFailure("pi.clearQueue", error))
-    .then(() => daemon.abort(id))
-    .catch((error: unknown) => reportFailure("pi.abort", error));
-}
-
-/* Pi has no RPC for one queued message, so a queue change is still a whole
- * replacement, and the daemon does the clear-and-re-send in order. What is no
- * longer the client's problem is the waiting: the daemon answers with the queue it
- * ended up holding, so there is no mirror to watch for agreement and no two-phase
- * rewrite to time out. `queueBusy` only keeps two edits from being sent at once.
- *
- * The revision the replacement is guarded by is the one the projection read, which
- * is what lets another window change the same queue: a stale edit is refused with
- * the queue that won, rather than applied over it. */
-
-/** Asks the daemon for a new queue. False when another change is still in flight. */
-function rewriteQueue(
-  next: { steering: string[]; followUp: string[] },
-  after: (() => void) | null = null,
-): boolean {
-  const id = activeThreadId();
-  const daemon = commandsForThread(id);
-  if (id === null || daemon === null || queueBusy()) return false;
-  queueBusy.set(true);
-  void daemon
-    .replaceQueue(id, next.steering, next.followUp, projectedQueueRevision(id))
-    .then(() => {
-      if (after !== null) after();
-    })
-    .catch((error: unknown) => reportFailure("threads.replaceQueue", error))
-    .then(() => queueBusy.set(false));
-  return true;
-}
-
-/** T3 Code's "Remove from queue": the prompt is gone, the run keeps going. */
-function removeQueued(row: QueuedPrompt) {
-  rewriteQueue(withoutQueued(queue(), row));
-}
-
-/** T3 Code's "Edit queued message": out of the queue and into the composer.
- *
- * The text leaves the composer's owner only once the daemon has taken it out of
- * Pi's queue; a refusal leaves both where they were. */
-function beginQueueEdit(row: QueuedPrompt) {
-  if (queueBusy() || editingQueueRow() !== null) return;
-  const removed = editQueued(queue(), row);
-  if (!rewriteQueue(removed.rewrite, () => {
-    editingQueueRow.set(row);
-    /* Pi's queue holds text, so the images a draft was holding are not the edited
-     * row's: the composer starts this edit with the row alone. */
-    dropDraftImages(draftImages());
-    draft.set(removed.text);
-    historyIndex.set(null);
-  })) {
-    return;
-  }
-}
-
-/** Cancel the edit: the text goes back into the queue it came from. */
-function cancelQueueEdit() {
-  const row = editingQueueRow();
-  if (row === null) return;
-  const text = draft().trim();
-  if (!rewriteQueue(requeueAfterEdit(queue(), row, text === "" ? row.text : text))) return;
-  editingQueueRow.set(null);
-  draft.set("");
-  dropDraftImages(draftImages());
-}
-
-/** T3 Code's "Send now": pull the row out of the queue and deliver it into the
- * running turn, or start a turn with it once the run has settled.
- *
- * While a run is going the daemon does this in one command: it knows the queue
- * item's id, and it re-sends the rest with the intent each one keeps, so the row
- * that leaves is marked as promoted rather than as the queue it came from. */
-function sendQueuedNow(row: QueuedPrompt) {
-  if (queueBusy()) return;
-  const id = activeThreadId();
-  const daemon = commandsForThread(id);
-  if (id === null || daemon === null) return;
-  if (busy()) {
-    queueBusy.set(true);
-    void daemon
-      .queueSteer(id, row.id)
-      .catch((error: unknown) => reportFailure("pi.queueSteer", error))
-      .then(() => queueBusy.set(false));
-    return;
-  }
-  const promoted = promoteQueued(queue(), row);
-  /* A queued prompt is text: Pi's queue holds what it will say, and the images it
-   * came with went with the turn that queued it. */
-  rewriteQueue(promoted.rewrite, () => sendMessage(promoted.text, [], id));
-}
-
-/** The text typed into Pi's `input` / `editor` question, and the question it was
- * typed for. The id is what says whether the text still applies: a new question
- * starts with nothing typed, and an answer already sent is not kept around to be
- * sent again. */
-const dialogAnswer = signal("");
-const dialogAnswerFor = signal<string | null>(null);
-/** An answer is on its way to the daemon. The question leaves the row when the
- * daemon takes it, so this only covers the stretch before that. */
-const dialogBusy = signal(false);
-
-/** The question the thread on screen is blocked on, `null` when it is not blocked.
- * The runtime row owns it, so there is nothing here to clear: answering it, Pi
- * resolving its own timeout, and the process dying all take it away. */
-const pendingDialog = computed(() => currentShell()?.pendingRuntimeRequest ?? null);
-
-/** Answers the question Pi is blocked on, and lets the runtime row say it is gone.
- *
- * The daemon refuses an answer for a question it no longer holds — another window
- * got there first, or Pi's own timeout passed and it decided alone. Both are
- * answers rather than faults, and the daemon's words say which; the card goes away
- * either way, because the row says the question is gone. */
-function answerDialog(answer: { cancelled?: boolean; confirmed?: boolean; value?: string }) {
-  const id = activeThreadId();
-  const question = pendingDialog();
-  const daemon = commandsForThread(id);
-  if (id === null || question === null || daemon === null || dialogBusy()) return;
-  dialogBusy.set(true);
-  dialogAnswerFor.set(question.id);
-  void daemon
-    .answerDialog(id, question.id, answer)
-    .catch((error: unknown) => reportFailure("pi.answerDialog", error))
-    .then(() => dialogBusy.set(false));
-}
-
-/** Drops the rows of one environment after its store changed or it went away. The
- * other environments keep their projects and threads: they are different daemons. */
-function forgetEnvironmentState(environmentId: EnvironmentId): void {
-  ++workspaceProbeGeneration;
-  const remainingScope = selectedGroups().flatMap((group) => {
-    const survivor = group.members.find((member) => member.environmentId !== environmentId);
-    return survivor ? [survivor.id] : [];
-  });
-  const next: Record<string, ScopedProject> = {};
-  for (const [id, project] of Object.entries(projects())) {
-    if (project.environmentId !== environmentId) next[id] = project;
-  }
-  projects.set(next);
-  projectRepositories.clear(environmentId);
-  if (projectEnvironment(projectId()) === null) projectId.set(null);
-  if (draftEnvironment() === environmentId && environmentSession(environmentId) === null) {
-    draftEnvironment.set(LOCAL_ENVIRONMENT);
-  }
-  const thread = activeThreadId();
-  if (thread !== null && projectedShell(thread) === null) {
-    setActiveThread(null);
-    projectScope.set([]);
-    closeSidebarPanel();
-  } else if (projectScope().some((id) => projects()[id] === undefined)) {
-    projectScope.set(remainingScope);
-  }
-}
-
-/* The environments' one start path.
- *
- * Each daemon is found or started by its own ticket source: the local bootstrap or
- * the SSH forward. Starting one must not wait for another, so all of them run in
- * parallel and each failure belongs to its own environment. One shell subscription
- * per daemon carries that environment's rows; the thread on screen gets its own
- * subscription on the daemon that owns it. Nothing here polls: the daemon pushes
- * whole entities, and the projection replaces its rows as they arrive. */
-function startEnvironments(): void {
-  const paths = JSON.parse(bootstrap.paths()) as { stateDir?: string };
-  stateDirectory.set(paths.stateDir ?? "");
-  setEnvironmentHooks({
-    onSnapshot: (environmentId) => {
-      /* A notification pressed before this window connected names the thread to
-       * show; once its daemon has answered, the row is there to open. */
-      const requested = requestedThread();
-      if (requested !== null && requested.environmentId === environmentId) {
-        requestedThread.set(null);
-        if (projectedShell(requested.threadId) !== null) openThread(requested.threadId, environmentId);
-      }
-      /* The first row of any environment decides which thread a window with none
-       * open shows: the top of the list, the thread most recently worth reading. */
-      if (activeThreadId() === null) {
-        const first = projectedThreadIds()[0];
-        if (first !== undefined) openThread(first);
-      }
-      void refreshProjects(environmentId).catch((error: unknown) => reportFailure("projects.list", error));
-    },
-    onState: (environmentId, state, detail) => {
-      if (environmentId === LOCAL_ENVIRONMENT) {
-        if (state === "down") {
-          startupFailure.set(startupProblem({ message: detail }, stateDirectory()));
-          return;
-        }
-        if (state === "live") startupFailure.set(null);
-      }
-      if (state === "live") {
-        void refreshProjects(environmentId).catch((error: unknown) => reportFailure("projects.list", error));
-        if (environmentId === activeEnvironmentId()) {
-          connectionError.set("");
-          probeWorkspace();
-        }
-      }
-    },
-    onStoreChanged: (environmentId) => {
-      forgetEnvironmentState(environmentId);
-    },
-    onResync: (environmentId, reason) => {
-      if (environmentId === activeEnvironmentId()) {
-        connectionError.set(`The daemon asked for a fresh snapshot (${reason}).`);
-      }
-    },
-  });
-  startThreadNotifications(openNotifiedThread);
-  void startAllEnvironments();
-}
-
-/** A press on a thread's banner: show that thread.
- *
- * A notification outlives the window that showed it, so its press can arrive
- * before any daemon has answered. The request waits in `requestedThread` and the
- * first snapshot of that environment opens it instead. */
-function openNotifiedThread(environmentId: EnvironmentId, threadId: string): void {
-  if (commandsForEnvironment(environmentId) === null) {
-    requestedThread.set({ environmentId, threadId });
-    return;
-  }
-  openThread(threadId, environmentId);
-}
-
-/** Tries the environment on screen again. Its rows and its socket are its own, so
- * the other environments keep working while this one comes back. */
-function retryStartup(): void {
-  /* The banner is the local daemon's failure, so its Retry is the local daemon's;
-   * with no local failure it retries the environment on screen. */
-  const environmentId = startupFailure() !== null ? LOCAL_ENVIRONMENT : activeEnvironmentId();
-  if (environmentId === LOCAL_ENVIRONMENT) startupFailure.set(null);
-  void startEnvironment(environmentId);
-}
-
-/** The environment's own connection words, or this window's last command failure. */
-const environmentErrorText = computed(() => {
-  const session = environmentSession(activeEnvironmentId());
-  return connectionError() !== "" ? connectionError() : (session?.error ?? "");
-});
-
-function copyStartupDetails(): void {
-  void Clipboard.writeText(startupFailure()?.details ?? environmentErrorText());
-}
-
 function App() {
   /* NSH 0.5's window model: the main window's ref, taken while the app renders, and
    * the bar asked of it from an effect — the window exists by then, and the request
@@ -2155,16 +525,16 @@ function App() {
     const opened = settingsOpen();
     const environmentId = settingsEnvironmentId();
     const ready = environmentSession(environmentId)?.status === "live";
-    const generation = ++settingsReadGeneration;
+    const generation = beginSettingsRead();
     const daemon = commandsForEnvironment(environmentId);
     if (!opened || !ready || daemon === null) return;
     beginPiRead();
     void daemon.piProgram()
       .then((program) => {
-        if (generation === settingsReadGeneration) notePiProgram(program);
+        if (settingsReadIsCurrent(generation)) notePiProgram(program);
       })
       .catch((error: unknown) => {
-        if (generation === settingsReadGeneration)
+        if (settingsReadIsCurrent(generation))
           notePiRefusal(error instanceof Error ? error.message : String(error));
       });
   });
@@ -2175,7 +545,7 @@ function App() {
     if (day !== transcriptDay()) transcriptDay.set(day);
   }, 1000);
   cleanup(() => {
-    ++settingsReadGeneration;
+    invalidateSettingsReads();
     clearInterval(ticker);
     projectRepositories.dispose();
     /* Each daemon outlives the window — another window may have it open — so this
@@ -2327,7 +697,7 @@ function App() {
               </If>
               <List
                 testID="transcript"
-                ref={(node) => { transcriptList = node; }}
+                ref={(node) => { setTranscriptList(node); }}
                 each={visibleRows()}
                 initialScrollIndex={Math.max(0, visibleRows().length - 1)}
                 keyExtractor={(row) => row.id}
@@ -2412,7 +782,7 @@ function App() {
       </If>
       <If when={sidebarPanel() === "filter"}>
         <SidebarProjectPanel
-          anchor={projectFilterControl}
+          anchor={projectFilterControlView()}
           groups={() => projectGroups()}
           environmentLabel={environmentLabel}
           scope={() => selectedGroups().map((group) => group.id)}
@@ -2448,7 +818,7 @@ function App() {
       </If>
       <If when={modelMenuOpen()}>
         <ModelPicker
-          anchor={modelControl}
+          anchor={modelControlView()}
           current={currentShell()?.model ?? null}
           currentLevel={currentShell()?.thinkingLevel ?? null}
           onPickModel={pickModel}
@@ -2545,7 +915,7 @@ function Sidebar() {
         <If when={search().length > 0}>
           <IconButton src={xIcon} label="Clear search" testID="sidebar-clear-search" onPress={() => search.set("")} />
         </If>
-        <IconButton src={filterIcon} label="Filter" testID="sidebar-filter" ref={(node) => { projectFilterControl = node; }} tint={projectScope().length > 0 ? t.updateForeground : undefined} onPress={() => sidebarPanel() === "filter" ? closeSidebarPanel() : openSidebarPanel("filter")} />
+        <IconButton src={filterIcon} label="Filter" testID="sidebar-filter" ref={(node) => { setProjectFilterControl(node); }} tint={projectScope().length > 0 ? t.updateForeground : undefined} onPress={() => sidebarPanel() === "filter" ? closeSidebarPanel() : openSidebarPanel("filter")} />
         <IconButton src={folderPlusIcon} label="Add project" testID="sidebar-add-project" disabled={connection() !== "ready" || projectActionBusy()} onPress={() => sidebarPanel() === "add" ? closeSidebarPanel() : openSidebarPanel("add")} />
         <IconButton src={composeIcon} label="New thread" testID="sidebar-new-thread" disabled={!environmentSessions().some((session) => session.status === "live") || projectActionBusy()} onPress={(event) => newThreadFromSidebar(event.modifiers.shift)} />
       </View>
@@ -4918,7 +3288,7 @@ function Composer() {
             <ComposerControl
               testID="model-control"
               ref={(node) => {
-                modelControl = node;
+                setModelControl(node);
               }}
               onPress={openModelPicker}
               onHoverChange={(hovered) => modelControlHover.set(hovered)}
@@ -4940,7 +3310,7 @@ function Composer() {
               <ComposerControl
                 testID="permissions-control"
                 ref={(node) => {
-                  permissionControl = node;
+                  setPermissionControl(node);
                 }}
                 accessibilityLabel={`Permissions: ${permissionOption(permissionMode()).label}`}
                 onPress={openPermissionSelector}
