@@ -46,9 +46,9 @@ Steering into a running turn and the prompt queue both work through the host's o
 inbox (`pi.steer` is `session/prompt` with `mode: "steer"`), and the thread details
 card shows the host's own usage meter (context and tokens), the composer's `/` list
 offers the host's own commands, a background job the agent started appears
-above the input with its last line of output and a Stop button, and a new thread can
-continue one of the conversations the harness already holds — see
-[docs/agents.md](docs/agents.md).
+above the input with its last line of output, a Stop button and its log, a new
+thread can continue one of the conversations the harness already holds, and a
+harness thread can be forked into another one — see [docs/agents.md](docs/agents.md).
 
 What the route does not offer is refused rather than faked, and the refusal is what
 a client shows:

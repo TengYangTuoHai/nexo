@@ -294,6 +294,18 @@ export class DaemonCommands {
     return this.call("pi.availableWorkModes", { threadId }, readPiData);
   }
 
+  /** Branches the thread's conversation into a new thread, in the same checkout and
+   * with the same agent. The daemon creates the row and starts it on the branch. */
+  forkSession(threadId: string): Promise<{ threadId: string; sourceThreadId: string }> {
+    return this.call("pi.forkSession", { threadId }, readFork);
+  }
+
+  /** More of one background job's output than its row carries. A read: the panel may
+   * ask again. */
+  jobOutput(threadId: string, jobId: string): Promise<{ output: string | null }> {
+    return this.call("pi.jobOutput", { threadId, jobId }, readJobOutput);
+  }
+
   /** Stops one of the thread's background jobs. The row follows the agent's own
    * roster, which is what reports the settled status. */
   killJob(threadId: string, jobId: string): Promise<ThreadAnswer> {
@@ -745,6 +757,17 @@ function readHarnessCredentials(value: unknown): HarnessCredentialsAnswer {
     credentials,
     problem: typeof data.problem === "string" && data.problem !== "" ? data.problem : null,
   };
+}
+
+function readFork(value: unknown): { threadId: string; sourceThreadId: string } {
+  const answer = object(value, "a fork answer");
+  return { threadId: text(answer, "threadId"), sourceThreadId: text(answer, "sourceThreadId") };
+}
+
+function readJobOutput(value: unknown): { output: string | null } {
+  const answer = object(value, "a job output answer");
+  const output = answer.output;
+  return { output: typeof output === "string" ? output : null };
 }
 
 function readCredential(value: unknown): { reference: string } {

@@ -129,6 +129,10 @@ pub trait Transport: Send + Sync {
     fn commands(&self) -> Vec<crate::bridge::SlashCommand> {
         Vec::new()
     }
+    /// More of one background job's output than its row carries.
+    fn job_output(&self, _job_id: &str) -> Option<String> {
+        None
+    }
     fn close(&self);
     fn join(&self);
 }
@@ -262,6 +266,11 @@ impl RuntimeHandle {
     /// The slash commands this runtime's agent advertises.
     pub fn commands(&self) -> Vec<crate::bridge::SlashCommand> {
         self.inner.transport.commands()
+    }
+
+    /// One background job's retained output, when the agent keeps more than the row.
+    pub fn job_output(&self, job_id: &str) -> Option<String> {
+        self.inner.transport.job_output(job_id)
     }
 
     /// Sends one record and waits for the answer. Holding the thread's dispatch

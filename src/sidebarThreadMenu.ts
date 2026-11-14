@@ -4,7 +4,7 @@ import type { Project } from "./protocol";
 import { isSettled } from "./threads";
 import type { ThreadShell } from "./threads";
 
-export type SidebarThreadAction = "pin" | "unpin" | "settle" | "unsettle" | "rename" | "archive" | "unarchive" | "delete" | "filter-by-project" | "copy-path" | "copy-branch" | "copy-thread-id";
+export type SidebarThreadAction = "pin" | "unpin" | "settle" | "unsettle" | "rename" | "fork" | "archive" | "unarchive" | "delete" | "filter-by-project" | "copy-path" | "copy-branch" | "copy-thread-id";
 
 /** Built only when a menu opens. The callback resolves the row again on selection. */
 export function sidebarThreadMenu(input: {
@@ -29,6 +29,9 @@ export function sidebarThreadMenu(input: {
       : item("Settle thread", "settle", !canMutate),
     { type: "separator" },
     item("Rename thread", "rename", !canMutate),
+    // A fork is the agent's own branch of the conversation, which only an agent that
+    // keeps one can make.
+    ...(shell.agent === "dsh" ? [item("Fork conversation", "fork", !canMutate)] : []),
     ...(project ? [item(scope.includes(project.id) ? "Show all projects" : `Filter by ${project.label}`, "filter-by-project")] : []),
     { type: "separator" },
     {

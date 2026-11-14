@@ -118,6 +118,13 @@ one thread, and booting it on a cold state directory is the one place where list
 takes seconds. Blank sessions, subagents and fork children are the host's own
 bookkeeping and are left out.
 
+A conversation can also be **branched**: `pi.forkSession` asks the host for a fork
+(`session/fork`, cut at the latest completed turn) and the daemon makes a thread of
+it — same checkout, same agent, on the branch's session id. The sidebar menu offers
+it for a harness thread, which is the only agent that keeps a conversation to
+branch; a fork needs a completed turn, and the host's refusal for one that has none
+is shown as it is.
+
 ## Commands
 
 A line that names one of the host's commands — `/permission read-only`, `/compact`,
@@ -147,11 +154,13 @@ lifecycle change. The transport diffs it: a job that is new or moved becomes a
 "gone from the roster" is not confused with "finished". The composer shows the open ones above the input with a Stop button
 (`pi.killJob` → `job/kill`) and the last line it printed.
 
-Output comes from `job/follow`, one stream per running job, read from offset zero
-and clipped to the tail (`JOB_OUTPUT_CHARS`): a job is a status line, not a
-terminal, and a job that printed for an hour must not carry an hour of bytes on
-every row update. The tail outlives a roster frame that says nothing new, because
-the roster carries the lifecycle and the stream carries the bytes.
+Output comes from `job/follow`, one stream per running job, read from offset zero.
+Two readers want different amounts of it: the row keeps a tail (`JOB_OUTPUT_CHARS`,
+600) because a job is a status line and every roster update would otherwise carry
+the whole log, and a panel opened on the job reads what the transport kept
+(`JOB_LOG_CHARS`, 16k) through `pi.jobOutput` — one read when it opens, not a
+subscription. The tail outlives a roster frame that says nothing new, because the
+roster carries the lifecycle and the stream carries the bytes.
 
 ## Usage
 
@@ -171,8 +180,6 @@ no usage row, which is a different claim from having spent nothing.
   `available_commands_update` it pushes once its process is up, a harness host from
   its own `commands/list` — but a thread with no live process offers none, because a
   query must not start one.
-- **Forking a conversation** (`session/fork`): a stored one can be continued, not
-  branched.
 - **Nothing else from the settings page.** Nexo reads the credential references and
   writes them; renaming models, provider routes and other harness settings stays in
   the harness's own web page.

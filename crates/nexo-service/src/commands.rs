@@ -129,6 +129,60 @@ impl Service {
             Method::PiQueueSteer => self.pi_queue_steer(request),
             Method::PiClearQueue => self.pi_clear_queue(request),
             Method::PiAnswerDialog => self.pi_answer_dialog(request),
+            Method::PiForkSession => {
+                let thread_id = thread_of(&request.payload)?;
+                let at_seq = request.payload.get("atSeq").and_then(Value::as_u64);
+                let shell = self
+                    .store
+                    .thread(&thread_id)?
+                    .filter(|shell| !shell.is_deleted())
+                    .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+                let workspace = self.workspace_for(&shell)?;
+                let record = match at_seq {
+                    Some(at) => json!({ "type": "fork_session", "atSeq": at }),
+                    None => json!({ "type": "fork_session" }),
+                };
+                let answer = self.ask_pi(&thread_id, record)?;
+                if answer.get("success").and_then(Value::as_bool) != Some(true) {
+                    return Err(ServiceError::Pi(pi_text(&answer)));
+                }
+                let forked = answer
+                    .get("data")
+                    .and_then(|data| data.get("sessionId"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        ServiceError::Pi("the agent forked no session".to_owned())
+                    })?
+                    .to_owned();
+
+                // The branch is a thread of its own, in the same checkout and with
+                // the same agent: a fork is another way to continue the same work.
+                let fork_id = format!("t{}", uuid::Uuid::new_v4());
+                let at_ms = self.now();
+                let title = fork_title(&shell.title);
+                self.mutate(
+                    &fork_id,
+                    at_ms,
+                    Some(&request.command_id),
+                    None,
+                    |projector| {
+                        projector
+                            .open(&fork_id, &shell.project_id, &title, shell.agent, at_ms)
+                            .map(|body| vec![body])
+                            .ok_or_else(|| {
+                                ServiceError::BadRequest("a thread needs a title".to_owned())
+                            })
+                    },
+                )?;
+                self.open_runtime(
+                    &fork_id,
+                    &workspace,
+                    shell.agent,
+                    shell.work_mode.clone(),
+                    Some(&forked),
+                )?;
+                Ok(json!({ "threadId": fork_id, "sourceThreadId": thread_id }))
+            }
             Method::PiSetHarnessCredential => {
                 let reference = credential_reference(&request.payload)?;
                 let value = str_field(&request.payload, "value")?;
@@ -1221,6 +1275,17 @@ impl Service {
                 let answer = self.ask_pi(&thread_id, json!({ "type": "get_available_models" }))?;
                 Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
             }
+            Method::PiJobOutput => {
+                let thread_id = thread_of(&request.payload)?;
+                let job_id = str_field(&request.payload, "jobId")?;
+                // A read: the panel may ask again, and asking again must not start a
+                // process or write a receipt.
+                let output = match self.live_runtime(&thread_id) {
+                    Some(handle) => handle.job_output(&job_id),
+                    None => None,
+                };
+                Ok(json!({ "threadId": thread_id, "jobId": job_id, "output": output }))
+            }
             Method::PiHarnessCredentials => {
                 /* The host's own settings name the providers and the references
                  * they read; the host's credential store says which are set.
@@ -1520,6 +1585,13 @@ impl Service {
 }
 
 /* ------------------------------------------------------------------ helpers ---- */
+
+/// What a fork is called: the conversation it branched from, and that it is one.
+fn fork_title(source: &str) -> String {
+    let trimmed = source.trim();
+    let kept: String = trimmed.chars().take(28).collect();
+    format!("{kept} (fork)")
+}
 
 /// A credential reference the way a host names one: an upper-case environment-
 /// variable-shaped word. Anything else is a settings bug, not a key.

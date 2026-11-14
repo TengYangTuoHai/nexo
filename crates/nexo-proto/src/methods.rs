@@ -47,6 +47,13 @@ pub enum Method {
     PiAvailableSessions,
     /// The credentials this environment's harness host needs, with which are
     /// configured. Values never travel the other way.
+    /// Branches the thread's conversation into a new thread, leaving this one as it
+    /// is. A fork is a conversation the agent makes, so the new thread starts on the
+    /// branch the agent returned.
+    PiForkSession,
+    /// The retained output of one background job, for a panel that wants more than
+    /// the row's tail.
+    PiJobOutput,
     PiHarnessCredentials,
     /// Stores one credential in the host's own store.
     PiSetHarnessCredential,
@@ -106,7 +113,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 52] = [
+pub const METHODS: [Method; 54] = [
     Method::CommandsGet,
     Method::PiSend,
     Method::PiSteer,
@@ -126,6 +133,8 @@ pub const METHODS: [Method; 52] = [
     Method::PiAvailableCommands,
     Method::PiKillJob,
     Method::PiAvailableSessions,
+    Method::PiForkSession,
+    Method::PiJobOutput,
     Method::PiHarnessCredentials,
     Method::PiSetHarnessCredential,
     Method::PiClearHarnessCredential,
@@ -184,6 +193,8 @@ impl Method {
             Method::PiAvailableCommands => "pi.availableCommands",
             Method::PiKillJob => "pi.killJob",
             Method::PiAvailableSessions => "pi.availableSessions",
+            Method::PiForkSession => "pi.forkSession",
+            Method::PiJobOutput => "pi.jobOutput",
             Method::PiHarnessCredentials => "pi.harnessCredentials",
             Method::PiSetHarnessCredential => "pi.setHarnessCredential",
             Method::PiClearHarnessCredential => "pi.clearHarnessCredential",
@@ -234,6 +245,7 @@ impl Method {
                 | Method::PiAvailableCommands
                 | Method::PiAvailableSessions
                 | Method::PiHarnessCredentials
+                | Method::PiJobOutput
                 | Method::PiGetMessages
                 | Method::ProjectsList
                 | Method::ProjectsBrowse

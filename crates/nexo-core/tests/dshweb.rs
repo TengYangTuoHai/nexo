@@ -301,6 +301,10 @@ fn a_background_job_is_listed_and_can_be_stopped() {
                 }
             }
             println!("job output: {said:?}");
+            // The panel's read: more of it than the row carries, by id.
+            let log = session.job_output(&job_id).unwrap_or_default();
+            println!("job log: {:?}", log.chars().take(80).collect::<String>());
+            assert!(log.contains("tick-"), "the log keeps what the row tails: {log:?}");
 
             let killed = ask(&session, json!({ "type": "kill_job", "jobId": job_id }));
             println!("kill: {killed}");
@@ -381,4 +385,48 @@ fn a_credential_can_be_stored_and_removed() {
         .rpc("credentials/describe", json!({ "refs": [REFERENCE] }))
         .expect("describe");
     assert_eq!(cleared[REFERENCE]["configured"], json!(false));
+}
+
+#[test]
+#[ignore = "needs an installed DeepSeek Harness with a working profile"]
+fn a_conversation_can_be_forked_into_another_session() {
+    let (session, records) = open();
+    ask(&session, json!({ "type": "prompt", "message": "Reply with exactly: OK" }));
+    // A fork cuts at a completed turn, so the turn has to be over first.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        let Ok(record) = records.recv_timeout(Duration::from_millis(500)) else {
+            continue;
+        };
+        if matches!(
+            record.value["type"].as_str(),
+            Some("agent_settled") | Some("agent_failed")
+        ) {
+            break;
+        }
+    }
+    let source = ask(&session, json!({ "type": "get_state" }))["data"]["sessionId"]
+        .as_str()
+        .expect("a session id")
+        .to_owned();
+
+    let forked = ask(&session, json!({ "type": "fork_session" }));
+    assert_eq!(forked["success"], json!(true), "{forked}");
+    let branch = forked["data"]["sessionId"]
+        .as_str()
+        .expect("the branch's id");
+    assert_ne!(branch, source, "a fork is a session of its own");
+
+    // The branch is a session the host can be asked about, which is what a thread
+    // started on it does.
+    let (branch_session, _records) = DshSession::start(
+        &config(),
+        3,
+        Path::new("/tmp"),
+        Some(branch),
+        DSH_WORKSPACE_WRITE.to_owned(),
+    )
+    .expect("the branch");
+    let state = ask(&branch_session, json!({ "type": "get_state" }));
+    assert_eq!(state["data"]["sessionId"], json!(branch), "{state}");
 }

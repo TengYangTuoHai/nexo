@@ -1411,6 +1411,7 @@ function runSidebarThreadAction(id: string, action: SidebarThreadAction): void {
     case "copy-branch": copied = shell.branch; break;
     case "copy-thread-id": copied = id; break;
     case "rename": startRename(id, "sidebar"); return;
+    case "fork": forkThread(id); return;
     case "delete": askDeleteThread(id); return;
     case "settle": {
       const wasCurrent = activeThreadId() === id;
@@ -1843,6 +1844,56 @@ function loadHostSessions(environmentId: EnvironmentId): void {
       hostSessions.set([]);
       hostSessionsProblem.set(error instanceof Error ? error.message : String(error));
     });
+}
+
+/** Branches a thread's conversation into a new thread and opens it.
+ *
+ * The daemon makes the row and starts it on the branch the agent returned, so this
+ * only has to subscribe the new thread: a fork is another way to continue the same
+ * work, in the same checkout, with the same agent. */
+function forkThread(id: string): void {
+  const shell = projectedShell(id);
+  const daemon = commandsForThread(id);
+  if (shell === null || daemon === null) return;
+  const environment = shell.environmentId;
+  pendingThreadActions.set([...pendingThreadActions(), id]);
+  void daemon
+    .forkSession(id)
+    .then((answer) => {
+      if (commandsForEnvironment(environment) !== daemon) return;
+      openThread(answer.threadId, environment);
+    })
+    .catch((error: unknown) => reportFailure("pi.forkSession", error))
+    .finally(() => {
+      pendingThreadActions.set(pendingThreadActions().filter((entry) => entry !== id));
+    });
+}
+
+/** Which background job's log is open, and the logs read so far. One at a time, and
+ * read when opened: a log is not part of the row a subscription carries. */
+const expandedJob = signal<string | null>(null);
+const jobLogs = signal<Record<string, string>>({});
+const jobLogBusy = signal(false);
+
+/** Opens one job's log, reading it the first time. */
+function toggleJobLog(jobId: string): void {
+  if (expandedJob() === jobId) {
+    expandedJob.set(null);
+    return;
+  }
+  expandedJob.set(jobId);
+  if (jobLogs()[jobId] !== undefined) return;
+  const id = activeThreadId();
+  const daemon = commandsForThread(id);
+  if (id === null || daemon === null) return;
+  jobLogBusy.set(true);
+  void daemon
+    .jobOutput(id, jobId)
+    .then((answer) => {
+      jobLogs.set({ ...jobLogs(), [jobId]: answer.output ?? "" });
+    })
+    .catch((error: unknown) => reportFailure("pi.jobOutput", error))
+    .finally(() => jobLogBusy.set(false));
 }
 
 /** The background jobs the thread on screen is running, newest first. */
@@ -5025,52 +5076,95 @@ function Composer() {
             {(job) => (
               <View
                 testID={`background-job-${job().id}`}
-                class="w-full flex-row items-center"
+                class="w-full flex-col"
                 style={{
                   width: "100%",
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 10,
+                  flexDirection: "column",
                   borderRadius: 10,
                   borderWidth: 1,
                   borderColor: "rgba(255,255,255,0.08)",
                   backgroundColor: "rgba(255,255,255,0.02)",
-                  paddingHorizontal: 10,
-                  paddingVertical: 6,
+                  overflow: "hidden",
                 }}
               >
-                <WorkingSpinner
-                  testID={`background-job-spinner-${job().id}`}
-                  size={10}
-                  tint={job().status === "running" ? RUN_WORKING : "#6c6c72"}
-                />
-                <Text
+                <View
+                  class="w-full flex-row items-center"
                   style={{
-                    color: "#d5d5d8",
-                    fontSize: 12,
-                    flexShrink: 1,
-                    minWidth: 0,
-                    numberOfLines: 1,
-                    textOverflow: "ellipsis",
+                    width: "100%",
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 10,
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
                   }}
                 >
-                  {job().label}
-                </Text>
-                <Text
-                  testID={`background-job-line-${job().id}`}
-                  style={{ color: "#6c6c72", fontSize: 11, flex: 1, minWidth: 0, numberOfLines: 1 }}
-                >
-                  {`${job().status}${job().detail === null ? "" : ` · ${job().detail}`}${lastLine(job().output)}`}
-                </Text>
-                <If when={job().status === "running" || job().status === "stopping"}>
-                  <View
-                    testID={`background-job-kill-${job().id}`}
-                    accessibilityLabel={`Stop ${job().label}`}
-                    onPress={() => killBackgroundJob(job().id)}
-                    hoverStyle={{ backgroundColor: "rgba(255,255,255,0.08)" }}
-                    style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}
+                  <WorkingSpinner
+                    testID={`background-job-spinner-${job().id}`}
+                    size={10}
+                    tint={job().status === "running" ? RUN_WORKING : "#6c6c72"}
+                  />
+                  <Text
+                    style={{
+                      color: "#d5d5d8",
+                      fontSize: 12,
+                      flexShrink: 1,
+                      minWidth: 0,
+                      numberOfLines: 1,
+                      textOverflow: "ellipsis",
+                    }}
                   >
-                    <Text style={{ color: "#a1a1a1", fontSize: 11 }}>Stop</Text>
+                    {job().label}
+                  </Text>
+                  {/* The line opens the log: a job is a status line until someone
+                   * wants to read what it printed. */}
+                  <View
+                    testID={`background-job-toggle-${job().id}`}
+                    onPress={() => toggleJobLog(job().id)}
+                    hoverStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
+                    style={{ flex: 1, minWidth: 0, borderRadius: 6, paddingHorizontal: 4, paddingVertical: 2 }}
+                  >
+                    <Text
+                      testID={`background-job-line-${job().id}`}
+                      style={{ color: "#6c6c72", fontSize: 11, minWidth: 0, numberOfLines: 1 }}
+                    >
+                      {`${job().status}${job().detail === null ? "" : ` · ${job().detail}`}${lastLine(job().output)}`}
+                    </Text>
+                  </View>
+                  <If when={job().status === "running" || job().status === "stopping"}>
+                    <View
+                      testID={`background-job-kill-${job().id}`}
+                      accessibilityLabel={`Stop ${job().label}`}
+                      onPress={() => killBackgroundJob(job().id)}
+                      hoverStyle={{ backgroundColor: "rgba(255,255,255,0.08)" }}
+                      style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}
+                    >
+                      <Text style={{ color: "#a1a1a1", fontSize: 11 }}>Stop</Text>
+                    </View>
+                  </If>
+                </View>
+                <If when={expandedJob() === job().id}>
+                  <View
+                    testID={`background-job-log-${job().id}`}
+                    style={{
+                      borderTopWidth: 1,
+                      borderTopColor: "rgba(255,255,255,0.06)",
+                      backgroundColor: "rgba(0,0,0,0.25)",
+                    }}
+                  >
+                    <Scroll style={{ maxHeight: 200, paddingHorizontal: 10, paddingVertical: 8 }}>
+                      <Text
+                        style={{
+                          color: "#b9b9c0",
+                          fontSize: 11,
+                          lineHeight: 16,
+                          fontFamily: "monospace",
+                        }}
+                      >
+                        {(jobLogs()[job().id] ?? (jobLogBusy() ? "Reading…" : "")).trim() ||
+                          (job().output ?? "").trim() ||
+                          "This job has printed nothing yet."}
+                      </Text>
+                    </Scroll>
                   </View>
                 </If>
               </View>

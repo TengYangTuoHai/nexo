@@ -1520,6 +1520,8 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "pi.availableCommands",
   "pi.killJob",
   "pi.availableSessions",
+  "pi.forkSession",
+  "pi.jobOutput",
   "pi.harnessCredentials",
   "pi.setHarnessCredential",
   "pi.clearHarnessCredential",

@@ -342,6 +342,21 @@ impl DshSession {
                 record.get("name").and_then(Value::as_str).unwrap_or(""),
             ),
             "extension_ui_response" => self.answer(record),
+            "fork_session" => self.fork_session(
+                record.get("atSeq").and_then(Value::as_u64),
+            ),
+            "job_output" => Ok(json!({
+                "success": true,
+                "data": {
+                    "output": self
+                        .state
+                        .lock()
+                        .expect("session state")
+                        .job_log(
+                            record.get("jobId").and_then(Value::as_str).unwrap_or(""),
+                        ),
+                },
+            })),
             "kill_job" => self.kill_job(
                 record.get("jobId").and_then(Value::as_str).unwrap_or(""),
             ),
@@ -627,6 +642,31 @@ impl DshSession {
         Ok(json!({ "success": true, "data": { "removed": removed } }))
     }
 
+    /// Branches this conversation at a point, and reports the branch's id.
+    fn fork_session(&self, at_seq: Option<u64>) -> Result<Value, String> {
+        let session_id = self.state.lock().expect("session state").id.clone();
+        let mut request = json!({ "sessionId": session_id });
+        if let Some(at) = at_seq {
+            request["atSeq"] = json!(at);
+        }
+        // A refusal here is an answer, not a broken transport: a conversation with
+        // no completed turn has nothing to branch from, and the client says so.
+        let answer = match self.host.rpc("session/fork", json!({ "request": request })) {
+            Ok(answer) => answer,
+            Err(error) => return Ok(json!({ "success": false, "error": error })),
+        };
+        let Some(forked) = answer.get("sessionId").and_then(Value::as_str) else {
+            return Ok(json!({
+                "success": false,
+                "error": format!("{} forked no session", host::DISPLAY_NAME),
+            }));
+        };
+        Ok(json!({
+            "success": true,
+            "data": { "sessionId": forked },
+        }))
+    }
+
     /// Stops one background job on a person's behalf. The host records the kill and
     /// reports the settled status on the roster, which is what the row follows.
     fn kill_job(&self, job_id: &str) -> Result<Value, String> {
@@ -745,6 +785,11 @@ impl Transport for DshSession {
                 description: command.description.clone(),
             })
             .collect()
+    }
+
+    /// One job's retained output, for a panel that wants more than the row's tail.
+    fn job_output(&self, job_id: &str) -> Option<String> {
+        self.state.lock().expect("session state").job_log(job_id)
     }
 
     /// The presets this host offers. The daemon answers the picker from here, so a

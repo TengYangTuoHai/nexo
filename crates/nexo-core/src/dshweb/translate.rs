@@ -83,6 +83,9 @@ type Stamp = Option<i64>;
 /// How much of a job's output a row keeps. A job is a status line, not a terminal:
 /// the tail says what it is doing now.
 pub const JOB_OUTPUT_CHARS: usize = 600;
+/// How much of a job's output is kept for the panel that opens on it. The whole log
+/// lives in the host; this is what a reader can scroll without asking again.
+pub const JOB_LOG_CHARS: usize = 16_000;
 
 /// One of the host's slash commands, as it describes itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +154,9 @@ pub struct Session {
     pub commands: Vec<CommandRow>,
     /// The jobs the host listed last, with the tail of what each printed.
     jobs: Vec<JobRow>,
+    /// More of what each printed, for a panel that opens on one job. Bounded: a job
+    /// that printed for an hour must not keep an hour of bytes.
+    job_logs: std::collections::HashMap<String, String>,
     next_question: u64,
     next_prompt: u64,
 }
@@ -278,11 +284,19 @@ impl Session {
         let mut records: Vec<Value> = next.iter().map(JobRow::record).collect();
         for gone in previous {
             if !next.iter().any(|row| row.id == gone.id) {
+                // A job the host forgot takes its retained output with it.
+                self.job_logs.remove(&gone.id);
                 records.push(json!({ "type": "job_remove", "id": gone.id }));
             }
         }
         self.jobs = next;
         records
+    }
+
+    /// One job's retained output, if this session read it.
+    #[must_use]
+    pub fn job_log(&self, job_id: &str) -> Option<String> {
+        self.job_logs.get(job_id).cloned()
     }
 
     /// The jobs whose output stream is still worth reading.
@@ -317,6 +331,13 @@ impl Session {
                 if count > JOB_OUTPUT_CHARS {
                     let kept: String = row.output.chars().skip(count - JOB_OUTPUT_CHARS).collect();
                     row.output = kept;
+                }
+                let log = self.job_logs.entry(job_id.to_owned()).or_default();
+                log.push_str(&added);
+                let logged = log.chars().count();
+                if logged > JOB_LOG_CHARS {
+                    let kept: String = log.chars().skip(logged - JOB_LOG_CHARS).collect();
+                    *log = kept;
                 }
                 Some(row.record())
             }
