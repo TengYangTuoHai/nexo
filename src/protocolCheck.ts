@@ -34,6 +34,7 @@ import type {
   PromptIntent,
   Project,
   Queue,
+  Usage,
   QueuedPrompt,
   ReceiptState,
   Request,
@@ -560,6 +561,22 @@ function checkQueuedPrompt(value: unknown, path: string): QueuedPrompt {
 
 /** A queue, including the empty one: an absent queue and an empty queue are
  * different answers, and only one of them is a protocol error. */
+/** One thread's spend. Every figure may be absent: an agent that reports one and
+ * not the other still has something to show. */
+export function checkUsage(value: unknown, path = "value"): Usage {
+  const object = record(value, path);
+  return {
+    threadId: requiredString(object, "threadId", path),
+    contextUsed: optionalNumber(object, "contextUsed", path),
+    contextSize: optionalNumber(object, "contextSize", path),
+    inputTokens: optionalNumber(object, "inputTokens", path),
+    outputTokens: optionalNumber(object, "outputTokens", path),
+    cacheReadTokens: optionalNumber(object, "cacheReadTokens", path),
+    cacheWriteTokens: optionalNumber(object, "cacheWriteTokens", path),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+  };
+}
+
 export function checkQueue(value: unknown, path = "value"): Queue {
   const object = record(value, path);
   return {
@@ -644,6 +661,8 @@ export function checkEventBody(value: unknown, path = "value"): EventBody {
       return { kind, call: checkCall(field(object, "call", path), `${path}.call`) };
     case "queueReplace":
       return { kind, queue: checkQueue(field(object, "queue", path), `${path}.queue`) };
+    case "usageReplace":
+      return { kind, usage: checkUsage(field(object, "usage", path), `${path}.usage`) };
     case "messageRemove":
       return { kind, messageId: requiredString(object, "messageId", path) };
     case "interrupted":
@@ -699,6 +718,9 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
   const object = record(value, path);
   const transcript = field(object, "transcript", path);
   const queue = field(object, "queue", path);
+  /* Absent on a daemon that has not heard of usage rows yet; absent and `null`
+   * both mean the thread has reported nothing, which is the exact answer. */
+  const usage = "usage" in object ? object["usage"] : null;
   const runtime = field(object, "runtime", path);
   const setup = field(object, "setup", path);
   return {
@@ -709,6 +731,7 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
     threads: checkThreadPage(field(object, "threads", path), `${path}.threads`),
     transcript: transcript === null ? null : checkTranscriptPage(transcript, `${path}.transcript`),
     queue: queue === null ? null : checkQueue(queue, `${path}.queue`),
+    usage: usage === null ? null : checkUsage(usage, `${path}.usage`),
     runtime: runtime === null ? null : checkRuntime(runtime, `${path}.runtime`),
     setup: setup === null ? null : checkWorktreeSetup(setup, `${path}.setup`),
   };

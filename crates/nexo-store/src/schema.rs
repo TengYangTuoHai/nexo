@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -151,6 +151,23 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
         // column defaults to full access, which is what those rows already were.
         10 => connection
             .execute_batch("ALTER TABLE threads ADD COLUMN work_mode TEXT NOT NULL DEFAULT 'fullAccess'")
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // What a thread's agent has spent, and how full its context is. One row
+        // per thread, replaced whole: the agent reports the buckets cumulatively,
+        // so a delta would only be a way to get the sum wrong.
+        11 => connection
+            .execute_batch(
+                "CREATE TABLE usages (
+                    thread_id TEXT PRIMARY KEY REFERENCES threads(id) DEFERRABLE INITIALLY DEFERRED,
+                    context_used INTEGER,
+                    context_size INTEGER,
+                    input_tokens INTEGER,
+                    output_tokens INTEGER,
+                    cache_read_tokens INTEGER,
+                    cache_write_tokens INTEGER,
+                    through_seq INTEGER NOT NULL
+                ) WITHOUT ROWID",
+            )
             .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(
             "no migration is defined for schema {other}"

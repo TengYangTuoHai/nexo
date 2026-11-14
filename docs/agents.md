@@ -105,11 +105,22 @@ are the host's, they are what an edit or a removal names.
 - A prompt's transcript row is the host's own echo, written when the prompt is
   delivered into a turn — at once for a turn start, later for a queued one.
 
+## Usage
+
+The host's meter is two projections: `tokenUsage` (cumulative provider buckets) and
+`contextPressure` (what the next request's prompt would cost, and the route's
+window). Either can move without the other, so both are folded into one row —
+`ThreadShell`'s sibling entity `Usage`, carried by `usageReplace` events and in the
+thread snapshot — and the row is replaced whole every time either moves.
+
+The transcript's details card reads it: "Context 11.4k / 1.0M" and "2.9k in · 1 out
+· 8.4k cached". An absent figure stays absent — a thread that has not run a turn has
+no usage row, which is a different claim from having spent nothing.
+
 ## What the Harness route does not have yet
 
-- **Background jobs** (`job/list`, `job/follow`, `job/kill`) and the **usage
-  meters** (`tokenUsage`, `contextPressure`) are in the protocol this route already
-  speaks, and are not projected yet.
+- **Background jobs** (`job/list`, `job/follow`, `job/kill`) are in the protocol
+  this route already speaks, and are not projected yet.
 - **Slash commands** (`commands/list`, `commands/execute`) are used for
   `/permission` only; the composer has no command picker at all, for either agent.
 - **Importing sessions** the harness already has (`session/list`, `session/fork`),

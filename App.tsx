@@ -34,6 +34,7 @@ import {
   lastActivityMs,
   projectedQueue,
   projectedQueueRevision,
+  projectedUsage,
   projectedMessages,
   projectedSetup,
   projectedShell,
@@ -2813,8 +2814,42 @@ function TopBar() {
  * muted value at the trailing edge — and floats over the canvas in the composer
  * card's own glass. The frame that holds it to the canvas's right edge is the
  * caller's. */
+/** A token count the way a meter reads it: whole thousands above 1k. */
+function formatTokens(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
+  return `${tokens}`;
+}
+
 function ThreadDetailsCard() {
   const shell = () => currentShell();
+  /* What this thread has spent, once its agent has said. Pi reports nothing, so
+   * the rows simply are not there. */
+  const usage = () => {
+    const s = shell();
+    return s === null ? null : projectedUsage(s.id);
+  };
+  const contextLabel = () => {
+    const report = usage();
+    const used = report?.contextUsed ?? null;
+    const size = report?.contextSize ?? null;
+    if (used !== null && size !== null) return `${formatTokens(used)} / ${formatTokens(size)}`;
+    if (used !== null) return formatTokens(used);
+    if (size !== null) return `of ${formatTokens(size)}`;
+    return "not reported";
+  };
+  const tokenLabel = () => {
+    const report = usage();
+    if (report === null) return "not reported";
+    const parts: string[] = [];
+    if (report.inputTokens !== null && report.inputTokens !== undefined)
+      parts.push(`${formatTokens(report.inputTokens)} in`);
+    if (report.outputTokens !== null && report.outputTokens !== undefined)
+      parts.push(`${formatTokens(report.outputTokens)} out`);
+    if (report.cacheReadTokens !== null && report.cacheReadTokens !== undefined && report.cacheReadTokens > 0)
+      parts.push(`${formatTokens(report.cacheReadTokens)} cached`);
+    return parts.length === 0 ? "not reported" : parts.join(" · ");
+  };
   const checkout = () => {
     const s = shell();
     if (s === null) return "";
@@ -2891,6 +2926,14 @@ function ThreadDetailsCard() {
               <DetailsRow icon={calendarClockIcon} label="Created" trailing={relativeTime(Date.parse(shell()!.createdAt))} />
               <DetailsRow icon={fileTextIcon} label={sessionFile()} />
             </DetailsGroup>
+            {/* Where T3 Code closes with usage and context: the numbers this
+             * thread's agent reported, and nothing when it reports none. */}
+            <If when={usage() !== null}>
+              <DetailsGroup separated={true}>
+                <DetailsRow testID="details-context" icon={chartIcon} label="Context" trailing={contextLabel()} />
+                <DetailsRow testID="details-tokens" icon={activityIcon} label="Tokens" trailing={tokenLabel()} />
+              </DetailsGroup>
+            </If>
           </If>
         </View>
       </Scroll>

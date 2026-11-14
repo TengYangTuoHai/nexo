@@ -12,7 +12,7 @@
 //! has not seen yet.
 
 use crate::entities::{
-    Call, EpochId, Message, Queue, Run, Runtime, ThreadId, ThreadShell, WorktreeSetup,
+    Call, EpochId, Message, Queue, Run, Runtime, ThreadId, ThreadShell, Usage, WorktreeSetup,
 };
 use crate::seq::Seq;
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,9 @@ pub enum EventBody {
     /// The thread's whole queue. Pi reports its queue in full, so a partial
     /// add/remove event would only invent a second source of truth.
     QueueReplace { queue: Queue },
+    /// What the thread's agent has spent and how full its context is. Whole row,
+    /// like every other entity: the agent reports the buckets cumulatively.
+    UsageReplace { usage: Usage },
     /// A row that is no longer part of the transcript, e.g. after Pi's history was
     /// re-read and did not contain it.
     MessageRemove { message_id: String },
@@ -97,6 +100,7 @@ impl EventBody {
                 | EventBody::MessageUpsert { .. }
                 | EventBody::CallUpsert { .. }
                 | EventBody::QueueReplace { .. }
+                | EventBody::UsageReplace { .. }
                 | EventBody::WorktreeSetup { .. }
         )
     }
@@ -113,6 +117,7 @@ impl EventBody {
             EventBody::MessageUpsert { message } => message.through_seq = seq,
             EventBody::CallUpsert { call } => call.through_seq = seq,
             EventBody::QueueReplace { queue } => queue.through_seq = seq,
+            EventBody::UsageReplace { usage } => usage.through_seq = seq,
             EventBody::WorktreeSetup { setup } => setup.through_seq = seq,
             EventBody::RunUpsert { .. }
             | EventBody::MessageRemove { .. }
@@ -131,6 +136,7 @@ impl EventBody {
             EventBody::MessageUpsert { message } => Some(EntityKey::Message(message.id.clone())),
             EventBody::CallUpsert { call } => Some(EntityKey::Call(call.id.clone())),
             EventBody::QueueReplace { queue } => Some(EntityKey::Queue(queue.thread_id.clone())),
+            EventBody::UsageReplace { usage } => Some(EntityKey::Usage(usage.thread_id.clone())),
             // One setup per thread, so the thread names the row.
             EventBody::WorktreeSetup { setup } => Some(EntityKey::Setup(setup.thread_id.clone())),
             _ => None,
@@ -150,6 +156,7 @@ pub enum EntityKey {
     Message(String),
     Call(String),
     Queue(String),
+    Usage(String),
     Setup(String),
 }
 
@@ -163,6 +170,7 @@ impl EntityKey {
             | EntityKey::Message(id)
             | EntityKey::Call(id)
                 | EntityKey::Queue(id)
+                | EntityKey::Usage(id)
                 | EntityKey::Setup(id) => id,
         }
     }

@@ -492,6 +492,10 @@ export type EventBody = {
   queue: Queue,
 }
   | {
+  "kind": "usageReplace",
+  usage: Usage,
+}
+  | {
   "kind": "messageRemove",
   messageId: string,
 }
@@ -617,6 +621,10 @@ export type Snapshot = {
    */
   transcript: TranscriptPage | null,
   queue: Queue | null,
+  /**
+   * What the thread's agent has spent, for a thread subscription.
+   */
+  usage: Usage | null,
   runtime: Runtime | null,
   /**
    * A worktree setup this thread has in flight, or the last one it finished.

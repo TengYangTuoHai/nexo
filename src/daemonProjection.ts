@@ -31,6 +31,7 @@ import type {
   ThreadPage,
   TranscriptPage,
   ThreadShell as ProtocolThreadShell,
+  Usage,
   WorktreeSetup,
 } from "./protocol";
 import type {
@@ -88,6 +89,8 @@ type Row = {
    * thread's process has reported no queue, which is an empty queue rather than an
    * unknown one — Pi sends both lists in full whenever either changes. */
   queue: Queue | null;
+  /** What this thread has spent, as its agent last reported it. */
+  usage: Usage | null;
 };
 
 const rows = new Map<string, Row>();
@@ -366,6 +369,7 @@ function rowFor(threadId: string, environmentId: EnvironmentId = "local"): Row {
       waitingCalls: new Map(),
       setup: null,
       queue: null,
+      usage: null,
     };
     rows.set(threadId, row);
     order.push(threadId);
@@ -491,6 +495,7 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
     // nothing.
     row.setup = snapshot.setup;
     row.queue = snapshot.queue;
+    row.usage = snapshot.usage;
     if (snapshot.transcript) {
       row.messages = [];
       row.messageIndex.clear();
@@ -644,6 +649,9 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
       // spinner. The rest of what a runtime says is T6c's own signal.
       rowFor(body.runtime.threadId, environmentId).runtime = body.runtime;
       break;
+    case "usageReplace":
+      rowFor(body.usage.threadId, environmentId).usage = body.usage;
+      break;
     case "queueReplace":
       // Pi reports both queues in full, so the newest one replaces the mirror;
       // there is no per-item add/remove to apply.
@@ -704,6 +712,12 @@ export function projectionRevision(): number {
 export function projectedThreadIds(): string[] {
   revision();
   return [...order];
+}
+
+/** What one thread's agent has spent, or `null` before it has reported anything. */
+export function projectedUsage(id: string): Usage | null {
+  revision();
+  return rows.get(id)?.usage ?? null;
 }
 
 export function projectedShell(id: string): ThreadShell | null {

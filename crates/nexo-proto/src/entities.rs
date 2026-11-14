@@ -382,6 +382,67 @@ pub struct Run {
     pub outcome_unknown: bool,
 }
 
+/// What a thread's agent has spent, and how full its context is.
+///
+/// Two different questions in one row, because they arrive together and are read
+/// together: the cumulative buckets are what the provider billed, and the context
+/// figures are how much of the window the next request would fill. Every field is
+/// optional — an agent that reports one and not the other is still worth showing —
+/// and a thread that has not run a turn yet has an empty row rather than a zeroed
+/// one, because "nothing spent" and "not reported" are different claims.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub thread_id: ThreadId,
+    /// What the next request's prompt would cost, when the agent reported it.
+    #[ts(type = "number | null")]
+    pub context_used: Option<u64>,
+    /// The route's window, when the agent advertised one.
+    #[ts(type = "number | null")]
+    pub context_size: Option<u64>,
+    /// Uncached input tokens, cumulative for the session.
+    #[ts(type = "number | null")]
+    pub input_tokens: Option<u64>,
+    #[ts(type = "number | null")]
+    pub output_tokens: Option<u64>,
+    #[ts(type = "number | null")]
+    pub cache_read_tokens: Option<u64>,
+    #[ts(type = "number | null")]
+    pub cache_write_tokens: Option<u64>,
+    /// The highest event sequence this row reflects.
+    pub through_seq: Seq,
+}
+
+impl Default for Usage {
+    /// An empty row for a thread nothing has been reported for. The sequence is
+    /// zero because nothing has been written under it.
+    fn default() -> Self {
+        Usage {
+            thread_id: String::new(),
+            context_used: None,
+            context_size: None,
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            through_seq: Seq::ZERO,
+        }
+    }
+}
+
+impl Usage {
+    /// Whether the agent has said nothing at all about this thread yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.context_used.is_none()
+            && self.context_size.is_none()
+            && self.input_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.cache_read_tokens.is_none()
+            && self.cache_write_tokens.is_none()
+    }
+}
+
 /// The transcript preview a shell carries.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

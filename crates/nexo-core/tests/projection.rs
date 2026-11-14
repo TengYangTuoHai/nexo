@@ -345,6 +345,52 @@ fn a_turn_the_agent_failed_closes_its_run_and_keeps_what_was_said() {
     );
 }
 
+#[test]
+fn what_the_agent_spent_is_one_row_that_only_moves_when_it_changes() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "usage_update",
+            "contextUsed": 12_400,
+            "contextSize": 200_000,
+            "inputTokens": 9_100,
+            "outputTokens": 1_250,
+        }),
+    );
+    assert_eq!(events.len(), 1, "{events:?}");
+    let EventBody::UsageReplace { usage } = &events[0] else {
+        panic!("expected a usage row, got {:?}", events[0]);
+    };
+    assert_eq!(usage.thread_id, T1);
+    assert_eq!(usage.context_used, Some(12_400));
+    assert_eq!(usage.cache_read_tokens, None, "an absent figure is absent");
+
+    // The same figures again are not a change: a re-reported meter must not append
+    // an event per step.
+    let again = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "usage_update",
+            "contextUsed": 12_400,
+            "contextSize": 200_000,
+            "inputTokens": 9_100,
+            "outputTokens": 1_250,
+        }),
+    );
+    assert!(again.is_empty(), "{again:?}");
+
+    // A report with nothing in it is not a row either.
+    let empty = fold(&mut projector, &mut clock, json!({"threadId": T2, "type": "usage_update"}));
+    assert!(empty.is_empty(), "{empty:?}");
+}
+
 /* ----------------------------------------------------------- lifecycle ---- */
 
 #[test]

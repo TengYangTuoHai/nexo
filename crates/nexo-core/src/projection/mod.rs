@@ -27,7 +27,7 @@ use nexo_proto::AUTO_SETTLE_AFTER_DAYS;
 use nexo_proto::entities::{
     AgentKind, Call, CallState, ContentBlock, Dialog, DialogKind, IdCounters, LatestMessage,
     Message, MessageContent, MessageRole, Model, PromptIntent, Queue, QueuedPrompt, Run, RunStatus,
-    Runtime, RuntimeState, ThreadShell, ThreadStatus, WorkMode, work_mode_for_agent,
+    Runtime, RuntimeState, ThreadShell, ThreadStatus, Usage, WorkMode, work_mode_for_agent,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::seq::Seq;
@@ -98,6 +98,10 @@ pub struct ThreadState {
     /// the message that asked for it.
     pub calls: Arc<Vec<Call>>,
     pub queue: Queue,
+    /// What this thread's agent has spent. `None` until it reports anything: a
+    /// thread that has not run a turn has no usage, which is not the same claim
+    /// as having spent nothing.
+    pub usage: Option<Usage>,
     pub runtime: Runtime,
     pub live: LiveTurn,
     pub pending_prompts: Vec<PendingPrompt>,
@@ -153,6 +157,7 @@ impl ThreadState {
                 follow_up: Vec::new(),
                 through_seq: Seq::ZERO,
             },
+            usage: None,
             runtime: Runtime {
                 id: format!("{id}-rt"),
                 thread_id: id.to_owned(),
@@ -262,6 +267,7 @@ impl Projector {
                     follow_up: Vec::new(),
                     through_seq: nexo_proto::seq::Seq::ZERO,
                 },
+                usage: None,
                 runtime: Runtime {
                     id: format!("{thread_id}-rt"),
                     thread_id: thread_id.clone(),
@@ -319,6 +325,7 @@ impl Projector {
             "process_exit" => apply_process_exit(state, record, at_ms),
             "agent_failed" => apply_agent_failed(state, record, at_ms),
             "bridge_error" => apply_bridge_error(state, record),
+            "usage_update" => apply_usage(state, record),
             "extension_ui_request" => apply_ui_request(state, record, at_ms),
             "extension_ui_response" => apply_ui_response(state, at_ms),
             _ => Vec::new(),
@@ -1774,6 +1781,29 @@ fn apply_bridge_error(state: &mut ThreadState, record: &Value) -> Vec<EventBody>
             .to_owned(),
     });
     events
+}
+
+/// What the agent has spent. The record carries the whole picture it knows — an
+/// absent field is "this agent does not report that", not "unchanged" — and the
+/// row is replaced as one entity, so a client that missed three updates still
+/// reads the same numbers.
+fn apply_usage(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
+    let count = |key: &str| record.get(key).and_then(Value::as_u64);
+    let usage = Usage {
+        thread_id: state.shell.id.clone(),
+        context_used: count("contextUsed"),
+        context_size: count("contextSize"),
+        input_tokens: count("inputTokens"),
+        output_tokens: count("outputTokens"),
+        cache_read_tokens: count("cacheReadTokens"),
+        cache_write_tokens: count("cacheWriteTokens"),
+        through_seq: Seq::ZERO,
+    };
+    if usage.is_empty() || state.usage.as_ref() == Some(&usage) {
+        return Vec::new();
+    }
+    state.usage = Some(usage.clone());
+    vec![EventBody::UsageReplace { usage }]
 }
 
 fn apply_ui_request(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {

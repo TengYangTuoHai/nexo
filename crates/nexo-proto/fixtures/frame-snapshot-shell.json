@@ -94,6 +94,7 @@
       "truncated": false
     },
     "throughSeq": 12,
-    "transcript": null
+    "transcript": null,
+    "usage": null
   }
 }

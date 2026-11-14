@@ -357,6 +357,16 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "throughSeq": 12,
         "totalMessages": 2,
         "truncated": false
+      },
+      "usage": {
+        "cacheReadTokens": 31000,
+        "cacheWriteTokens": 0,
+        "contextSize": 200000,
+        "contextUsed": 12400,
+        "inputTokens": 9100,
+        "outputTokens": 1250,
+        "threadId": "t-1",
+        "throughSeq": 11
       }
     }
   },
@@ -456,7 +466,8 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "truncated": false
       },
       "throughSeq": 12,
-      "transcript": null
+      "transcript": null,
+      "usage": null
     }
   },
   "frame-replay": {

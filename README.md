@@ -42,8 +42,9 @@ what the host's catalog offers (`read-only`, `workspace-write`,
 `danger-full-access`; a profile may name its own). Switching runs the harness's
 `/permission` command, so the sandbox mode and the approval policy change together.
 Steering into a running turn and the prompt queue both work through the host's own
-inbox (`pi.steer` is `session/prompt` with `mode: "steer"`). The background-job and
-usage meters are not projected yet — see [docs/agents.md](docs/agents.md).
+inbox (`pi.steer` is `session/prompt` with `mode: "steer"`), and the thread details
+card shows the host's own usage meter (context and tokens). Background jobs are not
+projected yet — see [docs/agents.md](docs/agents.md).
 
 What the route does not offer is refused rather than faked, and the refusal is what
 a client shows:

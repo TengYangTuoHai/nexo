@@ -485,6 +485,40 @@ fn a_thread_remembers_which_agent_it_runs() {
 }
 
 #[test]
+fn a_threads_spend_survives_a_reopen() {
+    let dir = TempDir::new("usage");
+    let store = dir.open();
+    open_thread(&store, START);
+    store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![EventBody::UsageReplace {
+                usage: nexo_proto::entities::Usage {
+                    thread_id: THREAD.to_owned(),
+                    context_used: Some(12_400),
+                    context_size: Some(200_000),
+                    input_tokens: Some(9_100),
+                    output_tokens: Some(1_250),
+                    cache_read_tokens: Some(31_000),
+                    cache_write_tokens: Some(0),
+                    through_seq: Seq::ZERO,
+                },
+            }],
+        ))
+        .expect("append");
+    let usage = store.usage(THREAD).expect("read").expect("a row");
+    assert_eq!(usage.context_used, Some(12_400));
+    assert_eq!(usage.output_tokens, Some(1_250));
+
+    // The snapshot a client resyncs with carries it.
+    let snapshot = store
+        .snapshot("s-1", &Scope::Thread { thread_id: THREAD.to_owned() })
+        .expect("snapshot");
+    assert_eq!(snapshot.usage.expect("usage in the snapshot").context_size, Some(200_000));
+}
+
+#[test]
 fn the_same_pi_record_seen_twice_is_not_counted_twice() {
     let dir = TempDir::new("dedupe");
     let store = dir.open();

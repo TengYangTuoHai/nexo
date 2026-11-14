@@ -24,12 +24,18 @@ test("a harness thread shows and switches its work mode", async () => {
   });
   await app.waitFor("id:composer-input");
   /* The sidebar's new-thread control is disabled until the daemon answers, and a
-   * scratch state directory starts one from nothing. */
-  await app.waitFor("text:Connecting to Nexo…", { state: "gone", timeout: 40000 });
-  await app.waitFor("id:sidebar-new-thread", { timeout: 20000 });
-
-  // Device → agent → project: the harness, in the project this daemon knows.
-  await app.press("id:sidebar-new-thread");
+   * scratch state directory starts one from nothing. The press is retried rather
+   * than raced against "Connecting" disappearing. */
+  await app.waitFor("id:sidebar-new-thread", { timeout: 90_000 });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await app.press("id:sidebar-new-thread");
+      break;
+    } catch (error: unknown) {
+      if (attempt > 60) throw error;
+      await app.wait(1000);
+    }
+  }
   await app.waitFor("id:sidebar-new-thread-environment-local", { timeout: 20000 });
   await app.press("id:sidebar-new-thread-environment-local");
   await app.waitFor("id:sidebar-new-thread-agent-dsh", { timeout: 15000 });
@@ -64,4 +70,16 @@ test("a harness thread shows and switches its work mode", async () => {
   await app.wait(1000);
   expect(app.shows("label:Permissions: danger-full-access")).toBe(true);
   await app.screenshot("shots/workmode-3-full-access.png");
+
+  /* One turn, so the details card has numbers to show: the host reports what the
+   * session spent and how full its window is, and the daemon projects that as the
+   * thread's usage row. */
+  await app.type("id:composer-input", "Reply with exactly: OK");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:details-context", { timeout: 5_000 }).catch(async () => {
+    await app.press("id:header-toggle-thread-details");
+  });
+  await app.wait(12_000);
+  await app.screenshot("shots/workmode-4-usage.png");
+  expect(app.shows("id:details-context")).toBe(true);
 }, 180_000);

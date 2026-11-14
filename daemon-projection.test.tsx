@@ -27,6 +27,7 @@ import {
   projectedQueue,
   projectedQueueRevision,
   projectedStreaming,
+  projectedUsage,
   shellFromProtocol,
 } from "./src/daemonProjection";
 import type {
@@ -545,6 +546,51 @@ describe("the daemon projection follows live events", () => {
     clearProjection();
     expect(projectedThreadIds()).toEqual([]);
     expect(projectedShell("t-1")).toBeNull();
+  });
+});
+
+describe("what a thread has spent", () => {
+  test("the snapshot and its updates both reach the row", () => {
+    clearProjection();
+    applySnapshot(
+      threadSnapshot(threadRow(), transcriptPage("t-1", [])),
+      "local",
+      0,
+      undefined,
+    );
+    /* A thread whose agent has reported nothing has no usage at all, which is not
+     * the same claim as having spent none. */
+    expect(projectedUsage("t-1")).toBeNull();
+
+    applyEvent(
+      {
+        seq: nextSequence + 1,
+        epoch: null,
+        epochSeq: null,
+        threadId: "t-1",
+        atMs: T0,
+        commandId: null,
+        body: {
+          kind: "usageReplace",
+          usage: {
+            threadId: "t-1",
+            contextUsed: 12_400,
+            contextSize: 200_000,
+            inputTokens: 9_100,
+            outputTokens: 1_250,
+            cacheReadTokens: 31_000,
+            cacheWriteTokens: 0,
+            throughSeq: nextSequence + 1,
+          },
+        },
+      },
+      "local",
+    );
+    expect(projectedUsage("t-1")).toMatchObject({
+      contextUsed: 12_400,
+      contextSize: 200_000,
+      outputTokens: 1_250,
+    });
   });
 });
 

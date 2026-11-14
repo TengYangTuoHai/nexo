@@ -21,6 +21,38 @@ pub const ALLOW_LABEL: &str = "Allow once";
 /// The label for refusing.
 pub const DENY_LABEL: &str = "Deny";
 
+/// The host's two usage projections, folded into the one row the transcript keeps.
+///
+/// They arrive as separate keys and can name different moments — the buckets are
+/// cumulative for the whole session, the context figures are the latest request —
+/// so each is kept as it comes and the row is re-sent whenever either moves.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Meter {
+    pub input_tokens: Count,
+    pub output_tokens: Count,
+    pub cache_read_tokens: Count,
+    pub cache_write_tokens: Count,
+    /// What the next request's prompt would cost, and the window it would fill.
+    pub context_used: Count,
+    pub context_size: Count,
+}
+
+/// A token figure the host may or may not have reported.
+type Count = Option<u64>;
+
+impl Meter {
+    /// Whether the host has said anything at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.input_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.cache_read_tokens.is_none()
+            && self.cache_write_tokens.is_none()
+            && self.context_used.is_none()
+            && self.context_size.is_none()
+    }
+}
+
 /// One model as the host's catalog names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRow {
@@ -59,6 +91,8 @@ pub struct Session {
     /// names.
     pub steering: Vec<(String, String)>,
     pub follow_up: Vec<(String, String)>,
+    /// What this session has spent, as the host's own meter reports it.
+    pub meter: Meter,
     next_question: u64,
     next_prompt: u64,
 }
@@ -137,6 +171,24 @@ impl Session {
         };
         self.steering = rows("next-step");
         self.follow_up = rows("next-turn");
+    }
+
+    /// Takes on the host's usage projections, as a bag of projection values.
+    pub fn adopt_usage(&mut self, values: &Value) {
+        if let Some(buckets) = values.get("tokenUsage").filter(|value| value.is_object()) {
+            let bucket = |key: &str| buckets.get(key).and_then(Value::as_u64);
+            self.meter.input_tokens = bucket("uncachedInputTokens");
+            self.meter.output_tokens = bucket("outputTokens");
+            self.meter.cache_read_tokens = bucket("cacheReadTokens");
+            self.meter.cache_write_tokens = bucket("cacheWriteTokens");
+        }
+        if let Some(pressure) = values.get("contextPressure").filter(|value| value.is_object()) {
+            let figure = |key: &str| pressure.get(key).and_then(Value::as_u64);
+            // What the next request would cost, when the meter has estimated it;
+            // the provider-anchored figure is the fallback.
+            self.meter.context_used = figure("projectedTokens").or_else(|| figure("pressureTokens"));
+            self.meter.context_size = figure("contextWindow");
+        }
     }
 
     /// Takes on the host's permission presets.
@@ -309,6 +361,7 @@ fn adopt_values(state: &mut Session, values: &Value) {
     if let Some(inbox) = values.get("inbox").filter(|value| value.is_object()) {
         state.adopt_inbox(inbox);
     }
+    state.adopt_usage(values);
     if let Some(selection) = values.get("modelSelection") {
         if let Some(used) = selection.get("lastUsed").filter(|value| value.is_object()) {
             state.adopt_selection(used);
@@ -346,6 +399,7 @@ fn projection(state: &mut Session, frame: &Value) -> Vec<Value> {
         .unwrap_or_default();
     let mut named = false;
     let mut queues = false;
+    let mut usage = false;
     for change in changes {
         let key = change["key"].as_str().unwrap_or("");
         let value = &change["val"];
@@ -366,6 +420,12 @@ fn projection(state: &mut Session, frame: &Value) -> Vec<Value> {
                     state.title = Some(title.to_owned());
                 }
             }
+            "tokenUsage" | "contextPressure" => {
+                let mut bag = serde_json::Map::new();
+                bag.insert(key.to_owned(), value.clone());
+                state.adopt_usage(&Value::Object(bag));
+                usage = true;
+            }
             // The prompts the host is holding, addressed by its own item ids.
             "inbox" => {
                 if value.is_object() {
@@ -383,7 +443,24 @@ fn projection(state: &mut Session, frame: &Value) -> Vec<Value> {
     if queues {
         records.push(queue_record(state));
     }
+    if usage && !state.meter.is_empty() {
+        records.push(usage_record(state));
+    }
     records
+}
+
+/// What the session has spent, in the row the fold keeps.
+fn usage_record(state: &Session) -> Value {
+    let meter = &state.meter;
+    json!({
+        "type": "usage_update",
+        "contextUsed": meter.context_used,
+        "contextSize": meter.context_size,
+        "inputTokens": meter.input_tokens,
+        "outputTokens": meter.output_tokens,
+        "cacheReadTokens": meter.cache_read_tokens,
+        "cacheWriteTokens": meter.cache_write_tokens,
+    })
 }
 
 /// The two queues, as the fold's one queue event.
@@ -793,6 +870,47 @@ mod tests {
         );
         assert_eq!(records[0]["type"], json!("agent_failed"));
         assert!(!state.turn_open);
+    }
+
+    #[test]
+    fn the_meters_two_projections_become_one_row() {
+        let mut state = session();
+        let records = projection(
+            &mut state,
+            &json!({
+                "type": "projection",
+                "sessionId": "session-1",
+                "changes": [{
+                    "key": "tokenUsage",
+                    "val": {
+                        "uncachedInputTokens": 9_100,
+                        "outputTokens": 1_250,
+                        "cacheReadTokens": 31_000,
+                        "cacheWriteTokens": 0,
+                    },
+                }],
+            }),
+        );
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["type"], json!("usage_update"));
+        assert_eq!(records[0]["inputTokens"], json!(9_100));
+
+        let more = projection(
+            &mut state,
+            &json!({
+                "type": "projection",
+                "sessionId": "session-1",
+                "changes": [{
+                    "key": "contextPressure",
+                    "val": { "projectedTokens": 12_400, "contextWindow": 200_000 },
+                }],
+            }),
+        );
+        // The buckets are still there: the row is the whole picture, not the key
+        // that just moved.
+        assert_eq!(more[0]["inputTokens"], json!(9_100));
+        assert_eq!(more[0]["contextUsed"], json!(12_400));
+        assert_eq!(more[0]["contextSize"], json!(200_000));
     }
 
     #[test]
