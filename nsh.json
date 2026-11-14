@@ -12,6 +12,7 @@
     },
     "clipboard": true,
     "picker": true,
+    "notifications": true,
     "openUrl": true
   }
 }

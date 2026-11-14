@@ -176,6 +176,32 @@ function shellOf(row: Row): ThreadShell {
  * copy it does not need. */
 const revision = signal(0);
 
+/* --------------------------------------------------------- shell observers ---- */
+
+/** One row's shell-level state, announced after every accepted change to it.
+ *
+ * A listener that needs the change rather than the state keeps what it saw last:
+ * the projection reports rows, and "this run just finished" is a fact about two
+ * of them, not about the one on hand. */
+export type ShellListener = (environmentId: EnvironmentId, shell: ThreadShell) => void;
+
+const shellListeners = new Set<ShellListener>();
+
+/** Listens to every accepted change of a row's shell-level state. Returns the
+ * function that stops listening. */
+export function onShellChange(listener: ShellListener): () => void {
+  shellListeners.add(listener);
+  return () => { shellListeners.delete(listener); };
+}
+
+/** Reports the merged row, so a question on the runtime row is part of what a
+ * listener sees. */
+function publishShellChange(environmentId: EnvironmentId, row: Row): void {
+  if (shellListeners.size === 0) return;
+  const shell = shellOf(row);
+  for (const listener of shellListeners) listener(environmentId, shell);
+}
+
 /* ------------------------------------------------------------------ mapping ---- */
 
 const iso = (ms: number | null): string | null => (ms === null ? null : new Date(ms).toISOString());
@@ -510,6 +536,7 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
         upsertCall(row, call);
       }
     }
+    publishShellChange(environmentId, row);
     revision.set(revision() + 1);
     return;
   }
@@ -537,7 +564,9 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
 function mergeThreadPage(page: ThreadPage, environmentId: EnvironmentId = "local", scoped = false): void {
   for (const shell of page.items) {
     if (accept(shell.id, "shell", shell.throughSeq)) {
-      rowFor(shell.id, environmentId).shell = shellFromProtocol(shell, environmentId, scoped);
+      const row = rowFor(shell.id, environmentId);
+      row.shell = shellFromProtocol(shell, environmentId, scoped);
+      publishShellChange(environmentId, row);
     }
   }
 }
@@ -600,7 +629,9 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
         retireThread(body.thread.id);
         break;
       }
-      rowFor(body.thread.id, environmentId).shell = shellFromProtocol(body.thread, environmentId, arguments.length > 2);
+      const row = rowFor(body.thread.id, environmentId);
+      row.shell = shellFromProtocol(body.thread, environmentId, arguments.length > 2);
+      publishShellChange(environmentId, row);
       break;
     }
     case "messageUpsert": {
@@ -641,14 +672,18 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
         latestRunCompletedAt: iso(body.run.completedAtMs),
         runEndedAt: iso(endedAt),
       };
+      publishShellChange(environmentId, row);
       break;
     }
-    case "runtimeUpsert":
+    case "runtimeUpsert": {
       // The question Pi is blocked on travels with the runtime row, and a
       // sidebar row has to be able to say "waiting on you" rather than showing a
       // spinner. The rest of what a runtime says is T6c's own signal.
-      rowFor(body.runtime.threadId, environmentId).runtime = body.runtime;
+      const row = rowFor(body.runtime.threadId, environmentId);
+      row.runtime = body.runtime;
+      publishShellChange(environmentId, row);
       break;
+    }
     case "queueReplace":
       // Pi reports both queues in full, so the newest one replaces the mirror;
       // there is no per-item add/remove to apply.

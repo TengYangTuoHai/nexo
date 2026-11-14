@@ -609,6 +609,50 @@ fn streamed_text_accumulates_into_one_row() {
 }
 
 #[test]
+fn a_turn_that_ended_in_an_error_is_a_failed_run() {
+    // Pi settles a turn after a provider error just as it does after an answer, so
+    // the outcome has to come from the last message it sent. The row itself can be
+    // empty, which is why the reason is recorded before the empty check.
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error"}}),
+    );
+    fold(&mut projector, &mut clock, json!({"type": "agent_settled"}));
+
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.shell.status, ThreadStatus::Failed);
+    assert_eq!(
+        state.shell.run.as_ref().expect("run").status,
+        nexo_proto::entities::RunStatus::Failed
+    );
+
+    // A retried error is replaced by the answer that followed it: the turn that
+    // finally produced one is a completed turn, not a failed one.
+    let mut retried = Projector::new();
+    let mut clock = open_two(&mut retried);
+    fold(&mut retried, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut retried,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "error"}}),
+    );
+    fold(
+        &mut retried,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "It worked."}], "stopReason": "stop"}}),
+    );
+    fold(&mut retried, &mut clock, json!({"type": "agent_settled"}));
+    assert_eq!(
+        retried.thread(T1).expect("thread").shell.status,
+        ThreadStatus::Completed
+    );
+}
+
+#[test]
 fn a_row_being_written_says_so_and_a_finished_row_does_not() {
     // A client cannot guess this from `stop_reason`: a row Pi ended after a tool
     // call carries one, and a row the daemon closed because the run was settled

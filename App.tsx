@@ -98,6 +98,11 @@ import {
   rememberThinkingLevel,
 } from "./src/sessionPreference";
 import { activeThreadId, setActiveThread, sidebarRunStatus } from "./src/threads";
+import {
+  dismissThreadNotification,
+  quietThreadNotification,
+  startThreadNotifications,
+} from "./src/threadNotifications";
 import type {
   ChatMessage,
   EnvironmentId,
@@ -244,6 +249,10 @@ const stateDirectory = signal("");
 /** The environment the next new thread starts in when it has no project. T3 Code's
  * composer "Run on"; opening a thread points it at that thread's environment. */
 const draftEnvironment = signal<EnvironmentId>(LOCAL_ENVIRONMENT);
+/** A thread a notification asked for before the window could show it. A press can
+ * open the app, and the thread's daemon takes a moment to answer; this is the one
+ * thing kept across that gap. */
+const requestedThread = signal<{ environmentId: EnvironmentId; threadId: string } | null>(null);
 /** The environment whose rows this window is looking at. A thread's environment
  * wins; with no thread, the draft's does. */
 const activeEnvironmentId = computed<EnvironmentId>(() => {
@@ -1098,6 +1107,8 @@ function openThread(id: string, environmentId?: EnvironmentId) {
   const environment = projectedShell(id)?.environmentId ?? environmentId ?? null;
   if (environment !== null) draftEnvironment.set(environment);
   setActiveThread(id);
+  // The person is looking at the thread, so its banner has nothing left to say.
+  if (environment !== null) dismissThreadNotification(environment, id);
   cancelTitleMenu();
   renaming.set(null);
   connectionError.set("");
@@ -1881,6 +1892,8 @@ function stopRun() {
   const id = activeThreadId();
   const daemon = commandsForThread(id);
   if (id === null || daemon === null) return;
+  // The person asked for this, so the completion it produces is not announced.
+  quietThreadNotification(id);
   void daemon
     .clearQueue(id)
     .then((answer) => {
@@ -2056,6 +2069,13 @@ function startEnvironments(): void {
   stateDirectory.set(paths.stateDir ?? "");
   setEnvironmentHooks({
     onSnapshot: (environmentId) => {
+      /* A notification pressed before this window connected names the thread to
+       * show; once its daemon has answered, the row is there to open. */
+      const requested = requestedThread();
+      if (requested !== null && requested.environmentId === environmentId) {
+        requestedThread.set(null);
+        if (projectedShell(requested.threadId) !== null) openThread(requested.threadId, environmentId);
+      }
       /* The first row of any environment decides which thread a window with none
        * open shows: the top of the list, the thread most recently worth reading. */
       if (activeThreadId() === null) {
@@ -2089,7 +2109,21 @@ function startEnvironments(): void {
       }
     },
   });
+  startThreadNotifications(openNotifiedThread);
   void startAllEnvironments();
+}
+
+/** A press on a thread's banner: show that thread.
+ *
+ * A notification outlives the window that showed it, so its press can arrive
+ * before any daemon has answered. The request waits in `requestedThread` and the
+ * first snapshot of that environment opens it instead. */
+function openNotifiedThread(environmentId: EnvironmentId, threadId: string): void {
+  if (commandsForEnvironment(environmentId) === null) {
+    requestedThread.set({ environmentId, threadId });
+    return;
+  }
+  openThread(threadId, environmentId);
 }
 
 /** Tries the environment on screen again. Its rows and its socket are its own, so

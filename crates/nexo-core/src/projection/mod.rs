@@ -86,6 +86,11 @@ pub struct LiveTurn {
     pub draft: Option<Message>,
     pub live_calls: Vec<Call>,
     pub started_at_ms: Option<i64>,
+    /// Pi's `stop_reason` from the last assistant message of this turn. `error`
+    /// is how a provider or model failure ends a turn, and it decides whether the
+    /// run ends `failed` rather than `completed`; the message itself may carry no
+    /// text at all, so the reason cannot be read back off the transcript.
+    pub stop_reason: Option<String>,
 }
 
 /// One thread as the projection holds it.
@@ -1393,6 +1398,10 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
                 .and_then(|m| m.get("stopReason"))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
+            // Kept for `agent_settled`, which arrives without an outcome of its
+            // own. Recorded before the empty check: the row Pi sends for a failed
+            // request can carry nothing to show.
+            state.live.stop_reason = stop_reason.clone();
 
             if text.is_empty() && calls.is_empty() && thoughts.is_empty() {
                 // Nothing to show. A draft that said something is still dropped:
@@ -1616,6 +1625,9 @@ fn update_call(
 }
 
 fn apply_agent_start(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
+    // Each run has its own outcome: a failure from the turn before says nothing
+    // about this one.
+    state.live.stop_reason = None;
     {
         let run = run_for(state, at_ms);
         run.status = RunStatus::Running;
@@ -1635,14 +1647,27 @@ fn apply_agent_start(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
 }
 
 fn apply_agent_settled(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
+    // Pi settles a turn whatever ended it, including a provider error, and a
+    // retried error is replaced by the last message it sent. The run says which
+    // of the two outcomes this was, so a client does not report a failure as a
+    // finished turn.
+    let failed = state.live.stop_reason.as_deref() == Some("error");
     let mut events = Vec::new();
     finalize_draft(state, at_ms, &mut events);
     state.live = LiveTurn::default();
     if let Some(run) = state.shell.run.as_mut() {
-        run.status = RunStatus::Completed;
+        run.status = if failed {
+            RunStatus::Failed
+        } else {
+            RunStatus::Completed
+        };
         run.completed_at_ms = Some(at_ms);
     }
-    state.shell.status = ThreadStatus::Completed;
+    state.shell.status = if failed {
+        ThreadStatus::Failed
+    } else {
+        ThreadStatus::Completed
+    };
     state.runtime.state = RuntimeState::Running;
     touch(state, at_ms);
     events.extend(run_upsert(state));
