@@ -4,6 +4,7 @@ import folderIcon from "../assets/icons/folder.svg";
 import monitorIcon from "../assets/icons/monitor.svg";
 import serverIcon from "../assets/icons/server.svg";
 import squarePenIcon from "../assets/icons/square-pen.svg";
+import { t } from "nsh/i18n";
 import { LOCAL_ENVIRONMENT } from "./environments";
 import type { ProjectGroup } from "./projectGrouping";
 import { PaletteDialog } from "./paletteDialog";
@@ -26,7 +27,7 @@ export function NewThreadDialog(props: {
     id: entry.id,
     icon: entry.id === LOCAL_ENVIRONMENT ? monitorIcon : serverIcon,
     title: entry.label,
-    subtitle: entry.ready ? (entry.id === LOCAL_ENVIRONMENT ? "This device" : entry.id) : "Disconnected",
+    subtitle: entry.ready ? (entry.id === LOCAL_ENVIRONMENT ? t("environment.thisDevice") : entry.id) : t("environment.disconnected"),
     disabled: !entry.ready,
   })));
   return <>
@@ -34,21 +35,21 @@ export function NewThreadDialog(props: {
       <PaletteDialog
         testID="sidebar-new-thread-dialog"
         backdropTestID="sidebar-new-thread-backdrop"
-        group="Environments"
-        placeholder="Choose an environment…"
-        accessibilityLabel="Choose an environment for a new thread"
-        searchAccessibilityLabel="Search environments for a new thread"
+        group={t("dialogs.newThread.environments")}
+        placeholder={t("dialogs.newThread.environmentPlaceholder")}
+        accessibilityLabel={t("dialogs.newThread.environmentLabel")}
+        searchAccessibilityLabel={t("dialogs.newThread.searchEnvironments")}
         prefixIcon={squarePenIcon}
         rows={devices}
         rowTestIDPrefix="sidebar-new-thread-environment-"
-        emptyLabel="No matching environments."
+        emptyLabel={t("dialogs.newThread.noMatchingEnvironments")}
         busy={props.busy}
-        busyLabel="Creating thread…"
+        busyLabel={t("dialogs.newThread.creating")}
         error={() => connectionError() || props.error()}
         highlight={devices().find((row) => !row.disabled)?.id ?? null}
         onSelect={(id) => {
           if (!props.environments().some((entry) => entry.id === id && entry.ready)) {
-            connectionError.set("This environment is disconnected.");
+            connectionError.set(t("environment.isDisconnected"));
             return;
           }
           connectionError.set("");
@@ -66,7 +67,7 @@ export function NewThreadDialog(props: {
         error={() => connectionError() || props.error()}
         onChoose={(id) => {
           if (!props.environments().some((entry) => entry.id === environment() && entry.ready)) {
-            connectionError.set("This environment is disconnected. Go back to choose another.");
+            connectionError.set(t("environment.chooseAnother"));
             return;
           }
           props.onChoose(id);
@@ -97,23 +98,23 @@ function NewThreadProjects(props: {
       title: group.label,
       subtitle: target.path,
       keywords: group.members.flatMap((member) => [member.label, member.path]),
-      ...(target.id === props.currentProjectId() ? { subtitlePrefix: "Current ·" } : {}),
+      ...(target.id === props.currentProjectId() ? { subtitlePrefix: t("dialogs.newThread.currentPrefix") } : {}),
       disabled: !props.environment().ready,
     }] : [];
   }));
   return <PaletteDialog
     testID="sidebar-new-thread-dialog"
     backdropTestID="sidebar-new-thread-backdrop"
-    group={`Projects · ${props.environment().label}`}
-    placeholder="New thread in…"
-    accessibilityLabel="Projects for a new thread"
-    searchAccessibilityLabel="Search projects to start a thread in"
+    group={t("dialogs.newThread.projects", { environment: props.environment().label })}
+    placeholder={t("dialogs.newThread.projectPlaceholder")}
+    accessibilityLabel={t("dialogs.newThread.projectsLabel")}
+    searchAccessibilityLabel={t("dialogs.newThread.searchProjects")}
     prefixIcon={squarePenIcon}
     rows={rows}
     rowTestIDPrefix="sidebar-new-thread-project-"
-    emptyLabel={rows().length === 0 ? "No projects on this device. Add a project to continue." : "No matching projects."}
+    emptyLabel={rows().length === 0 ? t("dialogs.newThread.noProjects") : t("dialogs.newThread.noMatchingProjects")}
     busy={props.busy}
-    busyLabel="Creating thread…"
+    busyLabel={t("dialogs.newThread.creating")}
     error={props.error}
     highlight={rows().find((row) => row.id === props.currentProjectId() && !row.disabled)?.id ?? rows().find((row) => !row.disabled)?.id ?? null}
     onSelect={props.onChoose}

@@ -2,6 +2,8 @@
  * Each one mirrors T3 Code: the dispatch mode of `state/composerDispatch.ts`, the
  * recall of `composerPromptHistory.ts`, the limit of `composerSubmission.ts`. */
 
+import { t } from "nsh/i18n";
+
 /** Pi's own limit for one prompt, as T3 Code's `PROVIDER_SEND_TURN_MAX_INPUT_CHARS`. */
 export const MAX_PROMPT_CHARS = 120_000;
 
@@ -20,8 +22,10 @@ export function resolveDispatchMode(input: { running: boolean; alternateModifier
 export function promptLengthError(text: string): string | null {
   const excess = text.trim().length - MAX_PROMPT_CHARS;
   if (excess <= 0) return null;
-  const label = excess === 1 ? "character" : "characters";
-  return `Prompt is ${excess.toLocaleString("en-US")} ${label} over the ${MAX_PROMPT_CHARS.toLocaleString("en-US")}-character limit. Shorten or split it before sending.`;
+  /* Both counts are written as the app's language writes numbers, which is also
+   * how the limit is quoted. */
+  const args = { excess: excess.toLocaleString(), limit: MAX_PROMPT_CHARS.toLocaleString() };
+  return excess === 1 ? t("composer.tooLong.one", args) : t("composer.tooLong.many", args);
 }
 
 /** What ArrowUp/ArrowDown can recall: the prompts the user sent, oldest first,

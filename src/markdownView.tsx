@@ -16,10 +16,11 @@
  * diagrams, and a task list that writes its new state back to the message.
  */
 
+import { t } from "nsh/i18n";
 import { openUrl } from "nsh";
 import { TextView } from "nsh/base";
 import type { TextViewClasses, TextViewStyles } from "nsh/base";
-import { t, withAlpha } from "./theme";
+import { palette, withAlpha } from "./theme";
 
 /** T3 Code's `.chat-markdown` body: `text-sm leading-relaxed`, the foreground at
  * 90% (`text-foreground/[calc(90%+…)]`), which is the colour the transcript's own
@@ -75,7 +76,7 @@ const TABLE_LINE_HEIGHT = 21;
  * the code frame a surface (`bg-input/32` in T3 Code) — because a text view keeps
  * the styles it is given: a light/dark switch has to build them again. */
 function markdownStyles(): TextViewStyles {
-  const body = withAlpha(t.foreground, 0.9);
+  const body = withAlpha(palette.foreground, 0.9);
   return {
     root: {
       fontSize: BODY_FONT_SIZE,
@@ -87,30 +88,30 @@ function markdownStyles(): TextViewStyles {
       fontWeight: 600,
       letterSpacing: 0,
       marginTop: HEADING_MARGIN_TOP,
-      color: t.foreground,
+      color: palette.foreground,
     },
     heading1: { fontSize: 20, lineHeight: 20 * HEADING_LINE },
     heading2: { fontSize: 18, lineHeight: 18 * HEADING_LINE },
     heading3: { fontSize: 16, lineHeight: 16 * HEADING_LINE },
     heading4: { fontSize: 14, lineHeight: 14 * HEADING_LINE },
     heading5: { fontSize: 14, lineHeight: 14 * HEADING_LINE },
-    heading6: { fontSize: 14, lineHeight: 14 * HEADING_LINE, color: t.mutedForeground },
+    heading6: { fontSize: 14, lineHeight: 14 * HEADING_LINE, color: palette.mutedForeground },
     blockquote: {
       borderLeftWidth: 2,
-      borderLeftColor: withAlpha(t.foreground, 0.32),
+      borderLeftColor: withAlpha(palette.foreground, 0.32),
       paddingLeft: QUOTE_PADDING,
       color: body,
     },
     list: { gap: LIST_ITEM_GAP },
     listItem: { paddingLeft: LIST_INDENT },
     listMarker: { color: body },
-    taskMarker: { borderColor: withAlpha(t.foreground, 0.32) },
-    taskMarkerChecked: { backgroundColor: t.primary, borderColor: t.primary },
+    taskMarker: { borderColor: withAlpha(palette.foreground, 0.32) },
+    taskMarkerChecked: { backgroundColor: palette.primary, borderColor: palette.primary },
     codeBlock: {
       borderRadius: CODE_RADIUS,
       borderWidth: 1,
       borderColor: "transparent",
-      backgroundColor: t.codeBackground,
+      backgroundColor: palette.codeBackground,
       fontSize: CODE_FONT_SIZE,
       lineHeight: CODE_LINE_HEIGHT,
     },
@@ -125,18 +126,18 @@ function markdownStyles(): TextViewStyles {
     code: {
       fontSize: INLINE_CODE_SIZE,
       lineHeight: INLINE_CODE_SIZE * HEADING_LINE,
-      backgroundColor: withAlpha(t.foreground, 0.1),
-      color: t.foreground,
+      backgroundColor: withAlpha(palette.foreground, 0.1),
+      color: palette.foreground,
       borderRadius: INLINE_CODE_RADIUS,
     },
     strong: { fontWeight: 700 },
     link: {
-      color: t.infoForeground,
+      color: palette.infoForeground,
       textDecorationLine: "none",
     },
     rule: {
       borderTopWidth: 1,
-      borderTopColor: t.mutedForeground,
+      borderTopColor: palette.mutedForeground,
       marginTop: 0,
       marginBottom: 0,
     },
@@ -149,7 +150,7 @@ function markdownStyles(): TextViewStyles {
       paddingBottom: TABLE_PADDING_Y,
       borderRightWidth: 0,
       borderBottomWidth: 1,
-      borderColor: withAlpha(t.border, 0.6),
+      borderColor: withAlpha(palette.border, 0.6),
       fontSize: TABLE_FONT_SIZE,
       lineHeight: TABLE_LINE_HEIGHT,
     },
@@ -157,9 +158,9 @@ function markdownStyles(): TextViewStyles {
       paddingTop: TABLE_HEADER_PADDING_Y,
       paddingBottom: TABLE_HEADER_PADDING_Y,
       fontWeight: 600,
-      color: t.foreground,
+      color: palette.foreground,
     },
-    footnotes: { color: t.mutedForeground, fontSize: 12 },
+    footnotes: { color: palette.mutedForeground, fontSize: 12 },
   };
 }
 
@@ -285,7 +286,7 @@ export function MarkdownBody(props: {
       selectable
       links="report"
       onLinkPress={(event) => openMarkdownLink(event.url)}
-      codeBlockActions={[{ id: "copy", label: "Copy code" }]}
+      codeBlockActions={[{ id: "copy", label: t("markdown.copyCode") }]}
       style={{
         width: "100%",
         minWidth: 0,

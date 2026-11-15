@@ -15,9 +15,10 @@
  * the open selector is chasing.
  */
 
-import { Image, Overlay, Text, View, computed, effect, keymap, signal } from "nsh";
+import { Image, Overlay, Text, View, effect, keymap, signal } from "nsh";
 import type { ImageAsset, ViewRef } from "nsh";
-import { t, withAlpha } from "./theme";
+import { palette, withAlpha } from "./theme";
+import { t } from "nsh/i18n";
 
 import lockIcon from "../assets/icons/lock.svg";
 import penLineIcon from "../assets/icons/pen-line.svg";
@@ -27,8 +28,6 @@ export type PermissionMode = "supervised" | "autoAcceptEdits" | "fullAccess";
 
 export type PermissionOption = {
   mode: PermissionMode;
-  label: string;
-  description: string;
   icon: ImageAsset;
 };
 
@@ -36,27 +35,23 @@ export type PermissionOption = {
  * for: T3 Code's `defaultRuntimeMode`. */
 export const defaultPermissionMode: PermissionMode = "fullAccess";
 
-/** T3 Code's `runtimeModeConfig`, in its left-to-right order. */
+/** T3 Code's `runtimeModeConfig`, in its left-to-right order. The words are the
+ * UI's (`permissions.*`), read where they are shown. */
 const options: Record<PermissionMode, PermissionOption> = {
-  supervised: {
-    mode: "supervised",
-    label: "Supervised",
-    description: "Ask before commands and file changes.",
-    icon: lockIcon,
-  },
-  autoAcceptEdits: {
-    mode: "autoAcceptEdits",
-    label: "Auto-accept edits",
-    description: "Auto-approve edits, ask before other actions.",
-    icon: penLineIcon,
-  },
-  fullAccess: {
-    mode: "fullAccess",
-    label: "Full access",
-    description: "Allow commands and edits without prompts.",
-    icon: shieldOffIcon,
-  },
+  supervised: { mode: "supervised", icon: lockIcon },
+  autoAcceptEdits: { mode: "autoAcceptEdits", icon: penLineIcon },
+  fullAccess: { mode: "fullAccess", icon: shieldOffIcon },
 };
+
+/** What the mode is called. */
+export function permissionLabel(mode: PermissionMode): string {
+  return t(`permissions.${mode}`);
+}
+
+/** One line on what choosing the mode does. */
+export function permissionDescription(mode: PermissionMode): string {
+  return t(`permissions.${mode}Description`);
+}
 
 const permissionModes: readonly PermissionMode[] = [
   "supervised",
@@ -88,8 +83,8 @@ const WIDTH = 288;
 const RADIUS = 10;
 /** T3 Code's segmented control: `bg-input/40` behind the segments, `bg-input/72`
  * on the checked one. */
-const TRACK = () => withAlpha(t.input, 0.4);
-const CHECKED = () => withAlpha(t.input, 0.72);
+const TRACK = () => withAlpha(palette.input, 0.4);
+const CHECKED = () => withAlpha(palette.input, 0.72);
 
 /** The selector, placed against the control that opened it. `onClose` is the
  * caller's way back to its closed state; the pick closes first, then writes. */
@@ -112,8 +107,8 @@ export function PermissionsPopover(props: {
         maxWidth: "100%",
         borderRadius: RADIUS,
         borderWidth: 1,
-        borderColor: t.border,
-        backgroundColor: t.popover,
+        borderColor: palette.border,
+        backgroundColor: palette.popover,
         overflow: "hidden",
       }}
     >
@@ -132,7 +127,6 @@ export function PermissionsPopover(props: {
  * the pick itself is a press or Return. */
 function PermissionsSection(props: { onPick: (mode: PermissionMode) => void }) {
   const preview = signal<PermissionMode | null>(null);
-  const shown = computed(() => permissionOption(preview() ?? permissionMode()));
 
   /* The same keys the model picker takes while it is open: Left and Right walk
    * the row without wrapping, as T3 Code's menu does at its ends. The handlers
@@ -156,7 +150,7 @@ function PermissionsSection(props: { onPick: (mode: PermissionMode) => void }) {
 
   return (
     <View style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 6 }}>
-      <Text style={{ color: t.mutedForeground, fontSize: 12, fontWeight: "500" }}>Permissions</Text>
+      <Text style={{ color: palette.mutedForeground, fontSize: 12, fontWeight: "500" }}>{t("permissions.title")}</Text>
       <View
         style={{
           height: 28,
@@ -170,12 +164,13 @@ function PermissionsSection(props: { onPick: (mode: PermissionMode) => void }) {
         <Each of={permissionModes} key={(mode) => mode}>
           {(entry) => {
             const option = permissionOption(entry());
+            const label = () => permissionLabel(option.mode);
             const checked = () => permissionMode() === option.mode;
             const hot = () => preview() === option.mode;
             return (
               <View
                 testID={`permission-option-${option.mode}`}
-                accessibilityLabel={option.label}
+                accessibilityLabel={label()}
                 onPress={() => props.onPick(option.mode)}
                 onMouseEnter={() => preview.set(option.mode)}
                 onMouseLeave={() => preview.set(null)}
@@ -185,7 +180,7 @@ function PermissionsSection(props: { onPick: (mode: PermissionMode) => void }) {
                   alignItems: "center",
                   justifyContent: "center",
                   borderRadius: 6,
-                  backgroundColor: checked() ? CHECKED() : hot() ? t.accent : "transparent",
+                  backgroundColor: checked() ? CHECKED() : hot() ? palette.accent : "transparent",
                 }}
               >
                 <Image
@@ -193,7 +188,7 @@ function PermissionsSection(props: { onPick: (mode: PermissionMode) => void }) {
                   style={{
                     width: 14,
                     height: 14,
-                    tintColor: checked() || hot() ? t.foreground : t.mutedForeground,
+                    tintColor: checked() || hot() ? palette.foreground : palette.mutedForeground,
                   }}
                 />
               </View>
@@ -207,17 +202,17 @@ function PermissionsSection(props: { onPick: (mode: PermissionMode) => void }) {
         <Text
           testID="permission-shown-label"
           style={{
-            color: preview() === null || preview() === permissionMode() ? t.foreground : t.mutedForeground,
+            color: preview() === null || preview() === permissionMode() ? palette.foreground : palette.mutedForeground,
             fontSize: 14,
           }}
         >
-          {shown().label}
+          {permissionLabel(preview() ?? permissionMode())}
         </Text>
         <Text
           testID="permission-shown-description"
-          style={{ color: t.mutedForeground, fontSize: 12, lineHeight: 16, minHeight: 32 }}
+          style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 16, minHeight: 32 }}
         >
-          {shown().description}
+          {permissionDescription(preview() ?? permissionMode())}
         </Text>
       </View>
     </View>

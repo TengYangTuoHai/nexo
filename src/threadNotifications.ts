@@ -24,6 +24,7 @@
  * the system's answer, not this module's.
  */
 
+import { t } from "nsh/i18n";
 import { cleanup, lifecycle, Notifications } from "nsh";
 import type { NotificationPermission } from "nsh";
 import { onShellChange, projectedShell } from "./daemonProjection";
@@ -96,11 +97,11 @@ export function notificationText(
   kind: ThreadNotification,
   title: string,
 ): { title: string; body: string } {
-  const body = title.trim() === "" ? "Untitled thread" : title;
+  const body = title.trim() === "" ? t("notifications.untitled") : title;
   switch (kind) {
-    case "completed": return { title: "Thread completed", body };
-    case "input": return { title: "Input needed", body };
-    case "error": return { title: "Thread failed", body };
+    case "completed": return { title: t("notifications.completed"), body };
+    case "input": return { title: t("notifications.input"), body };
+    case "error": return { title: t("notifications.failed"), body };
   }
 }
 
