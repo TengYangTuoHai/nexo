@@ -70,13 +70,25 @@ describe("rows", () => {
     const rows = turns(timelineRows([user("u1", "one")], { id: "live", text: "still writ", thoughts: [], calls: [] }, true));
     const live = rows[rows.length - 1];
     expect([live.id, live.role, live.live, live.at, live.collapsible, live.showsMeta]).toEqual([
-      "streaming",
+      "live",
       "assistant",
       true,
       null,
       false,
       false,
     ]);
+  });
+
+  test("the reply keeps its row when its message settles", () => {
+    /* One message, one row, from the first token to the stored turn: the row is the
+     * message's own id both ways, so the list updates the row a reader is watching
+     * instead of building another where it stood. */
+    const streaming = turns(
+      timelineRows([user("u1", "one")], { id: "a1", text: "still writ", thoughts: [], calls: [] }, true),
+    );
+    const settled = turns(timelineRows([user("u1", "one"), assistant("a1", "still writ")], null, false));
+    expect(streaming.map((row) => row.id)).toEqual(settled.map((row) => row.id));
+    expect([streaming[1].live, settled[1].live]).toEqual([true, false]);
   });
 
   test("only the reply that ended a response carries its actions", () => {

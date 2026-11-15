@@ -4655,7 +4655,7 @@ function AssistantTurn(props: { row: () => TimelineRow }) {
         ) : (
           <MarkdownBody
             text={row().text}
-            testID={`assistant-text-${row().id}`}
+            testID={`assistant-text-${row().live ? LIVE_ROW_ID : row().id}`}
             streaming={row().live}
           />
         )}

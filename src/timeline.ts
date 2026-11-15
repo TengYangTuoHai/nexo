@@ -7,7 +7,10 @@
 import { t } from "nsh/i18n";
 import type { ChatMessage, PromptIntent } from "./threads";
 
-/** The reply still streaming in, shown as one assistant row. */
+/** What the reply row is called while the model is still writing it. The row itself
+ * is keyed by the message's own id — the daemon publishes the same one when the
+ * message settles — and this only names the state, for the tests that tell a reply
+ * still arriving from one that landed. */
 export const LIVE_ROW_ID = "streaming";
 
 /** One row of the transcript. */
@@ -52,11 +55,17 @@ export function showsSteerMarker(row: TimelineRow): boolean {
 }
 
 /** The reply still streaming in, as one assistant row: DeepSeek Harness keeps its
- * row in the timeline while only its text grows. */
-export function liveTimelineRow(text: string): TimelineRow {
+ * row in the timeline while only its text grows.
+ *
+ * The row carries the id of the message being written, which is the id the daemon
+ * settles it under: one message, one row, from the first token to the stored turn.
+ * Keyed by a constant instead, the row a reader was watching was removed and another
+ * put where it had stood the moment the message ended, so everything in it was built
+ * again — the markdown body included. */
+export function liveTimelineRow(id: string, text: string): TimelineRow {
   return {
     kind: "message",
-    id: LIVE_ROW_ID,
+    id,
     role: "assistant",
     text,
     at: null,
@@ -639,7 +648,7 @@ export function timelineRows(
     run.push(...thoughtItems(live.id, live.thoughts, null));
     if (live.text !== "") {
       flushRun(turnOpen);
-      turnRows.push(liveTimelineRow(live.text));
+      turnRows.push(liveTimelineRow(live.id, live.text));
     }
     for (const call of live.calls) run.push(callRow(call, null));
   }
