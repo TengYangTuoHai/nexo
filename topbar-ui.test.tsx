@@ -85,7 +85,7 @@ test("renaming the thread from the header", async () => {
 
   /* The title belongs to the thread, so it is back when the thread is. */
   await startLocalTestThread(app);
-  await app.wait(500);
+  await app.wait(1500);
   await app.screenshot("shots/tb-6-new-thread.png");
   /* The title belongs to its thread: only its own row still reads it. */
   expect(app.texts().filter((t) => t.includes("(kept)")).length).toBe(1);

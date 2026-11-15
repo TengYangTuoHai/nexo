@@ -110,7 +110,6 @@ import {
   noteThinkingLevels,
   setCatalogFetching,
   thinkingLevelLabel,
-  type PiModel,
 } from "./modelCatalog";
 import {
   forgetModel,

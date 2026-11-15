@@ -121,19 +121,12 @@
     "choose": "选择模型",
     "search": "搜索模型…",
     "current": "当前模型",
-    "thinking": "思考"
+    "thinking": "思考",
+    "levelsAfterFirstTurn": "发送第一条消息后可选"
   },
   "agents": {
-    "step": "智能体 · %{environment}",
-    "title": "新线程使用的智能体",
-    "placeholder": "用哪个智能体运行…",
-    "search": "搜索可以运行线程的智能体",
-    "empty": "没有可选的智能体。",
-    "lastUsed": "上次使用 ·",
     "piName": "Pi",
-    "piSubtitle": "Pi 自带的 RPC 会话",
-    "dshName": "DeepSeek Harness",
-    "dshSubtitle": "它自己的常驻 Web 主机"
+    "dshName": "DeepSeek Harness"
   },
   "sessions": {
     "group": "对话",
@@ -142,7 +135,8 @@
     "search": "搜索已存对话",
     "empty": "还没有已存对话。",
     "fresh": "新建对话",
-    "freshSubtitle": "在这个项目里新建一个对话"
+    "freshSubtitle": "在这个项目里新建一个对话",
+    "startOn": "从对话开始"
   },
   "permissions": {
     "title": "权限",
@@ -448,5 +442,13 @@
     "failedTitle": "Nexo 无法启动",
     "failedMessage": "请重试连接。如果仍然失败，请复制详情以诊断启动问题。",
     "unavailable": "无法启动 Nexo 服务。"
+  },
+  "presets": {
+    "title": "工作模式",
+    "label": "模式",
+    "choose": "选择工作模式",
+    "current": "当前工作模式",
+    "empty": "这台 host 没有提供工作模式",
+    "loading": "正在读取模式…"
   }
 }

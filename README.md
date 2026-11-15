@@ -37,12 +37,15 @@ references the host names and which are set, and stores a key you paste there in
 host's own store; a route with no key still fails its first turn with the harness's
 own message.
 
-A harness thread runs under a work mode, and for a harness thread that mode *is* the
-host's own permission preset — it starts on `workspace-write`, and the picker lists
-what the host's catalog offers (`read-only`, `workspace-write`,
-`danger-full-access`; a profile may name its own). Switching runs the harness's
-`/permission` command, so the sandbox mode and the approval policy change together.
-Steering into a running turn and the prompt queue both work through the host's own
+A harness thread runs under a permission mode that *is* the host's own preset — it
+starts on `workspace-write`, and the picker lists what the host's catalog offers
+(`read-only`, `workspace-write`, `danger-full-access`; a profile may name its own).
+Switching runs the harness's `/permission` command, so the sandbox mode and the
+approval policy change together. That is not the same thing as the **work mode** the
+same picker's footer offers (`standard`, `ptc`, `minimal`, …): a work mode is the
+composition the session is built from, chosen when the thread is created — `ptc` runs
+tools through `run_code` programs — and fixed once its first turn has run. Steering
+into a running turn and the prompt queue both work through the host's own
 inbox (`pi.steer` is `session/prompt` with `mode: "steer"`), and the thread details
 card shows the host's own usage meter (context and tokens), the composer's `/` list
 offers the host's own commands, a background job the agent started appears
@@ -864,7 +867,12 @@ changed it in the meantime is refused with the queue that won, rather than appli
 
 ### Model picker
 
-The composer's model control opens T3 Code's `ProviderModelPicker` (`src/modelPicker.tsx`):
+The composer's model control opens T3 Code's `ProviderModelPicker` (`src/modelPicker.tsx`).
+A draft — a composer whose thread does not exist yet — opens the same picker, and there the
+rail offers every agent's providers: the row a person picks is what decides which agent the
+thread is created with, which is why the catalog is asked for without a thread
+(`pi.availableModels` with `{agent, workspace}`, a one-shot Pi probe or the harness host's
+catalog). The picker is T3 Code's in every other respect:
 an `Overlay` anchored to the control itself, `placement="top" align="end"`, so it opens
 above the control right-aligned to it, moves to the other side when the window has no
 room there, and closes on a press outside it or on Esc. Its three columns are T3 Code's
@@ -883,7 +891,8 @@ open. It reads the thread's `thinkingLevel`, which the daemon mirrors from Pi's
 `get_state`, so the word is there before the picker has ever been opened and changes
 when Pi accepts another level; a session that has not reported one shows no word.
 
-The catalog is Pi's, not the app's: opening asks for `get_available_models` and
+The catalog is the agent's, not the app's: opening asks for `get_available_models` (or the
+harness's `session/modelCatalog`, through the same answer) and
 `get_available_thinking_levels`, and the answers arrive on the same event stream as every
 other Pi message, so the popover never waits on the subprocess. `src/modelCatalog.ts`
 mirrors those answers and owns the rules the picker applies — the search (every token has
@@ -908,12 +917,18 @@ starts on the thread's own model, scrolled into the list's eight-row window, so 
 picker shows the choice the thread already made; the arrows keep the row they move to in
 view, and the column's check and the rail's bar follow what Pi answers while the popover is
 open — a level that was just picked shows as picked. The footer under the columns is T3
-Code's `ComposerPickerFooter`: it names the thread's permission mode and opens
-`src/permissions.tsx`'s selector. The mode is the window's for now — Pi exposes no
-permission setting to change — and the composer shows its chip only while the mode differs
-from the default, as T3 Code does; `mod+shift+a` opens the same selector. While the
-selector is open it owns Left, Right and Return, so a Return there picks a mode rather
-than the model row behind it.
+Code's `ComposerPickerFooter`, and it carries the two things that are not models. On the
+right, the thread's permission mode, opening `src/permissions.tsx`'s selector; the composer
+shows that chip only while the mode differs from the default, as T3 Code does, and
+`mod+shift+a` opens the same selector. On the left, for a harness thread — or a draft that a
+harness model has made a harness one — the **work mode** (`src/agentPresets.tsx`): the
+composition the session is built from, `standard` / `ptc` / `minimal` / `cordis`, from the
+host's own `agentPresets/list` roster. It is not a permission: `ptc` runs tools through
+`run_code` programs rather than calling them one by one, so the same prompt can produce a
+different transcript. A draft's pick is what `threads.create` composes the session with;
+a session that has started its first turn keeps its composition, so the control then only
+reports it. While either selector is open it owns the keys, so a Return there picks that row
+rather than the model row behind it.
 
 A pick — the model or the thinking level — is also kept as the app's preference
 (`session_preference` in its storage), because both belong to a session in Pi: a new

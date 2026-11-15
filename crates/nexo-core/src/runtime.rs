@@ -187,6 +187,10 @@ pub struct RuntimeSpec {
     pub workspace: PathBuf,
     /// A stored session to resume, in whatever form this agent names one.
     pub resume_session: Option<String>,
+    /// The composition a fresh harness session is built from, when the person
+    /// picked one. It is only read when there is no session to resume: a stored
+    /// conversation keeps the composition its own log records.
+    pub agent_preset: Option<String>,
 }
 
 /// Whether asking for a runtime created a process or reused one. Only a new
@@ -437,6 +441,7 @@ impl RuntimeManager {
                         &spec.workspace,
                         spec.resume_session.as_deref(),
                         spec.work_mode.clone(),
+                        spec.agent_preset.as_deref(),
                     )
                     .map_err(RuntimeError::Startup)
                     .map(|(session, records)| {

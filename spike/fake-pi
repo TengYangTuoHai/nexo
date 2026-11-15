@@ -1,0 +1,111 @@
+#!/bin/sh
+# A Pi whose answers are scripted, for the UI tests.
+#
+# The tests drive the real daemon and the real window, so their agent is a real
+# subprocess: without this one, every test that sends a prompt would spend a model
+# call and wait for a provider. `scripts/test.sh` puts this program first by handing
+# it to the daemon as `PI_BINARY`, the same setting a person would use to point Nexo
+# at a Pi of their own.
+#
+# It speaks the RPC records the daemon reads — `get_state`, the catalogs, a prompt's
+# turn, model and level changes, the queue — and nothing else. A prompt that mentions
+# `sleep` keeps its turn open for a few seconds, which is what the queue tests need a
+# running turn for.
+
+field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\1/p"; }
+
+# What this session runs with. A session is a process here, so these live in the
+# shell: a new thread starts on the configured model, and `set_model` / `set_level`
+# are what the re-read `get_state` answers with.
+model_provider=fake
+model_id=fake-model
+model_name="Fake Model"
+level=low
+
+answer() {
+    # $1: the command, $2: extra fields of the answer object.
+    printf '{"id":"%s","type":"response","command":"%s","success":true%s}\n' "$id" "$1" "$2"
+}
+
+while IFS= read -r line; do
+    id=$(field "$line" id)
+    type=$(field "$line" type)
+    message=$(field "$line" message)
+
+    case "$type" in
+        get_state)
+            answer get_state ',"data":{"sessionId":"session-fake","sessionFile":"'"$state"'/session-fake.jsonl","sessionName":"","model":{"id":"'"$model_id"'","provider":"'"$model_provider"'","name":"'"$model_name"'"},"thinkingLevel":"'"$level"'"}'
+            ;;
+        get_available_models)
+            answer get_available_models ',"data":{"models":[{"id":"fake-model","provider":"fake","name":"Fake Model"},{"id":"other-model","provider":"fake","name":"Other Model"},{"id":"third-model","provider":"other","name":"Third Model"}]}'
+            ;;
+        set_thinking_level)
+            level=$(field "$line" level)
+            answer set_thinking_level ""
+            ;;
+        get_available_thinking_levels)
+            answer get_available_thinking_levels ',"data":{"levels":["off","low","high"]}'
+            ;;
+        set_model)
+            provider=$(field "$line" provider)
+            id=$(field "$line" modelId)
+            name=$id
+            case "$id" in
+                other-model) name="Other Model" ;;
+                third-model) name="Third Model" ;;
+                fake-model) name="Fake Model" ;;
+            esac
+            model_provider=$provider
+            model_id=$id
+            model_name=$name
+            answer set_model ',"data":{"model":{"id":"'"$id"'","provider":"'"$provider"'","name":"'"$name"'"}}'
+            ;;
+        new_session)
+            answer new_session ',"data":{"sessionId":"session-fake-2","sessionFile":"'"$PWD"'/session-fake-2.jsonl"}'
+            ;;
+        switch_session)
+            answer switch_session ',"data":{"sessionId":"session-fake","sessionFile":"'"$PWD"'/session-fake.jsonl"}'
+            ;;
+        prompt)
+            # The answer first, as Pi does: the daemon records the prompt it sent
+            # from this response, and a turn that ends before it arrives would leave
+            # the row queued.
+            answer prompt ',"data":{"disposition":"running"}'
+            printf '{"type":"queue_update","steering":[],"followUp":[]}\n'
+            printf '{"type":"agent_start"}\n'
+            printf '{"type":"message_end","message":{"role":"user","content":"%s"}}\n' "$message"
+            # A turn lasts long enough to see it running: the stop control, a steer
+            # into it, or a queue in front of it. `sleep` keeps it open far longer,
+            # which is what the queue tests ask for.
+            case "$message" in
+                *sleep*) sleep 8 ;;
+                *) sleep 1 ;;
+            esac
+            printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Scripted reply"}}\n'
+            printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Scripted reply"}]}}\n'
+            printf '{"type":"agent_settled"}\n'
+            ;;
+        steer)
+            printf '{"type":"message_end","message":{"role":"user","content":"%s"}}\n' "$message"
+            answer steer ',"data":{"disposition":"queued"}'
+            ;;
+        follow_up)
+            printf '{"type":"message_end","message":{"role":"user","content":"%s"}}\n' "$message"
+            answer follow_up ',"data":{"disposition":"queued"}'
+            ;;
+        clear_queue)
+            printf '{"type":"queue_update","steering":[],"followUp":[]}\n'
+            answer clear_queue ""
+            ;;
+        abort)
+            printf '{"type":"agent_settled"}\n'
+            answer abort ',"aborted":true'
+            ;;
+        get_messages)
+            answer get_messages ',"data":{"messages":[]}'
+            ;;
+        *)
+            answer "$type" ""
+            ;;
+    esac
+done

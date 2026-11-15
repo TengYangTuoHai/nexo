@@ -35,6 +35,7 @@ fn open() -> (DshSession, std::sync::mpsc::Receiver<nexo_core::bridge::Record>) 
         Path::new("/tmp"),
         None,
         DSH_WORKSPACE_WRITE.to_owned(),
+        None,
     )
     .expect("the harness host")
 }
@@ -93,6 +94,34 @@ fn a_turn_streams_and_settles() {
         }
     }
     panic!("the turn never settled");
+}
+
+/// A session created with a preset is composed from it, and says so.
+///
+/// The composition is the host's: `session/create` is told the preset, and the
+/// `agentPreset` projection is where the session's own record of it lives. Asking
+/// the transport is therefore a check of both — that the id travelled, and that the
+/// picker would show what the session runs.
+#[test]
+#[ignore = "needs an installed DeepSeek Harness with a working profile"]
+fn a_fresh_session_is_composed_from_the_preset_it_names() {
+    let (session, _records) = DshSession::start(
+        &config(),
+        1,
+        Path::new("/tmp"),
+        None,
+        DSH_WORKSPACE_WRITE.to_owned(),
+        Some("ptc"),
+    )
+    .expect("the session");
+    let answer = ask(&session, json!({ "type": "available_agent_presets" }));
+    assert_eq!(answer["success"], json!(true), "{answer}");
+    assert_eq!(answer["data"]["selected"], json!("ptc"), "{answer}");
+    let roster = answer["data"]["presets"].as_array().expect("preset rows");
+    assert!(
+        roster.iter().any(|row| row["id"] == json!("standard") && row["isDefault"] == json!(true)),
+        "{answer}"
+    );
 }
 
 /// A prompt's images reach the host as images.
@@ -372,6 +401,7 @@ fn a_stored_conversation_can_be_listed_and_resumed() {
         Path::new(first["cwd"].as_str().expect("a cwd")),
         Some(id),
         DSH_WORKSPACE_WRITE.to_owned(),
+        None,
     )
     .expect("the session");
     let state = ask(&session, json!({ "type": "get_state" }));
@@ -463,8 +493,42 @@ fn a_conversation_can_be_forked_into_another_session() {
         Path::new("/tmp"),
         Some(branch),
         DSH_WORKSPACE_WRITE.to_owned(),
+        None,
     )
     .expect("the branch");
     let state = ask(&branch_session, json!({ "type": "get_state" }));
     assert_eq!(state["data"]["sessionId"], json!(branch), "{state}");
+}
+
+/// The presets a session can be composed from, and the selection of one.
+///
+/// A preset is the session's whole composition (`standard`, `ptc`, `minimal`, …),
+/// not its permission mode: `ptc` runs tools through `run_code` programs. The host
+/// addresses an agent by the session id its replies carry, and a selection is only
+/// accepted before the first turn.
+#[test]
+#[ignore = "needs an installed DeepSeek Harness with a working profile"]
+fn a_session_lists_and_selects_an_agent_preset() {
+    let (session, _records) = open();
+    let host = nexo_core::dshweb::host::acquire(&config()).expect("the host");
+    let roster = host.rpc("agentPresets/list", json!({})).expect("a roster");
+    let presets = roster["presets"].as_array().expect("preset rows");
+    assert!(!presets.is_empty(), "the profile names no preset: {roster}");
+    assert!(
+        presets.iter().any(|row| row["isDefault"] == json!(true)),
+        "no preset composes a session that names none: {roster}"
+    );
+    let Some(ptc) = presets.iter().find(|row| row["id"] == json!("ptc")) else {
+        return;
+    };
+    assert_eq!(ptc["isDefault"], json!(false));
+    let state = ask(&session, json!({ "type": "get_state" }));
+    let session_id = state["data"]["sessionId"].as_str().expect("an id").to_owned();
+    let chosen = host
+        .rpc(
+            "agentPresets/select",
+            json!({ "agentId": session_id, "agentPreset": "ptc" }),
+        )
+        .expect("a selection");
+    assert_eq!(chosen, json!("ptc"));
 }

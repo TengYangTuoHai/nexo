@@ -33,6 +33,10 @@ pub mod bootstrap;
 pub mod codec;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bridge;
+// What an agent offers before a thread exists: the catalog a composer shows for a
+// window that has not sent its first prompt yet.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod catalog;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dshweb;
 #[cfg(not(target_arch = "wasm32"))]

@@ -181,6 +181,7 @@ impl Service {
                     shell.agent,
                     shell.work_mode.clone(),
                     Some(&forked),
+                    None,
                 )?;
                 Ok(json!({ "threadId": fork_id, "sourceThreadId": thread_id }))
             }
@@ -740,6 +741,7 @@ impl Service {
                 agent,
                 work_mode_for_agent(agent),
                 resume.as_deref(),
+                agent_preset_of(&request.payload),
             )?;
         }
 
@@ -1013,6 +1015,7 @@ impl Service {
             shell.agent,
             shell.work_mode.clone(),
             crate::resume_of(&shell).as_deref(),
+            agent_preset_of(&request.payload),
         )?;
 
         // The prompt that made the user want a separate checkout is sent last: a
@@ -1182,6 +1185,7 @@ impl Service {
             shell.agent,
             shell.work_mode.clone(),
             crate::resume_of(&shell).as_deref(),
+            None,
         )?;
 
         Ok(json!({
@@ -1306,9 +1310,23 @@ impl Service {
                 Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
             }
             Method::PiAvailableModels => {
-                let thread_id = thread_of(&request.payload)?;
-                let answer = self.ask_pi(&thread_id, json!({ "type": "get_available_models" }))?;
-                Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
+                /* A thread's catalog is its agent's own answer. A composer for a
+                 * thread that does not exist yet names an agent and a workspace
+                 * instead, and gets what that agent offers there — no thread, no
+                 * session, nothing left behind. Both shapes answer as `data` so a
+                 * picker reads one field either way. */
+                if let Some(thread_id) = request.payload.get("threadId").and_then(Value::as_str) {
+                    let answer =
+                        self.ask_pi(thread_id, json!({ "type": "get_available_models" }))?;
+                    return Ok(json!({ "threadId": thread_id, "data": answer.get("data") }));
+                }
+                let agent = agent_field(&request.payload)?;
+                let workspace = request
+                    .payload
+                    .get("workspace")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                Ok(json!({ "data": self.catalog_without_thread(agent, workspace.as_deref()) }))
             }
             Method::PiJobOutput => {
                 let thread_id = thread_of(&request.payload)?;
@@ -1331,6 +1349,36 @@ impl Service {
                         "data": { "credentials": Vec::<Value>::new(), "problem": problem },
                     })),
                 }
+            }
+            Method::PiAvailableAgentPresets => {
+                /* With a thread, the answer is its session's: what the host
+                 * recorded, and what it can build. Without one — a composer whose
+                 * thread does not exist yet — it is the host's own roster, asked
+                 * the same way a session asks when it opens. */
+                if let Some(thread_id) = request.payload.get("threadId").and_then(Value::as_str) {
+                    let answer = self.ask_pi(
+                        thread_id,
+                        json!({ "type": "available_agent_presets" }),
+                    )?;
+                    return Ok(json!({ "threadId": thread_id, "data": answer.get("data") }));
+                }
+                let config = self.harness_host()?;
+                let data = nexo_core::dshweb::presets(&config).unwrap_or_else(|problem| {
+                    json!({ "presets": Vec::<Value>::new(), "selected": Value::Null, "problem": problem })
+                });
+                Ok(json!({ "data": data }))
+            }
+            Method::PiSetAgentPreset => {
+                let thread_id = thread_of(&request.payload)?;
+                let preset = str_field(&request.payload, "preset")?;
+                let answer = self.ask_pi(
+                    &thread_id,
+                    json!({ "type": "set_agent_preset", "preset": preset }),
+                )?;
+                Ok(json!({
+                    "threadId": thread_id,
+                    "data": answer.get("data"),
+                }))
             }
             Method::PiAvailableSessions => {
                 /* Host-wide, so it asks the harness host this environment would
@@ -1617,6 +1665,42 @@ impl Service {
             .map_err(|error| error.to_string())?;
         nexo_core::dshweb::credentials(&config)
     }
+
+    /// What one agent offers without a thread: the models a composer shows before
+    /// its first prompt.
+    ///
+    /// A missing or unwell agent is not a failed read — the picker still has the
+    /// other agent's rows — so the answer carries the models it has and a
+    /// `problem` naming what it could not get, the same shape a host that cannot be
+    /// started already answers `pi.availableSessions` with. `workspace` is the
+    /// checkout the prompt would run in; Pi is asked there because that is where a
+    /// thread of it would start, and the daemon's own directory is the answer for a
+    /// draft that has no project yet.
+    fn catalog_without_thread(&self, agent: AgentKind, workspace: Option<&str>) -> Value {
+        let environment = self.environment();
+        let launch = match environment.resolve_agent(agent) {
+            Ok(launch) => launch,
+            Err(error) => return json!({ "models": Vec::<Value>::new(), "problem": error.to_string() }),
+        };
+        let cwd = workspace
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let outcome = match agent {
+            AgentKind::Pi => {
+                nexo_core::catalog::pi_models(&launch.program, &launch.path, &cwd)
+            }
+            AgentKind::Dsh => nexo_core::dshweb::models(&nexo_core::dshweb::host::HostConfig {
+                program: launch.program,
+                path: launch.path,
+            }),
+        };
+        match outcome {
+            Ok(models) => json!({ "models": models }),
+            Err(problem) => json!({ "models": Vec::<Value>::new(), "problem": problem }),
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ helpers ---- */
@@ -1680,6 +1764,21 @@ fn prompt_of(payload: &Value) -> Result<String, ServiceError> {
         ));
     }
     Ok(text)
+}
+
+/// The composition a request asks a fresh harness session to be built from.
+///
+/// It is only an instruction for the call that opens the session: once the host has
+/// composed one, its log carries the preset and later starts pass none. A word
+/// this build knows nothing about is the host's to refuse, not this function's to
+/// filter — the roster is the host's.
+fn agent_preset_of(payload: &Value) -> Option<String> {
+    payload
+        .get("agentPreset")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|preset| !preset.is_empty())
+        .map(str::to_owned)
 }
 
 /// Which agent a request asks a new thread to run.

@@ -26,6 +26,7 @@ fn spec(scratch: &Scratch, name: &str) -> RuntimeSpec {
         work_mode: PI_FULL_ACCESS.to_owned(),
         workspace,
         resume_session: None,
+        agent_preset: None,
     }
 }
 
@@ -83,6 +84,7 @@ fn a_workspace_that_is_gone_is_reported_before_anything_starts() {
         work_mode: PI_FULL_ACCESS.to_owned(),
         workspace: scratch.path().join("not-here"),
         resume_session: None,
+        agent_preset: None,
     };
 
     let error = runtimes.ensure(&thread).expect_err("no checkout");
@@ -169,6 +171,7 @@ fn a_restarted_runtime_resumes_the_session_it_had() {
         work_mode: PI_FULL_ACCESS.to_owned(),
         workspace: thread.workspace.clone(),
         resume_session: Some(session.clone()),
+        agent_preset: None,
     };
     let again = runtimes.ensure(&resumed).expect("restart");
     let second = match again {
@@ -218,6 +221,7 @@ fn a_process_that_dies_is_replaced_on_the_next_ask() {
         work_mode: PI_FULL_ACCESS.to_owned(),
         workspace: thread.workspace.clone(),
         resume_session: handle.session_file(),
+        agent_preset: None,
     };
     let again = runtimes.ensure(&resumed).expect("a new process");
     assert!(matches!(again, StartOutcome::Started { .. }));
@@ -390,6 +394,7 @@ fn a_runtime_starts_in_the_checkout_it_was_given() {
             work_mode: PI_FULL_ACCESS.to_owned(),
             workspace: workspace.clone(),
             resume_session: None,
+            agent_preset: None,
         })
         .expect("start");
     let handle = match outcome {
@@ -426,6 +431,7 @@ fn a_thread_that_moves_checkout_gets_a_process_in_the_new_one() {
         work_mode: PI_FULL_ACCESS.to_owned(),
         workspace: elsewhere.clone(),
         resume_session: first.session_file(),
+        agent_preset: None,
     };
     let second = match runtimes.ensure(&moved).expect("restart") {
         StartOutcome::Started { handle, .. } => handle,

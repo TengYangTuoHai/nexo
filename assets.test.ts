@@ -1,4 +1,5 @@
 import { expect, test } from "nsh/test";
+import dshMark from "./assets/dsh-mark.svg";
 import piMark from "./assets/pi-mark.svg";
 
 /** An asset's intrinsic size must be small enough to sit in a row.
@@ -9,7 +10,9 @@ import piMark from "./assets/pi-mark.svg";
  * scroll content: the thread list could be scrolled hundreds of points past its
  * last row, which carried the Working and Settled shelves off the bottom. The
  * asset now declares 64pt; a mark drawn at 13pt keeps this well under a row. */
-test("the Pi mark measures at a size a row can hold", () => {
-  expect(piMark.size.width).toBeLessThanOrEqual(96);
-  expect(piMark.size.height).toBeLessThanOrEqual(96);
+test("an agent's mark measures at a size a row can hold", () => {
+  for (const mark of [piMark, dshMark]) {
+    expect(mark.size.width).toBeLessThanOrEqual(96);
+    expect(mark.size.height).toBeLessThanOrEqual(96);
+  }
 });

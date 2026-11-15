@@ -1,66 +1,117 @@
 /**
- * Pi's model catalog, and the rules the model picker applies to it.
+ * The agents' model catalogs, and the rules the model picker applies to them.
  *
- * The catalog belongs to the Pi process, not to a thread: one `pi --mode rpc`
- * answers for the thread on screen, and its configured models are the same for
- * every thread. Which model a thread runs with is the other half, and lives on
- * the thread's shell (`src/threads.ts`), so switching threads cannot show another
- * thread's model. This module only mirrors what Pi reported and turns it into the
- * rows, the provider rail and the thinking levels the picker draws.
+ * A catalog belongs to an agent, not to a window: Pi keeps its configured models in
+ * its own process, DeepSeek Harness keeps its provider routes in its host. What a
+ * thread can run is therefore its agent's list, and which model a thread runs with
+ * is the other half — that lives on the thread's shell (`src/threads.ts`). This
+ * module mirrors what each agent reported and turns it into the rows, the source
+ * rail and the thinking levels the picker draws.
+ *
+ * Both agents can be known at once, because a composer whose thread does not exist
+ * yet offers either one: the picker then shows every agent's providers, and the row
+ * a person picks is what decides which agent the thread is created with. A thread
+ * that exists asks only its own agent.
  */
 
 import { signal } from "nsh";
+import type { AgentKind } from "./protocol";
 
-/** One model of Pi's catalog, as `get_available_models` reports it. Pi's `Model`
- * object carries costs and a context window too; the picker shows none of that. */
-export type PiModel = {
+/** One model of one agent's catalog. Pi's `get_available_models` reports these
+ * directly; the harness's `session/modelCatalog` flattens to the same three fields,
+ * and the daemon adds nothing else the picker would show. */
+export type CatalogModel = {
+  /** Which agent runs this model. A thread's agent is fixed, so this is the row
+   * that says which half of a draft's catalog a model came from. */
+  agent: AgentKind;
   provider: string;
   id: string;
   name: string;
 };
 
-const catalog = signal<PiModel[]>([]);
-/** The thinking levels the current model supports, in Pi's own order. */
+/** The empty catalog of each agent, so every reader sees the same shape. */
+const NONE: Record<AgentKind, CatalogModel[]> = { pi: [], dsh: [] };
+const catalogs = signal<Record<AgentKind, CatalogModel[]>>(NONE);
+/** Why an agent could not name its models — not installed, no profile, no
+ * credentials. A problem is the agent's own words, shown where the models would be. */
+const problems = signal<Record<AgentKind, string | null>>({ pi: null, dsh: null });
+/** The agents a catalog request is in flight for, so an empty list means loading,
+ * not none. */
+const fetching = signal<AgentKind[]>([]);
+/** The thinking levels the current model supports, in the agent's own order. */
 const levels = signal<string[]>([]);
-/** A catalog request is in flight, so an empty list means loading, not none. */
-const fetching = signal(false);
 
-export function availableModels(): PiModel[] {
-  return catalog();
+/** Every model the window knows, from every agent. */
+export function availableModels(): CatalogModel[] {
+  const known = catalogs();
+  return [...known.pi, ...known.dsh];
+}
+
+/** The models of one agent, or of every agent when `agent` is null — which is what
+ * a draft's picker asks, and a thread's picker asks with its own agent. */
+export function catalogModels(agent: AgentKind | null): CatalogModel[] {
+  if (agent === null) return availableModels();
+  return catalogs()[agent];
+}
+
+/** What an agent said when it could not name its models, if anything. */
+export function catalogProblem(agent: AgentKind): string | null {
+  return problems()[agent];
 }
 
 export function availableThinkingLevels(): string[] {
   return levels();
 }
 
+/** Whether any catalog request is still running, which is what makes an empty list
+ * read as "loading" rather than "nothing to show". */
 export function catalogFetching(): boolean {
-  return fetching();
+  return fetching().length > 0;
 }
 
-export function setCatalogFetching(active: boolean): void {
-  fetching.set(active);
+export function setCatalogFetching(agent: AgentKind, active: boolean): void {
+  const current = fetching();
+  const next = active ? [...current.filter((entry) => entry !== agent), agent] : current.filter((entry) => entry !== agent);
+  fetching.set(next.length === 0 ? [] : next);
 }
 
-/** Folds a `get_available_models` response, whose data is `{ models: [...] }`.
- * A model Pi cannot be pointed at again — no provider or id — is not a row the
- * picker could act on. */
-export function noteAvailableModels(raw: unknown): void {
-  fetching.set(false);
-  if (typeof raw !== "object" || raw === null) return;
+/** A model an agent cannot be pointed at again — no provider or id — is not a row
+ * the picker could act on. */
+function readModels(agent: AgentKind, raw: unknown): CatalogModel[] {
+  if (typeof raw !== "object" || raw === null) return [];
   const list = (raw as { models?: unknown }).models;
-  if (!Array.isArray(list)) return;
-  const next: PiModel[] = [];
+  if (!Array.isArray(list)) return [];
+  const next: CatalogModel[] = [];
   for (const entry of list) {
     if (typeof entry !== "object" || entry === null) continue;
     const model = entry as { id?: unknown; name?: unknown; provider?: unknown };
     if (typeof model.id !== "string" || typeof model.provider !== "string") continue;
     next.push({
+      agent,
       provider: model.provider,
       id: model.id,
       name: typeof model.name === "string" && model.name !== "" ? model.name : model.id,
     });
   }
-  catalog.set(next);
+  return next;
+}
+
+/** Reads the agent's own problem out of a catalog answer. The daemon answers with
+ * the models it has and why it has none, so a picker can say which agent is silent
+ * rather than showing an empty sheet. */
+function readProblem(raw: unknown): string | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const problem = (raw as { problem?: unknown }).problem;
+  return typeof problem === "string" && problem !== "" ? problem : null;
+}
+
+/** Folds one agent's `get_available_models`-shaped answer, replacing that agent's
+ * list. An answer is the whole truth for its agent, so its rows cannot be appended
+ * to an older list. */
+export function noteAvailableModels(agent: AgentKind, raw: unknown): void {
+  setCatalogFetching(agent, false);
+  catalogs.set({ ...catalogs(), [agent]: readModels(agent, raw) });
+  problems.set({ ...problems(), [agent]: readProblem(raw) });
 }
 
 /** Folds a `get_available_thinking_levels` response. */
@@ -72,22 +123,39 @@ export function noteThinkingLevels(raw: unknown): void {
 }
 
 /** Thinking levels follow the model, so a session that moved on has none known
- * until Pi answers again. */
+ * until the agent answers again. */
 export function clearThinkingLevels(): void {
   levels.set([]);
 }
 
-/** The providers the catalog holds, in the order its models first name them:
- * the picker's rail. */
-export function modelProviders(models: PiModel[]): string[] {
-  const seen: string[] = [];
-  for (const model of models) if (!seen.includes(model.provider)) seen.push(model.provider);
+/** One entry of the picker's rail: a provider of one agent. Two agents can name the
+ * same provider, so the pair is the entry's identity. */
+export type CatalogSource = { agent: AgentKind; provider: string };
+
+/** The sources the catalog holds, in the order its models first name them: the
+ * picker's rail. */
+export function catalogSources(models: CatalogModel[]): CatalogSource[] {
+  const seen: CatalogSource[] = [];
+  for (const model of models) {
+    if (!seen.some((entry) => entry.agent === model.agent && entry.provider === model.provider)) {
+      seen.push({ agent: model.agent, provider: model.provider });
+    }
+  }
   return seen;
 }
 
-/** T3 Code's search rule, kept simple: every token has to appear somewhere in
- * the model's own names, and an exact name match leads the list. */
-export function filterModels(models: PiModel[], query: string): PiModel[] {
+/** A rail entry's key, stable across renders. */
+export function sourceKey(source: CatalogSource): string {
+  return `${source.agent}:${source.provider}`;
+}
+
+export function sameSource(left: CatalogSource | null, right: CatalogModel | null): boolean {
+  return left !== null && right !== null && left.agent === right.agent && left.provider === right.provider;
+}
+
+/** T3 Code's search rule, kept simple: every token has to appear somewhere in the
+ * model's own names, and an exact name match leads the list. */
+export function filterModels(models: CatalogModel[], query: string): CatalogModel[] {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter((token) => token !== "");
   if (tokens.length === 0) return models;
   const matches = models.filter((model) => {
@@ -101,7 +169,8 @@ export function filterModels(models: PiModel[], query: string): PiModel[] {
   });
 }
 
-/** Pi's level ids as the picker labels them, in T3 Code's words. */
+/** Pi's level ids as the picker labels them, in T3 Code's words. A harness host
+ * names its own efforts, and those are shown as it named them. */
 export function thinkingLevelLabel(level: string): string {
   switch (level) {
     case "off":

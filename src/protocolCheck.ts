@@ -88,6 +88,8 @@ export const METHODS: readonly Method[] = [
   "pi.setThinkingLevel",
   "pi.availableThinkingLevels",
   "pi.availableWorkModes",
+  "pi.availableAgentPresets",
+  "pi.setAgentPreset",
   "pi.availableCommands",
   "pi.killJob",
   "pi.availableSessions",

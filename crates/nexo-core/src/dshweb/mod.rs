@@ -79,6 +79,7 @@ impl DshSession {
         cwd: &Path,
         resume: Option<&str>,
         work_mode: WorkMode,
+        agent_preset: Option<&str>,
     ) -> Result<(DshSession, Receiver<Record>), String> {
         let host = host::acquire(config)?;
         let (sink, records, epoch) = record_sink(generation);
@@ -110,7 +111,7 @@ impl DshSession {
                 session.state.lock().expect("session state").id = stored.to_owned();
                 (stored.to_owned(), true)
             }
-            None => (session.create()?, false),
+            None => (session.create(agent_preset)?, false),
         };
         // The host-wide frames this session cares about (`waterfall` decisions
         // and `projection` changes) name it, and the host routes them here.
@@ -126,11 +127,18 @@ impl DshSession {
         Ok((session, records))
     }
 
-    fn create(&self) -> Result<String, String> {
-        let answer = self.host.rpc(
-            "session/create",
-            json!({ "request": { "cwd": self.cwd.to_string_lossy() } }),
-        )?;
+    /// Opens a blank session, composed from `agent_preset` when one is named.
+    ///
+    /// The composition is the host's to mount: `standard` without a preset, and a
+    /// preset whose id it cannot resolve is a refusal rather than a fallback. A
+    /// resumed session keeps the composition its log records, which is why this is
+    /// only the way in for a fresh one.
+    fn create(&self, agent_preset: Option<&str>) -> Result<String, String> {
+        let mut request = json!({ "cwd": self.cwd.to_string_lossy() });
+        if let Some(preset) = agent_preset.filter(|id| !id.is_empty()) {
+            request["agentPreset"] = json!(preset);
+        }
+        let answer = self.host.rpc("session/create", json!({ "request": request }))?;
         let id = answer["sessionId"]
             .as_str()
             .ok_or_else(|| format!("{} opened no session", host::DISPLAY_NAME))?
@@ -236,6 +244,10 @@ impl DshSession {
         let values = &projections["values"];
         let catalog = self.host.rpc("session/modelCatalog", json!({}))?;
         let presets = self.host.rpc("permissionPresets/catalog", json!({}))?;
+        let agent_presets = self
+            .host
+            .rpc("agentPresets/list", json!({}))
+            .unwrap_or(Value::Null);
         let commands = self
             .host
             .rpc("commands/list", json!({ "agentId": session_id }))
@@ -243,6 +255,7 @@ impl DshSession {
         let mut state = self.state.lock().expect("session state");
         state.adopt_projections(values, &catalog);
         state.adopt_presets(&presets);
+        state.adopt_agent_presets(&agent_presets);
         state.adopt_commands(&commands);
         Ok(())
     }
@@ -331,6 +344,13 @@ impl DshSession {
                 "success": true,
                 "data": { "modes": self.state.lock().expect("session state").presets.clone() },
             })),
+            "available_agent_presets" => Ok(json!({
+                "success": true,
+                "data": self.state.lock().expect("session state").agent_preset_value(),
+            })),
+            "set_agent_preset" => self.set_agent_preset(
+                record.get("preset").and_then(Value::as_str).unwrap_or(""),
+            ),
             "set_work_mode" => self.set_work_mode(
                 record.get("mode").and_then(Value::as_str).unwrap_or(""),
             ),
@@ -542,6 +562,26 @@ impl DshSession {
         self.set_model(&provider, &model, Some(level))
     }
 
+    /// Composes this session from one of the host's preset ids.
+    ///
+    /// A selection is the host's to accept: it only applies to a session that has
+    /// not started its first turn, and the host says so itself rather than this
+    /// module keeping a second copy of the rule. What comes back is the id the host
+    /// resolved, which is what the picker then shows.
+    fn set_agent_preset(&self, preset: &str) -> Result<Value, String> {
+        if preset.is_empty() {
+            return Err("a preset has to be named".to_owned());
+        }
+        let session_id = self.state.lock().expect("session state").id.clone();
+        let chosen = self.host.rpc(
+            "agentPresets/select",
+            json!({ "agentId": session_id, "agentPreset": preset }),
+        )?;
+        let chosen = chosen.as_str().unwrap_or(preset).to_owned();
+        self.state.lock().expect("session state").agent_preset = Some(chosen.clone());
+        Ok(json!({ "success": true, "data": { "preset": chosen } }))
+    }
+
     /// Applies a work mode by the preset id the host's catalog lists.
     fn set_work_mode(&self, mode: &str) -> Result<Value, String> {
         let mode = mode.to_owned();
@@ -562,7 +602,10 @@ impl DshSession {
     }
 
     fn new_session(&self) -> Result<Value, String> {
-        let id = self.create()?;
+        /* A new conversation in the same thread keeps the composition the thread
+         * was made with; the host records it on the session it opens. */
+        let preset = self.state.lock().expect("session state").agent_preset.clone();
+        let id = self.create(preset.as_deref())?;
         self.rebind(&id)?;
         Ok(json!({ "success": true, "data": { "sessionId": id } }))
     }
@@ -902,6 +945,30 @@ fn preset_id(mode: &WorkMode) -> &str {
 /// host directly rather than any one thread's session. Blank sessions, subagents
 /// and fork children are the host's bookkeeping and are not worth resuming; a row
 /// whose working directory is not absolute cannot be resumed into anyway.
+/// The compositions this environment's harness host can build, without a thread.
+///
+/// The roster belongs to the host, so a composer that has no thread yet can offer
+/// it before anything exists: the same call a session makes when it opens.
+pub fn presets(config: &HostConfig) -> Result<Value, String> {
+    let host = host::acquire(config)?;
+    let roster = host.rpc("agentPresets/list", json!({}))?;
+    let mut session = translate::Session::default();
+    session.adopt_agent_presets(&roster);
+    Ok(session.agent_preset_value())
+}
+
+/// The routes this environment's harness host offers, without a thread.
+///
+/// The catalog belongs to the host, not to a session: `dsh web` answers it once for
+/// every session it serves, which is why a composer for a thread that does not
+/// exist yet can show the same models a harness thread's picker shows. Booting the
+/// host here is the call's own cost, and the pool keeps it for the next reader.
+pub fn models(config: &HostConfig) -> Result<Vec<Value>, String> {
+    let host = host::acquire(config)?;
+    let catalog = host.rpc("session/modelCatalog", json!({}))?;
+    Ok(translate::catalog_values(&catalog))
+}
+
 pub fn list_sessions(config: &HostConfig) -> Result<Vec<Value>, String> {
     let host = host::acquire(config)?;
     let listed = host.rpc("session/list", json!({ "_request": {} }))?;

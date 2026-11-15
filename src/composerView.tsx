@@ -109,7 +109,6 @@ import {
   noteThinkingLevels,
   setCatalogFetching,
   thinkingLevelLabel,
-  type PiModel,
 } from "./modelCatalog";
 import {
   forgetModel,
@@ -206,6 +205,7 @@ import nexoIcon from "../assets/nexo-icon.png";
 import folderGit2Icon from "../assets/icons/folder-git-2.svg";
 import folderGitIcon from "../assets/icons/folder-git.svg";
 import folderIcon from "../assets/icons/folder.svg";
+import squarePenIcon from "../assets/icons/square-pen.svg";
 import activityIcon from "../assets/icons/activity.svg";
 import arrowUpIcon from "../assets/icons/arrow-up.svg";
 import arrowLeftIcon from "../assets/icons/arrow-left.svg";
@@ -272,6 +272,9 @@ import {
   draftEnvMode,
   draftImageError,
   draftImages,
+  draftSessionId,
+  hostSessions,
+  openDraftSessions,
   expandedJob,
   historyIndex,
   isGitRepo,
@@ -644,14 +647,14 @@ export function Composer() {
               }}
               onPress={openModelPicker}
               onHoverChange={(hovered) => modelControlHover.set(hovered)}
-              label={currentShell()?.model?.name ?? t("model.choose")}
+              label={currentShell()?.model?.name ?? preferredModel()?.name ?? t("model.choose")}
               suffix={
                 <ModelEffort
                   level={currentShell()?.thinkingLevel ?? null}
                   bright={modelMenuOpen() || modelControlHover()}
                 />
               }
-              icon={<PiMark size={16} {...agentMark(currentShell()?.agent ?? "pi")} />}
+              icon={<PiMark size={16} {...agentMark(currentShell()?.agent ?? preferredAgent())} />}
               maxWidth={224}
             />
             {/* T3 Code shows this chip only while the thread's mode differs from
@@ -746,6 +749,7 @@ export function Composer() {
         style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: 8, paddingTop: 8, gap: 8 }}
       >
         <WorkspaceControl />
+        <SessionControl />
         <Text style={{ color: palette.secondaryLabel, fontSize: 12 }}>
           {projectDirectory().split(/[\\/]/).pop() || t("workspace.title")}
         </Text>
@@ -817,6 +821,45 @@ export function WorkspaceControl() {
   );
 }
 
+
+/** The conversation a harness draft starts on.
+ *
+ * Shown only for a draft whose agent is the harness, because only the harness keeps
+ * conversations on its host that a new thread can continue: Pi's session is the
+ * daemon's own row, and a Pi thread always begins one. The picker it opens lists the
+ * host's conversations; nothing is asked until it is pressed, so a person who starts
+ * fresh never pays for the host's answer. */
+export function SessionControl() {
+  const available = () => currentShell() === null && preferredAgent() === "dsh";
+  const chosen = () => hostSessions().find((session) => session.sessionId === draftSessionId()) ?? null;
+  const label = () => chosen()?.title ?? t("sessions.fresh");
+  return (
+    <If when={available()}>
+      <View
+        onPress={openDraftSessions}
+        accessibilityLabel={t("sessions.startOn")}
+        hoverStyle={{ backgroundColor: palette.accent }}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
+          paddingHorizontal: 6,
+          paddingVertical: 4,
+          borderRadius: 6,
+          flexShrink: 0,
+        }}
+      >
+        <Image
+          src={chosen() === null ? squarePenIcon : folderIcon}
+          style={{ width: 12, height: 12, tintColor: palette.mutedForeground, flexShrink: 0 }}
+        />
+        <Text style={{ color: palette.mutedForeground, fontSize: 12, maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", numberOfLines: 1 }}>
+          {label()}
+        </Text>
+      </View>
+    </If>
+  );
+}
 
 /** The workspace menu: T3 Code's `Workspace` group, plus where a checkout starts from. */
 export function WorkspaceMenu() {

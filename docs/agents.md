@@ -90,6 +90,27 @@ every thread ran with before the field existed.
 The picker draws the label and the description from the catalog — a profile that
 names its presets gets those names — and only the glyph is this side's.
 
+## Work mode and agent preset
+
+Two different things are called a mode, and they travel different roads.
+
+`ThreadShell.work_mode` (above) is what a thread may do without asking. A harness
+**agent preset** is what the session is composed of: which plugins, and so which
+tools, it has. `ptc`, for instance, mounts `@deepseek-ai/dsh-tool-executor-ptc`, and
+its tools are called from `run_code` programs instead of one call at a time.
+
+- `agentPresets/list` is the host's roster — `{id, isDefault, name?, description?,
+  broken?}`. It is host-wide, so a composer with no thread asks it the same way:
+  `pi.availableAgentPresets` without a `threadId`.
+- `agentPresets/select { agentId, agentPreset }` composes an agent, and only a
+  session that has not started its first turn accepts it. The daemon passes the
+  draft's pick to `session/create` instead (`threads.create` and
+  `workspace.createWorktree` carry `agentPreset`), which is the same thing at the
+  only moment it still applies.
+- The session's record of its composition is the `agentPreset` projection, and it is
+  what `pi.availableAgentPresets` answers with for a thread. A resumed conversation
+  keeps the one its log holds, so nothing here stores it twice.
+
 ## The queue
 
 The host holds every prompt it has not run yet and reports them in its `inbox`

@@ -58,4 +58,13 @@ trap 'exit 143' TERM
 mkdir -p shots
 
 printf 'test state: %s\n' "$STATE" >&2
+
+# The UI tests send prompts through a real daemon to a real agent process. Handing
+# the daemon the scripted Pi keeps that free and deterministic: a test never waits
+# on a provider, and never spends one. A caller with a Pi of its own sets
+# `PI_BINARY` and keeps it.
+if [[ -z "${PI_BINARY:-}" ]]; then
+  export PI_BINARY="$PWD/spike/fake-pi"
+fi
+
 NEXO_STATE_DIR="$STATE" NEXO_HELPER_PATH="$HELPER" nsh test "$@"

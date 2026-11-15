@@ -61,6 +61,7 @@ import type { SidebarThreadAction } from "./src/sidebarThreadMenu";
 import { SidebarThreadRename } from "./src/sidebarThreadRename";
 import { AddProjectDialog } from "./src/addProjectDialog";
 import { NewThreadDialog } from "./src/newThreadDialog";
+import { DraftSessionDialog } from "./src/draftSessionDialog";
 import { agentMark } from "./src/agents";
 import {
   clearCommands,
@@ -107,7 +108,6 @@ import {
   noteThinkingLevels,
   setCatalogFetching,
   thinkingLevelLabel,
-  type PiModel,
 } from "./src/modelCatalog";
 import {
   forgetModel,
@@ -370,11 +370,15 @@ import {
   loadHarnessCredentials,
   saveHarnessCredential,
   clearHarnessCredential,
+  recallPrompt,
   hostSessions,
   hostSessionsProblem,
-  loadHostSessions,
-  recallPrompt,
+  draftSessionId,
+  chooseDraftSession,
+  sessionPanel,
   startNewThread,
+  agentPresetChoice,
+  pickAgentPreset,
   stopRun,
   beginQueueEdit,
   cancelQueueEdit,
@@ -753,18 +757,23 @@ function DesktopShell() {
           onClose={closeSidebarPanel}
         />
       </If>
+      <If when={sessionPanel()}>
+        <DraftSessionDialog
+          sessions={hostSessions}
+          problem={hostSessionsProblem}
+          current={draftSessionId}
+          onChoose={chooseDraftSession}
+          onClose={() => sessionPanel.set(false)}
+        />
+      </If>
       <If when={sidebarPanel() === "new"}>
         <NewThreadDialog
           environments={() => environmentSessions().map((session) => ({ id: session.id, label: session.id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : session.label, ready: session.status === "live" }))}
           groups={() => projectGroups()}
           currentProjectId={() => currentShell()?.project ?? projectId()}
-          currentAgent={() => preferredAgent()}
-          sessions={() => hostSessions()}
-          sessionsProblem={() => hostSessionsProblem()}
           busy={() => projectActionBusy()}
           error={() => projectActionError()}
-          onAgent={(_agent, environmentId) => loadHostSessions(environmentId)}
-          onChoose={(id, agent, sessionId) => startNewThread(id, agent, sessionId)}
+          onChoose={(id) => startNewThread(id)}
           onClose={closeSidebarPanel}
         />
       </If>
@@ -791,10 +800,13 @@ function DesktopShell() {
       <If when={modelMenuOpen()}>
         <ModelPicker
           anchor={modelControlView()}
-          current={currentShell()?.model ?? null}
+          agent={currentShell()?.agent ?? null}
+          current={currentShell()?.model ?? preferredModel()}
           currentLevel={currentShell()?.thinkingLevel ?? null}
           onPickModel={pickModel}
           onPickLevel={pickThinkingLevel}
+          agentPreset={agentPresetChoice}
+          onPickAgentPreset={pickAgentPreset}
           workMode={threadWorkMode}
           workOptions={availableWorkModes()}
           onPickWorkMode={pickWorkMode}

@@ -1430,6 +1430,7 @@ fn a_restarted_daemon_keeps_minting_ids_that_do_not_collide() {
             shell.agent,
             shell.work_mode,
             shell.session_file.as_deref(),
+            None,
         )
         .expect("restart the runtime");
     reopened.thread_id = Some(thread_id.clone());

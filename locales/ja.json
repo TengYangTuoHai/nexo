@@ -121,19 +121,12 @@
     "choose": "モデルを選択",
     "search": "モデルを検索…",
     "current": "現在のモデル",
-    "thinking": "思考"
+    "thinking": "思考",
+    "levelsAfterFirstTurn": "最初のメッセージの後に選択できます"
   },
   "agents": {
-    "step": "エージェント · %{environment}",
-    "title": "新しいスレッドのエージェント",
-    "placeholder": "どのエージェントで動かす…",
-    "search": "スレッドを動かすエージェントを検索",
-    "empty": "選べるエージェントがありません。",
-    "lastUsed": "前回使用 ·",
     "piName": "Pi",
-    "piSubtitle": "Pi 自身の RPC セッション",
-    "dshName": "DeepSeek Harness",
-    "dshSubtitle": "自身の常駐ウェブホスト"
+    "dshName": "DeepSeek Harness"
   },
   "sessions": {
     "group": "会話",
@@ -142,7 +135,8 @@
     "search": "保存済みの会話を検索",
     "empty": "保存済みの会話はまだありません。",
     "fresh": "新規に始める",
-    "freshSubtitle": "このプロジェクトでの新しい会話"
+    "freshSubtitle": "このプロジェクトでの新しい会話",
+    "startOn": "開始する会話"
   },
   "permissions": {
     "title": "権限",
@@ -448,5 +442,13 @@
     "failedTitle": "Nexo を起動できませんでした",
     "failedMessage": "接続を再試行してください。それでも失敗する場合は、詳細をコピーして起動の問題を診断してください。",
     "unavailable": "Nexo サービスを起動できませんでした。"
+  },
+  "presets": {
+    "title": "作業モード",
+    "label": "モード",
+    "choose": "作業モードを選ぶ",
+    "current": "現在の作業モード",
+    "empty": "このホストは作業モードを公開していません",
+    "loading": "モードを読み込み中…"
   }
 }
