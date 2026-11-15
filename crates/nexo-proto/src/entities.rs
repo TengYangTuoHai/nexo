@@ -46,6 +46,148 @@ pub type SubscriptionId = String;
 pub type RunId = String;
 pub type StoreId = String;
 
+/// Which agent program runs one thread.
+///
+/// A thread owns its agent for life: the two speak different transports, keep
+/// different session identities, and resuming a conversation across them is not a
+/// thing either can do. The row therefore names the agent, the daemon starts that
+/// one, and a thread created before this field existed reads as [`AgentKind::Pi`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentKind {
+    /// Pi, over its RPC mode.
+    #[default]
+    Pi,
+    /// DeepSeek Harness, over its resident web host.
+    Dsh,
+}
+
+impl AgentKind {
+    /// The word the wire and the store use.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentKind::Pi => "pi",
+            AgentKind::Dsh => "dsh",
+        }
+    }
+
+    /// The agent a stored row names, `None` for a word this build does not know.
+    #[must_use]
+    pub fn from_stored(value: &str) -> Option<AgentKind> {
+        match value {
+            "pi" => Some(AgentKind::Pi),
+            "dsh" => Some(AgentKind::Dsh),
+            _ => None,
+        }
+    }
+}
+
+/// How much an agent may do without asking a person: an id the agent owns.
+///
+/// The choice is the thread's rather than the window's: what a conversation may run
+/// unattended is a decision about that conversation, and the agent that enforces it
+/// has to be told, not guessed at.
+///
+/// The ids belong to the agent. Pi asks nothing before a tool call and so enforces
+/// nothing; its three ids are T3 Code's words for a preference. DeepSeek Harness
+/// defines permission presets that bundle a sandbox mode with an approval policy,
+/// and it owns the list — `read-only`, `workspace-write`, `danger-full-access` —
+/// which is why this is an open id rather than a closed enum: a host may name
+/// presets this build has never seen. [`WorkModeOption`] is the catalog that says
+/// which ids exist right now.
+pub type WorkMode = String;
+
+/// T3 Code's "allow anything without asking", which is what a Pi thread ran with
+/// before the field existed.
+pub const PI_FULL_ACCESS: &str = "fullAccess";
+/// The host preset a harness thread starts on: the workspace is writable, and
+/// anything outside it asks.
+pub const DSH_WORKSPACE_WRITE: &str = "workspace-write";
+
+/// What a freshly created thread of this agent runs with: T3 Code's default for an
+/// agent that cannot ask, and the host's own default preset for one that can.
+#[must_use]
+pub fn work_mode_for_agent(agent: AgentKind) -> WorkMode {
+    match agent {
+        AgentKind::Pi => PI_FULL_ACCESS.to_owned(),
+        AgentKind::Dsh => DSH_WORKSPACE_WRITE.to_owned(),
+    }
+}
+
+/// One selectable work mode, as the agent that defines it describes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkModeOption {
+    /// The id `threads.setWorkMode` takes.
+    pub id: String,
+    /// The label a person reads.
+    pub name: String,
+    /// One sentence on what it means, when the agent says.
+    pub description: Option<String>,
+}
+
+impl WorkModeOption {
+    /// The presets a stock harness configures, for a thread whose host is not
+    /// running.
+    ///
+    /// A live host answers with its own catalog and that answer wins — this list is
+    /// only what a thread can be given *before* its process exists, and refusing
+    /// every id in that window would make a reclaimed thread's mode impossible to
+    /// set. The names are the harness's shipped defaults; a profile that configures
+    /// its own presets is described by its own host, not here.
+    #[must_use]
+    pub fn dsh_catalog() -> Vec<WorkModeOption> {
+        vec![
+            // The names are the ids, because that is what the host itself
+            // reports: a profile may give a preset a display name, and until one
+            // does, the chip must not read differently before and after the host
+            // comes up.
+            WorkModeOption {
+                id: "read-only".to_owned(),
+                name: "read-only".to_owned(),
+                description: Some("Read, and run nothing that writes.".to_owned()),
+            },
+            WorkModeOption {
+                id: DSH_WORKSPACE_WRITE.to_owned(),
+                name: DSH_WORKSPACE_WRITE.to_owned(),
+                description: Some("Write inside the workspace; anything else asks.".to_owned()),
+            },
+            WorkModeOption {
+                id: "danger-full-access".to_owned(),
+                name: "danger-full-access".to_owned(),
+                description: Some("Write anywhere without asking.".to_owned()),
+            },
+        ]
+    }
+
+    /// The modes a Pi thread offers: T3 Code's three, none of which Pi enforces.
+    ///
+    /// They live here rather than in the UI because the daemon is what validates a
+    /// choice: a window that offered a mode this daemon refuses would be offering a
+    /// button that cannot work.
+    #[must_use]
+    pub fn pi_catalog() -> Vec<WorkModeOption> {
+        vec![
+            WorkModeOption {
+                id: "supervised".to_owned(),
+                name: "Supervised".to_owned(),
+                description: Some("Ask before commands and file changes.".to_owned()),
+            },
+            WorkModeOption {
+                id: "autoAcceptEdits".to_owned(),
+                name: "Auto-accept edits".to_owned(),
+                description: Some("Auto-approve edits, ask before other actions.".to_owned()),
+            },
+            WorkModeOption {
+                id: PI_FULL_ACCESS.to_owned(),
+                name: "Full access".to_owned(),
+                description: Some("Allow commands and edits without prompts.".to_owned()),
+            },
+        ]
+    }
+}
+
 /// A checkout the user works in.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +280,15 @@ pub struct ThreadShell {
     pub id: ThreadId,
     pub project_id: ProjectId,
     pub title: String,
+    /// Which agent runs this thread. Defaulted on the wire so a client written
+    /// before the field existed still parses a row, and so an older daemon's row
+    /// reads as Pi — the only agent that build could have started.
+    #[serde(default)]
+    pub agent: AgentKind,
+    /// What this thread may do without asking. The daemon is the one that answers
+    /// the agent's questions, so the value lives here rather than in a window.
+    #[serde(default)]
+    pub work_mode: WorkMode,
     pub branch: Option<String>,
     /// The managed worktree this thread runs in; `null` for the project's own checkout.
     pub worktree_path: Option<String>,
@@ -203,6 +354,7 @@ impl ThreadShell {
         self.archived_at_ms.is_some()
     }
 
+
     /// Whether someone has deleted this thread. A deleted row answers no question
     /// a person can act on, so every layer that offers an action asks this first.
     #[must_use]
@@ -228,6 +380,140 @@ pub struct Run {
     /// Set when the run ended because the runtime went away rather than because
     /// the agent finished, and the daemon could not tell which.
     pub outcome_unknown: bool,
+}
+
+/// One background job a thread's agent started, and what became of it.
+///
+/// A job is not a tool call: the call returns while the process keeps going, and
+/// the agent reports the job separately, by id, for as long as the host remembers
+/// it. That is why it is its own row — killing it, and reading its output, are
+/// addressed to that id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Job {
+    pub id: String,
+    pub thread_id: ThreadId,
+    /// The producer's one-line label: what the job is.
+    pub label: String,
+    /// The producer's kind (`bash`, …), as an open string: a host may register
+    /// kinds this build has never seen.
+    pub kind: String,
+    pub status: JobStatus,
+    /// The producer's live progress line while it runs, its terminal reason after.
+    pub detail: Option<String>,
+    /// The tail of what the job printed: the last few hundred characters, so a
+    /// person can see what it is doing without the whole log crossing the wire.
+    pub output: Option<String>,
+    #[ts(type = "number")]
+    pub started_at_ms: i64,
+    #[ts(type = "number | null")]
+    pub completed_at_ms: Option<i64>,
+    pub through_seq: Seq,
+}
+
+/// How far a background job has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum JobStatus {
+    Running,
+    Stopping,
+    Completed,
+    Killed,
+    Failed,
+}
+
+impl JobStatus {
+    /// The word the wire uses.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JobStatus::Running => "running",
+            JobStatus::Stopping => "stopping",
+            JobStatus::Completed => "completed",
+            JobStatus::Killed => "killed",
+            JobStatus::Failed => "failed",
+        }
+    }
+
+    /// A word a host used, `None` for one this build does not know.
+    #[must_use]
+    pub fn from_stored(value: &str) -> Option<JobStatus> {
+        match value {
+            "running" => Some(JobStatus::Running),
+            "stopping" => Some(JobStatus::Stopping),
+            "completed" => Some(JobStatus::Completed),
+            "killed" => Some(JobStatus::Killed),
+            "failed" => Some(JobStatus::Failed),
+            _ => None,
+        }
+    }
+
+    /// Whether the job is still doing something.
+    #[must_use]
+    pub fn is_open(self) -> bool {
+        matches!(self, JobStatus::Running | JobStatus::Stopping)
+    }
+}
+
+/// What a thread's agent has spent, and how full its context is.
+///
+/// Two different questions in one row, because they arrive together and are read
+/// together: the cumulative buckets are what the provider billed, and the context
+/// figures are how much of the window the next request would fill. Every field is
+/// optional — an agent that reports one and not the other is still worth showing —
+/// and a thread that has not run a turn yet has an empty row rather than a zeroed
+/// one, because "nothing spent" and "not reported" are different claims.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub thread_id: ThreadId,
+    /// What the next request's prompt would cost, when the agent reported it.
+    #[ts(type = "number | null")]
+    pub context_used: Option<u64>,
+    /// The route's window, when the agent advertised one.
+    #[ts(type = "number | null")]
+    pub context_size: Option<u64>,
+    /// Uncached input tokens, cumulative for the session.
+    #[ts(type = "number | null")]
+    pub input_tokens: Option<u64>,
+    #[ts(type = "number | null")]
+    pub output_tokens: Option<u64>,
+    #[ts(type = "number | null")]
+    pub cache_read_tokens: Option<u64>,
+    #[ts(type = "number | null")]
+    pub cache_write_tokens: Option<u64>,
+    /// The highest event sequence this row reflects.
+    pub through_seq: Seq,
+}
+
+impl Default for Usage {
+    /// An empty row for a thread nothing has been reported for. The sequence is
+    /// zero because nothing has been written under it.
+    fn default() -> Self {
+        Usage {
+            thread_id: String::new(),
+            context_used: None,
+            context_size: None,
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            through_seq: Seq::ZERO,
+        }
+    }
+}
+
+impl Usage {
+    /// Whether the agent has said nothing at all about this thread yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.context_used.is_none()
+            && self.context_size.is_none()
+            && self.input_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.cache_read_tokens.is_none()
+            && self.cache_write_tokens.is_none()
+    }
 }
 
 /// The transcript preview a shell carries.

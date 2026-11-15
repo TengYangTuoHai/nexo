@@ -7,8 +7,8 @@
 
 use crate::error::StoreError;
 use nexo_proto::entities::{
-    Call, LatestMessage, Message, Model, Project, Queue, QueuedPrompt, Run, RunStatus, Runtime,
-    ThreadShell, WorktreeSetup,
+    AgentKind, Call, Job, JobStatus, LatestMessage, Message, Model, Project, Queue, QueuedPrompt,
+    Run, RunStatus, Runtime, ThreadShell, Usage, WorktreeSetup,
 };
 use nexo_proto::seq::Seq;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -20,7 +20,7 @@ pub const THREAD_COLUMNS: &str = "id, project_id, title, branch, worktree_path, 
      session_id, model_provider, model_id, model_name, thinking_level, status, run_id, \
      latest_message_id, latest_message_role, latest_message_text, latest_message_at_ms, \
      message_count, created_at_ms, updated_at_ms, settled_at_ms, unsettled_at_ms, pinned_at_ms, \
-     archived_at_ms, deleted_at_ms, through_seq";
+     archived_at_ms, deleted_at_ms, through_seq, agent, work_mode";
 pub const MESSAGE_COLUMNS: &str = "id, thread_id, run_id, role, content_json, thinking_json, \
      at_ms, intent, stop_reason, streaming, through_seq";
 pub const CALL_COLUMNS: &str = "id, thread_id, message_id, name, arguments_json, state, output, \
@@ -29,6 +29,10 @@ pub const RUNTIME_COLUMNS: &str =
     "id, thread_id, state, epoch, started_at_ms, last_error, dialog_json, through_seq";
 pub const RUN_COLUMNS: &str = "id, thread_id, status, requested_at_ms, started_at_ms, \
      completed_at_ms, outcome_unknown";
+pub const JOB_COLUMNS: &str = "id, thread_id, label, kind, status, detail, output, \
+     started_at_ms, completed_at_ms, through_seq";
+pub const USAGE_COLUMNS: &str = "thread_id, context_used, context_size, input_tokens, \
+     output_tokens, cache_read_tokens, cache_write_tokens, through_seq";
 pub const SETUP_COLUMNS: &str = "thread_id, sequence, phase, started_at_ms, ended_at_ms, branch, \
      base_ref, worktree_path, stages_json, error, through_seq";
 
@@ -182,8 +186,8 @@ pub fn write_thread(connection: &Connection, thread: &ThreadShell) -> Result<(),
              model_provider, model_id, model_name, thinking_level, status, run_id, \
              latest_message_id, latest_message_role, latest_message_text, latest_message_at_ms, \
              message_count, created_at_ms, updated_at_ms, settled_at_ms, unsettled_at_ms, \
-             pinned_at_ms, archived_at_ms, deleted_at_ms, through_seq) \
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26) \
+             pinned_at_ms, archived_at_ms, deleted_at_ms, through_seq, agent, work_mode) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28) \
          ON CONFLICT(id) DO UPDATE SET \
              project_id=excluded.project_id, title=excluded.title, branch=excluded.branch, \
              worktree_path=excluded.worktree_path, session_file=excluded.session_file, \
@@ -196,7 +200,8 @@ pub fn write_thread(connection: &Connection, thread: &ThreadShell) -> Result<(),
              updated_at_ms=excluded.updated_at_ms, settled_at_ms=excluded.settled_at_ms, \
              unsettled_at_ms=excluded.unsettled_at_ms, pinned_at_ms=excluded.pinned_at_ms, \
              archived_at_ms=excluded.archived_at_ms, deleted_at_ms=excluded.deleted_at_ms, \
-             through_seq=excluded.through_seq",
+             through_seq=excluded.through_seq, agent=excluded.agent, \
+             work_mode=excluded.work_mode",
         params![
             thread.id,
             thread.project_id,
@@ -228,6 +233,8 @@ pub fn write_thread(connection: &Connection, thread: &ThreadShell) -> Result<(),
             thread.archived_at_ms,
             thread.deleted_at_ms,
             seq_to_i64(thread.through_seq),
+            thread.agent.as_str(),
+            thread.work_mode.as_str(),
         ],
     )?;
     Ok(())
@@ -279,6 +286,99 @@ pub fn read_thread(row: &Row, connection: &Connection) -> Result<ThreadShell, St
         archived_at_ms: row.get(23)?,
         deleted_at_ms: row.get(24)?,
         through_seq: seq_from_row(row, 25)?,
+        // A word this build does not know is a row a newer daemon wrote; reading
+        // it as Pi would start the wrong agent on a thread, so it is refused.
+        agent: AgentKind::from_stored(&row.get::<_, String>(26)?).ok_or_else(|| {
+            StoreError::Corrupt("a thread names an agent this build does not know".to_owned())
+        })?,
+        // The work mode's ids belong to the agent, so any word is a mode: the
+        // catalog that says which are real is the agent's, not the store's.
+        work_mode: row.get::<_, String>(27)?,
+    })
+}
+
+/* --------------------------------------------------------------------- jobs ---- */
+
+pub fn write_job(connection: &Connection, job: &Job) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO jobs(id, thread_id, label, kind, status, detail, output, started_at_ms, \
+             completed_at_ms, through_seq) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) \
+         ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, label=excluded.label, \
+             kind=excluded.kind, status=excluded.status, detail=excluded.detail, \
+             output=excluded.output, started_at_ms=excluded.started_at_ms, \
+             completed_at_ms=excluded.completed_at_ms, through_seq=excluded.through_seq",
+        params![
+            job.id,
+            job.thread_id,
+            job.label,
+            job.kind,
+            tag(&job.status)?,
+            job.detail,
+            job.output,
+            job.started_at_ms,
+            job.completed_at_ms,
+            seq_to_i64(job.through_seq),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn read_job(row: &Row) -> Result<Job, StoreError> {
+    Ok(Job {
+        id: row.get(0)?,
+        thread_id: row.get(1)?,
+        label: row.get(2)?,
+        kind: row.get(3)?,
+        status: JobStatus::from_stored(&row.get::<_, String>(4)?).ok_or_else(|| {
+            StoreError::Corrupt("a job names a status this build does not know".to_owned())
+        })?,
+        detail: row.get(5)?,
+        output: row.get(6)?,
+        started_at_ms: row.get(7)?,
+        completed_at_ms: row.get(8)?,
+        through_seq: seq_from_row(row, 9)?,
+    })
+}
+
+/* -------------------------------------------------------------------- usage ---- */
+
+pub fn write_usage(connection: &Connection, usage: &Usage) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO usages(thread_id, context_used, context_size, input_tokens, output_tokens, \
+             cache_read_tokens, cache_write_tokens, through_seq) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8) \
+         ON CONFLICT(thread_id) DO UPDATE SET context_used=excluded.context_used, \
+             context_size=excluded.context_size, input_tokens=excluded.input_tokens, \
+             output_tokens=excluded.output_tokens, cache_read_tokens=excluded.cache_read_tokens, \
+             cache_write_tokens=excluded.cache_write_tokens, through_seq=excluded.through_seq",
+        params![
+            usage.thread_id,
+            usage.context_used.map(|value| value as i64),
+            usage.context_size.map(|value| value as i64),
+            usage.input_tokens.map(|value| value as i64),
+            usage.output_tokens.map(|value| value as i64),
+            usage.cache_read_tokens.map(|value| value as i64),
+            usage.cache_write_tokens.map(|value| value as i64),
+            seq_to_i64(usage.through_seq),
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn read_usage(row: &Row) -> Result<Usage, StoreError> {
+    let count = |index: usize| -> Result<Option<u64>, StoreError> {
+        let value: Option<i64> = row.get(index)?;
+        Ok(value.and_then(|value| u64::try_from(value).ok()))
+    };
+    Ok(Usage {
+        thread_id: row.get(0)?,
+        context_used: count(1)?,
+        context_size: count(2)?,
+        input_tokens: count(3)?,
+        output_tokens: count(4)?,
+        cache_read_tokens: count(5)?,
+        cache_write_tokens: count(6)?,
+        through_seq: seq_from_row(row, 7)?,
     })
 }
 

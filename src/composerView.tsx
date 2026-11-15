@@ -1,19 +1,18 @@
 /**
  * The composer: the draft, its images, the queue and the controls under it.
- *
- * A phone and a desktop send the same prompt through the same model, so the
- * component is shared and the shells only place it.
  */
 
-import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
+import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
 import { DaemonCommands, DaemonFailure } from "./daemonCommands";
+import type { HarnessCredential } from "./daemonCommands";
 import { DEFAULT_PROJECT_ID } from "./protocol";
-import type { Project, PromptImage } from "./protocol";
+import type { AgentKind, Project, PromptImage } from "./protocol";
+
 import { startupProblem } from "./startupProblem";
 import type { StartupProblem } from "./startupProblem";
 import {
@@ -41,6 +40,8 @@ import {
   lastActivityMs,
   projectedQueue,
   projectedQueueRevision,
+  projectedJobs,
+  projectedUsage,
   projectedMessages,
   projectedSetup,
   projectedShell,
@@ -64,16 +65,30 @@ import type { SidebarThreadAction } from "./sidebarThreadMenu";
 import { SidebarThreadRename } from "./sidebarThreadRename";
 import { AddProjectDialog } from "./addProjectDialog";
 import { NewThreadDialog } from "./newThreadDialog";
+import { agentMark } from "./agents";
+import {
+  clearCommands,
+  commandQuery,
+  completedDraft,
+  availableCommands,
+  filterCommands,
+  noteCommands,
+} from "./composerCommands";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
-import { restoreThemeAppearance, t, withAlpha } from "./theme";
+import { setLocale, t } from "nsh/i18n";
+import { restoreThemeAppearance, palette, withAlpha } from "./theme";
+import { appLanguage, restoreAppLanguage } from "./i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./modelPicker";
 import {
   PermissionsPopover,
+  availableWorkModes,
   closePermissionsMenu,
   defaultPermissionMode,
-  permissionMode,
-  permissionOption,
+  modeLabel,
+  noteWorkModes,
   permissionsMenu,
+  workModeOption,
+  type PermissionMode,
 } from "./permissions";
 import { MarkdownBody, promptHasList } from "./markdownView";
 import {
@@ -99,13 +114,15 @@ import {
 import {
   forgetModel,
   forgetThinkingLevel,
+  preferredAgent,
   preferredModel,
   preferredThinkingLevel,
   readStoredPreference,
+  rememberAgent,
   rememberModel,
   rememberThinkingLevel,
 } from "./sessionPreference";
-import { activeThreadId, setActiveThread, sidebarRunStatus } from "./threads";
+import { activeThreadId, hasRunInFlight, setActiveThread, sidebarRunStatus } from "./threads";
 import {
   dismissThreadNotification,
   quietThreadNotification,
@@ -161,6 +178,8 @@ import type {
 } from "./timeline";
 import {
   editQueued,
+  followUpRows,
+  pendingSteerRows,
   promoteQueued,
   QUEUE_VISIBLE_ROWS,
   requeueAfterEdit,
@@ -239,7 +258,8 @@ import {
   allShells,
   alternateModifier,
   answerDialog,
-  busy,
+  backgroundJobs,
+  composerCommandsHidden,
   connection,
   currentShell,
   dialogAnswer,
@@ -250,8 +270,13 @@ import {
   draftEnvMode,
   draftImageError,
   draftImages,
+  expandedJob,
   historyIndex,
   isGitRepo,
+  jobLogBusy,
+  jobLogs,
+  killBackgroundJob,
+  lastLine,
   modelControlHover,
   modelMenuOpen,
   now,
@@ -263,15 +288,36 @@ import {
   projectDirectory,
   removeActiveWorktree,
   removeDraftImage,
-  setModelControl,
-  setPermissionControl,
+  runInFlight,
   setup,
+  showsWorkMode,
+  slashRows,
   startFromOrigin,
   stopRun,
+  threadWorkMode,
+  toggleJobLog,
   usePreviousWorktree,
   workspaceMenuOpen,
+  setModelControl,
+  setPermissionControl,
 } from "./appModel";
 import { MenuRow, PiMark, WorkingSpinner } from "./ui";
+
+/** So a card whose snapshot has already been cleared still renders empty rows
+ * rather than reading through a null. */
+const EMPTY_SETUP: SetupSnapshot = {
+  threadId: "",
+  phase: "done",
+  startedAtMs: 0,
+  endedAtMs: 0,
+  branch: null,
+  baseRef: null,
+  worktreePath: null,
+  stages: [],
+  error: null,
+  sequence: 0,
+};
+
 /** One image the draft holds: its preview, and the button that takes it out. T3
  * Code's attachment chip, at the 56pt a thumbnail needs to be worth looking at. */
 export function DraftImage(props: { image: () => ComposerImage }) {
@@ -285,11 +331,11 @@ export function DraftImage(props: { image: () => ComposerImage }) {
     >
       <Image
         src={props.image().preview}
-        style={{ width: 56, height: 56, borderRadius: 10, backgroundColor: t.muted }}
+        style={{ width: 56, height: 56, borderRadius: 10, backgroundColor: palette.muted }}
       />
       <View
         testID={`draft-image-remove-${props.image().id}`}
-        accessibilityLabel="Remove image"
+        accessibilityLabel={t("transcript.removeImage")}
         onPress={() => removeDraftImage(props.image().id)}
         /* A chip over an image keeps a dark fill in both appearances: it sits on
          * the picture, not on a themed surface. */
@@ -318,7 +364,7 @@ export function DraftImage(props: { image: () => ComposerImage }) {
 
 export function Composer() {
   const ready = () => connection() === "ready";
-  const running = () => busy();
+  const running = () => runInFlight();
   const hasDraft = () => draft().trim() !== "";
   /* What the draft says about itself: a paste it refused, or a prompt over Pi's
    * limit. One line, because either one is the reason a send would be lost. */
@@ -337,6 +383,180 @@ export function Composer() {
       <If when={setupCardVisible()}>
         <WorktreeSetupCard />
       </If>
+      {/* Background work: what the agent started that outlives the call which
+       * started it, with the one action a person can take on it. */}
+      <If when={backgroundJobs().length > 0}>
+        <View
+          testID="background-jobs"
+          class="w-full flex-col"
+          style={{ width: "100%", flexDirection: "column", gap: 6, paddingBottom: 8 }}
+        >
+          <Each of={backgroundJobs()} key={(job) => job.id}>
+            {(job) => (
+              <View
+                testID={`background-job-${job().id}`}
+                class="w-full flex-col"
+                style={{
+                  width: "100%",
+                  flexDirection: "column",
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: withAlpha(palette.border, 0.7),
+                  backgroundColor: withAlpha(palette.muted, 0.45),
+                  overflow: "hidden",
+                }}
+              >
+                <View
+                  class="w-full flex-row items-center"
+                  style={{
+                    width: "100%",
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 10,
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                  }}
+                >
+                  <WorkingSpinner
+                    testID={`background-job-spinner-${job().id}`}
+                    size={10}
+                    tint={job().status === "running" ? palette.update : palette.mutedForeground}
+                  />
+                  <Text
+                    style={{
+                      color: palette.foreground,
+                      fontSize: 12,
+                      flexShrink: 1,
+                      minWidth: 0,
+                      numberOfLines: 1,
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {job().label}
+                  </Text>
+                  {/* The line opens the log: a job is a status line until someone
+                   * wants to read what it printed. */}
+                  <View
+                    testID={`background-job-toggle-${job().id}`}
+                    onPress={() => toggleJobLog(job().id)}
+                    hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.05) }}
+                    style={{ flex: 1, minWidth: 0, borderRadius: 6, paddingHorizontal: 4, paddingVertical: 2 }}
+                  >
+                    <Text
+                      testID={`background-job-line-${job().id}`}
+                      style={{ color: palette.mutedForeground, fontSize: 11, minWidth: 0, numberOfLines: 1 }}
+                    >
+                      {`${job().status}${job().detail === null ? "" : ` · ${job().detail}`}${lastLine(job().output)}`}
+                    </Text>
+                  </View>
+                  <If when={job().status === "running" || job().status === "stopping"}>
+                    <View
+                      testID={`background-job-kill-${job().id}`}
+                      accessibilityLabel={`Stop ${job().label}`}
+                      onPress={() => killBackgroundJob(job().id)}
+                      hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.08) }}
+                      style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}
+                    >
+                      <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>Stop</Text>
+                    </View>
+                  </If>
+                </View>
+                <If when={expandedJob() === job().id}>
+                  <View
+                    testID={`background-job-log-${job().id}`}
+                    style={{
+                      borderTopWidth: 1,
+                      borderTopColor: withAlpha(palette.border, 0.5),
+                      backgroundColor: withAlpha(palette.background, 0.6),
+                    }}
+                  >
+                    <Scroll style={{ maxHeight: 200, paddingHorizontal: 10, paddingVertical: 8 }}>
+                      <Text
+                        style={{
+                          color: palette.foreground,
+                          fontSize: 11,
+                          lineHeight: 16,
+                          fontFamily: "monospace",
+                        }}
+                      >
+                        {(jobLogs()[job().id] ?? (jobLogBusy() ? "Reading…" : "")).trim() ||
+                          (job().output ?? "").trim() ||
+                          "This job has printed nothing yet."}
+                      </Text>
+                    </Scroll>
+                  </View>
+                </If>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
+
+      {/* The `/` list sits on the composer's own card, where T3 Code puts its
+       * command menu: the rows the agent advertises, filtered by the word being
+       * typed. A pick completes the line rather than sending it. */}
+      <If
+        when={
+          !composerCommandsHidden() &&
+          activeThreadId() !== null &&
+          slashRows() !== null &&
+          (slashRows()?.length ?? 0) > 0
+        }
+      >
+        <View
+          testID="composer-commands"
+          class="flex-col overflow-hidden"
+          style={{
+            marginBottom: 8,
+            borderRadius: 12,
+            borderWidth: 1,
+            borderColor: palette.border,
+            backgroundColor: palette.popover,
+            overflow: "hidden",
+          }}
+        >
+          <Scroll style={{ maxHeight: 220 }}>
+            <Each of={slashRows() ?? []} key={(command) => command.name}>
+              {(command) => (
+                <View
+                  testID={`composer-command-${command().name}`}
+                  accessibilityLabel={`/${command().name}`}
+                  onPress={() => {
+                    draft.set(completedDraft(command().name));
+                    historyIndex.set(null);
+                  }}
+                  hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.06) }}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "baseline",
+                    gap: 10,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                  }}
+                >
+                  <Text style={{ color: palette.foreground, fontSize: 13, fontFamily: "monospace" }}>
+                    {`/${command().name}`}
+                  </Text>
+                  <If when={command().description !== ""}>
+                    <Text
+                      style={{
+                        color: palette.mutedForeground,
+                        fontSize: 12,
+                        flex: 1,
+                        minWidth: 0,
+                        numberOfLines: 1,
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {command().description}
+                    </Text>
+                  </If>
+                </View>
+              )}
+            </Each>
+          </Scroll>
+        </View>
+      </If>
       <View
         testID="composer-card"
         class="w-full flex-col overflow-hidden"
@@ -344,12 +564,12 @@ export function Composer() {
           width: "100%",
           borderRadius: 16,
           borderWidth: 1,
-          borderColor: t.border,
-          backgroundColor: t.card,
+          borderColor: palette.border,
+          backgroundColor: palette.card,
           backdropFilter: "blur(16px) saturate(1.08)",
           boxShadow: [
-            { x: 0, y: 14, blur: 32, spread: -18, color: t.shadow },
-            { x: 0, y: 1, blur: 0, color: t.glint, inset: true },
+            { x: 0, y: 14, blur: 32, spread: -18, color: palette.shadow },
+            { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
           ],
         }}
       >
@@ -374,7 +594,7 @@ export function Composer() {
             }}
             onPaste={(event) => admitDraftImages(event.files)}
             onSubmit={() => dispatchPrompt(false)}
-            placeholder="Ask anything. @ files, $ skills, / commands"
+            placeholder={t("composer.askAnything")}
             multiline
             submitBehavior="submit"
             autoFocus
@@ -383,9 +603,9 @@ export function Composer() {
               minHeight: MIN_EDITOR_HEIGHT,
               maxHeight: MAX_EDITOR_HEIGHT,
               padding: 4,
-              color: t.foreground,
-              placeholderColor: t.placeholder,
-              caretColor: t.primary,
+              color: palette.foreground,
+              placeholderColor: palette.placeholder,
+              caretColor: palette.primary,
               fontSize: 14,
               lineHeight: EDITOR_LINE_HEIGHT,
               backgroundColor: "transparent",
@@ -393,7 +613,7 @@ export function Composer() {
             }}
           />
           <If when={notice() !== null}>
-            <Text testID="composer-notice" style={{ color: t.error, fontSize: 12, paddingHorizontal: 12, paddingBottom: 8 }}>{notice()}</Text>
+            <Text testID="composer-notice" style={{ color: palette.error, fontSize: 12, paddingHorizontal: 12, paddingBottom: 8 }}>{notice()}</Text>
           </If>
         </View>
 
@@ -401,18 +621,18 @@ export function Composer() {
           <View
             testID="composer-attach"
             onPress={pickDraftImages}
-            accessibilityLabel="Attach images"
+            accessibilityLabel={t("composer.attachImages")}
             class="items-center justify-center"
-            hoverStyle={{ backgroundColor: t.accent }}
-            activeStyle={{ backgroundColor: t.accent }}
+            hoverStyle={{ backgroundColor: palette.accent }}
+            activeStyle={{ backgroundColor: palette.accent }}
             style={{ width: 28, height: 28, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 8, marginRight: 8 }}
           >
-            <Image src={paperclipIcon} style={{ width: 16, height: 16, tintColor: t.mutedForeground, transform: "translateY(1px)" }} />
+            <Image src={paperclipIcon} style={{ width: 16, height: 16, tintColor: palette.mutedForeground, transform: "translateY(1px)" }} />
           </View>
 
           <If when={!ready()}>
-            <Text style={{ color: connection() === "disconnected" ? t.error : t.mutedForeground, fontSize: 12, marginRight: 8 }}>
-              {connection() === "disconnected" ? "Environment unavailable" : "Connecting to Nexo…"}
+            <Text style={{ color: connection() === "disconnected" ? palette.error : palette.mutedForeground, fontSize: 12, marginRight: 8 }}>
+              {connection() === "disconnected" ? t("environment.unavailable") : t("environment.connectingToNexo")}
             </Text>
           </If>
 
@@ -424,33 +644,33 @@ export function Composer() {
               }}
               onPress={openModelPicker}
               onHoverChange={(hovered) => modelControlHover.set(hovered)}
-              label={currentShell()?.model?.name ?? "Choose model"}
+              label={currentShell()?.model?.name ?? t("model.choose")}
               suffix={
                 <ModelEffort
                   level={currentShell()?.thinkingLevel ?? null}
                   bright={modelMenuOpen() || modelControlHover()}
                 />
               }
-              icon={<PiMark size={16} />}
+              icon={<PiMark size={16} {...agentMark(currentShell()?.agent ?? "pi")} />}
               maxWidth={224}
             />
             {/* T3 Code shows this chip only while the thread's mode differs from
              * the default: the presence of the chip is the signal that this thread
              * is not running Full access. It opens the same selector the picker's
              * footer does. */}
-            <If when={permissionMode() !== defaultPermissionMode}>
+            <If when={showsWorkMode()}>
               <ComposerControl
                 testID="permissions-control"
                 ref={(node) => {
                   setPermissionControl(node);
                 }}
-                accessibilityLabel={`Permissions: ${permissionOption(permissionMode()).label}`}
+                accessibilityLabel={t("permissions.prefix", { label: modeLabel(workModeOption(threadWorkMode())) })}
                 onPress={openPermissionSelector}
-                label={permissionOption(permissionMode()).label}
+                label={modeLabel(workModeOption(threadWorkMode()))}
                 icon={
                   <Image
-                    src={permissionOption(permissionMode()).icon}
-                    style={{ width: 12, height: 12, tintColor: t.mutedForeground }}
+                    src={workModeOption(threadWorkMode()).icon}
+                    style={{ width: 12, height: 12, tintColor: palette.mutedForeground }}
                   />
                 }
                 small
@@ -462,9 +682,9 @@ export function Composer() {
             <View
               testID="composer-stop"
               onPress={stopRun}
-              accessibilityLabel="Stop generation"
+              accessibilityLabel={t("transcript.stop")}
               class="items-center justify-center"
-              hoverStyle={{ backgroundColor: t.error }}
+              hoverStyle={{ backgroundColor: palette.error }}
               style={{
                 width: 32,
                 height: 32,
@@ -473,14 +693,14 @@ export function Composer() {
                 alignItems: "center",
                 justifyContent: "center",
                 borderRadius: 16,
-                backgroundColor: t.error,
+                backgroundColor: palette.error,
                 boxShadow: [
-                  { x: 0, y: 1, blur: 2, color: withAlpha(t.error, 0.24) },
-                  { x: 0, y: 1, blur: 0, color: t.glint, inset: true },
+                  { x: 0, y: 1, blur: 2, color: withAlpha(palette.error, 0.24) },
+                  { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
                 ],
               }}
             >
-              <Image src={stopIcon} style={{ width: 12, height: 12, tintColor: t.primaryForeground }} />
+              <Image src={stopIcon} style={{ width: 12, height: 12, tintColor: palette.primaryForeground }} />
             </View>
           </If>
           <If when={!showStop()}>
@@ -490,9 +710,9 @@ export function Composer() {
               onPress={() => dispatchPrompt(alternateModifier())}
               onPressDown={(event) => alternateModifier.set(event.modifiers.platform || event.modifiers.control)}
               onPressUp={() => alternateModifier.set(false)}
-              accessibilityLabel={running() ? (mode() === "queue" ? "Queue message" : "Steer message") : "Submit message"}
+              accessibilityLabel={running() ? (mode() === "queue" ? t("transcript.queueMessage") : t("transcript.steerMessage")) : t("transcript.submitMessage")}
               class="items-center justify-center"
-              hoverStyle={{ backgroundColor: ready() && hasDraft() ? withAlpha(t.primary, 0.9) : t.muted, transform: "scale(1.05)" }}
+              hoverStyle={{ backgroundColor: ready() && hasDraft() ? withAlpha(palette.primary, 0.9) : palette.muted, transform: "scale(1.05)" }}
               style={{
                 width: 32,
                 height: 32,
@@ -501,18 +721,18 @@ export function Composer() {
                 alignItems: "center",
                 justifyContent: "center",
                 borderRadius: 16,
-                backgroundColor: ready() && hasDraft() ? t.primary : t.muted,
+                backgroundColor: ready() && hasDraft() ? palette.primary : palette.muted,
                 transitionProperty: "background-color, transform",
                 transitionDuration: 150,
                 boxShadow: [
-                  { x: 0, y: 1, blur: 2, color: ready() && hasDraft() ? withAlpha(t.primary, 0.24) : "transparent" },
-                  { x: 0, y: 1, blur: 0, color: t.glint, inset: true },
+                  { x: 0, y: 1, blur: 2, color: ready() && hasDraft() ? withAlpha(palette.primary, 0.24) : "transparent" },
+                  { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
                 ],
               }}
             >
               <Image
                 src={running() ? (mode() === "queue" ? listPlusIcon : cornerUpRightIcon) : arrowUpIcon}
-                style={{ width: running() ? 16 : 14, height: running() ? 16 : 14, tintColor: ready() && hasDraft() ? t.primaryForeground : t.mutedForeground }}
+                style={{ width: running() ? 16 : 14, height: running() ? 16 : 14, tintColor: ready() && hasDraft() ? palette.primaryForeground : palette.mutedForeground }}
               />
             </View>
           </If>
@@ -526,11 +746,11 @@ export function Composer() {
         style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: 8, paddingTop: 8, gap: 8 }}
       >
         <WorkspaceControl />
-        <Text style={{ color: t.secondaryLabel, fontSize: 12 }}>
-          {projectDirectory().split(/[\\/]/).pop() || "Workspace"}
+        <Text style={{ color: palette.secondaryLabel, fontSize: 12 }}>
+          {projectDirectory().split(/[\\/]/).pop() || t("workspace.title")}
         </Text>
         <If when={currentShell() !== null && (currentShell()!.branch !== null || currentShell()!.worktreePath !== null)}>
-          <Text style={{ color: t.mutedForeground, fontSize: 12 }}>
+          <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>
             {`· ${currentShell()!.branch ?? formatWorktreePathForDisplay(currentShell()!.worktreePath!)}`}
           </Text>
         </If>
@@ -569,15 +789,15 @@ export function WorkspaceControl() {
         ? resolveEnvModeLabel("worktree")
         : resolveCurrentWorkspaceLabel(null);
   const interactive = () => isGitRepo() && worktreePath() === null;
-  const tint = () => (worktreePath() !== null ? t.secondaryLabel : t.mutedForeground);
+  const tint = () => (worktreePath() !== null ? palette.secondaryLabel : palette.mutedForeground);
   return (
     <View
       onPress={() => {
         if (!interactive()) return;
         workspaceMenuOpen.set(!workspaceMenuOpen());
       }}
-      accessibilityLabel="Choose workspace"
-      hoverStyle={{ backgroundColor: interactive() ? t.accent : "transparent" }}
+      accessibilityLabel={t("workspace.choose")}
+      hoverStyle={{ backgroundColor: interactive() ? palette.accent : "transparent" }}
       style={{
         flexDirection: "row",
         alignItems: "center",
@@ -609,12 +829,12 @@ export function WorkspaceMenu() {
   return (
     <View
       class="absolute z-20 rounded-2xl border border-border bg-card p-2"
-      style={{ position: "absolute", left: 8, bottom: 34, zIndex: 20, width: 300, borderRadius: 16, borderWidth: 1, borderColor: t.border, backgroundColor: t.card, padding: 8 }}
+      style={{ position: "absolute", left: 8, bottom: 34, zIndex: 20, width: 300, borderRadius: 16, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.card, padding: 8 }}
     >
-      <Text style={{ color: t.secondaryLabel, fontSize: 11, paddingHorizontal: 8, paddingTop: 4, paddingBottom: 6 }}>WORKSPACE</Text>
+      <Text style={{ color: palette.secondaryLabel, fontSize: 11, paddingHorizontal: 8, paddingTop: 4, paddingBottom: 6 }}>{t("workspace.header")}</Text>
       <MenuRow
         iconSrc={folderIcon}
-        iconTint={t.mutedForeground}
+        iconTint={palette.mutedForeground}
         title={resolveCurrentWorkspaceLabel(null)}
         trailing={localChosen()}
         onPress={() => {
@@ -624,7 +844,7 @@ export function WorkspaceMenu() {
       />
       <MenuRow
         iconSrc={folderGit2Icon}
-        iconTint={t.mutedForeground}
+        iconTint={palette.mutedForeground}
         title={resolveEnvModeLabel("worktree")}
         trailing={chosen()}
         onPress={() => {
@@ -635,7 +855,7 @@ export function WorkspaceMenu() {
       <If when={previous !== null}>
         <MenuRow
           iconSrc={folderGitIcon}
-          iconTint={t.mutedForeground}
+          iconTint={palette.mutedForeground}
           title={resolvePreviousWorktreeLabel(previous!)}
           onPress={() => {
             workspaceMenuOpen.set(false);
@@ -643,17 +863,17 @@ export function WorkspaceMenu() {
           }}
         />
       </If>
-      <View style={{ height: 1, backgroundColor: t.border, marginVertical: 8 }} />
+      <View style={{ height: 1, backgroundColor: palette.border, marginVertical: 8 }} />
       <MenuRow
         icon="↻"
-        title="Start from the remote tip"
-        trailing={startFromOrigin() ? "on" : "off"}
+        title={t("workspace.startFromRemoteTip")}
+        trailing={startFromOrigin() ? t("workspace.on") : t("workspace.off")}
         onPress={() => startFromOrigin.set(!startFromOrigin())}
       />
       <If when={current !== null}>
         <MenuRow
           icon={"✕"}
-          title={`Remove ${formatWorktreePathForDisplay(current!)}`}
+          title={t("workspace.remove", { path: formatWorktreePathForDisplay(current!) })}
           onPress={() => {
             workspaceMenuOpen.set(false);
             removeActiveWorktree();
@@ -671,21 +891,6 @@ export function WorkspaceMenu() {
  * rather than a timer, so it cannot outlive the window that showed it. It belongs
  * to the thread that started it, so it does not follow that thread's composer.
  */
-/** So a card whose snapshot has already been cleared still renders empty rows
- * rather than reading through a null. */
-const EMPTY_SETUP: SetupSnapshot = {
-  threadId: "",
-  phase: "done",
-  startedAtMs: 0,
-  endedAtMs: 0,
-  branch: null,
-  baseRef: null,
-  worktreePath: null,
-  stages: [],
-  error: null,
-  sequence: 0,
-};
-
 export function setupCardVisible(): boolean {
   const snapshot = setup();
   if (snapshot === null || snapshot.threadId !== activeThreadId()) return false;
@@ -693,6 +898,11 @@ export function setupCardVisible(): boolean {
   const endedAt = snapshot.endedAtMs ?? snapshot.startedAtMs;
   return endedAt + (snapshot.phase === "done" ? 6_000 : 15_000) > now();
 }
+
+/**
+ * T3 Code's setup card: the stages of a worktree being created, with the whole
+ * snapshot the native layer publishes rather than a tally of steps.
+ */
 
 /* Pi's own question, drawn from the runtime row.
  *
@@ -731,23 +941,23 @@ export function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
         marginBottom: 10,
         borderRadius: 16,
         borderWidth: 1,
-        borderColor: withAlpha(t.primary, 0.35),
-        backgroundColor: t.card,
+        borderColor: withAlpha(palette.primary, 0.35),
+        backgroundColor: palette.card,
         paddingHorizontal: 14,
         paddingTop: 10,
         paddingBottom: 10,
       }}
     >
       <View class="flex-row items-center justify-between" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-        <Text style={{ color: t.foreground, fontSize: 13, fontWeight: "500" }}>
-          {question().title ?? "Pi is asking"}
+        <Text style={{ color: palette.foreground, fontSize: 13, fontWeight: "500" }}>
+          {question().title ?? t("transcript.piAsking")}
         </Text>
         <If when={Number.isFinite(leftMs())}>
-          <Text style={{ color: t.secondaryLabel, fontSize: 12 }}>{`answering itself in ${Math.max(0, Math.ceil(leftMs() / 1000))}s`}</Text>
+          <Text style={{ color: palette.secondaryLabel, fontSize: 12 }}>{t("transcript.answeringIn", { seconds: Math.max(0, Math.ceil(leftMs() / 1000)) })}</Text>
         </If>
       </View>
       <If when={question().message !== null}>
-        <Text style={{ color: t.mutedForeground, fontSize: 13, lineHeight: 19, paddingTop: 4 }}>{question().message}</Text>
+        <Text style={{ color: palette.mutedForeground, fontSize: 13, lineHeight: 19, paddingTop: 4 }}>{question().message}</Text>
       </If>
       <If when={needsText()}>
         <Input
@@ -763,8 +973,8 @@ export function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
             minHeight: question().kind === "editor" ? 72 : 30,
             marginTop: 8,
             marginBottom: 4,
-            color: t.foreground,
-            caretColor: t.primary,
+            color: palette.foreground,
+            caretColor: palette.primary,
             fontSize: 14,
             lineHeight: 20,
             backgroundColor: "transparent",
@@ -786,12 +996,12 @@ export function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
         </Each>
       </View>
       <View class="flex-row items-center justify-end" style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6, paddingTop: 8 }}>
-        <DialogAction label="Cancel" disabled={() => dialogBusy()} onPress={() => answerDialog({ cancelled: true })} />
+        <DialogAction label={t("common.cancel")} disabled={() => dialogBusy()} onPress={() => answerDialog({ cancelled: true })} />
         <If when={question().kind === "confirm"}>
-          <DialogAction label="Confirm" primary disabled={() => dialogBusy()} onPress={() => answerDialog({ confirmed: true })} />
+          <DialogAction label={t("common.confirm")} primary disabled={() => dialogBusy()} onPress={() => answerDialog({ confirmed: true })} />
         </If>
         <If when={needsText()}>
-          <DialogAction label="Answer" primary disabled={() => dialogBusy()} onPress={() => answerDialog({ value: typed() })} />
+          <DialogAction label={t("transcript.answer")} primary disabled={() => dialogBusy()} onPress={() => answerDialog({ value: typed() })} />
         </If>
       </View>
     </View>
@@ -813,14 +1023,14 @@ export function DialogAction(props: {
   testID?: string;
 }) {
   const off = () => props.disabled();
-  const fill = () => (props.destructive ? t.destructive : t.primary);
+  const fill = () => (props.destructive ? palette.destructive : palette.primary);
   return (
     <View
       testID={props.testID ?? `runtime-dialog-${props.label.toLowerCase()}`}
       onPress={props.onPress}
       accessibilityLabel={props.label}
       class="flex-row items-center"
-      hoverStyle={{ backgroundColor: props.primary ? (props.destructive ? withAlpha(t.destructive, 0.9) : withAlpha(t.primary, 0.9)) : t.accent }}
+      hoverStyle={{ backgroundColor: props.primary ? (props.destructive ? withAlpha(palette.destructive, 0.9) : withAlpha(palette.primary, 0.9)) : palette.accent }}
       style={{
         height: 28,
         flexShrink: 0,
@@ -831,10 +1041,10 @@ export function DialogAction(props: {
         borderRadius: 8,
         backgroundColor: props.primary && !off() ? fill() : "transparent",
         borderWidth: props.primary ? 0 : 1,
-        borderColor: t.border,
+        borderColor: palette.border,
       }}
     >
-      <Text style={{ color: off() ? t.secondaryLabel : props.primary ? t.primaryForeground : t.mutedForeground, fontSize: 13 }}>
+      <Text style={{ color: off() ? palette.secondaryLabel : props.primary ? palette.primaryForeground : palette.mutedForeground, fontSize: 13 }}>
         {props.label}
       </Text>
     </View>
@@ -845,7 +1055,7 @@ export function DialogAction(props: {
 export function WorktreeSetupCard() {
   /* Read where used: the body runs once, and the snapshot changes per stage. */
   const row = () => setup() ?? EMPTY_SETUP;
-  const headerColor = () => (row().phase === "failed" ? t.error : t.mutedForeground);
+  const headerColor = () => (row().phase === "failed" ? palette.error : palette.mutedForeground);
   const elapsed = () => `${Math.max(0, Math.round(((row().endedAtMs ?? now()) - row().startedAtMs) / 1000))}s`;
   return (
     <View
@@ -856,8 +1066,8 @@ export function WorktreeSetupCard() {
         marginBottom: 10,
         borderRadius: 16,
         borderWidth: 1,
-        borderColor: t.border,
-        backgroundColor: t.card,
+        borderColor: palette.border,
+        backgroundColor: palette.card,
         paddingHorizontal: 14,
         paddingTop: 10,
         paddingBottom: 12,
@@ -865,10 +1075,10 @@ export function WorktreeSetupCard() {
     >
       <View class="flex-row items-center justify-between" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
         <Text style={{ color: headerColor(), fontSize: 13 }}>{setupHeaderLabel(row())}</Text>
-        <Text style={{ color: t.secondaryLabel, fontSize: 12 }}>{elapsed()}</Text>
+        <Text style={{ color: palette.secondaryLabel, fontSize: 12 }}>{elapsed()}</Text>
       </View>
       <If when={row().branch !== null}>
-        <Text style={{ color: t.secondaryLabel, fontSize: 12, paddingTop: 2 }}>
+        <Text style={{ color: palette.secondaryLabel, fontSize: 12, paddingTop: 2 }}>
           {`${row().branch}${row().baseRef !== null ? ` ← ${row().baseRef}` : ""}`}
         </Text>
       </If>
@@ -878,10 +1088,10 @@ export function WorktreeSetupCard() {
         </Each>
       </View>
       <If when={row().error !== null}>
-        <Text style={{ color: t.error, fontSize: 12, paddingTop: 6 }}>{row().error}</Text>
+        <Text style={{ color: palette.error, fontSize: 12, paddingTop: 6 }}>{row().error}</Text>
       </If>
       <If when={row().phase !== "running" && row().worktreePath !== null}>
-        <Text style={{ color: t.secondaryLabel, fontSize: 12, paddingTop: 6 }}>
+        <Text style={{ color: palette.secondaryLabel, fontSize: 12, paddingTop: 6 }}>
           {formatWorktreePathForDisplay(row().worktreePath!)}
         </Text>
       </If>
@@ -910,23 +1120,23 @@ export function SetupStageRow(props: { stage: () => SetupStage }) {
   };
   const color = () =>
     stage().status === "failed"
-      ? t.error
+      ? palette.error
       : stage().status === "warning"
-        ? t.warning
+        ? palette.warning
         : stage().status === "pending"
-          ? t.secondaryLabel
-          : t.mutedForeground;
+          ? palette.secondaryLabel
+          : palette.mutedForeground;
   return (
     <View class="flex-row items-center" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
       <If when={stage().status === "running"}>
-        <WorkingSpinner size={12} tint={t.update} />
+        <WorkingSpinner size={12} tint={palette.update} />
       </If>
       <If when={stage().status !== "running"}>
         <Text style={{ color: color(), fontSize: 12, width: 12, textAlign: "center" }}>{glyph()}</Text>
       </If>
       <Text style={{ color: color(), fontSize: 12 }}>{setupStageLabel(stage().id)}</Text>
       <If when={stage().detail !== null}>
-        <Text style={{ color: t.secondaryLabel, fontSize: 11, numberOfLines: 1 }}>{stage().detail}</Text>
+        <Text style={{ color: palette.secondaryLabel, fontSize: 11, numberOfLines: 1 }}>{stage().detail}</Text>
       </If>
     </View>
   );
@@ -962,8 +1172,8 @@ export function ComposerControl(props: {
       onMouseEnter={hover === undefined ? undefined : () => hover(true)}
       onMouseLeave={hover === undefined ? undefined : () => hover(false)}
       class="flex-row items-center justify-center"
-      hoverStyle={{ backgroundColor: t.accent }}
-      activeStyle={{ backgroundColor: t.accent }}
+      hoverStyle={{ backgroundColor: palette.accent }}
+      activeStyle={{ backgroundColor: palette.accent }}
       style={{
         height,
         flexShrink: 0,
@@ -978,7 +1188,7 @@ export function ComposerControl(props: {
       {props.icon}
       <Text
         style={{
-          color: props.small ? t.mutedForeground : withAlpha(t.foreground, 0.8),
+          color: props.small ? palette.mutedForeground : withAlpha(palette.foreground, 0.8),
           fontSize: props.small ? 12 : 14,
           maxWidth: props.maxWidth ?? 224,
           overflow: "hidden",

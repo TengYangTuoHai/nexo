@@ -1,18 +1,19 @@
 /**
  * The window's smallest pieces: marks, buttons and the labels a section is drawn
- * with. Both presenters use them, so they live beside the model rather than in
- * either shell.
+ * with. Both presenters use them.
  */
 
-import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
+import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
 import { DaemonCommands, DaemonFailure } from "./daemonCommands";
+import type { HarnessCredential } from "./daemonCommands";
 import { DEFAULT_PROJECT_ID } from "./protocol";
-import type { Project, PromptImage } from "./protocol";
+import type { AgentKind, Project, PromptImage } from "./protocol";
+
 import { startupProblem } from "./startupProblem";
 import type { StartupProblem } from "./startupProblem";
 import {
@@ -40,6 +41,8 @@ import {
   lastActivityMs,
   projectedQueue,
   projectedQueueRevision,
+  projectedJobs,
+  projectedUsage,
   projectedMessages,
   projectedSetup,
   projectedShell,
@@ -63,16 +66,30 @@ import type { SidebarThreadAction } from "./sidebarThreadMenu";
 import { SidebarThreadRename } from "./sidebarThreadRename";
 import { AddProjectDialog } from "./addProjectDialog";
 import { NewThreadDialog } from "./newThreadDialog";
+import { agentMark } from "./agents";
+import {
+  clearCommands,
+  commandQuery,
+  completedDraft,
+  availableCommands,
+  filterCommands,
+  noteCommands,
+} from "./composerCommands";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
-import { restoreThemeAppearance, t, withAlpha } from "./theme";
+import { setLocale, t } from "nsh/i18n";
+import { restoreThemeAppearance, palette, withAlpha } from "./theme";
+import { appLanguage, restoreAppLanguage } from "./i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./modelPicker";
 import {
   PermissionsPopover,
+  availableWorkModes,
   closePermissionsMenu,
   defaultPermissionMode,
-  permissionMode,
-  permissionOption,
+  modeLabel,
+  noteWorkModes,
   permissionsMenu,
+  workModeOption,
+  type PermissionMode,
 } from "./permissions";
 import { MarkdownBody, promptHasList } from "./markdownView";
 import {
@@ -98,13 +115,15 @@ import {
 import {
   forgetModel,
   forgetThinkingLevel,
+  preferredAgent,
   preferredModel,
   preferredThinkingLevel,
   readStoredPreference,
+  rememberAgent,
   rememberModel,
   rememberThinkingLevel,
 } from "./sessionPreference";
-import { activeThreadId, setActiveThread, sidebarRunStatus } from "./threads";
+import { activeThreadId, hasRunInFlight, setActiveThread, sidebarRunStatus } from "./threads";
 import {
   dismissThreadNotification,
   quietThreadNotification,
@@ -160,6 +179,8 @@ import type {
 } from "./timeline";
 import {
   editQueued,
+  followUpRows,
+  pendingSteerRows,
   promoteQueued,
   QUEUE_VISIBLE_ROWS,
   requeueAfterEdit,
@@ -230,9 +251,14 @@ import squareMenuIcon from "../assets/icons/square-menu.svg";
 import stopIcon from "../assets/icons/stop.svg";
 import xIcon from "../assets/icons/x.svg";
 
-/** The projects' two letters are drawn in one face, so a mark in the sidebar and
- * the same mark in a header are the same shape. */
-const MONO_FONT = "Menlo";
+import {
+} from "./appModel";
+
+/** T3 Code's `ProjectMonogram`: a project's two letters on a tile tinted with the
+ * colour its name hashes to. Its own SVG squeezes one or two glyphs into the same
+ * square with `textLength`; here the size follows the count, which is the same
+ * result without a second text engine. */
+export const MONO_FONT = "Menlo";
 
 export function ProjectMark(props: { name: string; size: number }) {
   const mark = () => projectMark(props.name);
@@ -286,7 +312,7 @@ export function WorkingSpinner(props: { size: number; tint: string; testID?: str
 export function IconGlyph(props: { src: ImageAsset; size?: number; tint?: string }) {
   return (
     <View class="h-8 w-8 shrink-0 items-center justify-center" style={{ width: 32, height: 32, flexShrink: 0, alignItems: "center", justifyContent: "center" }}>
-      <Image src={props.src} style={{ width: props.size ?? 17, height: props.size ?? 17, tintColor: props.tint ?? t.iconMuted }} />
+      <Image src={props.src} style={{ width: props.size ?? 17, height: props.size ?? 17, tintColor: props.tint ?? palette.iconMuted }} />
     </View>
   );
 }
@@ -322,10 +348,11 @@ export function IconButton(props: {
 }) {
   return (
     <View ref={props.ref} testID={props.testID} onPress={props.onPress} disabled={props.disabled} tooltip={props.label} accessibilityLabel={props.label} class="h-8 w-8 shrink-0 items-center justify-center rounded-lg active:bg-accent" style={{ width: 32, height: 32, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 8, opacity: props.disabled ? 0.4 : 1 }}>
-      <Image src={props.src} style={{ width: 17, height: 17, tintColor: props.tint ?? t.iconMuted }} />
+      <Image src={props.src} style={{ width: 17, height: 17, tintColor: props.tint ?? palette.iconMuted }} />
     </View>
   );
 }
+
 
 export function MenuRow(props: {
   icon?: string;
@@ -339,24 +366,24 @@ export function MenuRow(props: {
   return (
     <View onPress={props.onPress} class="flex-row items-center gap-3 rounded-xl px-3 py-3 active:bg-accent" style={{ flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 12 }}>
       <If when={props.iconSrc === undefined}>
-        <Text style={{ color: t.iconMuted, fontSize: 17, width: 18 }}>{props.icon}</Text>
+        <Text style={{ color: palette.iconMuted, fontSize: 17, width: 18 }}>{props.icon}</Text>
       </If>
       <If when={props.iconSrc !== undefined}>
         <View style={{ width: 18, alignItems: "center" }}>
           <PiMark size={16} src={props.iconSrc} tint={props.iconTint} />
         </View>
       </If>
-      <Text style={{ color: t.foreground, fontSize: 15, flex: 1 }}>{props.title}</Text>
-      {props.trailing ? <Text style={{ color: t.mutedForeground, fontSize: 14 }}>{props.trailing}</Text> : null}
+      <Text style={{ color: palette.foreground, fontSize: 15, flex: 1 }}>{props.title}</Text>
+      {props.trailing ? <Text style={{ color: palette.mutedForeground, fontSize: 14 }}>{props.trailing}</Text> : null}
     </View>
   );
 }
 
 
-export function SectionHeader(props: { label: string; count: number; expanded?: boolean; onToggle?: () => void }) {
+export function SectionHeader(props: { id: string; label: string; count: number; expanded?: boolean; onToggle?: () => void }) {
   return (
     <View
-      testID={`sidebar-section-${props.label.toLowerCase()}`}
+      testID={`sidebar-section-${props.id}`}
       onPress={props.onToggle}
       class="flex-row items-center justify-between active:bg-accent"
       style={{
@@ -369,11 +396,11 @@ export function SectionHeader(props: { label: string; count: number; expanded?: 
         borderRadius: 8,
       }}
     >
-      <Text style={{ color: t.secondaryLabel, fontSize: 11, fontWeight: "700", letterSpacing: 0.6 }}>{props.label}</Text>
+      <Text style={{ color: palette.secondaryLabel, fontSize: 11, fontWeight: "700", letterSpacing: 0.6 }}>{props.label}</Text>
       <View class="flex-row items-center" style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Text style={{ color: t.secondaryLabel, fontSize: 11 }}>{props.count}</Text>
+        <Text style={{ color: palette.secondaryLabel, fontSize: 11 }}>{props.count}</Text>
         <If when={props.onToggle !== undefined}>
-          <Text style={{ color: t.secondaryLabel, fontSize: 11 }}>{props.expanded ? "⌄" : "›"}</Text>
+          <Text style={{ color: palette.secondaryLabel, fontSize: 11 }}>{props.expanded ? "⌄" : "›"}</Text>
         </If>
       </View>
     </View>

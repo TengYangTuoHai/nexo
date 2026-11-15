@@ -25,9 +25,10 @@ pub mod raw;
 
 use nexo_proto::AUTO_SETTLE_AFTER_DAYS;
 use nexo_proto::entities::{
-    Call, CallState, ContentBlock, Dialog, DialogKind, IdCounters, LatestMessage, Message,
-    MessageContent, MessageRole, Model, PromptImage, PromptIntent, Queue, QueuedPrompt, Run,
-    RunStatus, Runtime, RuntimeState, ThreadShell, ThreadStatus,
+    AgentKind, Call, CallState, ContentBlock, Dialog, DialogKind, IdCounters, Job, JobStatus,
+    LatestMessage, Message, MessageContent, MessageRole, Model, PromptImage, PromptIntent, Queue,
+    QueuedPrompt, Run, RunStatus, Runtime, RuntimeState, ThreadShell, ThreadStatus, Usage, WorkMode,
+    work_mode_for_agent,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::seq::Seq;
@@ -103,6 +104,13 @@ pub struct ThreadState {
     /// the message that asked for it.
     pub calls: Arc<Vec<Call>>,
     pub queue: Queue,
+    /// What this thread's agent has spent. `None` until it reports anything: a
+    /// thread that has not run a turn has no usage, which is not the same claim
+    /// as having spent nothing.
+    pub usage: Option<Usage>,
+    /// The background jobs the agent still lists. A job is a row of its own while
+    /// the host remembers it, and disappears when the host forgets it.
+    pub jobs: Vec<Job>,
     pub runtime: Runtime,
     pub live: LiveTurn,
     pub pending_prompts: Vec<PendingPrompt>,
@@ -116,12 +124,21 @@ pub struct ThreadState {
 }
 
 impl ThreadState {
-    fn new(id: &str, project: &str, title: &str, at_ms: i64) -> Self {
+    fn new(
+        id: &str,
+        project: &str,
+        title: &str,
+        agent: AgentKind,
+        work_mode: WorkMode,
+        at_ms: i64,
+    ) -> Self {
         ThreadState {
             shell: ThreadShell {
                 id: id.to_owned(),
                 project_id: project.to_owned(),
                 title: title.to_owned(),
+                agent,
+                work_mode,
                 branch: None,
                 worktree_path: None,
                 session_file: None,
@@ -149,6 +166,8 @@ impl ThreadState {
                 follow_up: Vec::new(),
                 through_seq: Seq::ZERO,
             },
+            usage: None,
+            jobs: Vec::new(),
             runtime: Runtime {
                 id: format!("{id}-rt"),
                 thread_id: id.to_owned(),
@@ -213,12 +232,17 @@ impl Projector {
         thread_id: &str,
         project: &str,
         title: &str,
+        agent: AgentKind,
         at_ms: i64,
     ) -> Option<EventBody> {
         if self.threads.contains_key(thread_id) {
             return None;
         }
-        let state = ThreadState::new(thread_id, project, title, at_ms);
+        // A thread starts on the strictest mode its agent can honour: Pi cannot
+        // ask before a tool, so its threads start on what they ran with before the
+        // field existed.
+        let work_mode = work_mode_for_agent(agent);
+        let state = ThreadState::new(thread_id, project, title, agent, work_mode, at_ms);
         let row = thread_upsert(&state).clone();
         self.threads.insert(thread_id.to_owned(), state);
         self.order.push(thread_id.to_owned());
@@ -253,6 +277,8 @@ impl Projector {
                     follow_up: Vec::new(),
                     through_seq: nexo_proto::seq::Seq::ZERO,
                 },
+                usage: None,
+                jobs: Vec::new(),
                 runtime: Runtime {
                     id: format!("{thread_id}-rt"),
                     thread_id: thread_id.clone(),
@@ -308,7 +334,12 @@ impl Projector {
             "agent_start" => apply_agent_start(state, at_ms),
             "agent_settled" => apply_agent_settled(state, at_ms),
             "process_exit" => apply_process_exit(state, record, at_ms),
+            "agent_failed" => apply_agent_failed(state, record, at_ms),
             "bridge_error" => apply_bridge_error(state, record),
+            "usage_update" => apply_usage(state, record),
+            "work_mode_update" => apply_work_mode(state, record),
+            "job_update" => apply_job(state, record),
+            "job_remove" => apply_job_remove(state, record),
             "extension_ui_request" => apply_ui_request(state, record, at_ms),
             "extension_ui_response" => apply_ui_response(state, at_ms),
             _ => Vec::new(),
@@ -425,6 +456,21 @@ impl Projector {
             return Vec::new();
         };
         state.shell.model = Some(model);
+        touch(state, at_ms);
+        vec![thread_upsert(state)]
+    }
+
+    /// Changes what this thread may do without asking. The store keeps it with the
+    /// row; the runtime is told separately, because the value outlives a process.
+    pub fn set_work_mode(&mut self, thread_id: &str, mode: &str, at_ms: i64) -> Vec<EventBody> {
+        let mode = mode.to_owned();
+        let Some(state) = self.threads.get_mut(thread_id) else {
+            return Vec::new();
+        };
+        if state.shell.work_mode == mode {
+            return Vec::new();
+        }
+        state.shell.work_mode = mode;
         touch(state, at_ms);
         vec![thread_upsert(state)]
     }
@@ -1291,9 +1337,13 @@ fn apply_queue_update(state: &mut ThreadState, record: &Value) -> Vec<EventBody>
     vec![EventBody::QueueReplace { queue }]
 }
 
-/// One of Pi's two queues, as rows. Pi reports the whole queue each time, so the
-/// ids are positional: they only have to be stable within one snapshot, which is
-/// the only thing a client compares them across.
+/// One of the two queues, as rows.
+///
+/// Pi reports the whole queue each time as plain text, so its ids are positional:
+/// they only have to be stable within one snapshot, which is the only thing a
+/// client compares them across. An agent that owns the queue's items — DeepSeek
+/// Harness addresses them one at a time — sends `{ id, text }` instead, and its ids
+/// are kept verbatim because they are what an edit or a removal names.
 fn read_queue(record: &Value, key: &str, kind: &str, thread_id: &str) -> Vec<QueuedPrompt> {
     record
         .get(key)
@@ -1302,11 +1352,24 @@ fn read_queue(record: &Value, key: &str, kind: &str, thread_id: &str) -> Vec<Que
             items
                 .iter()
                 .enumerate()
-                .filter_map(|(index, item)| {
-                    item.as_str().map(|text| QueuedPrompt {
+                .filter_map(|(index, item)| match item {
+                    Value::String(text) => Some(QueuedPrompt {
                         id: format!("{thread_id}-q{kind}{index}"),
-                        text: text.to_owned(),
-                    })
+                        text: text.clone(),
+                    }),
+                    Value::Object(fields) => fields
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(|text| QueuedPrompt {
+                            id: fields
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .filter(|id| !id.is_empty())
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| format!("{thread_id}-q{kind}{index}")),
+                            text: text.to_owned(),
+                        }),
+                    _ => None,
                 })
                 .collect()
         })
@@ -1744,6 +1807,35 @@ fn apply_process_exit(state: &mut ThreadState, record: &Value, at_ms: i64) -> Ve
     events
 }
 
+/// The agent ended a turn in failure.
+///
+/// Pi reports this by exiting, and the exit closes the run. A transport that
+/// outlives its failed turn — DeepSeek Harness, whose host serves many sessions —
+/// has no exit to report, so it says so on the stream instead. Without this the run would stay open and
+/// the thread would read as working forever, with nothing to see and no way to
+/// send the next prompt.
+fn apply_agent_failed(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
+    let message = record
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("the agent failed this turn")
+        .to_owned();
+    let mut events = Vec::new();
+    finalize_draft(state, at_ms, &mut events);
+    state.live = LiveTurn::default();
+    if let Some(run) = state.shell.run.as_mut().filter(|run| run.is_open()) {
+        run.status = RunStatus::Failed;
+        run.completed_at_ms = Some(at_ms);
+    }
+    state.shell.status = ThreadStatus::Failed;
+    touch(state, at_ms);
+    events.extend(run_upsert(state));
+    events.push(thread_upsert(state));
+    events.push(EventBody::BridgeError { message });
+    events
+}
+
 fn apply_bridge_error(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
     let mut events = Vec::new();
     drop_draft(state, &mut events);
@@ -1756,6 +1848,118 @@ fn apply_bridge_error(state: &mut ThreadState, record: &Value) -> Vec<EventBody>
             .to_owned(),
     });
     events
+}
+
+/// One background job appeared or changed. The job is kept newest-first, which is
+/// the order a status list reads in.
+fn apply_job(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
+    let (Some(id), Some(label)) = (
+        record.get("id").and_then(Value::as_str),
+        record.get("label").and_then(Value::as_str),
+    ) else {
+        return Vec::new();
+    };
+    let status = record
+        .get("status")
+        .and_then(Value::as_str)
+        .and_then(JobStatus::from_stored)
+        .unwrap_or(JobStatus::Running);
+    let job = Job {
+        id: id.to_owned(),
+        thread_id: state.shell.id.clone(),
+        label: label.to_owned(),
+        kind: record
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        status,
+        detail: record
+            .get("detail")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned),
+        output: record
+            .get("output")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned),
+        started_at_ms: record
+            .get("startedAt")
+            .and_then(Value::as_i64)
+            .unwrap_or(state.shell.updated_at_ms),
+        completed_at_ms: record.get("completedAt").and_then(Value::as_i64),
+        through_seq: Seq::ZERO,
+    };
+    let existing = state.jobs.iter().position(|row| row.id == job.id);
+    match existing {
+        Some(index) if state.jobs[index] == job => return Vec::new(),
+        Some(index) => {
+            // Keep the list in its own order: a job that changes status does not
+            // become newer than the one started after it.
+            state.jobs[index] = job.clone();
+        }
+        None => {
+            let at = state
+                .jobs
+                .iter()
+                .position(|row| row.started_at_ms < job.started_at_ms)
+                .unwrap_or(state.jobs.len());
+            state.jobs.insert(at, job.clone());
+        }
+    }
+    vec![EventBody::JobUpsert { job }]
+}
+
+/// The host no longer lists a job. A row nobody lists is gone, not finished: its
+/// last status was already sent.
+fn apply_job_remove(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
+    let Some(id) = record.get("id").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let Some(index) = state.jobs.iter().position(|row| row.id == id) else {
+        return Vec::new();
+    };
+    state.jobs.remove(index);
+    vec![EventBody::JobRemove {
+        job_id: id.to_owned(),
+    }]
+}
+
+/// The agent changed the work mode itself — a `/permission` line, or a switch its
+/// own UI made. The row follows the agent, because the agent is what enforces it.
+fn apply_work_mode(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
+    let Some(mode) = record.get("mode").and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    if mode.is_empty() || state.shell.work_mode == mode {
+        return Vec::new();
+    }
+    state.shell.work_mode = mode.to_owned();
+    vec![thread_upsert(state)]
+}
+
+/// What the agent has spent. The record carries the whole picture it knows — an
+/// absent field is "this agent does not report that", not "unchanged" — and the
+/// row is replaced as one entity, so a client that missed three updates still
+/// reads the same numbers.
+fn apply_usage(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
+    let count = |key: &str| record.get(key).and_then(Value::as_u64);
+    let usage = Usage {
+        thread_id: state.shell.id.clone(),
+        context_used: count("contextUsed"),
+        context_size: count("contextSize"),
+        input_tokens: count("inputTokens"),
+        output_tokens: count("outputTokens"),
+        cache_read_tokens: count("cacheReadTokens"),
+        cache_write_tokens: count("cacheWriteTokens"),
+        through_seq: Seq::ZERO,
+    };
+    if usage.is_empty() || state.usage.as_ref() == Some(&usage) {
+        return Vec::new();
+    }
+    state.usage = Some(usage.clone());
+    vec![EventBody::UsageReplace { usage }]
 }
 
 fn apply_ui_request(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {

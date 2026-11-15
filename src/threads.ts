@@ -12,6 +12,7 @@
  */
 
 import { signal } from "nsh";
+import type { AgentKind, WorkMode } from "./protocol";
 
 /** Identifies the daemon a row belongs to: `local`, or the ssh target of a saved
  * environment. Rows from different environments share the window, not an id. */
@@ -118,6 +119,13 @@ export type ThreadShell = {
   branch: string | null;
   /** The managed worktree this thread runs in, null for the project's own checkout. */
   worktreePath: string | null;
+  /** Which agent program runs this thread. It cannot change once the thread has a
+   * conversation: the two agents speak different protocols and keep different
+   * sessions. */
+  agent: AgentKind;
+  /** What this thread may do without asking. Enforced by the daemon where the
+   * agent asks, so it belongs to the thread and not to a window. */
+  workMode: WorkMode;
   /** Pi's own session, so a row can be resumed with `switch_session`. */
   sessionFile: string | null;
   sessionId: string | null;
@@ -178,10 +186,21 @@ export function isSettled(shell: ThreadShell): boolean {
   return shell.settledOverride === "settled";
 }
 
+/** Whether a turn is in flight right now, without the exit grace `isThreadWorking`
+ * keeps for the shelves.
+ *
+ * Only a running turn has a step to steer into: Pi holds a `steer` until the run it
+ * was aimed at reaches its next step, so a prompt offered as one after the run ended
+ * would sit in Pi's queue with nothing to deliver it. */
+export function hasRunInFlight(shell: ThreadShell): boolean {
+  return shell.activityRunStatus !== null;
+}
+
 /** What a row says about the run it has in flight: T3 Code's `topStatus`, the state
  * a run is in before it ends rather than the time the row was last touched. */
 export type SidebarRunStatus = {
-  label: "Setting up" | "Queued" | "Working" | "Waiting" | "Input";
+  /** Which state the run is in; the row reads its words (`transcript.run.*`). */
+  label: "preparing" | "queued" | "working" | "waiting" | "input";
   /** A run going, one waiting on the machine, or one waiting on the person. */
   tone: "working" | "waiting" | "input";
   /** When this run began, for the elapsed time beside the label. Null when the
@@ -195,13 +214,13 @@ export type SidebarRunStatus = {
 export function sidebarRunStatus(shell: ThreadShell, nowMs: number): SidebarRunStatus | null {
   const parsed = shell.activityRunStartedAt === null ? Number.NaN : Date.parse(shell.activityRunStartedAt);
   const startedAtMs = Number.isFinite(parsed) ? parsed : null;
-  if (shell.pendingRuntimeRequest !== null) return { label: "Input", tone: "input", startedAtMs };
+  if (shell.pendingRuntimeRequest !== null) return { label: "input", tone: "input", startedAtMs };
   if (!isThreadWorking(shell, nowMs)) return null;
   switch (shell.activityRunStatus) {
-    case "preparing": return { label: "Setting up", tone: "working", startedAtMs };
-    case "queued": return { label: "Queued", tone: "waiting", startedAtMs };
-    case "waiting": return { label: "Waiting", tone: "waiting", startedAtMs };
-    default: return { label: "Working", tone: "working", startedAtMs };
+    case "preparing": return { label: "preparing", tone: "working", startedAtMs };
+    case "queued": return { label: "queued", tone: "waiting", startedAtMs };
+    case "waiting": return { label: "waiting", tone: "waiting", startedAtMs };
+    default: return { label: "working", tone: "working", startedAtMs };
   }
 }
 

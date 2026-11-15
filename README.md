@@ -1,6 +1,6 @@
 # Nexo
 
-A T3 Code-inspired coding-agent UI in light and dark appearances, built with NSH TSX and Tailwind classes. Pi runs as a local subprocess in RPC mode (`pi --mode rpc`), but the window never talks to it: a per-machine **daemon** owns the Pi processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
+A T3 Code-inspired coding-agent UI in light and dark appearances and three languages, built with NSH TSX and Tailwind classes. Each thread runs an agent — Pi as a per-thread subprocess in RPC mode (`pi --mode rpc`), DeepSeek Harness as a session on its resident web host (`dsh web`) — but the window never talks to either: a per-machine **daemon** owns the agent processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
 
 ## Requirements
 
@@ -22,6 +22,43 @@ nsh run
 ```
 
 If `pi` is not on the app's `PATH`, set `PI_BINARY` to the full executable path before launching `nsh run`.
+
+### DeepSeek Harness
+
+A thread can also run DeepSeek Harness, chosen when the thread is created. The
+daemon starts `dsh web` once and every harness thread is a session on it, so the
+process is shared rather than per thread: its own model and reasoning-effort
+catalog, permission prompts as the daemon's dialogs, and cancel through the turn's
+own cancellation. It needs the `dsh` CLI on the daemon's
+`PATH` (or `DSH_BINARY` pointing at it) with a working web profile: the host has to
+come up and advertise a model catalog. The profile reads its provider credentials from
+its own store or from the launching environment. Settings → Harness lists the
+references the host names and which are set, and stores a key you paste there in the
+host's own store; a route with no key still fails its first turn with the harness's
+own message.
+
+A harness thread runs under a work mode, and for a harness thread that mode *is* the
+host's own permission preset — it starts on `workspace-write`, and the picker lists
+what the host's catalog offers (`read-only`, `workspace-write`,
+`danger-full-access`; a profile may name its own). Switching runs the harness's
+`/permission` command, so the sandbox mode and the approval policy change together.
+Steering into a running turn and the prompt queue both work through the host's own
+inbox (`pi.steer` is `session/prompt` with `mode: "steer"`), and the thread details
+card shows the host's own usage meter (context and tokens), the composer's `/` list
+offers the host's own commands, a background job the agent started appears
+above the input with its last line of output, a Stop button and its log, a new
+thread can continue one of the conversations the harness already holds, and a
+harness thread can be forked into another one — see [docs/agents.md](docs/agents.md).
+
+What the route does not offer is refused rather than faked, and the refusal is what
+a client shows:
+
+- clearing or rewriting the pending queue (the host exposes it one item at a time),
+- replaying a session's transcript (the daemon's own store is the transcript).
+
+The host is started on demand and shared: every harness thread is a session on the
+same `dsh web`, and the process goes when the last thread that needed it does. A
+daemon that has to start it pays the boot once, not once per thread.
 
 ## Tests
 
@@ -304,14 +341,14 @@ without any code of ours in between.
 `src/theme.ts` owns what `nsh.json` cannot:
 
 - the appearance the user picked, kept across launches;
-- `t`, the palette by role name, read through getters. `token()` resolves the theme of
+- `palette`, the palette by role name, read through getters. `token()` resolves the theme of
   the appearance shown, so a module-scope constant would keep the palette it was born
-  with; reading `t.foreground` inside a style expression is what makes a light/dark
+  with; reading `palette.foreground` inside a style expression is what makes a light/dark
   switch reach the UI. Styles built at module scope therefore live in functions
   (`hoverCard()`, `markdownStyles()`), and a value read once in a component's body is
   read where it is drawn (`chosen()` in the appearance picker);
 - `withAlpha`, for the roles T3 Code fades: T3 Code's `bg-input/40` behind a segmented
-  control is `withAlpha(t.input, 0.4)` over a token that is already translucent.
+  control is `withAlpha(palette.input, 0.4)` over a token that is already translucent.
 
 Verification:
 
@@ -322,6 +359,42 @@ scripts/test.sh theme-ui.test.tsx --target macos --display 2
 It opens the window in the light appearance, reads a muted line's colour, switches to
 Dark from the settings page and reads it again, then checks the kept value outranks
 the system's appearance on the next launch.
+
+## Language
+
+The window shows its text in the system's language until someone picks one. Settings →
+General offers Follow system, English, 简体中文 and 日本語; the pick is kept in the app's
+storage (`language`) and applied with nsh's `setLocale`, so every view follows at once
+and the next window opens in it. Following the system uses the first of the user's
+preferred languages the app has text for; a system language the app has no text for
+reads English, which is what `t` falls back to.
+
+The text lives in `locales/` — `en.json`, `zh.json` and `ja.json` — in rust-i18n's format,
+which nsh bundles into the app, and `nsh.json` `"locales"` declares to macOS so system
+UI (menus, the edit menu) follows it too. Keys are grouped by area
+(`sidebar.newThread`, `settings.language.description`), `%{name}` fills an argument, a
+key a language lacks comes from English, and a count picks `.one` or `.many` where the
+language has two forms. `t` reads the language, so every view that shows a text
+follows a pick without a reload. `App.tsx` watches `localeSettings()`, because the
+platform reports the system's languages after the window is up and that report is the
+surface's again: a kept pick is put back on it.
+
+`src/i18n.ts` owns what the catalogs cannot: the picker's order and each language's
+own name, the kept choice, and its storage.
+
+Data stays as it is, rather than being translated: thread titles, prompts and tool
+output, and what the daemon and Pi report. The catalogs hold the window's own words.
+
+Verification:
+
+```sh
+scripts/test.sh i18n-ui.test.tsx --target macos --display 2
+```
+
+It opens the window under a Chinese and a Japanese system and under one the app has no
+text for, reads the words the sidebar and settings pages carry, then picks each
+language there and checks the pick reaches every view, is kept, and outranks the
+system on the next launch.
 
 ## Sidebar width
 
@@ -679,9 +752,15 @@ the dispatch rules in `src/composer.ts` so they are testable without a renderer:
 
 - **Dispatch mode** is `resolveDispatchMode`: idle sends a new turn; while Pi is running,
   Return *steers* (`prompt` with `streamingBehavior: "steer"`) and ⌘/Ctrl+Return *queues*
-  one (`streamingBehavior: "followUp"`). The primary button shows the mode it will use:
-  an up arrow at rest, a red stop square when running with an empty draft, and a
-  corner-up-right arrow (or a list-plus when the modifier is held) when running with text.
+  one (`streamingBehavior: "followUp"`). "Running" means a run is in flight
+  (`hasRunInFlight`), not the two seconds `isThreadWorking` keeps a thread looking busy
+  after its run ended: Pi holds a steer until the run it was aimed at reaches its next
+  step, so a steer into a run that already finished would wait in Pi's queue with nothing
+  to deliver it. The daemon applies the same rule to the command itself, because the
+  window decides from a row that may already have moved on.
+  The primary button shows the mode it will use: an up arrow at rest, a red stop square
+  when running with an empty draft, and a corner-up-right arrow (or a list-plus when the
+  modifier is held) when running with text.
 - **Prompt history**: ArrowUp/ArrowDown walk the thread's own user prompts. The bindings
   are only live while the draft is empty or is itself a recall, so an arrow key still
   moves the caret inside a typed prompt; editing a recalled prompt drops the recall.
@@ -704,6 +783,16 @@ window renders the mirror rather than tallying adds and removes —
 daemon's item `id`, which is what "Send now" addresses it by: pulling one prompt out is a
 question about *that* item, not about a position another window may have shifted.
 
+Where a queued prompt shows is decided by which queue it is in, and the rule is
+`pendingSteerRows` / `followUpRows`. A **steering** prompt is already the user's words — Pi
+accepted it — so it is a row of the transcript from the moment the queue reports it, drawn
+below the reply it steers into and marked "Steer"; Pi's own echo of the same prompt then
+replaces that row where it stands. Pi holds a steer until the turn reaches its next step,
+which is why the row cannot wait for the echo: it was taking seconds. A **follow-up** has
+no row until the turn it waits for ends, so it is what the card above the composer is for.
+Esc clears the queue before it aborts a run, which is why a steer that never runs leaves no
+row behind.
+
 Pi has no RPC for one queued message, so every change is still `clear_queue` followed by
 re-sends in the queue each row came from (`steer` for steering, `follow_up` for
 follow-ups; `pi.queueSteer` for a promotion, because `prompt` with
@@ -715,9 +804,9 @@ queue Pi actually has. A client's whole-queue write is guarded by
 changed it in the meantime is refused with the queue that won, rather than applied on top.
 
 - **Send now** (⌘/Ctrl+Shift+Enter, T3 Code's `thread.steerQueuedMessage`) pulls the
-  first row out of the queue and delivers it: `steer` into the running turn, or a new
-  turn once Pi has settled.
-- **Edit** (⌥↑, `thread.editQueuedMessage`) moves the last row into the composer and
+  first follow-up out of the queue and delivers it: `steer` into the running turn, or a
+  new turn once Pi has settled.
+- **Edit** (⌥↑, `thread.editQueuedMessage`) moves the last follow-up into the composer and
   keeps showing it with "Editing in the composer" and Cancel; Esc leaves the edit and
   re-queues the text in the queue it came from.
 - **Remove** drops one row and leaves the rest in their own queues.
@@ -780,11 +869,13 @@ A pick — the model or the thinking level — is also kept as the app's prefere
 (`session_preference` in its storage), because both belong to a session in Pi: a new
 thread would otherwise start on whatever `pi` is configured with. A new thread's
 session is put on the preference as the thread opens, so the control names the model
-and level the first prompt will run instead of Pi's default; the first prompt applies
-it again for an empty thread that predates the preference. A model the Pi in use no
-longer offers, or a level the chosen model lacks, is dropped and the prompt goes ahead
-without it. A model stored alone by an earlier build is read as the model half of the
-same preference.
+and level the first prompt will run instead of Pi's default; before the first prompt
+the row is compared with the preference (`sessionNeedsPreference`) and only a session
+that disagrees is written to, which covers a thread that predates the preference and
+keeps a thread the sidebar just made from paying three round trips for nothing. A model
+the Pi in use no longer offers, or a level the chosen model lacks, is dropped and the
+prompt goes ahead without it. A model stored alone by an earlier build is read as the
+model half of the same preference.
 
 ## Workspaces
 
@@ -854,7 +945,11 @@ thread's messages make, how they group, what folds, how a turn stamps itself —
   its bubble — once per run, since a steer that follows another continues the mark. Pi's
   echoed user message carries no intent, so the composer remembers the intent of what it
   sent until the echo takes it back, matched by text: a steer reaches Pi before a
-  follow-up sent earlier, so position would tag the wrong row.
+  follow-up sent earlier, so position would tag the wrong row. **While Pi is still holding
+  it**, the row is drawn from the queue Pi reports (`pendingSteerRows`): the words are the
+  user's already, and waiting for the echo meant waiting for the turn to reach its next
+  step. The echo then takes the row's place, at the same position and with the intent the
+  queue carried.
 
 - **Timestamps** come from Pi's own `message.timestamp` (Unix ms) when a message is read
   back, and from the local clock when the row is recorded here; a message Pi sends without

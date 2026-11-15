@@ -96,6 +96,28 @@ export type PromptIntent = "turnStart"
   | "steer"
   | "promotedQueuedToSteer";
 
+export type AgentKind = "pi"
+  | "dsh";
+
+/** What a thread may do without asking, as its agent's catalog names it. */
+export type WorkMode = string;
+
+
+export type WorkModeOption = {
+  /**
+   * The id `threads.setWorkMode` takes.
+   */
+  id: string,
+  /**
+   * The label a person reads.
+   */
+  name: string,
+  /**
+   * One sentence on what it means, when the agent says.
+   */
+  description: string | null,
+};
+
 export type Run = {
   id: string,
   threadId: string,
@@ -110,6 +132,62 @@ export type Run = {
   outcomeUnknown: boolean,
 };
 
+export type Job = {
+  id: string,
+  threadId: string,
+  /**
+   * The producer's one-line label: what the job is.
+   */
+  label: string,
+  /**
+   * The producer's kind (`bash`, …), as an open string: a host may register
+   * kinds this build has never seen.
+   */
+  kind: string,
+  status: JobStatus,
+  /**
+   * The producer's live progress line while it runs, its terminal reason after.
+   */
+  detail: string | null,
+  /**
+   * The tail of what the job printed: the last few hundred characters, so a
+   * person can see what it is doing without the whole log crossing the wire.
+   */
+  output: string | null,
+  startedAtMs: number,
+  completedAtMs: number | null,
+  throughSeq: Seq,
+};
+
+export type JobStatus = "running"
+  | "stopping"
+  | "completed"
+  | "killed"
+  | "failed";
+
+export type Usage = {
+  threadId: string,
+  /**
+   * What the next request's prompt would cost, when the agent reported it.
+   */
+  contextUsed: number | null,
+  /**
+   * The route's window, when the agent advertised one.
+   */
+  contextSize: number | null,
+  /**
+   * Uncached input tokens, cumulative for the session.
+   */
+  inputTokens: number | null,
+  outputTokens: number | null,
+  cacheReadTokens: number | null,
+  cacheWriteTokens: number | null,
+  /**
+   * The highest event sequence this row reflects.
+   */
+  throughSeq: Seq,
+};
+
 export type LatestMessage = {
   id: string,
   role: MessageRole,
@@ -121,6 +199,17 @@ export type ThreadShell = {
   id: string,
   projectId: string,
   title: string,
+  /**
+   * Which agent runs this thread. Defaulted on the wire so a client written
+   * before the field existed still parses a row, and so an older daemon's row
+   * reads as Pi — the only agent that build could have started.
+   */
+  agent: AgentKind,
+  /**
+   * What this thread may do without asking. The daemon is the one that answers
+   * the agent's questions, so the value lives here rather than in a window.
+   */
+  workMode: string,
   branch: string | null,
   /**
    * The managed worktree this thread runs in; `null` for the project's own checkout.
@@ -497,6 +586,18 @@ export type EventBody = {
   queue: Queue,
 }
   | {
+  "kind": "usageReplace",
+  usage: Usage,
+}
+  | {
+  "kind": "jobUpsert",
+  job: Job,
+}
+  | {
+  "kind": "jobRemove",
+  jobId: string,
+}
+  | {
   "kind": "messageRemove",
   messageId: string,
 }
@@ -622,6 +723,14 @@ export type Snapshot = {
    */
   transcript: TranscriptPage | null,
   queue: Queue | null,
+  /**
+   * What the thread's agent has spent, for a thread subscription.
+   */
+  usage: Usage | null,
+  /**
+   * The background jobs the thread's agent still lists, newest first.
+   */
+  jobs: Array<Job>,
   runtime: Runtime | null,
   /**
    * A worktree setup this thread has in flight, or the last one it finished.
@@ -793,7 +902,7 @@ export type ServerFrame = {
 };
 
 export const PROTOCOL_VERSION = 2 as const;
-export const ACTION_METHODS: readonly Method[] = ["pi.send", "pi.steer", "pi.followUp", "pi.queueSteer", "pi.clearQueue", "pi.answerDialog", "pi.abort", "pi.newSession", "pi.switchSession", "pi.setSessionName", "pi.setModel", "pi.setThinkingLevel", "pi.refreshState", "threads.create", "threads.rename", "threads.settle", "threads.unsettle", "threads.replaceQueue", "threads.archive", "threads.unarchive", "threads.delete", "threads.pin", "projects.register", "workspace.createWorktree", "workspace.removeWorktree", "workspace.attachWorktree", "environment.setPiProgram"];
+export const ACTION_METHODS: readonly Method[] = ["pi.send", "pi.steer", "pi.followUp", "pi.queueSteer", "pi.clearQueue", "pi.answerDialog", "pi.abort", "pi.newSession", "pi.switchSession", "pi.setSessionName", "pi.setModel", "pi.setThinkingLevel", "pi.killJob", "pi.forkSession", "pi.setHarnessCredential", "pi.clearHarnessCredential", "pi.refreshState", "threads.create", "threads.rename", "threads.settle", "threads.unsettle", "threads.replaceQueue", "threads.archive", "threads.unarchive", "threads.delete", "threads.pin", "threads.setWorkMode", "projects.register", "workspace.createWorktree", "workspace.removeWorktree", "workspace.attachWorktree", "environment.setPiProgram"];
 
 /** Every method this protocol accepts. */
 export type Method =
@@ -812,6 +921,15 @@ export type Method =
   | "pi.availableModels"
   | "pi.setThinkingLevel"
   | "pi.availableThinkingLevels"
+  | "pi.availableWorkModes"
+  | "pi.availableCommands"
+  | "pi.killJob"
+  | "pi.availableSessions"
+  | "pi.forkSession"
+  | "pi.jobOutput"
+  | "pi.harnessCredentials"
+  | "pi.setHarnessCredential"
+  | "pi.clearHarnessCredential"
   | "pi.refreshState"
   | "pi.getMessages"
   | "threads.list"
@@ -824,6 +942,7 @@ export type Method =
   | "threads.unarchive"
   | "threads.delete"
   | "threads.pin"
+  | "threads.setWorkMode"
   | "threads.messages"
   | "projects.register"
   | "projects.list"

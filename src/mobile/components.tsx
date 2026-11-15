@@ -11,21 +11,21 @@
 import { Keyboard, View, Text, Scroll, safeAreaInsets, keyboardFrame, platform } from "nsh";
 import type { JSX, TextStyle, ViewStyle } from "nsh";
 import { Button, Input, NavPage, Dialog, NavStack, createNavStack } from "nsh/base";
-import { t } from "../theme";
+import { palette } from "../theme";
 
 /** The roles the phone draws with, named once. */
 export function c() {
   return {
-    background: t.background,
-    card: t.card,
-    border: t.border,
-    text: t.foreground,
-    muted: t.mutedForeground,
-    dim: t.secondaryLabel,
-    accent: t.updateForeground,
-    working: t.updateForeground,
-    failed: t.error,
-    separator: t.border,
+    background: palette.background,
+    card: palette.card,
+    border: palette.border,
+    text: palette.foreground,
+    muted: palette.mutedForeground,
+    dim: palette.secondaryLabel,
+    accent: palette.updateForeground,
+    working: palette.updateForeground,
+    failed: palette.error,
+    separator: palette.border,
   };
 }
 
@@ -249,7 +249,7 @@ export function LinkRow(props: { title: string; action: () => void; value?: stri
 
 export function Segments<T extends string>(props: { options: ReadonlyArray<readonly [string, T]>; value: T; change: (value: T) => void }) {
   return (
-    <Row style={{ gap: 2, padding: 3, backgroundColor: t.muted, borderRadius: 9 }}>
+    <Row style={{ gap: 2, padding: 3, backgroundColor: palette.muted, borderRadius: 9 }}>
       <Each of={props.options} key={(option) => option[1]}>
         {(option) => (
           <Button

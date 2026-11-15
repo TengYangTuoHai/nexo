@@ -7,9 +7,10 @@
 //! reset the file; and paging walks the indexes rather than sorting the table.
 
 use nexo_proto::entities::{
-    Call, CallState, Dialog, DialogKind, IdCounters, LatestMessage, Message, MessageContent,
-    MessageRole, Model, PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState,
-    SetupPhase, SetupStage, SetupStageStatus, ThreadShell, ThreadStatus, WorktreeSetup,
+    AgentKind, Call, CallState, Dialog, DialogKind, IdCounters, LatestMessage, Message,
+    MessageContent, MessageRole, Model, PI_FULL_ACCESS, PromptIntent, Queue, QueuedPrompt, Run,
+    RunStatus, Runtime, RuntimeState, SetupPhase, SetupStage, SetupStageStatus, ThreadShell,
+    ThreadStatus, WorktreeSetup,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::pages::PageRequest;
@@ -68,6 +69,8 @@ fn shell(at_ms: i64) -> ThreadShell {
     ThreadShell {
         id: THREAD.to_owned(),
         project_id: PROJECT.to_owned(),
+        agent: AgentKind::Pi,
+        work_mode: PI_FULL_ACCESS.to_owned(),
         title: "List the files".to_owned(),
         branch: None,
         worktree_path: None,
@@ -453,6 +456,116 @@ fn a_deleted_thread_leaves_every_listing_and_keeps_its_own_log() {
         "a window catching up was never told the row is gone: {:?}",
         replay.events.iter().map(|event| &event.body).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn a_thread_remembers_which_agent_it_runs() {
+    // The agent decides which program a restart starts and which session it
+    // resumes, so it has to survive the store rather than a process.
+    let dir = TempDir::new("agent-kind");
+    let store = dir.open();
+    open_thread(&store, START);
+
+    let mut dsh = shell(START);
+    dsh.agent = AgentKind::Dsh;
+    dsh.work_mode = nexo_proto::entities::DSH_WORKSPACE_WRITE.to_owned();
+    store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![EventBody::ThreadUpsert {
+                thread: Box::new(dsh),
+            }],
+        ))
+        .expect("append");
+    assert_eq!(
+        store.thread(THREAD).expect("read").expect("a thread").agent,
+        AgentKind::Dsh
+    );
+}
+
+#[test]
+fn a_threads_spend_survives_a_reopen() {
+    let dir = TempDir::new("usage");
+    let store = dir.open();
+    open_thread(&store, START);
+    store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![EventBody::UsageReplace {
+                usage: nexo_proto::entities::Usage {
+                    thread_id: THREAD.to_owned(),
+                    context_used: Some(12_400),
+                    context_size: Some(200_000),
+                    input_tokens: Some(9_100),
+                    output_tokens: Some(1_250),
+                    cache_read_tokens: Some(31_000),
+                    cache_write_tokens: Some(0),
+                    through_seq: Seq::ZERO,
+                },
+            }],
+        ))
+        .expect("append");
+    let usage = store.usage(THREAD).expect("read").expect("a row");
+    assert_eq!(usage.context_used, Some(12_400));
+    assert_eq!(usage.output_tokens, Some(1_250));
+
+    // The snapshot a client resyncs with carries it.
+    let snapshot = store
+        .snapshot("s-1", &Scope::Thread { thread_id: THREAD.to_owned() })
+        .expect("snapshot");
+    assert_eq!(snapshot.usage.expect("usage in the snapshot").context_size, Some(200_000));
+}
+
+#[test]
+fn a_background_job_is_stored_until_the_host_forgets_it() {
+    let dir = TempDir::new("jobs");
+    let store = dir.open();
+    open_thread(&store, START);
+    let job = nexo_proto::entities::Job {
+        id: "bash-1".to_owned(),
+        thread_id: THREAD.to_owned(),
+        label: "npm run dev".to_owned(),
+        kind: "bash".to_owned(),
+        status: nexo_proto::entities::JobStatus::Running,
+        detail: Some("compiling".to_owned()),
+        output: Some("vite ready in 412 ms\n".to_owned()),
+        started_at_ms: START + 1,
+        completed_at_ms: None,
+        through_seq: Seq::ZERO,
+    };
+    store
+        .append(Append::new(
+            THREAD,
+            START + 2,
+            vec![EventBody::JobUpsert { job }],
+        ))
+        .expect("append");
+    let snapshot = store
+        .snapshot("s-1", &Scope::Thread { thread_id: THREAD.to_owned() })
+        .expect("snapshot");
+    assert_eq!(snapshot.jobs.len(), 1);
+    assert_eq!(snapshot.jobs[0].id, "bash-1");
+    assert_eq!(snapshot.jobs[0].status, nexo_proto::entities::JobStatus::Running);
+    assert_eq!(
+        snapshot.jobs[0].output.as_deref(),
+        Some("vite ready in 412 ms\n")
+    );
+
+    store
+        .append(Append::new(
+            THREAD,
+            START + 3,
+            vec![EventBody::JobRemove {
+                job_id: "bash-1".to_owned(),
+            }],
+        ))
+        .expect("append");
+    let snapshot = store
+        .snapshot("s-1", &Scope::Thread { thread_id: THREAD.to_owned() })
+        .expect("snapshot");
+    assert!(snapshot.jobs.is_empty());
 }
 
 #[test]

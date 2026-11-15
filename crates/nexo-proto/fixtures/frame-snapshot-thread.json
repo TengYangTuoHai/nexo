@@ -1,6 +1,20 @@
 {
   "kind": "snapshot",
   "snapshot": {
+    "jobs": [
+      {
+        "completedAtMs": null,
+        "detail": "compiling 3/10",
+        "id": "bash-7a1c",
+        "kind": "bash",
+        "label": "npm run dev",
+        "output": "vite v6.0.0  ready in 412 ms\n",
+        "startedAtMs": 1700000000000,
+        "status": "running",
+        "threadId": "t-1",
+        "throughSeq": 10
+      }
+    ],
     "queue": {
       "followUp": [
         {
@@ -65,6 +79,7 @@
     "threads": {
       "items": [
         {
+          "agent": "pi",
           "archivedAtMs": null,
           "branch": "main",
           "createdAtMs": 1699999940000,
@@ -102,6 +117,7 @@
           "title": "List the files in this folder",
           "unsettledAtMs": null,
           "updatedAtMs": 1700000001200,
+          "workMode": "fullAccess",
           "worktreePath": null
         }
       ],
@@ -180,6 +196,16 @@
       "throughSeq": 12,
       "totalMessages": 2,
       "truncated": false
+    },
+    "usage": {
+      "cacheReadTokens": 31000,
+      "cacheWriteTokens": 0,
+      "contextSize": 200000,
+      "contextUsed": 12400,
+      "inputTokens": 9100,
+      "outputTokens": 1250,
+      "threadId": "t-1",
+      "throughSeq": 11
     }
   }
 }

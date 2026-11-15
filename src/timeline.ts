@@ -4,9 +4,13 @@
  * stands outside it, and a closed turn folds its groups behind a duration row
  * (`TurnProcessNodeView`). Presentation reads these and decides nothing itself. */
 
+import { t } from "nsh/i18n";
 import type { ChatMessage, PromptIntent } from "./threads";
 
-/** The reply still streaming in, shown as one assistant row. */
+/** What the reply row is called while the model is still writing it. The row itself
+ * is keyed by the message's own id — the daemon publishes the same one when the
+ * message settles — and this only names the state, for the tests that tell a reply
+ * still arriving from one that landed. */
 export const LIVE_ROW_ID = "streaming";
 
 /** One row of the transcript. */
@@ -51,11 +55,17 @@ export function showsSteerMarker(row: TimelineRow): boolean {
 }
 
 /** The reply still streaming in, as one assistant row: DeepSeek Harness keeps its
- * row in the timeline while only its text grows. */
-export function liveTimelineRow(text: string): TimelineRow {
+ * row in the timeline while only its text grows.
+ *
+ * The row carries the id of the message being written, which is the id the daemon
+ * settles it under: one message, one row, from the first token to the stored turn.
+ * Keyed by a constant instead, the row a reader was watching was removed and another
+ * put where it had stood the moment the message ended, so everything in it was built
+ * again — the markdown body included. */
+export function liveTimelineRow(id: string, text: string): TimelineRow {
   return {
     kind: "message",
-    id: LIVE_ROW_ID,
+    id,
     role: "assistant",
     text,
     at: null,
@@ -468,16 +478,28 @@ function liveActivity(items: readonly (ThoughtRow | CallRow)[]): {
   return { activity: "thinking", detail: "" };
 }
 
-/** The rows on screen: the thread's messages and the live reply, grouped the way
- * DeepSeek Harness lays a turn out — thinking and tool calls join a step-process
- * group, prose stands outside it and splits the runs, and a closed turn's groups
- * sit behind a fold row. */
+/** One prompt Pi is holding for the running turn, as the transcript shows it: the
+ * words are already the user's, so they take their place in the flow the moment the
+ * daemon has them, rather than when Pi gets round to delivering them. */
+export type PendingSteer = {
+  id: string;
+  text: string;
+};
+
+/** The rows on screen: the thread's messages, the live reply, and the prompts Pi is
+ * holding for the running turn, grouped the way DeepSeek Harness lays a turn out —
+ * thinking and tool calls join a step-process group, prose stands outside it and
+ * splits the runs, and a closed turn's groups sit behind a fold row. */
 export function timelineRows(
   messages: readonly TranscriptMessage[],
   live: LiveMessage | null,
   /** Whether the turn on screen is still running: its groups title live, and no
    * fold row appears above them. */
   turnOpen: boolean,
+  /** Prompts queued to steer the running turn. They were said after everything
+   * already in the transcript and before anything Pi writes next, so they close the
+   * live reply's turn and open one of their own. */
+  pendingSteers: readonly PendingSteer[] = [],
 ): TranscriptRow[] {
   const rows: TranscriptRow[] = [];
   let turnId = "t0";
@@ -626,9 +648,18 @@ export function timelineRows(
     run.push(...thoughtItems(live.id, live.thoughts, null));
     if (live.text !== "") {
       flushRun(turnOpen);
-      turnRows.push(liveTimelineRow(live.text));
+      turnRows.push(liveTimelineRow(live.id, live.text));
     }
     for (const call of live.calls) run.push(callRow(call, null));
+  }
+  for (const pending of pendingSteers) {
+    pushMessage({
+      id: `queue:${pending.id}`,
+      role: "user",
+      text: pending.text,
+      at: null,
+      intent: "steer",
+    });
   }
   closeTurn(turnOpen, true);
 
@@ -716,15 +747,6 @@ function timeOf(date: Date): string {
   return timeFormatter().format(date);
 }
 
-function ordinal(n: number): string {
-  const ones = n % 10;
-  const tens = n % 100;
-  if (ones === 1 && tens !== 11) return `${n}st`;
-  if (ones === 2 && tens !== 12) return `${n}nd`;
-  if (ones === 3 && tens !== 13) return `${n}rd`;
-  return `${n}th`;
-}
-
 /** The day count T3 Code's `calendarDay` compares: whole days in the local zone. */
 function dayIndex(date: Date): number {
   return Math.floor(dayStartMs(date.getTime()) / 86_400_000);
@@ -746,18 +768,20 @@ export function formatPromptTime(at: number | null, nowMs: number): string {
   const time = timeOf(date);
   const dayDiff = dayIndex(new Date(nowMs)) - dayIndex(date);
   if (dayDiff <= 0) return time;
-  if (dayDiff === 1) return `yesterday at ${time}`;
+  if (dayDiff === 1) return t("time.yesterdayAt", { time });
   const sameYear = date.getFullYear() === new Date(nowMs).getFullYear();
   const day = (sameYear ? dateFormatter : dateWithYearFormatter)().format(date);
-  return `${day} ${time}`;
+  return t("time.dayAt", { day, time });
 }
 
-/** The tooltip's fuller form, T3 Code's `formatChatTimestampTooltip`:
- * "10:40 AM, 5th November 2025". */
+/** The tooltip's fuller form, T3 Code's `formatChatTimestampTooltip`: the time
+ * and the day spelled out ("10:40 AM, November 5, 2025"). The date's order and
+ * month name are Intl's, so the tooltip reads as the app's language writes dates;
+ * an ordinal suffix like "5th" is English grammar and stays out of it. */
 export function formatPromptTimestampTooltip(at: number | null): string {
   if (at === null) return "";
   const date = new Date(at);
-  return `${timeOf(date)}, ${ordinal(date.getDate())} ${longDateFormatter().format(date)}`;
+  return t("time.tooltip", { time: timeOf(date), date: longDateFormatter().format(date) });
 }
 
 /** How long the run has been going, T3 Code's working timer
@@ -770,9 +794,9 @@ export function formatWorkingDuration(elapsedMs: number): string {
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const rest = seconds % 60;
-  if (hours > 0) parts.push(`${hours}h`);
-  if (minutes > 0) parts.push(`${minutes}m`);
-  if (rest > 0) parts.push(`${rest}s`);
+  if (hours > 0) parts.push(t("time.hours", { count: hours }));
+  if (minutes > 0) parts.push(t("time.minutes", { count: minutes }));
+  if (rest > 0) parts.push(t("time.seconds", { count: rest }));
   return parts.join(" ");
 }
 
@@ -784,34 +808,32 @@ export function formatRunDuration(elapsedMs: number): string {
   const minutes = Math.floor(total / 60) % 60;
   const seconds = total % 60;
   const parts: string[] = [];
-  if (hours > 0) parts.push(`${hours}h `);
-  if (total >= 60) parts.push(`${minutes}m `);
-  parts.push(`${seconds}s`);
-  return parts.join("");
+  if (hours > 0) parts.push(t("time.hours", { count: hours }));
+  if (total >= 60) parts.push(t("time.minutes", { count: minutes }));
+  parts.push(t("time.seconds", { count: seconds }));
+  return parts.join(" ");
 }
 
 /** The closed group's title, DeepSeek Harness's `processTitle`: the top three
  * kinds, said once each, the rest counted as "etc.". */
 export function processTitle(counts: readonly { kind: ProcessActivity; count: number }[]): string {
-  const labels = counts.slice(0, 3).map(({ kind }) => DONE_LABELS[kind]);
+  const labels = counts.slice(0, 3).map(({ kind }) => processKindLabel(kind));
   const first = labels[0];
-  if (first === undefined) return DONE_LABELS.thinking;
+  if (first === undefined) return processKindLabel("thinking");
   const second = labels[1];
   if (second === undefined) return first;
-  if (labels.length === 2) return `${first} and ${lower(second)}`;
-  const title = [first, ...labels.slice(1).map(lower)].join(", ");
-  return counts.length > 3 ? `${title}, etc.` : title;
+  /* The kinds after the first are written as a continuation of the sentence:
+   * English lowercases them, a language without case leaves them as they are. */
+  if (labels.length === 2) return t("process.pair", { first, second: lower(second) });
+  const title = [first, ...labels.slice(1).map(lower)].join(t("process.separator"));
+  return counts.length > 3 ? t("process.etc", { title }) : title;
 }
 
-const DONE_LABELS: Record<ProcessActivity | "thinking", string> = {
-  thinking: "Analysis completed",
-  read: "Read files",
-  search: "Searched code",
-  write: "Wrote files",
-  edit: "Edited files",
-  commands: "Ran commands",
-  tools: "Called tools",
-};
+/** What a settled group did, one kind at a time: DSH's counts, in the language
+ * the app shows. Read while drawing, never held in a table. */
+export function processKindLabel(kind: ProcessActivity | "thinking"): string {
+  return t(`process.${kind}`);
+}
 
 /** One thought's line the way a header shows it: the block's first line, without
  * its signature envelope or bold markers — the settled preview the Think row
@@ -832,9 +854,9 @@ export function processGroupTitle(row: ProcessRow): string {
     const item = row.items[index]!;
     if (item.kind !== "thought") continue;
     const preview = thoughtPreview(item.text);
-    return preview === "" ? DONE_LABELS.thinking : preview;
+    return preview === "" ? processKindLabel("thinking") : preview;
   }
-  return DONE_LABELS.thinking;
+  return processKindLabel("thinking");
 }
 
 function lower(text: string): string {

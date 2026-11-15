@@ -41,7 +41,9 @@ import {
   checkTranscriptPage,
 } from "./protocolCheck";
 import type {
+  AgentKind,
   JsonValue,
+  WorkMode,
   Method,
   PiProgram,
   Project,
@@ -287,6 +289,56 @@ export class DaemonCommands {
     return this.call("pi.availableThinkingLevels", { threadId }, readPiData);
   }
 
+  /** The work modes this thread's agent offers, and the one the thread runs. The
+   * ids belong to the agent: a harness host names its own permission presets. */
+  availableWorkModes(threadId: string): Promise<PiDataAnswer> {
+    return this.call("pi.availableWorkModes", { threadId }, readPiData);
+  }
+
+  /** Branches the thread's conversation into a new thread, in the same checkout and
+   * with the same agent. The daemon creates the row and starts it on the branch. */
+  forkSession(threadId: string): Promise<{ threadId: string; sourceThreadId: string }> {
+    return this.call("pi.forkSession", { threadId }, readFork);
+  }
+
+  /** More of one background job's output than its row carries. A read: the panel may
+   * ask again. */
+  jobOutput(threadId: string, jobId: string): Promise<{ output: string | null }> {
+    return this.call("pi.jobOutput", { threadId, jobId }, readJobOutput);
+  }
+
+  /** Stops one of the thread's background jobs. The row follows the agent's own
+   * roster, which is what reports the settled status. */
+  killJob(threadId: string, jobId: string): Promise<ThreadAnswer> {
+    return this.call("pi.killJob", { threadId, jobId }, readThread);
+  }
+
+  /** The credentials the environment's harness host needs, and which are set. No
+   * method here returns a value. */
+  harnessCredentials(): Promise<HarnessCredentialsAnswer> {
+    return this.call("pi.harnessCredentials", {}, readHarnessCredentials);
+  }
+
+  setHarnessCredential(reference: string, value: string): Promise<{ reference: string }> {
+    return this.call("pi.setHarnessCredential", { reference, value }, readCredential);
+  }
+
+  clearHarnessCredential(reference: string): Promise<{ reference: string }> {
+    return this.call("pi.clearHarnessCredential", { reference }, readCredential);
+  }
+
+  /** The conversations the environment's harness host already holds, so a thread
+   * can resume one instead of starting over. Host-wide: no thread is named, which
+   * is why it has a reader of its own. */
+  availableSessions(): Promise<SessionsAnswer> {
+    return this.call("pi.availableSessions", {}, readSessions);
+  }
+
+  /** The slash commands this thread's agent offers, for the composer's `/` list. */
+  availableCommands(threadId: string): Promise<PiDataAnswer> {
+    return this.call("pi.availableCommands", { threadId }, readPiData);
+  }
+
   /* ------------------------------------------------------------ threads ---- */
 
   /** Opens a thread. A workspace starts its process there; a prompt is sent only
@@ -295,10 +347,20 @@ export class DaemonCommands {
     title: string;
     projectId?: string;
     workspace?: string;
+    /** Which agent runs the thread. The daemon reads an absent field as Pi. */
+    agent?: AgentKind;
+    /** A stored conversation to start on: a Pi session file, or a harness id. */
     sessionFile?: string;
+    sessionId?: string;
     prompt?: string;
   }): Promise<CreateAnswer> {
     return this.call("threads.create", input, readCreate);
+  }
+
+  /** Sets how much this thread may do without asking. The daemon tells the agent
+   * first and writes the row second, so a refusal leaves both unchanged. */
+  setWorkMode(threadId: string, workMode: WorkMode): Promise<ThreadAnswer> {
+    return this.call("threads.setWorkMode", { threadId, workMode }, readThread);
   }
 
   renameThread(threadId: string, title: string): Promise<RenameAnswer> {
@@ -648,6 +710,102 @@ function readAttachWorktree(value: unknown): AttachWorktreeAnswer {
     threadId: text(answer, "threadId"),
     worktreePath: text(answer, "worktreePath"),
     branch: optionalText(answer, "branch"),
+  };
+}
+
+/** One stored conversation, as the picker lists it. */
+export type StoredSession = {
+  sessionId: string;
+  title: string;
+  cwd: string;
+  updatedAtMs: number | null;
+};
+
+export type SessionsAnswer = {
+  sessions: StoredSession[];
+  /** Why the host could not be asked, when it could not. */
+  problem: string | null;
+};
+
+export type HarnessCredential = {
+  reference: string;
+  provider: string;
+  configured: boolean;
+  source: string | null;
+  writable: boolean;
+};
+
+export type HarnessCredentialsAnswer = {
+  credentials: HarnessCredential[];
+  problem: string | null;
+};
+
+function readHarnessCredentials(value: unknown): HarnessCredentialsAnswer {
+  const answer = object(value, "a credentials answer");
+  const data = object(answer.data, "credentials");
+  const list = data.credentials;
+  const credentials: HarnessCredential[] = [];
+  if (Array.isArray(list)) {
+    for (const row of list) {
+      const entry = row as {
+        reference?: unknown;
+        provider?: unknown;
+        configured?: unknown;
+        source?: unknown;
+        writable?: unknown;
+      };
+      if (typeof entry.reference !== "string" || entry.reference === "") continue;
+      credentials.push({
+        reference: entry.reference,
+        provider: typeof entry.provider === "string" ? entry.provider : "",
+        configured: entry.configured === true,
+        source: typeof entry.source === "string" ? entry.source : null,
+        writable: entry.writable === true,
+      });
+    }
+  }
+  return {
+    credentials,
+    problem: typeof data.problem === "string" && data.problem !== "" ? data.problem : null,
+  };
+}
+
+function readFork(value: unknown): { threadId: string; sourceThreadId: string } {
+  const answer = object(value, "a fork answer");
+  return { threadId: text(answer, "threadId"), sourceThreadId: text(answer, "sourceThreadId") };
+}
+
+function readJobOutput(value: unknown): { output: string | null } {
+  const answer = object(value, "a job output answer");
+  const output = answer.output;
+  return { output: typeof output === "string" ? output : null };
+}
+
+function readCredential(value: unknown): { reference: string } {
+  const answer = object(value, "a credential answer");
+  return { reference: text(answer, "reference") };
+}
+
+function readSessions(value: unknown): SessionsAnswer {
+  const answer = object(value, "a sessions answer");
+  const data = object(answer.data, "sessions");
+  const list = data.sessions;
+  const sessions: StoredSession[] = [];
+  if (Array.isArray(list)) {
+    for (const row of list) {
+      const entry = row as { sessionId?: unknown; title?: unknown; cwd?: unknown; updatedAtMs?: unknown };
+      if (typeof entry.sessionId !== "string" || entry.sessionId === "") continue;
+      sessions.push({
+        sessionId: entry.sessionId,
+        title: typeof entry.title === "string" && entry.title !== "" ? entry.title : entry.sessionId,
+        cwd: typeof entry.cwd === "string" ? entry.cwd : "",
+        updatedAtMs: typeof entry.updatedAtMs === "number" ? entry.updatedAtMs : null,
+      });
+    }
+  }
+  return {
+    sessions,
+    problem: typeof data.problem === "string" && data.problem !== "" ? data.problem : null,
   };
 }
 

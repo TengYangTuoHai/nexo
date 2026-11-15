@@ -37,7 +37,7 @@ import {
   sidebarEnvironmentLabels,
 } from "../appModel";
 import { projectMark } from "../projectIdentity";
-import { t } from "../theme";
+import { palette } from "../theme";
 import { Page } from "./components";
 import { c } from "./components";
 
@@ -86,7 +86,7 @@ function ThreadListRow(props: { shell: ThreadShell; onPress: () => void; showEnv
     <Button
       accessibilityLabel={props.shell.title}
       onPress={props.onPress}
-      activeStyle={{ backgroundColor: t.accent }}
+      activeStyle={{ backgroundColor: palette.accent }}
       style={{ width: "100%", justifyContent: "center", minHeight: 62, paddingHorizontal: 14, paddingVertical: 10 }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 12, width: "100%" }}>

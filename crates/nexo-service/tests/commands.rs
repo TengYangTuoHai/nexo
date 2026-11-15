@@ -443,6 +443,241 @@ fn a_queued_prompt_reaches_the_transcript_once_with_its_intent() {
 }
 
 #[test]
+fn a_thread_row_names_the_agent_it_will_run() {
+    let harness = Harness::new("agentkind");
+    let created = harness.request(
+        "cmd-create",
+        Method::ThreadsCreate,
+        json!({ "title": "Run the harness", "agent": "dsh" }),
+    );
+    assert!(created.ok, "{created:?}");
+    let thread_id = created.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+    assert_eq!(
+        harness.store.thread(&thread_id).expect("read").expect("a thread").agent,
+        nexo_proto::entities::AgentKind::Dsh
+    );
+
+    // A client that leaves the field out was creating Pi threads before the
+    // choice existed, so it keeps getting one.
+    let plain = harness.request(
+        "cmd-create-plain",
+        Method::ThreadsCreate,
+        json!({ "title": "Run Pi" }),
+    );
+    let plain_id = plain.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+    assert_eq!(
+        harness.store.thread(&plain_id).expect("read").expect("a thread").agent,
+        nexo_proto::entities::AgentKind::Pi
+    );
+}
+
+#[test]
+fn a_harness_thread_starts_on_the_hosts_default_preset_and_keeps_what_it_is_given() {
+    let harness = Harness::new("workmode");
+    let created = harness.request(
+        "cmd-create",
+        Method::ThreadsCreate,
+        json!({ "title": "Supervised by default", "agent": "dsh" }),
+    );
+    let thread_id = created.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+    assert_eq!(
+        harness
+            .store
+            .thread(&thread_id)
+            .expect("read")
+            .expect("a thread")
+            .work_mode,
+        nexo_proto::entities::DSH_WORKSPACE_WRITE.to_owned(),
+        "a harness thread asks before a tool until someone says otherwise"
+    );
+
+    // The id is the host's own preset, not one of T3 Code's words: the catalog is
+    // the host's, so the daemon stores what it was given.
+    let changed = harness.request(
+        "cmd-workmode",
+        Method::ThreadsSetWorkMode,
+        json!({ "threadId": thread_id, "workMode": "danger-full-access" }),
+    );
+    assert!(changed.ok, "{changed:?}");
+    assert_eq!(
+        harness
+            .store
+            .thread(&thread_id)
+            .expect("read")
+            .expect("a thread")
+            .work_mode,
+        "danger-full-access"
+    );
+}
+
+#[test]
+fn accepting_edits_alone_is_refused_for_a_harness_thread_and_allowed_for_pi() {
+    let harness = Harness::new("workmode-edits");
+    let harness_thread = harness.request(
+        "cmd-create-dsh",
+        Method::ThreadsCreate,
+        json!({ "title": "Harness", "agent": "dsh" }),
+    );
+    let harness_id = harness_thread.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+    let refused = harness.request(
+        "cmd-workmode-dsh",
+        Method::ThreadsSetWorkMode,
+        json!({ "threadId": harness_id, "workMode": "autoAcceptEdits" }),
+    );
+    assert!(!refused.ok, "{refused:?}");
+    assert_eq!(
+        refused.error.expect("an error").code,
+        nexo_proto::error::ErrorCode::BadRequest
+    );
+
+    // What the host's own presets name — including the one this app's three modes
+    // have no word for — is accepted and stored as it is.
+    let readonly = harness.request(
+        "cmd-workmode-dsh-readonly",
+        Method::ThreadsSetWorkMode,
+        json!({ "threadId": harness_id, "workMode": "read-only" }),
+    );
+    assert!(readonly.ok, "{readonly:?}");
+    assert_eq!(
+        harness
+            .store
+            .thread(&harness_id)
+            .expect("read")
+            .expect("a thread")
+            .work_mode,
+        "read-only"
+    );
+
+    // Pi enforces nothing, so the same word is not a promise there either — it is
+    // only a value a window shows. Storing it keeps one row per thread rather than
+    // a second source for the same idea.
+    let pi_thread = harness.request(
+        "cmd-create-pi",
+        Method::ThreadsCreate,
+        json!({ "title": "Pi" }),
+    );
+    let pi_id = pi_thread.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+    let accepted = harness.request(
+        "cmd-workmode-pi",
+        Method::ThreadsSetWorkMode,
+        json!({ "threadId": pi_id, "workMode": "autoAcceptEdits" }),
+    );
+    assert!(accepted.ok, "{accepted:?}");
+}
+
+#[test]
+fn a_credential_reference_is_a_name_a_host_would_use() {
+    let harness = Harness::new("credentials");
+    let missing = harness.request(
+        "cmd-credential-bad",
+        Method::PiSetHarnessCredential,
+        json!({ "reference": "deepseek key", "value": "x" }),
+    );
+    assert!(!missing.ok, "{missing:?}");
+    assert_eq!(
+        missing.error.expect("an error").code,
+        nexo_proto::error::ErrorCode::BadRequest
+    );
+
+    // The host is asked only after the request is well-formed, and this machine's
+    // harness is not the test's business: what is pinned here is the refusal.
+    let empty = harness.request(
+        "cmd-credential-empty",
+        Method::PiSetHarnessCredential,
+        json!({ "reference": "DEEPSEEK_API_KEY", "value": "   " }),
+    );
+    assert!(!empty.ok, "{empty:?}");
+}
+
+#[test]
+fn a_command_list_does_not_start_a_process() {
+    let harness = Harness::new("commands-idle");
+    let created = harness.request(
+        "cmd-create",
+        Method::ThreadsCreate,
+        json!({ "title": "No process yet" }),
+    );
+    let thread_id = created.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+    let answer = harness.request(
+        "cmd-commands",
+        Method::PiAvailableCommands,
+        json!({ "threadId": thread_id }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    // Nothing is running, so the agent has said nothing — and a query is not a
+    // reason to start a process.
+    assert_eq!(
+        answer.data.expect("data")["data"]["commands"],
+        json!([]),
+        "an idle thread offers no commands"
+    );
+
+    let missing = harness.request(
+        "cmd-commands-missing",
+        Method::PiAvailableCommands,
+        json!({ "threadId": "t-nope" }),
+    );
+    assert!(!missing.ok, "{missing:?}");
+}
+
+#[test]
+fn a_work_mode_this_daemon_does_not_have_is_refused() {
+    let harness = Harness::new("workmode-unknown");
+    let created = harness.request(
+        "cmd-create",
+        Method::ThreadsCreate,
+        json!({ "title": "Unknown mode" }),
+    );
+    let thread_id = created.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("a thread id")
+        .to_owned();
+    let answer = harness.request(
+        "cmd-workmode",
+        Method::ThreadsSetWorkMode,
+        json!({ "threadId": thread_id, "workMode": "yolo" }),
+    );
+    assert!(!answer.ok, "{answer:?}");
+    assert_eq!(
+        answer.error.expect("an error").code,
+        nexo_proto::error::ErrorCode::BadRequest
+    );
+}
+
+#[test]
+fn an_agent_this_daemon_does_not_have_is_refused() {
+    let harness = Harness::new("agentunknown");
+    let answer = harness.request(
+        "cmd-create",
+        Method::ThreadsCreate,
+        json!({ "title": "Run something else", "agent": "someone-else" }),
+    );
+    assert!(!answer.ok, "{answer:?}");
+    assert_eq!(
+        answer.error.expect("an error").code,
+        nexo_proto::error::ErrorCode::BadRequest
+    );
+}
+
+#[test]
 fn a_thread_with_no_runtime_is_refused_before_anything_is_recorded() {
     let harness = Harness::new("noruntime");
     // No workspace in the payload, so the thread is created without a runtime.
@@ -821,6 +1056,85 @@ fn a_prompt_promoted_out_of_the_queue_is_marked_as_a_steer() {
 }
 
 #[test]
+fn a_steer_with_no_turn_running_starts_the_turn() {
+    // The window decides "steer" from a row that may already have moved on: a run
+    // can end between the keystroke and the command. Pi holds a steer until the run
+    // it was aimed at reaches its next step, so with no run there is nothing that
+    // would ever deliver it — the daemon turns it into the turn it was meant for.
+    let mut harness = Harness::new("steer-idle");
+    let thread_id = harness.open_thread("Steer with no run");
+
+    let answer = harness.request(
+        "cmd-steer",
+        Method::PiSteer,
+        json!({ "threadId": thread_id, "text": "keep going" }),
+    );
+    assert!(answer.ok, "{answer:?}");
+
+    let asked = harness.asked();
+    assert!(asked.contains(&"prompt".to_owned()), "{asked:?}");
+    assert!(
+        !asked.contains(&"steer".to_owned()),
+        "a steer with nothing to steer into was still offered as one: {asked:?}"
+    );
+
+    // One row, not two: the daemon records the prompt and Pi's echo of the same
+    // words is the duplicate the projector already answers.
+    assert!(harness.wait_for(|| harness.prompts(&thread_id).len() >= 1));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(
+        harness.prompts(&thread_id),
+        vec![("keep going".to_owned(), Some("turnStart".to_owned()))]
+    );
+}
+
+#[test]
+fn a_steer_into_a_running_turn_waits_for_the_turn_to_take_it() {
+    // While a turn is in flight the prompt really is a steer: Pi holds it until the
+    // run reaches its next step, and its echo is the row. Recording one here would
+    // put the same words in the transcript twice.
+    let mut harness = Harness::new("steer-running");
+    let thread_id = harness.open_thread("Steer with a run");
+    /* A turn that stays open: Pi is blocked on a question, so the run it belongs to
+     * is the one the steer has to reach. */
+    harness.touch(".dialog");
+    let sent = harness.request(
+        "cmd-send",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "start" }),
+    );
+    assert!(sent.ok, "{sent:?}");
+    assert!(
+        harness.wait_for(|| {
+            harness
+                .store
+                .thread(&thread_id)
+                .ok()
+                .flatten()
+                .and_then(|shell| shell.run)
+                .is_some_and(|run| run.is_open())
+        }),
+        "the turn never opened"
+    );
+
+    let answer = harness.request(
+        "cmd-steer",
+        Method::PiSteer,
+        json!({ "threadId": thread_id, "text": "this way instead" }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    assert!(harness.asked().contains(&"steer".to_owned()));
+    assert_eq!(answer.data.expect("data")["disposition"], json!("queued"));
+    assert!(
+        !harness
+            .prompts(&thread_id)
+            .iter()
+            .any(|(text, _)| text == "this way instead"),
+        "the steer got a row before the turn took it"
+    );
+}
+
+#[test]
 fn a_queue_rewrite_that_fails_part_way_reports_what_pi_actually_holds() {
     let mut harness = Harness::new("queuefail");
     let thread_id = harness.open_thread("Queue failure");
@@ -1113,6 +1427,8 @@ fn a_restarted_daemon_keeps_minting_ids_that_do_not_collide() {
         .open_runtime(
             &thread_id,
             &reopened.workspace,
+            shell.agent,
+            shell.work_mode,
             shell.session_file.as_deref(),
         )
         .expect("restart the runtime");

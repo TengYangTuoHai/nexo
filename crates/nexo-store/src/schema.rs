@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 13;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -139,6 +139,58 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
         // already leaves the rest out is what keeps that an index walk rather than
         // a scan that throws rows away.
         8 => connection.execute_batch("ALTER TABLE threads ADD COLUMN archived_at_ms INTEGER; ALTER TABLE threads ADD COLUMN deleted_at_ms INTEGER; DROP INDEX threads_order; CREATE INDEX threads_live ON threads(COALESCE(pinned_at_ms, 0) DESC, updated_at_ms DESC, id DESC) WHERE deleted_at_ms IS NULL")
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // Which agent a thread runs. A row written before this existed ran Pi,
+        // the only agent that build could start, so the column defaults to it and
+        // every existing thread keeps working without a backfill pass.
+        9 => connection
+            .execute_batch("ALTER TABLE threads ADD COLUMN agent TEXT NOT NULL DEFAULT 'pi'")
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // How much this thread may do without asking. Every thread written before
+        // this ran with no permission prompts at all — Pi asks nothing — so the
+        // column defaults to full access, which is what those rows already were.
+        10 => connection
+            .execute_batch("ALTER TABLE threads ADD COLUMN work_mode TEXT NOT NULL DEFAULT 'fullAccess'")
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // What a thread's agent has spent, and how full its context is. One row
+        // per thread, replaced whole: the agent reports the buckets cumulatively,
+        // so a delta would only be a way to get the sum wrong.
+        11 => connection
+            .execute_batch(
+                "CREATE TABLE usages (
+                    thread_id TEXT PRIMARY KEY REFERENCES threads(id) DEFERRABLE INITIALLY DEFERRED,
+                    context_used INTEGER,
+                    context_size INTEGER,
+                    input_tokens INTEGER,
+                    output_tokens INTEGER,
+                    cache_read_tokens INTEGER,
+                    cache_write_tokens INTEGER,
+                    through_seq INTEGER NOT NULL
+                ) WITHOUT ROWID",
+            )
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // Background jobs: one row per job the agent still lists, replaced whole
+        // and removed when the host forgets it.
+        12 => connection
+            .execute_batch(
+                "CREATE TABLE jobs (
+                    id TEXT PRIMARY KEY,
+                    thread_id TEXT NOT NULL REFERENCES threads(id) DEFERRABLE INITIALLY DEFERRED,
+                    label TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    detail TEXT,
+                    started_at_ms INTEGER NOT NULL,
+                    completed_at_ms INTEGER,
+                    through_seq INTEGER NOT NULL
+                ) WITHOUT ROWID;
+                CREATE INDEX jobs_thread ON jobs(thread_id, started_at_ms DESC);",
+            )
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // A job's output tail: the last few hundred characters it printed, so a
+        // row can say what it is doing without the whole log crossing the wire.
+        13 => connection
+            .execute_batch("ALTER TABLE jobs ADD COLUMN output TEXT")
             .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(
             "no migration is defined for schema {other}"
@@ -390,6 +442,32 @@ mod tests {
             .expect("update");
         let error = migrate(&connection).expect_err("a newer schema must not be read");
         assert!(matches!(error, StoreError::Corrupt(_)), "{error}");
+    }
+
+    #[test]
+    fn a_v8_store_gains_the_agent_column_and_its_threads_read_as_pi() {
+        // Every thread written before this existed ran Pi: it was the only agent
+        // that build could start. So the column defaults to it rather than
+        // leaving rows that name nothing, and no backfill pass is needed.
+        let connection = memory();
+        for target in 1..=8 {
+            apply(&connection, target).expect("schema step");
+            set_version(&connection, target).expect("stamp the step");
+        }
+        connection
+            .execute(
+                "INSERT INTO threads(id, project_id, title, status, created_at_ms, updated_at_ms, \
+                 through_seq) VALUES('t-1', 'nexo', 'from before', 'idle', 1, 1, 1)",
+                [],
+            )
+            .expect("seed a thread");
+
+        migrate(&connection).expect("v8 to v9");
+
+        let agent: String = connection
+            .query_row("SELECT agent FROM threads WHERE id = 't-1'", [], |row| row.get(0))
+            .expect("the column exists");
+        assert_eq!(agent, "pi");
     }
 
     #[test]

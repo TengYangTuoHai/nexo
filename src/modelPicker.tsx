@@ -20,7 +20,8 @@
 import { Image, Overlay, Scroll, Text, View, computed, effect, keymap, signal } from "nsh";
 import type { ScrollRef, ViewRef } from "nsh";
 import { Input } from "nsh/base";
-import { t, withAlpha } from "./theme";
+import { palette, withAlpha } from "./theme";
+import { t } from "nsh/i18n";
 import type { ThreadModel } from "./threads";
 import {
   availableModels,
@@ -34,8 +35,10 @@ import {
 import {
   PermissionsPopover,
   closePermissionsMenu,
-  permissionMode,
-  permissionOption,
+  modeLabel,
+  type PermissionMode,
+  type PermissionOption,
+  workModeOption,
   permissionsMenu,
 } from "./permissions";
 
@@ -77,7 +80,7 @@ export function ModelEffort(props: { level: string | null; bright: boolean }) {
       <Text
         testID="model-effort"
         style={{
-          color: props.bright ? t.foreground : t.mutedForeground,
+          color: props.bright ? palette.foreground : palette.mutedForeground,
           fontSize: 14,
           flexShrink: 0,
           maxWidth: EFFORT_MAX_WIDTH,
@@ -119,6 +122,11 @@ export type ModelPickerProps = {
   currentLevel: string | null;
   onPickModel: (model: PiModel) => void;
   onPickLevel: (level: string) => void;
+  /** This thread's work mode, as its row says. */
+  workMode: () => PermissionMode;
+  /** The work modes this thread's agent offers, as it named them. */
+  workOptions: PermissionOption[];
+  onPickWorkMode: (mode: PermissionMode) => void;
   onClose: () => void;
 };
 
@@ -199,8 +207,8 @@ export function ModelPicker(props: ModelPickerProps) {
         maxWidth: "100%",
         borderRadius: RADIUS,
         borderWidth: 1,
-        borderColor: t.border,
-        backgroundColor: t.popover,
+        borderColor: palette.border,
+        backgroundColor: palette.popover,
         overflow: "hidden",
       }}
     >
@@ -224,7 +232,7 @@ export function ModelPicker(props: ModelPickerProps) {
             <SearchRow />
             <If when={rows().length === 0}>
               <View style={{ height: ROW_HEIGHT * 2, alignItems: "center", justifyContent: "center" }}>
-                <Text style={{ color: t.mutedForeground, fontSize: 14 }}>
+                <Text style={{ color: palette.mutedForeground, fontSize: 14 }}>
                   {catalogFetching() ? "Loading models…" : "No models found"}
                 </Text>
               </View>
@@ -270,11 +278,15 @@ export function ModelPicker(props: ModelPickerProps) {
           anchor={(node) => {
             footerTrigger.set(node);
           }}
+          mode={props.workMode}
         />
         <If when={permissionsMenu() === "picker"}>
           <PermissionsPopover
             anchor={footerTrigger()}
             onClose={closePermissionsMenu}
+            mode={props.workMode}
+            options={props.workOptions}
+            onPick={props.onPickWorkMode}
             testID="picker-permissions-menu"
           />
         </If>
@@ -287,7 +299,10 @@ export function ModelPicker(props: ModelPickerProps) {
  * carry: the permission mode, on the row under the three columns. Its label is
  * the mode rather than the word "Permissions", which is the tooltip's and the
  * selector's caption's; the chevron says it opens upward. */
-function PickerFooter(props: { anchor: (node: ViewRef) => void }) {
+function PickerFooter(props: {
+  anchor: (node: ViewRef) => void;
+  mode: () => PermissionMode;
+}) {
   return (
     <View
       style={{
@@ -297,16 +312,16 @@ function PickerFooter(props: { anchor: (node: ViewRef) => void }) {
         justifyContent: "flex-end",
         paddingHorizontal: 12,
         borderTopWidth: 1,
-        borderTopColor: t.border,
-        backgroundColor: t.muted,
+        borderTopColor: palette.border,
+        backgroundColor: palette.muted,
       }}
     >
       <View
         ref={props.anchor}
         testID="picker-permissions"
-        accessibilityLabel={`Permissions: ${permissionOption(permissionMode()).label}`}
+        accessibilityLabel={t("permissions.prefix", { label: modeLabel(workModeOption(props.mode())) })}
         onPress={() => permissionsMenu.set(permissionsMenu() === "picker" ? null : "picker")}
-        hoverStyle={{ backgroundColor: t.accent }}
+        hoverStyle={{ backgroundColor: palette.accent }}
         style={{
           height: 28,
           flexDirection: "row",
@@ -317,13 +332,13 @@ function PickerFooter(props: { anchor: (node: ViewRef) => void }) {
         }}
       >
         <Image
-          src={permissionOption(permissionMode()).icon}
-          style={{ width: 14, height: 14, flexShrink: 0, tintColor: t.mutedForeground }}
+          src={workModeOption(props.mode()).icon}
+          style={{ width: 14, height: 14, flexShrink: 0, tintColor: palette.mutedForeground }}
         />
-        <Text style={{ color: t.mutedForeground, fontSize: 12 }}>{permissionOption(permissionMode()).label}</Text>
+        <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{modeLabel(workModeOption(props.mode()))}</Text>
         <Image
           src={chevronDownIcon}
-          style={{ width: 12, height: 12, flexShrink: 0, tintColor: t.mutedForeground, transform: "rotate(180deg)" }}
+          style={{ width: 12, height: 12, flexShrink: 0, tintColor: palette.mutedForeground, transform: "rotate(180deg)" }}
         />
       </View>
     </View>
@@ -334,7 +349,7 @@ function PickerFooter(props: { anchor: (node: ViewRef) => void }) {
  * `--primary` marking the one in view. */
 function Rail(props: { providers: string[]; marked: string | null; onPick: (provider: string) => void }) {
   return (
-    <View style={{ width: RAIL_WIDTH, backgroundColor: t.muted, borderRightWidth: 1, borderRightColor: t.border }}>
+    <View style={{ width: RAIL_WIDTH, backgroundColor: palette.muted, borderRightWidth: 1, borderRightColor: palette.border }}>
       <Each of={props.providers} key={(name) => name}>
         {(entry) => {
           const provider = entry();
@@ -346,13 +361,13 @@ function Rail(props: { providers: string[]; marked: string | null; onPick: (prov
             <View
               onPress={() => props.onPick(provider)}
               accessibilityLabel={provider}
-              hoverStyle={{ backgroundColor: t.accent }}
+              hoverStyle={{ backgroundColor: palette.accent }}
               style={{
                 width: RAIL_ENTRY,
                 height: RAIL_ENTRY,
                 alignItems: "center",
                 justifyContent: "center",
-                backgroundColor: marked() ? t.accent : "transparent",
+                backgroundColor: marked() ? palette.accent : "transparent",
               }}
             >
               <Image src={piMark} style={{ width: 20, height: 20, opacity: marked() ? 1 : 0.6 }} />
@@ -364,7 +379,7 @@ function Rail(props: { providers: string[]; marked: string | null; onPick: (prov
                     width: 3,
                     height: 20,
                     borderRadius: 2,
-                    backgroundColor: t.primary,
+                    backgroundColor: palette.primary,
                   }}
                 />
               </If>
@@ -388,23 +403,23 @@ function SearchRow() {
         gap: 8,
         paddingHorizontal: 12,
         borderBottomWidth: 1,
-        borderBottomColor: t.primary,
+        borderBottomColor: palette.primary,
       }}
     >
-      <Image src={searchIcon} style={{ width: 16, height: 16, tintColor: t.mutedForeground, flexShrink: 0 }} />
+      <Image src={searchIcon} style={{ width: 16, height: 16, tintColor: palette.mutedForeground, flexShrink: 0 }} />
       <Input
         testID="model-search"
         /* The footer selector takes the keys that would edit this field; typing
          * into a search behind it would filter a list nobody can see. */
         readonly={permissionsMenu() === "picker"}
         value={query()}
-        placeholder="Search models…"
+        placeholder={t("model.search")}
         autoFocus
         onChange={(e) => {
           query.set(e.value);
           highlighted.set(0);
         }}
-        style={{ flex: 1, minWidth: 0, color: t.foreground, fontSize: 14 }}
+        style={{ flex: 1, minWidth: 0, color: palette.foreground, fontSize: 14 }}
       />
     </View>
   );
@@ -422,14 +437,14 @@ function ModelRow(props: {
   return (
     <View
       onPress={props.onPress}
-      hoverStyle={{ backgroundColor: t.accent }}
+      hoverStyle={{ backgroundColor: palette.accent }}
       style={{
         height: ROW_HEIGHT,
         flexDirection: "row",
         alignItems: "center",
         gap: 8,
         paddingHorizontal: 12,
-        backgroundColor: props.hot ? t.accent : "transparent",
+        backgroundColor: props.hot ? palette.accent : "transparent",
       }}
     >
       <Image src={piMark} style={{ width: 16, height: 16, flexShrink: 0 }} />
@@ -437,7 +452,7 @@ function ModelRow(props: {
         style={{
           flex: 1,
           minWidth: 0,
-          color: props.selected ? t.foreground : withAlpha(t.foreground, 0.85),
+          color: props.selected ? palette.foreground : withAlpha(palette.foreground, 0.85),
           fontSize: 14,
           overflow: "hidden",
           textOverflow: "ellipsis",
@@ -448,14 +463,14 @@ function ModelRow(props: {
       </Text>
       <If when={props.selected}>
         <Image
-          accessibilityLabel="Current model"
+          accessibilityLabel={t("model.current")}
           src={checkIcon}
-          style={{ width: 14, height: 14, tintColor: t.foreground, flexShrink: 0 }}
+          style={{ width: 14, height: 14, tintColor: palette.foreground, flexShrink: 0 }}
         />
       </If>
       <Text
         style={{
-          color: t.mutedForeground,
+          color: palette.mutedForeground,
           fontSize: 12,
           maxWidth: 72,
           overflow: "hidden",
@@ -466,8 +481,8 @@ function ModelRow(props: {
         {props.model.provider}
       </Text>
       <If when={props.jump !== null}>
-        <View style={{ backgroundColor: t.muted, borderRadius: 6, paddingHorizontal: 5, paddingVertical: 2 }}>
-          <Text style={{ color: t.mutedForeground, fontSize: 11 }}>{props.jump}</Text>
+        <View style={{ backgroundColor: palette.muted, borderRadius: 6, paddingHorizontal: 5, paddingVertical: 2 }}>
+          <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>{props.jump}</Text>
         </View>
       </If>
     </View>
@@ -483,7 +498,7 @@ function ThinkingColumn(props: {
   onPickLevel: (level: string) => void;
 }) {
   return (
-    <View style={{ width: THINKING_WIDTH, backgroundColor: t.muted, borderLeftWidth: 1, borderLeftColor: t.border }}>
+    <View style={{ width: THINKING_WIDTH, backgroundColor: palette.muted, borderLeftWidth: 1, borderLeftColor: palette.border }}>
       <View
         style={{
           height: HEADER_HEIGHT,
@@ -493,10 +508,10 @@ function ThinkingColumn(props: {
           paddingHorizontal: 12,
         }}
       >
-        <Text style={{ color: t.mutedForeground, fontSize: 14, flexShrink: 0 }}>Thinking</Text>
+        <Text style={{ color: palette.mutedForeground, fontSize: 14, flexShrink: 0 }}>{t("model.thinking")}</Text>
         <Text
           style={{
-            color: t.mutedForeground,
+            color: palette.mutedForeground,
             fontSize: 12,
             flex: 1,
             minWidth: 0,
@@ -508,7 +523,7 @@ function ThinkingColumn(props: {
           {props.model?.name ?? ""}
         </Text>
       </View>
-      <View style={{ height: 1, backgroundColor: t.border }} />
+      <View style={{ height: 1, backgroundColor: palette.border }} />
       <Each of={props.levels} key={(level) => level}>
         {(entry) => {
           const level = entry();
@@ -518,17 +533,17 @@ function ThinkingColumn(props: {
           return (
             <View
               onPress={() => props.onPickLevel(level)}
-              hoverStyle={{ backgroundColor: t.accent }}
+              hoverStyle={{ backgroundColor: palette.accent }}
               style={{ height: ROW_HEIGHT, flexDirection: "row", alignItems: "center", paddingHorizontal: 12 }}
             >
-              <Text style={{ color: selected() ? t.foreground : withAlpha(t.foreground, 0.85), fontSize: 14, flex: 1 }}>
+              <Text style={{ color: selected() ? palette.foreground : withAlpha(palette.foreground, 0.85), fontSize: 14, flex: 1 }}>
                 {thinkingLevelLabel(level)}
               </Text>
               <If when={selected()}>
                 <Image
                   testID={`thinking-selected-${level}`}
                   src={checkIcon}
-                  style={{ width: 14, height: 14, tintColor: t.foreground, flexShrink: 0 }}
+                  style={{ width: 14, height: 14, tintColor: palette.foreground, flexShrink: 0 }}
                 />
               </If>
             </View>

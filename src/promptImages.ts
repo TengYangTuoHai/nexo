@@ -5,6 +5,7 @@
  * media type (`ImageContent`), the daemon stores them the same way, and a draft's
  * file holds the same bytes — so a draft is admitted with what the request and the
  * row both take, and nothing is converted twice. */
+import { t } from "nsh/i18n";
 import type { PromptImage } from "./protocol";
 
 /** An image in a composer's draft. The native paste event owns the file's bytes;
@@ -51,13 +52,13 @@ export function addPastedImages(
   for (const file of files) {
     if (!file.type.startsWith("image/")) continue;
     if (!SUPPORTED_IMAGE_TYPES.has(file.type)) {
-      error = "Use a PNG, JPEG, GIF, or WebP image.";
+      error = t("errors.imageType");
     } else if (file.size === 0) {
-      error = "The pasted image is empty.";
+      error = t("errors.imageEmpty");
     } else if (images.length >= MAX_DRAFT_IMAGES) {
-      error = `You can attach up to ${MAX_DRAFT_IMAGES} images.`;
+      error = t("composer.tooManyImages", { count: MAX_DRAFT_IMAGES });
     } else if (totalBytes + file.size > MAX_DRAFT_IMAGE_BYTES) {
-      error = "Images in one message must total 4 MiB or less.";
+      error = t("errors.imagesTotal");
     } else {
       images.push({ id: newId(), file, preview: URL.createObjectURL(file) });
       totalBytes += file.size;

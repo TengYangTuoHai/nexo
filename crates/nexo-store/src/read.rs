@@ -11,7 +11,9 @@
 
 use crate::error::StoreError;
 use crate::rows;
-use nexo_proto::entities::{Message, Project, Queue, Runtime, ThreadShell, WorktreeSetup};
+use nexo_proto::entities::{
+    Job, Message, Project, Queue, Runtime, ThreadShell, Usage, WorktreeSetup,
+};
 use nexo_proto::events::{EventBody, ThreadEvent};
 use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
 use nexo_proto::seq::Seq;
@@ -397,13 +399,15 @@ pub fn snapshot(
             thread_page_in_project(connection, &page_request, project_id.as_deref())?
         }
     };
-    let (transcript, queue, runtime, setup) = match scope {
+    let (transcript, queue, usage, jobs, runtime, setup) = match scope {
         // A shell scope lists rows; it never carries one thread's transcript,
-        // queue, runtime or in-flight checkout.
-        Scope::Shell { .. } => (None, None, None, None),
+        // queue, usage, jobs, runtime or in-flight checkout.
+        Scope::Shell { .. } => (None, None, None, Vec::new(), None, None),
         Scope::Thread { thread_id } => (
             Some(transcript_page(connection, thread_id, &page_request)?),
             rows::read_queue(connection, thread_id)?,
+            read_usage(connection, thread_id)?,
+            read_jobs(connection, thread_id)?,
             read_runtime(connection, thread_id)?,
             read_setup(connection, thread_id)?,
         ),
@@ -416,6 +420,8 @@ pub fn snapshot(
         threads,
         transcript,
         queue,
+        usage,
+        jobs,
         runtime,
         setup,
     })
@@ -438,6 +444,33 @@ pub fn read_runtime(
 
 pub fn read_queue(connection: &Connection, thread_id: &str) -> Result<Option<Queue>, StoreError> {
     rows::read_queue(connection, thread_id)
+}
+
+/// The background jobs a thread's agent still lists, newest first.
+pub fn read_jobs(connection: &Connection, thread_id: &str) -> Result<Vec<Job>, StoreError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {} FROM jobs WHERE thread_id = ?1 ORDER BY started_at_ms DESC, id",
+        rows::JOB_COLUMNS
+    ))?;
+    let mut rows = statement.query([thread_id])?;
+    let mut jobs = Vec::new();
+    while let Some(row) = rows.next()? {
+        jobs.push(rows::read_job(row)?);
+    }
+    Ok(jobs)
+}
+
+/// What the thread's agent has spent, or `None` for a thread that never reported.
+pub fn read_usage(connection: &Connection, thread_id: &str) -> Result<Option<Usage>, StoreError> {
+    rows::one(
+        connection,
+        &format!(
+            "SELECT {} FROM usages WHERE thread_id = ?1",
+            rows::USAGE_COLUMNS
+        ),
+        [thread_id],
+        rows::read_usage,
+    )
 }
 
 /// The worktree setup a thread has in flight, or the last one it finished. `None`

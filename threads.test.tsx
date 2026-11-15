@@ -20,8 +20,10 @@ import type { ThreadShell } from "./src/threads";
 function shell(overrides: Partial<ThreadShell> = {}): ThreadShell {
   return {
     environmentId: "local",
-  id: "t-1",
+    id: "t-1",
     title: "A thread",
+    agent: "pi",
+    workMode: "fullAccess",
     project: "nexo",
     branch: null,
     worktreePath: null,
@@ -94,12 +96,12 @@ test("a row leads with the run it has in flight, and the time otherwise", () => 
    * began, so a working row is not read as "last touched a minute ago". */
   const started = new Date(T0 - 65_000).toISOString();
   const running = shell({ activityRunStatus: "running", activityRunStartedAt: started });
-  expect(sidebarRunStatus(running, T0)).toEqual({ label: "Working", tone: "working", startedAtMs: T0 - 65_000 });
+  expect(sidebarRunStatus(running, T0)).toEqual({ label: "working", tone: "working", startedAtMs: T0 - 65_000 });
 
   /* Each state says which it is, and which of them the person has to answer. */
-  expect(sidebarRunStatus(shell({ activityRunStatus: "preparing" }), T0)?.label).toBe("Setting up");
+  expect(sidebarRunStatus(shell({ activityRunStatus: "preparing" }), T0)?.label).toBe("preparing");
   expect(sidebarRunStatus(shell({ activityRunStatus: "queued" }), T0)).toEqual({
-    label: "Queued", tone: "waiting", startedAtMs: null,
+    label: "queued", tone: "waiting", startedAtMs: null,
   });
   expect(sidebarRunStatus(shell({ activityRunStatus: "waiting" }), T0)?.tone).toBe("waiting");
 
@@ -112,12 +114,12 @@ test("a row leads with the run it has in flight, and the time otherwise", () => 
       prefill: null, options: [], expiresAt: null, createdAt: started,
     },
   });
-  expect(sidebarRunStatus(blocked, T0)?.label).toBe("Input");
+  expect(sidebarRunStatus(blocked, T0)?.label).toBe("input");
 
   /* A run that ended keeps its label through the grace, then the row is its own
    * time again. */
   const ended = shell({ runEndedAt: new Date(T0).toISOString(), activityRunStartedAt: started });
-  expect(sidebarRunStatus(ended, T0)?.label).toBe("Working");
+  expect(sidebarRunStatus(ended, T0)?.label).toBe("working");
   expect(sidebarRunStatus(ended, T0 + WORKING_EXIT_GRACE_MS + 1)).toBeNull();
   expect(sidebarRunStatus(shell(), T0)).toBeNull();
 });

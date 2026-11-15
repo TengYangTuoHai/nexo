@@ -16,6 +16,7 @@
 import { Bootstrap, RemoteEnvironments } from "nexo/native";
 import { Storage, signal } from "nsh";
 import { localDaemon } from "./platform";
+import { t } from "nsh/i18n";
 import { DaemonClient } from "./daemonClient";
 import type { ConnectionState, Ticket } from "./daemonClient";
 import { DaemonCommands } from "./daemonCommands";
@@ -102,7 +103,7 @@ const sessions = signal<Record<EnvironmentId, EnvironmentSession>>(
         [LOCAL_ENVIRONMENT]: {
           id: LOCAL_ENVIRONMENT,
           target: null,
-          label: "This Mac",
+          label: t("environment.thisMac"),
           status: "idle",
           error: "",
           workingDirectory: "",
@@ -236,7 +237,7 @@ export function noteEnvironmentDraft(value: string): void {
 export function refreshEnvironments(): void {
   const answer = parse(native.list());
   if (!answer.ok) {
-    error.set(answer.message ?? "The environment list could not be read.");
+    error.set(answer.message ?? t("errors.environmentList"));
     return;
   }
   const rows = (answer.environments ?? [])
@@ -287,7 +288,7 @@ export function addEnvironment(target: string): void {
   const answer = parse(native.add(named));
   busy.set(null);
   if (!answer.ok) {
-    error.set(answer.message ?? `Could not add ${named}.`);
+    error.set(answer.message ?? t("errors.couldNotAdd", { target: named }));
     return;
   }
   draft.set("");
@@ -305,7 +306,7 @@ export function removeEnvironment(target: string): void {
   const answer = parse(native.remove(target));
   busy.set(null);
   if (!answer.ok) {
-    error.set(answer.message ?? `Could not remove ${target}.`);
+    error.set(answer.message ?? t("errors.couldNotRemove", { target }));
     return;
   }
   const next = { ...sessions() };
@@ -353,12 +354,12 @@ function ticketFor(id: EnvironmentId, target: string | null): () => Promise<Tick
   return async () => {
     if (target === null) {
       const readiness = parse(await bootstrap.ensure());
-      if (!readiness.ok) throw new Error(readiness.message ?? "The daemon could not be started.");
+      if (!readiness.ok) throw new Error(readiness.message ?? t("errors.startDaemon"));
       return ticketFromBootstrap();
     }
     const answer = parse(await native.ticket(target));
     if (!answer.ok || typeof answer.endpoint !== "string" || typeof answer.ticket !== "string") {
-      throw new Error(answer.message ?? `The daemon at ${target} gave no ticket.`);
+      throw new Error(answer.message ?? t("errors.noTicket", { target }));
     }
     return { endpoint: answer.endpoint, ticket: answer.ticket };
   };
@@ -367,7 +368,7 @@ function ticketFor(id: EnvironmentId, target: string | null): () => Promise<Tick
 async function ticketFromBootstrap(): Promise<Ticket> {
   const answer = parse(await bootstrap.ticket());
   if (!answer.ok || typeof answer.endpoint !== "string" || typeof answer.ticket !== "string") {
-    throw new Error(answer.message ?? `The daemon gave no ticket (${answer.code ?? "no answer"}).`);
+    throw new Error(answer.message ?? t("errors.noTicketCode", { code: answer.code ?? "no answer" }));
   }
   return { endpoint: answer.endpoint, ticket: answer.ticket };
 }
@@ -388,7 +389,7 @@ export async function startEnvironment(id: EnvironmentId): Promise<void> {
   const ensure = target === null ? parse(await bootstrap.ensure()) : parse(await native.ensure(target));
   if (generation !== generations.get(id)) return;
   if (!ensure.ok) {
-    setState(id, "down", ensure.message ?? `Could not reach ${existing.label}.`);
+    setState(id, "down", ensure.message ?? t("errors.couldNotReach", { label: existing.label }));
     return;
   }
 
@@ -417,7 +418,7 @@ export async function startEnvironment(id: EnvironmentId): Promise<void> {
       setState(id, state, state === "live" ? "" : detail);
     },
     onResync: (_subscriptionId, reason) => {
-      patchSession(id, { error: `The daemon asked for a fresh snapshot (${reason}).` });
+      patchSession(id, { error: t("errors.snapshotRequested", { reason }) });
       hooks.onResync?.(id, reason);
     },
   });

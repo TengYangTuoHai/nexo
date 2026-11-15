@@ -1,12 +1,10 @@
 /**
- * The window's model: what the app knows and what it can do, with no rendering in it.
- *
- * The desktop shell (`App.tsx`) and the iOS shell (`src/mobile/`) draw the same
- * state, so it lives here rather than in either one: one source of truth, two
- * presenters. Signals are written by actions here; views read them.
+ * The window's model: what the app knows and what it can do, with no rendering in
+ * it. The desktop shell (`App.tsx`) and the phone shell (`src/mobile/`) draw the
+ * same state, so it lives here rather than in either one.
  */
 
-import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
+import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
@@ -14,8 +12,10 @@ import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
 import { localDaemon } from "./platform";
 import { DaemonCommands, DaemonFailure } from "./daemonCommands";
+import type { HarnessCredential } from "./daemonCommands";
 import { DEFAULT_PROJECT_ID } from "./protocol";
-import type { Project, PromptImage } from "./protocol";
+import type { AgentKind, Project, PromptImage } from "./protocol";
+
 import { startupProblem } from "./startupProblem";
 import type { StartupProblem } from "./startupProblem";
 import {
@@ -43,6 +43,8 @@ import {
   lastActivityMs,
   projectedQueue,
   projectedQueueRevision,
+  projectedJobs,
+  projectedUsage,
   projectedMessages,
   projectedSetup,
   projectedShell,
@@ -66,16 +68,30 @@ import type { SidebarThreadAction } from "./sidebarThreadMenu";
 import { SidebarThreadRename } from "./sidebarThreadRename";
 import { AddProjectDialog } from "./addProjectDialog";
 import { NewThreadDialog } from "./newThreadDialog";
+import { agentMark } from "./agents";
+import {
+  clearCommands,
+  commandQuery,
+  completedDraft,
+  availableCommands,
+  filterCommands,
+  noteCommands,
+} from "./composerCommands";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
-import { restoreThemeAppearance, t, withAlpha } from "./theme";
+import { setLocale, t } from "nsh/i18n";
+import { restoreThemeAppearance, palette, withAlpha } from "./theme";
+import { appLanguage, restoreAppLanguage } from "./i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./modelPicker";
 import {
   PermissionsPopover,
+  availableWorkModes,
   closePermissionsMenu,
   defaultPermissionMode,
-  permissionMode,
-  permissionOption,
+  modeLabel,
+  noteWorkModes,
   permissionsMenu,
+  workModeOption,
+  type PermissionMode,
 } from "./permissions";
 import { MarkdownBody, promptHasList } from "./markdownView";
 import {
@@ -101,13 +117,15 @@ import {
 import {
   forgetModel,
   forgetThinkingLevel,
+  preferredAgent,
   preferredModel,
   preferredThinkingLevel,
   readStoredPreference,
+  rememberAgent,
   rememberModel,
   rememberThinkingLevel,
 } from "./sessionPreference";
-import { activeThreadId, setActiveThread, sidebarRunStatus } from "./threads";
+import { activeThreadId, hasRunInFlight, setActiveThread, sidebarRunStatus } from "./threads";
 import {
   dismissThreadNotification,
   quietThreadNotification,
@@ -163,6 +181,8 @@ import type {
 } from "./timeline";
 import {
   editQueued,
+  followUpRows,
+  pendingSteerRows,
   promoteQueued,
   QUEUE_VISIBLE_ROWS,
   requeueAfterEdit,
@@ -232,6 +252,9 @@ import spinnerIcon from "../assets/icons/spinner.svg";
 import squareMenuIcon from "../assets/icons/square-menu.svg";
 import stopIcon from "../assets/icons/stop.svg";
 import xIcon from "../assets/icons/x.svg";
+
+import {
+} from "./appModel";
 
 /** The app draws its own title bar, so the system's bar goes away; the window
  * controls stay in the area `titleBar()` reports. T3 Code's `--workspace-topbar-
@@ -310,6 +333,17 @@ export const busy = computed(() => {
   const shell = id === null ? null : projectedShell(id);
   return shell !== null && isThreadWorking(shell, now());
 });
+/** Whether a turn is in flight, without the exit grace `busy` keeps for the shelves.
+ *
+ * What the composer offers is decided here: steering is the one way to say something
+ * into a turn, and Pi holds a steer until the run it was aimed at reaches its next
+ * step. A turn that already ended has no next step, so a prompt offered as a steer
+ * into it would wait in Pi's queue instead of running. */
+export const runInFlight = computed(() => {
+  const id = activeThreadId();
+  const shell = id === null ? null : projectedShell(id);
+  return shell !== null && hasRunInFlight(shell);
+});
 /** ⌘/Ctrl held on the primary button, which flips steer and queue as T3 Code's does. */
 export const alternateModifier = signal(false);
 /** Which recalled prompt the draft holds (null: the draft is the user's own). */
@@ -321,6 +355,12 @@ export const queue = computed(() => {
   const id = activeThreadId();
   return id === null ? [] : projectedQueue(id);
 });
+/** The prompts Pi holds for the running turn: already the user's words, so the
+ * transcript draws them where they were said. */
+export const pendingSteers = computed(() => pendingSteerRows(queue()));
+/** The queue card's rows: the prompts that wait for the whole turn, which is what
+ * keeps them out of the transcript until they run. */
+export const queuedFollowUps = computed(() => followUpRows(queue()));
 /** A queued prompt whose text is sitting in the composer to be rewritten. */
 export const editingQueueRow = signal<QueuedPrompt | null>(null);
 /** A queue change is in flight. The daemon answers a replacement with the queue it
@@ -361,7 +401,7 @@ export let projectFilterControl: ViewRef | null = null;
 export function setProjectFilterControl(node: ViewRef | null): void {
   projectFilterControl = node;
 }
-/** The view the shell last drew for it; the popovers anchor to it. */
+/** The view the shell last drew for it; popovers anchor to it. */
 export function projectFilterControlView(): ViewRef | null {
   return projectFilterControl;
 }
@@ -375,7 +415,7 @@ export let modelControl: ViewRef | null = null;
 export function setModelControl(node: ViewRef | null): void {
   modelControl = node;
 }
-/** The view the shell last drew for it; the popovers anchor to it. */
+/** The view the shell last drew for it; popovers anchor to it. */
 export function modelControlView(): ViewRef | null {
   return modelControl;
 }
@@ -386,7 +426,7 @@ export let permissionControl: ViewRef | null = null;
 export function setPermissionControl(node: ViewRef | null): void {
   permissionControl = node;
 }
-/** The view the shell last drew for it; the popovers anchor to it. */
+/** The view the shell last drew for it; popovers anchor to it. */
 export function permissionControlView(): ViewRef | null {
   return permissionControl;
 }
@@ -404,7 +444,7 @@ export let transcriptList: ListRef | null = null;
 export function setTranscriptList(node: ListRef | null): void {
   transcriptList = node;
 }
-/** The view the shell last drew for it; the popovers anchor to it. */
+/** The view the shell last drew for it; popovers anchor to it. */
 export function transcriptListView(): ListRef | null {
   return transcriptList;
 }
@@ -517,7 +557,9 @@ export function toggleDetails() {
 }
 
 export const projectId = signal<string | null>(null);
-export const projectLabel = signal("this folder");
+export const projectLabel = signal<string | null>(null);
+/** What the headline calls the place a prompt goes when no project is open. */
+export const draftProjectLabel = () => projectLabel() ?? t("app.thisFolder");
 /** A project plus the environment whose daemon owns it. The protocol row has no
  * environment of its own; this window knows which connection it came from. */
 export type ScopedProject = Project & { environmentId: EnvironmentId; daemonId: string };
@@ -539,12 +581,12 @@ export const projectGroupLabels = computed(() => {
 });
 export const selectedGroups = computed(() => selectedProjectGroups(projectGroups(), projectScope()));
 export const expandedProjectScope = computed(() => expandProjectScope(projectGroups(), projectScope()));
-export const projectName = (id: string) => projectGroupByMember().get(id)?.label ?? projects()[id]?.label ?? (id === projectId() ? projectLabel() : id);
-export const environmentLabel = (id: EnvironmentId) => id === LOCAL_ENVIRONMENT ? "This Mac" : (environmentSession(id)?.label ?? id);
-export const sidebarEnvironmentLabels = computed(() => Object.fromEntries(environmentSessions().map((session) => [session.id, session.id === LOCAL_ENVIRONMENT ? "This Mac" : session.label])));
+export const projectName = (id: string) => projectGroupByMember().get(id)?.label ?? projects()[id]?.label ?? (id === projectId() ? draftProjectLabel() : id);
+export const environmentLabel = (id: EnvironmentId) => id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : (environmentSession(id)?.label ?? id);
+export const sidebarEnvironmentLabels = computed(() => Object.fromEntries(environmentSessions().map((session) => [session.id, session.id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : session.label])));
 export const projectTitle = (id: string) => {
   const project = projects()[id];
-  if (project === undefined) return id === projectId() ? projectLabel() : id;
+  if (project === undefined) return id === projectId() ? draftProjectLabel() : id;
   return project.environmentId === LOCAL_ENVIRONMENT
     ? project.label
     : `${project.label} · ${project.environmentId}`;
@@ -664,15 +706,24 @@ export function newThreadFromSidebar(useCurrent = false): void {
 }
 
 /** Both sidebar creation paths use the same project checkout and UI transition. */
-export async function createProjectThread(daemon: DaemonCommands, project: ScopedProject): Promise<void> {
+export async function createProjectThread(
+  daemon: DaemonCommands,
+  project: ScopedProject,
+  agent: AgentKind = preferredAgent(),
+  sessionId?: string,
+): Promise<void> {
+  rememberAgent(agent);
   const created = await daemon.createThread({
-    title: "New thread", projectId: project.daemonId, workspace: project.path,
+    title: t("sidebar.newThread"), projectId: project.daemonId, workspace: project.path,
+    agent,
+    // A stored conversation to start on, when the picker offered one.
+    ...(sessionId === undefined ? {} : { sessionId }),
   });
   if (commandsForEnvironment(project.environmentId) !== daemon) return;
   /* The session Pi just started runs what `pi` is configured with. Putting the
    * remembered choice on it before the thread opens is what makes the control
    * name the model the first prompt will run, instead of Pi's default. */
-  await applyPreferredSession(daemon, created.threadId);
+  await applyPreferredSession(daemon, created.threadId, agent);
   if (commandsForEnvironment(project.environmentId) !== daemon) return;
   if (projectScope().length > 0 && !expandedProjectScope().includes(project.id)) projectScope.set([project.id]);
   search.set("");
@@ -808,7 +859,7 @@ export const ACTIONS_REVEAL_MS = 200;
  * masks the text out; nsh paints the surface back over it, which on a flat bubble
  * is the same picture. */
 export const collapsedFade = () =>
-  `linear-gradient(to bottom, ${withAlpha(t.messageSurface, 0)}, ${t.messageSurface})`;
+  `linear-gradient(to bottom, ${withAlpha(palette.messageSurface, 0)}, ${palette.messageSurface})`;
 /** How long a copy button keeps its check (T3 Code's `ANCHORED_COPY_TOAST_TIMEOUT_MS`). */
 export const COPY_FEEDBACK_MS = 1000;
 /** T3 Code's assistant row is markdown on the canvas, `px-1 py-0.5`: 4pt of side
@@ -820,7 +871,7 @@ export const META_MARGIN_TOP = 6;
 /** A row's own bottom spacing: `pb-4`, or `pb-2` when it carries no meta line. */
 export const ROW_GAP_NO_META = 8;
 /** A turn's own text, `--contrast-message-foreground` at 90% of the foreground. */
-export const messageForeground = () => withAlpha(t.foreground, 0.9);
+export const messageForeground = () => withAlpha(palette.foreground, 0.9);
 
 /** T3 Code's working row: a 24pt line (`h-6`) over a hairline of `--border`,
  * `pt-1 pb-2`, its label 14pt muted with tabular figures. */
@@ -844,7 +895,7 @@ export const WORK_GAP = 6;
 /** DeepSeek Harness's label tiers — `--dsw-alias-label-tertiary` for a process
  * row, `--dsw-alias-label-secondary` under the pointer, its shimmer for the sweep
  * — are the palette's muted foreground, foreground and foreground; its
- * `--dsw-alias-border-l2` hairlines are `t.border`. */
+ * `--dsw-alias-border-l2` hairlines are `palette.border`. */
 
 /** The glyph a step-process group leads with, per activity — DSH's
  * `PROCESS_ICONS`. */
@@ -861,25 +912,12 @@ export const ACTIVITY_ICONS: Record<ProcessActivity | "thinking", ImageAsset> = 
  * thinking, a tool and the chevron alike, so the ink of one row stands as far from
  * its text as another's and a stack of rows reads as one column. */
 export const DISCLOSURE_GLYPH = 14;
-/** The live title, DSH's `message.stepProcess.*` (English locale). */
-export const LIVE_TITLES: Record<ProcessActivity | "thinking", string> = {
-  thinking: "Analyzing the request",
-  read: "Reading files",
-  search: "Searching code",
-  write: "Writing files",
-  edit: "Editing files",
-  commands: "Running commands",
-  tools: "Calling tools",
-};
-/** A tool row's title and glyph — DSH's `tool.title.*` and variant icons. */
-export const TOOL_TITLES: Record<ToolVariant, string> = {
-  read: "Read",
-  search: "Search",
-  bash: "Bash",
-  write: "Write",
-  edit: "Edit",
-  others: "Tool call",
-};
+/** The live title, DSH's `message.stepProcess.*`, in the language the app shows.
+ * Read while drawing, never held: a table made at import keeps the language it was
+ * made in. */
+export const liveTitle = (activity: ProcessActivity | "thinking") => t(`transcript.live.${activity}`);
+/** A tool row's title, DSH's `tool.title.*`. */
+export const toolTitle = (variant: ToolVariant) => t(`transcript.tool.${variant}`);
 export const TOOL_ICONS: Record<ToolVariant, ImageAsset> = {
   read: dshBrowseIcon,
   search: dshSearchIcon,
@@ -916,7 +954,7 @@ export const THINK_DOT_SIZE = 2;
 export const THINK_DOT_MARGIN = 8;
 export const THINK_FADE_WIDTH = 48;
 /** The fade a streaming summary ends in: the canvas, transparent to solid. */
-export const thinkFade = () => `linear-gradient(to right, ${withAlpha(t.background, 0)}, ${t.background})`;
+export const thinkFade = () => `linear-gradient(to right, ${withAlpha(palette.background, 0)}, ${palette.background})`;
 export const THINK_BODY_INDENT = 24;
 export const THINK_SWEEP_MS = 1500;
 export const THINK_SWEEP_MASK =
@@ -1037,6 +1075,7 @@ export const transcriptRows = computed(() => {
       ? null
       : { id: live.id, text: live.text, thoughts: live.thoughts, calls: live.calls },
     turnOpen,
+    pendingSteers(),
   );
 });
 
@@ -1133,10 +1172,11 @@ export function openModelPicker() {
   const id = activeThreadId();
   const daemon = commandsForThread(id);
   if (id === null || daemon === null) {
-    connectionError.set("There is no thread to pick a model for.");
+    connectionError.set(t("composer.noThreadForModel"));
     return;
   }
   closePermissionsMenu();
+  refreshWorkModes();
   beginModelPicker(currentShell()?.model ?? null);
   setCatalogFetching(true);
   modelMenuOpen.set(true);
@@ -1160,6 +1200,47 @@ export function closeModelPicker(): void {
   closePermissionsMenu();
 }
 
+/** What this thread may do without asking, as its row says. No thread means no
+ * claim: nothing is running that a mode could apply to. */
+export function threadWorkMode(): PermissionMode {
+  return currentShell()?.workMode ?? defaultPermissionMode;
+}
+
+/** Asks the thread's agent which modes it offers, and keeps the answer for the
+ * control. The ids are the agent's: Pi answers with this app's three words, a
+ * harness host with its own presets. */
+export function refreshWorkModes(): void {
+  const id = activeThreadId();
+  const daemon = commandsForThread(id);
+  if (id === null || daemon === null) return;
+  void daemon
+    .availableWorkModes(id)
+    .then((answer) => noteWorkModes(answer.data))
+    .catch((error: unknown) => reportFailure("pi.availableWorkModes", error));
+}
+
+/** Whether the composer shows the mode under the input.
+ *
+ * T3 Code shows it only while the thread is off the default, and for Pi that is
+ * the whole story. DeepSeek Harness runs supervised by default, so its control is
+ * always there: it is the only place the mode can be seen before a tool asks. */
+export function showsWorkMode(): boolean {
+  const shell = currentShell();
+  if (shell === null) return false;
+  return shell.agent === "dsh" || shell.workMode !== defaultPermissionMode;
+}
+
+/** Writes the mode where both the row and the running agent follow it. */
+export function pickWorkMode(mode: PermissionMode): void {
+  const id = activeThreadId();
+  const daemon = commandsForThread(id);
+  if (id === null || daemon === null) return;
+  void daemon
+    .setWorkMode(id, mode)
+    .then(() => refreshWorkModes())
+    .catch((error: unknown) => reportFailure("threads.setWorkMode", error));
+}
+
 /** T3 Code's `composer.mode`: opens the permission selector, or closes it again.
  * While the picker is open its footer owns the trigger, so the key opens that
  * selector rather than a second one against the composer. With the chip gone —
@@ -1171,6 +1252,7 @@ export function openPermissionSelector(): void {
     return;
   }
   if (sidebarPanel() !== null || settingsOpen()) return;
+  refreshWorkModes();
   if (modelMenuOpen()) {
     permissionsMenu.set("picker");
     return;
@@ -1278,7 +1360,7 @@ export function savePiProgram() {
       notePiRefusal(
         error instanceof DaemonFailure
           ? error.message
-          : `environment.setPiProgram could not be carried out: ${error instanceof Error ? error.message : String(error)}`,
+          : t("errors.methodFailed", { method: "environment.setPiProgram", detail: error instanceof Error ? error.message : String(error) }),
       );
     })
     .finally(() => {
@@ -1305,18 +1387,18 @@ export function threadMenuItems(): MenuItem[] {
   if (shell === null) return [];
   const branch = shell.branch;
   return [
-    { label: "Rename thread", onSelect: startRename },
+    { label: t("threadMenu.rename"), onSelect: startRename },
     isSettled(shell)
-      ? { label: "Un-settle thread", onSelect: () => settle(shell.id, false) }
-      : { label: "Settle thread", onSelect: () => settle(shell.id, true) },
+      ? { label: t("threadMenu.unsettle"), onSelect: () => settle(shell.id, false) }
+      : { label: t("threadMenu.settle"), onSelect: () => settle(shell.id, true) },
     { type: "separator" },
     {
-      label: "Copy path",
+      label: t("threadMenu.copyPath"),
       onSelect: () => void Clipboard.writeText(shell.worktreePath ?? projects()[shell.project]?.path ?? ""),
     },
     ...(branch === null
       ? []
-      : [{ label: "Copy branch", onSelect: () => void Clipboard.writeText(branch) }]),
+      : [{ label: t("threadMenu.copyBranch"), onSelect: () => void Clipboard.writeText(branch) }]),
   ];
 }
 
@@ -1362,6 +1444,7 @@ export function runSidebarThreadAction(id: string, action: SidebarThreadAction):
     case "copy-branch": copied = shell.branch; break;
     case "copy-thread-id": copied = id; break;
     case "rename": startRename(id, "sidebar"); return;
+    case "fork": forkThread(id); return;
     case "delete": askDeleteThread(id); return;
     case "settle": {
       const wasCurrent = activeThreadId() === id;
@@ -1551,7 +1634,7 @@ export function removeActiveWorktree() {
 
 export function shorten(text: string): string {
   const clean = text.replace(/\s+/g, " ").trim();
-  return clean.length > 32 ? `${clean.slice(0, 32)}…` : clean || "New thread";
+  return clean.length > 32 ? `${clean.slice(0, 32)}…` : clean || t("sidebar.newThread");
 }
 
 /* What a failed command means for the window. The daemon's message is written for
@@ -1568,7 +1651,7 @@ export function reportFailure(method: string, error: unknown): void {
     return;
   }
   const detail = error instanceof Error ? error.message : String(error);
-  connectionError.set(`${method} could not be carried out: ${detail}`);
+  connectionError.set(t("errors.methodFailed", { method, detail }));
 }
 
 /** Takes the images a paste or the picker brought. Files that are not images are
@@ -1614,6 +1697,19 @@ export function dispatchPrompt(alternateModifier = false, text = draft()) {
   const prompt = text.trim();
   if (!prompt || connection() !== "ready" || projectActionBusy()) return;
 
+  /* Return while a command word is still being typed completes the top row instead
+   * of sending: `/permission` alone is not a line anyone means to run bare. The
+   * second Return, after the space, sends it with its arguments. */
+  const query = commandQuery(text);
+  if (query !== null) {
+    const rows = filterCommands(query);
+    if (rows.length > 0) {
+      draft.set(completedDraft(rows[0].name));
+      historyIndex.set(null);
+      return;
+    }
+  }
+
   const tooLong = promptLengthError(text);
   if (tooLong !== null) {
     connectionError.set(tooLong);
@@ -1630,12 +1726,12 @@ export function dispatchPrompt(alternateModifier = false, text = draft()) {
 export async function dispatchPromptWithImages(prompt: string, alternateModifier: boolean) {
   /* The mode is decided at the keystroke, not after the read: a run that ends
    * while four megabytes are being read must not turn a steer into a new turn. */
-  const mode = resolveDispatchMode({ running: busy(), alternateModifier });
+  const mode = resolveDispatchMode({ running: runInFlight(), alternateModifier });
   const id = activeThreadId();
   const images = draftImages();
   const attached = await promptImages(images).catch((error: unknown) => {
     connectionError.set(
-      `The pasted images could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      t("errors.pastedImages", { error: error instanceof Error ? error.message : String(error) }),
     );
     return null;
   });
@@ -1704,6 +1800,216 @@ export function sendMessage(prompt: string, images: readonly PromptImage[] = [],
   void sendTo(daemon, id, prompt, images);
 }
 
+/** Whether the user dismissed the `/` list for the draft they are typing. It comes
+ * back the next time the command word changes, which is what makes Esc a "not now"
+ * rather than "never". */
+export const composerCommandsHidden = signal(false);
+export const composerCommandsKey = signal("");
+
+/** The thread whose command catalog the composer last asked for. A `/` list is the
+ * agent's, so switching threads has to ask again rather than show the old one. */
+export let commandsFetchedFor: string | null = null;
+
+/** The commands the current draft is choosing between, or `null` when the draft is
+ * not typing a command word. */
+export function slashRows(): ReturnType<typeof filterCommands> | null {
+  const query = commandQuery(draft());
+  return query === null ? null : filterCommands(query);
+}
+
+/** Asks the thread's agent what commands it has, once per thread. */
+export function refreshCommands(): void {
+  const id = activeThreadId();
+  if (id === null || commandsFetchedFor === id) return;
+  const daemon = commandsForThread(id);
+  if (daemon === null) return;
+  commandsFetchedFor = id;
+  clearCommands();
+  void daemon
+    .availableCommands(id)
+    .then((answer) => noteCommands(answer.data))
+    .catch((error: unknown) => reportFailure("pi.availableCommands", error));
+}
+
+/** What the harness host needs to authenticate, and which of those it has. The
+ * values are never read back; each field is a write waiting to happen. */
+export const harnessCredentials = signal<HarnessCredential[]>([]);
+export const harnessCredentialsProblem = signal<string | null>(null);
+export const harnessCredentialsBusy = signal(false);
+export const harnessCredentialDrafts = signal<Record<string, string>>({});
+export let harnessCredentialsGeneration = 0;
+
+export function credentialDraft(reference: string): string {
+  return harnessCredentialDrafts()[reference] ?? "";
+}
+
+export function noteCredentialDraft(reference: string, value: string): void {
+  harnessCredentialDrafts.set({ ...harnessCredentialDrafts(), [reference]: value });
+}
+
+/** Asks the selected environment's harness what it needs. The host may have to boot,
+ * so this is a page-open cost, not a render one. */
+export function loadHarnessCredentials(): void {
+  const daemon = commandsForEnvironment(settingsEnvironmentId());
+  if (daemon === null) return;
+  const generation = ++harnessCredentialsGeneration;
+  harnessCredentialsBusy.set(true);
+  harnessCredentialsProblem.set(null);
+  void daemon
+    .harnessCredentials()
+    .then((answer) => {
+      if (generation !== harnessCredentialsGeneration) return;
+      harnessCredentials.set(answer.credentials);
+      harnessCredentialsProblem.set(answer.problem);
+    })
+    .catch((error: unknown) => {
+      if (generation !== harnessCredentialsGeneration) return;
+      harnessCredentials.set([]);
+      harnessCredentialsProblem.set(error instanceof Error ? error.message : String(error));
+    })
+    .finally(() => {
+      if (generation === harnessCredentialsGeneration) harnessCredentialsBusy.set(false);
+    });
+}
+
+/** Writes one key to the host and re-reads what it says it has. */
+export function saveHarnessCredential(reference: string): void {
+  const daemon = commandsForEnvironment(settingsEnvironmentId());
+  const value = credentialDraft(reference).trim();
+  if (daemon === null || value === "" || harnessCredentialsBusy()) return;
+  harnessCredentialsBusy.set(true);
+  harnessCredentialsProblem.set(null);
+  void daemon
+    .setHarnessCredential(reference, value)
+    .then(() => {
+      noteCredentialDraft(reference, "");
+    })
+    .then(() => loadHarnessCredentials())
+    .catch((error: unknown) => {
+      harnessCredentialsProblem.set(error instanceof Error ? error.message : String(error));
+      harnessCredentialsBusy.set(false);
+    });
+}
+
+export function clearHarnessCredential(reference: string): void {
+  const daemon = commandsForEnvironment(settingsEnvironmentId());
+  if (daemon === null || harnessCredentialsBusy()) return;
+  harnessCredentialsBusy.set(true);
+  harnessCredentialsProblem.set(null);
+  void daemon
+    .clearHarnessCredential(reference)
+    .then(() => loadHarnessCredentials())
+    .catch((error: unknown) => {
+      harnessCredentialsProblem.set(error instanceof Error ? error.message : String(error));
+      harnessCredentialsBusy.set(false);
+    });
+}
+
+/** The conversations the harness host already holds, newest first, and why it
+ * could not be asked when it could not. */
+export type HostSession = { sessionId: string; title: string; cwd: string; updatedAtMs: number | null };
+export const hostSessions = signal<HostSession[]>([]);
+export const hostSessionsProblem = signal<string | null>(null);
+export let hostSessionsGeneration = 0;
+
+/** Asks the environment's harness host what it already has. Best effort: a machine
+ * with no harness answers with none, and the dialog offers "Start fresh" anyway. */
+export function loadHostSessions(environmentId: EnvironmentId): void {
+  const daemon = commandsForEnvironment(environmentId);
+  if (daemon === null) return;
+  const generation = ++hostSessionsGeneration;
+  hostSessionsProblem.set(null);
+  void daemon
+    .availableSessions()
+    .then((answer) => {
+      if (generation !== hostSessionsGeneration) return;
+      hostSessions.set(answer.sessions);
+      hostSessionsProblem.set(answer.problem);
+    })
+    .catch((error: unknown) => {
+      if (generation !== hostSessionsGeneration) return;
+      hostSessions.set([]);
+      hostSessionsProblem.set(error instanceof Error ? error.message : String(error));
+    });
+}
+
+/** Branches a thread's conversation into a new thread and opens it.
+ *
+ * The daemon makes the row and starts it on the branch the agent returned, so this
+ * only has to subscribe the new thread: a fork is another way to continue the same
+ * work, in the same checkout, with the same agent. */
+export function forkThread(id: string): void {
+  const shell = projectedShell(id);
+  const daemon = commandsForThread(id);
+  if (shell === null || daemon === null) return;
+  const environment = shell.environmentId;
+  pendingThreadActions.set([...pendingThreadActions(), id]);
+  void daemon
+    .forkSession(id)
+    .then((answer) => {
+      if (commandsForEnvironment(environment) !== daemon) return;
+      openThread(answer.threadId, environment);
+    })
+    .catch((error: unknown) => reportFailure("pi.forkSession", error))
+    .finally(() => {
+      pendingThreadActions.set(pendingThreadActions().filter((entry) => entry !== id));
+    });
+}
+
+/** Which background job's log is open, and the logs read so far. One at a time, and
+ * read when opened: a log is not part of the row a subscription carries. */
+export const expandedJob = signal<string | null>(null);
+export const jobLogs = signal<Record<string, string>>({});
+export const jobLogBusy = signal(false);
+
+/** Opens one job's log, reading it the first time. */
+export function toggleJobLog(jobId: string): void {
+  if (expandedJob() === jobId) {
+    expandedJob.set(null);
+    return;
+  }
+  expandedJob.set(jobId);
+  if (jobLogs()[jobId] !== undefined) return;
+  const id = activeThreadId();
+  const daemon = commandsForThread(id);
+  if (id === null || daemon === null) return;
+  jobLogBusy.set(true);
+  void daemon
+    .jobOutput(id, jobId)
+    .then((answer) => {
+      jobLogs.set({ ...jobLogs(), [jobId]: answer.output ?? "" });
+    })
+    .catch((error: unknown) => reportFailure("pi.jobOutput", error))
+    .finally(() => jobLogBusy.set(false));
+}
+
+/** The background jobs the thread on screen is running, newest first. */
+export function backgroundJobs(): ReturnType<typeof projectedJobs> {
+  const id = activeThreadId();
+  return id === null ? [] : projectedJobs(id);
+}
+
+/** The last line a job printed, for the one-line status strip: what it is doing
+ * now is the tail, not the head. */
+export function lastLine(output: string | null): string {
+  if (output === null || output === undefined) return "";
+  const lines = output.trimEnd().split("\n");
+  const last = (lines[lines.length - 1] ?? "").trim();
+  if (last === "") return "";
+  const clipped = last.length > 60 ? `${last.slice(0, 60)}…` : last;
+  return ` · ${clipped}`;
+}
+
+/** Stops one background job. The list follows the agent, so this only asks. */
+export function killBackgroundJob(jobId: string): void {
+  const id = activeThreadId();
+  const daemon = commandsForThread(id);
+  if (id === null || daemon === null) return;
+  void daemon
+    .killJob(id, jobId)
+    .catch((error: unknown) => reportFailure("pi.killJob", error));
+}
+
 /** The thread's first prompt, in a thread that does not exist yet.
  *
  * A thread aimed at a new checkout is created without a workspace: the checkout is
@@ -1725,8 +2031,9 @@ export async function createAndSend(prompt: string, images: readonly PromptImage
       return;
     }
     const created = await daemon.createThread({
-      title: "New thread",
+      title: t("sidebar.newThread"),
       projectId,
+      agent: preferredAgent(),
       ...(wantsWorktree ? {} : { workspace: directory }),
     });
     const id = created.threadId;
@@ -1756,12 +2063,23 @@ export async function createAndSend(prompt: string, images: readonly PromptImage
  * Pi starts every session on what it is configured with, so without this the
  * choices a thread made would be forgotten by the next one. A thread opens on
  * the preference so the control and the session agree before anything runs; the
- * first prompt applies it again for an empty thread that was already open when
- * the preference was read. The write is best-effort: a model this Pi no longer
+ * first prompt covers an empty thread that was already open when the preference was
+ * read, and `sessionNeedsPreference` is what keeps that from being a write when the
+ * session is already on it. The write is best-effort: a model this Pi no longer
  * offers, or a level the chosen model does not have, is dropped and the prompt
  * goes ahead without it rather than failing. The model goes first, because the
  * levels belong to it. */
-export async function applyPreferredSession(daemon: DaemonCommands, threadId: string): Promise<void> {
+export async function applyPreferredSession(
+  daemon: DaemonCommands,
+  threadId: string,
+  agent: AgentKind = projectedShell(threadId)?.agent ?? "pi",
+): Promise<void> {
+  /* The remembered model and level are Pi's: DeepSeek Harness names its models
+   * itself and reports them through its own catalog, so a Pi model id would be
+   * refused there — and forgetting the preference on that refusal would lose the
+   * user's choice for their Pi threads too. The caller says which agent the thread
+   * runs, because at creation time the row may not have arrived yet. */
+  if (agent !== "pi") return;
   let applied = false;
   const model = preferredModel();
   if (model !== null) {
@@ -1788,32 +2106,55 @@ export async function applyPreferredSession(daemon: DaemonCommands, threadId: st
   }
 }
 
+/** Whether this thread's session still has to be put on the remembered choice.
+ *
+ * The row mirrors what Pi reports, so the comparison is the whole question: a session
+ * already running the model and level the person picked needs no write, and writing
+ * one anyway would keep the first prompt of a thread the sidebar just made waiting on
+ * three round trips that change nothing. A thread with a turn behind it is past the
+ * point where the preference decides anything, and one Pi has not answered about has
+ * no row to compare with. */
+export function sessionNeedsPreference(threadId: string): boolean {
+  if (projectedMessages(threadId).length > 0 || projectedStreaming(threadId) !== null) return false;
+  const shell = projectedShell(threadId);
+  if (shell === null) return true;
+  const model = preferredModel();
+  if (model !== null) {
+    const running = shell.model;
+    if (running === null || running.provider !== model.provider || running.id !== model.id) return true;
+  }
+  const level = preferredThinkingLevel();
+  return level !== null && shell.thinkingLevel !== level;
+}
+
 /** One turn into a thread that exists, and the title its prompt gives it.
  *
- * The rename goes first: `threads.rename` also names Pi's session, so the session
- * and the row are called the same thing before the turn starts. The transcript row
- * for the prompt is the daemon's — it records what it sent and answers Pi's echo
- * with the intent it went out with — so nothing here writes one. */
+ * The order is what the person waits on. The draft empties at once, so the keystroke
+ * is visibly taken. The remembered model has to be on the session before the prompt
+ * goes out — a first turn runs on whatever Pi has — and nothing else does: the title
+ * arrives through the shell subscription like every other row change, and Pi is told
+ * the session's name after it has the prompt, which is the one moment its process is
+ * known to be up. The transcript row for the prompt is the daemon's — it records what
+ * it sent and answers Pi's echo with the intent it went out with — so nothing here
+ * writes one. */
 export async function sendTo(
   daemon: DaemonCommands,
   threadId: string,
   prompt: string,
   images: readonly PromptImage[],
 ): Promise<void> {
-  if (projectedShell(threadId)?.title === "New thread") {
-    await daemon.renameThread(threadId, shorten(prompt));
-  }
   draft.set("");
   historyIndex.set(null);
   connectionError.set("");
-  /* A thread with no turn behind it is a session Pi has not written to yet, so
-   * this is the moment the remembered model can still decide what it runs with.
-   * Threads made here were put on it when they opened; this covers an empty one
-   * that predates the preference, and a new checkout whose prompt is sent here. */
-  if (projectedMessages(threadId).length === 0 && projectedStreaming(threadId) === null) {
-    await applyPreferredSession(daemon, threadId);
-  }
+  if (sessionNeedsPreference(threadId)) await applyPreferredSession(daemon, threadId);
   const answer = await daemon.send(threadId, prompt, images);
+  /* `threads.rename` also names Pi's session, so the session and the row are called
+   * the same thing — but a name is not something the turn waits on. */
+  if (projectedShell(threadId)?.title === "New thread") {
+    void daemon.renameThread(threadId, shorten(prompt)).catch((error: unknown) =>
+      reportFailure("threads.rename", error),
+    );
+  }
   if (activeThreadId() === threadId && commandsForThread(threadId) === daemon) transcriptList?.scrollToEnd({ animated: false });
   /* Pi says when it consumed the prompt itself instead of starting a turn — a
    * slash command, for instance. That is the run's whole life, and the row follows. */
@@ -1840,7 +2181,11 @@ export function recallPrompt(direction: "backward" | "forward") {
  * The daemon starts its process in the project's own checkout, so a thread that had
  * one of its own does not leave the next one stranded in it, and its session is
  * Pi's to begin. */
-export function startNewThread(targetProjectId?: string) {
+export function startNewThread(
+  targetProjectId?: string,
+  agent: AgentKind = preferredAgent(),
+  sessionId?: string,
+) {
   if (projectActionBusy()) return;
   const target = projects()[targetProjectId ?? currentShell()?.project ?? projectId() ?? ""];
   if (!target) {
@@ -1859,7 +2204,7 @@ export function startNewThread(targetProjectId?: string) {
   queueExpanded.set(false);
   void (async () => {
     try {
-      await createProjectThread(daemon, target);
+      await createProjectThread(daemon, target, agent, sessionId);
     } catch (error: unknown) {
       if (commandsForEnvironment(target.environmentId) === daemon) {
         projectActionError.set(error instanceof Error ? error.message : String(error));
@@ -1969,7 +2314,7 @@ export function sendQueuedNow(row: QueuedPrompt) {
   const id = activeThreadId();
   const daemon = commandsForThread(id);
   if (id === null || daemon === null) return;
-  if (busy()) {
+  if (runInFlight()) {
     queueBusy.set(true);
     void daemon
       .queueSteer(id, row.id)
@@ -2101,7 +2446,7 @@ export function startEnvironments(): void {
     },
     onResync: (environmentId, reason) => {
       if (environmentId === activeEnvironmentId()) {
-        connectionError.set(`The daemon asked for a fresh snapshot (${reason}).`);
+        connectionError.set(t("errors.snapshotRequested", { reason }));
       }
     },
   });

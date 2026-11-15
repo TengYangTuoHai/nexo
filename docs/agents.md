@@ -1,0 +1,235 @@
+# Agents
+
+A thread runs one agent program. Which one is decided when the thread is created
+and never changes, because the two speak different transports and keep different
+session identities — there is no conversation to carry across.
+
+| Agent | Program | Transport | Session identity |
+|---|---|---|---|
+| Pi | `pi --mode rpc` | one JSON record per line over stdio, id-correlated | a session file |
+| DeepSeek Harness | `dsh web --host 127.0.0.1 --port 0` | its browser API: unary HTTP calls plus one multiplexed WebSocket | a session id |
+
+`AgentKind` in `crates/nexo-proto/src/entities.rs` is the wire and store word
+(`pi`, `dsh`); the thread row carries it, and a row written before the field existed
+reads as Pi because that was the only agent the older build could start.
+
+## The Harness host
+
+Unlike Pi, Harness is a resident server: `dsh web` serves many sessions and every
+session names its own working directory, so **one process serves every thread**.
+`crates/nexo-core/src/dshweb/host.rs` owns it:
+
+1. it prints `dsh web: http://127.0.0.1:PORT/?token=…` once it is listening;
+2. `GET /?token=…` trades that token for a `dsh-auth-*` cookie (`303`), which every
+   later request presents;
+3. `POST /api/<method>` takes one `client-request` envelope and answers
+   `server-response`, `ok` or `error`;
+4. `/api/remote.mux` carries every stream of every session as `item` frames tagged
+   with the `streamId` this client minted.
+
+The child is started with its stdin held open and never written to: when the daemon
+dies without cleanup, that end closes with the process and the host reads EOF as
+"no client left". Hosts are pooled by binary (`host::acquire`), so every pi… every
+harness thread shares one, and the last session to let go stops it.
+
+The two clients underneath are hand-written for the same reason the daemon's
+WebSocket server is: no runtime crate is pulled in. `crates/nexo-core/src/wsclient.rs`
+is the client half of the handshake, `crates/nexo-core/src/http.rs` is the HTTP/1.1
+client, and both share `crates/nexo-core/src/codec.rs` with the daemon's server.
+
+## One record vocabulary
+
+`crates/nexo-core/src/projection/` folds one dialect of records — `message_update`,
+`message_end`, `tool_execution_start`, `tool_execution_end`, `agent_start`,
+`agent_settled`, `agent_failed`, `extension_ui_request`, `process_exit`,
+`bridge_error`, plus the `response` records a command's answer travels in. Pi's own
+RPC speaks it directly. Harness does not, so
+`crates/nexo-core/src/dshweb/translate.rs` translates its journals:
+
+| Harness | The daemon's record |
+|---|---|
+| `turn/start` · `turn/end` (`completed` / `max-tokens` / other) | `agent_start` · `agent_settled` / `agent_failed` |
+| `assistant-stream` chunks (`text-delta`, `reasoning-delta`) | `message_update` with `text_delta` / `thinking_delta` |
+| `assistant/message` (durable, with text / reasoning / tool-call blocks) | `message_end` |
+| `tool/call` · `tool/result` | `tool_execution_start` · `tool_execution_end` |
+| `session/title` | a `get_state` answer carrying `sessionName` |
+| `waterfall` `approval/request` | `extension_ui_request` (a `select` dialog) |
+| host closed | `process_exit` |
+
+A committed `assistant/message` closes the row the deltas opened; its text is not
+re-sent as deltas, and a step that said nothing but called a tool still produces a
+row. The opening `snapshot`'s records are **dropped**: they are the host's copy of
+the conversation, and this daemon owns one — replaying them would duplicate every
+row of a resumed session.
+
+The seam for both agents is the `Transport` trait in
+`crates/nexo-core/src/runtime.rs`: epoch, liveness, ask, write, stop.
+
+## Work mode
+
+`ThreadShell.work_mode` is the thread's, written by `threads.setWorkMode` and stored
+on its row. It is an **id the agent owns**, not a closed enum: `pi.availableWorkModes`
+answers with the catalog that is real right now, and only those ids are accepted.
+
+| Agent | Catalog | Enforced by |
+|---|---|---|
+| Pi | T3 Code's `supervised`, `autoAcceptEdits`, `fullAccess` | nothing — Pi never asks before a tool |
+| DeepSeek Harness | the host's `permissionPresets/catalog` (`read-only`, `workspace-write`, `danger-full-access` by default) | the host, which bundles a sandbox mode with an approval policy |
+
+A harness work mode is the host's own preset: switching runs `/permission <id>`
+through `commands/execute`, and the current value comes back in the `permissions`
+projection. The daemon stores whatever the host's catalog lists — including presets
+this build has never heard of — because the ids belong to the host.
+
+A thread with no live agent answers the catalog question with what its agent is
+known to ship (Pi's three, or the harness's default presets), so a reclaimed thread
+can still be given a mode before its process exists; a live agent's answer replaces
+it. A harness thread starts `workspace-write` and a Pi thread `fullAccess`, what
+every thread ran with before the field existed.
+
+The picker draws the label and the description from the catalog — a profile that
+names its presets gets those names — and only the glyph is this side's.
+
+## The queue
+
+The host holds every prompt it has not run yet and reports them in its `inbox`
+projection, with its own item ids. Those reach the transcript as the queue event
+the fold already speaks, so the cards work as they do for Pi — and because the ids
+are the host's, they are what an edit or a removal names.
+
+- `pi.send` is `session/prompt` with `mode: "queue"`; `pi.steer` is the same call
+  with `mode: "steer"`, so a prompt can go into the running turn.
+- `pi.clearQueue` asks for one `session/updateQueue` removal per item. The queue
+  rewrite behind `pi.queueSteer` and `threads.replaceQueue` is therefore clear and
+  re-send, exactly as for Pi, and every client sees the host's next projection.
+- A prompt's transcript row is the host's own echo, written when the prompt is
+  delivered into a turn — at once for a turn start, later for a queued one.
+
+A prompt's images ride the same call. The daemon names them `{ data, mimeType }`
+and the host's parts say `mediaType`, so the transport rewrites the part rather
+than dropping it: the host reads the raster and its declared type itself, and
+refuses what it cannot take at the prompt, which is a better answer than a turn
+that quietly ran without what was attached to it. A line that starts with `/` is
+only read as a command when it carries no images — a command has no use for them.
+
+## Continuing a stored conversation
+
+A harness thread can start on a conversation the host already holds. `session/list`
+names them — the host's own titles, their directories, their ids — and the new-thread
+picker offers them after the project. A chosen id is adopted by opening its streams
+and prompting it: the host composes an Agent for a stored session on first use, which
+is why `session/create` (that only reuses a *blank* session) is not the way in.
+
+The list is host-wide, so `pi.availableSessions` asks the pooled host rather than any
+one thread, and booting it on a cold state directory is the one place where listing
+takes seconds. Blank sessions, subagents and fork children are the host's own
+bookkeeping and are left out.
+
+A conversation can also be **branched**: `pi.forkSession` asks the host for a fork
+(`session/fork`, cut at the latest completed turn) and the daemon makes a thread of
+it — same checkout, same agent, on the branch's session id. The sidebar menu offers
+it for a harness thread, which is the only agent that keeps a conversation to
+branch; a fork needs a completed turn, and the host's refusal for one that has none
+is shown as it is.
+
+## Commands
+
+A line that names one of the host's commands — `/permission read-only`, `/compact`,
+whatever the profile adds — is a command, not prose: it runs through
+`commands/execute`, answers `handled` so the fold knows no turn is coming, and its
+output becomes a row. A line that merely starts with a slash (`/tmp/x is broken`)
+is still a message.
+
+The composer's `/` list is that catalog (`pi.availableCommands`), opened by typing
+`/` in the draft. Pi pushes its list once its process is up and the daemon keeps it;
+a harness host is asked for its own. Return completes the word while it is still one word; the
+next Return sends the line. Escape closes the list and keeps the draft.
+
+A mode the agent changed on its own reaches the row too: the `permissions`
+projection is translated into a `work_mode_update` record, so a `/permission` line
+moves the composer's control without the client asking.
+
+## Background jobs
+
+A job is not a tool call: the call returns while the process keeps going, and the
+host lists the job separately — by id, for as long as its registry remembers it.
+That is why it is its own entity.
+
+`job/list` is a stream per session and re-sends the **whole set** after every
+lifecycle change. The transport diffs it: a job that is new or moved becomes a
+`job_update` record, and one the host no longer lists becomes `job_remove` — so
+"gone from the roster" is not confused with "finished". The composer shows the open ones above the input with a Stop button
+(`pi.killJob` → `job/kill`) and the last line it printed.
+
+Output comes from `job/follow`, one stream per running job, read from offset zero.
+Two readers want different amounts of it: the row keeps a tail (`JOB_OUTPUT_CHARS`,
+600) because a job is a status line and every roster update would otherwise carry
+the whole log, and a panel opened on the job reads what the transport kept
+(`JOB_LOG_CHARS`, 16k) through `pi.jobOutput` — one read when it opens, not a
+subscription. The tail outlives a roster frame that says nothing new, because the
+roster carries the lifecycle and the stream carries the bytes.
+
+## Usage
+
+The host's meter is two projections: `tokenUsage` (cumulative provider buckets) and
+`contextPressure` (what the next request's prompt would cost, and the route's
+window). Either can move without the other, so both are folded into one row —
+`ThreadShell`'s sibling entity `Usage`, carried by `usageReplace` events and in the
+thread snapshot — and the row is replaced whole every time either moves.
+
+The transcript's details card reads it: "Context 11.4k / 1.0M" and "2.9k in · 1 out
+· 8.4k cached". An absent figure stays absent — a thread that has not run a turn has
+no usage row, which is a different claim from having spent nothing.
+
+## What the Harness route does not have yet
+
+- **A command list before anything runs.** Both agents answer — Pi from the
+  `available_commands_update` it pushes once its process is up, a harness host from
+  its own `commands/list` — but a thread with no live process offers none, because a
+  query must not start one.
+- **Nothing else from the settings page.** Nexo reads the credential references and
+  writes them; renaming models, provider routes and other harness settings stays in
+  the harness's own web page.
+
+## Verification
+
+The translation, the framing and the host's handshake are covered by unit tests
+beside the code, so the daemon's side runs without a harness, a network or a model.
+The real host is covered by `crates/nexo-core/tests/dshweb.rs`, which is `#[ignore]`d
+because it needs an installed Harness with a working profile:
+
+```sh
+cargo test -p nexo-core --test dshweb -- --ignored --nocapture
+```
+
+It opens a session, reads the profile's own catalog, runs a turn to its end, and
+switches the work mode to `full-access`. The same three things are checked through a
+scratch daemon of this build by `spike/dsh-end-to-end.test.tsx`:
+
+```sh
+cargo build -p nexo-daemon
+cp target/debug/nexo-daemon .nsh/rust/target/debug/nexo-daemon
+codesign -s - --force .nsh/rust/target/debug/nexo-daemon  # a copied binary is killed on launch
+NEXO_STATE_DIR=$(mktemp -d) nsh test spike/dsh-end-to-end.test.tsx
+```
+
+`spike/workmode-ui.test.tsx` drives the real app's work-mode control on a harness
+thread and reads the mode back from the row the daemon broadcasts.
+
+## Credentials
+
+A harness route with no key fails its turn with the harness's own message, which
+names the reference it wanted. The Settings dialog's Harness page closes that gap:
+it reads the references the host's own settings declare — a namespace with one
+provider names `apiKeyEnv` directly, a namespace with several names one per provider
+— asks the credential store which are set, and offers a field per reference. A value
+goes one way only: `credentials/set` stores it in the host's store and no read path
+brings it back, so the page can show "set (file)" but never the key.
+
+A reference that is not configured yet is still writable, which is the case that
+matters: the default route's `DEEPSEEK_API_KEY` is exactly that on a fresh machine.
+
+A route the page cannot help with — one whose key the harness takes from its own
+profile file rather than the credential store — still fails its turn with the
+harness's own message. The daemon reports that as `agent_failed`, so the thread ends
+`failed` with the reason shown rather than sitting in "working" forever.

@@ -1,20 +1,19 @@
 /**
- * The transcript: one row of a thread as the window draws it.
- *
- * The rows themselves are `src/timeline.ts`'s; this module only draws what it
- * decides. Both shells show the same conversation, so the cells live here and a
- * phone differs in its lanes and insets, never in what a tool call says.
+ * The transcript: one row of a thread as the window draws it. The rows themselves
+ * are `src/timeline.ts`'s; this module only draws what it decides.
  */
 
-import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
+import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
 import { DaemonCommands, DaemonFailure } from "./daemonCommands";
+import type { HarnessCredential } from "./daemonCommands";
 import { DEFAULT_PROJECT_ID } from "./protocol";
-import type { Project, PromptImage } from "./protocol";
+import type { AgentKind, Project, PromptImage } from "./protocol";
+
 import { startupProblem } from "./startupProblem";
 import type { StartupProblem } from "./startupProblem";
 import {
@@ -42,6 +41,8 @@ import {
   lastActivityMs,
   projectedQueue,
   projectedQueueRevision,
+  projectedJobs,
+  projectedUsage,
   projectedMessages,
   projectedSetup,
   projectedShell,
@@ -65,16 +66,30 @@ import type { SidebarThreadAction } from "./sidebarThreadMenu";
 import { SidebarThreadRename } from "./sidebarThreadRename";
 import { AddProjectDialog } from "./addProjectDialog";
 import { NewThreadDialog } from "./newThreadDialog";
+import { agentMark } from "./agents";
+import {
+  clearCommands,
+  commandQuery,
+  completedDraft,
+  availableCommands,
+  filterCommands,
+  noteCommands,
+} from "./composerCommands";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
-import { restoreThemeAppearance, t, withAlpha } from "./theme";
+import { setLocale, t } from "nsh/i18n";
+import { restoreThemeAppearance, palette, withAlpha } from "./theme";
+import { appLanguage, restoreAppLanguage } from "./i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./modelPicker";
 import {
   PermissionsPopover,
+  availableWorkModes,
   closePermissionsMenu,
   defaultPermissionMode,
-  permissionMode,
-  permissionOption,
+  modeLabel,
+  noteWorkModes,
   permissionsMenu,
+  workModeOption,
+  type PermissionMode,
 } from "./permissions";
 import { MarkdownBody, promptHasList } from "./markdownView";
 import {
@@ -100,13 +115,15 @@ import {
 import {
   forgetModel,
   forgetThinkingLevel,
+  preferredAgent,
   preferredModel,
   preferredThinkingLevel,
   readStoredPreference,
+  rememberAgent,
   rememberModel,
   rememberThinkingLevel,
 } from "./sessionPreference";
-import { activeThreadId, setActiveThread, sidebarRunStatus } from "./threads";
+import { activeThreadId, hasRunInFlight, setActiveThread, sidebarRunStatus } from "./threads";
 import {
   dismissThreadNotification,
   quietThreadNotification,
@@ -162,6 +179,8 @@ import type {
 } from "./timeline";
 import {
   editQueued,
+  followUpRows,
+  pendingSteerRows,
   promoteQueued,
   QUEUE_VISIBLE_ROWS,
   requeueAfterEdit,
@@ -254,7 +273,6 @@ import {
   GROUP_LEADING_BOX,
   GROUP_TITLE_FONT_SIZE,
   IO_LINE_HEIGHT,
-  LIVE_TITLES,
   META_MARGIN_TOP,
   PROCESS_FLOW_GAP,
   PROMPT_FONT_SIZE,
@@ -284,7 +302,6 @@ import {
   THINK_SWEEP_MASK,
   THINK_SWEEP_MS,
   TOOL_ICONS,
-  TOOL_TITLES,
   TRANSCRIPT_IMAGE_SIZE,
   TURN_FOLD_GAP,
   TURN_FOLD_HEIGHT,
@@ -308,17 +325,19 @@ import {
   expandedTurnFolds,
   hoveredRow,
   laneWidth,
+  liveTitle,
   messageForeground,
   now,
-  queue,
   queueBusy,
   queueExpanded,
+  queuedFollowUps,
   removeQueued,
   runStartedAt,
   runningThoughtId,
   sendQueuedNow,
   thinkFade,
   toggleOpen,
+  toolTitle,
   transcriptDay,
 } from "./appModel";
 
@@ -362,7 +381,7 @@ export function UserTurn(props: { row: () => TimelineRow }) {
            * lane's 80% outright, where measure and drawing agree. */
           ...(promptHasList(row().text) ? { width: TURN_MAX_WIDTH } : {}),
           padding: BUBBLE_PADDING,
-          backgroundColor: t.messageSurface,
+          backgroundColor: palette.messageSurface,
           borderRadius: BUBBLE_RADIUS,
           /* The corner where two of our turns meet takes the joint's 6pt, so the
            * pair reads as one stack of bubbles. */
@@ -422,11 +441,11 @@ export function SteerMarker() {
   return (
     <View
       testID="turn-steer-marker"
-      tooltip="Steered the active turn"
+      tooltip={t("transcript.steered")}
       style={{ flexDirection: "row", alignItems: "center", gap: 4, marginRight: 4 }}
     >
-      <Image src={redo2Icon} style={{ width: 12, height: 12, tintColor: t.mutedForeground }} />
-      <Text style={{ color: t.mutedForeground, fontSize: 12 }}>Steer</Text>
+      <Image src={redo2Icon} style={{ width: 12, height: 12, tintColor: palette.mutedForeground }} />
+      <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>Steer</Text>
     </View>
   );
 }
@@ -452,7 +471,7 @@ export function PromptBody(props: { row: () => TimelineRow }) {
             {(src) => (
               <Image
                 src={src()}
-                style={{ width: TRANSCRIPT_IMAGE_SIZE, height: TRANSCRIPT_IMAGE_SIZE, borderRadius: 8, backgroundColor: t.muted }}
+                style={{ width: TRANSCRIPT_IMAGE_SIZE, height: TRANSCRIPT_IMAGE_SIZE, borderRadius: 8, backgroundColor: palette.muted }}
               />
             )}
           </Each>
@@ -484,8 +503,8 @@ export function PromptFoldToggle(props: { row: () => TimelineRow }) {
     <View
       testID={`turn-fold-${props.row().id}`}
       onPress={() => togglePromptFold(props.row().id)}
-      accessibilityLabel={open() ? "Show less" : "Show full message"}
-      hoverStyle={{ backgroundColor: t.accent }}
+      accessibilityLabel={open() ? t("transcript.showLess") : t("transcript.showFull")}
+      hoverStyle={{ backgroundColor: palette.accent }}
       style={{
         height: 24,
         marginLeft: -4,
@@ -495,7 +514,7 @@ export function PromptFoldToggle(props: { row: () => TimelineRow }) {
         justifyContent: "center",
       }}
     >
-      <Text style={{ color: t.mutedForeground, fontSize: 12 }}>{open() ? "Show less" : "Show full message"}</Text>
+      <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{open() ? t("transcript.showLess") : t("transcript.showFull")}</Text>
     </View>
   );
 }
@@ -511,7 +530,7 @@ export function TurnActions(props: { row: () => TimelineRow }) {
         <Text
           testID={`turn-time-${props.row().id}`}
           tooltip={formatPromptTimestampTooltip(at())}
-          style={{ color: t.mutedForeground, fontSize: 12, fontVariant: ["tabular-nums"] }}
+          style={{ color: palette.mutedForeground, fontSize: 12, fontVariant: ["tabular-nums"] }}
         >
           {formatPromptTime(at(), transcriptDay())}
         </Text>
@@ -532,9 +551,9 @@ export function CopyPromptButton(props: { row: () => TimelineRow }) {
     <View
       testID={`turn-copy-${props.row().id}`}
       onPress={() => copyPrompt(props.row().id, props.row().text)}
-      accessibilityLabel="Copy message"
-      tooltip={copied() ? "Copied" : "Copy message"}
-      hoverStyle={{ backgroundColor: t.accent }}
+      accessibilityLabel={t("transcript.copyMessage")}
+      tooltip={copied() ? t("transcript.copied") : t("transcript.copyMessage")}
+      hoverStyle={{ backgroundColor: palette.accent }}
       style={{
         width: 24,
         height: 24,
@@ -546,7 +565,7 @@ export function CopyPromptButton(props: { row: () => TimelineRow }) {
     >
       <Image
         src={copied() ? checkIcon : copyIcon}
-        style={{ width: 12, height: 12, tintColor: copied() ? t.foreground : t.mutedForeground }}
+        style={{ width: 12, height: 12, tintColor: copied() ? palette.foreground : palette.mutedForeground }}
       />
     </View>
   );
@@ -581,7 +600,9 @@ export function TimelineCell(props: { item: () => TranscriptItem }) {
  * working when this client did not see the start (opening a thread mid-run). */
 export function workingLabel(): string {
   const started = runStartedAt();
-  return started === null ? "Working…" : `Working for ${formatWorkingDuration(now() - started)}`;
+  return started === null
+    ? t("transcript.working")
+    : t("transcript.workingFor", { duration: formatWorkingDuration(now() - started) });
 }
 
 
@@ -594,7 +615,7 @@ export function WorkingRow() {
         style={{
           width: "100%",
           borderBottomWidth: 1,
-          borderBottomColor: t.border,
+          borderBottomColor: palette.border,
           paddingTop: WORKING_PADDING_TOP,
           paddingBottom: WORKING_PADDING_BOTTOM,
         }}
@@ -637,7 +658,7 @@ export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
   });
   const preview = computed(() => !open() && summary() !== "");
   const hover = signal(false);
-  const label = computed(() => (hover() ? t.foreground : t.mutedForeground));
+  const label = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
 
   /* One collapsed line. The bright copy the sweep carries gets the same shape,
    * so its glyphs land exactly over the muted ones. */
@@ -654,7 +675,7 @@ export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
           transitionDuration: ROW_COLOR_MS,
         }}
       >
-        Think
+        {t("transcript.think")}
       </Text>
       <If when={preview()}>
         <View
@@ -706,7 +727,7 @@ export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
     <If when={!hidden()}>
       <View
         testID={running() ? "thinking-row" : `think-row-${row().id}`}
-        accessibilityLabel="Think"
+        accessibilityLabel={t("transcript.think")}
         onPress={() => toggleOpen(expandedThoughts, (ids) => expandedThoughts.set(ids), row().id)}
         onMouseEnter={() => hover.set(true)}
         onMouseLeave={() => {
@@ -736,12 +757,12 @@ export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
           />
           <If when={running()}>
             <ThinkSweep
-              base={() => line(label(), t.secondaryLabel, `think-summary-${row().id}`)}
-              copy={() => line(t.foreground, t.foreground, undefined)}
+              base={() => line(label(), palette.secondaryLabel, `think-summary-${row().id}`)}
+              copy={() => line(palette.foreground, palette.foreground, undefined)}
             />
           </If>
           <If when={!running()}>
-            <View style={{ flex: 1, minWidth: 0 }}>{line(label(), t.secondaryLabel, `think-summary-${row().id}`)}</View>
+            <View style={{ flex: 1, minWidth: 0 }}>{line(label(), palette.secondaryLabel, `think-summary-${row().id}`)}</View>
           </If>
         </View>
         {/* DSH's expanded body: the whole thought in the secondary tier,
@@ -883,13 +904,13 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
   let bodyRef: ScrollRef | null = null;
   const open = () => expandedProcessGroups().includes(row().id);
   const hover = signal(false);
-  const color = computed(() => (hover() ? t.foreground : t.mutedForeground));
+  const color = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
   const activity = computed<ProcessActivity | "thinking">(
     () => (row().running ? row().activity : row().counts[0]?.kind ?? "thinking"),
   );
   const title = computed(() => {
     if (!row().running) return processGroupTitle(row());
-    const label = LIVE_TITLES[row().activity];
+    const label = liveTitle(row().activity);
     return row().detail === "" ? label : `${label} · ${row().detail}`;
   });
   /* A group that only thought is titled by that thought, so its line is not the
@@ -951,7 +972,7 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
     >
       <View
         testID={`process-group-${row().id}`}
-        accessibilityLabel={thinkingOnly() ? "Think" : title()}
+        accessibilityLabel={thinkingOnly() ? t("transcript.think") : title()}
         onPress={() => {
           /* The fold list keeps the id across the turn's end: a group opened while
            * it ran stays open once it closes. */
@@ -976,7 +997,7 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
         <If when={row().running}>
           <ThinkSweep
             base={() => titleLine(color(), `process-title-${row().id}`)}
-            copy={() => titleLine(t.foreground, undefined)}
+            copy={() => titleLine(palette.foreground, undefined)}
           />
         </If>
         <If when={!row().running}>{titleLine(color(), `process-title-${row().id}`)}</If>
@@ -1051,10 +1072,13 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
       ? !collapsedTurnFolds().includes(row().id)
       : expandedTurnFolds().includes(row().id);
   const hover = signal(false);
-  const color = computed(() => (hover() ? t.foreground : t.mutedForeground));
+  const color = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
   const completed = () => {
     const duration = row().durationMs;
-    return duration === null ? "Completed" : `Completed in ${formatRunDuration(duration)}`;
+    if (duration === null) return t("transcript.completed");
+    return [t("transcript.completedInPrefix"), formatRunDuration(duration), t("transcript.completedInSuffix")]
+      .filter((part) => part !== "")
+      .join(" ");
   };
   return (
     <View
@@ -1073,8 +1097,9 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
         flexDirection: "row",
         alignItems: "center",
         height: TURN_FOLD_HEIGHT,
+        gap: 4,
         borderBottomWidth: 0.5,
-        borderBottomColor: t.border,
+        borderBottomColor: palette.border,
         marginTop: TURN_FOLD_GAP,
         cursor: "pointer",
       }}
@@ -1089,7 +1114,7 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
           transitionDuration: ROW_COLOR_MS,
         }}
       >
-        {row().durationMs === null ? "Completed" : "Completed in "}
+        {row().durationMs === null ? t("transcript.completed") : t("transcript.completedInPrefix")}
       </Text>
       <If when={row().durationMs}>{(duration) => (
         <Text
@@ -1105,12 +1130,23 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
           {formatRunDuration(duration())}
         </Text>
       )}</If>
+      <If when={row().durationMs}>{() => (
+        <Text
+          style={{
+            color: color(),
+            fontSize: GROUP_TITLE_FONT_SIZE,
+            lineHeight: WORK_LINE_HEIGHT,
+            flexShrink: 0,
+          }}
+        >
+          {t("transcript.completedInSuffix")}
+        </Text>
+      )}</If>
       <Image
         src={dshChevronIcon}
         style={{
           width: 14,
           height: 14,
-          marginLeft: 4,
           flexShrink: 0,
           tintColor: color(),
           rotate: open() ? 180 : 0,
@@ -1133,7 +1169,7 @@ export function ToolRowView(props: { call: () => CallRow }) {
   const call = () => props.call();
   const open = () => expandedCalls().includes(call().id);
   const hover = signal(false);
-  const color = computed(() => (hover() ? t.foreground : t.mutedForeground));
+  const color = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
   const summary = computed(() => {
     const output = call().output;
     return call().failed && output !== undefined ? firstLine(output) : call().label;
@@ -1156,7 +1192,7 @@ export function ToolRowView(props: { call: () => CallRow }) {
           transitionDuration: ROW_COLOR_MS,
         }}
       >
-        {TOOL_TITLES[call().variant]}
+        {toolTitle(call().variant)}
       </Text>
       <If when={summary() !== ""}>
         <View
@@ -1167,13 +1203,13 @@ export function ToolRowView(props: { call: () => CallRow }) {
             marginLeft: THINK_DOT_MARGIN,
             marginRight: THINK_DOT_MARGIN,
             flexShrink: 0,
-            backgroundColor: t.mutedForeground,
+            backgroundColor: palette.mutedForeground,
           }}
         />
         <Text
           testID={testId}
           style={{
-            color: call().failed ? t.error : color(),
+            color: call().failed ? palette.error : color(),
             fontSize: THINK_FONT_SIZE,
             lineHeight: WORK_LINE_HEIGHT,
             flex: 1,
@@ -1191,13 +1227,13 @@ export function ToolRowView(props: { call: () => CallRow }) {
     <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center" }}>
       <Text
         style={{
-          color: t.foreground,
+          color: palette.foreground,
           fontSize: THINK_FONT_SIZE,
           lineHeight: WORK_LINE_HEIGHT,
           flexShrink: 0,
         }}
       >
-        {TOOL_TITLES[call().variant]}
+        {toolTitle(call().variant)}
       </Text>
       <If when={summary() !== ""}>
         <View
@@ -1208,12 +1244,12 @@ export function ToolRowView(props: { call: () => CallRow }) {
             marginLeft: THINK_DOT_MARGIN,
             marginRight: THINK_DOT_MARGIN,
             flexShrink: 0,
-            backgroundColor: t.mutedForeground,
+            backgroundColor: palette.mutedForeground,
           }}
         />
         <Text
           style={{
-            color: call().failed ? t.error : t.foreground,
+            color: call().failed ? palette.error : palette.foreground,
             fontSize: THINK_FONT_SIZE,
             lineHeight: WORK_LINE_HEIGHT,
             flex: 1,
@@ -1231,7 +1267,7 @@ export function ToolRowView(props: { call: () => CallRow }) {
   return (
     <View
       testID={`tool-row-${call().id}`}
-      accessibilityLabel={TOOL_TITLES[call().variant]}
+      accessibilityLabel={toolTitle(call().variant)}
       onPress={() => toggleOpen(expandedCalls, (ids) => expandedCalls.set(ids), call().id)}
       onMouseEnter={() => hover.set(true)}
       onMouseLeave={() => {
@@ -1263,7 +1299,7 @@ export function ToolRowView(props: { call: () => CallRow }) {
             <Text
               testID={`tool-diffstat-${call().id}`}
               style={{
-                color: statColor() ?? t.success,
+                color: statColor() ?? palette.success,
                 fontFamily: "monospace",
                 fontSize: 11,
                 lineHeight: WORK_LINE_HEIGHT,
@@ -1273,7 +1309,7 @@ export function ToolRowView(props: { call: () => CallRow }) {
             </Text>
             <Text
               style={{
-                color: statColor() ?? t.error,
+                color: statColor() ?? palette.error,
                 fontFamily: "monospace",
                 fontSize: 11,
                 lineHeight: WORK_LINE_HEIGHT,
@@ -1318,7 +1354,7 @@ export function cardSurface() {
     marginRight: 0,
     marginTop: 4,
     marginBottom: 4,
-    backgroundColor: t.codeBackground,
+    backgroundColor: palette.codeBackground,
     borderRadius: 16,
     overflow: "hidden" as const,
   };
@@ -1335,7 +1371,7 @@ export function TerminalCard(props: { call: () => CallRow }) {
       style={{
         ...cardSurface(),
         borderWidth: 0.5,
-        borderColor: t.border,
+        borderColor: palette.border,
       }}
     >
       <View
@@ -1348,7 +1384,7 @@ export function TerminalCard(props: { call: () => CallRow }) {
           paddingLeft: 30,
           paddingRight: 14,
           borderBottomWidth: 0.5,
-          borderBottomColor: t.border,
+          borderBottomColor: palette.border,
         }}
       >
         <Text
@@ -1356,7 +1392,7 @@ export function TerminalCard(props: { call: () => CallRow }) {
             position: "absolute",
             left: 12,
             top: 9,
-            color: t.mutedForeground,
+            color: palette.mutedForeground,
             fontFamily: "monospace",
             fontSize: CARD_FONT_SIZE,
             lineHeight: TERMINAL_LINE_HEIGHT,
@@ -1366,7 +1402,7 @@ export function TerminalCard(props: { call: () => CallRow }) {
         </Text>
         <Text
           style={{
-            color: t.foreground,
+            color: palette.foreground,
             fontFamily: "monospace",
             fontSize: CARD_FONT_SIZE,
             lineHeight: TERMINAL_LINE_HEIGHT,
@@ -1379,8 +1415,8 @@ export function TerminalCard(props: { call: () => CallRow }) {
         <If when={call().failed}>
           <Text
             style={{
-              color: t.error,
-              backgroundColor: t.codeHeader,
+              color: palette.error,
+              backgroundColor: palette.codeHeader,
               borderRadius: 999,
               paddingHorizontal: 8,
               fontSize: 12,
@@ -1388,20 +1424,20 @@ export function TerminalCard(props: { call: () => CallRow }) {
               flexShrink: 0,
             }}
           >
-            Failed
+            {t("transcript.failed")}
           </Text>
         </If>
       </View>
       <Scroll style={{ maxHeight: TERMINAL_OUTPUT_MAX_HEIGHT, padding: 12, paddingLeft: 30 }}>
         <Text
           style={{
-            color: call().output === undefined ? t.mutedForeground : t.foreground,
+            color: call().output === undefined ? palette.mutedForeground : palette.foreground,
             fontFamily: "monospace",
             fontSize: CARD_FONT_SIZE,
             lineHeight: TERMINAL_LINE_HEIGHT,
           }}
         >
-          {call().output ?? "No output"}
+          {call().output ?? t("transcript.noOutput")}
         </Text>
       </Scroll>
     </View>
@@ -1435,7 +1471,7 @@ export function DiffCard(props: { call: () => CallRow }) {
       <If when={call().path !== undefined}>
         <Text
           style={{
-            color: t.mutedForeground,
+            color: palette.mutedForeground,
             fontFamily: "monospace",
             fontSize: CARD_FONT_SIZE,
             lineHeight: 18,
@@ -1452,7 +1488,7 @@ export function DiffCard(props: { call: () => CallRow }) {
       <Each of={shown().lines}>
         {(line) => {
           const kind = line().kind;
-          const tint = kind === "add" ? t.success : kind === "remove" ? t.error : undefined;
+          const tint = kind === "add" ? palette.success : kind === "remove" ? palette.error : undefined;
           return (
             <View
               style={{
@@ -1464,19 +1500,19 @@ export function DiffCard(props: { call: () => CallRow }) {
                 borderLeftWidth: tint === undefined ? 0 : 3,
                 borderLeftColor: tint ?? "rgba(0,0,0,0)",
                 backgroundColor:
-                  kind === "add" ? t.diffAdditionSurface : kind === "remove" ? t.diffDeletionSurface : "rgba(0,0,0,0)",
+                  kind === "add" ? palette.diffAdditionSurface : kind === "remove" ? palette.diffDeletionSurface : "rgba(0,0,0,0)",
               }}
             >
               <Text
                 style={{
                   color:
                     kind === "add"
-                      ? t.success
+                      ? palette.success
                       : kind === "remove"
-                        ? t.error
+                        ? palette.error
                         : kind === "gap"
-                          ? t.mutedForeground
-                          : t.foreground,
+                          ? palette.mutedForeground
+                          : palette.foreground,
                   fontFamily: "monospace",
                   fontSize: CARD_FONT_SIZE,
                   lineHeight: DIFF_LINE_HEIGHT,
@@ -1493,13 +1529,13 @@ export function DiffCard(props: { call: () => CallRow }) {
         <View onPress={() => expanded.set(true)} style={{ paddingVertical: 2, paddingLeft: 22, cursor: "pointer" }}>
           <Text
             style={{
-              color: t.mutedForeground,
+              color: palette.mutedForeground,
               fontFamily: "monospace",
               fontSize: CARD_FONT_SIZE,
               lineHeight: DIFF_LINE_HEIGHT,
             }}
           >
-            … {shown().hidden} more lines
+            {shown().hidden === 1 ? t("transcript.moreLines.one", { count: shown().hidden }) : t("transcript.moreLines.many", { count: shown().hidden })}
           </Text>
         </View>
       </If>
@@ -1538,7 +1574,7 @@ export function ReadCard(props: { call: () => CallRow }) {
       <View style={{ flexDirection: "row", gap: 12, paddingVertical: 8, paddingLeft: 22, paddingRight: 18 }}>
         <Text
           style={{
-            color: t.mutedForeground,
+            color: palette.mutedForeground,
             fontFamily: "monospace",
             fontSize: CARD_FONT_SIZE,
             lineHeight: 18,
@@ -1553,7 +1589,7 @@ export function ReadCard(props: { call: () => CallRow }) {
         <If when={shown().hidden > 0}>
           <Text
             style={{
-              color: t.mutedForeground,
+              color: palette.mutedForeground,
               fontFamily: "monospace",
               fontSize: CARD_FONT_SIZE,
               lineHeight: 18,
@@ -1569,7 +1605,7 @@ export function ReadCard(props: { call: () => CallRow }) {
           <View style={{ flexDirection: "row", minHeight: CARD_LINE_HEIGHT, paddingVertical: 0, paddingLeft: 22, paddingRight: 22 }}>
             <Text
               style={{
-                color: t.mutedForeground,
+                color: palette.mutedForeground,
                 fontFamily: "monospace",
                 fontSize: CARD_FONT_SIZE,
                 lineHeight: CARD_LINE_HEIGHT,
@@ -1585,7 +1621,7 @@ export function ReadCard(props: { call: () => CallRow }) {
             </Text>
             <Text
               style={{
-                color: t.foreground,
+                color: palette.foreground,
                 fontFamily: "monospace",
                 fontSize: CARD_FONT_SIZE,
                 lineHeight: CARD_LINE_HEIGHT,
@@ -1605,13 +1641,13 @@ export function ReadCard(props: { call: () => CallRow }) {
         >
           <Text
             style={{
-              color: t.mutedForeground,
+              color: palette.mutedForeground,
               fontFamily: "monospace",
               fontSize: CARD_FONT_SIZE,
               lineHeight: CARD_LINE_HEIGHT,
             }}
           >
-            … {shown().hidden} more lines
+            {shown().hidden === 1 ? t("transcript.moreLines.one", { count: shown().hidden }) : t("transcript.moreLines.many", { count: shown().hidden })}
           </Text>
         </View>
       </If>
@@ -1647,12 +1683,12 @@ export function SearchCard(props: { call: () => CallRow }) {
           gap: 12,
           paddingVertical: 9,
           paddingHorizontal: 14,
-          backgroundColor: t.codeHeader,
+          backgroundColor: palette.codeHeader,
         }}
       >
         <Text
           style={{
-            color: t.foreground,
+            color: palette.foreground,
             fontSize: THINK_FONT_SIZE,
             lineHeight: THINK_SUMMARY_LINE_HEIGHT,
             flex: 1,
@@ -1668,7 +1704,7 @@ export function SearchCard(props: { call: () => CallRow }) {
         {(line) => (
           <Text
             style={{
-              color: t.foreground,
+              color: palette.foreground,
               fontFamily: "monospace",
               fontSize: CARD_FONT_SIZE,
               lineHeight: SEARCH_LINE_HEIGHT,
@@ -1684,13 +1720,13 @@ export function SearchCard(props: { call: () => CallRow }) {
         <View onPress={() => expanded.set(true)} style={{ paddingVertical: 2, paddingLeft: 14, cursor: "pointer" }}>
           <Text
             style={{
-              color: t.mutedForeground,
+              color: palette.mutedForeground,
               fontFamily: "monospace",
               fontSize: CARD_FONT_SIZE,
               lineHeight: SEARCH_LINE_HEIGHT,
             }}
           >
-            … {shown().hidden} more lines
+            {shown().hidden === 1 ? t("transcript.moreLines.one", { count: shown().hidden }) : t("transcript.moreLines.many", { count: shown().hidden })}
           </Text>
         </View>
       </If>
@@ -1709,7 +1745,7 @@ export function IoCard(props: { call: () => CallRow }) {
       style={{
         ...cardSurface(),
         borderWidth: 0.5,
-        borderColor: t.border,
+        borderColor: palette.border,
         flexDirection: "column",
       }}
     >
@@ -1717,7 +1753,7 @@ export function IoCard(props: { call: () => CallRow }) {
         <View style={{ flexDirection: "row", gap: 14, padding: 12, alignItems: "flex-start" }}>
           <Text
             style={{
-              color: t.mutedForeground,
+              color: palette.mutedForeground,
               fontFamily: "monospace",
               fontSize: CARD_FONT_SIZE,
               lineHeight: IO_LINE_HEIGHT,
@@ -1729,7 +1765,7 @@ export function IoCard(props: { call: () => CallRow }) {
           <Scroll style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
             <Text
               style={{
-                color: t.foreground,
+                color: palette.foreground,
                 fontFamily: "monospace",
                 fontSize: CARD_FONT_SIZE,
                 lineHeight: IO_LINE_HEIGHT,
@@ -1739,12 +1775,12 @@ export function IoCard(props: { call: () => CallRow }) {
             </Text>
           </Scroll>
         </View>
-        <View style={{ height: 0.5, backgroundColor: t.border }} />
+        <View style={{ height: 0.5, backgroundColor: palette.border }} />
       </If>
       <View style={{ flexDirection: "row", gap: 14, padding: 12, alignItems: "flex-start" }}>
         <Text
           style={{
-            color: t.mutedForeground,
+            color: palette.mutedForeground,
             fontFamily: "monospace",
             fontSize: CARD_FONT_SIZE,
             lineHeight: IO_LINE_HEIGHT,
@@ -1756,13 +1792,13 @@ export function IoCard(props: { call: () => CallRow }) {
         <Scroll style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
           <Text
             style={{
-              color: call().failed ? t.error : t.foreground,
+              color: call().failed ? palette.error : palette.foreground,
               fontFamily: "monospace",
               fontSize: CARD_FONT_SIZE,
               lineHeight: IO_LINE_HEIGHT,
             }}
           >
-            {call().output ?? (call().running ? "Running…" : "No output")}
+            {call().output ?? (call().running ? t("transcript.running") : t("transcript.noOutput"))}
           </Text>
         </Scroll>
       </View>
@@ -1803,7 +1839,7 @@ export function LiveLabel(props: { label: string; testId: string }) {
       <Text
         testID={props.testId}
         style={{
-          color: t.secondaryLabel,
+          color: palette.secondaryLabel,
           fontSize: PROMPT_FONT_SIZE,
           lineHeight: PROMPT_LINE_HEIGHT,
           numberOfLines: 1,
@@ -1871,12 +1907,12 @@ export function AssistantTurn(props: { row: () => TimelineRow }) {
             testID={`assistant-text-${row().id}`}
             style={{ color: messageForeground(), fontSize: PROMPT_FONT_SIZE, lineHeight: PROMPT_LINE_HEIGHT }}
           >
-            (empty response)
+            {t("transcript.emptyResponse")}
           </Text>
         ) : (
           <MarkdownBody
             text={row().text}
-            testID={`assistant-text-${row().id}`}
+            testID={`assistant-text-${row().live ? LIVE_ROW_ID : row().id}`}
             streaming={row().live}
           />
         )}
@@ -1910,7 +1946,7 @@ export function AssistantMeta(props: { row: () => TimelineRow }) {
         <Text
           testID={`turn-time-${props.row().id}`}
           tooltip={formatPromptTimestampTooltip(at())}
-          style={{ color: t.mutedForeground, fontSize: 12, fontVariant: ["tabular-nums"] }}
+          style={{ color: palette.mutedForeground, fontSize: 12, fontVariant: ["tabular-nums"] }}
         >
           {formatPromptTime(at(), transcriptDay())}
         </Text>
@@ -1936,15 +1972,17 @@ export function copyPrompt(id: string, text: string) {
   });
 }
 
-/* T3 Code's `QueuedRunsControl`: queued prompts wear their sent form with a
 
- * dashed edge, and each row can be sent now, edited, or removed. Pi's queue is
- * two lists, so steering rows read "this turn" and follow-up rows "after it".
+/* T3 Code's `QueuedRunsControl`: queued prompts wear their sent form with a
+ * dashed edge, and each row can be sent now, edited, or removed. What the card
+ * holds is `queuedFollowUps` — the prompts that wait for the whole turn, since a
+ * steering prompt is already a row of the transcript.
  * Every signal is read where it is used, never held in a local: a component's
  * body runs once, and only these expressions re-run. */
 export function QueuedRuns() {
+  const rows = () => queuedFollowUps();
   return (
-    <If when={queue().length > 0 || editingQueueRow() !== null}>
+    <If when={rows().length > 0 || editingQueueRow() !== null}>
       <View
         testID="queued-runs"
         class="w-full flex-col items-end"
@@ -1956,7 +1994,7 @@ export function QueuedRuns() {
           paddingTop: 12,
         }}
       >
-        <Each of={visibleQueueRows(queue(), queueExpanded())} key={(row) => `${row.kind}-${row.index}`}>
+        <Each of={visibleQueueRows(rows(), queueExpanded())} key={(row) => `${row.kind}-${row.index}`}>
           {(row) => <QueuedRunRow row={row()} />}
         </Each>
         {/* The row being rewritten left Pi's queue, but T3 Code keeps showing it
@@ -1964,14 +2002,14 @@ export function QueuedRuns() {
         <If when={editingQueueRow() !== null}>
           <QueuedRunRow row={editingQueueRow()!} />
         </If>
-        <If when={queue().length > QUEUE_VISIBLE_ROWS}>
+        <If when={rows().length > QUEUE_VISIBLE_ROWS}>
           <View
             onPress={() => queueExpanded.set(!queueExpanded())}
             class="flex-row items-center"
             style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 4, paddingBottom: 4 }}
           >
-            <Text style={{ color: t.mutedForeground, fontSize: 12 }}>
-              {queueExpanded() ? "Show fewer" : `Show all ${queue().length} queued`}
+            <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>
+              {queueExpanded() ? t("transcript.showLess") : t("transcript.showAllQueued", { count: rows().length })}
             </Text>
           </View>
         </If>
@@ -2001,7 +2039,7 @@ export function QueuedRunRow(props: { row: QueuedPrompt }) {
           flexDirection: "column",
           borderWidth: 1,
           borderStyle: "dashed",
-          borderColor: isEditingQueueRow(props.row) ? withAlpha(t.primary, 0.6) : withAlpha(t.mutedForeground, 0.4),
+          borderColor: isEditingQueueRow(props.row) ? withAlpha(palette.primary, 0.6) : withAlpha(palette.mutedForeground, 0.4),
           borderRadius: 16,
           paddingHorizontal: 12,
           paddingVertical: 8,
@@ -2009,7 +2047,7 @@ export function QueuedRunRow(props: { row: QueuedPrompt }) {
       >
         <Text
           style={{
-            color: isEditingQueueRow(props.row) ? t.foreground : t.mutedForeground,
+            color: isEditingQueueRow(props.row) ? palette.foreground : palette.mutedForeground,
             fontSize: 14,
             lineHeight: 20,
           }}
@@ -2018,22 +2056,22 @@ export function QueuedRunRow(props: { row: QueuedPrompt }) {
         </Text>
       </View>
       <View class="flex-row items-center" style={{ flexDirection: "row", alignItems: "center", gap: 2, paddingRight: 4 }}>
-        <Text style={{ color: t.secondaryLabel, fontSize: 11, paddingHorizontal: 4 }}>
-          {props.row.kind === "steering" ? "This turn" : "After it"}
+        <Text style={{ color: palette.secondaryLabel, fontSize: 11, paddingHorizontal: 4 }}>
+          {props.row.kind === "steering" ? t("transcript.thisTurn") : t("transcript.afterIt")}
         </Text>
         <If when={isEditingQueueRow(props.row)}>
-          <Text style={{ color: t.mutedForeground, fontSize: 12, paddingHorizontal: 4 }}>Editing in the composer</Text>
-          <QueueAction label="Cancel" onPress={cancelQueueEdit} />
+          <Text style={{ color: palette.mutedForeground, fontSize: 12, paddingHorizontal: 4 }}>{t("transcript.editingInComposer")}</Text>
+          <QueueAction label={t("common.cancel")} onPress={cancelQueueEdit} />
         </If>
         <If when={!isEditingQueueRow(props.row)}>
-          <QueueAction icon={arrowUpIcon} label="Send now" onPress={() => sendQueuedNow(props.row)} disabled={() => queueBusy()} />
+          <QueueAction icon={arrowUpIcon} label={t("transcript.sendNow")} onPress={() => sendQueuedNow(props.row)} disabled={() => queueBusy()} />
           <QueueAction
             icon={pencilIcon}
-            accessibilityLabel="Edit queued message"
+            accessibilityLabel={t("transcript.editQueued")}
             onPress={() => beginQueueEdit(props.row)}
             disabled={() => queueBusy() || editingQueueRow() !== null}
           />
-          <QueueAction icon={xIcon} accessibilityLabel="Remove from queue" onPress={() => removeQueued(props.row)} disabled={() => queueBusy()} />
+          <QueueAction icon={xIcon} accessibilityLabel={t("transcript.removeFromQueue")} onPress={() => removeQueued(props.row)} disabled={() => queueBusy()} />
         </If>
       </View>
     </View>
@@ -2051,13 +2089,13 @@ export function QueueAction(props: {
    * would never dim or brighten again. */
   disabled?: () => boolean;
 }) {
-  const tint = () => (props.disabled?.() === true ? t.secondaryLabel : t.mutedForeground);
+  const tint = () => (props.disabled?.() === true ? palette.secondaryLabel : palette.mutedForeground);
   return (
     <View
       onPress={props.onPress}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       class="flex-row items-center"
-      hoverStyle={{ backgroundColor: t.accent }}
+      hoverStyle={{ backgroundColor: palette.accent }}
       style={{
         height: 24,
         flexShrink: 0,

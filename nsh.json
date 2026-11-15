@@ -2,6 +2,11 @@
   "name": "Nexo",
   "id": "dev.nexo.nsh",
   "version": "1.0.0",
+  "locales": [
+    "en",
+    "zh",
+    "ja"
+  ],
   "build": 1,
   "icon": "assets/nexo-icon@4x.png",
   "rust": ".",

@@ -70,13 +70,25 @@ describe("rows", () => {
     const rows = turns(timelineRows([user("u1", "one")], { id: "live", text: "still writ", thoughts: [], calls: [] }, true));
     const live = rows[rows.length - 1];
     expect([live.id, live.role, live.live, live.at, live.collapsible, live.showsMeta]).toEqual([
-      "streaming",
+      "live",
       "assistant",
       true,
       null,
       false,
       false,
     ]);
+  });
+
+  test("the reply keeps its row when its message settles", () => {
+    /* One message, one row, from the first token to the stored turn: the row is the
+     * message's own id both ways, so the list updates the row a reader is watching
+     * instead of building another where it stood. */
+    const streaming = turns(
+      timelineRows([user("u1", "one")], { id: "a1", text: "still writ", thoughts: [], calls: [] }, true),
+    );
+    const settled = turns(timelineRows([user("u1", "one"), assistant("a1", "still writ")], null, false));
+    expect(streaming.map((row) => row.id)).toEqual(settled.map((row) => row.id));
+    expect([streaming[1].live, settled[1].live]).toEqual([true, false]);
   });
 
   test("only the reply that ended a response carries its actions", () => {
@@ -127,6 +139,49 @@ describe("rows", () => {
 
     /* A prompt pulled out of the queue to steer marks too. */
     expect(showsSteerMarker(turns(timelineRows([user("u1", "one", 1, "promoted_queued_to_steer")], null, false))[0])).toBe(true);
+  });
+
+  test("a prompt Pi is holding for the turn is a row after the reply it steers", () => {
+    /* The words are the user's the moment Pi has them, so they take their place in
+     * the flow the turn was already writing, and they mark the run as steered. */
+    const rows = turns(
+      timelineRows(
+        [user("u1", "one", 1), assistant("a1", "hi", 2)],
+        { id: "live", text: "still writing", thoughts: [], calls: [] },
+        true,
+        [{ id: "q-s0", text: "this way instead" }],
+      ),
+    );
+    expect(rows.map((row) => row.text)).toEqual(["one", "hi", "still writing", "this way instead"]);
+    const steer = rows[rows.length - 1]!;
+    expect(steer.role).toBe("user");
+    expect(steer.intent).toBe("steer");
+    expect(steer.id).toBe("queue:q-s0");
+    expect(showsSteerMarker(steer)).toBe(true);
+
+    /* Two of them are two rows in the order Pi holds them, and the second one does
+     * not mark the run again. */
+    const pair = turns(
+      timelineRows(
+        [user("u1", "one", 1), assistant("a1", "hi", 2)],
+        null,
+        true,
+        [
+          { id: "q-s0", text: "first steer" },
+          { id: "q-s1", text: "second steer" },
+        ],
+      ),
+    );
+    expect(pair.filter((row) => row.role === "user").map((row) => [row.text, showsSteerMarker(row)])).toEqual([
+      ["one", false],
+      ["first steer", true],
+      ["second steer", false],
+    ]);
+    expect(pair.filter((row) => row.role === "user").map((row) => [row.groupedWithPrevious, row.groupedWithNext])).toEqual([
+      [false, false],
+      [false, true],
+      [true, false],
+    ]);
   });
 });
 
@@ -503,15 +558,16 @@ describe("the timestamp", () => {
     expect(formatPromptTimestampTooltip(null)).toBe("");
   });
 
-  test("the tooltip spells the day out, with its ordinal", () => {
+  test("the tooltip spells the day out", () => {
     const at = new Date(2025, 10, 1, 9, 40).getTime();
     const tooltip = formatPromptTimestampTooltip(at);
     expect(tooltip).toContain(timeOf(at));
-    expect(tooltip).toContain("1st");
-    expect(tooltip).toMatch(/November/);
+    /* The day and its month are Intl's, in the order the app's language writes
+     * dates; an English ordinal suffix belongs to English grammar alone. */
+    expect(tooltip).toContain(
+      new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long", year: "numeric" }).format(new Date(at)),
+    );
     expect(tooltip).toContain("2025");
-    expect(formatPromptTimestampTooltip(new Date(2025, 10, 2, 9, 40).getTime())).toContain("2nd");
-    expect(formatPromptTimestampTooltip(new Date(2025, 10, 11, 9, 40).getTime())).toContain("11th");
   });
 
   test("the stamp does not move while the ticker runs", () => {

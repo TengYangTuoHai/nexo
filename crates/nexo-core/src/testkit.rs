@@ -188,6 +188,12 @@ while IFS= read -r line; do
             # Die without answering.
             exit 7
             ;;
+        commands)
+            # Pi pushes its slash-command list rather than answering for it.
+            printf '{"type":"available_commands_update","commands":[{"name":"compact","description":"Compact history"},{"name":"model","description":""}]}\n'
+            answer "$type" ""
+            continue
+            ;;
         badjson)
             printf 'this is not a record\n'
             answer "$type" ""
@@ -262,6 +268,16 @@ while IFS= read -r line; do
                         *extension_ui_response*)
                             printf '%s\n' "$reply" >> .answers.log
                             break
+                            ;;
+                        *'"steer"'*)
+                            # A running turn still takes commands: a steer is
+                            # queued behind the turn rather than waiting for the
+                            # question to be answered.
+                            printf 'steer\n' >> .requests.log
+                            printf '%s\n' "$reply" >> .prompts.log
+                            printf 's\t%s\n' "$(field "$reply" message)" >> .queue
+                            printf '{"id":"%s","type":"response","command":"steer","success":true,"data":{"disposition":"queued"}}\n' "$(field "$reply" id)"
+                            emit_queue
                             ;;
                     esac
                 done

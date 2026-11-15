@@ -34,6 +34,13 @@ export type JsonValue =
   | { [key: string]: JsonValue };
 "#;
 
+/// The second type ts-rs cannot produce: an alias of `String`, which it refuses
+/// to declare. The word the protocol uses for what a thread may do without
+/// asking, as the agent's catalog names it.
+const WORK_MODE: &str = r#"/** What a thread may do without asking, as its agent's catalog names it. */
+export type WorkMode = string;
+"#;
+
 /// Put one key per line. ts-rs emits a declaration as a couple of dense lines,
 /// which is not what a reviewer of a protocol file should have to read.
 fn indent_declaration(decl: &str) -> String {
@@ -181,7 +188,13 @@ pub fn typescript_types() -> String {
         decl::<entities::RunStatus>(),
         decl::<entities::ThreadStatus>(),
         decl::<entities::PromptIntent>(),
+        decl::<entities::AgentKind>(),
+        WORK_MODE.to_owned(),
+        decl::<entities::WorkModeOption>(),
         decl::<entities::Run>(),
+        decl::<entities::Job>(),
+        decl::<entities::JobStatus>(),
+        decl::<entities::Usage>(),
         decl::<entities::LatestMessage>(),
         decl::<entities::ThreadShell>(),
         decl::<entities::RuntimeState>(),
