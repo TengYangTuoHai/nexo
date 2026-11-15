@@ -141,6 +141,28 @@ fn an_over_long_record_is_skipped_and_reported() {
 }
 
 #[test]
+fn oversized_records_discard_their_tails_and_each_produces_an_error() {
+    let scratch = Scratch::new("huge-tails");
+    let (bridge, records) = Bridge::start(&config(&scratch, fake_pi(&scratch)), 1).expect("start");
+
+    bridge
+        .request(json!({ "type": "get_state", "mode": "huge_tails" }), Duration::from_secs(20))
+        .expect("the next answer survives both oversized records");
+
+    let seen = collect(&records, 3, Duration::from_secs(5));
+    assert_eq!(
+        seen.iter().filter(|record| record.value["type"] == "bridge_error").count(),
+        2,
+        "{seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|record| record.value["type"] == "forged_tail"),
+        "{seen:?}"
+    );
+    assert!(seen.iter().any(|record| record.value["type"] == "response"), "{seen:?}");
+}
+
+#[test]
 fn stderr_is_kept_but_only_its_tail() {
     let scratch = Scratch::new("stderr");
     let (bridge, _records) = Bridge::start(&config(&scratch, fake_pi(&scratch)), 1).expect("start");

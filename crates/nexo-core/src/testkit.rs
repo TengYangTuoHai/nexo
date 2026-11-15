@@ -206,6 +206,18 @@ while IFS= read -r line; do
             answer "$type" ""
             continue
             ;;
+        huge_tails)
+            # Two oversized records, each ending in text that would be valid JSON
+            # if the reader incorrectly treated the tail as a separate record.
+            i=0
+            while [ "$i" -lt 2 ]; do
+                dd if=/dev/zero bs=1048576 count=9 2>/dev/null | tr '\0' 'x'
+                printf '{"type":"forged_tail"}\n'
+                i=$((i + 1))
+            done
+            answer "$type" ""
+            continue
+            ;;
         flood)
             i=0
             while [ "$i" -lt 2000 ]; do
