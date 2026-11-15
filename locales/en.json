@@ -10,6 +10,7 @@
     "add": "Add",
     "added": "Added",
     "adding": "Adding…",
+    "creatingThread": "Creating thread…",
     "remove": "Remove",
     "copyDetails": "Copy details",
     "unknown": "unknown",
@@ -107,11 +108,41 @@
     "noBranch": "no branch",
     "noSession": "no session yet"
   },
+  "usage": {
+    "context": "Context",
+    "tokens": "Tokens",
+    "notReported": "not reported",
+    "of": "of %{size}",
+    "input": "%{tokens} in",
+    "output": "%{tokens} out",
+    "cached": "%{tokens} cached"
+  },
   "model": {
     "choose": "Choose model",
     "search": "Search models…",
     "current": "Current model",
     "thinking": "Thinking"
+  },
+  "agents": {
+    "step": "Agent · %{environment}",
+    "title": "Agents for a new thread",
+    "placeholder": "Run this thread with…",
+    "search": "Search agents to run a thread with",
+    "empty": "No agents to choose from.",
+    "lastUsed": "Last used ·",
+    "piName": "Pi",
+    "piSubtitle": "Pi's own RPC session",
+    "dshName": "DeepSeek Harness",
+    "dshSubtitle": "Its own resident web host"
+  },
+  "sessions": {
+    "group": "Conversation",
+    "placeholder": "Start fresh or continue one…",
+    "title": "Stored conversations for a new thread",
+    "search": "Search stored conversations",
+    "empty": "No stored conversations yet.",
+    "fresh": "Start fresh",
+    "freshSubtitle": "A new conversation in this project"
   },
   "permissions": {
     "title": "Permissions",
@@ -183,6 +214,12 @@
       "input": "Input"
     }
   },
+  "jobs": {
+    "stop": "Stop",
+    "stopLabel": "Stop %{label}",
+    "reading": "Reading…",
+    "nothing": "This job has printed nothing yet."
+  },
   "composer": {
     "askAnything": "Ask anything. @ files, $ skills, / commands",
     "attachImages": "Attach images",
@@ -225,6 +262,7 @@
     "general": "General",
     "appearance": "Appearance",
     "environments": "Environments",
+    "harness": "Harness",
     "about": "About",
     "close": "Close settings",
     "language": {
@@ -262,6 +300,20 @@
       "copyDetailsDescription": "Copy the local environment's startup details into a report of the problem.",
       "programPlaceholder": "/path/to/pi"
     },
+    "dsh": {
+      "title": "DeepSeek Harness access",
+      "keys": "Keys",
+      "keysDescription": "The harness reads these from its own store. What is typed here goes to the host; this window never reads a value back.",
+      "asking": "Asking the harness…",
+      "noKeys": "This harness names no keys.",
+      "set": "set",
+      "setFrom": "set (%{source})",
+      "notSet": "not set",
+      "clear": "Clear",
+      "replace": "Replace the stored key",
+      "paste": "Paste the key",
+      "save": "Save"
+    },
     "env": {
       "thisComputerDescription": "Projects and threads on this computer.",
       "liveDescription": "SSH forward is open; this daemon has its own store, projects and Pi.",
@@ -282,8 +334,7 @@
     "channel": "Channel",
     "development": "Development",
     "release": "Release",
-    "applicationId": "Application ID",
-    "harness": "Harness"
+    "applicationId": "Application ID"
   },
   "dialogs": {
     "addProject": {
