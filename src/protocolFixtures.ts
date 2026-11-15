@@ -1540,6 +1540,8 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "pi.setThinkingLevel",
   "pi.availableThinkingLevels",
   "pi.availableWorkModes",
+  "pi.availableAgentPresets",
+  "pi.setAgentPreset",
   "pi.availableCommands",
   "pi.killJob",
   "pi.availableSessions",

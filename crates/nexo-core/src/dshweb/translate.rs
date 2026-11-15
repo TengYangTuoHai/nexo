@@ -120,6 +120,35 @@ pub struct ModelRow {
     pub efforts: Vec<String>,
 }
 
+/// One composition the host can build a session from, as its roster describes it.
+///
+/// A preset is not a permission: it decides which plugins (and so which tools) the
+/// session is composed of — `ptc`, for instance, runs tools through `run_code`
+/// programs. The ids and any words come from the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentPresetRow {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// Whether a session that names no preset composes this one.
+    pub is_default: bool,
+    /// Why this preset cannot compose a session, when the host says.
+    pub broken: Option<String>,
+}
+
+impl AgentPresetRow {
+    #[must_use]
+    pub fn value(&self) -> Value {
+        json!({
+            "id": self.id,
+            "name": self.name,
+            "description": self.description,
+            "isDefault": self.is_default,
+            "broken": self.broken,
+        })
+    }
+}
+
 /// The route a session runs with, until the host names one.
 type MaybeModel = Option<ModelRow>;
 
@@ -136,6 +165,11 @@ pub struct Session {
     catalog: Vec<ModelRow>,
     /// The permission presets the host offers, from its own catalog.
     pub presets: Vec<WorkModeOption>,
+    /// The composition the host recorded for this session (`standard`, `ptc`, …),
+    /// from its `agentPreset` projection. `None` until one is recorded.
+    pub agent_preset: Option<String>,
+    /// The compositions the host can build, from its own roster.
+    pub agent_presets: Vec<AgentPresetRow>,
     /// Whether a turn is running, so an abort can say whether it stopped one.
     pub turn_open: bool,
     /// Attempts whose text already streamed, so a committed message only closes
@@ -185,12 +219,7 @@ impl Session {
     /// Every route the catalog offers, flattened for the picker.
     #[must_use]
     pub fn models(&self) -> Vec<Value> {
-        self.catalog
-            .iter()
-            .map(|model| {
-                json!({ "provider": model.provider, "id": model.id, "name": model.name })
-            })
-            .collect()
+        model_values(&self.catalog)
     }
 
     /// The efforts the current route declares.
@@ -377,6 +406,48 @@ impl Session {
             self.meter.context_used = figure("projectedTokens").or_else(|| figure("pressureTokens"));
             self.meter.context_size = figure("contextWindow");
         }
+    }
+
+    /// Takes on the compositions the host can build. An empty roster is the
+    /// host's answer that it composes sessions with no preset at all.
+    pub fn adopt_agent_presets(&mut self, roster: &Value) {
+        let Some(rows) = roster.get("presets").and_then(Value::as_array) else {
+            return;
+        };
+        self.agent_presets = rows
+            .iter()
+            .filter_map(|row| {
+                let id = row.get("id").and_then(Value::as_str).filter(|id| !id.is_empty())?;
+                Some(AgentPresetRow {
+                    id: id.to_owned(),
+                    name: row
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(id)
+                        .to_owned(),
+                    description: row
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    is_default: row.get("isDefault").and_then(Value::as_bool) == Some(true),
+                    broken: row
+                        .get("broken")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                })
+            })
+            .collect();
+    }
+
+    /// What the picker draws for the compositions: the roster, and the one this
+    /// session was composed with.
+    #[must_use]
+    pub fn agent_preset_value(&self) -> Value {
+        json!({
+            "presets": self.agent_presets.iter().map(AgentPresetRow::value).collect::<Vec<_>>(),
+            "selected": self.agent_preset,
+        })
     }
 
     /// Takes on the host's slash-command catalog.
@@ -593,6 +664,9 @@ fn snapshot(state: &mut Session, frame: &Value) -> Vec<Value> {
 }
 
 fn adopt_values(state: &mut Session, values: &Value) {
+    if let Some(preset) = values.get("agentPreset").and_then(Value::as_str) {
+        state.agent_preset = Some(preset.to_owned());
+    }
     if let Some(inbox) = values.get("inbox").filter(|value| value.is_object()) {
         state.adopt_inbox(inbox);
     }
@@ -965,6 +1039,21 @@ fn waterfall(state: &mut Session, frame: &Value) -> Vec<Value> {
             Vec::new()
         }
     }
+}
+
+/// The host's model catalog, flattened to the rows the picker draws, straight from
+/// the value a host call answered with.
+#[must_use]
+pub fn catalog_values(catalog: &Value) -> Vec<Value> {
+    model_values(&catalog_models(catalog))
+}
+
+/// The same rows, for a session that already flattened its catalog.
+#[must_use]
+pub fn model_values(rows: &[ModelRow]) -> Vec<Value> {
+    rows.iter()
+        .map(|model| json!({ "provider": model.provider, "id": model.id, "name": model.name }))
+        .collect()
 }
 
 /// The host's model catalog, flattened to the rows the picker draws.

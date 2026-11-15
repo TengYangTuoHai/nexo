@@ -121,19 +121,12 @@
     "choose": "Choose model",
     "search": "Search models…",
     "current": "Current model",
-    "thinking": "Thinking"
+    "thinking": "Thinking",
+    "levelsAfterFirstTurn": "Available after the first message"
   },
   "agents": {
-    "step": "Agent · %{environment}",
-    "title": "Agents for a new thread",
-    "placeholder": "Run this thread with…",
-    "search": "Search agents to run a thread with",
-    "empty": "No agents to choose from.",
-    "lastUsed": "Last used ·",
     "piName": "Pi",
-    "piSubtitle": "Pi's own RPC session",
-    "dshName": "DeepSeek Harness",
-    "dshSubtitle": "Its own resident web host"
+    "dshName": "DeepSeek Harness"
   },
   "sessions": {
     "group": "Conversation",
@@ -142,7 +135,8 @@
     "search": "Search stored conversations",
     "empty": "No stored conversations yet.",
     "fresh": "Start fresh",
-    "freshSubtitle": "A new conversation in this project"
+    "freshSubtitle": "A new conversation in this project",
+    "startOn": "Start on"
   },
   "permissions": {
     "title": "Permissions",
@@ -448,5 +442,13 @@
     "failedTitle": "Nexo could not start",
     "failedMessage": "Retry the connection. If it still fails, copy the details to diagnose the startup problem.",
     "unavailable": "The Nexo service could not be started."
+  },
+  "presets": {
+    "title": "Work mode",
+    "label": "Mode",
+    "choose": "Choose a work mode",
+    "current": "Current work mode",
+    "empty": "This host named no work modes",
+    "loading": "Loading modes…"
   }
 }

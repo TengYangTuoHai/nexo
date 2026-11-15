@@ -35,6 +35,14 @@ pub enum Method {
     /// The ids belong to the agent: Pi's are this app's vocabulary, a harness
     /// host's are its own permission presets.
     PiAvailableWorkModes,
+    /// The compositions this thread's harness session can be built from, and the one
+    /// it was. A preset is not a permission: it decides which tools the session has
+    /// (`ptc` runs them through `run_code` programs). Host-wide when no thread is
+    /// named, so a composer can offer it before the thread exists.
+    PiAvailableAgentPresets,
+    /// Composes this thread's harness session from one of those ids. Only a session
+    /// that has not started its first turn can be recomposed; the host says so.
+    PiSetAgentPreset,
     /// The slash commands this thread's agent offers. A command line is run by the
     /// agent's own runner; this is the list a composer offers before it is typed.
     PiAvailableCommands,
@@ -113,7 +121,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 54] = [
+pub const METHODS: [Method; 56] = [
     Method::CommandsGet,
     Method::PiSend,
     Method::PiSteer,
@@ -130,6 +138,8 @@ pub const METHODS: [Method; 54] = [
     Method::PiSetThinkingLevel,
     Method::PiAvailableThinkingLevels,
     Method::PiAvailableWorkModes,
+    Method::PiAvailableAgentPresets,
+    Method::PiSetAgentPreset,
     Method::PiAvailableCommands,
     Method::PiKillJob,
     Method::PiAvailableSessions,
@@ -190,6 +200,8 @@ impl Method {
             Method::PiSetThinkingLevel => "pi.setThinkingLevel",
             Method::PiAvailableThinkingLevels => "pi.availableThinkingLevels",
             Method::PiAvailableWorkModes => "pi.availableWorkModes",
+            Method::PiAvailableAgentPresets => "pi.availableAgentPresets",
+            Method::PiSetAgentPreset => "pi.setAgentPreset",
             Method::PiAvailableCommands => "pi.availableCommands",
             Method::PiKillJob => "pi.killJob",
             Method::PiAvailableSessions => "pi.availableSessions",
@@ -242,6 +254,7 @@ impl Method {
                 | Method::PiAvailableModels
                 | Method::PiAvailableThinkingLevels
                 | Method::PiAvailableWorkModes
+                | Method::PiAvailableAgentPresets
                 | Method::PiAvailableCommands
                 | Method::PiAvailableSessions
                 | Method::PiHarnessCredentials

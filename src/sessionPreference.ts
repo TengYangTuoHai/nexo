@@ -9,7 +9,7 @@
  */
 
 import { Storage, signal } from "nsh";
-import type { PiModel } from "./modelCatalog";
+import type { CatalogModel } from "./modelCatalog";
 import type { AgentKind } from "./protocol";
 
 export const SESSION_PREFERENCE_STORAGE_KEY = "session_preference";
@@ -22,7 +22,7 @@ type SessionPreference = {
    * because it is the same kind of decision as the model: what a new session
    * starts with, not what an existing one is. */
   agent: AgentKind;
-  model: PiModel | null;
+  model: CatalogModel | null;
   thinkingLevel: string | null;
 };
 
@@ -42,7 +42,7 @@ export function rememberAgent(agent: AgentKind): void {
 
 /** The model to start a new session with, `null` before one was picked or after
  * the stored one turned out not to exist in Pi's catalog any more. */
-export function preferredModel(): PiModel | null {
+export function preferredModel(): CatalogModel | null {
   return preferred().model;
 }
 
@@ -51,11 +51,12 @@ export function preferredThinkingLevel(): string | null {
   return preferred().thinkingLevel;
 }
 
-function modelFrom(raw: unknown): PiModel | null {
+function modelFrom(raw: unknown): CatalogModel | null {
   if (typeof raw !== "object" || raw === null) return null;
   const model = raw as { provider?: unknown; id?: unknown; name?: unknown };
   if (typeof model.provider !== "string" || typeof model.id !== "string") return null;
   return {
+    agent: (model as { agent?: unknown }).agent === "dsh" ? "dsh" : "pi",
     provider: model.provider,
     id: model.id,
     name: typeof model.name === "string" && model.name !== "" ? model.name : model.id,
@@ -106,8 +107,8 @@ function store(next: SessionPreference): void {
 }
 
 /** Keeps the model the user just picked for the sessions that follow. */
-export function rememberModel(model: PiModel): void {
-  store({ ...preferred(), model });
+export function rememberModel(model: CatalogModel): void {
+  store({ ...preferred(), agent: model.agent, model });
 }
 
 /** Keeps the thinking level the user just picked for the sessions that follow. */

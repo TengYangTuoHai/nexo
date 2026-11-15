@@ -68,7 +68,18 @@ import type { SidebarThreadAction } from "./sidebarThreadMenu";
 import { SidebarThreadRename } from "./sidebarThreadRename";
 import { AddProjectDialog } from "./addProjectDialog";
 import { NewThreadDialog } from "./newThreadDialog";
-import { agentMark } from "./agents";
+import { AGENT_CHOICES, agentMark } from "./agents";
+import {
+  availableAgentPresets,
+  beginAgentPresetsRead,
+  clearAgentPresets,
+  failAgentPresets,
+  closeAgentPresetsMenu,
+  defaultAgentPreset,
+  noteAgentPresets,
+  selectedAgentPreset,
+  type AgentPresetChoice,
+} from "./agentPresets";
 import {
   clearCommands,
   commandQuery,
@@ -112,7 +123,7 @@ import {
   noteThinkingLevels,
   setCatalogFetching,
   thinkingLevelLabel,
-  type PiModel,
+  type CatalogModel,
 } from "./modelCatalog";
 import {
   forgetModel,
@@ -611,7 +622,8 @@ export function draftCommands(): DaemonCommands | null {
 }
 export const projectDirectory = () => {
   const shell = currentShell();
-  return shell === null ? homeDirectory() : (projects()[shell.project]?.path ?? "");
+  const target = projects()[shell?.project ?? projectId() ?? ""];
+  return target?.path ?? homeDirectory();
 };
 export const workspaceDirectory = () => currentShell()?.worktreePath ?? projectDirectory();
 /** One implicit registration per environment: each daemon names its own checkout,
@@ -705,34 +717,48 @@ export function newThreadFromSidebar(useCurrent = false): void {
   openSidebarPanel("new");
 }
 
-/** Both sidebar creation paths use the same project checkout and UI transition. */
-export async function createProjectThread(
-  daemon: DaemonCommands,
-  project: ScopedProject,
-  agent: AgentKind = preferredAgent(),
-  sessionId?: string,
-): Promise<void> {
-  rememberAgent(agent);
-  const created = await daemon.createThread({
-    title: t("sidebar.newThread"), projectId: project.daemonId, workspace: project.path,
-    agent,
-    // A stored conversation to start on, when the picker offered one.
-    ...(sessionId === undefined ? {} : { sessionId }),
-  });
-  if (commandsForEnvironment(project.environmentId) !== daemon) return;
-  /* The session Pi just started runs what `pi` is configured with. Putting the
-   * remembered choice on it before the thread opens is what makes the control
-   * name the model the first prompt will run, instead of Pi's default. */
-  await applyPreferredSession(daemon, created.threadId, agent);
-  if (commandsForEnvironment(project.environmentId) !== daemon) return;
-  if (projectScope().length > 0 && !expandedProjectScope().includes(project.id)) projectScope.set([project.id]);
-  search.set("");
+/** Opens a composer for a thread that does not exist yet.
+ *
+ * Choosing a project is not creating a thread: a row that is never written in
+ * leaves an empty "New thread" behind in the sidebar, a session file in Pi's store
+ * and a harness session on its host. So the choice only says where the prompt would
+ * run — the project's environment and checkout — and the first prompt is what
+ * creates the thread (`createAndSend`). The agent and model the last pick left are
+ * shown by the composer, and the model picker changes them until then. */
+export function startNewThread(targetProjectId?: string): void {
+  if (projectActionBusy()) return;
+  const target = projects()[targetProjectId ?? currentShell()?.project ?? projectId() ?? ""];
+  if (!target) {
+    openSidebarPanel(Object.keys(projects()).length === 0 ? "add" : "new");
+    return;
+  }
+  if (commandsForEnvironment(target.environmentId) === null) return;
+  cancelTitleMenu();
+  renaming.set(null);
+  connectionError.set("");
+  closeModelPicker();
+  clearThinkingLevels();
+  editingQueueRow.set(null);
+  queueExpanded.set(false);
+  /* The thread that was on screen stops being read: its rows are the projection's,
+   * and a draft subscribes to nothing until its first prompt makes a thread. */
+  const leaving = activeThreadId();
+  if (leaving !== null) commandsForThread(leaving)?.unsubscribe(THREAD_SUBSCRIPTION);
+  setActiveThread(null);
+  projectId.set(target.id);
+  projectLabel.set(target.label);
+  draftEnvironment.set(target.environmentId);
   draft.set("");
   dropDraftImages(draftImages());
   historyIndex.set(null);
   draftEnvMode.set("local");
+  draftSessionId.set(null);
+  draftAgentPreset.set(null);
+  clearAgentPresets();
+  sessionPanel.set(false);
+  if (projectScope().length > 0 && !expandedProjectScope().includes(target.id)) projectScope.set([target.id]);
+  search.set("");
   closeSidebarPanel();
-  openThread(created.threadId, project.environmentId);
 }
 
 /** Opens the project a register call returned: its latest unsettled thread if it
@@ -754,11 +780,7 @@ export async function revealProject(daemon: DaemonCommands, project: ScopedProje
   /* Registering succeeded; a thread that could not start is a thread failure, not
    * an "add project" failure, and must not keep the add dialog open over a project
    * the daemon already has. */
-  try {
-    await createProjectThread(daemon, project);
-  } catch (error: unknown) {
-    if (commandsForEnvironment(project.environmentId) === daemon) reportFailure("threads.create", error);
-  }
+  startNewThread(project.id);
 }
 
 /** Registers one path on one environment's daemon. The dialog names the
@@ -1128,6 +1150,7 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
    * levels are that thread's model's, and its anchor is the thread that is leaving. */
   closeModelPicker();
   clearThinkingLevels();
+  clearAgentPresets();
   editingQueueRow.set(null);
   queueExpanded.set(false);
 
@@ -1159,38 +1182,78 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
 
 /** Opens the picker against the composer's control, or closes it again.
  *
- * The catalog is asked for rather than kept, and the daemon brings the thread's
- * process up to answer: a model list exists nowhere else, so refusing to start a
- * process would leave the picker with nothing to show rather than with an answer.
- * The answer arrives as a promise, so opening the popover never waits on a
- * subprocess on the thread that draws it. */
+ * A thread's catalog is asked for rather than kept, and the daemon brings the
+ * thread's process up to answer: a model list exists nowhere else, so refusing to
+ * start a process would leave the picker with nothing to show rather than with an
+ * answer. A draft has no process — and must not create a thread just to list
+ * models — so it asks both agents what they offer in the checkout the first prompt
+ * would run in. The answers arrive as promises, so opening the popover never waits
+ * on a subprocess on the thread that draws it. */
 export function openModelPicker() {
   if (modelMenuOpen()) {
     closeModelPicker();
     return;
   }
   const id = activeThreadId();
-  const daemon = commandsForThread(id);
-  if (id === null || daemon === null) {
+  const daemon = id === null ? draftCommands() : commandsForThread(id);
+  if (daemon === null) {
     connectionError.set(t("composer.noThreadForModel"));
     return;
   }
   closePermissionsMenu();
-  refreshWorkModes();
-  beginModelPicker(currentShell()?.model ?? null);
-  setCatalogFetching(true);
+  /* A thread's agent is the thread's; a draft has none yet, and the agent it would
+   * run is the one the last pick left. That is the difference between what the
+   * picker may offer (every agent, for a draft) and what the session will actually
+   * be composed of (the remembered one) — the harness's modes hang off the latter. */
+  const threadAgent = id === null ? null : (currentShell()?.agent ?? "pi");
+  const draftAgent = id === null ? preferredAgent() : threadAgent;
+  const current = id === null ? preferredModel() : (currentShell()?.model ?? null);
+  beginModelPicker(current, threadAgent);
   modelMenuOpen.set(true);
-  void daemon
-    .availableModels(id)
-    .then((answer) => {
-      noteAvailableModels(answer.data);
-      /* The catalog may have been empty when the popover opened: put the
-       * highlight on the thread's model once its row exists. */
-      focusModel(currentShell()?.model ?? null);
-    })
-    .then(() => daemon.availableThinkingLevels(id))
-    .then((answer) => noteThinkingLevels(answer.data))
-    .catch((error: unknown) => reportFailure("pi.availableModels", error));
+  if (draftAgent === "dsh") {
+    clearAgentPresets();
+    beginAgentPresetsRead();
+    void daemon
+      .availableAgentPresets(id === null ? undefined : id)
+      .then((answer) => noteAgentPresets(answer.data))
+      .catch((error: unknown) => {
+        failAgentPresets(error instanceof Error ? error.message : String(error));
+        reportFailure("pi.availableAgentPresets", error);
+      });
+  }
+  if (id !== null) {
+    refreshWorkModes();
+    setCatalogFetching(threadAgent!, true);
+    void daemon
+      .availableModels(id)
+      .then((answer) => {
+        noteAvailableModels(threadAgent!, answer.data);
+        /* The catalog may have been empty when the popover opened: put the
+         * highlight on the thread's model once its row exists. */
+        focusModel(currentShell()?.model ?? null);
+      })
+      .then(() => daemon.availableThinkingLevels(id))
+      .then((answer) => noteThinkingLevels(answer.data))
+      .catch((error: unknown) => reportFailure("pi.availableModels", error));
+    return;
+  }
+  /* Both agents are asked at once, and each answers on its own: Pi's list is a
+   * short-lived process, the harness's a catalogue call on its resident host, so
+   * waiting for the slower one would hold back the rows the other already has. */
+  const workspace = projectDirectory();
+  for (const choice of AGENT_CHOICES) {
+    setCatalogFetching(choice.id, true);
+    void daemon
+      .catalog(choice.id, workspace)
+      .then((answer) => {
+        noteAvailableModels(choice.id, answer.data);
+        focusModel(preferredModel());
+      })
+      .catch((error: unknown) => {
+        setCatalogFetching(choice.id, false);
+        reportFailure("pi.availableModels", error);
+      });
+  }
 }
 
 /** Closes the model picker and whatever its footer opened, so a selector cannot
@@ -1198,6 +1261,7 @@ export function openModelPicker() {
 export function closeModelPicker(): void {
   modelMenuOpen.set(false);
   closePermissionsMenu();
+  closeAgentPresetsMenu();
 }
 
 /** What this thread may do without asking, as its row says. No thread means no
@@ -1262,19 +1326,37 @@ export function openPermissionSelector(): void {
 
 /** Points this thread's session at one of Pi's models. The daemon re-reads the
  * session afterwards, so the row follows Pi's answer rather than a guess here. */
-export function pickModel(model: PiModel) {
+export function pickModel(model: CatalogModel) {
   const id = activeThreadId();
+  if (id === null) {
+    /* No thread yet: this pick is what the first prompt creates it with, so it is
+     * remembered rather than written anywhere — there is nowhere yet to write. */
+    rememberModel(model);
+    clearThinkingLevels();
+    /* A harness draft can start on a conversation its host already holds and be
+     * composed from one of its presets; a Pi draft has neither, so what an earlier
+     * pick left is dropped. */
+    if (model.agent === "dsh") {
+      loadHostSessions(draftEnvironment());
+      readDraftPresets();
+    } else {
+      draftSessionId.set(null);
+      draftAgentPreset.set(null);
+      clearAgentPresets();
+    }
+    return;
+  }
   const daemon = commandsForThread(id);
-  if (id === null || daemon === null) return;
+  if (daemon === null) return;
   /* Thinking levels belong to the model, so the column cannot keep the old
-   * model's, and the level Pi settles on after the switch is its answer to
+   * model's, and the level the agent settles on after the switch is its answer to
    * report, not the one the thread had. */
   clearThinkingLevels();
   void daemon
     .setModel(id, model.provider, model.id)
     .then(() => {
-      /* Pi accepted the model, so it is what the sessions after this one start
-       * from rather than a choice this thread alone remembers. */
+      /* The agent accepted the model, so it is what the sessions after this one
+       * start from rather than a choice this thread alone remembers. */
       rememberModel(model);
     })
     .then(() => daemon.availableThinkingLevels(id))
@@ -1913,7 +1995,7 @@ export const hostSessionsProblem = signal<string | null>(null);
 export let hostSessionsGeneration = 0;
 
 /** Asks the environment's harness host what it already has. Best effort: a machine
- * with no harness answers with none, and the dialog offers "Start fresh" anyway. */
+ * with no harness answers with none, and the draft offers "Start fresh" anyway. */
 export function loadHostSessions(environmentId: EnvironmentId): void {
   const daemon = commandsForEnvironment(environmentId);
   if (daemon === null) return;
@@ -1931,6 +2013,82 @@ export function loadHostSessions(environmentId: EnvironmentId): void {
       hostSessions.set([]);
       hostSessionsProblem.set(error instanceof Error ? error.message : String(error));
     });
+}
+
+/** The conversation a harness draft would continue, or null for a new one.
+ *
+ * A harness thread can start on a conversation its host already holds, and that
+ * choice belongs to the draft it is about: Pi's sessions are resumed by the
+ * daemon's own row, so a Pi draft has nothing to choose and ignores this. */
+export const draftSessionId = signal<string | null>(null);
+/** Whether the conversation picker is open over the draft composer. */
+export const sessionPanel = signal(false);
+/** The composition a harness draft would be built with, when the person picked one.
+ * `null` means the host's default, which is what a session naming none gets. */
+export const draftAgentPreset = signal<string | null>(null);
+
+/** What the picker's footer draws for the thread on screen, or `null` when the
+ * thread is not a harness one.
+ *
+ * A draft has a composition to choose — it is a creation-time decision — and the
+ * thread it becomes carries it. A session that has started its first turn keeps
+ * what it was composed with, so past that point the control only reports it. */
+export function agentPresetChoice(): AgentPresetChoice | null {
+  const id = activeThreadId();
+  const agent = id === null ? preferredAgent() : (projectedShell(id)?.agent ?? "pi");
+  if (agent !== "dsh") return null;
+  const options = availableAgentPresets();
+  if (id === null) {
+    return { current: draftAgentPreset() ?? defaultAgentPreset(), options, editable: true };
+  }
+  return { current: selectedAgentPreset(), options, editable: projectedMessages(id).length === 0 };
+}
+
+/** Asks the environment's harness host for the compositions a draft could be built
+ * from. A draft that has not become a harness one yet has nothing to ask. */
+function readDraftPresets(): void {
+  const daemon = draftCommands();
+  if (daemon === null) return;
+  clearAgentPresets();
+  beginAgentPresetsRead();
+  void daemon
+    .availableAgentPresets()
+    .then((answer) => noteAgentPresets(answer.data))
+    .catch((error: unknown) => {
+      failAgentPresets(error instanceof Error ? error.message : String(error));
+      reportFailure("pi.availableAgentPresets", error);
+    });
+}
+
+/** Keeps the composition a draft would be built with, or asks the session to
+ * recompose. The host is the one that decides whether a change still takes. */
+export function pickAgentPreset(preset: string): void {
+  const id = activeThreadId();
+  if (id === null) {
+    draftAgentPreset.set(preset);
+    return;
+  }
+  const daemon = commandsForThread(id);
+  if (daemon === null) return;
+  void daemon
+    .setAgentPreset(id, preset)
+    .then(() => daemon.availableAgentPresets(id))
+    .then((answer) => noteAgentPresets(answer.data))
+    .catch((error: unknown) => reportFailure("pi.setAgentPreset", error));
+}
+
+/** Opens the conversation picker: a new conversation, or one the host holds. The
+ * list is asked for on the press, so a draft that never opens it never starts a
+ * harness host to answer. */
+export function openDraftSessions(): void {
+  loadHostSessions(draftEnvironment());
+  sessionPanel.set(true);
+}
+
+/** Keeps the conversation the first prompt would continue. */
+export function chooseDraftSession(sessionId: string | null): void {
+  draftSessionId.set(sessionId);
+  sessionPanel.set(false);
 }
 
 /** Branches a thread's conversation into a new thread and opens it.
@@ -2010,11 +2168,15 @@ export function killBackgroundJob(jobId: string): void {
     .catch((error: unknown) => reportFailure("pi.killJob", error));
 }
 
-/** The thread's first prompt, in a thread that does not exist yet.
+/** The thread's first prompt, in a thread that does not exist yet — the one place a
+ * draft becomes a thread.
  *
- * A thread aimed at a new checkout is created without a workspace: the checkout is
- * what starts its process, and a runtime opened in the project's checkout first
- * would be stopped and restarted a moment later. */
+ * A draft says where it would run (its project's environment and checkout), which
+ * agent it would start and which model, and this is the moment all of that is written
+ * down: the row, its first prompt, and nothing until then. A thread aimed at a new
+ * checkout is created without a workspace: the checkout is what starts its process,
+ * and a runtime opened in the project's checkout first would be stopped and
+ * restarted a moment later. */
 export async function createAndSend(prompt: string, images: readonly PromptImage[]): Promise<void> {
   const environment = draftEnvironment();
   const daemon = commandsForEnvironment(environment);
@@ -2030,10 +2192,19 @@ export async function createAndSend(prompt: string, images: readonly PromptImage
       openSidebarPanel("add");
       return;
     }
+    /* The agent is the draft's, and the model is the last pick: `applyPreferredSession`
+     * puts it on the session before the prompt, which is the one moment it matters. */
+    const agent = preferredAgent();
+    const sessionId = agent === "dsh" ? draftSessionId() : null;
+    const preset = agent === "dsh" ? draftAgentPreset() ?? undefined : undefined;
     const created = await daemon.createThread({
       title: t("sidebar.newThread"),
       projectId,
-      agent: preferredAgent(),
+      agent,
+      ...(preset === undefined ? {} : { agentPreset: preset }),
+      /* A harness draft continues the conversation the person chose, when they
+       * chose one; Pi starts every draft on a new session. */
+      ...(sessionId === null ? {} : { sessionId }),
       ...(wantsWorktree ? {} : { workspace: directory }),
     });
     const id = created.threadId;
@@ -2048,6 +2219,7 @@ export async function createAndSend(prompt: string, images: readonly PromptImage
         branch,
         baseRef: repoBranch() ?? "HEAD",
         startFromOrigin: startFromOrigin(),
+        ...(preset === undefined ? {} : { agentPreset: preset }),
       });
       draftEnvMode.set("local");
     }
@@ -2060,12 +2232,12 @@ export async function createAndSend(prompt: string, images: readonly PromptImage
 /** Puts the model and thinking level the user picked last on a session that has
  * not run a turn yet: when the thread opens, and again before its first prompt.
  *
- * Pi starts every session on what it is configured with, so without this the
+ * An agent starts every session on what it is configured with, so without this the
  * choices a thread made would be forgotten by the next one. A thread opens on
  * the preference so the control and the session agree before anything runs; the
  * first prompt covers an empty thread that was already open when the preference was
  * read, and `sessionNeedsPreference` is what keeps that from being a write when the
- * session is already on it. The write is best-effort: a model this Pi no longer
+ * session is already on it. The write is best-effort: a model the agent no longer
  * offers, or a level the chosen model does not have, is dropped and the prompt
  * goes ahead without it rather than failing. The model goes first, because the
  * levels belong to it. */
@@ -2074,12 +2246,12 @@ export async function applyPreferredSession(
   threadId: string,
   agent: AgentKind = projectedShell(threadId)?.agent ?? "pi",
 ): Promise<void> {
-  /* The remembered model and level are Pi's: DeepSeek Harness names its models
-   * itself and reports them through its own catalog, so a Pi model id would be
-   * refused there — and forgetting the preference on that refusal would lose the
-   * user's choice for their Pi threads too. The caller says which agent the thread
-   * runs, because at creation time the row may not have arrived yet. */
-  if (agent !== "pi") return;
+  /* The remembered model names the agent it came from: a harness route would be
+   * refused by Pi and a Pi model by the harness, and forgetting the preference on
+   * that refusal would lose the person's choice for the agent that does offer it.
+   * The caller says which agent the thread runs, because at creation time the row
+   * may not have arrived yet. */
+  if (preferredAgent() !== agent) return;
   let applied = false;
   const model = preferredModel();
   if (model !== null) {
@@ -2117,6 +2289,9 @@ export async function applyPreferredSession(
 export function sessionNeedsPreference(threadId: string): boolean {
   if (projectedMessages(threadId).length > 0 || projectedStreaming(threadId) !== null) return false;
   const shell = projectedShell(threadId);
+  /* A thread of another agent has no use for this preference: its model names one
+   * agent's route, and that is the only agent that could accept it. */
+  if (shell !== null && shell.agent !== preferredAgent()) return false;
   if (shell === null) return true;
   const model = preferredModel();
   if (model !== null) {
@@ -2174,46 +2349,6 @@ export function recallPrompt(direction: "backward" | "forward") {
   if (step === null) return;
   historyIndex.set(step.index);
   draft.set(step.prompt);
-}
-
-/** Opens a thread that has not been written in yet.
- *
- * The daemon starts its process in the project's own checkout, so a thread that had
- * one of its own does not leave the next one stranded in it, and its session is
- * Pi's to begin. */
-export function startNewThread(
-  targetProjectId?: string,
-  agent: AgentKind = preferredAgent(),
-  sessionId?: string,
-) {
-  if (projectActionBusy()) return;
-  const target = projects()[targetProjectId ?? currentShell()?.project ?? projectId() ?? ""];
-  if (!target) {
-    openSidebarPanel(Object.keys(projects()).length === 0 ? "add" : "new");
-    return;
-  }
-  const daemon = commandsForEnvironment(target.environmentId);
-  if (daemon === null) return;
-  projectActionBusy.set(true);
-  projectActionError.set("");
-  cancelTitleMenu();
-  renaming.set(null);
-  connectionError.set("");
-  closeModelPicker();
-  editingQueueRow.set(null);
-  queueExpanded.set(false);
-  void (async () => {
-    try {
-      await createProjectThread(daemon, target, agent, sessionId);
-    } catch (error: unknown) {
-      if (commandsForEnvironment(target.environmentId) === daemon) {
-        projectActionError.set(error instanceof Error ? error.message : String(error));
-        reportFailure("threads.create", error);
-      }
-    } finally {
-      projectActionBusy.set(false);
-    }
-  })();
 }
 
 /** Esc on a running thread: stop the turn, and give back what was never read.

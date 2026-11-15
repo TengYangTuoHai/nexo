@@ -174,6 +174,10 @@ export type AttachWorktreeAnswer = {
  * shape is Pi's, not the protocol's, so it is handed over as JSON and read by
  * `src/modelCatalog.ts`, which already knows what Pi sends. */
 export type PiDataAnswer = { threadId: string; data: JsonValue | null };
+/** What one agent offers where a prompt would run, asked before that thread
+ * exists. `data` holds the rows `src/modelCatalog.ts` reads, and the agent's own
+ * problem when it could not answer at all. */
+export type CatalogAnswer = { data: JsonValue | null };
 export type BranchesAnswer = { branches: string[] };
 export type ProjectsAnswer = { projects: Project[] };
 
@@ -283,6 +287,13 @@ export class DaemonCommands {
     return this.call("pi.availableModels", { threadId }, readPiData);
   }
 
+  /** The models an agent offers in a checkout, for a composer whose thread does not
+   * exist yet. The daemon asks the agent itself: Pi in one short-lived process that
+   * opens no session, the harness through its resident host's catalog. */
+  catalog(agent: AgentKind, workspace: string): Promise<CatalogAnswer> {
+    return this.call("pi.availableModels", { agent, workspace }, readCatalog);
+  }
+
   /** The thinking levels the current model supports. The levels belong to the
    * model this thread's session runs with, so this thread's process is asked. */
   availableThinkingLevels(threadId: string): Promise<PiDataAnswer> {
@@ -293,6 +304,24 @@ export class DaemonCommands {
    * ids belong to the agent: a harness host names its own permission presets. */
   availableWorkModes(threadId: string): Promise<PiDataAnswer> {
     return this.call("pi.availableWorkModes", { threadId }, readPiData);
+  }
+
+  /** The compositions a harness session can be built from, and the one this thread
+   * was. Without a thread — a composer whose row does not exist yet — the host's
+   * roster is the answer, which is why `threadId` is optional and the result carries
+   * no thread. */
+  availableAgentPresets(threadId?: string): Promise<CatalogAnswer> {
+    return this.call(
+      "pi.availableAgentPresets",
+      threadId === undefined ? {} : { threadId },
+      readCatalog,
+    );
+  }
+
+  /** Composes a harness session from one of those ids. The host only accepts it
+   * before the session's first turn, and says so itself. */
+  setAgentPreset(threadId: string, preset: string): Promise<CatalogAnswer & { threadId: string }> {
+    return this.call("pi.setAgentPreset", { threadId, preset }, readPresetChange);
   }
 
   /** Branches the thread's conversation into a new thread, in the same checkout and
@@ -352,6 +381,10 @@ export class DaemonCommands {
     /** A stored conversation to start on: a Pi session file, or a harness id. */
     sessionFile?: string;
     sessionId?: string;
+    /** The composition a fresh harness session is built from (`standard`, `ptc`, …).
+     * Only the call that opens the session reads it; a stored conversation keeps
+     * the composition its own log records. */
+    agentPreset?: string;
     prompt?: string;
   }): Promise<CreateAnswer> {
     return this.call("threads.create", input, readCreate);
@@ -516,6 +549,9 @@ export class DaemonCommands {
      * reads it as yes; a repository with no remote skips the fetch either way, and
      * the setup's stage list says which happened. */
     startFromOrigin?: boolean;
+    /** The composition the harness session is built from, when this checkout is
+     * what starts it. */
+    agentPreset?: string;
     prompt?: string;
   }): Promise<WorktreeAnswer> {
     return this.call(
@@ -816,6 +852,22 @@ function readPiData(value: unknown): PiDataAnswer {
     threadId: text(answer, "threadId"),
     data: data === undefined ? null : (data as JsonValue),
   };
+}
+
+/** The preset a change settled on, as the host resolved it. */
+function readPresetChange(value: unknown): CatalogAnswer & { threadId: string } {
+  const answer = object(value, "a preset change");
+  return {
+    threadId: text(answer, "threadId"),
+    data: answer.data === undefined ? null : (answer.data as JsonValue),
+  };
+}
+
+/** A catalog answer carries no thread: it is the answer for a model picker whose
+ * thread does not exist yet. */
+function readCatalog(value: unknown): CatalogAnswer {
+  const answer = object(value, "a catalog answer");
+  return { data: answer.data === undefined ? null : (answer.data as JsonValue) };
 }
 
 function readBranches(value: unknown): BranchesAnswer {

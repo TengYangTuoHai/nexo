@@ -211,6 +211,7 @@ impl Service {
         agent: AgentKind,
         work_mode: WorkMode,
         resume_session: Option<&str>,
+        agent_preset: Option<String>,
     ) -> Result<bool, ServiceError> {
         let spec = RuntimeSpec {
             thread_id: thread_id.to_owned(),
@@ -218,6 +219,7 @@ impl Service {
             work_mode,
             workspace: workspace.to_path_buf(),
             resume_session: resume_session.map(str::to_owned),
+            agent_preset,
         };
         let mut outcome = self
             .runtimes
@@ -398,6 +400,7 @@ impl Service {
             shell.agent,
             shell.work_mode.clone(),
             resume_of(&shell).as_deref(),
+            None,
         )?;
         self.live_runtime(thread_id)
             .ok_or(ServiceError::Runtime(RuntimeError::NotStarted))

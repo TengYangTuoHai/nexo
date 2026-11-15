@@ -8,7 +8,7 @@
 
 import type { ImageAsset } from "nsh";
 import { t } from "nsh/i18n";
-import dshMark from "../assets/icons/dsh-sparkle.svg";
+import dshMark from "../assets/dsh-mark.svg";
 import piMark from "../assets/pi-mark.svg";
 import type { AgentKind } from "./protocol";
 
@@ -24,17 +24,15 @@ export const AGENT_CHOICES: AgentChoice[] = [
   { id: "dsh", icon: dshMark },
 ];
 
-/** What an agent is called and what choosing it means, read where they are shown
- * so a language picked in settings reaches the picker. */
-export function agentWords(agent: AgentKind): { title: string; subtitle: string } {
-  return {
-    title: t(`agents.${agent}Name`),
-    subtitle: t(`agents.${agent}Subtitle`),
-  };
+/** What an agent is called, read where it is shown so a language picked in settings
+ * reaches the picker. */
+export function agentName(agent: AgentKind): string {
+  return t(`agents.${agent}Name`);
 }
 
 /** The mark to draw for a thread of this agent, and the tint a monochrome one
- * needs. Pi's mark carries its own colours; the harness's is a stroke drawing. */
+ * needs. Pi's mark carries its own colours; the harness's is the whale its own web
+ * app ships, one solid shape, so the window decides what colour it takes. */
 export function agentMark(agent: AgentKind): { src: ImageAsset; tint?: string } {
   return agent === "dsh" ? { src: dshMark, tint: "#a1a1a1" } : { src: piMark };
 }
