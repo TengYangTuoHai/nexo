@@ -461,18 +461,18 @@ fn environment_state(target: &str) -> (String, String) {
 
 /// Makes sure the target's daemon answers through a forward, and returns the local
 /// endpoint. A healthy connection is reused; anything else is rebuilt from scratch.
-pub fn ensure(target: &str) -> Result<SocketAddr, String> {
-    ensure_at(&accounts_path()?, target)
+pub fn ensure(target: &str, release_version: &str) -> Result<SocketAddr, String> {
+    ensure_at(&accounts_path()?, target, release_version)
 }
 
 /// As [`ensure`], against one accounts file: a test owns its own directory, and the
 /// app owns the one under its state directory.
-fn ensure_at(accounts: &Path, target: &str) -> Result<SocketAddr, String> {
+fn ensure_at(accounts: &Path, target: &str, release_version: &str) -> Result<SocketAddr, String> {
     let _serial = lock(ensure_lock());
     if let Some(local) = live_session(target) {
         return Ok(local);
     }
-    rebuild(accounts, target)
+    rebuild(accounts, target, release_version)
 }
 
 fn live_session(target: &str) -> Option<SocketAddr> {
@@ -491,7 +491,7 @@ fn live_session(target: &str) -> Option<SocketAddr> {
 
 /// Brings one connection up: SSH first, then the remote daemon, then its token,
 /// then the forward, then readiness through it.
-fn rebuild(accounts: &Path, target: &str) -> Result<SocketAddr, String> {
+fn rebuild(accounts: &Path, target: &str, release_version: &str) -> Result<SocketAddr, String> {
     close_session(target);
     let path = accounts;
     let account = read_accounts(path)?
@@ -500,7 +500,7 @@ fn rebuild(accounts: &Path, target: &str) -> Result<SocketAddr, String> {
         .ok_or_else(|| format!("{target} is not a saved environment"))?;
     remote::remote_log(&format!("connect {target}"));
     let (handle, check) = runtime().block_on(connect(&account))?;
-    let outcome = runtime().block_on(prepare(&handle, target));
+    let outcome = runtime().block_on(prepare(&handle, target, release_version));
     let (descriptor, token, instance) = match outcome {
         Ok(prepared) => prepared,
         Err(message) => {
@@ -579,13 +579,13 @@ pub fn working_directory(target: &str) -> Option<String> {
 
 /// Buys a WebSocket ticket through the forward. The endpoint is the local one; the
 /// ticket comes from the remote daemon and is not bound to an address.
-pub fn ticket(target: &str) -> Result<Value, String> {
-    ticket_at(&accounts_path()?, target)
+pub fn ticket(target: &str, release_version: &str) -> Result<Value, String> {
+    ticket_at(&accounts_path()?, target, release_version)
 }
 
 /// As [`ticket`], against one accounts file.
-fn ticket_at(accounts: &Path, target: &str) -> Result<Value, String> {
-    let local = ensure_at(accounts, target)?;
+fn ticket_at(accounts: &Path, target: &str, release_version: &str) -> Result<Value, String> {
+    let local = ensure_at(accounts, target, release_version)?;
     let token = {
         let open = lock(sessions());
         open.get(target)
@@ -750,18 +750,32 @@ async fn authenticate(handle: &mut Handle<Client>, account: &Account) -> Result<
 }
 
 /// Runs the daemon's ensure script over an exec channel, then reads its token.
+///
+/// A machine that has no daemon gets the release this app ships with, installed
+/// over the same connection — the desktop's `remote_ensure` with an exec channel
+/// where `ssh_with_input` was.
 async fn prepare(
     handle: &Handle<Client>,
     target: &str,
+    release_version: &str,
 ) -> Result<(Value, String, String), String> {
-    let output = run_script(handle, &remote::remote_ensure_script()).await?;
-    let line = output
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .ok_or_else(|| format!("{target} printed nothing"))?;
-    let descriptor: Value = serde_json::from_str(line)
-        .map_err(|error| format!("the remote answer from {target} is not JSON: {error}"))?;
+    let script = remote::remote_ensure_script(release_version)?;
+    let mut descriptor = answer_from(handle, target, &script).await?;
+    if descriptor.get("code").and_then(Value::as_str) == Some("NO_HELPER") {
+        let os = descriptor
+            .get("os")
+            .and_then(Value::as_str)
+            .ok_or("REMOTE_FAILED: remote OS missing")?;
+        let arch = descriptor
+            .get("arch")
+            .and_then(Value::as_str)
+            .ok_or("REMOTE_FAILED: remote architecture missing")?;
+        let daemon = tokio::task::block_in_place(|| {
+            crate::remote_release::download(release_version, os, arch, &|| false)
+        })?;
+        install_daemon(handle, release_version, &daemon).await?;
+        descriptor = answer_from(handle, target, &script).await?;
+    }
     if descriptor.get("ok").and_then(Value::as_bool) == Some(false) {
         let code = descriptor
             .get("code")
@@ -796,32 +810,81 @@ async fn prepare(
     Ok((descriptor, token, instance))
 }
 
+/// One run of the ensure script, as the JSON its last line carries.
+async fn answer_from(handle: &Handle<Client>, target: &str, script: &str) -> Result<Value, String> {
+    let output = run_script(handle, script).await?;
+    let line = output
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .ok_or_else(|| format!("{target} printed nothing"))?;
+    serde_json::from_str(line)
+        .map_err(|error| format!("the remote answer from {target} is not JSON: {error}"))
+}
+
+/// Sends the downloaded daemon and runs the installer with it on stdin.
+async fn install_daemon(
+    handle: &Handle<Client>,
+    version: &str,
+    daemon: &crate::remote_release::DownloadedDaemon,
+) -> Result<(), String> {
+    let command = format!(
+        "sh -c {} -- {} {}",
+        remote::shell_quote(remote::INSTALL_REMOTE_DAEMON),
+        remote::shell_quote(version),
+        remote::shell_quote(&daemon.sha256)
+    );
+    let bytes = std::fs::read(&daemon.binary)
+        .map_err(|error| format!("REMOTE_INSTALL: could not read the downloaded daemon: {error}"))?;
+    run_command(handle, &command, Some(bytes), true)
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("REMOTE_INSTALL: {error}"))
+}
+
 /// Runs a script with `sh -s` and returns its stdout. The script arrives on stdin,
 /// so no quoting layer stands between this side and the remote shell.
 async fn run_script(handle: &Handle<Client>, script: &str) -> Result<String, String> {
+    run_command(handle, "sh -s", Some(script.as_bytes().to_vec()), false).await
+}
+
+/// Runs one command on the remote host, optionally streaming `stdin` into it, and
+/// returns its stdout. The exec request carries the command, so nothing here is
+/// interpreted twice: `sh -s` reads the script from stdin, and the installer reads
+/// the daemon's bytes from it.
+async fn run_command(
+    handle: &Handle<Client>,
+    command: &str,
+    stdin: Option<Vec<u8>>,
+    quiet_stdout: bool,
+) -> Result<String, String> {
     let mut channel = handle
         .channel_open_session()
         .await
         .map_err(|error| format!("could not open a channel: {error}"))?;
     channel
-        .exec(true, "sh -s")
+        .exec(true, command)
         .await
-        .map_err(|error| format!("could not run the remote script: {error}"))?;
-    channel
-        .data(script.as_bytes())
-        .await
-        .map_err(|error| format!("could not send the remote script: {error}"))?;
-    channel
-        .eof()
-        .await
-        .map_err(|error| format!("could not close the remote script's stdin: {error}"))?;
+        .map_err(|error| format!("could not run the remote command: {error}"))?;
+    if let Some(bytes) = stdin {
+        for chunk in bytes.chunks(32 * 1024) {
+            channel
+                .data(chunk)
+                .await
+                .map_err(|error| format!("could not send to the remote command: {error}"))?;
+        }
+        channel
+            .eof()
+            .await
+            .map_err(|error| format!("could not close the remote command's stdin: {error}"))?;
+    }
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut status = None;
     while let Some(message) = channel.wait().await {
         match message {
             ChannelMsg::Data { data } => {
-                if stdout.len() < OUTPUT_LIMIT {
+                if !quiet_stdout && stdout.len() < OUTPUT_LIMIT {
                     stdout.extend_from_slice(&data);
                 }
             }
@@ -840,7 +903,7 @@ async fn run_script(handle: &Handle<Client>, script: &str) -> Result<String, Str
         let detail = stderr.lines().rev().find(|line| !line.trim().is_empty());
         return Err(match detail {
             Some(detail) => detail.trim().to_owned(),
-            None => format!("the remote script exited with {}", status.unwrap_or_default()),
+            None => format!("the remote command exited with {}", status.unwrap_or_default()),
         });
     }
     Ok(String::from_utf8_lossy(&stdout).into_owned())
@@ -1145,7 +1208,7 @@ mod tests {
     #[test]
     fn the_ensure_script_is_the_desktops() {
         // One script, so a phone and a desktop start the same remote daemon.
-        let script = remote::remote_ensure_script();
+        let script = remote::remote_ensure_script("0.0.1").unwrap();
         assert!(script.contains("daemon.json"));
         assert!(script.contains("NO_HELPER"));
     }

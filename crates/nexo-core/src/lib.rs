@@ -50,6 +50,8 @@ pub mod remote;
 // (accounts, validation) are tested by the same `cargo test`.
 #[cfg(any(target_os = "ios", test))]
 pub mod remote_ssh;
+#[cfg(not(target_arch = "wasm32"))]
+mod remote_release;
 pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod testkit;

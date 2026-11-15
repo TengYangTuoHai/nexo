@@ -195,7 +195,7 @@ impl RemoteEnvironments {
     /// computer's checkout for a thread on another machine.
     pub async fn ensure(this: Instance<Self>, target: String) -> String {
         let _ = this;
-        let report = blocking(move || environment_ensure(&target)).await;
+        let report = blocking(move || environment_ensure(&target, env!("NEXO_DAEMON_RELEASE_VERSION"))).await;
         match report {
             Ok(Ok((endpoint, working_directory))) => json_of(serde_json::json!({
                 "ok": true,
@@ -211,7 +211,7 @@ impl RemoteEnvironments {
     /// remote token stays here; the script side receives only the ticket.
     pub async fn ticket(this: Instance<Self>, target: String) -> String {
         let _ = this;
-        let report = blocking(move || environment_ticket(&target)).await;
+        let report = blocking(move || environment_ticket(&target, env!("NEXO_DAEMON_RELEASE_VERSION"))).await;
         match report {
             Ok(Ok(answer)) => json_of(answer),
             Ok(Err(message)) => json_of(remote_error(&message)),
@@ -357,25 +357,25 @@ fn environment_remove(target: &str) -> serde_json::Value {
 }
 
 #[cfg(not(target_os = "ios"))]
-fn environment_ensure(target: &str) -> Result<(String, Option<String>), String> {
-    nexo_core::remote::ensure(target)
+fn environment_ensure(target: &str, version: &str) -> Result<(String, Option<String>), String> {
+    nexo_core::remote::ensure(target, version)
         .map(|endpoint| (endpoint.to_string(), nexo_core::remote::working_directory(target)))
 }
 
 #[cfg(target_os = "ios")]
-fn environment_ensure(target: &str) -> Result<(String, Option<String>), String> {
-    nexo_core::remote_ssh::ensure(target)
+fn environment_ensure(target: &str, version: &str) -> Result<(String, Option<String>), String> {
+    nexo_core::remote_ssh::ensure(target, version)
         .map(|endpoint| (endpoint.to_string(), nexo_core::remote_ssh::working_directory(target)))
 }
 
 #[cfg(not(target_os = "ios"))]
-fn environment_ticket(target: &str) -> Result<serde_json::Value, String> {
-    nexo_core::remote::ticket(target)
+fn environment_ticket(target: &str, version: &str) -> Result<serde_json::Value, String> {
+    nexo_core::remote::ticket(target, version)
 }
 
 #[cfg(target_os = "ios")]
-fn environment_ticket(target: &str) -> Result<serde_json::Value, String> {
-    nexo_core::remote_ssh::ticket(target)
+fn environment_ticket(target: &str, version: &str) -> Result<serde_json::Value, String> {
+    nexo_core::remote_ssh::ticket(target, version)
 }
 
 #[cfg(not(target_os = "ios"))]

@@ -17,7 +17,7 @@
 //! owner, and the GUI's cleanup calls [`disconnect_all`] so the children do not
 //! outlive the app.
 
-use crate::{bootstrap, now_ms};
+use crate::{bootstrap, now_ms, remote_release};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -26,7 +26,8 @@ use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The saved environments, under the local state directory. Native owns this file: the
@@ -87,12 +88,36 @@ fn sessions() -> &'static Mutex<BTreeMap<String, Session>> {
     SESSIONS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-/// Serializes whole ensure passes so two windows cannot start two forwards for
-/// the same environment. Every wait under it is bounded, and it is held on a blocking
-/// thread only.
-fn ensure_lock() -> &'static Mutex<()> {
-    static ENSURE: OnceLock<Mutex<()>> = OnceLock::new();
-    ENSURE.get_or_init(|| Mutex::new(()))
+/// Each target serializes its own connection attempts. Weak entries are pruned so
+/// forgotten targets cannot leave an unbounded lock registry behind.
+#[derive(Default)]
+struct TargetControl {
+    ensure: Mutex<()>,
+    generation: AtomicU64,
+}
+
+fn controls() -> &'static Mutex<BTreeMap<String, Weak<TargetControl>>> {
+    static CONTROLS: OnceLock<Mutex<BTreeMap<String, Weak<TargetControl>>>> = OnceLock::new();
+    CONTROLS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn target_control_in(all: &mut BTreeMap<String, Weak<TargetControl>>, target: &str) -> Arc<TargetControl> {
+    if let Some(control) = all.get(target).and_then(Weak::upgrade) {
+        return control;
+    }
+    // Prune dead entries in batches, keeping sequentially visited targets
+    // bounded without rescanning all active targets on every insertion.
+    if all.len() >= 64 && all.len().is_multiple_of(64) {
+        all.retain(|_, control| control.strong_count() > 0);
+    }
+    let control = Arc::new(TargetControl::default());
+    all.insert(target.to_owned(), Arc::downgrade(&control));
+    control
+}
+
+#[cfg(test)]
+fn target_control(target: &str) -> Arc<TargetControl> {
+    target_control_in(&mut lock(controls()), target)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -210,7 +235,7 @@ pub fn remove_environment(path: &Path, target: &str) -> Result<Vec<Environment>,
     let mut environments = read_environments(path)?;
     environments.retain(|environment| environment.target != target);
     write_environments(path, &environments)?;
-    close_session(target);
+    disconnect(target);
     Ok(environments)
 }
 
@@ -347,15 +372,27 @@ pub fn remove_and_list(target: &str) -> Value {
 /// Makes sure a forward to the target's daemon answers, and returns the local
 /// endpoint. A healthy tunnel is reused; anything else is rebuilt from scratch so
 /// a restart of either side is recovered by the next call.
-pub fn ensure(target: &str) -> Result<SocketAddr, String> {
+pub fn ensure(target: &str, release_version: &str) -> Result<SocketAddr, String> {
     remote_log(&format!("ensure {target}"));
     validate_target(target)?;
-    let _serial = lock(ensure_lock());
+    let (control, generation) = {
+        let mut all = lock(controls());
+        let control = target_control_in(&mut all, target);
+        let generation = control.generation.load(Ordering::SeqCst);
+        (control, generation)
+    };
+    let _serial = lock(&control.ensure);
+    if control.generation.load(Ordering::SeqCst) != generation {
+        return Err("CANCELLED: the environment was disconnected".to_owned());
+    }
     if let Some(local) = live_session(target) {
+        if control.generation.load(Ordering::SeqCst) != generation {
+            return Err("CANCELLED: the environment was disconnected".to_owned());
+        }
         remote_log(&format!("reuse {target} at {local}"));
         return Ok(local);
     }
-    let outcome = rebuild(target);
+    let outcome = rebuild(target, release_version, &control, generation);
     remote_log(&format!("rebuild {target}: {outcome:?}"));
     outcome
 }
@@ -381,16 +418,20 @@ fn live_session(target: &str) -> Option<SocketAddr> {
 
 /// Brings one forward up: remote daemon first, then the tunnel, then readiness
 /// through it.
-fn rebuild(target: &str) -> Result<SocketAddr, String> {
+fn rebuild(target: &str, release_version: &str, control: &TargetControl, generation: u64) -> Result<SocketAddr, String> {
     close_session(target);
-    let descriptor = remote_ensure(target)?;
+    let descriptor = remote_ensure(target, release_version, control, generation)?;
+    if control.generation.load(Ordering::SeqCst) != generation {
+        return Err("CANCELLED: the environment was disconnected".to_owned());
+    }
     let remote = remote_endpoint(&descriptor)?;
     let instance = descriptor
         .get("daemonInstanceId")
         .and_then(Value::as_str)
         .ok_or("the remote descriptor has no daemonInstanceId")?
         .to_owned();
-    let token = remote_token(target)?;
+    let cancelled = || control.generation.load(Ordering::SeqCst) != generation;
+    let token = remote_token(target, &cancelled)?;
     let working_directory = descriptor
         .get("workingDirectory")
         .and_then(Value::as_str)
@@ -402,6 +443,11 @@ fn rebuild(target: &str) -> Result<SocketAddr, String> {
     })?;
     let deadline = Instant::now() + FORWARD_TIMEOUT;
     loop {
+        if cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("CANCELLED: the environment was disconnected".to_owned());
+        }
         if let Ok(Some(status)) = child.try_wait() {
             return Err(format!(
                 "ssh to {target} exited before the forward answered ({status})"
@@ -422,7 +468,14 @@ fn rebuild(target: &str) -> Result<SocketAddr, String> {
         }
         std::thread::sleep(Duration::from_millis(80));
     }
-    lock(sessions()).insert(
+    let mut open = lock(sessions());
+    if control.generation.load(Ordering::SeqCst) != generation {
+        drop(open);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("CANCELLED: the environment was disconnected".to_owned());
+    }
+    open.insert(
         target.to_owned(),
         Session {
             local,
@@ -447,9 +500,9 @@ pub fn working_directory(target: &str) -> Option<String> {
 
 /// Buys a WebSocket ticket through the forward. The endpoint is the local one;
 /// the ticket comes from the remote daemon and is not bound to an address.
-pub fn ticket(target: &str) -> Result<Value, String> {
+pub fn ticket(target: &str, release_version: &str) -> Result<Value, String> {
     remote_log(&format!("ticket {target}"));
-    let local = ensure(target)?;
+    let local = ensure(target, release_version)?;
     let token = {
         let open = lock(sessions());
         open.get(target)
@@ -475,14 +528,28 @@ pub fn ticket(target: &str) -> Result<Value, String> {
 /// Closes one target's forward. The remote daemon keeps running: it outlives this
 /// window, exactly as a local one does.
 pub fn disconnect(target: &str) {
-    close_session(target);
+    let session = {
+        let mut all = lock(controls());
+        let control = target_control_in(&mut all, target);
+        let mut open = lock(sessions());
+        control.generation.fetch_add(1, Ordering::SeqCst);
+        open.remove(target)
+    };
+    if let Some(session) = session { session.close(); }
 }
 
 /// Closes every forward. The app's cleanup calls this so no ssh child outlives it.
 pub fn disconnect_all() {
-    let drained: Vec<Session> = std::mem::take(&mut *lock(sessions()))
-        .into_values()
-        .collect();
+    let drained: Vec<Session> = {
+        // Hold the registry until invalidation is complete, so an ensure that
+        // already acquired a control cannot slip past the shutdown snapshot.
+        let all = lock(controls());
+        let mut open = lock(sessions());
+        for control in all.values().filter_map(Weak::upgrade) {
+            control.generation.fetch_add(1, Ordering::SeqCst);
+        }
+        std::mem::take(&mut *open).into_values().collect()
+    };
     for session in drained {
         session.close();
     }
@@ -524,9 +591,17 @@ fn ssh_options() -> Vec<&'static str> {
     ]
 }
 
-fn ssh_command(target: &str) -> Command {
+fn ssh_base() -> Command {
     let mut command = Command::new("ssh");
+    for name in ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] {
+        command.env_remove(name);
+    }
     command.args(ssh_options());
+    command
+}
+
+fn ssh_command(target: &str) -> Command {
+    let mut command = ssh_base();
     command.arg(target);
     command.env("NEXO_SSH_TARGET", target);
     command
@@ -534,8 +609,7 @@ fn ssh_command(target: &str) -> Command {
 
 /// Starts `ssh -N -L 127.0.0.1:<local>:127.0.0.1:<remote>`, bound to loopback only.
 fn spawn_tunnel(target: &str, local_port: u16, remote_port: u16) -> std::io::Result<Child> {
-    let mut command = Command::new("ssh");
-    command.args(ssh_options());
+    let mut command = ssh_base();
     command.arg("-N");
     command.arg("-L");
     command.arg(format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}"));
@@ -554,9 +628,16 @@ fn spawn_tunnel(target: &str, local_port: u16, remote_port: u16) -> std::io::Res
 /// The script arrives on stdin, so no quoting layer stands between this side and
 /// the remote shell. `BatchMode=yes` makes an auth problem an error instead of a
 /// prompt nobody can answer.
-fn ssh_script(target: &str, script: &str) -> Result<String, String> {
+fn ssh_script(target: &str, script: &str, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+    ssh_with_input(target, "sh -s", Box::new(std::io::Cursor::new(script.as_bytes().to_vec())), SSH_COMMAND_TIMEOUT, cancelled)
+}
+
+/// Run SSH while streaming input and draining its bounded output on separate
+/// threads. Killing SSH on timeout closes the pipes and unblocks the writer.
+fn ssh_with_input(target: &str, command: &str, mut input: Box<dyn Read + Send>, timeout: Duration, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+    if cancelled() { return Err("CANCELLED: the environment was disconnected".to_owned()); }
     let mut child = ssh_command(target)
-        .arg("sh -s")
+        .arg(command)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -568,17 +649,11 @@ fn ssh_script(target: &str, script: &str) -> Result<String, String> {
                 format!("could not start ssh: {error}")
             }
         })?;
-    let Some(mut stdin) = child.stdin.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("could not open the remote script's stdin".to_owned());
-    };
-    if let Err(error) = stdin.write_all(script.as_bytes()) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(format!("could not send the remote script: {error}"));
-    }
-    drop(stdin);
+    let stdin = child.stdin.take().ok_or("ssh has no stdin")?;
+    let writer = std::thread::spawn(move || {
+        let mut stdin = stdin;
+        std::io::copy(&mut input, &mut stdin)
+    });
     let stdout = child.stdout.take().ok_or("ssh has no stdout")?;
     let stderr = child.stderr.take().ok_or("ssh has no stderr")?;
     // Drain both streams while waiting, so a remote banner or error cannot fill a
@@ -591,8 +666,9 @@ fn ssh_script(target: &str, script: &str) -> Result<String, String> {
     };
     let out = read_output(Box::new(stdout));
     let err = read_output(Box::new(stderr));
-    let deadline = Instant::now() + SSH_COMMAND_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let status = loop {
+        if cancelled() { break Err("CANCELLED: the environment was disconnected".to_owned()); }
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
@@ -604,6 +680,7 @@ fn ssh_script(target: &str, script: &str) -> Result<String, String> {
         let _ = child.kill();
         let _ = child.wait();
     }
+    let written = writer.join().map_err(|_| "ssh input writer failed".to_owned())?;
     let stdout = out.join().map_err(|_| "ssh stdout reader failed".to_owned())?
         .map_err(|error| format!("reading ssh stdout: {error}"))?;
     let stderr = err.join().map_err(|_| "ssh stderr reader failed".to_owned())?
@@ -617,6 +694,7 @@ fn ssh_script(target: &str, script: &str) -> Result<String, String> {
             None => format!("ssh to {target} failed ({status})"),
         });
     }
+    written.map_err(|error| format!("could not send SSH input: {error}"))?;
     Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
@@ -624,8 +702,10 @@ fn ssh_script(target: &str, script: &str) -> Result<String, String> {
 ///
 /// It is idempotent and quiet: the last line is the descriptor JSON, and every
 /// path that cannot produce one prints a JSON failure instead of exiting silently.
-pub(crate) fn remote_ensure_script() -> String {
-    r#"
+pub(crate) fn remote_ensure_script(version: &str) -> Result<String, String> {
+    // Validation also makes the value safe as one quoted shell argument.
+    remote_release::validate_version(version)?;
+    Ok(format!("NEXO_RELEASE_VERSION='{version}'\n{}", r#"
 PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 export PATH
 state="$HOME/.nexo"
@@ -633,8 +713,11 @@ helper=$(command -v nexo-daemon 2>/dev/null || true)
 if [ -z "$helper" ] && [ -x "$HOME/.nexo/bin/nexo-daemon" ]; then
   helper="$HOME/.nexo/bin/nexo-daemon"
 fi
+if [ -z "$helper" ] && [ -x "$HOME/.nexo/runtime/versions/$NEXO_RELEASE_VERSION/nexo-daemon" ]; then
+  helper="$HOME/.nexo/runtime/versions/$NEXO_RELEASE_VERSION/nexo-daemon"
+fi
 if [ -z "$helper" ]; then
-  printf '%s' '{"ok":false,"code":"NO_HELPER","message":"nexo-daemon is not installed on this machine (looked on PATH and in ~/.nexo/bin)"}'
+  printf '{"ok":false,"code":"NO_HELPER","os":"%s","arch":"%s"}' "$(uname -s)" "$(uname -m)"
   exit 0
 fi
 mkdir -p "$state" 2>/dev/null || true
@@ -659,14 +742,13 @@ while [ "$i" -lt 100 ]; do
   sleep 0.1
 done
 printf '%s' '{"ok":false,"code":"NOT_READY","message":"the remote daemon did not become ready"}'
-"#
-    .to_owned()
+"#))
 }
 
 /// Runs the ensure script and parses its answer. The last non-empty line is the
 /// answer, so a login banner or a warning before it cannot be mistaken for one.
-fn remote_ensure(target: &str) -> Result<Value, String> {
-    let output = ssh_script(target, &remote_ensure_script())?;
+fn remote_answer(target: &str, version: &str, cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
+    let output = ssh_script(target, &remote_ensure_script(version)?, cancelled)?;
     let line = output
         .lines()
         .rev()
@@ -674,12 +756,28 @@ fn remote_ensure(target: &str) -> Result<Value, String> {
         .ok_or_else(|| format!("ssh to {target} printed nothing"))?;
     let answer: Value = serde_json::from_str(line)
         .map_err(|error| format!("the remote answer from {target} is not JSON: {error}"))?;
+    Ok(answer)
+}
+
+fn remote_ensure(target: &str, version: &str, control: &TargetControl, generation: u64) -> Result<Value, String> {
+    let cancelled = || control.generation.load(Ordering::SeqCst) != generation;
+    let mut answer = remote_answer(target, version, &cancelled)?;
+    if answer.get("code").and_then(Value::as_str) == Some("NO_HELPER") {
+        let os = answer.get("os").and_then(Value::as_str).ok_or("REMOTE_FAILED: remote OS missing")?;
+        let arch = answer.get("arch").and_then(Value::as_str).ok_or("REMOTE_FAILED: remote architecture missing")?;
+        let daemon = remote_release::download(version, os, arch, &cancelled)?;
+        if control.generation.load(Ordering::SeqCst) != generation {
+            return Err("CANCELLED: the environment was disconnected".to_owned());
+        }
+        install_remote_daemon(target, version, &daemon, &cancelled)?;
+        if control.generation.load(Ordering::SeqCst) != generation {
+            return Err("CANCELLED: the environment was disconnected".to_owned());
+        }
+        answer = remote_answer(target, version, &cancelled)?;
+    }
     if answer.get("ok").and_then(Value::as_bool) == Some(false) {
         let code = answer.get("code").and_then(Value::as_str).unwrap_or("REMOTE_FAILED");
-        let message = answer
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("the remote daemon could not be started");
+        let message = answer.get("message").and_then(Value::as_str).unwrap_or("the remote daemon could not be started");
         return Err(format!("{code}: {message}"));
     }
     if answer.get("endpoint").and_then(Value::as_str).is_none() {
@@ -688,12 +786,70 @@ fn remote_ensure(target: &str) -> Result<Value, String> {
     Ok(answer)
 }
 
+pub(crate) const INSTALL_REMOTE_DAEMON: &str = r#"
+set -eu
+version=$1
+expected=$2
+umask 077
+base="$HOME/.nexo/runtime/versions"
+mkdir -p "$base"
+staging=$(mktemp -d "$base/.install.XXXXXXXX")
+trap 'rm -rf "$staging"' EXIT HUP INT TERM
+cat > "$staging/nexo-daemon"
+checksum() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    line=$(sha256sum "$1")
+  elif command -v shasum >/dev/null 2>&1; then
+    line=$(shasum -a 256 "$1")
+  else
+    printf '%s\n' 'Remote host needs sha256sum or shasum.' >&2
+    return 1
+  fi
+  printf '%s' "${line%% *}"
+}
+[ "$(checksum "$staging/nexo-daemon")" = "$expected" ] || {
+  printf '%s\n' 'Transferred daemon checksum mismatch.' >&2; exit 1;
+}
+chmod 700 "$staging/nexo-daemon"
+# Probe an empty directory to check that the binary runs on this machine,
+# without starting or replacing an existing daemon.
+"$staging/nexo-daemon" probe --state-dir "$staging/empty" > "$staging/probe" 2>&1 || true
+if ! grep -q '"code":"NOT_RUNNING"' "$staging/probe"; then
+  printf '%s\n' 'The downloaded daemon cannot run on this host:' >&2
+  tail -c 2048 "$staging/probe" >&2
+  exit 1
+fi
+directory="$base/$version"
+mkdir -p "$directory"
+# A hard link publishes complete bytes atomically and never replaces a daemon
+# that another connection or the user already installed for this version.
+if ! ln "$staging/nexo-daemon" "$directory/nexo-daemon" 2>/dev/null; then
+  [ -f "$directory/nexo-daemon" ] || { printf '%s\n' 'Could not publish daemon.' >&2; exit 1; }
+fi
+[ "$(checksum "$directory/nexo-daemon")" = "$expected" ] || {
+  printf '%s\n' 'An existing daemon for this version has different contents.' >&2; exit 1;
+}
+"#;
+
+pub(crate) fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn install_remote_daemon(target: &str, version: &str, daemon: &remote_release::DownloadedDaemon, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    let command = format!("sh -c {} -- {} {}", shell_quote(INSTALL_REMOTE_DAEMON), shell_quote(version), shell_quote(&daemon.sha256));
+    let binary = fs::File::open(&daemon.binary).map_err(|error| format!("REMOTE_INSTALL: could not open downloaded daemon: {error}"))?;
+    ssh_with_input(target, &command, Box::new(binary), Duration::from_secs(240), cancelled)
+        .map_err(|error| if error.starts_with("CANCELLED:") { error } else { format!("REMOTE_INSTALL: {error}") })?;
+    Ok(())
+}
+
 /// The remote daemon's token. It is read over the SSH channel and kept in this
 /// process; it never reaches the script side.
-fn remote_token(target: &str) -> Result<String, String> {
+fn remote_token(target: &str, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
     let output = ssh_script(
         target,
         "PATH=\"$HOME/.local/bin:$HOME/bin:$PATH\"\nexport PATH\ncat \"$HOME/.nexo/token\" 2>/dev/null",
+        cancelled,
     )?;
     let token = output.trim().to_owned();
     if token.len() != 48 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -847,9 +1003,61 @@ mod tests {
         assert_eq!(forward, "127.0.0.1:1234:127.0.0.1:5678");
     }
 
+    fn run_install(home: &Path, version: &str, payload: &[u8], checksum: &str) -> std::process::Output {
+        let mut child = Command::new("sh")
+            .arg("-c").arg(INSTALL_REMOTE_DAEMON).arg("--").arg(version).arg(checksum)
+            .env("HOME", home)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().unwrap();
+        child.stdin.take().unwrap().write_all(payload).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    #[test]
+    fn installer_publishes_a_verified_executable_without_replacing_one() {
+        use sha2::{Digest, Sha256};
+        let home = tempfile::tempdir().unwrap();
+        let binary = b"#!/bin/sh\nprintf '%s' '{\"code\":\"NOT_RUNNING\"}'\nexit 3\n";
+        let checksum = format!("{:x}", Sha256::digest(binary));
+        let installed = home.path().join(".nexo/runtime/versions/0.1.0/nexo-daemon");
+        let first = run_install(home.path(), "0.1.0", binary, &checksum);
+        assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+        assert_eq!(fs::read(&installed).unwrap(), binary);
+        assert!(run_install(home.path(), "0.1.0", binary, &checksum).status.success());
+        let other = b"#!/bin/sh\nprintf '%s' '{\"code\":\"NOT_RUNNING\"}'\nexit 3\n# different\n";
+        let other_hash = format!("{:x}", Sha256::digest(other));
+        let conflict = run_install(home.path(), "0.1.0", other, &other_hash);
+        assert!(!conflict.status.success());
+        assert_eq!(fs::read(&installed).unwrap(), binary);
+        let corrupted = run_install(home.path(), "0.2.0", binary, &"0".repeat(64));
+        assert!(!corrupted.status.success());
+        assert!(!home.path().join(".nexo/runtime/versions/0.2.0/nexo-daemon").exists());
+    }
+
+    #[test]
+    fn separate_targets_do_not_share_the_ensure_lock_and_disconnect_cancels() {
+        let first = target_control("test-first");
+        let same = target_control("test-first");
+        let other = target_control("test-other");
+        assert!(Arc::ptr_eq(&first, &same));
+        let guard = lock(&first.ensure);
+        assert!(same.ensure.try_lock().is_err());
+        assert!(other.ensure.try_lock().is_ok());
+        let generation = first.generation.load(Ordering::SeqCst);
+        disconnect("test-first");
+        assert_ne!(first.generation.load(Ordering::SeqCst), generation);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(ENVIRONMENTS_FILE);
+        add_environment(&path, "test-first").unwrap();
+        let generation = first.generation.load(Ordering::SeqCst);
+        remove_environment(&path, "test-first").unwrap();
+        assert_ne!(first.generation.load(Ordering::SeqCst), generation);
+        drop(guard);
+    }
+
     #[test]
     fn the_remote_script_is_quiet_and_names_its_failures() {
-        let script = remote_ensure_script();
+        let script = remote_ensure_script("0.1.0").unwrap();
         assert!(script.contains("daemon.json"));
         assert!(script.contains("NO_HELPER"));
         assert!(script.contains("NOT_READY"));
