@@ -18,6 +18,9 @@ test("a harness thread shows and switches its work mode", async () => {
     width: 1280,
     height: 820,
     network: "live",
+    /* The shots this test takes are the dark ones the README shows; the appearance
+     * a previous run kept would otherwise decide them. */
+    storage: { theme_appearance: "dark" },
   });
   await app.waitFor("id:composer-input");
   /* The sidebar's new-thread control is disabled until the daemon answers, and a

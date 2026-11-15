@@ -26,6 +26,7 @@ import type { ImageAsset, JSX } from "nsh";
 import { Dialog, Input } from "nsh/base";
 import { THEME_APPEARANCES, setThemeAppearance, t, themeAppearance, withAlpha } from "./theme";
 import infoIcon from "../assets/icons/info.svg";
+import lockIcon from "../assets/icons/lock.svg";
 import monitorIcon from "../assets/icons/monitor.svg";
 import serverIcon from "../assets/icons/server.svg";
 import settingsIcon from "../assets/icons/settings.svg";
@@ -63,7 +64,7 @@ type SettingsSectionId = "general" | "harness" | "appearance" | "environments" |
 
 const SECTIONS: ReadonlyArray<{ id: SettingsSectionId; label: string; icon: ImageAsset }> = [
   { id: "general", label: "General", icon: settingsIcon as ImageAsset },
-  { id: "harness", label: "Harness", icon: settingsIcon as ImageAsset },
+  { id: "harness", label: "Harness", icon: lockIcon as ImageAsset },
   { id: "appearance", label: "Appearance", icon: monitorIcon as ImageAsset },
   { id: "environments", label: "Environments", icon: serverIcon as ImageAsset },
   { id: "about", label: "About", icon: infoIcon as ImageAsset },

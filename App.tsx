@@ -5268,7 +5268,7 @@ function Composer() {
                   <WorkingSpinner
                     testID={`background-job-spinner-${job().id}`}
                     size={10}
-                    tint={job().status === "running" ? RUN_WORKING : t.mutedForeground}
+                    tint={job().status === "running" ? t.update : t.mutedForeground}
                   />
                   <Text
                     style={{

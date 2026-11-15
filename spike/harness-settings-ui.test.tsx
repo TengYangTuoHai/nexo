@@ -13,6 +13,9 @@ test("the Harness page names the keys the host needs", async () => {
     width: 1280,
     height: 820,
     network: "live",
+    /* The shots this test takes are the dark ones the README shows; the appearance
+     * a previous run kept would otherwise decide them. */
+    storage: { theme_appearance: "dark" },
   });
   await app.waitFor("id:composer-input");
   await app.waitFor("id:sidebar-settings", { timeout: 90_000 });
