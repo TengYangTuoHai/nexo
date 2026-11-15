@@ -8,10 +8,7 @@
  * A harness thread is opened here rather than a Pi one, so the two modes the
  * agent can honour are the only ones offered.
  *
- *   cargo build -p nexo-daemon
- *   cp target/debug/nexo-daemon .nsh/rust/target/debug/nexo-daemon
- *   codesign -s - --force .nsh/rust/target/debug/nexo-daemon
- *   NEXO_STATE_DIR=$(mktemp -d) nsh test spike/workmode-ui.test.tsx --target macos
+ *   scripts/test.sh spike/workmode-ui.test.tsx --target macos
  */
 import { expect, open, test } from "nsh/test";
 

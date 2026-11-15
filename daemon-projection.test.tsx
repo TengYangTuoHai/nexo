@@ -15,6 +15,7 @@ import {
   applySnapshot,
   applyTranscriptPage,
   clearProjection,
+  onShellChange,
   projectedMessagePaging,
   projectedActive,
   projectedMessages,
@@ -1110,5 +1111,31 @@ describe("two environments in one window", () => {
     expect(rejected).toBe(true);
     expect(projectedShell("same")!.title).toBe("first");
     expect(projectedShell("same")!.environmentId).toBe("env-a");
+  });
+});
+
+describe("a shell change reports the row after each change", () => {
+  test("an arrival, a finished run, and the question Pi then asked", () => {
+    clearProjection();
+    const seen: Array<[string, string | null]> = [];
+    const stop = onShellChange((_environmentId, shell) => {
+      seen.push([shell.status, shell.pendingRuntimeRequest?.id ?? null]);
+    });
+    applySnapshot(shellSnapshot([threadRow()]));
+    applyEvent(event({ kind: "runUpsert", run: runRow() }));
+    applyEvent(event({ kind: "runUpsert", run: runRow({ status: "completed", completedAtMs: T0 + SECOND }) }));
+    applyEvent(event({ kind: "runUpsert", run: runRow({ status: "waiting" }) }));
+    applyEvent(event({ kind: "runtimeUpsert", runtime: runtimeRow({ state: "waiting", dialog: dialogRow() }) }));
+    stop();
+    applyEvent(event({ kind: "runUpsert", run: runRow({ status: "running" }) }));
+
+    expect(seen).toEqual([
+      ["idle", null],
+      ["running", null],
+      ["completed", null],
+      ["waiting", null],
+      // The question lives on the runtime row; the merged row is what is reported.
+      ["waiting", "dlg-1"],
+    ]);
   });
 });

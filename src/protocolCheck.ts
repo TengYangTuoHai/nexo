@@ -482,14 +482,22 @@ export function checkDialog(value: unknown, path = "value"): Dialog {
   };
 }
 
-/** A block of an assistant row. Pi's own spellings survive: a tool result names
- * its call `tool_call_id`, because that is what Pi sends and the daemon forwards. */
+/** A block of a row. Pi's own spellings survive: a tool result names its call
+ * `tool_call_id`, because that is what Pi sends and the daemon forwards. */
 export function checkContentBlock(value: unknown, path = "value"): ContentBlock {
   const object = record(value, path);
   const type = requiredString(object, "type", path);
   switch (type) {
     case "text":
       return { type: "text", text: requiredString(object, "text", path) };
+    case "image":
+      /* A prompt's picture: base64 bytes and the media type that decodes them,
+       * the way Pi keeps it. */
+      return {
+        type: "image",
+        data: requiredString(object, "data", path),
+        mime_type: requiredString(object, "mime_type", path),
+      };
     case "thinking":
       return { type: "thinking", thinking: requiredString(object, "thinking", path) };
     case "toolCall":

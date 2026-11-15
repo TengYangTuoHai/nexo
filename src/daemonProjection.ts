@@ -45,6 +45,7 @@ import type {
 } from "./threads";
 import type { SetupSnapshot } from "./workspace";
 import { setupSnapshotFromProtocol } from "./workspace";
+import { imageSource } from "./promptImages";
 import type { QueuedPrompt } from "./composerQueue";
 import { queueSnapshot } from "./composerQueue";
 import {
@@ -181,6 +182,32 @@ function shellOf(row: Row): ThreadShell {
  * copy it does not need. */
 const revision = signal(0);
 
+/* --------------------------------------------------------- shell observers ---- */
+
+/** One row's shell-level state, announced after every accepted change to it.
+ *
+ * A listener that needs the change rather than the state keeps what it saw last:
+ * the projection reports rows, and "this run just finished" is a fact about two
+ * of them, not about the one on hand. */
+export type ShellListener = (environmentId: EnvironmentId, shell: ThreadShell) => void;
+
+const shellListeners = new Set<ShellListener>();
+
+/** Listens to every accepted change of a row's shell-level state. Returns the
+ * function that stops listening. */
+export function onShellChange(listener: ShellListener): () => void {
+  shellListeners.add(listener);
+  return () => { shellListeners.delete(listener); };
+}
+
+/** Reports the merged row, so a question on the runtime row is part of what a
+ * listener sees. */
+function publishShellChange(environmentId: EnvironmentId, row: Row): void {
+  if (shellListeners.size === 0) return;
+  const shell = shellOf(row);
+  for (const listener of shellListeners) listener(environmentId, shell);
+}
+
 /* ------------------------------------------------------------------ mapping ---- */
 
 const iso = (ms: number | null): string | null => (ms === null ? null : new Date(ms).toISOString());
@@ -286,14 +313,23 @@ const INTENTS: Record<ProtocolPromptIntent, ChatMessage["intent"]> = {
   promotedQueuedToSteer: "promoted_queued_to_steer",
 };
 
-function textOf(message: Message): string {
-  if (typeof message.content === "string") return message.content;
+/** What one row's body says: its prose, and the images a prompt carried as sources
+ * an `Image` draws. One pass, because every projection update of a row goes through
+ * it and both answers come from the same blocks. */
+function bodyOf(message: Message): { text: string; images: string[] } {
+  if (typeof message.content === "string") return { text: message.content, images: [] };
   let text = "";
+  const images: string[] = [];
   for (const block of message.content) {
     // Thinking and tool calls are their own parts of a row; only prose joins.
     if (block.type === "text") text += block.text;
+    // The daemon keeps a prompt's images base64, the way Pi does; a `data:` URI is
+    // that string behind its type.
+    else if (block.type === "image" && block.data !== "") {
+      images.push(imageSource({ data: block.data, mimeType: block.mime_type }));
+    }
   }
-  return text;
+  return { text, images };
 }
 
 /** The thought being written into this row right now, `null` when the last thing
@@ -337,10 +373,12 @@ function callFromProtocol(call: Call): ToolCallRow {
 /** One protocol message into one transcript row, keeping any calls already held
  * for it. */
 export function messageFromProtocol(message: Message, carried: ToolCallRow[] = []): ChatMessage {
+  const body = bodyOf(message);
   return {
     id: message.id,
     role: message.role,
-    text: textOf(message),
+    text: body.text,
+    ...(body.images.length === 0 ? {} : { images: body.images }),
     at: message.atMs,
     intent: intentFromProtocol(message.intent),
     calls: carried,
@@ -515,6 +553,7 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
         upsertCall(row, call);
       }
     }
+    publishShellChange(environmentId, row);
     revision.set(revision() + 1);
     return;
   }
@@ -542,7 +581,9 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
 function mergeThreadPage(page: ThreadPage, environmentId: EnvironmentId = "local", scoped = false): void {
   for (const shell of page.items) {
     if (accept(shell.id, "shell", shell.throughSeq)) {
-      rowFor(shell.id, environmentId).shell = shellFromProtocol(shell, environmentId, scoped);
+      const row = rowFor(shell.id, environmentId);
+      row.shell = shellFromProtocol(shell, environmentId, scoped);
+      publishShellChange(environmentId, row);
     }
   }
 }
@@ -605,7 +646,9 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
         retireThread(body.thread.id);
         break;
       }
-      rowFor(body.thread.id, environmentId).shell = shellFromProtocol(body.thread, environmentId, arguments.length > 2);
+      const row = rowFor(body.thread.id, environmentId);
+      row.shell = shellFromProtocol(body.thread, environmentId, arguments.length > 2);
+      publishShellChange(environmentId, row);
       break;
     }
     case "messageUpsert": {
@@ -646,14 +689,18 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
         latestRunCompletedAt: iso(body.run.completedAtMs),
         runEndedAt: iso(endedAt),
       };
+      publishShellChange(environmentId, row);
       break;
     }
-    case "runtimeUpsert":
+    case "runtimeUpsert": {
       // The question Pi is blocked on travels with the runtime row, and a
       // sidebar row has to be able to say "waiting on you" rather than showing a
       // spinner. The rest of what a runtime says is T6c's own signal.
-      rowFor(body.runtime.threadId, environmentId).runtime = body.runtime;
+      const row = rowFor(body.runtime.threadId, environmentId);
+      row.runtime = body.runtime;
+      publishShellChange(environmentId, row);
       break;
+    }
     case "usageReplace":
       rowFor(body.usage.threadId, environmentId).usage = body.usage;
       break;
@@ -791,7 +838,7 @@ export function projectedStreaming(id: string): StreamingRow | null {
   const carried = row.messages.find((entry) => entry.id === live.id);
   return {
     id: live.id,
-    text: textOf(live),
+    text: bodyOf(live).text,
     thought: currentThought(live),
     thoughts: thoughtBlocks(live),
     calls: [...(carried?.calls ?? [])],

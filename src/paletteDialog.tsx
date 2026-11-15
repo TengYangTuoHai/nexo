@@ -6,6 +6,7 @@ import { computed, Image, signal, Text, View, windowSize } from "nsh";
 import type { ImageAsset } from "nsh";
 import { Command, Dialog } from "nsh/base";
 import type { CommandRef } from "nsh/base";
+import { t } from "./theme";
 
 /** One palette row: what it is, never what choosing it does. */
 export interface PaletteRow {
@@ -60,8 +61,8 @@ export function PaletteDialog(props: {
       closeOnBackdropPress={!busy()}
       onOpenChange={(event) => { if (!event.open) props.onClose(); }}
       backdropTestID={props.backdropTestID}
-      backdropStyle={{ backgroundColor: "#00000080" }}
-      style={{ position: "absolute", top: Math.max(60, windowSize().height * 0.1), alignSelf: "center", width: 560, maxWidth: "94%", maxHeight: "80%", borderRadius: 16, borderWidth: 1, borderColor: "#343438", backgroundColor: "#171719", overflow: "hidden" }}
+      backdropStyle={{ backgroundColor: t.scrim }}
+      style={{ position: "absolute", top: Math.max(60, windowSize().height * 0.1), alignSelf: "center", width: 560, maxWidth: "94%", maxHeight: "80%", borderRadius: 16, borderWidth: 1, borderColor: t.border, backgroundColor: t.popover, overflow: "hidden" }}
     >
       <Command
         testID={`${props.testID}-list`}
@@ -81,48 +82,48 @@ export function PaletteDialog(props: {
         }))}
         onSelect={(event) => { if (!busy()) props.onSelect(event.id); }}
         onCancel={() => { if (!busy()) props.onClose(); }}
-        searchBarStyle={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 16, paddingVertical: 10, gap: 10, borderBottomWidth: 1, borderBottomColor: "#2a2a2e" }}
-        searchStyle={{ height: 34, color: "#eeeeef", fontSize: 15, backgroundColor: "transparent" }}
-        searchPrefix={<Image src={props.prefixIcon} style={{ width: 17, height: 17, tintColor: "#96969f" }} />}
+        searchBarStyle={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 16, paddingVertical: 10, gap: 10, borderBottomWidth: 1, borderBottomColor: t.border }}
+        searchStyle={{ height: 34, color: t.foreground, fontSize: 15, backgroundColor: "transparent" }}
+        searchPrefix={<Image src={props.prefixIcon} style={{ width: 17, height: 17, tintColor: t.iconMuted }} />}
         listStyle={{ maxHeight: 320, padding: 8 }}
-        groupStyle={{ paddingHorizontal: 10, paddingVertical: 8, color: "#85858e", fontSize: 11 }}
-        itemClass="group rounded-lg focus:bg-[#29292d] hover:bg-[#29292d] disabled:opacity-45"
+        groupStyle={{ paddingHorizontal: 10, paddingVertical: 8, color: t.mutedForeground, fontSize: 11 }}
+        itemClass="group rounded-lg focus:bg-accent hover:bg-accent disabled:opacity-45"
         itemStyle={{ paddingHorizontal: 10, paddingVertical: 12 }}
         renderItem={(item) => {
           const row = rowsById().get(item.id);
           return (
             <View testID={`${props.rowTestIDPrefix}${item.id}`} style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-              <Image src={row?.icon ?? props.prefixIcon} style={{ width: 18, height: 18, tintColor: "#b5b5be" }} />
+              <Image src={row?.icon ?? props.prefixIcon} style={{ width: 18, height: 18, tintColor: t.iconMuted }} />
               <View style={{ flex: 1, gap: 3 }}>
-                <Text style={{ color: "#e9e9ed", fontSize: 14 }}>{item.label}</Text>
+                <Text style={{ color: t.foreground, fontSize: 14 }}>{item.label}</Text>
                 <If when={(row?.subtitle ?? "") !== ""}>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-                    <If when={row?.subtitlePrefix !== undefined}><Text style={{ color: "#8c8c96", fontSize: 12 }}>{row?.subtitlePrefix ?? ""}</Text></If>
-                    <If when={row?.subtitleIcon !== undefined}><Image src={row?.subtitleIcon ?? props.prefixIcon} style={{ width: 12, height: 12, tintColor: "#8c8c96" }} /></If>
-                    <Text tooltip={row?.subtitle ?? ""} style={{ flex: 1, color: "#8c8c96", fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>{row?.subtitle ?? ""}</Text>
+                    <If when={row?.subtitlePrefix !== undefined}><Text style={{ color: t.mutedForeground, fontSize: 12 }}>{row?.subtitlePrefix ?? ""}</Text></If>
+                    <If when={row?.subtitleIcon !== undefined}><Image src={row?.subtitleIcon ?? props.prefixIcon} style={{ width: 12, height: 12, tintColor: t.mutedForeground }} /></If>
+                    <Text tooltip={row?.subtitle ?? ""} style={{ flex: 1, color: t.mutedForeground, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>{row?.subtitle ?? ""}</Text>
                   </View>
                 </If>
               </View>
             </View>
           );
         }}
-        empty={<Text style={{ padding: 20, color: "#9999a2", fontSize: 13 }}>{props.emptyLabel}</Text>}
+        empty={<Text style={{ padding: 20, color: t.mutedForeground, fontSize: 13 }}>{props.emptyLabel}</Text>}
       />
       <If when={busy()}>
-        <Text testID="sidebar-project-progress" style={{ paddingHorizontal: 18, paddingVertical: 10, color: "#a4bbec", fontSize: 12 }}>{props.busyLabel}</Text>
+        <Text testID="sidebar-project-progress" style={{ paddingHorizontal: 18, paddingVertical: 10, color: t.updateForeground, fontSize: 12 }}>{props.busyLabel}</Text>
       </If>
       <If when={props.error() !== ""}>
-        <Text testID="sidebar-project-error" style={{ padding: 18, color: "#f0b0a8", fontSize: 12, lineHeight: 18, numberOfLines: 5 }}>{props.error()}</Text>
+        <Text testID="sidebar-project-error" style={{ padding: 18, color: t.errorForeground, fontSize: 12, lineHeight: 18, numberOfLines: 5 }}>{props.error()}</Text>
       </If>
-      <View style={{ flexDirection: "row", gap: 18, paddingHorizontal: 18, paddingVertical: 12, borderTopWidth: 1, borderTopColor: "#2a2a2e" }}>
+      <View style={{ flexDirection: "row", gap: 18, paddingHorizontal: 18, paddingVertical: 12, borderTopWidth: 1, borderTopColor: t.border }}>
         <If when={props.onBack !== undefined}>
           <View testID="sidebar-new-thread-back" accessibilityLabel="Choose another environment" onPress={!busy() ? props.onBack : undefined}>
-            <Text style={{ color: "#a4bbec", fontSize: 11 }}>‹ Back</Text>
+            <Text style={{ color: t.updateForeground, fontSize: 11 }}>‹ Back</Text>
           </View>
         </If>
-        <Text style={{ color: "#85858e", fontSize: 11 }}>↑ ↓ Navigate</Text>
-        <Text style={{ color: "#85858e", fontSize: 11 }}>↵ Select</Text>
-        <Text style={{ color: "#85858e", fontSize: 11 }}>{query() ? "Esc Clear search" : "Esc Close"}</Text>
+        <Text style={{ color: t.mutedForeground, fontSize: 11 }}>↑ ↓ Navigate</Text>
+        <Text style={{ color: t.mutedForeground, fontSize: 11 }}>↵ Select</Text>
+        <Text style={{ color: t.mutedForeground, fontSize: 11 }}>{query() ? "Esc Clear search" : "Esc Close"}</Text>
       </View>
     </Dialog>
   );

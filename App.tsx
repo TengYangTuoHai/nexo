@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, mount, signal, Scroll, Text, View, windowSize } from "nsh";
+import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
@@ -6,7 +6,8 @@ import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
 import { DaemonCommands, DaemonFailure } from "./src/daemonCommands";
 import { DEFAULT_PROJECT_ID } from "./src/protocol";
-import type { AgentKind, Project } from "./src/protocol";
+import type { AgentKind, Project, PromptImage } from "./src/protocol";
+
 import { startupProblem } from "./src/startupProblem";
 import type { StartupProblem } from "./src/startupProblem";
 import {
@@ -69,6 +70,7 @@ import {
   noteCommands,
 } from "./src/composerCommands";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
+import { restoreThemeAppearance, t, withAlpha } from "./src/theme";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./src/modelPicker";
 import {
   PermissionsPopover,
@@ -113,6 +115,11 @@ import {
   rememberThinkingLevel,
 } from "./src/sessionPreference";
 import { activeThreadId, setActiveThread, sidebarRunStatus } from "./src/threads";
+import {
+  dismissThreadNotification,
+  quietThreadNotification,
+  startThreadNotifications,
+} from "./src/threadNotifications";
 import type {
   ChatMessage,
   EnvironmentId,
@@ -128,6 +135,13 @@ import {
   resolveDispatchMode,
   stepPromptHistory,
 } from "./src/composer";
+import {
+  addPastedImages,
+  MAX_DRAFT_IMAGES,
+  promptImages,
+  releaseImages,
+} from "./src/promptImages";
+import type { ComposerImage } from "./src/promptImages";
 import {
   COLLAPSED_FADE_HEIGHT,
   dayStartMs,
@@ -226,7 +240,6 @@ import squareMenuIcon from "./assets/icons/square-menu.svg";
 import stopIcon from "./assets/icons/stop.svg";
 import xIcon from "./assets/icons/x.svg";
 
-
 /** The app draws its own title bar, so the system's bar goes away; the window
  * controls stay in the area `titleBar()` reports. T3 Code's `--workspace-topbar-
  * height` is 52pt, and its sidebar header and chat header share it. macOS answers
@@ -252,6 +265,10 @@ const stateDirectory = signal("");
 /** The environment the next new thread starts in when it has no project. T3 Code's
  * composer "Run on"; opening a thread points it at that thread's environment. */
 const draftEnvironment = signal<EnvironmentId>(LOCAL_ENVIRONMENT);
+/** A thread a notification asked for before the window could show it. A press can
+ * open the app, and the thread's daemon takes a moment to answer; this is the one
+ * thing kept across that gap. */
+const requestedThread = signal<{ environmentId: EnvironmentId; threadId: string } | null>(null);
 /** The environment whose rows this window is looking at. A thread's environment
  * wins; with no thread, the draft's does. */
 const activeEnvironmentId = computed<EnvironmentId>(() => {
@@ -283,6 +300,15 @@ const startupFailure = signal<StartupProblem | null>(null);
 /** Ticks so the working-exit grace and the row timestamps stay current. */
 const now = signal(Date.now());
 const draft = signal("");
+/** Images pasted or picked into the draft. They travel with its text: a send takes
+ * both, and an image that cannot go says why in `draftImageError` instead of
+ * disappearing. */
+const draftImages = signal<ComposerImage[]>([]);
+/** The last image a paste refused, and why. Cleared by the next paste or removal. */
+const draftImageError = signal<string | null>(null);
+/** Names one draft image. The ids only have to tell one from another while the
+ * draft holds them; the daemon mints nothing for an attachment. */
+let nextDraftImageId = 0;
 /** Whether the thread on screen has a run going. Read from the daemon's row — the
  * run's status is what says so, including the `queued` stretch between a send and
  * Pi's `agent_start` — so there is no second, optimistic copy of it here. */
@@ -380,6 +406,7 @@ const sidebarMaxWidth = computed(() => resolveSidebarMaximumWidth(windowSize().w
 /* The width a previous window left behind, once per launch: reading it is a step
  * off the render path, and a window that opens before it lands only ever starts at
  * the default. */
+
 void readStoredSidebarWidth().then((stored) => {
   if (stored === null) return;
   sidebarWidth.set(resolveInitialSidebarWidth(stored, windowSize().width));
@@ -636,6 +663,7 @@ async function createProjectThread(
   if (projectScope().length > 0 && !expandedProjectScope().includes(project.id)) projectScope.set([project.id]);
   search.set("");
   draft.set("");
+  dropDraftImages(draftImages());
   historyIndex.set(null);
   draftEnvMode.set("local");
   closeSidebarPanel();
@@ -729,6 +757,9 @@ const MIN_EDITOR_HEIGHT = 2 * EDITOR_LINE_HEIGHT + 8;
 const MAX_EDITOR_HEIGHT = 208;
 /* T3 Code's `--chat-content-max-width`: 46rem of transcript and composer. */
 const CONTENT_MAX_WIDTH = 736;
+/** How big a prompt's images are drawn in the bubble: big enough to recognise what
+ * was sent, small enough that several fit on one line of a 46rem lane. */
+const TRANSCRIPT_IMAGE_SIZE = 120;
 /** T3 Code's `px-6`: the lane keeps this much off the chat area's edges when it has
  * to narrow. The transcript list spans the whole chat area — so its scroll bar sits
  * at the main area's right edge — and the lane is centred inside it by these insets. */
@@ -739,8 +770,6 @@ const LANE_MIN_INSET = 24;
  * (`rounded-2xl`), 12pt of padding (`p-3`), and 6pt corners (`rounded-md`) on the
  * sides two of our own turns meet. Its text is `text-sm leading-relaxed` at 90% of
  * the foreground, the colour `--contrast-message-foreground` settles to. */
-const MESSAGE_SURFACE = "#1e1e1e";
-const MESSAGE_FOREGROUND = "rgba(245,245,245,0.9)";
 const BUBBLE_RADIUS = 16;
 const BUBBLE_JOINT_RADIUS = 6;
 const BUBBLE_PADDING = 12;
@@ -764,7 +793,8 @@ const ACTIONS_REVEAL_MS = 200;
  * 1.75rem fades into the bubble's own surface, saying the text goes on. T3 Code
  * masks the text out; nsh paints the surface back over it, which on a flat bubble
  * is the same picture. */
-const COLLAPSED_FADE_OVERLAY = `linear-gradient(to bottom, rgba(30,30,30,0), ${MESSAGE_SURFACE})`;
+const collapsedFade = () =>
+  `linear-gradient(to bottom, ${withAlpha(t.messageSurface, 0)}, ${t.messageSurface})`;
 /** How long a copy button keeps its check (T3 Code's `ANCHORED_COPY_TOAST_TIMEOUT_MS`). */
 const COPY_FEEDBACK_MS = 1000;
 /** T3 Code's assistant row is markdown on the canvas, `px-1 py-0.5`: 4pt of side
@@ -775,14 +805,15 @@ const ROW_PADDING_Y = 2;
 const META_MARGIN_TOP = 6;
 /** A row's own bottom spacing: `pb-4`, or `pb-2` when it carries no meta line. */
 const ROW_GAP_NO_META = 8;
-/** Muted text: T3 Code's `--muted-foreground`, used by meta lines and the working row. */
-const MUTED = "#a3a3a3";
+/** A turn's own text, `--contrast-message-foreground` at 90% of the foreground. */
+const messageForeground = () => withAlpha(t.foreground, 0.9);
+
 /** T3 Code's working row: a 24pt line (`h-6`) over a hairline of `--border`,
  * `pt-1 pb-2`, its label 14pt muted with tabular figures. */
 const WORKING_LINE_HEIGHT = 24;
 const WORKING_PADDING_TOP = 4;
 const WORKING_PADDING_BOTTOM = 8;
-const WORKING_BORDER = "rgba(255,255,255,0.08)";
+
 /** nsh's `List` recycles rows near the viewport, like T3 Code's `LegendList`;
  * this is the height it assumes for a row it has not measured yet. */
 const ESTIMATED_ROW_HEIGHT = 140;
@@ -795,19 +826,14 @@ const FOLLOW_END_THRESHOLD = 120;
  * DeepSeek Harness row's own line height. */
 const WORK_LINE_HEIGHT = 24;
 const WORK_GAP = 6;
-/** `--secondary-label` of T3 Code's dark theme, still the colour of a
- * message row's quiet meta text. */
-const SECONDARY_LABEL = "#8f8f8f";
-/** DeepSeek Harness's dark-theme aliases: `--dsw-alias-label-tertiary` is the
- * colour every process row sits in, `--dsw-alias-label-secondary` what it takes
- * under the pointer, `--dsw-alias-label-shimmer` the highlight the sweep carries,
- * and `--dsw-alias-border-l2` the hairline under a closed turn's fold. */
-const DSH_TERTIARY = "rgb(173,178,184)";
-const DSH_SECONDARY = "rgb(207,211,214)";
-const DSH_SHIMMER = "rgba(255,255,255,0.45)";
-const DSH_BORDER_L2 = "rgba(255,255,255,0.12)";
+
+/** DeepSeek Harness's label tiers — `--dsw-alias-label-tertiary` for a process
+ * row, `--dsw-alias-label-secondary` under the pointer, its shimmer for the sweep
+ * — are the palette's muted foreground, foreground and foreground; its
+ * `--dsw-alias-border-l2` hairlines are `t.border`. */
+
 /** The glyph a step-process group leads with, per activity — DSH's
- * `PROCESS_ICONS`: 16pt for thinking, 14pt for everything else. */
+ * `PROCESS_ICONS`. */
 const ACTIVITY_ICONS: Record<ProcessActivity | "thinking", ImageAsset> = {
   thinking: dshThinkIcon,
   read: dshBrowseIcon,
@@ -817,15 +843,10 @@ const ACTIVITY_ICONS: Record<ProcessActivity | "thinking", ImageAsset> = {
   commands: dshApiIcon,
   tools: dshSparkleIcon,
 };
-const ACTIVITY_GLYPH_SIZE: Record<ProcessActivity | "thinking", number> = {
-  thinking: 16,
-  read: 14,
-  search: 14,
-  write: 14,
-  edit: 14,
-  commands: 14,
-  tools: 14,
-};
+/** The one size every disclosure row draws its glyph at, inside `GROUP_LEADING_BOX`:
+ * thinking, a tool and the chevron alike, so the ink of one row stands as far from
+ * its text as another's and a stack of rows reads as one column. */
+const DISCLOSURE_GLYPH = 14;
 /** The live title, DSH's `message.stepProcess.*` (English locale). */
 const LIVE_TITLES: Record<ProcessActivity | "thinking", string> = {
   thinking: "Analyzing the request",
@@ -869,18 +890,19 @@ const SHIMMER_MASK =
   " rgba(0,0,0,0) 100%)";
 
 /* DeepSeek Harness's ReasoningRow metrics: a 24pt collapsed line (WORK_LINE_HEIGHT)
- * with a 14pt glyph in a 16pt box, 13pt secondary text, a 2pt dot between title and
- * summary, a 48pt fade at a streaming summary's right edge, a 1.5s highlight sweep,
- * and the opened body indented under the title (leading 16 + gap 6 + row padding 2). */
+ * with a 14pt glyph in a 16pt box (`DISCLOSURE_GLYPH` in `GROUP_LEADING_BOX`), 13pt
+ * secondary text, a 2pt dot between title and summary, a 48pt fade at a streaming
+ * summary's right edge, a 1.5s highlight sweep, and the opened body indented under
+ * the title (leading 16 + gap 6 + row padding 2). */
 const THINK_FONT_SIZE = 13;
 const THINK_SUMMARY_LINE_HEIGHT = 20;
 const THINK_BODY_FONT_SIZE = 13;
 const THINK_BODY_LINE_HEIGHT = 20;
 const THINK_DOT_SIZE = 2;
 const THINK_DOT_MARGIN = 8;
-const THINK_DOT_COLOR = "#6b6b6b";
 const THINK_FADE_WIDTH = 48;
-const THINK_FADE = "linear-gradient(to right, rgba(3,3,3,0), rgb(3,3,3))";
+/** The fade a streaming summary ends in: the canvas, transparent to solid. */
+const thinkFade = () => `linear-gradient(to right, ${withAlpha(t.background, 0)}, ${t.background})`;
 const THINK_BODY_INDENT = 24;
 const THINK_SWEEP_MS = 1500;
 const THINK_SWEEP_MASK =
@@ -903,18 +925,10 @@ const GROUP_HEADER_OPEN_PADDING = 8;
 const PROCESS_FLOW_GAP = 4;
 const TURN_FOLD_HEIGHT = 33;
 const TURN_FOLD_GAP = 16;
-/* The cards' dark aliases: `--dsw-alias-markdown-code-block` and its banner,
- * `--dsw-alias-border-l1`, the label tiers, and the diff tints. */
-const CARD_SURFACE = "rgb(27,27,28)";
-const CARD_BANNER = "rgb(44,44,46)";
-const CARD_BORDER = "rgba(255,255,255,0.06)";
-const CARD_PRIMARY = "rgb(249,250,251)";
-const CARD_SECONDARY = "rgb(207,211,214)";
-const CARD_CAPTION = "rgb(129,133,140)";
-const SUCCESS = "rgb(34,197,94)";
-const ERROR = "rgb(242,90,90)";
-const DIFF_ADDED_BG = "rgba(34,197,94,0.12)";
-const DIFF_REMOVED_BG = "rgba(242,90,90,0.12)";
+/* The cards read the palette: `--dsw-alias-markdown-code-block` and its banner
+ * are the code surfaces, its label tiers the foreground and muted foreground, and
+ * its diff tints the diff surfaces. */
+
 const CARD_INDENT = 4;
 const CARD_FONT_SIZE = 11;
 const CARD_LINE_HEIGHT = 19;
@@ -1104,6 +1118,8 @@ function openThread(id: string, environmentId?: EnvironmentId) {
   const environment = projectedShell(id)?.environmentId ?? environmentId ?? null;
   if (environment !== null) draftEnvironment.set(environment);
   setActiveThread(id);
+  // The person is looking at the thread, so its banner has nothing left to say.
+  if (environment !== null) dismissThreadNotification(environment, id);
   cancelTitleMenu();
   renaming.set(null);
   connectionError.set("");
@@ -1621,6 +1637,43 @@ function reportFailure(method: string, error: unknown): void {
   connectionError.set(`${method} could not be carried out: ${detail}`);
 }
 
+/** Takes the images a paste or the picker brought. Files that are not images are
+ * left to the input, so a paste of text and a picture still puts its text in. */
+function admitDraftImages(files: readonly File[]) {
+  if (files.length === 0) return;
+  const intake = addPastedImages(draftImages(), files, () => `image-${++nextDraftImageId}`);
+  draftImages.set(intake.images);
+  draftImageError.set(intake.error);
+}
+
+/** Opens the system's image picker: the paperclip's own way in, beside a paste. */
+function pickDraftImages() {
+  void Picker.pickImages({ multiple: true, limit: MAX_DRAFT_IMAGES })
+    .then((picked) => admitDraftImages(picked.map((entry) => entry.file)))
+    .catch((error: unknown) => {
+      draftImageError.set(error instanceof Error ? error.message : String(error));
+    });
+}
+
+/** Removes one image from the draft, giving back the preview it held. */
+function removeDraftImage(id: string) {
+  const image = draftImages().find((entry) => entry.id === id);
+  if (image === undefined) return;
+  releaseImages([image]);
+  draftImages.set(draftImages().filter((entry) => entry !== image));
+  draftImageError.set(null);
+}
+
+/** Lets the draft go of the images it is done with: they were sent, or the draft
+ * they were in was replaced. One pasted since the send stays. */
+function dropDraftImages(dropped: readonly ComposerImage[]) {
+  if (dropped.length === 0) return;
+  const ids = new Set(dropped.map((image) => image.id));
+  releaseImages(dropped);
+  draftImages.set(draftImages().filter((image) => !ids.has(image.id)));
+  draftImageError.set(null);
+}
+
 /** Sends the draft, choosing how as T3 Code's composer does: a new turn while
  * idle, steering into the running one, or a queue for after it (⌘/Ctrl held). */
 function dispatchPrompt(alternateModifier = false, text = draft()) {
@@ -1646,23 +1699,40 @@ function dispatchPrompt(alternateModifier = false, text = draft()) {
     return;
   }
 
-  const mode = resolveDispatchMode({ running: busy(), alternateModifier });
-  if (mode === "send") {
-    sendMessage(prompt);
-    return;
-  }
+  void dispatchPromptWithImages(prompt, alternateModifier);
+}
 
+/** Reads the draft's images and sends them with its text.
+ *
+ * The read is the only part that waits: the bytes go out base64, beside the text,
+ * in the one command that carries both, so a prompt is never sent in halves. */
+async function dispatchPromptWithImages(prompt: string, alternateModifier: boolean) {
+  /* The mode is decided at the keystroke, not after the read: a run that ends
+   * while four megabytes are being read must not turn a steer into a new turn. */
+  const mode = resolveDispatchMode({ running: busy(), alternateModifier });
   const id = activeThreadId();
-  if (id === null) {
+  const images = draftImages();
+  const attached = await promptImages(images).catch((error: unknown) => {
+    connectionError.set(
+      `The pasted images could not be read: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return null;
+  });
+  if (attached === null) return;
+  /* The bytes are in hand, so the draft lets go of them: the previews have nothing
+   * left to show, and a prompt sent twice is not one prompt. */
+  dropDraftImages(images);
+
+  if (mode === "send" || id === null) {
     /* Steering needs a turn to steer into. With no thread on screen there is no
      * run, so this is a new one. */
-    sendMessage(prompt);
+    sendMessage(prompt, attached);
     return;
   }
   const daemon = commandsForThread(id);
   if (daemon === null) return;
   const method = mode === "steer" ? "pi.steer" : "pi.followUp";
-  const call = mode === "steer" ? daemon.steer(id, prompt) : daemon.followUp(id, prompt);
+  const call = mode === "steer" ? daemon.steer(id, prompt, attached) : daemon.followUp(id, prompt, attached);
   void call
     .then(() => {
       draft.set("");
@@ -1677,11 +1747,11 @@ function dispatchPrompt(alternateModifier = false, text = draft()) {
  * worktree's process is up, and the prompt is sent after it through the same path
  * as every other prompt, so a session with no turn behind it is first put on the
  * model and level the user remembers. */
-function sendMessage(prompt: string, existingId?: string) {
+function sendMessage(prompt: string, images: readonly PromptImage[] = [], existingId?: string) {
   /* Every prompt belongs to a thread; sending into a settled one brings it back. */
   let id = existingId ?? activeThreadId();
   if (id === null || projectedShell(id) === null) {
-    void createAndSend(prompt);
+    void createAndSend(prompt, images);
     return;
   }
   const daemon = commandsForThread(id);
@@ -1704,13 +1774,13 @@ function sendMessage(prompt: string, existingId?: string) {
       })
       .then(() => {
         draftEnvMode.set("local");
-        void sendTo(daemon, id, prompt);
+        void sendTo(daemon, id, prompt, images);
       })
       .catch((error: unknown) => reportFailure("workspace.createWorktree", error));
     return;
   }
 
-  void sendTo(daemon, id, prompt);
+  void sendTo(daemon, id, prompt, images);
 }
 
 /** Whether the user dismissed the `/` list for the draft they are typing. It comes
@@ -1928,7 +1998,7 @@ function killBackgroundJob(jobId: string): void {
  * A thread aimed at a new checkout is created without a workspace: the checkout is
  * what starts its process, and a runtime opened in the project's checkout first
  * would be stopped and restarted a moment later. */
-async function createAndSend(prompt: string): Promise<void> {
+async function createAndSend(prompt: string, images: readonly PromptImage[]): Promise<void> {
   const environment = draftEnvironment();
   const daemon = commandsForEnvironment(environment);
   if (daemon === null) return;
@@ -1964,7 +2034,7 @@ async function createAndSend(prompt: string): Promise<void> {
       });
       draftEnvMode.set("local");
     }
-    await sendTo(daemon, id, prompt);
+    await sendTo(daemon, id, prompt, images);
   } catch (error: unknown) {
     reportFailure("threads.create", error);
   }
@@ -2024,7 +2094,12 @@ async function applyPreferredSession(
  * and the row are called the same thing before the turn starts. The transcript row
  * for the prompt is the daemon's — it records what it sent and answers Pi's echo
  * with the intent it went out with — so nothing here writes one. */
-async function sendTo(daemon: DaemonCommands, threadId: string, prompt: string): Promise<void> {
+async function sendTo(
+  daemon: DaemonCommands,
+  threadId: string,
+  prompt: string,
+  images: readonly PromptImage[],
+): Promise<void> {
   if (projectedShell(threadId)?.title === "New thread") {
     await daemon.renameThread(threadId, shorten(prompt));
   }
@@ -2038,7 +2113,7 @@ async function sendTo(daemon: DaemonCommands, threadId: string, prompt: string):
   if (projectedMessages(threadId).length === 0 && projectedStreaming(threadId) === null) {
     await applyPreferredSession(daemon, threadId);
   }
-  const answer = await daemon.send(threadId, prompt);
+  const answer = await daemon.send(threadId, prompt, images);
   if (activeThreadId() === threadId && commandsForThread(threadId) === daemon) transcriptList?.scrollToEnd({ animated: false });
   /* Pi says when it consumed the prompt itself instead of starting a turn — a
    * slash command, for instance. That is the run's whole life, and the row follows. */
@@ -2110,6 +2185,8 @@ function stopRun() {
   const id = activeThreadId();
   const daemon = commandsForThread(id);
   if (id === null || daemon === null) return;
+  // The person asked for this, so the completion it produces is not announced.
+  quietThreadNotification(id);
   void daemon
     .clearQueue(id)
     .then((answer) => {
@@ -2164,6 +2241,9 @@ function beginQueueEdit(row: QueuedPrompt) {
   const removed = editQueued(queue(), row);
   if (!rewriteQueue(removed.rewrite, () => {
     editingQueueRow.set(row);
+    /* Pi's queue holds text, so the images a draft was holding are not the edited
+     * row's: the composer starts this edit with the row alone. */
+    dropDraftImages(draftImages());
     draft.set(removed.text);
     historyIndex.set(null);
   })) {
@@ -2179,6 +2259,7 @@ function cancelQueueEdit() {
   if (!rewriteQueue(requeueAfterEdit(queue(), row, text === "" ? row.text : text))) return;
   editingQueueRow.set(null);
   draft.set("");
+  dropDraftImages(draftImages());
 }
 
 /** T3 Code's "Send now": pull the row out of the queue and deliver it into the
@@ -2201,7 +2282,9 @@ function sendQueuedNow(row: QueuedPrompt) {
     return;
   }
   const promoted = promoteQueued(queue(), row);
-  rewriteQueue(promoted.rewrite, () => sendMessage(promoted.text, id));
+  /* A queued prompt is text: Pi's queue holds what it will say, and the images it
+   * came with went with the turn that queued it. */
+  rewriteQueue(promoted.rewrite, () => sendMessage(promoted.text, [], id));
 }
 
 /** The text typed into Pi's `input` / `editor` question, and the question it was
@@ -2279,6 +2362,13 @@ function startEnvironments(): void {
   stateDirectory.set(paths.stateDir ?? "");
   setEnvironmentHooks({
     onSnapshot: (environmentId) => {
+      /* A notification pressed before this window connected names the thread to
+       * show; once its daemon has answered, the row is there to open. */
+      const requested = requestedThread();
+      if (requested !== null && requested.environmentId === environmentId) {
+        requestedThread.set(null);
+        if (projectedShell(requested.threadId) !== null) openThread(requested.threadId, environmentId);
+      }
       /* The first row of any environment decides which thread a window with none
        * open shows: the top of the list, the thread most recently worth reading. */
       if (activeThreadId() === null) {
@@ -2312,7 +2402,21 @@ function startEnvironments(): void {
       }
     },
   });
+  startThreadNotifications(openNotifiedThread);
   void startAllEnvironments();
+}
+
+/** A press on a thread's banner: show that thread.
+ *
+ * A notification outlives the window that showed it, so its press can arrive
+ * before any daemon has answered. The request waits in `requestedThread` and the
+ * first snapshot of that environment opens it instead. */
+function openNotifiedThread(environmentId: EnvironmentId, threadId: string): void {
+  if (commandsForEnvironment(environmentId) === null) {
+    requestedThread.set({ environmentId, threadId });
+    return;
+  }
+  openThread(threadId, environmentId);
 }
 
 /** Tries the environment on screen again. Its rows and its socket are its own, so
@@ -2494,7 +2598,7 @@ function App() {
   keymap.bind("mod+shift+a", openPermissionSelector, { when: "always" });
 
   return (
-    <View class="flex-1 flex-row bg-[#030303] text-[#ededed]" style={{ backgroundColor: "#030303" }}>
+    <View class="flex-1 flex-row bg-background text-foreground" style={{ backgroundColor: t.background }}>
       {/* The sidebar and the chat lane, with the drag between them. nsh's
        * `ResizablePanelGroup` is T3 Code's resizable sidebar: a band over the
        * boundary, invisible until the pointer is on it, and the drag itself run in
@@ -2502,7 +2606,7 @@ function App() {
        * the width the drag ended at comes back, to be kept and persisted. */}
       <ResizablePanelGroup
         axis="horizontal"
-        handleClass="w-[2px] bg-transparent group-hover:bg-[#343438] group-active:bg-[#5c5c62]"
+        handleClass="w-[2px] bg-transparent group-hover:bg-border group-active:bg-muted-foreground"
         handleAccessibilityLabel="Resize sidebar"
       >
         <ResizablePanel
@@ -2518,7 +2622,7 @@ function App() {
         >
           <Sidebar />
         </ResizablePanel>
-        <ResizablePanel class="flex-col" style={{ backgroundColor: "#030303" }}>
+        <ResizablePanel class="flex-col" style={{ backgroundColor: t.background }}>
         <TopBar />
         <View
           class="flex-1 min-h-0"
@@ -2531,11 +2635,11 @@ function App() {
               style={{ flex: 1, minHeight: 0, paddingHorizontal: LANE_MIN_INSET, alignItems: "center", justifyContent: "center" }}
             >
               <View class="w-full items-center" style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH, alignItems: "center" }}>
-                <Text style={{ color: "#f4f4f4", fontSize: 30, fontWeight: "400", letterSpacing: -0.75, textAlign: "center", lineHeight: 36 }}>
+                <Text style={{ color: t.foreground, fontSize: 30, fontWeight: "400", letterSpacing: -0.75, textAlign: "center", lineHeight: 36 }}>
                   {`What should we build in ${currentShell() ? projectTitle(currentShell()!.project) : projectLabel()}?`}
                 </Text>
                 <View style={{ paddingTop: 8, paddingBottom: 20 }}>
-                  <Text style={{ color: "#a1a1a1", fontSize: 14 }}>or start without a project</Text>
+                  <Text style={{ color: t.mutedForeground, fontSize: 14 }}>or start without a project</Text>
                 </View>
                 <Composer />
               </View>
@@ -2554,7 +2658,7 @@ function App() {
                * edge; the lane is centred by the content's insets. */}
               <If when={activeThreadId() !== null && projectedMessagePaging(activeThreadId()!).cursor !== null}>
                 <View testID="load-older-messages" accessibilityLabel="Load older messages" onPress={() => { void loadOlderMessages(); }} style={{ paddingVertical: 10, alignItems: "center" }}>
-                  <Text style={{ color: "#a1a1aa", fontSize: 13 }}>{loadingMessages() ? "Loading earlier messages…" : "Load older messages"}</Text>
+                  <Text style={{ color: t.mutedForeground, fontSize: 13 }}>{loadingMessages() ? "Loading earlier messages…" : "Load older messages"}</Text>
                 </View>
               </If>
               <List
@@ -2602,18 +2706,18 @@ function App() {
           </If>
         </View>
         <If when={startupFailure() !== null}>
-          <View testID="startup-failure" style={{ marginHorizontal: 24, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: "#5a3434", backgroundColor: "#241414", padding: 16, gap: 8 }}>
-            <Text style={{ color: "#f0b0a8", fontSize: 14, fontWeight: "500" }}>{startupFailure()?.title ?? ""}</Text>
-            <Text style={{ color: "#f0b0a8", fontSize: 13 }}>{startupFailure()?.message ?? ""}</Text>
+          <View testID="startup-failure" style={{ marginHorizontal: 24, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: withAlpha(t.error, 0.5), backgroundColor: t.errorSurface, padding: 16, gap: 8 }}>
+            <Text style={{ color: t.errorForeground, fontSize: 14, fontWeight: "500" }}>{startupFailure()?.title ?? ""}</Text>
+            <Text style={{ color: t.errorForeground, fontSize: 13 }}>{startupFailure()?.message ?? ""}</Text>
             <View style={{ flexDirection: "row", gap: 16 }}>
-              <View testID="startup-retry" onPress={retryStartup}><Text style={{ color: "#f4f4f4", fontSize: 13 }}>Retry connection</Text></View>
-              <View testID="startup-copy-details" onPress={copyStartupDetails}><Text style={{ color: "#f4f4f4", fontSize: 13 }}>Copy details</Text></View>
+              <View testID="startup-retry" onPress={retryStartup}><Text style={{ color: t.foreground, fontSize: 13 }}>Retry connection</Text></View>
+              <View testID="startup-copy-details" onPress={copyStartupDetails}><Text style={{ color: t.foreground, fontSize: 13 }}>Copy details</Text></View>
             </View>
           </View>
         </If>
         <If when={startupFailure() === null && connectionError().length > 0}>
-          <View class="mx-6 mb-3 rounded-xl border border-[#5a3434] bg-[#241414] px-4 py-3" style={{ marginLeft: 24, marginRight: 24, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: "#5a3434", backgroundColor: "#241414", paddingHorizontal: 16, paddingVertical: 12 }}>
-            <Text style={{ color: "#f0b0a8", fontSize: 13 }}>{connectionError()}</Text>
+          <View class="mx-6 mb-3 rounded-xl border border-error bg-error-surface px-4 py-3" style={{ marginLeft: 24, marginRight: 24, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: withAlpha(t.error, 0.5), backgroundColor: t.errorSurface, paddingHorizontal: 16, paddingVertical: 12 }}>
+            <Text style={{ color: t.errorForeground, fontSize: 13 }}>{connectionError()}</Text>
           </View>
         </If>
         </ResizablePanel>
@@ -2739,7 +2843,7 @@ function SidebarBrand() {
       <IconButton src={sidebarIcon} label="Hide sidebar" onPress={toggleSidebar} />
       <View class="flex-row items-center gap-2" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Image src={nexoIcon} style={{ width: 22, height: 22 }} />
-        <Text style={{ color: "#eeeeef", fontSize: 16, fontWeight: "600" }}>Nexo</Text>
+        <Text style={{ color: t.foreground, fontSize: 16, fontWeight: "600" }}>Nexo</Text>
       </View>
       <IconButton src={arrowLeftIcon} label="Back" onPress={() => {}} />
       <IconButton src={arrowRightIcon} label="Forward" onPress={() => {}} />
@@ -2776,36 +2880,36 @@ function Sidebar() {
 
   return (
     <View
-      class="shrink-0 flex-col border-r border-[#1c1c1e] bg-black"
-      style={{ flexGrow: 1, flexShrink: 0, borderRightWidth: 1, borderRightColor: "#1c1c1e", backgroundColor: "#050505" }}
+      class="shrink-0 flex-col border-r border-sidebar-border bg-sidebar"
+      style={{ flexGrow: 1, flexShrink: 0, borderRightWidth: 1, borderRightColor: t.sidebarBorder, backgroundColor: t.sidebar }}
       onLayout={(event) => sidebarHeight.set(Math.round(event.bounds.size.height))}
     >
       <View desktop={{ windowDrag: true }} style={{ height: barHeight(), justifyContent: "center" }}>
         <SidebarBrand />
       </View>
       <View class="flex-row items-center gap-2 px-5 pb-4" style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 20, paddingBottom: 16 }}>
-        <Image src={searchIcon} style={{ width: 16, height: 16, tintColor: "#8b8b91", flexShrink: 0 }} />
+        <Image src={searchIcon} style={{ width: 16, height: 16, tintColor: t.iconMuted, flexShrink: 0 }} />
         <Input
           testID="thread-search"
           value={search()}
           onChange={(event) => search.set(event.value)}
           placeholder="Search"
-          style={{ flex: 1, height: 34, color: "#c4c4c8", fontSize: 15, backgroundColor: "transparent", padding: 0, borderWidth: 0 }}
+          style={{ flex: 1, height: 34, color: t.foreground, fontSize: 15, backgroundColor: "transparent", padding: 0, borderWidth: 0 }}
         />
         <If when={search().length > 0}>
           <IconButton src={xIcon} label="Clear search" testID="sidebar-clear-search" onPress={() => search.set("")} />
         </If>
-        <IconButton src={filterIcon} label="Filter" testID="sidebar-filter" ref={(node) => { projectFilterControl = node; }} tint={projectScope().length > 0 ? "#8caff5" : undefined} onPress={() => sidebarPanel() === "filter" ? closeSidebarPanel() : openSidebarPanel("filter")} />
+        <IconButton src={filterIcon} label="Filter" testID="sidebar-filter" ref={(node) => { projectFilterControl = node; }} tint={projectScope().length > 0 ? t.updateForeground : undefined} onPress={() => sidebarPanel() === "filter" ? closeSidebarPanel() : openSidebarPanel("filter")} />
         <IconButton src={folderPlusIcon} label="Add project" testID="sidebar-add-project" disabled={connection() !== "ready" || projectActionBusy()} onPress={() => sidebarPanel() === "add" ? closeSidebarPanel() : openSidebarPanel("add")} />
         <IconButton src={composeIcon} label="New thread" testID="sidebar-new-thread" disabled={!environmentSessions().some((session) => session.status === "live") || projectActionBusy()} onPress={(event) => newThreadFromSidebar(event.modifiers.shift)} />
       </View>
       <If when={projectScope().length > 0}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 22, paddingBottom: 8 }}>
-          <Text testID="sidebar-project-scope" style={{ flex: 1, color: "#a4bbec", fontSize: 12, numberOfLines: 1 }}>
+          <Text testID="sidebar-project-scope" style={{ flex: 1, color: t.updateForeground, fontSize: 12, numberOfLines: 1 }}>
             {selectedGroups().map((group) => group.label).join(", ")}
           </Text>
           <View testID="sidebar-clear-scope" accessibilityLabel="Show all projects" onPress={() => projectScope.set([])} style={{ padding: 4 }}>
-            <Text style={{ color: "#99999f", fontSize: 13 }}>×</Text>
+            <Text style={{ color: t.mutedForeground, fontSize: 13 }}>×</Text>
           </View>
         </View>
       </If>
@@ -2827,11 +2931,11 @@ function Sidebar() {
           </If>
           <If when={environmentSessions().some((session) => projectedThreadPaging(session.id).cursor !== null)}>
             <View testID="load-more-threads" accessibilityLabel="Load more threads" onPress={() => { void loadMoreThreads(); }} style={{ paddingVertical: 12, paddingHorizontal: 10 }}>
-              <Text style={{ color: "#a1a1aa", fontSize: 13 }}>{loadingThreads() ? "Loading threads…" : "Load more threads"}</Text>
+              <Text style={{ color: t.mutedForeground, fontSize: 13 }}>{loadingThreads() ? "Loading threads…" : "Load more threads"}</Text>
             </View>
           </If>
           <If when={connection() === "ready" && view().total === 0}>
-            <Text style={{ color: "#6c6c72", fontSize: 13, paddingHorizontal: 10, paddingTop: 14, lineHeight: 20 }}>
+            <Text style={{ color: t.mutedForeground, fontSize: 13, paddingHorizontal: 10, paddingTop: 14, lineHeight: 20 }}>
               {projectedThreadIds().length === 0 ? "No threads yet. Create a thread or send a prompt." : "No threads match the current filters."}
             </Text>
           </If>
@@ -2868,7 +2972,7 @@ function Sidebar() {
                 {(shell) => <ThreadRow shell={shell} />}
               </Each>
               <If when={settledShelfOpen() && settled().olderCount > 0}>
-                <Text style={{ color: "#6c6c72", fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
+                <Text style={{ color: t.mutedForeground, fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
                   {`${settled().olderCount} older settled threads`}
                 </Text>
               </If>
@@ -2888,7 +2992,7 @@ function Sidebar() {
                 {(shell) => <ThreadRow shell={shell} />}
               </Each>
               <If when={archivedShelfOpen() && archived().olderCount > 0}>
-                <Text style={{ color: "#6c6c72", fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
+                <Text style={{ color: t.mutedForeground, fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
                   {`${archived().olderCount} older archived threads`}
                 </Text>
               </If>
@@ -2906,7 +3010,7 @@ function Sidebar() {
             paddingTop: 10,
             paddingBottom: 4,
             borderTopWidth: 1,
-            borderTopColor: "#1a1a1c",
+            borderTopColor: t.sidebarBorder,
           }}
         >
           <View class="flex-row items-center gap-2" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -2969,12 +3073,12 @@ function TopBar() {
         >
           <Image src={nexoIcon} style={{ width: 14, height: 14, flexShrink: 0 }} />
           <Text
-            style={{ color: "#a3a3a3", fontSize: 14, fontWeight: "500", maxWidth: 160, numberOfLines: 1 }}
+            style={{ color: t.mutedForeground, fontSize: 14, fontWeight: "500", maxWidth: 160, numberOfLines: 1 }}
           >
             {(currentShell() ? projectTitle(currentShell()!.project) : projectLabel())}
           </Text>
         </View>
-        <Text style={{ color: "#a3a3a3", fontSize: 14, flexShrink: 0 }}>/</Text>
+        <Text style={{ color: t.mutedForeground, fontSize: 14, flexShrink: 0 }}>/</Text>
         <View
           testID="thread-title"
           tooltip={currentShell()?.title ?? "New thread"}
@@ -2997,7 +3101,7 @@ function TopBar() {
         >
           <If when={editing() === null}>
             <Text
-              style={{ color: "#ededed", fontSize: 14, fontWeight: "500", flexShrink: 1, numberOfLines: 1 }}
+              style={{ color: t.foreground, fontSize: 14, fontWeight: "500", flexShrink: 1, numberOfLines: 1 }}
             >
               {currentShell()?.title ?? "New thread"}
             </Text>
@@ -3019,11 +3123,11 @@ function TopBar() {
                 minWidth: 0,
                 height: 24,
                 padding: 2,
-                color: "#ededed",
+                color: t.foreground,
                 fontSize: 14,
                 backgroundColor: "transparent",
                 borderWidth: 1,
-                borderColor: "rgba(52,107,241,0.5)",
+                borderColor: withAlpha(t.primary, 0.5),
                 borderRadius: 4,
               }}
             />
@@ -3040,7 +3144,7 @@ function TopBar() {
             >
               <Image
                 src={chevronDownIcon}
-                style={{ width: 14, height: 14, flexShrink: 0, tintColor: "#a3a3a3" }}
+                style={{ width: 14, height: 14, flexShrink: 0, tintColor: t.mutedForeground }}
               />
             </View>
           </If>
@@ -3155,12 +3259,12 @@ function ThreadDetailsCard() {
         flexDirection: "column",
         borderRadius: 16,
         borderWidth: 1,
-        borderColor: "rgba(255,255,255,0.10)",
-        backgroundColor: "rgba(12,12,12,0.82)",
+        borderColor: t.border,
+        backgroundColor: t.glass,
         backdropFilter: "blur(16px) saturate(1.08)",
         boxShadow: [
-          { x: 0, y: 14, blur: 32, spread: -18, color: "rgba(0,0,0,0.75)" },
-          { x: 0, y: 1, blur: 0, color: "rgba(255,255,255,0.05)", inset: true },
+          { x: 0, y: 14, blur: 32, spread: -18, color: t.shadow },
+          { x: 0, y: 1, blur: 0, color: t.glint, inset: true },
         ],
       }}
     >
@@ -3170,7 +3274,7 @@ function ThreadDetailsCard() {
          * same way, to decide how much of it the room leaves room for. */}
         <View onLayout={(event) => detailsContent.set(event.bounds.size.height)}>
           <If when={shell() === null}>
-            <Text style={{ color: "#6c6c72", fontSize: 13, lineHeight: 20, paddingHorizontal: 14, paddingTop: 12 }}>
+            <Text style={{ color: t.mutedForeground, fontSize: 13, lineHeight: 20, paddingHorizontal: 14, paddingTop: 12 }}>
               No thread open.
             </Text>
           </If>
@@ -3235,7 +3339,7 @@ function DetailsGroup(props: { separated: boolean; children?: JSX.Element }) {
         paddingTop: 8,
         paddingBottom: 10,
         borderTopWidth: props.separated ? 1 : 0,
-        borderTopColor: "rgba(255,255,255,0.07)",
+        borderTopColor: t.border,
       }}
     >
       {props.children}
@@ -3276,12 +3380,12 @@ function DetailsRow(props: {
           width: size,
           height: size,
           flexShrink: 0,
-          ...(props.tint === null ? {} : { tintColor: props.tint ?? "#8f8f95" }),
+          ...(props.tint === null ? {} : { tintColor: props.tint ?? t.iconMuted }),
         }}
       />
       <Text
         style={{
-          color: "rgba(237,237,237,0.82)",
+          color: withAlpha(t.foreground, 0.82),
           fontSize: 13,
           fontWeight: "500",
           flexShrink: 1,
@@ -3291,7 +3395,7 @@ function DetailsRow(props: {
         {props.label}
       </Text>
       <If when={props.trailing !== undefined}>
-        <Text style={{ color: "#8f8f95", fontSize: 12, fontWeight: "500", flexShrink: 0 }}>
+        <Text style={{ color: t.mutedForeground, fontSize: 12, fontWeight: "500", flexShrink: 0 }}>
           {props.trailing}
         </Text>
       </If>
@@ -3319,7 +3423,7 @@ function HeaderToggle(props: {
       accessibilityState={{ pressed: props.pressed === true, disabled: off }}
       disabled={off}
       tooltip={off ? (props.unavailable ?? `${props.label} is unavailable`) : props.label}
-      hoverStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
+      hoverStyle={{ backgroundColor: t.accent }}
       style={{
         width: 28,
         height: 28,
@@ -3327,10 +3431,10 @@ function HeaderToggle(props: {
         alignItems: "center",
         justifyContent: "center",
         borderRadius: 8,
-        backgroundColor: props.pressed === true ? "rgba(255,255,255,0.04)" : "transparent",
+        backgroundColor: props.pressed === true ? t.accent : "transparent",
       }}
     >
-      <Image src={props.src} style={{ width: 16, height: 16, tintColor: off ? "#6f6f75" : "#c6c6ca" }} />
+      <Image src={props.src} style={{ width: 16, height: 16, tintColor: off ? t.secondaryLabel : t.foreground }} />
     </View>
   );
 }
@@ -3378,7 +3482,7 @@ function UserTurn(props: { row: () => TimelineRow }) {
            * lane's 80% outright, where measure and drawing agree. */
           ...(promptHasList(row().text) ? { width: TURN_MAX_WIDTH } : {}),
           padding: BUBBLE_PADDING,
-          backgroundColor: MESSAGE_SURFACE,
+          backgroundColor: t.messageSurface,
           borderRadius: BUBBLE_RADIUS,
           /* The corner where two of our turns meet takes the joint's 6pt, so the
            * pair reads as one stack of bubbles. */
@@ -3440,8 +3544,8 @@ function SteerMarker() {
       tooltip="Steered the active turn"
       style={{ flexDirection: "row", alignItems: "center", gap: 4, marginRight: 4 }}
     >
-      <Image src={redo2Icon} style={{ width: 12, height: 12, tintColor: "#a3a3a3" }} />
-      <Text style={{ color: "#a3a3a3", fontSize: 12 }}>Steer</Text>
+      <Image src={redo2Icon} style={{ width: 12, height: 12, tintColor: t.mutedForeground }} />
+      <Text style={{ color: t.mutedForeground, fontSize: 12 }}>Steer</Text>
     </View>
   );
 }
@@ -3450,11 +3554,28 @@ function SteerMarker() {
  * reply but read with `lineBreaks` and with HTML shown as text, at 14pt on
  * 22.75pt leading — the colour T3 Code's markdown settles to on the message
  * surface. A prompt over 600 characters or 8 lines folds to `max-h-44`, its last
- * 28pt fading out behind a mask. */
+ * 28pt fading out behind a mask. The images the prompt carried sit above its
+ * text, in the order they were sent. */
 function PromptBody(props: { row: () => TimelineRow }) {
   const folded = () => props.row().collapsible && !expandedPrompts().includes(props.row().id);
+  const images = () => props.row().images ?? [];
   return (
     <View style={{ position: "relative" }}>
+      <If when={images().length > 0}>
+        <View
+          testID="turn-images"
+          style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingBottom: 8 }}
+        >
+          <Each of={images()} key="index">
+            {(src) => (
+              <Image
+                src={src()}
+                style={{ width: TRANSCRIPT_IMAGE_SIZE, height: TRANSCRIPT_IMAGE_SIZE, borderRadius: 8, backgroundColor: t.muted }}
+              />
+            )}
+          </Each>
+        </View>
+      </If>
       <MarkdownBody text={folded() ? foldedPrompt(props.row().text) : props.row().text} breaks={true} html={false} />
       <If when={folded()}>
         <View
@@ -3464,7 +3585,7 @@ function PromptBody(props: { row: () => TimelineRow }) {
             right: 0,
             bottom: 0,
             height: COLLAPSED_FADE_HEIGHT,
-            backgroundImage: COLLAPSED_FADE_OVERLAY,
+            backgroundImage: collapsedFade(),
           }}
         />
       </If>
@@ -3481,7 +3602,7 @@ function PromptFoldToggle(props: { row: () => TimelineRow }) {
       testID={`turn-fold-${props.row().id}`}
       onPress={() => togglePromptFold(props.row().id)}
       accessibilityLabel={open() ? "Show less" : "Show full message"}
-      hoverStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
+      hoverStyle={{ backgroundColor: t.accent }}
       style={{
         height: 24,
         marginLeft: -4,
@@ -3491,7 +3612,7 @@ function PromptFoldToggle(props: { row: () => TimelineRow }) {
         justifyContent: "center",
       }}
     >
-      <Text style={{ color: "#a3a3a3", fontSize: 12 }}>{open() ? "Show less" : "Show full message"}</Text>
+      <Text style={{ color: t.mutedForeground, fontSize: 12 }}>{open() ? "Show less" : "Show full message"}</Text>
     </View>
   );
 }
@@ -3506,7 +3627,7 @@ function TurnActions(props: { row: () => TimelineRow }) {
         <Text
           testID={`turn-time-${props.row().id}`}
           tooltip={formatPromptTimestampTooltip(at())}
-          style={{ color: "#a3a3a3", fontSize: 12, fontVariant: ["tabular-nums"] }}
+          style={{ color: t.mutedForeground, fontSize: 12, fontVariant: ["tabular-nums"] }}
         >
           {formatPromptTime(at(), transcriptDay())}
         </Text>
@@ -3528,7 +3649,7 @@ function CopyPromptButton(props: { row: () => TimelineRow }) {
       onPress={() => copyPrompt(props.row().id, props.row().text)}
       accessibilityLabel="Copy message"
       tooltip={copied() ? "Copied" : "Copy message"}
-      hoverStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
+      hoverStyle={{ backgroundColor: t.accent }}
       style={{
         width: 24,
         height: 24,
@@ -3540,7 +3661,7 @@ function CopyPromptButton(props: { row: () => TimelineRow }) {
     >
       <Image
         src={copied() ? checkIcon : copyIcon}
-        style={{ width: 12, height: 12, tintColor: copied() ? "#c6c6ca" : "#a3a3a3" }}
+        style={{ width: 12, height: 12, tintColor: copied() ? t.foreground : t.mutedForeground }}
       />
     </View>
   );
@@ -3585,7 +3706,7 @@ function WorkingRow() {
         style={{
           width: "100%",
           borderBottomWidth: 1,
-          borderBottomColor: WORKING_BORDER,
+          borderBottomColor: t.border,
           paddingTop: WORKING_PADDING_TOP,
           paddingBottom: WORKING_PADDING_BOTTOM,
         }}
@@ -3627,7 +3748,7 @@ function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
   });
   const preview = computed(() => !open() && summary() !== "");
   const hover = signal(false);
-  const label = computed(() => (hover() ? DSH_SECONDARY : DSH_TERTIARY));
+  const label = computed(() => (hover() ? t.foreground : t.mutedForeground));
 
   /* One collapsed line. The bright copy the sweep carries gets the same shape,
    * so its glyphs land exactly over the muted ones. */
@@ -3683,7 +3804,7 @@ function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
                 top: 0,
                 bottom: 0,
                 width: THINK_FADE_WIDTH,
-                backgroundImage: THINK_FADE,
+                backgroundImage: thinkFade(),
               }}
             />
           </If>
@@ -3719,19 +3840,19 @@ function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
         >
           <DisclosureLeading
             icon={dshThinkIcon}
-            glyph={16}
+            glyph={DISCLOSURE_GLYPH}
             open={open}
             hover={hover}
             color={label()}
           />
           <If when={running()}>
             <ThinkSweep
-              base={() => line(label(), THINK_DOT_COLOR, `think-summary-${row().id}`)}
-              copy={() => line(DSH_SHIMMER, DSH_SHIMMER, undefined)}
+              base={() => line(label(), t.secondaryLabel, `think-summary-${row().id}`)}
+              copy={() => line(t.foreground, t.foreground, undefined)}
             />
           </If>
           <If when={!running()}>
-            <View style={{ flex: 1, minWidth: 0 }}>{line(label(), THINK_DOT_COLOR, `think-summary-${row().id}`)}</View>
+            <View style={{ flex: 1, minWidth: 0 }}>{line(label(), t.secondaryLabel, `think-summary-${row().id}`)}</View>
           </If>
         </View>
         {/* DSH's expanded body: the whole thought in the secondary tier,
@@ -3740,7 +3861,7 @@ function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
           <View style={{ paddingLeft: THINK_BODY_INDENT, paddingTop: 4, paddingBottom: 4, minWidth: 0 }}>
             <Text
               testID={`think-details-${row().id}`}
-              style={{ color: MESSAGE_FOREGROUND, fontSize: THINK_BODY_FONT_SIZE, lineHeight: THINK_BODY_LINE_HEIGHT }}
+              style={{ color: messageForeground(), fontSize: THINK_BODY_FONT_SIZE, lineHeight: THINK_BODY_LINE_HEIGHT }}
             >
               {text()}
             </Text>
@@ -3860,16 +3981,17 @@ function DisclosureLeading(props: {
  * commands · ls -la") and the counted kinds once it closes ("Ran commands, Read
  * files"), shimmering while it runs. The body is capped and scrolls inside
  * itself, faded at whichever edge content runs past, and rides to its end as
- * calls land while the turn runs. The running group is always open; a closed
- * one opens on click and stays as left. */
+ * calls land while the turn runs. The group starts folded even while it runs, as
+ * DSH's reasoning rows do: the header is the live line, and the rows along with it
+ * wait for a click. */
 function StepProcessGroup(props: { row: () => ProcessRow }) {
   /* The group grows while its turn runs — members land, the title follows — so
    * everything is read from `row()` where it is drawn. */
   const row = () => props.row();
   let bodyRef: ScrollRef | null = null;
-  const open = () => row().running || expandedProcessGroups().includes(row().id);
+  const open = () => expandedProcessGroups().includes(row().id);
   const hover = signal(false);
-  const color = computed(() => (hover() ? DSH_SECONDARY : DSH_TERTIARY));
+  const color = computed(() => (hover() ? t.foreground : t.mutedForeground));
   const activity = computed<ProcessActivity | "thinking">(
     () => (row().running ? row().activity : row().counts[0]?.kind ?? "thinking"),
   );
@@ -3939,9 +4061,8 @@ function StepProcessGroup(props: { row: () => ProcessRow }) {
         testID={`process-group-${row().id}`}
         accessibilityLabel={thinkingOnly() ? "Think" : title()}
         onPress={() => {
-          /* The running group never folds: DSH's `alwaysOpen` — a turn still
-           * under way has nothing to hide. */
-          if (row().running) return;
+          /* The fold list keeps the id across the turn's end: a group opened while
+           * it ran stays open once it closes. */
           toggleOpen(expandedProcessGroups, (ids) => expandedProcessGroups.set(ids), row().id);
         }}
         style={{
@@ -3955,7 +4076,7 @@ function StepProcessGroup(props: { row: () => ProcessRow }) {
       >
         <DisclosureLeading
           icon={ACTIVITY_ICONS[activity()]}
-          glyph={ACTIVITY_GLYPH_SIZE[activity()]}
+          glyph={DISCLOSURE_GLYPH}
           open={open}
           hover={hover}
           color={color()}
@@ -3963,7 +4084,7 @@ function StepProcessGroup(props: { row: () => ProcessRow }) {
         <If when={row().running}>
           <ThinkSweep
             base={() => titleLine(color(), `process-title-${row().id}`)}
-            copy={() => titleLine(DSH_SHIMMER, undefined)}
+            copy={() => titleLine(t.foreground, undefined)}
           />
         </If>
         <If when={!row().running}>{titleLine(color(), `process-title-${row().id}`)}</If>
@@ -4036,7 +4157,7 @@ function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
       ? !collapsedTurnFolds().includes(row().id)
       : expandedTurnFolds().includes(row().id);
   const hover = signal(false);
-  const color = computed(() => (hover() ? DSH_SECONDARY : DSH_TERTIARY));
+  const color = computed(() => (hover() ? t.foreground : t.mutedForeground));
   const completed = () => {
     const duration = row().durationMs;
     return duration === null ? "Completed" : `Completed in ${formatRunDuration(duration)}`;
@@ -4059,7 +4180,7 @@ function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
         alignItems: "center",
         height: TURN_FOLD_HEIGHT,
         borderBottomWidth: 0.5,
-        borderBottomColor: DSH_BORDER_L2,
+        borderBottomColor: t.border,
         marginTop: TURN_FOLD_GAP,
         cursor: "pointer",
       }}
@@ -4117,7 +4238,7 @@ function ToolRowView(props: { call: () => CallRow }) {
   const call = () => props.call();
   const open = () => expandedCalls().includes(call().id);
   const hover = signal(false);
-  const color = computed(() => (hover() ? DSH_SECONDARY : DSH_TERTIARY));
+  const color = computed(() => (hover() ? t.foreground : t.mutedForeground));
   const summary = computed(() => {
     const output = call().output;
     return call().failed && output !== undefined ? firstLine(output) : call().label;
@@ -4151,13 +4272,13 @@ function ToolRowView(props: { call: () => CallRow }) {
             marginLeft: THINK_DOT_MARGIN,
             marginRight: THINK_DOT_MARGIN,
             flexShrink: 0,
-            backgroundColor: CARD_CAPTION,
+            backgroundColor: t.mutedForeground,
           }}
         />
         <Text
           testID={testId}
           style={{
-            color: call().failed ? ERROR : color(),
+            color: call().failed ? t.error : color(),
             fontSize: THINK_FONT_SIZE,
             lineHeight: WORK_LINE_HEIGHT,
             flex: 1,
@@ -4175,7 +4296,7 @@ function ToolRowView(props: { call: () => CallRow }) {
     <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center" }}>
       <Text
         style={{
-          color: DSH_SHIMMER,
+          color: t.foreground,
           fontSize: THINK_FONT_SIZE,
           lineHeight: WORK_LINE_HEIGHT,
           flexShrink: 0,
@@ -4192,12 +4313,12 @@ function ToolRowView(props: { call: () => CallRow }) {
             marginLeft: THINK_DOT_MARGIN,
             marginRight: THINK_DOT_MARGIN,
             flexShrink: 0,
-            backgroundColor: CARD_CAPTION,
+            backgroundColor: t.mutedForeground,
           }}
         />
         <Text
           style={{
-            color: call().failed ? ERROR : DSH_SHIMMER,
+            color: call().failed ? t.error : t.foreground,
             fontSize: THINK_FONT_SIZE,
             lineHeight: WORK_LINE_HEIGHT,
             flex: 1,
@@ -4247,7 +4368,7 @@ function ToolRowView(props: { call: () => CallRow }) {
             <Text
               testID={`tool-diffstat-${call().id}`}
               style={{
-                color: statColor() ?? SUCCESS,
+                color: statColor() ?? t.success,
                 fontFamily: "monospace",
                 fontSize: 11,
                 lineHeight: WORK_LINE_HEIGHT,
@@ -4257,7 +4378,7 @@ function ToolRowView(props: { call: () => CallRow }) {
             </Text>
             <Text
               style={{
-                color: statColor() ?? ERROR,
+                color: statColor() ?? t.error,
                 fontFamily: "monospace",
                 fontSize: 11,
                 lineHeight: WORK_LINE_HEIGHT,
@@ -4300,7 +4421,7 @@ function cardSurface() {
     marginRight: 0,
     marginTop: 4,
     marginBottom: 4,
-    backgroundColor: CARD_SURFACE,
+    backgroundColor: t.codeBackground,
     borderRadius: 16,
     overflow: "hidden" as const,
   };
@@ -4316,7 +4437,7 @@ function TerminalCard(props: { call: () => CallRow }) {
       style={{
         ...cardSurface(),
         borderWidth: 0.5,
-        borderColor: CARD_BORDER,
+        borderColor: t.border,
       }}
     >
       <View
@@ -4329,7 +4450,7 @@ function TerminalCard(props: { call: () => CallRow }) {
           paddingLeft: 30,
           paddingRight: 14,
           borderBottomWidth: 0.5,
-          borderBottomColor: DSH_BORDER_L2,
+          borderBottomColor: t.border,
         }}
       >
         <Text
@@ -4337,7 +4458,7 @@ function TerminalCard(props: { call: () => CallRow }) {
             position: "absolute",
             left: 12,
             top: 9,
-            color: DSH_TERTIARY,
+            color: t.mutedForeground,
             fontFamily: "monospace",
             fontSize: CARD_FONT_SIZE,
             lineHeight: TERMINAL_LINE_HEIGHT,
@@ -4347,7 +4468,7 @@ function TerminalCard(props: { call: () => CallRow }) {
         </Text>
         <Text
           style={{
-            color: CARD_PRIMARY,
+            color: t.foreground,
             fontFamily: "monospace",
             fontSize: CARD_FONT_SIZE,
             lineHeight: TERMINAL_LINE_HEIGHT,
@@ -4360,8 +4481,8 @@ function TerminalCard(props: { call: () => CallRow }) {
         <If when={call().failed}>
           <Text
             style={{
-              color: ERROR,
-              backgroundColor: CARD_BANNER,
+              color: t.error,
+              backgroundColor: t.codeHeader,
               borderRadius: 999,
               paddingHorizontal: 8,
               fontSize: 12,
@@ -4376,7 +4497,7 @@ function TerminalCard(props: { call: () => CallRow }) {
       <Scroll style={{ maxHeight: TERMINAL_OUTPUT_MAX_HEIGHT, padding: 12, paddingLeft: 30 }}>
         <Text
           style={{
-            color: call().output === undefined ? DSH_TERTIARY : CARD_PRIMARY,
+            color: call().output === undefined ? t.mutedForeground : t.foreground,
             fontFamily: "monospace",
             fontSize: CARD_FONT_SIZE,
             lineHeight: TERMINAL_LINE_HEIGHT,
@@ -4415,7 +4536,7 @@ function DiffCard(props: { call: () => CallRow }) {
       <If when={call().path !== undefined}>
         <Text
           style={{
-            color: DSH_TERTIARY,
+            color: t.mutedForeground,
             fontFamily: "monospace",
             fontSize: CARD_FONT_SIZE,
             lineHeight: 18,
@@ -4432,7 +4553,7 @@ function DiffCard(props: { call: () => CallRow }) {
       <Each of={shown().lines}>
         {(line) => {
           const kind = line().kind;
-          const tint = kind === "add" ? SUCCESS : kind === "remove" ? ERROR : undefined;
+          const tint = kind === "add" ? t.success : kind === "remove" ? t.error : undefined;
           return (
             <View
               style={{
@@ -4444,19 +4565,19 @@ function DiffCard(props: { call: () => CallRow }) {
                 borderLeftWidth: tint === undefined ? 0 : 3,
                 borderLeftColor: tint ?? "rgba(0,0,0,0)",
                 backgroundColor:
-                  kind === "add" ? DIFF_ADDED_BG : kind === "remove" ? DIFF_REMOVED_BG : "rgba(0,0,0,0)",
+                  kind === "add" ? t.diffAdditionSurface : kind === "remove" ? t.diffDeletionSurface : "rgba(0,0,0,0)",
               }}
             >
               <Text
                 style={{
                   color:
                     kind === "add"
-                      ? SUCCESS
+                      ? t.success
                       : kind === "remove"
-                        ? ERROR
+                        ? t.error
                         : kind === "gap"
-                          ? DSH_TERTIARY
-                          : CARD_SECONDARY,
+                          ? t.mutedForeground
+                          : t.foreground,
                   fontFamily: "monospace",
                   fontSize: CARD_FONT_SIZE,
                   lineHeight: DIFF_LINE_HEIGHT,
@@ -4473,7 +4594,7 @@ function DiffCard(props: { call: () => CallRow }) {
         <View onPress={() => expanded.set(true)} style={{ paddingVertical: 2, paddingLeft: 22, cursor: "pointer" }}>
           <Text
             style={{
-              color: DSH_TERTIARY,
+              color: t.mutedForeground,
               fontFamily: "monospace",
               fontSize: CARD_FONT_SIZE,
               lineHeight: DIFF_LINE_HEIGHT,
@@ -4517,7 +4638,7 @@ function ReadCard(props: { call: () => CallRow }) {
       <View style={{ flexDirection: "row", gap: 12, paddingVertical: 8, paddingLeft: 22, paddingRight: 18 }}>
         <Text
           style={{
-            color: DSH_TERTIARY,
+            color: t.mutedForeground,
             fontFamily: "monospace",
             fontSize: CARD_FONT_SIZE,
             lineHeight: 18,
@@ -4532,7 +4653,7 @@ function ReadCard(props: { call: () => CallRow }) {
         <If when={shown().hidden > 0}>
           <Text
             style={{
-              color: DSH_TERTIARY,
+              color: t.mutedForeground,
               fontFamily: "monospace",
               fontSize: CARD_FONT_SIZE,
               lineHeight: 18,
@@ -4548,7 +4669,7 @@ function ReadCard(props: { call: () => CallRow }) {
           <View style={{ flexDirection: "row", minHeight: CARD_LINE_HEIGHT, paddingVertical: 0, paddingLeft: 22, paddingRight: 22 }}>
             <Text
               style={{
-                color: DSH_TERTIARY,
+                color: t.mutedForeground,
                 fontFamily: "monospace",
                 fontSize: CARD_FONT_SIZE,
                 lineHeight: CARD_LINE_HEIGHT,
@@ -4564,7 +4685,7 @@ function ReadCard(props: { call: () => CallRow }) {
             </Text>
             <Text
               style={{
-                color: CARD_PRIMARY,
+                color: t.foreground,
                 fontFamily: "monospace",
                 fontSize: CARD_FONT_SIZE,
                 lineHeight: CARD_LINE_HEIGHT,
@@ -4584,7 +4705,7 @@ function ReadCard(props: { call: () => CallRow }) {
         >
           <Text
             style={{
-              color: DSH_TERTIARY,
+              color: t.mutedForeground,
               fontFamily: "monospace",
               fontSize: CARD_FONT_SIZE,
               lineHeight: CARD_LINE_HEIGHT,
@@ -4625,12 +4746,12 @@ function SearchCard(props: { call: () => CallRow }) {
           gap: 12,
           paddingVertical: 9,
           paddingHorizontal: 14,
-          backgroundColor: CARD_BANNER,
+          backgroundColor: t.codeHeader,
         }}
       >
         <Text
           style={{
-            color: CARD_SECONDARY,
+            color: t.foreground,
             fontSize: THINK_FONT_SIZE,
             lineHeight: THINK_SUMMARY_LINE_HEIGHT,
             flex: 1,
@@ -4646,7 +4767,7 @@ function SearchCard(props: { call: () => CallRow }) {
         {(line) => (
           <Text
             style={{
-              color: CARD_PRIMARY,
+              color: t.foreground,
               fontFamily: "monospace",
               fontSize: CARD_FONT_SIZE,
               lineHeight: SEARCH_LINE_HEIGHT,
@@ -4662,7 +4783,7 @@ function SearchCard(props: { call: () => CallRow }) {
         <View onPress={() => expanded.set(true)} style={{ paddingVertical: 2, paddingLeft: 14, cursor: "pointer" }}>
           <Text
             style={{
-              color: DSH_TERTIARY,
+              color: t.mutedForeground,
               fontFamily: "monospace",
               fontSize: CARD_FONT_SIZE,
               lineHeight: SEARCH_LINE_HEIGHT,
@@ -4686,7 +4807,7 @@ function IoCard(props: { call: () => CallRow }) {
       style={{
         ...cardSurface(),
         borderWidth: 0.5,
-        borderColor: CARD_BORDER,
+        borderColor: t.border,
         flexDirection: "column",
       }}
     >
@@ -4694,7 +4815,7 @@ function IoCard(props: { call: () => CallRow }) {
         <View style={{ flexDirection: "row", gap: 14, padding: 12, alignItems: "flex-start" }}>
           <Text
             style={{
-              color: CARD_CAPTION,
+              color: t.mutedForeground,
               fontFamily: "monospace",
               fontSize: CARD_FONT_SIZE,
               lineHeight: IO_LINE_HEIGHT,
@@ -4706,7 +4827,7 @@ function IoCard(props: { call: () => CallRow }) {
           <Scroll style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
             <Text
               style={{
-                color: CARD_SECONDARY,
+                color: t.foreground,
                 fontFamily: "monospace",
                 fontSize: CARD_FONT_SIZE,
                 lineHeight: IO_LINE_HEIGHT,
@@ -4716,12 +4837,12 @@ function IoCard(props: { call: () => CallRow }) {
             </Text>
           </Scroll>
         </View>
-        <View style={{ height: 0.5, backgroundColor: DSH_BORDER_L2 }} />
+        <View style={{ height: 0.5, backgroundColor: t.border }} />
       </If>
       <View style={{ flexDirection: "row", gap: 14, padding: 12, alignItems: "flex-start" }}>
         <Text
           style={{
-            color: CARD_CAPTION,
+            color: t.mutedForeground,
             fontFamily: "monospace",
             fontSize: CARD_FONT_SIZE,
             lineHeight: IO_LINE_HEIGHT,
@@ -4733,7 +4854,7 @@ function IoCard(props: { call: () => CallRow }) {
         <Scroll style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
           <Text
             style={{
-              color: call().failed ? ERROR : CARD_SECONDARY,
+              color: call().failed ? t.error : t.foreground,
               fontFamily: "monospace",
               fontSize: CARD_FONT_SIZE,
               lineHeight: IO_LINE_HEIGHT,
@@ -4779,7 +4900,7 @@ function LiveLabel(props: { label: string; testId: string }) {
       <Text
         testID={props.testId}
         style={{
-          color: SECONDARY_LABEL,
+          color: t.secondaryLabel,
           fontSize: PROMPT_FONT_SIZE,
           lineHeight: PROMPT_LINE_HEIGHT,
           numberOfLines: 1,
@@ -4809,7 +4930,7 @@ function LiveLabel(props: { label: string; testId: string }) {
         >
           <Text
             style={{
-              color: MESSAGE_FOREGROUND,
+              color: messageForeground(),
               fontSize: PROMPT_FONT_SIZE,
               lineHeight: PROMPT_LINE_HEIGHT,
               numberOfLines: 1,
@@ -4844,7 +4965,7 @@ function AssistantTurn(props: { row: () => TimelineRow }) {
         {row().text === "" && !row().live ? (
           <Text
             testID={`assistant-text-${row().id}`}
-            style={{ color: MESSAGE_FOREGROUND, fontSize: PROMPT_FONT_SIZE, lineHeight: PROMPT_LINE_HEIGHT }}
+            style={{ color: messageForeground(), fontSize: PROMPT_FONT_SIZE, lineHeight: PROMPT_LINE_HEIGHT }}
           >
             (empty response)
           </Text>
@@ -4884,7 +5005,7 @@ function AssistantMeta(props: { row: () => TimelineRow }) {
         <Text
           testID={`turn-time-${props.row().id}`}
           tooltip={formatPromptTimestampTooltip(at())}
-          style={{ color: MUTED, fontSize: 12, fontVariant: ["tabular-nums"] }}
+          style={{ color: t.mutedForeground, fontSize: 12, fontVariant: ["tabular-nums"] }}
         >
           {formatPromptTime(at(), transcriptDay())}
         </Text>
@@ -4941,7 +5062,7 @@ function QueuedRuns() {
             class="flex-row items-center"
             style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 4, paddingBottom: 4 }}
           >
-            <Text style={{ color: "#a1a1a1", fontSize: 12 }}>
+            <Text style={{ color: t.mutedForeground, fontSize: 12 }}>
               {queueExpanded() ? "Show fewer" : `Show all ${queue().length} queued`}
             </Text>
           </View>
@@ -4970,7 +5091,7 @@ function QueuedRunRow(props: { row: QueuedPrompt }) {
           flexDirection: "column",
           borderWidth: 1,
           borderStyle: "dashed",
-          borderColor: isEditingQueueRow(props.row) ? "rgba(52,107,241,0.6)" : "rgba(161,161,161,0.4)",
+          borderColor: isEditingQueueRow(props.row) ? withAlpha(t.primary, 0.6) : withAlpha(t.mutedForeground, 0.4),
           borderRadius: 16,
           paddingHorizontal: 12,
           paddingVertical: 8,
@@ -4978,7 +5099,7 @@ function QueuedRunRow(props: { row: QueuedPrompt }) {
       >
         <Text
           style={{
-            color: isEditingQueueRow(props.row) ? "#ededee" : "#a1a1a1",
+            color: isEditingQueueRow(props.row) ? t.foreground : t.mutedForeground,
             fontSize: 14,
             lineHeight: 20,
           }}
@@ -4987,11 +5108,11 @@ function QueuedRunRow(props: { row: QueuedPrompt }) {
         </Text>
       </View>
       <View class="flex-row items-center" style={{ flexDirection: "row", alignItems: "center", gap: 2, paddingRight: 4 }}>
-        <Text style={{ color: "#6c6c72", fontSize: 11, paddingHorizontal: 4 }}>
+        <Text style={{ color: t.secondaryLabel, fontSize: 11, paddingHorizontal: 4 }}>
           {props.row.kind === "steering" ? "This turn" : "After it"}
         </Text>
         <If when={isEditingQueueRow(props.row)}>
-          <Text style={{ color: "#a1a1a1", fontSize: 12, paddingHorizontal: 4 }}>Editing in the composer</Text>
+          <Text style={{ color: t.mutedForeground, fontSize: 12, paddingHorizontal: 4 }}>Editing in the composer</Text>
           <QueueAction label="Cancel" onPress={cancelQueueEdit} />
         </If>
         <If when={!isEditingQueueRow(props.row)}>
@@ -5019,13 +5140,13 @@ function QueueAction(props: {
    * would never dim or brighten again. */
   disabled?: () => boolean;
 }) {
-  const tint = () => (props.disabled?.() === true ? "#5c5c62" : "#a1a1a1");
+  const tint = () => (props.disabled?.() === true ? t.secondaryLabel : t.mutedForeground);
   return (
     <View
       onPress={props.onPress}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       class="flex-row items-center"
-      hoverStyle={{ backgroundColor: "rgba(255,255,255,0.05)" }}
+      hoverStyle={{ backgroundColor: t.accent }}
       style={{
         height: 24,
         flexShrink: 0,
@@ -5046,10 +5167,56 @@ function QueueAction(props: {
   );
 }
 
+/** One image the draft holds: its preview, and the button that takes it out. T3
+ * Code's attachment chip, at the 56pt a thumbnail needs to be worth looking at. */
+function DraftImage(props: { image: () => ComposerImage }) {
+  const hovered = signal(false);
+  return (
+    <View
+      testID={`draft-image-${props.image().id}`}
+      onMouseEnter={() => hovered.set(true)}
+      onMouseLeave={() => hovered.set(false)}
+      style={{ position: "relative", width: 56, height: 56 }}
+    >
+      <Image
+        src={props.image().preview}
+        style={{ width: 56, height: 56, borderRadius: 10, backgroundColor: t.muted }}
+      />
+      <View
+        testID={`draft-image-remove-${props.image().id}`}
+        accessibilityLabel="Remove image"
+        onPress={() => removeDraftImage(props.image().id)}
+        /* A chip over an image keeps a dark fill in both appearances: it sits on
+         * the picture, not on a themed surface. */
+        hoverStyle={{ backgroundColor: "rgba(0,0,0,0.88)" }}
+        style={{
+          position: "absolute",
+          top: 3,
+          right: 3,
+          width: 18,
+          height: 18,
+          borderRadius: 9,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: "rgba(0,0,0,0.62)",
+          opacity: hovered() ? 1 : 0,
+          transitionProperty: "opacity",
+          transitionDuration: 120,
+        }}
+      >
+        <Image src={xIcon} style={{ width: 9, height: 9, tintColor: "#ededee" }} />
+      </View>
+    </View>
+  );
+}
+
 function Composer() {
   const ready = () => connection() === "ready";
   const running = () => busy();
   const hasDraft = () => draft().trim() !== "";
+  /* What the draft says about itself: a paste it refused, or a prompt over Pi's
+   * limit. One line, because either one is the reason a send would be lost. */
+  const notice = () => draftImageError() ?? tooLong();
   /* T3 Code: Stop while the composer holds text stays a send button, so a steer
    * is one click away; only an empty composer shows the red stop. */
   const showStop = () => running() && !hasDraft();
@@ -5082,8 +5249,8 @@ function Composer() {
                   flexDirection: "column",
                   borderRadius: 10,
                   borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.08)",
-                  backgroundColor: "rgba(255,255,255,0.02)",
+                  borderColor: withAlpha(t.border, 0.7),
+                  backgroundColor: withAlpha(t.muted, 0.45),
                   overflow: "hidden",
                 }}
               >
@@ -5101,11 +5268,11 @@ function Composer() {
                   <WorkingSpinner
                     testID={`background-job-spinner-${job().id}`}
                     size={10}
-                    tint={job().status === "running" ? RUN_WORKING : "#6c6c72"}
+                    tint={job().status === "running" ? RUN_WORKING : t.mutedForeground}
                   />
                   <Text
                     style={{
-                      color: "#d5d5d8",
+                      color: t.foreground,
                       fontSize: 12,
                       flexShrink: 1,
                       minWidth: 0,
@@ -5120,12 +5287,12 @@ function Composer() {
                   <View
                     testID={`background-job-toggle-${job().id}`}
                     onPress={() => toggleJobLog(job().id)}
-                    hoverStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
+                    hoverStyle={{ backgroundColor: withAlpha(t.foreground, 0.05) }}
                     style={{ flex: 1, minWidth: 0, borderRadius: 6, paddingHorizontal: 4, paddingVertical: 2 }}
                   >
                     <Text
                       testID={`background-job-line-${job().id}`}
-                      style={{ color: "#6c6c72", fontSize: 11, minWidth: 0, numberOfLines: 1 }}
+                      style={{ color: t.mutedForeground, fontSize: 11, minWidth: 0, numberOfLines: 1 }}
                     >
                       {`${job().status}${job().detail === null ? "" : ` · ${job().detail}`}${lastLine(job().output)}`}
                     </Text>
@@ -5135,10 +5302,10 @@ function Composer() {
                       testID={`background-job-kill-${job().id}`}
                       accessibilityLabel={`Stop ${job().label}`}
                       onPress={() => killBackgroundJob(job().id)}
-                      hoverStyle={{ backgroundColor: "rgba(255,255,255,0.08)" }}
+                      hoverStyle={{ backgroundColor: withAlpha(t.foreground, 0.08) }}
                       style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}
                     >
-                      <Text style={{ color: "#a1a1a1", fontSize: 11 }}>Stop</Text>
+                      <Text style={{ color: t.mutedForeground, fontSize: 11 }}>Stop</Text>
                     </View>
                   </If>
                 </View>
@@ -5147,14 +5314,14 @@ function Composer() {
                     testID={`background-job-log-${job().id}`}
                     style={{
                       borderTopWidth: 1,
-                      borderTopColor: "rgba(255,255,255,0.06)",
-                      backgroundColor: "rgba(0,0,0,0.25)",
+                      borderTopColor: withAlpha(t.border, 0.5),
+                      backgroundColor: withAlpha(t.background, 0.6),
                     }}
                   >
                     <Scroll style={{ maxHeight: 200, paddingHorizontal: 10, paddingVertical: 8 }}>
                       <Text
                         style={{
-                          color: "#b9b9c0",
+                          color: t.foreground,
                           fontSize: 11,
                           lineHeight: 16,
                           fontFamily: "monospace",
@@ -5191,8 +5358,8 @@ function Composer() {
             marginBottom: 8,
             borderRadius: 12,
             borderWidth: 1,
-            borderColor: "#29292b",
-            backgroundColor: "#111",
+            borderColor: t.border,
+            backgroundColor: t.popover,
             overflow: "hidden",
           }}
         >
@@ -5206,7 +5373,7 @@ function Composer() {
                     draft.set(completedDraft(command().name));
                     historyIndex.set(null);
                   }}
-                  hoverStyle={{ backgroundColor: "rgba(255,255,255,0.06)" }}
+                  hoverStyle={{ backgroundColor: withAlpha(t.foreground, 0.06) }}
                   style={{
                     flexDirection: "row",
                     alignItems: "baseline",
@@ -5215,13 +5382,13 @@ function Composer() {
                     paddingVertical: 8,
                   }}
                 >
-                  <Text style={{ color: "#f4f4f4", fontSize: 13, fontFamily: "monospace" }}>
+                  <Text style={{ color: t.foreground, fontSize: 13, fontFamily: "monospace" }}>
                     {`/${command().name}`}
                   </Text>
                   <If when={command().description !== ""}>
                     <Text
                       style={{
-                        color: "#6c6c72",
+                        color: t.mutedForeground,
                         fontSize: 12,
                         flex: 1,
                         minWidth: 0,
@@ -5245,16 +5412,26 @@ function Composer() {
           width: "100%",
           borderRadius: 16,
           borderWidth: 1,
-          borderColor: "rgba(255,255,255,0.05)",
-          backgroundColor: "#0e0e0e",
+          borderColor: t.border,
+          backgroundColor: t.card,
           backdropFilter: "blur(16px) saturate(1.08)",
           boxShadow: [
-            { x: 0, y: 14, blur: 32, spread: -18, color: "rgba(0,0,0,0.75)" },
-            { x: 0, y: 1, blur: 0, color: "rgba(255,255,255,0.03)", inset: true },
+            { x: 0, y: 14, blur: 32, spread: -18, color: t.shadow },
+            { x: 0, y: 1, blur: 0, color: t.glint, inset: true },
           ],
         }}
       >
         <View class="w-full" style={{ width: "100%", paddingHorizontal: 16, paddingTop: 14, paddingBottom: 8 }}>
+          <If when={draftImages().length > 0}>
+            <View
+              testID="composer-images"
+              style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingBottom: 10 }}
+            >
+              <Each of={draftImages()} key={(image) => image.id}>
+                {(image) => <DraftImage image={image} />}
+              </Each>
+            </View>
+          </If>
           <Input
             testID="composer-input"
             readonly={projectActionBusy() || permissionsMenu() === "composer"}
@@ -5263,6 +5440,7 @@ function Composer() {
               draft.set(event.value);
               historyIndex.set(null);
             }}
+            onPaste={(event) => admitDraftImages(event.files)}
             onSubmit={() => dispatchPrompt(false)}
             placeholder="Ask anything. @ files, $ skills, / commands"
             multiline
@@ -5273,34 +5451,35 @@ function Composer() {
               minHeight: MIN_EDITOR_HEIGHT,
               maxHeight: MAX_EDITOR_HEIGHT,
               padding: 4,
-              color: "#f4f4f4",
-              placeholderColor: "#a1a1a1",
-              caretColor: "#346bf1",
+              color: t.foreground,
+              placeholderColor: t.placeholder,
+              caretColor: t.primary,
               fontSize: 14,
               lineHeight: EDITOR_LINE_HEIGHT,
               backgroundColor: "transparent",
               borderWidth: 0,
             }}
           />
-          <If when={tooLong() !== null}>
-            <Text style={{ color: "#df3c3c", fontSize: 12, paddingHorizontal: 12, paddingBottom: 8 }}>{tooLong()}</Text>
+          <If when={notice() !== null}>
+            <Text testID="composer-notice" style={{ color: t.error, fontSize: 12, paddingHorizontal: 12, paddingBottom: 8 }}>{notice()}</Text>
           </If>
         </View>
 
         <View class="flex-row items-center w-full" style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: 8, paddingBottom: 8 }}>
           <View
-            onPress={() => connectionError.set("File attachments will be added after the Pi RPC chat path.")}
-            accessibilityLabel="Attach files"
+            testID="composer-attach"
+            onPress={pickDraftImages}
+            accessibilityLabel="Attach images"
             class="items-center justify-center"
-            hoverStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
-            activeStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
+            hoverStyle={{ backgroundColor: t.accent }}
+            activeStyle={{ backgroundColor: t.accent }}
             style={{ width: 28, height: 28, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 8, marginRight: 8 }}
           >
-            <Image src={paperclipIcon} style={{ width: 16, height: 16, tintColor: "#a1a1a1", transform: "translateY(1px)" }} />
+            <Image src={paperclipIcon} style={{ width: 16, height: 16, tintColor: t.mutedForeground, transform: "translateY(1px)" }} />
           </View>
 
           <If when={!ready()}>
-            <Text style={{ color: connection() === "disconnected" ? "#df3c3c" : "#a1a1a1", fontSize: 12, marginRight: 8 }}>
+            <Text style={{ color: connection() === "disconnected" ? t.error : t.mutedForeground, fontSize: 12, marginRight: 8 }}>
               {connection() === "disconnected" ? "Environment unavailable" : "Connecting to Nexo…"}
             </Text>
           </If>
@@ -5339,7 +5518,8 @@ function Composer() {
                 icon={
                   <Image
                     src={workModeOption(threadWorkMode()).icon}
-                    style={{ width: 12, height: 12, tintColor: "#a1a1a1" }}
+                    style={{ width: 12, height: 12, tintColor: t.mutedForeground }}
+
                   />
                 }
                 small
@@ -5353,7 +5533,7 @@ function Composer() {
               onPress={stopRun}
               accessibilityLabel="Stop generation"
               class="items-center justify-center"
-              hoverStyle={{ backgroundColor: "#df3c3c" }}
+              hoverStyle={{ backgroundColor: t.error }}
               style={{
                 width: 32,
                 height: 32,
@@ -5362,14 +5542,14 @@ function Composer() {
                 alignItems: "center",
                 justifyContent: "center",
                 borderRadius: 16,
-                backgroundColor: "#ca3737",
+                backgroundColor: t.error,
                 boxShadow: [
-                  { x: 0, y: 1, blur: 2, color: "rgba(223,60,60,0.24)" },
-                  { x: 0, y: 1, blur: 0, color: "rgba(255,255,255,0.16)", inset: true },
+                  { x: 0, y: 1, blur: 2, color: withAlpha(t.error, 0.24) },
+                  { x: 0, y: 1, blur: 0, color: t.glint, inset: true },
                 ],
               }}
             >
-              <Image src={stopIcon} style={{ width: 12, height: 12, tintColor: "#ffffff" }} />
+              <Image src={stopIcon} style={{ width: 12, height: 12, tintColor: t.primaryForeground }} />
             </View>
           </If>
           <If when={!showStop()}>
@@ -5381,7 +5561,7 @@ function Composer() {
               onPressUp={() => alternateModifier.set(false)}
               accessibilityLabel={running() ? (mode() === "queue" ? "Queue message" : "Steer message") : "Submit message"}
               class="items-center justify-center"
-              hoverStyle={{ backgroundColor: ready() && hasDraft() ? "#2f60d9" : "#2a2a2a", transform: "scale(1.05)" }}
+              hoverStyle={{ backgroundColor: ready() && hasDraft() ? withAlpha(t.primary, 0.9) : t.muted, transform: "scale(1.05)" }}
               style={{
                 width: 32,
                 height: 32,
@@ -5390,18 +5570,18 @@ function Composer() {
                 alignItems: "center",
                 justifyContent: "center",
                 borderRadius: 16,
-                backgroundColor: ready() && hasDraft() ? "#346bf1" : "#2a2a2a",
+                backgroundColor: ready() && hasDraft() ? t.primary : t.muted,
                 transitionProperty: "background-color, transform",
                 transitionDuration: 150,
                 boxShadow: [
-                  { x: 0, y: 1, blur: 2, color: ready() && hasDraft() ? "rgba(52,107,241,0.24)" : "transparent" },
-                  { x: 0, y: 1, blur: 0, color: "rgba(255,255,255,0.16)", inset: true },
+                  { x: 0, y: 1, blur: 2, color: ready() && hasDraft() ? withAlpha(t.primary, 0.24) : "transparent" },
+                  { x: 0, y: 1, blur: 0, color: t.glint, inset: true },
                 ],
               }}
             >
               <Image
                 src={running() ? (mode() === "queue" ? listPlusIcon : cornerUpRightIcon) : arrowUpIcon}
-                style={{ width: running() ? 16 : 14, height: running() ? 16 : 14, tintColor: ready() && hasDraft() ? "#ffffff" : "#a1a1a1" }}
+                style={{ width: running() ? 16 : 14, height: running() ? 16 : 14, tintColor: ready() && hasDraft() ? t.primaryForeground : t.mutedForeground }}
               />
             </View>
           </If>
@@ -5415,11 +5595,11 @@ function Composer() {
         style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: 8, paddingTop: 8, gap: 8 }}
       >
         <WorkspaceControl />
-        <Text style={{ color: "#6c6c72", fontSize: 12 }}>
+        <Text style={{ color: t.secondaryLabel, fontSize: 12 }}>
           {projectDirectory().split(/[\\/]/).pop() || "Workspace"}
         </Text>
         <If when={currentShell() !== null && (currentShell()!.branch !== null || currentShell()!.worktreePath !== null)}>
-          <Text style={{ color: "#a1a1a1", fontSize: 12 }}>
+          <Text style={{ color: t.mutedForeground, fontSize: 12 }}>
             {`· ${currentShell()!.branch ?? formatWorktreePathForDisplay(currentShell()!.worktreePath!)}`}
           </Text>
         </If>
@@ -5457,7 +5637,7 @@ function WorkspaceControl() {
         ? resolveEnvModeLabel("worktree")
         : resolveCurrentWorkspaceLabel(null);
   const interactive = () => isGitRepo() && worktreePath() === null;
-  const tint = () => (worktreePath() !== null ? "#6c6c72" : "#a1a1a1");
+  const tint = () => (worktreePath() !== null ? t.secondaryLabel : t.mutedForeground);
   return (
     <View
       onPress={() => {
@@ -5465,7 +5645,7 @@ function WorkspaceControl() {
         workspaceMenuOpen.set(!workspaceMenuOpen());
       }}
       accessibilityLabel="Choose workspace"
-      hoverStyle={{ backgroundColor: interactive() ? "rgba(255,255,255,0.05)" : "transparent" }}
+      hoverStyle={{ backgroundColor: interactive() ? t.accent : "transparent" }}
       style={{
         flexDirection: "row",
         alignItems: "center",
@@ -5495,13 +5675,13 @@ function WorkspaceMenu() {
   const localChosen = () => (draftEnvMode() === "local" ? "✓" : undefined);
   return (
     <View
-      class="absolute z-20 rounded-2xl border border-[#29292b] bg-[#141415] p-2"
-      style={{ position: "absolute", left: 8, bottom: 34, zIndex: 20, width: 300, borderRadius: 16, borderWidth: 1, borderColor: "#29292b", backgroundColor: "#141415", padding: 8 }}
+      class="absolute z-20 rounded-2xl border border-border bg-card p-2"
+      style={{ position: "absolute", left: 8, bottom: 34, zIndex: 20, width: 300, borderRadius: 16, borderWidth: 1, borderColor: t.border, backgroundColor: t.card, padding: 8 }}
     >
-      <Text style={{ color: "#6c6c72", fontSize: 11, paddingHorizontal: 8, paddingTop: 4, paddingBottom: 6 }}>WORKSPACE</Text>
+      <Text style={{ color: t.secondaryLabel, fontSize: 11, paddingHorizontal: 8, paddingTop: 4, paddingBottom: 6 }}>WORKSPACE</Text>
       <MenuRow
         iconSrc={folderIcon}
-        iconTint="#a7a7ad"
+        iconTint={t.mutedForeground}
         title={resolveCurrentWorkspaceLabel(null)}
         trailing={localChosen()}
         onPress={() => {
@@ -5511,7 +5691,7 @@ function WorkspaceMenu() {
       />
       <MenuRow
         iconSrc={folderGit2Icon}
-        iconTint="#a7a7ad"
+        iconTint={t.mutedForeground}
         title={resolveEnvModeLabel("worktree")}
         trailing={chosen()}
         onPress={() => {
@@ -5522,7 +5702,7 @@ function WorkspaceMenu() {
       <If when={previous !== null}>
         <MenuRow
           iconSrc={folderGitIcon}
-          iconTint="#a7a7ad"
+          iconTint={t.mutedForeground}
           title={resolvePreviousWorktreeLabel(previous!)}
           onPress={() => {
             workspaceMenuOpen.set(false);
@@ -5530,7 +5710,7 @@ function WorkspaceMenu() {
           }}
         />
       </If>
-      <View style={{ height: 1, backgroundColor: "#262629", marginVertical: 8 }} />
+      <View style={{ height: 1, backgroundColor: t.border, marginVertical: 8 }} />
       <MenuRow
         icon="↻"
         title="Start from the remote tip"
@@ -5621,23 +5801,23 @@ function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
         marginBottom: 10,
         borderRadius: 16,
         borderWidth: 1,
-        borderColor: "rgba(52,107,241,0.35)",
-        backgroundColor: "#101014",
+        borderColor: withAlpha(t.primary, 0.35),
+        backgroundColor: t.card,
         paddingHorizontal: 14,
         paddingTop: 10,
         paddingBottom: 10,
       }}
     >
       <View class="flex-row items-center justify-between" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-        <Text style={{ color: "#ededed", fontSize: 13, fontWeight: "500" }}>
+        <Text style={{ color: t.foreground, fontSize: 13, fontWeight: "500" }}>
           {question().title ?? "Pi is asking"}
         </Text>
         <If when={Number.isFinite(leftMs())}>
-          <Text style={{ color: "#6c6c72", fontSize: 12 }}>{`answering itself in ${Math.max(0, Math.ceil(leftMs() / 1000))}s`}</Text>
+          <Text style={{ color: t.secondaryLabel, fontSize: 12 }}>{`answering itself in ${Math.max(0, Math.ceil(leftMs() / 1000))}s`}</Text>
         </If>
       </View>
       <If when={question().message !== null}>
-        <Text style={{ color: "#a1a1a1", fontSize: 13, lineHeight: 19, paddingTop: 4 }}>{question().message}</Text>
+        <Text style={{ color: t.mutedForeground, fontSize: 13, lineHeight: 19, paddingTop: 4 }}>{question().message}</Text>
       </If>
       <If when={needsText()}>
         <Input
@@ -5653,8 +5833,8 @@ function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
             minHeight: question().kind === "editor" ? 72 : 30,
             marginTop: 8,
             marginBottom: 4,
-            color: "#ededed",
-            caretColor: "#346bf1",
+            color: t.foreground,
+            caretColor: t.primary,
             fontSize: 14,
             lineHeight: 20,
             backgroundColor: "transparent",
@@ -5702,14 +5882,14 @@ function DialogAction(props: {
   testID?: string;
 }) {
   const off = () => props.disabled();
-  const fill = () => (props.destructive ? "#c8493f" : "#346bf1");
+  const fill = () => (props.destructive ? t.destructive : t.primary);
   return (
     <View
       testID={props.testID ?? `runtime-dialog-${props.label.toLowerCase()}`}
       onPress={props.onPress}
       accessibilityLabel={props.label}
       class="flex-row items-center"
-      hoverStyle={{ backgroundColor: props.primary ? (props.destructive ? "#d5544a" : "#2f60d9") : "rgba(255,255,255,0.06)" }}
+      hoverStyle={{ backgroundColor: props.primary ? (props.destructive ? withAlpha(t.destructive, 0.9) : withAlpha(t.primary, 0.9)) : t.accent }}
       style={{
         height: 28,
         flexShrink: 0,
@@ -5720,10 +5900,10 @@ function DialogAction(props: {
         borderRadius: 8,
         backgroundColor: props.primary && !off() ? fill() : "transparent",
         borderWidth: props.primary ? 0 : 1,
-        borderColor: "rgba(255,255,255,0.08)",
+        borderColor: t.border,
       }}
     >
-      <Text style={{ color: off() ? "#5c5c62" : props.primary ? "#ffffff" : "#a1a1a1", fontSize: 13 }}>
+      <Text style={{ color: off() ? t.secondaryLabel : props.primary ? t.primaryForeground : t.mutedForeground, fontSize: 13 }}>
         {props.label}
       </Text>
     </View>
@@ -5748,18 +5928,18 @@ function DeleteThreadDialog() {
         testID="delete-thread-dialog"
         animation="none"
         backdropTestID="delete-thread-backdrop"
-        backdropStyle={{ backgroundColor: "#00000080" }}
+        backdropStyle={{ backgroundColor: t.scrim }}
         onOpenChange={(event) => { if (!event.open) deletingThread.set(null); }}
-        style={{ position: "absolute", top: Math.max(80, windowSize().height * 0.22), alignSelf: "center", width: 430, maxWidth: "92%", borderRadius: 16, borderWidth: 1, borderColor: "#343438", backgroundColor: "#171719", padding: 18, gap: 9 }}
+        style={{ position: "absolute", top: Math.max(80, windowSize().height * 0.22), alignSelf: "center", width: 430, maxWidth: "92%", borderRadius: 16, borderWidth: 1, borderColor: t.border, backgroundColor: t.popover, padding: 18, gap: 9 }}
       >
-        <Text testID="delete-thread-title" style={{ color: "#ededf0", fontSize: 15, lineHeight: 21 }}>
+        <Text testID="delete-thread-title" style={{ color: t.foreground, fontSize: 15, lineHeight: 21 }}>
           {`Delete "${shell()?.title ?? ""}"?`}
         </Text>
-        <Text testID="delete-thread-detail" style={{ color: "#9a9aa2", fontSize: 13, lineHeight: 19 }}>
+        <Text testID="delete-thread-detail" style={{ color: t.mutedForeground, fontSize: 13, lineHeight: 19 }}>
           This ends the thread and clears its whole conversation. There is no undo.
         </Text>
         <If when={shell()?.worktreePath !== null && shell()?.worktreePath !== undefined}>
-          <Text style={{ color: "#7f7f88", fontSize: 12, lineHeight: 18 }}>
+          <Text style={{ color: t.secondaryLabel, fontSize: 12, lineHeight: 18 }}>
             Its checkout stays on disk; remove it from the workspace when you want it gone.
           </Text>
         </If>
@@ -5785,19 +5965,19 @@ function DeleteThreadDialog() {
 function WorktreeSetupCard() {
   /* Read where used: the body runs once, and the snapshot changes per stage. */
   const row = () => setup() ?? EMPTY_SETUP;
-  const headerColor = () => (row().phase === "failed" ? "#df6a5f" : "#a1a1a1");
+  const headerColor = () => (row().phase === "failed" ? t.error : t.mutedForeground);
   const elapsed = () => `${Math.max(0, Math.round(((row().endedAtMs ?? now()) - row().startedAtMs) / 1000))}s`;
   return (
     <View
       testID="worktree-setup"
-      class="w-full flex-col rounded-2xl border border-[#262628] bg-[#101011]"
+      class="w-full flex-col rounded-2xl border border-border bg-card"
       style={{
         width: "100%",
         marginBottom: 10,
         borderRadius: 16,
         borderWidth: 1,
-        borderColor: "#262628",
-        backgroundColor: "#101011",
+        borderColor: t.border,
+        backgroundColor: t.card,
         paddingHorizontal: 14,
         paddingTop: 10,
         paddingBottom: 12,
@@ -5805,10 +5985,10 @@ function WorktreeSetupCard() {
     >
       <View class="flex-row items-center justify-between" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
         <Text style={{ color: headerColor(), fontSize: 13 }}>{setupHeaderLabel(row())}</Text>
-        <Text style={{ color: "#6c6c72", fontSize: 12 }}>{elapsed()}</Text>
+        <Text style={{ color: t.secondaryLabel, fontSize: 12 }}>{elapsed()}</Text>
       </View>
       <If when={row().branch !== null}>
-        <Text style={{ color: "#6c6c72", fontSize: 12, paddingTop: 2 }}>
+        <Text style={{ color: t.secondaryLabel, fontSize: 12, paddingTop: 2 }}>
           {`${row().branch}${row().baseRef !== null ? ` ← ${row().baseRef}` : ""}`}
         </Text>
       </If>
@@ -5818,10 +5998,10 @@ function WorktreeSetupCard() {
         </Each>
       </View>
       <If when={row().error !== null}>
-        <Text style={{ color: "#df6a5f", fontSize: 12, paddingTop: 6 }}>{row().error}</Text>
+        <Text style={{ color: t.error, fontSize: 12, paddingTop: 6 }}>{row().error}</Text>
       </If>
       <If when={row().phase !== "running" && row().worktreePath !== null}>
-        <Text style={{ color: "#6c6c72", fontSize: 12, paddingTop: 6 }}>
+        <Text style={{ color: t.secondaryLabel, fontSize: 12, paddingTop: 6 }}>
           {formatWorktreePathForDisplay(row().worktreePath!)}
         </Text>
       </If>
@@ -5849,23 +6029,23 @@ function SetupStageRow(props: { stage: () => SetupStage }) {
   };
   const color = () =>
     stage().status === "failed"
-      ? "#df6a5f"
+      ? t.error
       : stage().status === "warning"
-        ? "#d9a13a"
+        ? t.warning
         : stage().status === "pending"
-          ? "#5c5c62"
-          : "#8b8b91";
+          ? t.secondaryLabel
+          : t.mutedForeground;
   return (
     <View class="flex-row items-center" style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
       <If when={stage().status === "running"}>
-        <WorkingSpinner size={12} tint="#6996d2" />
+        <WorkingSpinner size={12} tint={t.update} />
       </If>
       <If when={stage().status !== "running"}>
         <Text style={{ color: color(), fontSize: 12, width: 12, textAlign: "center" }}>{glyph()}</Text>
       </If>
       <Text style={{ color: color(), fontSize: 12 }}>{setupStageLabel(stage().id)}</Text>
       <If when={stage().detail !== null}>
-        <Text style={{ color: "#6c6c72", fontSize: 11, numberOfLines: 1 }}>{stage().detail}</Text>
+        <Text style={{ color: t.secondaryLabel, fontSize: 11, numberOfLines: 1 }}>{stage().detail}</Text>
       </If>
     </View>
   );
@@ -5900,8 +6080,8 @@ function ComposerControl(props: {
       onMouseEnter={hover === undefined ? undefined : () => hover(true)}
       onMouseLeave={hover === undefined ? undefined : () => hover(false)}
       class="flex-row items-center justify-center"
-      hoverStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
-      activeStyle={{ backgroundColor: "rgba(255,255,255,0.04)" }}
+      hoverStyle={{ backgroundColor: t.accent }}
+      activeStyle={{ backgroundColor: t.accent }}
       style={{
         height,
         flexShrink: 0,
@@ -5916,7 +6096,7 @@ function ComposerControl(props: {
       {props.icon}
       <Text
         style={{
-          color: props.small ? "#a1a1a1" : "rgba(244,244,244,0.8)",
+          color: props.small ? t.mutedForeground : withAlpha(t.foreground, 0.8),
           fontSize: props.small ? 12 : 14,
           maxWidth: props.maxWidth ?? 224,
           overflow: "hidden",
@@ -5941,17 +6121,17 @@ function MenuRow(props: {
   onPress: () => void;
 }) {
   return (
-    <View onPress={props.onPress} class="flex-row items-center gap-3 rounded-xl px-3 py-3 active:bg-[#1d1d1f]" style={{ flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 12 }}>
+    <View onPress={props.onPress} class="flex-row items-center gap-3 rounded-xl px-3 py-3 active:bg-accent" style={{ flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 12 }}>
       <If when={props.iconSrc === undefined}>
-        <Text style={{ color: "#a7a7ad", fontSize: 17, width: 18 }}>{props.icon}</Text>
+        <Text style={{ color: t.iconMuted, fontSize: 17, width: 18 }}>{props.icon}</Text>
       </If>
       <If when={props.iconSrc !== undefined}>
         <View style={{ width: 18, alignItems: "center" }}>
           <PiMark size={16} src={props.iconSrc} tint={props.iconTint} />
         </View>
       </If>
-      <Text style={{ color: "#d5d5d8", fontSize: 15, flex: 1 }}>{props.title}</Text>
-      {props.trailing ? <Text style={{ color: "#8b8b91", fontSize: 14 }}>{props.trailing}</Text> : null}
+      <Text style={{ color: t.foreground, fontSize: 15, flex: 1 }}>{props.title}</Text>
+      {props.trailing ? <Text style={{ color: t.mutedForeground, fontSize: 14 }}>{props.trailing}</Text> : null}
     </View>
   );
 }
@@ -5961,7 +6141,7 @@ function SectionHeader(props: { label: string; count: number; expanded?: boolean
     <View
       testID={`sidebar-section-${props.label.toLowerCase()}`}
       onPress={props.onToggle}
-      class="flex-row items-center justify-between active:bg-[#151517]"
+      class="flex-row items-center justify-between active:bg-accent"
       style={{
         flexDirection: "row",
         alignItems: "center",
@@ -5972,11 +6152,11 @@ function SectionHeader(props: { label: string; count: number; expanded?: boolean
         borderRadius: 8,
       }}
     >
-      <Text style={{ color: "#75757b", fontSize: 11, fontWeight: "700", letterSpacing: 0.6 }}>{props.label}</Text>
+      <Text style={{ color: t.secondaryLabel, fontSize: 11, fontWeight: "700", letterSpacing: 0.6 }}>{props.label}</Text>
       <View class="flex-row items-center" style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <Text style={{ color: "#67676d", fontSize: 11 }}>{props.count}</Text>
+        <Text style={{ color: t.secondaryLabel, fontSize: 11 }}>{props.count}</Text>
         <If when={props.onToggle !== undefined}>
-          <Text style={{ color: "#5f5f66", fontSize: 11 }}>{props.expanded ? "⌄" : "›"}</Text>
+          <Text style={{ color: t.secondaryLabel, fontSize: 11 }}>{props.expanded ? "⌄" : "›"}</Text>
         </If>
       </View>
     </View>
@@ -5988,17 +6168,12 @@ function SectionHeader(props: { label: string; count: number; expanded?: boolean
  * over black, its `secondary-label` is what the project, the branch and the time are
  * written in, and a revealed control fades in over 120ms. */
 const ROW_REVEAL_MS = 120;
-const ROW_HOVER = "#141414";
-const ROW_ACTIVE = "#1c1c1c";
-const ROW_TITLE = "#f5f5f5";
+
 /** T3 Code's `text-foreground/75`: a settled row's title, unlit until the pointer
  * comes to it (`group-hover:` in the row). */
-const ROW_TITLE_RECEDE = "#b8b8b8";
-const ROW_SECONDARY = "#8f8f8f";
+
 /** A run in flight, in the blue this app already gives it (`WorkingRow`), and the
  * indigo T3 Code gives a thread blocked on the person. */
-const RUN_WORKING = "#6996d2";
-const RUN_INPUT = "#a5b4fc";
 
 /** T3 Code's card row (`SidebarThreadRow`, variant `card`): the project and the
  * row's state on the top line, the title under it, the branch or the run's status
@@ -6024,9 +6199,9 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
   const run = () => sidebarRunStatus(shell(), now());
   const runTint = () => {
     const tone = run()?.tone;
-    if (tone === "working") return RUN_WORKING;
-    if (tone === "input") return RUN_INPUT;
-    return ROW_SECONDARY;
+    if (tone === "working") return t.update;
+    if (tone === "input") return t.updateForeground;
+    return t.sidebarMutedForeground;
   };
   /** The mark beside the label of a run that is not working: a question when it is
    * blocked on the person, a clock while it waits. The working arc is the spinner. */
@@ -6049,13 +6224,13 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
         borderRadius: 6,
         paddingHorizontal: 10,
         paddingVertical: 8,
-        backgroundColor: selected() ? ROW_ACTIVE : "transparent",
+        backgroundColor: selected() ? t.sidebarRowActive : "transparent",
         cursor: "pointer",
       }}
       /* The row on screen keeps its surface under the pointer; a hovered row does
        * not, so the two states stay apart. */
-      hoverStyle={{ backgroundColor: selected() ? ROW_ACTIVE : ROW_HOVER }}
-      focusVisibleStyle={{ boxShadow: [{ x: 0, y: 0, blur: 0, spread: 2, color: "rgba(52,107,241,0.75)", inset: true }] }}
+      hoverStyle={{ backgroundColor: selected() ? t.sidebarRowActive : t.sidebarRowHover }}
+      focusVisibleStyle={{ boxShadow: [{ x: 0, y: 0, blur: 0, spread: 2, color: withAlpha(t.primary, 0.75), inset: true }] }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 20 }}>
         <ProjectMark name={projectName(shell().project)} size={14} />
@@ -6074,16 +6249,16 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
             <Image
               src={pinIcon}
               class="group-hover:opacity-0"
-              style={{ width: 12, height: 12, tintColor: "#a4bbec", transitionProperty: "opacity", transitionDuration: ROW_REVEAL_MS }}
+              style={{ width: 12, height: 12, tintColor: t.updateForeground, transitionProperty: "opacity", transitionDuration: ROW_REVEAL_MS }}
             />
             <Image
               src={pinOffIcon}
               class="opacity-0 group-hover:opacity-100"
-              style={{ position: "absolute", width: 12, height: 12, tintColor: "#a4bbec", transitionProperty: "opacity", transitionDuration: ROW_REVEAL_MS }}
+              style={{ position: "absolute", width: 12, height: 12, tintColor: t.updateForeground, transitionProperty: "opacity", transitionDuration: ROW_REVEAL_MS }}
             />
           </View>
         </If>
-        <Text style={{ flex: 1, minWidth: 0, color: ROW_SECONDARY, fontSize: 12, numberOfLines: 1 }}>
+        <Text style={{ flex: 1, minWidth: 0, color: t.sidebarMutedForeground, fontSize: 12, numberOfLines: 1 }}>
           {projectName(shell().project)}
         </Text>
         <View style={{ position: "relative", height: 20, flexDirection: "row", alignItems: "center", justifyContent: "flex-end" }}>
@@ -6093,7 +6268,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
             <Text
               class="group-hover:opacity-0 group-focus-visible:opacity-0"
               style={{
-                color: ROW_SECONDARY,
+                color: t.sidebarMutedForeground,
                 fontSize: 12,
                 transitionProperty: "opacity",
                 transitionDuration: ROW_REVEAL_MS,
@@ -6117,14 +6292,14 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
               }}
             >
               <If when={run()?.tone === "working"}>
-                <WorkingSpinner size={12} tint={RUN_WORKING} />
+                <WorkingSpinner size={12} tint={t.update} />
               </If>
               <If when={run()?.tone !== "working"}>
                 <Image src={runIcon()} style={{ width: 12, height: 12, tintColor: runTint() }} />
               </If>
               <Text style={{ color: runTint(), fontSize: 12, fontWeight: "500" }}>{run()?.label}</Text>
               <If when={run()?.startedAtMs !== null && run()?.tone !== "input"}>
-                <Text style={{ color: ROW_SECONDARY, fontSize: 12 }}>
+                <Text style={{ color: t.sidebarMutedForeground, fontSize: 12 }}>
                   {formatWorkingDuration(now() - (run()?.startedAtMs ?? now()))}
                 </Text>
               </If>
@@ -6157,7 +6332,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
             >
               <Image
                 src={settled() ? undoIcon : checkIcon}
-                style={{ width: 13, height: 13, tintColor: "#a3a3a3" }}
+                style={{ width: 13, height: 13, tintColor: t.mutedForeground }}
               />
             </View>
           </If>
@@ -6169,7 +6344,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
             testID={`sidebar-thread-title-${shell().id}`}
             /* The colour is a class, not a style: a style would win over the
              * `group-hover:` that lifts it back. */
-            class={settled() ? `text-[${ROW_TITLE_RECEDE}] group-hover:text-[${ROW_TITLE}]` : `text-[${ROW_TITLE}]`}
+            class={settled() ? "text-sidebar-muted-foreground group-hover:text-sidebar-foreground" : "text-sidebar-foreground"}
             style={{ fontSize: 14, fontWeight: "500", numberOfLines: 1 }}
           >
             {shell().title}
@@ -6188,18 +6363,18 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
         </If>
       </View>
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingTop: 2 }}>
-        <Text style={{ flex: 1, minWidth: 0, color: ROW_SECONDARY, fontSize: 12, numberOfLines: 1 }}>
+        <Text style={{ flex: 1, minWidth: 0, color: t.sidebarMutedForeground, fontSize: 12, numberOfLines: 1 }}>
           {shell().branch ?? shell().status}
         </Text>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 0 }}>
           {/* A local write in flight, not the run: the run is already the row's
            * top line, and one row does not need to say "busy" twice. */}
           <If when={pendingThreadActions().includes(shell().id)}>
-            <WorkingSpinner testID={`sidebar-thread-busy-${shell().id}`} size={12} tint={RUN_WORKING} />
+            <WorkingSpinner testID={`sidebar-thread-busy-${shell().id}`} size={12} tint={t.update} />
           </If>
           <If when={shell().environmentId !== LOCAL_ENVIRONMENT}>
             <Image testID={`sidebar-thread-environment-${shell().id}`} src={serverIcon} accessibilityLabel={`On ${environmentLabel(shell().environmentId)}`}
-              tooltip={environmentLabel(shell().environmentId)} style={{ width: 14, height: 14, tintColor: ROW_SECONDARY }} />
+              tooltip={environmentLabel(shell().environmentId)} style={{ width: 14, height: 14, tintColor: t.sidebarMutedForeground }} />
           </If>
           <PiMark size={13} {...agentMark(shell().agent)} />
         </View>
@@ -6219,7 +6394,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
       /* A row being renamed has its input where the card would go, and the card's
        * own Escape would close it instead of leaving the edit. */
       open={editing() ? false : null}
-      popupStyle={HOVER_CARD}
+      popupStyle={hoverCard()}
       trigger={row}
     >
       <ThreadHoverCard shell={props.shell} />
@@ -6230,21 +6405,23 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
 /** T3 Code's `ThreadHoverCardPopup` with `variant="glass"`: a small sheet, one step
  * above the row it belongs to, that reads as a card over the lane, not as part of
  * the sidebar. */
-const HOVER_CARD = {
-  width: 244,
-  flexDirection: "column" as const,
-  gap: 6,
-  paddingHorizontal: 10,
-  paddingVertical: 8,
-  borderRadius: 10,
-  borderWidth: 1,
-  borderColor: "#2a2a2e",
-  backgroundColor: "#161618",
-  boxShadow: [
-    { x: 0, y: 10, blur: 24, spread: -12, color: "rgba(0,0,0,0.72)" },
-    { x: 0, y: 1, blur: 0, color: "rgba(255,255,255,0.04)", inset: true as const },
-  ],
-};
+function hoverCard() {
+  return {
+    width: 244,
+    flexDirection: "column" as const,
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: t.border,
+    backgroundColor: t.card,
+    boxShadow: [
+      { x: 0, y: 10, blur: 24, spread: -12, color: t.shadow },
+      { x: 0, y: 1, blur: 0, color: t.glint, inset: true as const },
+    ],
+  };
+}
 
 /** T3 Code's `SidebarThreadTooltip`: what the row cannot say in its three lines —
  * the whole title, the project, the branch and the model the thread answers with.
@@ -6257,26 +6434,26 @@ function ThreadHoverCard(props: { shell: () => ThreadShell }) {
   const model = () => shell().model?.name ?? null;
   return (
     <View testID={`sidebar-thread-card-${shell().id}`} style={{ flexDirection: "column", gap: 6 }}>
-      <Text style={{ color: ROW_TITLE, fontSize: 12, fontWeight: "500", lineHeight: 16, numberOfLines: 2 }}>
+      <Text style={{ color: t.sidebarForeground, fontSize: 12, fontWeight: "500", lineHeight: 16, numberOfLines: 2 }}>
         {shell().title}
       </Text>
       <View style={{ flexDirection: "column", gap: 4 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <ProjectMark name={projectName(shell().project)} size={12} />
-          <Text style={{ flex: 1, minWidth: 0, color: ROW_SECONDARY, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>
+          <Text style={{ flex: 1, minWidth: 0, color: t.sidebarMutedForeground, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>
             {projectName(shell().project)}
           </Text>
         </View>
         <View testID={`sidebar-thread-card-environment-${shell().id}`} style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <Image src={shell().environmentId === LOCAL_ENVIRONMENT ? monitorIcon : serverIcon} style={{ width: 12, height: 12, tintColor: ROW_SECONDARY }} />
-          <Text style={{ flex: 1, minWidth: 0, color: ROW_SECONDARY, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>
+          <Image src={shell().environmentId === LOCAL_ENVIRONMENT ? monitorIcon : serverIcon} style={{ width: 12, height: 12, tintColor: t.sidebarMutedForeground }} />
+          <Text style={{ flex: 1, minWidth: 0, color: t.sidebarMutedForeground, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>
             {environmentLabel(shell().environmentId)}
           </Text>
         </View>
         <If when={shell().branch !== null}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <Image src={gitBranchIcon} style={{ width: 12, height: 12, tintColor: ROW_SECONDARY }} />
-            <Text style={{ flex: 1, minWidth: 0, color: ROW_SECONDARY, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>
+            <Image src={gitBranchIcon} style={{ width: 12, height: 12, tintColor: t.sidebarMutedForeground }} />
+            <Text style={{ flex: 1, minWidth: 0, color: t.sidebarMutedForeground, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>
               {shell().branch ?? ""}
             </Text>
           </View>
@@ -6284,7 +6461,8 @@ function ThreadHoverCard(props: { shell: () => ThreadShell }) {
         <If when={model() !== null}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <PiMark size={12} {...agentMark(shell().agent)} />
-            <Text style={{ flex: 1, minWidth: 0, color: ROW_SECONDARY, fontSize: 12, numberOfLines: 1 }}>
+            <Text style={{ flex: 1, minWidth: 0, color: t.sidebarMutedForeground, fontSize: 12, numberOfLines: 1 }}>
+
               {`${model() ?? ""}${shell().thinkingLevel === null ? "" : ` · ${thinkingLevelLabel(shell().thinkingLevel ?? "")}`}`}
             </Text>
           </View>
@@ -6297,7 +6475,7 @@ function ThreadHoverCard(props: { shell: () => ThreadShell }) {
 function IconGlyph(props: { src: ImageAsset; size?: number; tint?: string }) {
   return (
     <View class="h-8 w-8 shrink-0 items-center justify-center" style={{ width: 32, height: 32, flexShrink: 0, alignItems: "center", justifyContent: "center" }}>
-      <Image src={props.src} style={{ width: props.size ?? 17, height: props.size ?? 17, tintColor: props.tint ?? "#939399" }} />
+      <Image src={props.src} style={{ width: props.size ?? 17, height: props.size ?? 17, tintColor: props.tint ?? t.iconMuted }} />
     </View>
   );
 }
@@ -6330,10 +6508,14 @@ function IconButton(props: {
   ref?: (node: ViewRef) => void;
 }) {
   return (
-    <View ref={props.ref} testID={props.testID} onPress={props.onPress} disabled={props.disabled} tooltip={props.label} accessibilityLabel={props.label} class="h-8 w-8 shrink-0 items-center justify-center rounded-lg active:bg-[#202022]" style={{ width: 32, height: 32, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 8, opacity: props.disabled ? 0.4 : 1 }}>
-      <Image src={props.src} style={{ width: 17, height: 17, tintColor: props.tint ?? "#939399" }} />
+    <View ref={props.ref} testID={props.testID} onPress={props.onPress} disabled={props.disabled} tooltip={props.label} accessibilityLabel={props.label} class="h-8 w-8 shrink-0 items-center justify-center rounded-lg active:bg-accent" style={{ width: 32, height: 32, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 8, opacity: props.disabled ? 0.4 : 1 }}>
+      <Image src={props.src} style={{ width: 17, height: 17, tintColor: props.tint ?? t.iconMuted }} />
     </View>
   );
 }
 
-mount(App);
+/* The window opens in the appearance the last one was left in. Reading it is one
+ * storage read, and mounting after it is what keeps a light window from painting
+ * itself dark for a frame; until it lands, `nsh.json` `"appearance"` is `system`,
+ * which is what a launch with nothing kept should follow. */
+void restoreThemeAppearance().finally(() => mount(App));

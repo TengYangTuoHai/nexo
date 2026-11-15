@@ -1,0 +1,139 @@
+/**
+ * The app's theme: the appearance the user picked, kept across launches, and the
+ * palette the UI reads.
+ *
+ * The palettes themselves live in `nsh.json` `"theme"`, taken from T3 Code's
+ * `apps/web/src/index.css`: the same roles (canvas, card, border, muted
+ * foreground, sidebar rows, message and code surfaces, diff tints) with the same
+ * light and dark values, so classes naming a token (`bg-background`,
+ * `text-muted-foreground`) and nsh's own components follow the appearance with no
+ * code of ours in between.
+ *
+ * The palette below is read through getters rather than held as constants: a
+ * `token()` read resolves the theme of the appearance shown, so a module-scope
+ * constant would keep the palette it was created with. Reading `t.foreground`
+ * inside a style expression is what makes light and dark reach the UI.
+ */
+
+import { setColorScheme, signal, Storage, token } from "nsh";
+
+/** T3 Code's `ThemePreferenceMode`: the system's appearance, or one the user chose. */
+export type ThemeAppearance = "system" | "light" | "dark";
+
+/** T3 Code keeps the mode under `t3code:theme-appearance-mode`; this app keeps its
+ * storage keys short, as it does for the sidebar's width. */
+export const THEME_APPEARANCE_STORAGE_KEY = "theme_appearance";
+
+/** The order T3 Code's appearance picker offers: following the system first, then
+ * the two the user can pin. */
+export const THEME_APPEARANCES: ReadonlyArray<{ id: ThemeAppearance; label: string }> = [
+  { id: "system", label: "System" },
+  { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
+];
+
+/** What the user picked. The theme shown follows it; the system only decides the
+ * appearance while it is `system`. */
+const appearance = signal<ThemeAppearance>("system");
+
+export function themeAppearance(): ThemeAppearance {
+  return appearance();
+}
+
+/** Shows the app in `next` at once, without keeping it: the launch that restores
+ * the kept choice uses this, so a failed write cannot change what is shown. */
+function showAppearance(next: ThemeAppearance): void {
+  appearance.set(next);
+  setColorScheme(next);
+}
+
+/** The user picked an appearance. It is kept for the next launch; losing it is not
+ * worth a message, since this window still shows what was picked.
+ *
+ * A pick is written even when it is the appearance already shown: picking Dark
+ * while the system is dark pins the window to Dark, which is the difference
+ * between following the system and not. */
+export function setThemeAppearance(next: ThemeAppearance): void {
+  showAppearance(next);
+  void Storage.setItem(THEME_APPEARANCE_STORAGE_KEY, next).catch(() => {});
+}
+
+/** The appearance a previous window was left in, applied once per launch. A
+ * storage failure or an unreadable value leaves the system's appearance, which is
+ * what the app opens in. */
+export async function restoreThemeAppearance(): Promise<void> {
+  try {
+    const kept = await Storage.getItem(THEME_APPEARANCE_STORAGE_KEY);
+    if (kept === "light" || kept === "dark" || kept === "system") showAppearance(kept);
+  } catch {
+    return;
+  }
+}
+
+/**
+ * The palette, by T3 Code's role names. `nsh.json` holds the values; this is the
+ * vocabulary the UI reads, one getter per role.
+ */
+export const t = {
+  get background() { return token("background"); },
+  get foreground() { return token("foreground"); },
+  get card() { return token("card"); },
+  get popover() { return token("popover"); },
+  get primary() { return token("primary"); },
+  get primaryForeground() { return token("primary-foreground"); },
+  get muted() { return token("muted"); },
+  get mutedForeground() { return token("muted-foreground"); },
+  get accent() { return token("accent"); },
+  get destructive() { return token("destructive"); },
+  get border() { return token("border"); },
+  get input() { return token("input"); },
+  get ring() { return token("ring"); },
+
+  get sidebar() { return token("sidebar"); },
+  get sidebarForeground() { return token("sidebar-foreground"); },
+  get sidebarMutedForeground() { return token("sidebar-muted-foreground"); },
+  get sidebarBorder() { return token("sidebar-border"); },
+  get sidebarRowHover() { return token("sidebar-row-hover"); },
+  get sidebarRowActive() { return token("sidebar-row-active"); },
+
+  get secondaryLabel() { return token("secondary-label"); },
+  get iconMuted() { return token("icon-muted"); },
+  get placeholder() { return token("placeholder"); },
+
+  get error() { return token("error"); },
+  get errorForeground() { return token("error-foreground"); },
+  get errorSurface() { return token("error-surface"); },
+  get warning() { return token("warning"); },
+  get infoForeground() { return token("info-foreground"); },
+  get success() { return token("success"); },
+  get update() { return token("update"); },
+  get updateForeground() { return token("update-foreground"); },
+
+  get messageSurface() { return token("message-surface"); },
+  get codeBackground() { return token("code-background"); },
+  get codeHeader() { return token("code-header"); },
+
+  get diffAdditionSurface() { return token("diff-addition-surface"); },
+  get diffDeletionSurface() { return token("diff-deletion-surface"); },
+
+  get scrim() { return token("scrim"); },
+  get shadow() { return token("shadow"); },
+  get glass() { return token("glass"); },
+  get glint() { return token("glint"); },
+};
+
+/**
+ * `color` with its alpha scaled by `alpha` (0–1). A token resolves to `#rrggbbaa`,
+ * so a role that needs a fainter tint than its token carries — T3 Code's
+ * `bg-input/40` behind a segmented control, a focus ring, a fade — is mixed down
+ * here rather than declared again in `nsh.json`.
+ */
+export function withAlpha(color: string, alpha: number): string {
+  const hex = color.slice(1);
+  const red = Number.parseInt(hex.slice(0, 2), 16);
+  const green = Number.parseInt(hex.slice(2, 4), 16);
+  const blue = Number.parseInt(hex.slice(4, 6), 16);
+  const own = hex.length >= 8 ? Number.parseInt(hex.slice(6, 8), 16) / 255 : 1;
+  const mixed = Math.round(own * alpha * 100) / 100;
+  return `rgba(${red},${green},${blue},${mixed})`;
+}

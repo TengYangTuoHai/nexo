@@ -911,6 +911,29 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "threadId": "t-1",
     "throughSeq": 13
   },
+  "message-with-image": {
+    "atMs": 1700000002700,
+    "content": [
+      {
+        "text": "what is in this picture?",
+        "type": "text"
+      },
+      {
+        "data": "AAEC",
+        "mime_type": "image/png",
+        "type": "image"
+      }
+    ],
+    "id": "m-4",
+    "intent": "turnStart",
+    "role": "user",
+    "runId": "run-1",
+    "stopReason": null,
+    "streaming": false,
+    "thinking": [],
+    "threadId": "t-1",
+    "throughSeq": 14
+  },
   "call-running": {
     "arguments": {
       "command": "ls"

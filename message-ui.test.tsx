@@ -135,17 +135,16 @@ test(
   await app.type("id:composer-input", prompt);
   await app.keyboard.press("enter");
 
-  /* The call's row lands the moment the run enters a call; anchor on it, then
-   * check the group header above — it says what it is doing, with the call's
-   * own summary after it (DeepSeek Harness's live title). */
-  await app.waitFor("text:Bash", { timeout: 30000 });
+  /* The call joins the group the moment the run enters it; the group stays
+   * folded while it runs, so what is on screen is its header — the live title
+   * with the call's own summary after it (DeepSeek Harness's live line). */
+  await app.waitUntil(
+    () => app.texts().some((text) => text.startsWith("Running commands · sleep 6 && ls")),
+    { timeout: 30000 },
+  );
+  /* The call's own row is behind the fold, not on screen with it. */
+  expect(app.count("text:Bash")).toBe(0);
   await app.screenshot("shots/msg-10-work-live.png");
-  /* The header above the rows says what it is doing, with the call's own
-   * summary after it (DeepSeek Harness's live title). It is a shimmering line,
-   * so assert the mounted text; the screenshot shows it on screen. */
-  expect(
-    app.texts().some((text) => text.startsWith("Running commands · sleep 6 && ls")),
-  ).toBe(true);
 
   await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 120000 });
   await app.wait(400);
@@ -190,16 +189,17 @@ test(
      * model can stay hunting for minutes; the wait covers the whole run. */
     await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 300000 });
     await app.wait(400);
-    /* Afterwards the newest turn's fold is open by default, but its groups
-     * start collapsed: open the thinking group to see its Think rows, each
-     * previewing its first line. A group that only thought is titled by that
-     * thought — T3 Code's lone reasoning row — so it is named by its label. */
-    await app.press("label:Think >> nth=0");
+    /* Afterwards the newest turn's fold is open by default, but its groups start
+     * collapsed: a group that only thought is titled by its thought, and is named
+     * "Think" as a whole, so its header is what opens it. */
+    await app.press("label:Think");
     await app.wait(400);
     expect(app.shows("text:Think")).toBe(true);
     await app.screenshot("shots/msg-15b-thinking-fold.png");
+    /* The row inside shows the word the header does not: pressing it opens the
+     * whole thought under it. */
     const before = new Set(app.texts());
-    await app.press("label:Think >> nth=0");
+    await app.press("text:Think");
     await app.wait(400);
     expect(app.texts().some((text) => !before.has(text))).toBe(true);
     await app.screenshot("shots/msg-16-thinking-open.png");

@@ -5,7 +5,7 @@
  * app against a real harness. Nothing is created: the dialog is escaped after the
  * list is photographed.
  *
- *   NEXO_STATE_DIR=$(mktemp -d) nsh test spike/sessions-ui.test.tsx --target macos
+ *   scripts/test.sh spike/sessions-ui.test.tsx --target macos
  */
 import { expect, open, test } from "nsh/test";
 

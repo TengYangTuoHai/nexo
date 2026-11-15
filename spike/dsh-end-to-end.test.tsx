@@ -1,14 +1,14 @@
 /** A DeepSeek Harness thread against the real daemon and the real `dsh`.
  *
- * The fake harness in `crates/nexo-core` covers the protocol; this covers what a
- * fake cannot: that `dsh --profile acp` on this machine answers the daemon's
- * handshake, advertises its own catalog, and runs a turn to its end. It needs
- * `dsh` installed with a working ACP profile — a turn with no usable credentials
- * fails with the harness's own message, which is what this asserts instead.
+ * The fake host in `crates/nexo-core` covers the protocol; this covers what a
+ * fake cannot: that `dsh web` on this machine comes up, advertises its own
+ * catalog, and runs a turn to its end. It needs `dsh` installed with a working
+ * web profile — a turn with no usable credentials fails with the harness's own
+ * message, which is what this asserts instead.
  *
  * Run it against a daemon this build started, not whichever one is already up:
  *
- *   NEXO_STATE_DIR=$(mktemp -d) nsh test spike/dsh-end-to-end.test.tsx
+ *   scripts/test.sh spike/dsh-end-to-end.test.tsx
  *
  * It leaves nothing behind: the thread is deleted through the daemon at the end,
  * and it uses a project the daemon already has, because the protocol has no way

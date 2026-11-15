@@ -93,6 +93,18 @@ pub fn answers_in(workspace: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The prompt, steer and follow-up records the fake Pi was sent, whole.
+///
+/// A prompt's body is the one thing [`asked_in`] cannot show: it logs the record's
+/// type, and what a prompt carries beside its text — its images — is a field.
+pub fn prompts_in(workspace: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(workspace.join(".prompts.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
 /// The session file the fake Pi reports for a checkout.
 pub fn session_file_in(workspace: &Path) -> String {
     workspace.join("session.jsonl").to_string_lossy().into_owned()
@@ -144,6 +156,9 @@ while IFS= read -r line; do
     message=$(field "$line" message)
     [ -f .requests.log ] || : > .requests.log
     printf '%s\n' "$type" >> .requests.log
+    case "$type" in
+        prompt|steer|follow_up) printf '%s\n' "$line" >> .prompts.log ;;
+    esac
 
     emit_queue() {
         steering=""

@@ -728,6 +728,85 @@ fn a_thread_created_with_a_prompt_confirms_the_session_first() {
     );
 }
 
+#[test]
+fn a_prompt_carries_its_images_to_pi_and_to_its_row() {
+    let mut harness = Harness::new("images");
+    let thread_id = harness.open_thread("Look at this");
+    let answer = harness.request(
+        "cmd-images",
+        Method::PiSend,
+        json!({
+            "threadId": thread_id,
+            "text": "what is in this picture?",
+            "images": [{"data": "AAEC", "mimeType": "image/png"}],
+        }),
+    );
+    assert!(answer.ok, "{answer:?}");
+
+    // Pi is handed the bytes in its own shape: a prompt that reached the model as
+    // text alone would be a picture nobody looked at.
+    let sent = nexo_core::testkit::prompts_in(&harness.workspace);
+    let prompt = sent.last().expect("a prompt record");
+    assert_eq!(prompt["type"], "prompt");
+    assert_eq!(prompt["images"][0]["type"], "image");
+    assert_eq!(prompt["images"][0]["data"], "AAEC");
+    assert_eq!(prompt["images"][0]["mimeType"], "image/png");
+
+    // And the row the daemon wrote keeps them, which is what a reload shows.
+    let transcript = harness.transcript(&thread_id);
+    assert_eq!(transcript[0]["role"], "user");
+    assert_eq!(transcript[0]["content"][0]["text"], "what is in this picture?");
+    assert_eq!(transcript[0]["content"][1]["type"], "image");
+    assert_eq!(transcript[0]["content"][1]["mime_type"], "image/png");
+}
+
+#[test]
+fn a_prompt_over_the_image_budget_never_reaches_pi() {
+    let mut harness = Harness::new("images-budget");
+    let thread_id = harness.open_thread("Too many pictures");
+
+    let too_many = nexo_proto::MAX_PROMPT_IMAGES + 1;
+    let images: Vec<Value> = (0..too_many)
+        .map(|_| json!({"data": "AAEC", "mimeType": "image/png"}))
+        .collect();
+    let answer = harness.request(
+        "cmd-too-many",
+        Method::PiSend,
+        json!({"threadId": thread_id, "text": "all of these", "images": images}),
+    );
+    assert!(!answer.ok, "{answer:?}");
+    assert!(
+        answer.error.expect("an error").message.contains("at most"),
+        "a refusal has to say which budget it broke"
+    );
+
+    // Refused before anything was recorded or sent: a refused prompt leaves no row
+    // and no turn behind it.
+    assert_eq!(harness.asked(), vec!["get_state".to_owned()]);
+    assert!(harness.transcript(&thread_id).is_empty());
+}
+
+#[test]
+fn a_prompt_with_an_image_pi_cannot_decode_is_refused() {
+    let mut harness = Harness::new("images-format");
+    let thread_id = harness.open_thread("Whatever this is");
+    let answer = harness.request(
+        "cmd-svg",
+        Method::PiSend,
+        json!({
+            "threadId": thread_id,
+            "text": "what is this?",
+            "images": [{"data": "AAEC", "mimeType": "image/svg+xml"}],
+        }),
+    );
+    assert!(!answer.ok, "{answer:?}");
+    assert!(
+        answer.error.expect("an error").message.contains("image/svg+xml"),
+        "a refusal names the type it would not take"
+    );
+    assert!(harness.transcript(&thread_id).is_empty());
+}
+
 /* ----------------------------------------------------------------- receipts ---- */
 
 #[test]

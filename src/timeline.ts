@@ -15,6 +15,9 @@ export type TimelineRow = {
   id: string;
   role: "user" | "assistant";
   text: string;
+  /** The images the prompt carried, above its text in the bubble. Only a user
+   * prompt has them. */
+  images?: readonly string[];
   /** When it was sent, in Unix ms; null when its source carried no timestamp. */
   at: number | null;
   /** How a user prompt reached Pi — T3 Code's `inputIntent`. */
@@ -576,6 +579,7 @@ export function timelineRows(
         id: message.id,
         role: "user",
         text: message.text,
+        ...(message.images === undefined || message.images.length === 0 ? {} : { images: message.images }),
         at: message.at,
         ...(message.intent === undefined ? {} : { intent: message.intent }),
         groupedWithPrevious: false,

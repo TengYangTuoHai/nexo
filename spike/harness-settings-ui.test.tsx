@@ -3,7 +3,7 @@
  * Reading them is the whole point of the page, so it runs against a real harness.
  * Nothing is written: the page is photographed and closed.
  *
- *   NEXO_STATE_DIR=$(mktemp -d) nsh test spike/harness-settings-ui.test.tsx --target macos
+ *   scripts/test.sh spike/harness-settings-ui.test.tsx --target macos
  */
 import { expect, open, test } from "nsh/test";
 

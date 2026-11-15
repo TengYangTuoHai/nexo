@@ -262,6 +262,30 @@ pub fn message_tool_result() -> Message {
     }
 }
 
+/// A prompt that carried a picture: the text, then the image Pi was given.
+pub fn message_with_image() -> Message {
+    Message {
+        id: "m-4".to_owned(),
+        role: MessageRole::User,
+        content: MessageContent::Blocks(vec![
+            ContentBlock::Text {
+                text: "what is in this picture?".to_owned(),
+            },
+            ContentBlock::Image {
+                data: "AAEC".to_owned(),
+                mime_type: "image/png".to_owned(),
+            },
+        ]),
+        thinking: vec![],
+        at_ms: Some(AT + 2_700),
+        intent: Some(PromptIntent::TurnStart),
+        stop_reason: None,
+        streaming: false,
+        through_seq: seq(14),
+        ..message_user_plain()
+    }
+}
+
 pub fn call_running() -> Call {
     Call {
         id: "toolu_01AbCdEf".to_owned(),
@@ -908,6 +932,7 @@ pub fn valid() -> Vec<(&'static str, Value)> {
         ("message-string-content", named(&message_user_plain())),
         ("message-array-content", named(&message_assistant_blocks())),
         ("message-tool-result", named(&message_tool_result())),
+        ("message-with-image", named(&message_with_image())),
         ("call-running", named(&call_running())),
         ("call-result", named(&call_with_result())),
         ("call-failed", named(&call_failed())),
