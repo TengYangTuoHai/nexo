@@ -475,18 +475,26 @@ fn read_stdout(inner: Arc<Inner>, mut stdout: std::process::ChildStdout, epoch: 
                 Some(position) => position,
                 None => chunk.len(),
             };
-            line.extend_from_slice(&chunk[..end]);
             consumed += end + if newline.is_some() { 1 } else { 0 };
 
-            if newline.is_none() {
-                if line.len() > MAX_RECORD_BYTES {
-                    skip_oversize(&mut line, &inner, &epoch, &mut oversize);
+            // Once a record crosses the limit, discard every remaining byte up to
+            // its newline. Its tail must never be parsed as an independent record.
+            if oversize {
+                if newline.is_some() {
+                    oversize = false;
                 }
                 continue;
             }
-
+            line.extend_from_slice(&chunk[..end]);
             if line.len() > MAX_RECORD_BYTES {
                 skip_oversize(&mut line, &inner, &epoch, &mut oversize);
+                // The record ended in this same chunk: the next one starts fresh.
+                if newline.is_some() {
+                    oversize = false;
+                }
+                continue;
+            }
+            if newline.is_none() {
                 continue;
             }
             let text = String::from_utf8_lossy(&line).into_owned();
@@ -574,10 +582,6 @@ fn stamp(inner: &Inner, epoch: &str, value: Value) -> Record {
 }
 
 fn skip_oversize(line: &mut Vec<u8>, inner: &Arc<Inner>, epoch: &str, oversize: &mut bool) {
-    if *oversize {
-        line.clear();
-        return;
-    }
     *oversize = true;
     line.clear();
     let record = serde_json::json!({

@@ -182,13 +182,32 @@ environment id for every later command and subscription. The daemon keeps one
 stable `environmentId` across restarts, so the identity survives an endpoint
 change; the window tags the rows it receives with the connection they arrived on.
 
+When no daemon is installed, the native connection manager detects the remote
+OS and CPU, downloads the exact daemon release version bundled with this app via
+local `gh`, verifies the archive checksum, and streams the executable over SSH.
+The remote host verifies the transferred bytes and that they run before atomically
+publishing `~/.nexo/runtime/versions/<version>/nexo-daemon`. The installer reuses
+an existing binary and does not replace one installed by the user. Concurrent
+connections to different environments proceed independently.
+
+For automatic installation, this computer needs the GitHub CLI (`gh`) installed
+and authenticated with access to the private Nexo repository (`gh auth login`).
+The GitHub credential stays on this computer. The matching `daemon-v<version>`
+Release must contain the remote platform's archive and `.sha256` file.
+
 A remote machine needs:
 
-- `nexo-daemon` on its `PATH`, or at `~/.nexo/bin/nexo-daemon`;
+- macOS or Linux on arm64 or x86_64; Linux release binaries need glibc 2.39 or newer;
+- `sha256sum` or `shasum`, `mktemp`, `ln`, and a POSIX shell for automatic installation;
 - an SSH key the connection can use without a password prompt (`BatchMode=yes`;
   the window cannot answer one);
 - Pi on the non-interactive login shell's `PATH`, and the provider sign-in that Pi
   needs on that machine.
+
+Before downloading, Nexo also checks for `nexo-daemon` on the remote `PATH` and
+at `~/.nexo/bin/nexo-daemon`; those existing installations remain usable without
+`gh`. Unsupported platforms, missing release access, checksum failures, and
+incompatible executables are reported on the environment row for retry.
 
 The remote daemon has its own store, projects and Pi sessions; nothing is copied
 from this computer. An unreachable environment stays in the list with its error,
