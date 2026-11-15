@@ -11,7 +11,7 @@ test("repository probes are serial per daemon and cancelled when its store chang
   const daemon = { projectRepository: (id: string) => {
     requested.push(id);
     return new Promise<string | null>((resolve) => answers.push(resolve));
-  } } as DaemonCommands;
+  } } as unknown as DaemonCommands;
   const projects = [
     { id: "one", daemonId: "a", path: "/a" },
     { id: "two", daemonId: "b", path: "/b" },
@@ -34,7 +34,7 @@ test("repository probes are serial per daemon and cancelled when its store chang
 test("a removed project cannot reappear when its probe finishes", async () => {
   const cache = new ProjectRepositories();
   let finish: (key: string | null) => void = () => {};
-  const daemon = { projectRepository: () => new Promise<string | null>((resolve) => { finish = resolve; }) } as DaemonCommands;
+  const daemon = { projectRepository: () => new Promise<string | null>((resolve) => { finish = resolve; }) } as unknown as DaemonCommands;
   cache.refresh("remote", daemon, [{ id: "one", daemonId: "a", path: "/a" }]);
   cache.refresh("remote", daemon, []);
   finish("example.com/team/a");
@@ -47,7 +47,7 @@ test("repository probes are globally bounded across environments", async () => {
   const cache = new ProjectRepositories();
   let started = 0;
   const finish: Array<(key: string | null) => void> = [];
-  const daemon = { projectRepository: () => { started++; return new Promise<string | null>((resolve) => finish.push(resolve)); } } as DaemonCommands;
+  const daemon = { projectRepository: () => { started++; return new Promise<string | null>((resolve) => finish.push(resolve)); } } as unknown as DaemonCommands;
   for (let index = 0; index < 8; index++) cache.refresh(`env-${index}`, daemon, [{ id: `p-${index}`, daemonId: `p-${index}`, path: "/a" }]);
   expect(started).toBe(4);
   finish[0](null);
