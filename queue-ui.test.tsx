@@ -62,12 +62,13 @@ test("the queue between the transcript and the composer", async () => {
   await app.screenshot("shots/queue-requeued.png");
 
   /* T3 Code's `thread.steerQueuedMessage`: out of the follow-up queue and into
-   * the running turn, which Pi holds as a steering message until it takes it. */
+   * the running turn, which Pi holds as a steering message until it takes it. The
+   * words are the user's already, so the transcript shows them at once and the card
+   * has nothing left to say about them. */
   await app.keyboard.press("mod+shift+enter");
   await app.wait(1200);
   expect(app.shows("id:queued-row-followUp-0")).toBe(false);
-  /* Either Pi still holds it as steering, or the turn already took it and the
-   * prompt is in the transcript like any other user message. */
-  expect(app.shows("id:queued-row-steering-0") || app.texts().includes("And note the largest one.")).toBe(true);
+  expect(app.texts().includes("And note the largest one.")).toBe(true);
+  expect(app.shows("id:queued-row-steering-0")).toBe(false);
   await app.screenshot("shots/queue-sent-now.png");
 });

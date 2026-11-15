@@ -616,9 +616,15 @@ the dispatch rules in `src/composer.ts` so they are testable without a renderer:
 
 - **Dispatch mode** is `resolveDispatchMode`: idle sends a new turn; while Pi is running,
   Return *steers* (`prompt` with `streamingBehavior: "steer"`) and ⌘/Ctrl+Return *queues*
-  one (`streamingBehavior: "followUp"`). The primary button shows the mode it will use:
-  an up arrow at rest, a red stop square when running with an empty draft, and a
-  corner-up-right arrow (or a list-plus when the modifier is held) when running with text.
+  one (`streamingBehavior: "followUp"`). "Running" means a run is in flight
+  (`hasRunInFlight`), not the two seconds `isThreadWorking` keeps a thread looking busy
+  after its run ended: Pi holds a steer until the run it was aimed at reaches its next
+  step, so a steer into a run that already finished would wait in Pi's queue with nothing
+  to deliver it. The daemon applies the same rule to the command itself, because the
+  window decides from a row that may already have moved on.
+  The primary button shows the mode it will use: an up arrow at rest, a red stop square
+  when running with an empty draft, and a corner-up-right arrow (or a list-plus when the
+  modifier is held) when running with text.
 - **Prompt history**: ArrowUp/ArrowDown walk the thread's own user prompts. The bindings
   are only live while the draft is empty or is itself a recall, so an arrow key still
   moves the caret inside a typed prompt; editing a recalled prompt drops the recall.
@@ -641,6 +647,16 @@ window renders the mirror rather than tallying adds and removes —
 daemon's item `id`, which is what "Send now" addresses it by: pulling one prompt out is a
 question about *that* item, not about a position another window may have shifted.
 
+Where a queued prompt shows is decided by which queue it is in, and the rule is
+`pendingSteerRows` / `followUpRows`. A **steering** prompt is already the user's words — Pi
+accepted it — so it is a row of the transcript from the moment the queue reports it, drawn
+below the reply it steers into and marked "Steer"; Pi's own echo of the same prompt then
+replaces that row where it stands. Pi holds a steer until the turn reaches its next step,
+which is why the row cannot wait for the echo: it was taking seconds. A **follow-up** has
+no row until the turn it waits for ends, so it is what the card above the composer is for.
+Esc clears the queue before it aborts a run, which is why a steer that never runs leaves no
+row behind.
+
 Pi has no RPC for one queued message, so every change is still `clear_queue` followed by
 re-sends in the queue each row came from (`steer` for steering, `follow_up` for
 follow-ups; `pi.queueSteer` for a promotion, because `prompt` with
@@ -652,9 +668,9 @@ queue Pi actually has. A client's whole-queue write is guarded by
 changed it in the meantime is refused with the queue that won, rather than applied on top.
 
 - **Send now** (⌘/Ctrl+Shift+Enter, T3 Code's `thread.steerQueuedMessage`) pulls the
-  first row out of the queue and delivers it: `steer` into the running turn, or a new
-  turn once Pi has settled.
-- **Edit** (⌥↑, `thread.editQueuedMessage`) moves the last row into the composer and
+  first follow-up out of the queue and delivers it: `steer` into the running turn, or a
+  new turn once Pi has settled.
+- **Edit** (⌥↑, `thread.editQueuedMessage`) moves the last follow-up into the composer and
   keeps showing it with "Editing in the composer" and Cancel; Esc leaves the edit and
   re-queues the text in the queue it came from.
 - **Remove** drops one row and leaves the rest in their own queues.
@@ -717,11 +733,13 @@ A pick — the model or the thinking level — is also kept as the app's prefere
 (`session_preference` in its storage), because both belong to a session in Pi: a new
 thread would otherwise start on whatever `pi` is configured with. A new thread's
 session is put on the preference as the thread opens, so the control names the model
-and level the first prompt will run instead of Pi's default; the first prompt applies
-it again for an empty thread that predates the preference. A model the Pi in use no
-longer offers, or a level the chosen model lacks, is dropped and the prompt goes ahead
-without it. A model stored alone by an earlier build is read as the model half of the
-same preference.
+and level the first prompt will run instead of Pi's default; before the first prompt
+the row is compared with the preference (`sessionNeedsPreference`) and only a session
+that disagrees is written to, which covers a thread that predates the preference and
+keeps a thread the sidebar just made from paying three round trips for nothing. A model
+the Pi in use no longer offers, or a level the chosen model lacks, is dropped and the
+prompt goes ahead without it. A model stored alone by an earlier build is read as the
+model half of the same preference.
 
 ## Workspaces
 
@@ -791,7 +809,11 @@ thread's messages make, how they group, what folds, how a turn stamps itself —
   its bubble — once per run, since a steer that follows another continues the mark. Pi's
   echoed user message carries no intent, so the composer remembers the intent of what it
   sent until the echo takes it back, matched by text: a steer reaches Pi before a
-  follow-up sent earlier, so position would tag the wrong row.
+  follow-up sent earlier, so position would tag the wrong row. **While Pi is still holding
+  it**, the row is drawn from the queue Pi reports (`pendingSteerRows`): the words are the
+  user's already, and waiting for the echo meant waiting for the turn to reach its next
+  step. The echo then takes the row's place, at the same position and with the intent the
+  queue carried.
 
 - **Timestamps** come from Pi's own `message.timestamp` (Unix ms) when a message is read
   back, and from the local clock when the row is recorded here; a message Pi sends without

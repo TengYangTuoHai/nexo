@@ -98,7 +98,7 @@ import {
   rememberModel,
   rememberThinkingLevel,
 } from "./src/sessionPreference";
-import { activeThreadId, setActiveThread, sidebarRunStatus } from "./src/threads";
+import { activeThreadId, hasRunInFlight, setActiveThread, sidebarRunStatus } from "./src/threads";
 import {
   dismissThreadNotification,
   quietThreadNotification,
@@ -154,6 +154,8 @@ import type {
 } from "./src/timeline";
 import {
   editQueued,
+  followUpRows,
+  pendingSteerRows,
   promoteQueued,
   QUEUE_VISIBLE_ROWS,
   requeueAfterEdit,
@@ -301,6 +303,17 @@ const busy = computed(() => {
   const shell = id === null ? null : projectedShell(id);
   return shell !== null && isThreadWorking(shell, now());
 });
+/** Whether a turn is in flight, without the exit grace `busy` keeps for the shelves.
+ *
+ * What the composer offers is decided here: steering is the one way to say something
+ * into a turn, and Pi holds a steer until the run it was aimed at reaches its next
+ * step. A turn that already ended has no next step, so a prompt offered as a steer
+ * into it would wait in Pi's queue instead of running. */
+const runInFlight = computed(() => {
+  const id = activeThreadId();
+  const shell = id === null ? null : projectedShell(id);
+  return shell !== null && hasRunInFlight(shell);
+});
 /** ⌘/Ctrl held on the primary button, which flips steer and queue as T3 Code's does. */
 const alternateModifier = signal(false);
 /** Which recalled prompt the draft holds (null: the draft is the user's own). */
@@ -312,6 +325,12 @@ const queue = computed(() => {
   const id = activeThreadId();
   return id === null ? [] : projectedQueue(id);
 });
+/** The prompts Pi holds for the running turn: already the user's words, so the
+ * transcript draws them where they were said. */
+const pendingSteers = computed(() => pendingSteerRows(queue()));
+/** The queue card's rows: the prompts that wait for the whole turn, which is what
+ * keeps them out of the transcript until they run. */
+const queuedFollowUps = computed(() => followUpRows(queue()));
 /** A queued prompt whose text is sitting in the composer to be rewritten. */
 const editingQueueRow = signal<QueuedPrompt | null>(null);
 /** A queue change is in flight. The daemon answers a replacement with the queue it
@@ -1048,6 +1067,7 @@ const transcriptRows = computed(() => {
       ? null
       : { id: live.id, text: live.text, thoughts: live.thoughts, calls: live.calls },
     turnOpen,
+    pendingSteers(),
   );
 });
 
@@ -1625,7 +1645,7 @@ function dispatchPrompt(alternateModifier = false, text = draft()) {
 async function dispatchPromptWithImages(prompt: string, alternateModifier: boolean) {
   /* The mode is decided at the keystroke, not after the read: a run that ends
    * while four megabytes are being read must not turn a steer into a new turn. */
-  const mode = resolveDispatchMode({ running: busy(), alternateModifier });
+  const mode = resolveDispatchMode({ running: runInFlight(), alternateModifier });
   const id = activeThreadId();
   const images = draftImages();
   const attached = await promptImages(images).catch((error: unknown) => {
@@ -1751,8 +1771,9 @@ async function createAndSend(prompt: string, images: readonly PromptImage[]): Pr
  * Pi starts every session on what it is configured with, so without this the
  * choices a thread made would be forgotten by the next one. A thread opens on
  * the preference so the control and the session agree before anything runs; the
- * first prompt applies it again for an empty thread that was already open when
- * the preference was read. The write is best-effort: a model this Pi no longer
+ * first prompt covers an empty thread that was already open when the preference was
+ * read, and `sessionNeedsPreference` is what keeps that from being a write when the
+ * session is already on it. The write is best-effort: a model this Pi no longer
  * offers, or a level the chosen model does not have, is dropped and the prompt
  * goes ahead without it rather than failing. The model goes first, because the
  * levels belong to it. */
@@ -1783,32 +1804,55 @@ async function applyPreferredSession(daemon: DaemonCommands, threadId: string): 
   }
 }
 
+/** Whether this thread's session still has to be put on the remembered choice.
+ *
+ * The row mirrors what Pi reports, so the comparison is the whole question: a session
+ * already running the model and level the person picked needs no write, and writing
+ * one anyway would keep the first prompt of a thread the sidebar just made waiting on
+ * three round trips that change nothing. A thread with a turn behind it is past the
+ * point where the preference decides anything, and one Pi has not answered about has
+ * no row to compare with. */
+function sessionNeedsPreference(threadId: string): boolean {
+  if (projectedMessages(threadId).length > 0 || projectedStreaming(threadId) !== null) return false;
+  const shell = projectedShell(threadId);
+  if (shell === null) return true;
+  const model = preferredModel();
+  if (model !== null) {
+    const running = shell.model;
+    if (running === null || running.provider !== model.provider || running.id !== model.id) return true;
+  }
+  const level = preferredThinkingLevel();
+  return level !== null && shell.thinkingLevel !== level;
+}
+
 /** One turn into a thread that exists, and the title its prompt gives it.
  *
- * The rename goes first: `threads.rename` also names Pi's session, so the session
- * and the row are called the same thing before the turn starts. The transcript row
- * for the prompt is the daemon's — it records what it sent and answers Pi's echo
- * with the intent it went out with — so nothing here writes one. */
+ * The order is what the person waits on. The draft empties at once, so the keystroke
+ * is visibly taken. The remembered model has to be on the session before the prompt
+ * goes out — a first turn runs on whatever Pi has — and nothing else does: the title
+ * arrives through the shell subscription like every other row change, and Pi is told
+ * the session's name after it has the prompt, which is the one moment its process is
+ * known to be up. The transcript row for the prompt is the daemon's — it records what
+ * it sent and answers Pi's echo with the intent it went out with — so nothing here
+ * writes one. */
 async function sendTo(
   daemon: DaemonCommands,
   threadId: string,
   prompt: string,
   images: readonly PromptImage[],
 ): Promise<void> {
-  if (projectedShell(threadId)?.title === "New thread") {
-    await daemon.renameThread(threadId, shorten(prompt));
-  }
   draft.set("");
   historyIndex.set(null);
   connectionError.set("");
-  /* A thread with no turn behind it is a session Pi has not written to yet, so
-   * this is the moment the remembered model can still decide what it runs with.
-   * Threads made here were put on it when they opened; this covers an empty one
-   * that predates the preference, and a new checkout whose prompt is sent here. */
-  if (projectedMessages(threadId).length === 0 && projectedStreaming(threadId) === null) {
-    await applyPreferredSession(daemon, threadId);
-  }
+  if (sessionNeedsPreference(threadId)) await applyPreferredSession(daemon, threadId);
   const answer = await daemon.send(threadId, prompt, images);
+  /* `threads.rename` also names Pi's session, so the session and the row are called
+   * the same thing — but a name is not something the turn waits on. */
+  if (projectedShell(threadId)?.title === "New thread") {
+    void daemon.renameThread(threadId, shorten(prompt)).catch((error: unknown) =>
+      reportFailure("threads.rename", error),
+    );
+  }
   if (activeThreadId() === threadId && commandsForThread(threadId) === daemon) transcriptList?.scrollToEnd({ animated: false });
   /* Pi says when it consumed the prompt itself instead of starting a turn — a
    * slash command, for instance. That is the run's whole life, and the row follows. */
@@ -1964,7 +2008,7 @@ function sendQueuedNow(row: QueuedPrompt) {
   const id = activeThreadId();
   const daemon = commandsForThread(id);
   if (id === null || daemon === null) return;
-  if (busy()) {
+  if (runInFlight()) {
     queueBusy.set(true);
     void daemon
       .queueSteer(id, row.id)
@@ -2244,16 +2288,19 @@ function App() {
       answerDialog({ cancelled: true });
       return;
     }
-    if (busy()) stopRun();
+    if (runInFlight()) stopRun();
   }, { when: "always" });
 
   /* T3 Code's `thread.steerQueuedMessage` and `thread.editQueuedMessage`. */
+  /* Both shortcuts address the card's rows. A steering prompt is not one of them:
+   * it is already in the transcript, and pulling it out of Pi's queue is what Esc
+   * does, which hands its words back to the composer along with the rest. */
   keymap.bind("mod+shift+enter", () => {
-    const next = queue()[0];
+    const next = queuedFollowUps()[0];
     if (next !== undefined) sendQueuedNow(next);
   }, { when: "always" });
   keymap.bind("alt+up", () => {
-    const rows = queue();
+    const rows = queuedFollowUps();
     const latest = rows[rows.length - 1];
     if (latest !== undefined) beginQueueEdit(latest);
   }, { when: "always" });
@@ -4634,13 +4681,15 @@ function copyPrompt(id: string, text: string) {
 }
 
 /* T3 Code's `QueuedRunsControl`: queued prompts wear their sent form with a
- * dashed edge, and each row can be sent now, edited, or removed. Pi's queue is
- * two lists, so steering rows read "this turn" and follow-up rows "after it".
+ * dashed edge, and each row can be sent now, edited, or removed. What the card
+ * holds is `queuedFollowUps` — the prompts that wait for the whole turn, since a
+ * steering prompt is already a row of the transcript.
  * Every signal is read where it is used, never held in a local: a component's
  * body runs once, and only these expressions re-run. */
 function QueuedRuns() {
+  const rows = () => queuedFollowUps();
   return (
-    <If when={queue().length > 0 || editingQueueRow() !== null}>
+    <If when={rows().length > 0 || editingQueueRow() !== null}>
       <View
         testID="queued-runs"
         class="w-full flex-col items-end"
@@ -4652,7 +4701,7 @@ function QueuedRuns() {
           paddingTop: 12,
         }}
       >
-        <Each of={visibleQueueRows(queue(), queueExpanded())} key={(row) => `${row.kind}-${row.index}`}>
+        <Each of={visibleQueueRows(rows(), queueExpanded())} key={(row) => `${row.kind}-${row.index}`}>
           {(row) => <QueuedRunRow row={row()} />}
         </Each>
         {/* The row being rewritten left Pi's queue, but T3 Code keeps showing it
@@ -4660,14 +4709,14 @@ function QueuedRuns() {
         <If when={editingQueueRow() !== null}>
           <QueuedRunRow row={editingQueueRow()!} />
         </If>
-        <If when={queue().length > QUEUE_VISIBLE_ROWS}>
+        <If when={rows().length > QUEUE_VISIBLE_ROWS}>
           <View
             onPress={() => queueExpanded.set(!queueExpanded())}
             class="flex-row items-center"
             style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 4, paddingBottom: 4 }}
           >
             <Text style={{ color: t.mutedForeground, fontSize: 12 }}>
-              {queueExpanded() ? "Show fewer" : `Show all ${queue().length} queued`}
+              {queueExpanded() ? "Show fewer" : `Show all ${rows().length} queued`}
             </Text>
           </View>
         </If>
@@ -4816,7 +4865,7 @@ function DraftImage(props: { image: () => ComposerImage }) {
 
 function Composer() {
   const ready = () => connection() === "ready";
-  const running = () => busy();
+  const running = () => runInFlight();
   const hasDraft = () => draft().trim() !== "";
   /* What the draft says about itself: a paste it refused, or a prompt over Pi's
    * limit. One line, because either one is the reason a send would be lost. */

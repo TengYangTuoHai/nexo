@@ -242,6 +242,20 @@ impl Service {
         let text = prompt_of(&request.payload)?;
         let images = images_of(&request.payload)?;
 
+        // Steering needs a turn to steer into. Pi holds a steer until the run it was
+        // aimed at reaches its next step, and with no run in flight there is no next
+        // step: the prompt would sit in Pi's queue, shown nowhere but the queue, and
+        // run only once something else started a turn. The window that sent it cannot
+        // answer this — it decided from a row that may already have moved on — so the
+        // daemon does, and what the user asked for becomes the turn it was meant for.
+        if intent == PromptIntent::Steer && !self.run_in_flight(&thread_id) {
+            return self
+                .send_turn_prompt(&thread_id, &text, &images, &request.command_id)
+                .map(|answer| {
+                    json!({ "threadId": thread_id, "disposition": disposition_of(&answer) })
+                });
+        }
+
         // The prompt is remembered *before* Pi is asked. The fold runs on its own
         // thread, so Pi's echo can reach the projector before this call's answer
         // does; expecting it afterwards would let the echo through as a row with no
@@ -257,6 +271,15 @@ impl Service {
         }
         self.forget_handled_echo(&thread_id, &answer, &text);
         Ok(json!({ "threadId": thread_id, "disposition": disposition_of(&answer) }))
+    }
+
+    /// Whether a run is open on this thread right now: what a steer has to aim at.
+    fn run_in_flight(&self, thread_id: &str) -> bool {
+        let projector = self.projector_lock();
+        projector
+            .thread(thread_id)
+            .and_then(|state| state.shell.run.as_ref())
+            .is_some_and(|run| run.is_open())
     }
 
     /// Sends one prompt that starts a turn, showing the user their own copy of it
