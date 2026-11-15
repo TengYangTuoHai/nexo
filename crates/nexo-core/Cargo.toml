@@ -20,5 +20,6 @@ russh = { version = "0.65", default-features = false, features = ["ring"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time"] }
 
 [dev-dependencies]
+rand = { version = "0.10", features = ["thread_rng"] }
 russh = { version = "0.65", default-features = false, features = ["ring"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time"] }

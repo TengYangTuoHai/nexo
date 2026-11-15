@@ -12,6 +12,7 @@ import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "n
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
+import { localDaemon } from "./platform";
 import { DaemonCommands, DaemonFailure } from "./daemonCommands";
 import { DEFAULT_PROJECT_ID } from "./protocol";
 import type { Project, PromptImage } from "./protocol";
@@ -256,7 +257,7 @@ export const bootstrap = new Bootstrap();
 export const stateDirectory = signal("");
 /** The environment the next new thread starts in when it has no project. T3 Code's
  * composer "Run on"; opening a thread points it at that thread's environment. */
-export const draftEnvironment = signal<EnvironmentId>(LOCAL_ENVIRONMENT);
+export const draftEnvironment = signal<EnvironmentId>(localDaemon ? LOCAL_ENVIRONMENT : "");
 /** A thread a notification asked for before the window could show it. A press can
  * open the app, and the thread's daemon takes a moment to answer; this is the one
  * thing kept across that gap. */
@@ -2066,7 +2067,9 @@ export function startEnvironments(): void {
       }
       /* The first row of any environment decides which thread a window with none
        * open shows: the top of the list, the thread most recently worth reading. */
-      if (activeThreadId() === null) {
+      /* A desktop window opens on a thread; a phone opens on the list, where
+         every thread's state is visible before one is chosen. */
+      if (localDaemon && activeThreadId() === null) {
         const first = projectedThreadIds()[0];
         if (first !== undefined) openThread(first);
       }
@@ -2081,6 +2084,11 @@ export function startEnvironments(): void {
         if (state === "live") startupFailure.set(null);
       }
       if (state === "live") {
+        // A device with no environment of its own starts its next thread on the
+        // first machine that answers.
+        if (draftEnvironment() === "" || environmentSession(draftEnvironment()) === null) {
+          draftEnvironment.set(environmentId);
+        }
         void refreshProjects(environmentId).catch((error: unknown) => reportFailure("projects.list", error));
         if (environmentId === activeEnvironmentId()) {
           connectionError.set("");
@@ -2119,7 +2127,7 @@ export function openNotifiedThread(environmentId: EnvironmentId, threadId: strin
 export function retryStartup(): void {
   /* The banner is the local daemon's failure, so its Retry is the local daemon's;
    * with no local failure it retries the environment on screen. */
-  const environmentId = startupFailure() !== null ? LOCAL_ENVIRONMENT : activeEnvironmentId();
+  const environmentId = startupFailure() !== null && localDaemon ? LOCAL_ENVIRONMENT : activeEnvironmentId();
   if (environmentId === LOCAL_ENVIRONMENT) startupFailure.set(null);
   void startEnvironment(environmentId);
 }

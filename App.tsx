@@ -59,6 +59,8 @@ import { AddProjectDialog } from "./src/addProjectDialog";
 import { NewThreadDialog } from "./src/newThreadDialog";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
 import { restoreThemeAppearance, t, withAlpha } from "./src/theme";
+import { mobile } from "./src/platform";
+import { MobileShell } from "./src/mobile/Shell";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./src/modelPicker";
 import {
   PermissionsPopover,
@@ -474,7 +476,14 @@ import {
   DialogAction,
 } from "./src/composerView";
 
+/* One window model, two presenters: the desktop's sidebar and panels, or the
+ * phone's navigation stack. The model is shared, so a rule lives once. */
 function App() {
+  if (mobile) return <MobileShell />;
+  return <DesktopShell />;
+}
+
+function DesktopShell() {
   /* NSH 0.5's window model: the main window's ref, taken while the app renders, and
    * the bar asked of it from an effect — the window exists by then, and the request
    * is one the platform may answer with its own height (`barHeight()` reads back). */

@@ -157,6 +157,69 @@ The remote daemon has its own store, projects and Pi sessions; nothing is copied
 from this computer. An unreachable environment stays in the list with its error,
 and its Retry button reconnects only that environment.
 
+## iPhone and iPad
+
+The phone app is the same window model with a mobile presenter: `App.tsx` picks
+`MobileShell` (`src/mobile/Shell.tsx`) when `platform.desktop` is false, and both
+shells read `src/appModel.ts`. The desktop's transcript (`src/transcript.tsx`) and
+composer (`src/composerView.tsx`) are shared, so a tool call, a diff or a queued
+prompt reads the same on both.
+
+A phone runs **no daemon**. It has no `ssh` binary to start either, so
+`crates/nexo-core/src/remote_ssh.rs` is both halves of the desktop transport: an
+SSH client (`russh`) inside the app, and a loopback listener whose connections
+become `direct-tcpip` channels. Everything above it — the readiness probe, the
+ticket, the WebSocket — is what a desktop does through `ssh -L`.
+
+- **A machine is an account**, not an ssh-config name: host, port, user and one
+  secret (password, or a pasted OpenSSH key with an optional passphrase). It is
+  saved in the app's state directory, 0600, inside the sandbox.
+- **Host keys are pinned on first contact.** A machine that presents a different
+  key later is refused with `HOST_KEY_CHANGED`, because only the person can tell a
+  rebuilt machine from an impersonated one.
+- The remote daemon is started or reused with the same script the desktop sends
+  (`remote_ensure_script`), over an exec channel. Its token stays in the app.
+
+The shell is a real navigation stack: `NavStack`/`NavPage` from `nsh/base` give
+the system header, the push transition and swipe back. The list groups threads by
+the desktop's shelves (Pinned, Working, Active, Settled, Archived) and each row
+says which of the four session states its run is in — `Working`, `Queued` or
+`Waiting`, `Input`, or idle with the time it was last touched — from the same
+`sidebarRunStatus` the desktop row uses. Machines, a new thread and a thread's
+details open as page sheets.
+
+Build and run it:
+
+```sh
+nsh component add ios
+nsh run --target ios                      # a booted simulator, or --device name
+```
+
+There is no machine to reach on a fresh simulator, so the app starts on its
+empty state. To exercise the whole loop against this Mac, run a loopback SSH
+server and seed the daemon it reaches:
+
+```sh
+python3 -m venv /tmp/sshdev-venv && /tmp/sshdev-venv/bin/pip install paramiko
+./spike/seed-phone.sh                                    # four session states
+/tmp/sshdev-venv/bin/python spike/ssh-server.py \
+  --home /tmp/nexo-r3-qa-phone/home --port 2222 \
+  --path-prefix "$PWD/target/debug"
+```
+
+Then add a machine in the app: host `127.0.0.1`, port `2222`, any user, password
+`nexo`. `spike/ios-shell.test.tsx` and `spike/ios-states.test.tsx` drive the same
+loop on the simulator and write `shots/m*.png`:
+
+```sh
+scripts/test.sh spike/ios-shell.test.tsx --target ios --device "iPhone 18 Pro"
+```
+
+Known limitation: a snapshot carries a runtime only for the thread it opens, so a
+thread already blocked on a question before the phone connects shows its time
+until the next `runtimeUpsert` arrives. The desktop has the same gap; the verdict
+is shared, the missing field is the protocol's.
+
 ## Session state
 
 There is one source of truth per environment, and it is not in the window. A

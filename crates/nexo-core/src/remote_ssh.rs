@@ -462,11 +462,17 @@ fn environment_state(target: &str) -> (String, String) {
 /// Makes sure the target's daemon answers through a forward, and returns the local
 /// endpoint. A healthy connection is reused; anything else is rebuilt from scratch.
 pub fn ensure(target: &str) -> Result<SocketAddr, String> {
+    ensure_at(&accounts_path()?, target)
+}
+
+/// As [`ensure`], against one accounts file: a test owns its own directory, and the
+/// app owns the one under its state directory.
+fn ensure_at(accounts: &Path, target: &str) -> Result<SocketAddr, String> {
     let _serial = lock(ensure_lock());
     if let Some(local) = live_session(target) {
         return Ok(local);
     }
-    rebuild(target)
+    rebuild(accounts, target)
 }
 
 fn live_session(target: &str) -> Option<SocketAddr> {
@@ -485,10 +491,10 @@ fn live_session(target: &str) -> Option<SocketAddr> {
 
 /// Brings one connection up: SSH first, then the remote daemon, then its token,
 /// then the forward, then readiness through it.
-fn rebuild(target: &str) -> Result<SocketAddr, String> {
+fn rebuild(accounts: &Path, target: &str) -> Result<SocketAddr, String> {
     close_session(target);
-    let path = accounts_path()?;
-    let account = read_accounts(&path)?
+    let path = accounts;
+    let account = read_accounts(path)?
         .into_iter()
         .find(|account| account.target() == target)
         .ok_or_else(|| format!("{target} is not a saved environment"))?;
@@ -574,7 +580,12 @@ pub fn working_directory(target: &str) -> Option<String> {
 /// Buys a WebSocket ticket through the forward. The endpoint is the local one; the
 /// ticket comes from the remote daemon and is not bound to an address.
 pub fn ticket(target: &str) -> Result<Value, String> {
-    let local = ensure(target)?;
+    ticket_at(&accounts_path()?, target)
+}
+
+/// As [`ticket`], against one accounts file.
+fn ticket_at(accounts: &Path, target: &str) -> Result<Value, String> {
+    let local = ensure_at(accounts, target)?;
     let token = {
         let open = lock(sessions());
         open.get(target)
@@ -878,6 +889,195 @@ async fn start_forward(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use russh::ChannelId;
+    use russh::server::{Auth, Msg, Server as _, Session};
+    use russh::Channel;
+
+    const DESCRIPTOR: &str =
+        r#"{"ok":true,"endpoint":"127.0.0.1:1","daemonInstanceId":"inst-1","workingDirectory":"/srv/checkout"}"#;
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// A real SSH server on loopback: it accepts one password, answers the daemon
+    /// script with a descriptor and the token script with a token, and echoes back
+    /// anything that arrives on a forwarded channel.
+    struct TestServer {
+        password: String,
+    }
+
+    impl russh::server::Server for TestServer {
+        type Handler = TestHandler;
+        fn new_client(&mut self, _: Option<SocketAddr>) -> TestHandler {
+            TestHandler {
+                password: self.password.clone(),
+                forwarded: Vec::new(),
+            }
+        }
+    }
+
+    struct TestHandler {
+        password: String,
+        /// Channels opened as `direct-tcpip`, which echo what they receive.
+        forwarded: Vec<ChannelId>,
+    }
+
+    impl russh::server::Handler for TestHandler {
+        type Error = russh::Error;
+
+        async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+            if user == "ada" && password == self.password {
+                Ok(Auth::Accept)
+            } else {
+                Ok(Auth::reject())
+            }
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _channel: Channel<Msg>,
+            reply: russh::server::ChannelOpenHandle,
+            _session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
+        }
+
+        async fn channel_open_direct_tcpip(
+            &mut self,
+            channel: Channel<Msg>,
+            _host: &str,
+            _port: u32,
+            _origin: &str,
+            _origin_port: u32,
+            reply: russh::server::ChannelOpenHandle,
+            _session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            self.forwarded.push(channel.id());
+            reply.accept().await;
+            Ok(())
+        }
+
+        async fn exec_request(
+            &mut self,
+            channel: ChannelId,
+            _command: &[u8],
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            session.channel_success(channel)?;
+            Ok(())
+        }
+
+        async fn data(
+            &mut self,
+            channel: ChannelId,
+            data: &[u8],
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            if self.forwarded.contains(&channel) {
+                session.data(channel, data.to_vec())?;
+                return Ok(());
+            }
+            let script = String::from_utf8_lossy(data);
+            let answer = if script.contains("daemon.json") { DESCRIPTOR } else { TOKEN };
+            session.data(channel, answer.as_bytes().to_vec())?;
+            session.eof(channel)?;
+            session.exit_status_request(channel, 0)?;
+            session.close(channel)?;
+            Ok(())
+        }
+    }
+
+    /// Starts the server on a loopback port and returns it.
+    fn start_server(password: &str) -> u16 {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let password = password.to_owned();
+        std::thread::spawn(move || {
+            runtime().block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let key = russh::keys::PrivateKey::random(
+                    &mut rand::rng(),
+                    russh::keys::Algorithm::Ed25519,
+                )
+                .unwrap();
+                let config = Arc::new(russh::server::Config {
+                    keys: vec![key],
+                    auth_rejection_time: Duration::from_millis(20),
+                    auth_rejection_time_initial: Some(Duration::from_millis(0)),
+                    inactivity_timeout: None,
+                    ..russh::server::Config::default()
+                });
+                let mut server = TestServer { password };
+                let _ = server.run_on_socket(config, &listener).await;
+            });
+        });
+        port
+    }
+
+    fn account_for(port: u16) -> Account {
+        Account {
+            target: "ada@127.0.0.1".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port,
+            user: "ada".to_owned(),
+            password: "secret".to_owned(),
+            ..Account::default()
+        }
+    }
+
+    #[test]
+    fn a_phone_authenticates_executes_and_forwards() {
+        let port = start_server("secret");
+        let account = account_for(port);
+
+        let (handle, check) = runtime().block_on(connect(&account)).expect("connect");
+        let seen = lock(&check).seen.clone();
+        assert!(seen.starts_with("SHA256:"), "the host key is pinned as {seen}");
+
+        let descriptor = runtime()
+            .block_on(run_script(&handle, "cat \"$HOME/.nexo/daemon.json\""))
+            .expect("the prepare script runs");
+        assert!(descriptor.contains("daemonInstanceId"));
+        let token = runtime()
+            .block_on(run_script(&handle, "cat \"$HOME/.nexo/token\""))
+            .expect("the token script runs");
+        assert_eq!(token.trim(), TOKEN);
+
+        let (local, forward) = runtime()
+            .block_on(start_forward(handle.clone(), 4242))
+            .expect("a forward starts");
+        let mut stream = std::net::TcpStream::connect_timeout(&local, Duration::from_secs(2)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream.write_all(b"ping").unwrap();
+        let mut echoed = [0u8; 4];
+        std::io::Read::read_exact(&mut stream, &mut echoed).unwrap();
+        assert_eq!(&echoed, b"ping", "the forward carries bytes both ways");
+        forward.abort();
+    }
+
+    #[test]
+    fn a_changed_host_key_is_refused_in_words() {
+        let port = start_server("secret");
+        let mut account = account_for(port);
+        account.host_key = "SHA256:not-the-same-key".to_owned();
+        let failure = runtime().block_on(connect(&account));
+        let message = match failure {
+            Ok(_) => panic!("a changed host key must be refused"),
+            Err(message) => message,
+        };
+        assert!(message.contains("HOST_KEY_CHANGED"), "{message}");
+        assert!(message.contains("SHA256:not-the-same-key"), "{message}");
+    }
+
+    #[test]
+    fn a_wrong_password_is_refused_in_words() {
+        let port = start_server("secret");
+        let mut account = account_for(port);
+        account.password = "wrong".to_owned();
+        let message = runtime().block_on(connect(&account)).err().expect("refused");
+        assert!(message.contains("AUTH_REFUSED"), "{message}");
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let directory = std::env::temp_dir().join(format!(
