@@ -178,10 +178,37 @@ impl RemoteEnvironments {
         json_of(environment_add(&target))
     }
 
-    /// Adds a whole account — host, port, user and one secret — which is how a
-    /// device without an ssh config names a machine. Returns the refreshed list.
-    pub fn add_account(&mut self, account: String) -> String {
-        json_of(environment_add_account(&account))
+    /// Saves a machine — host, port, user, one secret, and an optional jump host —
+    /// which is how a device without an ssh config names one. `previous` is the
+    /// machine being edited, empty for a new one. Returns the refreshed list.
+    pub fn save_account(&mut self, previous: String, account: String) -> String {
+        json_of(environment_save_account(&previous, &account))
+    }
+
+    /// Forgets a machine's host key, so the next connection is a first contact.
+    pub fn forget_host_key(&mut self, target: String) -> String {
+        json_of(environment_forget_host_key(&target))
+    }
+
+    /// The keys this device keeps, as `{ ok, keys: [{ id, name, type, fingerprint,
+    /// publicKey }] }`. The private text never crosses this boundary.
+    pub fn keys(&mut self) -> String {
+        json_of(environment_keys())
+    }
+
+    /// Saves a key and returns the refreshed key list.
+    pub fn add_key(&mut self, key: String) -> String {
+        json_of(environment_add_key(&key))
+    }
+
+    /// Renames a key, returning the refreshed key list.
+    pub fn rename_key(&mut self, id: String, name: String) -> String {
+        json_of(environment_rename_key(&id, &name))
+    }
+
+    /// Forgets a key no machine signs in with, returning the refreshed key list.
+    pub fn remove_key(&mut self, id: String) -> String {
+        json_of(environment_remove_key(&id))
     }
 
     /// Forgets a target and closes its forward, returning the refreshed list.
@@ -334,7 +361,7 @@ fn environment_add(_target: &str) -> serde_json::Value {
 }
 
 #[cfg(not(target_os = "ios"))]
-fn environment_add_account(_account: &str) -> serde_json::Value {
+fn environment_save_account(_previous: &str, _account: &str) -> serde_json::Value {
     error_payload(
         "ACCOUNTS_UNSUPPORTED",
         "This machine adds environments with its ssh config.",
@@ -342,8 +369,73 @@ fn environment_add_account(_account: &str) -> serde_json::Value {
 }
 
 #[cfg(target_os = "ios")]
-fn environment_add_account(account: &str) -> serde_json::Value {
-    nexo_core::remote_ssh::add_and_list(account)
+fn environment_save_account(previous: &str, account: &str) -> serde_json::Value {
+    nexo_core::remote_ssh::save_and_list(previous, account)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_forget_host_key(_target: &str) -> serde_json::Value {
+    error_payload(
+        "ACCOUNTS_UNSUPPORTED",
+        "This machine adds environments with its ssh config.",
+    )
+}
+
+#[cfg(target_os = "ios")]
+fn environment_forget_host_key(target: &str) -> serde_json::Value {
+    nexo_core::remote_ssh::forget_host_key_and_list(target)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_keys() -> serde_json::Value {
+    error_payload(
+        "ACCOUNTS_UNSUPPORTED",
+        "This machine reads its keys from its ssh config.",
+    )
+}
+
+#[cfg(target_os = "ios")]
+fn environment_keys() -> serde_json::Value {
+    nexo_core::ssh_keys::list_keys()
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_add_key(_key: &str) -> serde_json::Value {
+    error_payload(
+        "ACCOUNTS_UNSUPPORTED",
+        "This machine reads its keys from its ssh config.",
+    )
+}
+
+#[cfg(target_os = "ios")]
+fn environment_add_key(key: &str) -> serde_json::Value {
+    nexo_core::ssh_keys::add_and_list(key)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_remove_key(_id: &str) -> serde_json::Value {
+    error_payload(
+        "ACCOUNTS_UNSUPPORTED",
+        "This machine reads its keys from its ssh config.",
+    )
+}
+
+#[cfg(target_os = "ios")]
+fn environment_remove_key(id: &str) -> serde_json::Value {
+    nexo_core::remote_ssh::remove_key_and_list(id)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_rename_key(_id: &str, _name: &str) -> serde_json::Value {
+    error_payload(
+        "ACCOUNTS_UNSUPPORTED",
+        "This machine reads its keys from its ssh config.",
+    )
+}
+
+#[cfg(target_os = "ios")]
+fn environment_rename_key(id: &str, name: &str) -> serde_json::Value {
+    nexo_core::ssh_keys::rename_and_list(id, name)
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -426,6 +518,30 @@ impl RemoteEnvironments {
 
     pub fn add(&mut self, _target: String) -> String {
         self.list()
+    }
+
+    pub fn save_account(&mut self, _previous: String, _account: String) -> String {
+        self.list()
+    }
+
+    pub fn forget_host_key(&mut self, _target: String) -> String {
+        self.list()
+    }
+
+    pub fn keys(&mut self) -> String {
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\",\"message\":\"Keys need the desktop host.\"}".to_owned()
+    }
+
+    pub fn add_key(&mut self, _key: String) -> String {
+        self.keys()
+    }
+
+    pub fn rename_key(&mut self, _id: String, _name: String) -> String {
+        self.keys()
+    }
+
+    pub fn remove_key(&mut self, _id: String) -> String {
+        self.keys()
     }
 
     pub fn remove(&mut self, _target: String) -> String {

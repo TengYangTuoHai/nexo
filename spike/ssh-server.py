@@ -31,10 +31,11 @@ paramiko = importlib.import_module("paramiko")
 
 
 class Server(paramiko.ServerInterface):
-    def __init__(self, password, home, environment):
+    def __init__(self, password, home, environment, accept_keys=False):
         self.password = password
         self.home = home
         self.environment = environment
+        self.accept_keys = accept_keys
         self.transport = None
         self.sessions = 0
         # Channels opened as forwarded connections, by the id their request
@@ -52,8 +53,16 @@ class Server(paramiko.ServerInterface):
         print(f"auth: {username} from a phone")
         return paramiko.AUTH_SUCCESSFUL
 
+    def check_auth_publickey(self, username, key):
+        """A key the phone saved: any key is enough here, because this is a
+        loopback stand-in and the key's own parsing is what the test checks."""
+        if not self.accept_keys:
+            return paramiko.AUTH_FAILED
+        print(f"auth: {username} with a {key.get_name()} key")
+        return paramiko.AUTH_SUCCESSFUL
+
     def get_allowed_auths(self, username):
-        return "password"
+        return "password,publickey" if self.accept_keys else "password"
 
     def check_channel_request(self, kind, chanid):
         return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
@@ -158,6 +167,11 @@ def main():
     parser.add_argument("--password", default="nexo")
     parser.add_argument("--host-key", default="/tmp/nexo-phone-ssh-hostkey")
     parser.add_argument("--path-prefix", default="", help="a directory to put first on PATH (target/debug)")
+    parser.add_argument(
+        "--accept-any-key",
+        action="store_true",
+        help="accept a public key sign-in (the phone tests a saved key this way)",
+    )
     args = parser.parse_args()
 
     os.makedirs(args.home, exist_ok=True)
@@ -188,7 +202,7 @@ def main():
         def serve(client=client, address=address):
             transport = paramiko.Transport(client)
             transport.add_server_key(host_key)
-            server = Server(args.password, args.home, environment)
+            server = Server(args.password, args.home, environment, args.accept_any_key)
             server.transport = transport
             try:
                 transport.start_server(server=server)

@@ -39,6 +39,18 @@ export type RemoteEnvironment = {
   forward: ForwardState;
   /** The local loopback endpoint while its forward is up. */
   endpoint: string;
+  /** What the rows call it. Empty reads as the target. */
+  name: string;
+  /** The named key this machine signs in with (a phone has no ssh config). */
+  keyId: string;
+  /** Another saved machine it is reached through. */
+  via: string;
+  /** Whether the machine already has a password saved, so the editor may keep it. */
+  hasPassword: boolean;
+  /** Whether the machine carries its own key from before the key list existed. */
+  hasInlineKey: boolean;
+  /** The host key it was trusted with, `SHA256:…`, empty until first contact. */
+  hostKey: string;
   /** On a device without an ssh config, the machine the account names. */
   host?: string;
   port?: number;
@@ -79,6 +91,8 @@ type EnvironmentAnswer = {
   endpoint?: string;
   ticket?: string;
   expiresInSeconds?: number;
+  /** The row the save produced, which is a different id when its address moved. */
+  target?: string;
   environments?: Array<{ target?: unknown; state?: unknown; endpoint?: unknown }>;
 };
 
@@ -140,16 +154,34 @@ function forwardOf(row: {
   host?: unknown;
   port?: unknown;
   user?: unknown;
+  name?: unknown;
+  keyId?: unknown;
+  via?: unknown;
+  hasPassword?: unknown;
+  hasInlineKey?: unknown;
+  hostKey?: unknown;
 }): RemoteEnvironment | null {
   if (typeof row.target !== "string" || row.target === "") return null;
+  const text = (value: unknown) => (typeof value === "string" ? value : "");
   return {
     target: row.target,
     forward: row.state === "connected" ? "connected" : "idle",
     endpoint: typeof row.endpoint === "string" ? row.endpoint : "",
+    name: text(row.name),
+    keyId: text(row.keyId),
+    via: text(row.via),
+    hasPassword: row.hasPassword === true,
+    hasInlineKey: row.hasInlineKey === true,
+    hostKey: text(row.hostKey),
     host: typeof row.host === "string" ? row.host : undefined,
     port: typeof row.port === "number" ? row.port : undefined,
     user: typeof row.user === "string" ? row.user : undefined,
   };
+}
+
+/** What a machine's rows call it: its name, or its address. */
+export function environmentLabelOf(row: RemoteEnvironment): string {
+  return row.name === "" ? row.target : row.name;
 }
 
 function patchSession(id: EnvironmentId, patch: Partial<EnvironmentSession>): void {
@@ -207,6 +239,11 @@ export function environmentReady(id: EnvironmentId): boolean {
   return sessions()[id]?.status === "live";
 }
 
+/** One saved machine, by its id, with the fields the editor needs. */
+export function remoteEnvironment(target: string): RemoteEnvironment | null {
+  return saved().find((row) => row.target === target) ?? null;
+}
+
 /** The named hosts in `~/.ssh/config`. */
 export function sshHosts(): SshHost[] {
   return hosts();
@@ -244,7 +281,13 @@ export function refreshEnvironments(): void {
     .map(forwardOf)
     .filter((row): row is RemoteEnvironment => row !== null);
   saved.set(rows);
-  for (const row of rows) ensureSession(row.target);
+  for (const row of rows) {
+    ensureSession(row.target);
+    // The row's name is what every label uses; an address with no name stays
+    // the address it always was.
+    const label = environmentLabelOf(row);
+    if (sessions()[row.target]?.label !== label) patchSession(row.target, { label });
+  }
   // A target removed in another window loses its session and socket here too.
   for (const id of Object.keys(sessions())) {
     if (id === LOCAL_ENVIRONMENT) continue;
@@ -316,31 +359,59 @@ export function removeEnvironment(target: string): void {
   refreshEnvironments();
 }
 
-/** Saves a whole account — host, port, user and one secret — as a device without
- * an ssh config names a machine. Returns nothing: the list and the new session
- * follow `refreshEnvironments`, and the caller starts it. */
-export function addAccount(account: {
+/** A machine as the sheet edits it. `previous` names the row being edited, which
+ * is empty for a new machine. A credential left empty keeps the saved one. */
+export type MachineDraft = {
+  name: string;
   host: string;
   port: number;
   user: string;
   password: string;
   privateKey: string;
   passphrase: string;
-}): void {
+  /** The named key it signs in with, empty when it uses a password. */
+  keyId: string;
+  /** Another saved machine it is reached through, empty when it is direct. */
+  via: string;
+};
+
+/** Saves a whole account — host, port, user and one secret — as a device without
+ * an ssh config names a machine. The native side refuses what cannot connect and
+ * says why; the list, the new session and its first connection follow. */
+export function saveEnvironment(previous: string | null, account: MachineDraft): void {
   if (busy() !== null) return;
   busy.set(account.host);
   error.set(null);
-  const answer = parse(native.addAccount(JSON.stringify(account)));
+  const answer = parse(native.saveAccount(previous ?? "", JSON.stringify(account)));
   busy.set(null);
   if (!answer.ok) {
-    error.set(answer.message ?? `Could not add ${account.host}.`);
+    error.set(answer.message ?? `Could not save ${account.host}.`);
+    return;
+  }
+  // The id is whatever the native side saved: changing the address changes it,
+  // and the shell follows the machine to its new row rather than a second one.
+  const target = typeof answer.target === "string" ? answer.target : "";
+  draft.set("");
+  refreshEnvironments();
+  if (target !== "") {
+    ensureSession(target);
+    void startEnvironment(target);
+  }
+}
+
+/** Forgets the host key a machine was trusted with. Its connection closes, so the
+ * next look is a first contact again. */
+export function forgetHostKey(target: string): void {
+  if (busy() !== null) return;
+  busy.set(target);
+  error.set(null);
+  const answer = parse(native.forgetHostKey(target));
+  busy.set(null);
+  if (!answer.ok) {
+    error.set(answer.message ?? `Could not forget the key for ${target}.`);
     return;
   }
   refreshEnvironments();
-  const target = `${account.user}@${account.host}${account.port === 22 ? "" : `:${account.port}`}`;
-  ensureSession(target);
-  draft.set("");
-  void startEnvironment(target);
 }
 
 /* -------------------------------------------------------------- connecting ---- */

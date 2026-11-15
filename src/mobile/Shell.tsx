@@ -13,7 +13,7 @@ import { View } from "nsh";
 import { Dialog, NavStack, createNavStack } from "nsh/base";
 import { activeThreadId, setActiveThread } from "../threads";
 import { startEnvironments } from "../appModel";
-import { EnvironmentsSheet } from "./EnvironmentsSheet";
+import { MachinesSheet, beginMachines } from "./MachinesSheet";
 import { NewThreadSheet } from "./NewThreadSheet";
 import { ThreadDetailsSheet, ThreadPage } from "./ThreadPage";
 import { ThreadsPage } from "./ThreadsPage";
@@ -51,18 +51,17 @@ export function MobileShell() {
       <NavStack state={stack} style={{ flex: 1 }}>
         {(route) =>
           route === ROOT ? (
-            <ThreadsPage onNewThread={() => sheet.set("new")} onEnvironments={() => sheet.set("machines")} />
+            <ThreadsPage onNewThread={() => sheet.set("new")} onEnvironments={() => {
+              beginMachines();
+              sheet.set("machines");
+            }} />
           ) : (
             <ThreadPage id={route} onDetails={() => sheet.set("details")} />
           )
         }
       </NavStack>
 
-      {sheet() === "machines" ? (
-        <Sheet testID="machines-sheet" title="Machines" close={() => sheet.set("")}>
-          <EnvironmentsSheet />
-        </Sheet>
-      ) : null}
+      {sheet() === "machines" ? <MachinesSheet close={() => sheet.set("")} /> : null}
 
       {sheet() === "new" ? (
         <Sheet testID="new-thread-sheet" title="New thread" close={() => sheet.set("")}>
