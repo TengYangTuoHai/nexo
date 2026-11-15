@@ -127,6 +127,7 @@
     "clipboard": true,
     "picker": true,
     "notifications": true,
-    "openUrl": true
+    "openUrl": true,
+    "statusBar": true
   }
 }

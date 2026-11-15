@@ -45,6 +45,11 @@ pub mod http;
 pub mod pi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod remote;
+// iOS has no ssh binary and no daemon of its own: the transport is an SSH client
+// inside this process. It is compiled for the host as well, so its pure parts
+// (accounts, validation) are tested by the same `cargo test`.
+#[cfg(any(target_os = "ios", test))]
+pub mod remote_ssh;
 #[cfg(not(target_arch = "wasm32"))]
 mod remote_release;
 pub mod runtime;

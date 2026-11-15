@@ -2,7 +2,9 @@
 //! row's hover acceptance (`sidebar-row-ui.test.tsx`).
 #[path = "../tests/harness/mod.rs"]
 mod harness;
-use nexo_proto::entities::{LatestMessage, MessageContent, MessageRole};
+use nexo_proto::entities::{
+    Dialog, DialogKind, LatestMessage, MessageContent, MessageRole, Run, RunStatus, Runtime, RuntimeState,
+};
 use nexo_proto::events::EventBody;
 use nexo_store::{Append, Store, StoreOptions};
 use std::path::PathBuf;
@@ -58,10 +60,16 @@ fn main() {
         .unwrap();
     let mode = std::env::args().nth(2).unwrap_or_default();
     let sidebar_context_menu = mode == "--sidebar-context-menu";
+    let mobile_states = mode == "--mobile-states";
     let now = harness::wall_ms();
     if mode == "--sidebar-row" {
         seed_sidebar_rows(&store, &project, now);
         println!("Seeded the sidebar row's four threads in {}", state.display());
+        return;
+    }
+    if mobile_states {
+        seed_mobile_states(&store, &project, now);
+        println!("Seeded the phone's four session states in {}", state.display());
         return;
     }
     let checkout = state.join("Thread checkout");
@@ -186,5 +194,72 @@ fn seed_sidebar_rows(store: &Store, project: &nexo_proto::entities::Project, now
                 }],
             ))
             .unwrap();
+    }
+}
+
+/// The four states a session can be in, one thread each, as the phone draws them:
+/// a run going, a run waiting on the machine, a run blocked on the person, and an
+/// idle thread. The phone reads the same rule the desktop does, so this is the
+/// state to photograph, not a second way to decide it.
+fn seed_mobile_states(store: &Store, project: &nexo_proto::entities::Project, now: i64) {
+    let rows: [(&str, &str, i64); 4] = [
+        ("qa-state-working", "Plan the sidebar hover", now - 42_000),
+        ("qa-state-queued", "Check the settle swap", now - 6_000),
+        ("qa-state-input", "Answer the release question", now - 90_000),
+        ("qa-state-idle", "Settled when it is done", now - 200_000),
+    ];
+    for (id, title, at) in rows {
+        let mut row = harness::shell(id, title);
+        row.project_id = project.id.clone();
+        row.created_at_ms = now - 1_000_000;
+        row.updated_at_ms = at;
+        row.model = Some(nexo_proto::entities::Model {
+            provider: "fake".into(),
+            id: "fake".into(),
+            name: "Fake Model".into(),
+        });
+        row.thinking_level = Some("high".into());
+        let run = |status: RunStatus, requested: Option<i64>, started: Option<i64>| Run {
+            id: format!("run-{id}"),
+            thread_id: id.to_owned(),
+            status,
+            requested_at_ms: requested,
+            started_at_ms: started,
+            completed_at_ms: None,
+            outcome_unknown: false,
+        };
+        // The row carries the run it is about: that is what the badges read.
+        match id {
+            "qa-state-working" => row.run = Some(run(RunStatus::Running, Some(now - 42_000), Some(now - 41_000))),
+            "qa-state-queued" => row.run = Some(run(RunStatus::Queued, Some(now - 6_000), None)),
+            "qa-state-input" => row.run = Some(run(RunStatus::Waiting, Some(now - 90_000), Some(now - 89_000))),
+            _ => {}
+        }
+        let mut bodies = vec![EventBody::ThreadUpsert { thread: Box::new(row) }];
+        if id == "qa-state-input" {
+            bodies.push(EventBody::RuntimeUpsert {
+                runtime: Box::new(Runtime {
+                    id: format!("runtime-{id}"),
+                    thread_id: id.to_owned(),
+                    state: RuntimeState::Running,
+                    epoch: Some("1".into()),
+                    started_at_ms: Some(now - 89_000),
+                    last_error: None,
+                    dialog: Some(Dialog {
+                        id: "dialog-1".into(),
+                        kind: DialogKind::Confirm,
+                        title: Some("Release the build?".into()),
+                        message: Some("The turn is blocked until this is answered.".into()),
+                        placeholder: None,
+                        prefill: None,
+                        options: Vec::new(),
+                        timeout_ms: None,
+                        asked_at_ms: now - 30_000,
+                    }),
+                    through_seq: nexo_proto::seq::Seq::ZERO,
+                }),
+            });
+        }
+        store.append(Append::new(id, now, bodies)).unwrap();
     }
 }

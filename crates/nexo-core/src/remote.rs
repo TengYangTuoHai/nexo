@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 pub const ENVIRONMENTS_FILE: &str = "environments.json";
 /// Readiness and tickets, the same routes the local daemon answers.
 const READINESS_PATH: &str = "/.well-known/nexo/environment";
-const TICKET_PATH: &str = "/api/auth/websocket-ticket";
+pub(crate) const TICKET_PATH: &str = "/api/auth/websocket-ticket";
 const FORWARD_TIMEOUT: Duration = Duration::from_millis(6_000);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
 const SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -557,7 +557,7 @@ pub fn disconnect_all() {
 
 /// One line in the local state directory's bootstrap log, beside the local
 /// daemon's own start lines. No token, no ticket: a log is not a credential store.
-fn remote_log(line: &str) {
+pub(crate) fn remote_log(line: &str) {
     if let Ok(state) = bootstrap::state_dir() {
         bootstrap::log(&state, &format!("remote {line}"));
     }
@@ -702,7 +702,7 @@ fn ssh_with_input(target: &str, command: &str, mut input: Box<dyn Read + Send>, 
 ///
 /// It is idempotent and quiet: the last line is the descriptor JSON, and every
 /// path that cannot produce one prints a JSON failure instead of exiting silently.
-fn remote_ensure_script(version: &str) -> Result<String, String> {
+pub(crate) fn remote_ensure_script(version: &str) -> Result<String, String> {
     // Validation also makes the value safe as one quoted shell argument.
     remote_release::validate_version(version)?;
     Ok(format!("NEXO_RELEASE_VERSION='{version}'\n{}", r#"
@@ -786,7 +786,7 @@ fn remote_ensure(target: &str, version: &str, control: &TargetControl, generatio
     Ok(answer)
 }
 
-const INSTALL_REMOTE_DAEMON: &str = r#"
+pub(crate) const INSTALL_REMOTE_DAEMON: &str = r#"
 set -eu
 version=$1
 expected=$2
@@ -831,7 +831,7 @@ fi
 }
 "#;
 
-fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
@@ -862,7 +862,7 @@ fn remote_token(target: &str, cancelled: &dyn Fn() -> bool) -> Result<String, St
 
 /// The daemon's endpoint from a descriptor, accepting only loopback: the forward
 /// reaches the remote machine's own loopback, not an address it does not own.
-fn remote_endpoint(descriptor: &Value) -> Result<SocketAddr, String> {
+pub(crate) fn remote_endpoint(descriptor: &Value) -> Result<SocketAddr, String> {
     let text = descriptor
         .get("endpoint")
         .and_then(Value::as_str)
@@ -891,7 +891,7 @@ fn free_loopback_port() -> Result<SocketAddr, String> {
 
 /// Reads readiness through an endpoint. The descriptor check happens in the
 /// caller; this only says what answered.
-fn probe(endpoint: SocketAddr, token: &str) -> Option<Value> {
+pub(crate) fn probe(endpoint: SocketAddr, token: &str) -> Option<Value> {
     let mut stream = TcpStream::connect_timeout(&endpoint, PROBE_TIMEOUT).ok()?;
     let _ = stream.set_read_timeout(Some(PROBE_TIMEOUT));
     let request = format!(

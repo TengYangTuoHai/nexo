@@ -15,6 +15,7 @@
 
 import { Bootstrap, RemoteEnvironments } from "nexo/native";
 import { Storage, signal } from "nsh";
+import { localDaemon } from "./platform";
 import { t } from "nsh/i18n";
 import { DaemonClient } from "./daemonClient";
 import type { ConnectionState, Ticket } from "./daemonClient";
@@ -38,6 +39,10 @@ export type RemoteEnvironment = {
   forward: ForwardState;
   /** The local loopback endpoint while its forward is up. */
   endpoint: string;
+  /** On a device without an ssh config, the machine the account names. */
+  host?: string;
+  port?: number;
+  user?: string;
 };
 
 /** One named host in `~/.ssh/config`, offered when adding an environment. */
@@ -90,18 +95,24 @@ const bootstrap = new Bootstrap();
 
 const saved = signal<RemoteEnvironment[]>([]);
 const hosts = signal<SshHost[]>([]);
-const sessions = signal<Record<EnvironmentId, EnvironmentSession>>({
-  [LOCAL_ENVIRONMENT]: {
-    id: LOCAL_ENVIRONMENT,
-    target: null,
-    label: t("environment.thisMac"),
-    status: "idle",
-    error: "",
-    workingDirectory: "",
-    implicitProject: true,
-    commands: null,
-  },
-});
+/** This computer's own environment, where the device runs a daemon. A phone
+ * controls other machines and has none, so its map starts empty. */
+const sessions = signal<Record<EnvironmentId, EnvironmentSession>>(
+  localDaemon
+    ? {
+        [LOCAL_ENVIRONMENT]: {
+          id: LOCAL_ENVIRONMENT,
+          target: null,
+          label: t("environment.thisMac"),
+          status: "idle",
+          error: "",
+          workingDirectory: "",
+          implicitProject: true,
+          commands: null,
+        },
+      }
+    : {},
+);
 const busy = signal<string | null>(null);
 const error = signal<string | null>(null);
 const draft = signal("");
@@ -122,12 +133,22 @@ function parse(text: string): EnvironmentAnswer {
   }
 }
 
-function forwardOf(row: { target?: unknown; state?: unknown; endpoint?: unknown }): RemoteEnvironment | null {
+function forwardOf(row: {
+  target?: unknown;
+  state?: unknown;
+  endpoint?: unknown;
+  host?: unknown;
+  port?: unknown;
+  user?: unknown;
+}): RemoteEnvironment | null {
   if (typeof row.target !== "string" || row.target === "") return null;
   return {
     target: row.target,
     forward: row.state === "connected" ? "connected" : "idle",
     endpoint: typeof row.endpoint === "string" ? row.endpoint : "",
+    host: typeof row.host === "string" ? row.host : undefined,
+    port: typeof row.port === "number" ? row.port : undefined,
+    user: typeof row.user === "string" ? row.user : undefined,
   };
 }
 
@@ -295,6 +316,33 @@ export function removeEnvironment(target: string): void {
   refreshEnvironments();
 }
 
+/** Saves a whole account — host, port, user and one secret — as a device without
+ * an ssh config names a machine. Returns nothing: the list and the new session
+ * follow `refreshEnvironments`, and the caller starts it. */
+export function addAccount(account: {
+  host: string;
+  port: number;
+  user: string;
+  password: string;
+  privateKey: string;
+  passphrase: string;
+}): void {
+  if (busy() !== null) return;
+  busy.set(account.host);
+  error.set(null);
+  const answer = parse(native.addAccount(JSON.stringify(account)));
+  busy.set(null);
+  if (!answer.ok) {
+    error.set(answer.message ?? `Could not add ${account.host}.`);
+    return;
+  }
+  refreshEnvironments();
+  const target = `${account.user}@${account.host}${account.port === 22 ? "" : `:${account.port}`}`;
+  ensureSession(target);
+  draft.set("");
+  void startEnvironment(target);
+}
+
 /* -------------------------------------------------------------- connecting ---- */
 
 function setState(id: EnvironmentId, status: ConnectionState, detail = ""): void {
@@ -396,7 +444,7 @@ export async function startAllEnvironments(): Promise<void> {
   // The old model stored one active environment. It has no meaning now, and leaving
   // it behind would make a later launch look for a switch that no longer exists.
   void Storage.removeItem(ACTIVE_ENVIRONMENT_STORAGE_KEY).catch(() => undefined);
-  const targets = [LOCAL_ENVIRONMENT, ...saved().map((row) => row.target)];
+  const targets = [...(localDaemon ? [LOCAL_ENVIRONMENT] : []), ...saved().map((row) => row.target)];
   await Promise.all(targets.map((target) => startEnvironment(target)));
 }
 
