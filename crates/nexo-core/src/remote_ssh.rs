@@ -13,20 +13,23 @@
 //! on itself that the machine could not run.
 //!
 //! Accounts, not `~/.ssh/config`: iOS has no ssh config and no agent, so an
-//! environment is a saved host, port, user and one secret. The secret lives in the
-//! app's own state directory (0600, inside the sandbox); it never reaches the
-//! script side.
+//! environment is a saved host, port, user and one secret. The secret is either a
+//! password or a named key from [`crate::ssh_keys`]; both, and the machine list,
+//! live in the app's own state directory (0600, inside the sandbox) and never
+//! reach the script side.
+//!
+//! A machine may also name another saved machine as its jump host (`ProxyJump`):
+//! the connection then opens a `direct-tcpip` channel on the jump host and speaks
+//! SSH through it. Each hop authenticates and pins its own host key, so a jump
+//! machine is trusted exactly as much as the machine behind it.
 
-use crate::{bootstrap, now_ms, remote};
+use crate::{bootstrap, now_ms, private_file, remote, ssh_keys};
 use russh::ChannelMsg;
-use russh::keys::PublicKeyOrCertificate;
 use russh::client::{self, Handle};
-use russh::keys::PrivateKeyWithHashAlg;
+use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::net::SocketAddr;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -35,8 +38,12 @@ use std::time::{Duration, Instant};
 /// desktop uses, with the fields a phone needs: a desktop `target` is handed to
 /// `ssh`, which owns the credentials; here the credentials are the account.
 pub const ACCOUNTS_FILE: &str = "environments.json";
-/// How long one connect may take before the UI is told it failed.
+/// How long one connect may take before the UI is told it failed. One deadline
+/// covers a whole jump-host chain, not each hop.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// The most jump hosts a chain may name, so a hand-edited file cannot make one
+/// connection walk forever.
+const MAX_JUMPS: usize = 5;
 /// How long a freshly built forward may take to answer.
 const FORWARD_TIMEOUT: Duration = Duration::from_millis(6_000);
 /// What a remote shell may print before its answer; the rest is dropped.
@@ -48,15 +55,25 @@ pub struct Account {
     /// The id a window uses for this environment, `user@host` (with `:port` when it
     /// is not 22), so a row reads as the machine it belongs to.
     pub target: String,
+    /// What the rows call it. Empty reads as the target, so a machine saved
+    /// before names existed keeps reading as its address.
+    pub name: String,
     pub host: String,
     pub port: u16,
     pub user: String,
     /// The password, for a machine that accepts one. Empty when the account uses a key.
     pub password: String,
-    /// An OpenSSH private key, pasted or imported by the user. Empty for a password.
+    /// The named key in [`crate::ssh_keys`] this machine signs in with.
+    pub key_id: String,
+    /// An OpenSSH private key carried by the machine itself. Written by builds
+    /// before the key list existed; a machine may still have one, and it is used
+    /// when no key id is set.
     pub private_key: String,
-    /// The key's passphrase, empty when it has none.
+    /// The inline key's passphrase, empty when it has none.
     pub passphrase: String,
+    /// Another saved machine to reach this one through, as `ssh -J` does. Empty
+    /// reaches it directly.
+    pub via: String,
     /// The host key accepted on first contact, as a `SHA256:` fingerprint. A later
     /// connection that presents another key is refused.
     pub host_key: String,
@@ -110,12 +127,15 @@ fn account_of(entry: &Value) -> Option<Account> {
     }
     let port = entry.get("port").and_then(Value::as_u64).unwrap_or(22) as u16;
     let mut account = Account {
+        name: entry.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
         host,
         user,
         port,
         password: entry.get("password").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        key_id: entry.get("keyId").and_then(Value::as_str).unwrap_or_default().to_owned(),
         private_key: entry.get("privateKey").and_then(Value::as_str).unwrap_or_default().to_owned(),
         passphrase: entry.get("passphrase").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        via: entry.get("via").and_then(Value::as_str).unwrap_or_default().to_owned(),
         host_key: entry.get("hostKey").and_then(Value::as_str).unwrap_or_default().to_owned(),
         added_at_ms: entry.get("addedAtMs").and_then(Value::as_u64).unwrap_or_default(),
         ..Account::default()
@@ -131,42 +151,21 @@ pub fn write_accounts(path: &Path, accounts: &[Account]) -> Result<(), String> {
         .map(|account| {
             json!({
                 "target": account.target(),
+                "name": account.name,
                 "host": account.host,
                 "port": account.port,
                 "user": account.user,
                 "password": account.password,
+                "keyId": account.key_id,
                 "privateKey": account.private_key,
                 "passphrase": account.passphrase,
+                "via": account.via,
                 "hostKey": account.host_key,
                 "addedAtMs": account.added_at_ms,
             })
         })
         .collect();
-    let payload = json!({ "version": 2, "environments": rows });
-    if let Some(directory) = path.parent() {
-        std::fs::create_dir_all(directory)
-            .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
-        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
-            .map_err(|error| format!("could not protect {}: {error}", directory.display()))?;
-    }
-    let temp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-    let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&temp)
-            .map_err(|error| format!("could not write {}: {error}", temp.display()))?;
-        file.write_all(payload.to_string().as_bytes())
-            .map_err(|error| format!("could not write {}: {error}", temp.display()))?;
-        std::fs::rename(&temp, path)
-            .map_err(|error| format!("could not publish {}: {error}", path.display()))
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result
+    private_file::write_json(path, &json!({ "version": 3, "environments": rows }))
 }
 
 /// An account from the JSON the add sheet sends: `{ host, port, user, password |
@@ -177,7 +176,7 @@ pub fn write_accounts(path: &Path, accounts: &[Account]) -> Result<(), String> {
 /// The target is derived from the account, not sent by the sheet: `user@host`, with
 /// the port when it is not 22. It is the row's id, so it must not be able to say
 /// two different things for one machine.
-pub fn parse_account(input: &str) -> Result<Account, String> {
+pub fn parse_account(input: &str, previous: Option<&Account>) -> Result<Account, String> {
     let parsed: Value = serde_json::from_str(input)
         .map_err(|error| format!("the account is not JSON: {error}"))?;
     let text = |field: &str| -> String {
@@ -209,11 +208,13 @@ pub fn parse_account(input: &str) -> Result<Account, String> {
             .filter(|port| (1..=65_535).contains(port))
             .ok_or("a port is a number from 1 to 65535")? as u16,
     };
+    let name = text("name");
     let password = parsed
         .get("password")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
+    let key_id = text("keyId");
     // A key is pasted with its own newlines, so it is not trimmed to nothing.
     let private_key = parsed
         .get("privateKey")
@@ -226,23 +227,47 @@ pub fn parse_account(input: &str) -> Result<Account, String> {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    if password.is_empty() && private_key.is_empty() {
-        return Err("an environment needs a password or a private key".to_owned());
-    }
-    if !private_key.is_empty() && !private_key.contains("PRIVATE KEY") {
-        return Err("that is not an OpenSSH private key".to_owned());
-    }
+    let via = text("via");
+
     let mut account = Account {
+        name,
         host,
         port,
         user,
         password,
+        key_id,
         private_key,
         passphrase,
+        via,
         added_at_ms: now_ms() as u64,
         ..Account::default()
     };
     account.target = account.target();
+
+    // A sheet that leaves the credential out keeps the one the row already had
+    // (a label or a jump host is not a reason to type the password again).
+    if account.password.is_empty() && account.key_id.is_empty() && account.private_key.is_empty()
+        && let Some(previous) = previous
+    {
+        account.password = previous.password.clone();
+        account.key_id = previous.key_id.clone();
+        account.private_key = previous.private_key.clone();
+        account.passphrase = previous.passphrase.clone();
+    }
+    // A named key replaces the copy a machine carried.
+    if !account.key_id.is_empty() {
+        account.private_key.clear();
+        account.passphrase.clear();
+    }
+    if account.password.is_empty() && account.key_id.is_empty() && account.private_key.is_empty() {
+        return Err("an environment needs a password or a key".to_owned());
+    }
+    if !account.private_key.is_empty() && !account.private_key.contains("PRIVATE KEY") {
+        return Err("that is not an OpenSSH private key".to_owned());
+    }
+    if account.via == account.target() {
+        return Err("a machine cannot be its own jump host".to_owned());
+    }
     Ok(account)
 }
 
@@ -267,13 +292,191 @@ pub fn add_account(path: &Path, account: Account) -> Result<Vec<Account>, String
     Ok(accounts)
 }
 
-/// Removes one account, and closes its connection with it.
+/// Saves the machine sheet's words, adding a machine when `previous` is empty and
+/// replacing that row when it names one.
+///
+/// Replacement is where the rules live, because it is the only operation that can
+/// change a machine's id:
+///
+/// * the same host and port keep the host key they were trusted with; a new
+///   address is another machine and is trusted afresh;
+/// * machines that jumped through the old id jump through the new one;
+/// * every chain is resolved against the result, so a save cannot leave a loop or
+///   a jump host that is not saved;
+/// * the connections the change invalidates are closed, so the next look
+///   reconnects with the new words.
+pub fn save_account(
+    accounts_path: &Path,
+    keys_path: &Path,
+    previous: &str,
+    input: &str,
+) -> Result<(Vec<Account>, String), String> {
+    let accounts = read_accounts(accounts_path)?;
+    let previous = previous.trim();
+    let old = if previous.is_empty() {
+        None
+    } else {
+        Some(
+            accounts
+                .iter()
+                .find(|account| account.target() == previous)
+                .cloned()
+                .ok_or_else(|| format!("{previous} is not a saved environment"))?,
+        )
+    };
+    let mut account = parse_account(input, old.as_ref())?;
+    if !account.key_id.is_empty() {
+        let keys = ssh_keys::read_keys(keys_path)?;
+        if ssh_keys::find(&keys, &account.key_id).is_none() {
+            return Err(format!(
+                "KEY_MISSING: no saved key has the id {}",
+                account.key_id
+            ));
+        }
+    }
+    if let Some(old) = &old {
+        if old.host.eq_ignore_ascii_case(&account.host) && old.port == account.port {
+            account.host_key = old.host_key.clone();
+        }
+        account.added_at_ms = if old.added_at_ms == 0 {
+            account.added_at_ms
+        } else {
+            old.added_at_ms
+        };
+    }
+
+    let mut next = accounts.clone();
+    match old
+        .as_ref()
+        .and_then(|old| next.iter().position(|saved| saved.target == old.target))
+    {
+        Some(index) => next[index] = account.clone(),
+        None => {
+            if next.iter().any(|saved| saved.target() == account.target()) {
+                return Err(format!("{} is already saved", account.target()));
+            }
+            next.push(account.clone());
+        }
+    }
+    if !previous.is_empty() && previous != account.target() {
+        for saved in &mut next {
+            if saved.via == previous {
+                saved.via = account.target.clone();
+            }
+        }
+    }
+    for saved in &next {
+        resolve_chain(&saved.target(), &next)?;
+    }
+
+    let touched = touched_by(&accounts, &[previous, &account.target()]);
+    write_accounts(accounts_path, &next)?;
+    let mut touched = touched;
+    touched.extend(touched_by(&next, &[&account.target()]));
+    close_touched(touched);
+    Ok((next, account.target()))
+}
+
+/// Removes one account, and closes its connection with it. A machine another one
+/// jumps through is kept: silently pointing that machine somewhere else would
+/// break its connection for a deletion the person did not mean.
 pub fn remove_account(path: &Path, target: &str) -> Result<Vec<Account>, String> {
     let mut accounts = read_accounts(path)?;
+    let users: Vec<String> = accounts
+        .iter()
+        .filter(|account| account.via == target && account.target() != target)
+        .map(Account::target)
+        .collect();
+    if !users.is_empty() {
+        return Err(format!(
+            "JUMP_IN_USE: {target} is the jump host for {}",
+            users.join(", ")
+        ));
+    }
     accounts.retain(|account| account.target() != target);
     write_accounts(path, &accounts)?;
     close_session(target);
     Ok(accounts)
+}
+
+/// Forgets the host key a machine was trusted with, and closes its connection so
+/// the next one is a first contact again.
+pub fn forget_host_key(path: &Path, target: &str) -> Result<Vec<Account>, String> {
+    let mut accounts = read_accounts(path)?;
+    let account = accounts
+        .iter_mut()
+        .find(|account| account.target() == target)
+        .ok_or_else(|| format!("{target} is not a saved environment"))?;
+    account.host_key.clear();
+    write_accounts(path, &accounts)?;
+    close_session(target);
+    Ok(accounts)
+}
+
+/// The saved machines whose route goes through one of `targets`: their
+/// connections depend on the change. The given machines themselves are included.
+fn touched_by(accounts: &[Account], targets: &[&str]) -> Vec<String> {
+    accounts
+        .iter()
+        .filter(|account| {
+            targets.contains(&account.target().as_str()) || chain_hits(account, accounts, targets)
+        })
+        .map(Account::target)
+        .collect()
+}
+
+/// Whether the machine's jump-host chain names one of `targets`.
+fn chain_hits(account: &Account, accounts: &[Account], targets: &[&str]) -> bool {
+    let mut cursor = account.via.clone();
+    let mut seen = std::collections::BTreeSet::new();
+    while !cursor.is_empty() && seen.insert(cursor.clone()) {
+        if targets.contains(&cursor.as_str()) {
+            return true;
+        }
+        match accounts.iter().find(|account| account.target() == cursor) {
+            Some(next) => cursor = next.via.clone(),
+            None => break,
+        }
+    }
+    false
+}
+
+fn close_touched(targets: Vec<String>) {
+    for target in targets {
+        close_session(&target);
+    }
+}
+
+/// Forgets one key and returns the refreshed list. A key a machine signs in with
+/// stays: removing it would leave that machine saved but unable to connect, and
+/// swapping it for nothing is not what the person asked for.
+pub fn remove_key_and_list(id: &str) -> Value {
+    let path = match accounts_path() {
+        Ok(path) => path,
+        Err(message) => return json!({ "ok": false, "code": "BAD_STATE_DIR", "message": message }),
+    };
+    let keys_path = match ssh_keys::keys_path() {
+        Ok(path) => path,
+        Err(message) => return json!({ "ok": false, "code": "BAD_STATE_DIR", "message": message }),
+    };
+    match remove_key_at(&path, &keys_path, id) {
+        Ok(()) => ssh_keys::list_keys(),
+        Err(message) => json!({ "ok": false, "code": "KEY_REFUSED", "message": message }),
+    }
+}
+
+/// Removes one key unless a machine signs in with it.
+pub fn remove_key_at(accounts_path: &Path, keys_path: &Path, id: &str) -> Result<(), String> {
+    let accounts = read_accounts(accounts_path)?;
+    let users: Vec<String> = accounts
+        .iter()
+        .filter(|account| account.key_id == id)
+        .map(Account::target)
+        .collect();
+    if !users.is_empty() {
+        return Err(format!("KEY_IN_USE: that key signs in to {}", users.join(", ")));
+    }
+    ssh_keys::remove_key(keys_path, id).map(|_| ())
 }
 
 /* ------------------------------------------------------------------ lists ---- */
@@ -293,12 +496,19 @@ pub fn list_environments() -> Value {
                     let (state, endpoint) = environment_state(&account.target());
                     json!({
                         "target": account.target(),
+                        "name": account.name,
                         "state": state,
                         "endpoint": endpoint,
                         "host": account.host,
                         "port": account.port,
                         "user": account.user,
                         "hostKey": account.host_key,
+                        "keyId": account.key_id,
+                        "via": account.via,
+                        // What the editor may keep instead of asking again; the
+                        // secret itself never crosses the boundary.
+                        "hasPassword": !account.password.is_empty(),
+                        "hasInlineKey": !account.private_key.is_empty(),
                     })
                 })
                 .collect();
@@ -310,7 +520,7 @@ pub fn list_environments() -> Value {
 
 /// Adds one account from the sheet's words and returns the refreshed list.
 pub fn add_and_list(input: &str) -> Value {
-    let account = match parse_account(input) {
+    let account = match parse_account(input, None) {
         Ok(account) => account,
         Err(message) => return json!({ "ok": false, "code": "ENVIRONMENT_REFUSED", "message": message }),
     };
@@ -319,6 +529,40 @@ pub fn add_and_list(input: &str) -> Value {
         Err(message) => return json!({ "ok": false, "code": "BAD_STATE_DIR", "message": message }),
     };
     match add_account(&path, account) {
+        Ok(_) => list_environments(),
+        Err(message) => json!({ "ok": false, "code": "ENVIRONMENT_REFUSED", "message": message }),
+    }
+}
+
+/// Saves the machine sheet's words and returns the refreshed list.
+pub fn save_and_list(previous: &str, input: &str) -> Value {
+    let path = match accounts_path() {
+        Ok(path) => path,
+        Err(message) => return json!({ "ok": false, "code": "BAD_STATE_DIR", "message": message }),
+    };
+    let keys_path = match ssh_keys::keys_path() {
+        Ok(path) => path,
+        Err(message) => return json!({ "ok": false, "code": "BAD_STATE_DIR", "message": message }),
+    };
+    match save_account(&path, &keys_path, previous, input) {
+        Ok((_, target)) => {
+            let mut answer = list_environments();
+            // The row's id, so the sheet can open the machine it just saved even
+            // when the address — and with it the id — changed.
+            answer["target"] = json!(target);
+            answer
+        }
+        Err(message) => json!({ "ok": false, "code": "ENVIRONMENT_REFUSED", "message": message }),
+    }
+}
+
+/// Forgets one machine's host key and returns the refreshed list.
+pub fn forget_host_key_and_list(target: &str) -> Value {
+    let path = match accounts_path() {
+        Ok(path) => path,
+        Err(message) => return json!({ "ok": false, "code": "BAD_STATE_DIR", "message": message }),
+    };
+    match forget_host_key(&path, target) {
         Ok(_) => list_environments(),
         Err(message) => json!({ "ok": false, "code": "ENVIRONMENT_REFUSED", "message": message }),
     }
@@ -338,8 +582,9 @@ pub fn remove_and_list(target: &str) -> Value {
 
 /* ------------------------------------------------------------- connecting ---- */
 
-/// One live connection and its forward. The handle is shared with the forward's
-/// tasks, so it is an `Arc`; the session owns the one reference the app can close.
+/// One live connection and its forward. Every SSH session on the chain is kept
+/// alive here — the target first, then the jump hosts it was reached through —
+/// because the inner session rides a channel of the outer one.
 struct Session {
     /// The loopback address the GUI connects to.
     local: SocketAddr,
@@ -349,19 +594,26 @@ struct Session {
     token: String,
     /// The daemon's own working directory on that machine.
     working_directory: String,
-    handle: Arc<Handle<Client>>,
+    /// Target first, jump hosts after it.
+    handles: Vec<Arc<Handle<Client>>>,
     forward: tokio::task::JoinHandle<()>,
 }
 
 impl Session {
+    /// The machine's own connection: the one the forward runs on.
+    fn handle(&self) -> &Arc<Handle<Client>> {
+        &self.handles[0]
+    }
+
     fn close(self) {
         self.forward.abort();
-        let handle = self.handle.clone();
-        runtime().spawn(async move {
-            let _ = handle
-                .disconnect(russh::Disconnect::ByApplication, "", "en")
-                .await;
-        });
+        for handle in self.handles {
+            runtime().spawn(async move {
+                let _ = handle
+                    .disconnect(russh::Disconnect::ByApplication, "", "en")
+                    .await;
+            });
+        }
     }
 }
 
@@ -444,7 +696,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 fn environment_state(target: &str) -> (String, String) {
     let alive = lock(sessions())
         .get(target)
-        .map(|session| !session.handle.is_closed());
+        .map(|session| !session.handle().is_closed());
     if alive == Some(true) {
         let open = lock(sessions());
         if let Some(session) = open.get(target) {
@@ -479,7 +731,7 @@ fn live_session(target: &str) -> Option<SocketAddr> {
     let (local, instance, token) = {
         let open = lock(sessions());
         let session = open.get(target)?;
-        if session.handle.is_closed() {
+        if session.handle().is_closed() {
             return None;
         }
         (session.local, session.instance.clone(), session.token.clone())
@@ -489,27 +741,33 @@ fn live_session(target: &str) -> Option<SocketAddr> {
         .then_some(local)
 }
 
-/// Brings one connection up: SSH first, then the remote daemon, then its token,
-/// then the forward, then readiness through it.
+/// Brings one connection up: SSH first — through the jump hosts the machine
+/// names — then the remote daemon, then its token, then the forward, then
+/// readiness through it.
 fn rebuild(accounts: &Path, target: &str, release_version: &str) -> Result<SocketAddr, String> {
     close_session(target);
     let path = accounts;
-    let account = read_accounts(path)?
-        .into_iter()
-        .find(|account| account.target() == target)
-        .ok_or_else(|| format!("{target} is not a saved environment"))?;
+    let saved = read_accounts(path)?;
+    let chain = resolve_chain(target, &saved)?;
+    // Every file read and every key decoded before the network is touched: the
+    // async side only speaks SSH.
+    let hops: Vec<Hop> = chain
+        .iter()
+        .map(|account| {
+            Ok(Hop {
+                account: account.clone(),
+                credential: credential(account)?,
+            })
+        })
+        .collect::<Result<_, String>>()?;
     remote::remote_log(&format!("connect {target}"));
-    let (handle, check) = runtime().block_on(connect(&account))?;
+    let (handles, pins) = runtime().block_on(connect_chain(&hops))?;
+    let handle = handles[0].clone();
     let outcome = runtime().block_on(prepare(&handle, target, release_version));
     let (descriptor, token, instance) = match outcome {
         Ok(prepared) => prepared,
         Err(message) => {
-            let handle = handle.clone();
-            runtime().spawn(async move {
-                let _ = handle
-                    .disconnect(russh::Disconnect::ByApplication, "", "en")
-                    .await;
-            });
+            disconnect_all_of(&handles);
             return Err(message);
         }
     };
@@ -519,23 +777,14 @@ fn rebuild(accounts: &Path, target: &str, release_version: &str) -> Result<Socke
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    // A first contact accepted the machine's key; keep it so the next connection
-    // can demand the same one.
-    let seen = lock(&check).seen.clone();
-    if account.host_key.is_empty() && !seen.is_empty() {
-        let mut updated = account.clone();
-        updated.host_key = seen;
-        let _ = add_account(&path, updated);
-    }
+    // A first contact accepted each machine's key; keep it so the next connection
+    // can demand the same one. A jump host is a saved machine too, and its row
+    // learns its key the same way.
+    pin_host_keys(path, &pins);
     let (local, forward) = runtime()
         .block_on(start_forward(handle.clone(), remote_endpoint.port()))
         .map_err(|error| {
-            let handle = handle.clone();
-            runtime().spawn(async move {
-                let _ = handle
-                    .disconnect(russh::Disconnect::ByApplication, "", "en")
-                    .await;
-            });
+            disconnect_all_of(&handles);
             error
         })?;
     let token_for_probe = token.clone();
@@ -548,6 +797,7 @@ fn rebuild(accounts: &Path, target: &str, release_version: &str) -> Result<Socke
         }
         if Instant::now() > deadline {
             lock(sessions()).remove(target).map(|session| session.close());
+            disconnect_all_of(&handles);
             return Err(format!(
                 "the forward to {target} did not answer within {} ms",
                 FORWARD_TIMEOUT.as_millis()
@@ -562,11 +812,47 @@ fn rebuild(accounts: &Path, target: &str, release_version: &str) -> Result<Socke
             instance,
             token,
             working_directory,
-            handle,
+            handles,
             forward,
         },
     );
     Ok(local)
+}
+
+/// Closes the SSH sessions a failed connection opened, innermost last.
+fn disconnect_all_of(handles: &[Arc<Handle<Client>>]) {
+    for handle in handles {
+        let handle = handle.clone();
+        runtime().spawn(async move {
+            let _ = handle
+                .disconnect(russh::Disconnect::ByApplication, "", "en")
+                .await;
+        });
+    }
+}
+
+/// Records the host key each machine presented when it had none recorded yet.
+/// Read fresh, so a pin written for one machine cannot undo an edit made to
+/// another while this connection was coming up.
+fn pin_host_keys(path: &Path, pins: &[(String, String)]) {
+    let Ok(mut accounts) = read_accounts(path) else {
+        return;
+    };
+    let mut changed = false;
+    for (target, seen) in pins {
+        if seen.is_empty() {
+            continue;
+        }
+        if let Some(account) = accounts.iter_mut().find(|account| &account.target() == target)
+            && account.host_key.is_empty()
+        {
+            account.host_key = seen.clone();
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = write_accounts(path, &accounts);
+    }
 }
 
 /// The environment's own working directory, once a connection is up.
@@ -631,34 +917,193 @@ fn close_session(target: &str) {
 
 /* ------------------------------------------------------------- ssh calls ---- */
 
-/// Connects and authenticates. The key, when the account has one, is tried first:
-/// a machine may accept both, and the key is the stronger of the two.
-async fn connect(account: &Account) -> Result<(Arc<Handle<Client>>, Arc<Mutex<HostKeyCheck>>), String> {
-    let check = Arc::new(Mutex::new(HostKeyCheck {
-        pinned: account.host_key.clone(),
-        ..HostKeyCheck::default()
-    }));
-    let handler = Client { check: check.clone() };
+/// One machine on the way to the target: what it is, and how it signs in.
+struct Hop {
+    account: Account,
+    credential: Credential,
+}
+
+/// What one hop signs in with.
+enum Credential {
+    Key(PrivateKey),
+    Password(String),
+}
+
+/// The chain from the target outwards: the target first, then its jump host, then
+/// that machine's jump host, until one is reached directly.
+///
+/// The sheet refuses a loop, a missing jump host and a chain deeper than
+/// [`MAX_JUMPS`], and this reads the file the same way — a file can be edited by
+/// hand, and a broken chain has to fail with words rather than by walking
+/// forever.
+fn resolve_chain(target: &str, accounts: &[Account]) -> Result<Vec<Account>, String> {
+    let mut chain: Vec<Account> = Vec::new();
+    let mut cursor = target.to_owned();
+    loop {
+        if chain.len() > MAX_JUMPS {
+            return Err(format!("JUMP_TOO_DEEP: more than {MAX_JUMPS} jump hosts"));
+        }
+        if let Some(start) = chain.iter().position(|account| account.target() == cursor) {
+            let mut names: Vec<String> = chain[start..].iter().map(Account::target).collect();
+            names.push(cursor);
+            return Err(format!("JUMP_LOOP: {}", names.join(" → ")));
+        }
+        let account = match accounts.iter().find(|account| account.target() == cursor) {
+            Some(account) => account.clone(),
+            None if chain.is_empty() => return Err(format!("{target} is not a saved environment")),
+            None => return Err(format!("JUMP_MISSING: the jump host {cursor} is not saved")),
+        };
+        cursor = account.via.clone();
+        chain.push(account);
+        if cursor.is_empty() {
+            return Ok(chain);
+        }
+    }
+}
+
+/// What one machine signs in with. The key is decoded here, on the caller's
+/// thread, so the async side only opens sockets.
+fn credential(account: &Account) -> Result<Credential, String> {
+    if !account.key_id.is_empty() {
+        let keys = ssh_keys::read_keys(&ssh_keys::keys_path()?)?;
+        let key = ssh_keys::find(&keys, &account.key_id).ok_or_else(|| {
+            format!("KEY_MISSING: the key for {} was removed", account.target())
+        })?;
+        return ssh_keys::decode(key).map(Credential::Key);
+    }
+    // A machine saved before the key list carries its own copy.
+    if !account.private_key.is_empty() {
+        let key = russh::keys::decode_secret_key(
+            &account.private_key,
+            Some(account.passphrase.as_str()).filter(|passphrase| !passphrase.is_empty()),
+        )
+        .map_err(|error| {
+            format!(
+                "the private key for {target} could not be read: {error}",
+                target = account.target()
+            )
+        })?;
+        return Ok(Credential::Key(key));
+    }
+    if !account.password.is_empty() {
+        return Ok(Credential::Password(account.password.clone()));
+    }
+    Err(format!(
+        "NO_CREDENTIAL: {target} has no password or key saved",
+        target = account.target()
+    ))
+}
+
+/// Connects every hop of the chain and authenticates each one. Returns the
+/// sessions target-first, and the host key each machine presented.
+///
+/// The outermost machine is reached over TCP; every machine inside it gets a
+/// `direct-tcpip` channel on the connection outside it, which carries an SSH
+/// connection of its own (`ProxyJump`). One deadline covers the whole chain, so
+/// a machine that never answers cannot stretch a dial to a minute.
+async fn connect_chain(hops: &[Hop]) -> Result<(Vec<Arc<Handle<Client>>>, Vec<(String, String)>), String> {
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
     let config = Arc::new(client::Config {
         keepalive_interval: Some(Duration::from_secs(15)),
         keepalive_max: 3,
         nodelay: true,
         ..client::Config::default()
     });
-    let connecting = client::connect(config, (account.host.as_str(), account.port), handler);
-    let mut handle = match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
-        Ok(Ok(handle)) => handle,
-        Ok(Err(error)) => return Err(connect_error(account, &check, &error)),
-        Err(_) => {
-            return Err(format!(
-                "{target} did not answer within {} s",
-                CONNECT_TIMEOUT.as_secs(),
-                target = account.target()
-            ));
+    let mut handles: Vec<Arc<Handle<Client>>> = Vec::new();
+    let mut pins: Vec<(String, String)> = Vec::new();
+    let mut outer: Option<Arc<Handle<Client>>> = None;
+
+    for hop in hops.iter().rev() {
+        let check = Arc::new(Mutex::new(HostKeyCheck {
+            pinned: hop.account.host_key.clone(),
+            ..HostKeyCheck::default()
+        }));
+        let target = hop.account.target();
+        let connecting = handshake(&config, hop, &check, outer.clone());
+        let mut handle = match tokio::time::timeout(remaining(deadline), connecting).await {
+            Ok(Ok(handle)) => handle,
+            Ok(Err(message)) => {
+                disconnect_all_of(&handles);
+                return Err(message);
+            }
+            Err(_) => {
+                disconnect_all_of(&handles);
+                return Err(format!(
+                    "{target} did not answer within {} s",
+                    CONNECT_TIMEOUT.as_secs()
+                ));
+            }
+        };
+        let signing_in = authenticate(&mut handle, &hop.account, &hop.credential);
+        match tokio::time::timeout(remaining(deadline), signing_in).await {
+            Ok(Ok(())) => {}
+            Ok(Err(message)) => {
+                disconnect_all_of(&handles);
+                return Err(message);
+            }
+            Err(_) => {
+                disconnect_all_of(&handles);
+                return Err(format!(
+                    "{target} did not accept a sign-in within {} s",
+                    CONNECT_TIMEOUT.as_secs()
+                ));
+            }
+        }
+        let seen = lock(&check).seen.clone();
+        pins.push((target, seen));
+        let handle = Arc::new(handle);
+        outer = Some(handle.clone());
+        handles.push(handle);
+    }
+
+    // Built from the outside in; the caller reads the target first.
+    handles.reverse();
+    pins.reverse();
+    Ok((handles, pins))
+}
+
+/// What is left of a deadline, never negative.
+fn remaining(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
+}
+
+/// One SSH connection: over TCP for the outermost machine, over a `direct-tcpip`
+/// channel of the connection outside it for every other.
+async fn handshake(
+    config: &Arc<client::Config>,
+    hop: &Hop,
+    check: &Arc<Mutex<HostKeyCheck>>,
+    outer: Option<Arc<Handle<Client>>>,
+) -> Result<Handle<Client>, String> {
+    let handler = Client { check: check.clone() };
+    let connected = match outer {
+        None => {
+            client::connect(
+                config.clone(),
+                (hop.account.host.as_str(), hop.account.port),
+                handler,
+            )
+            .await
+        }
+        Some(outer) => {
+            let channel = outer
+                .channel_open_direct_tcpip(
+                    hop.account.host.clone(),
+                    u32::from(hop.account.port),
+                    "127.0.0.1".to_owned(),
+                    0,
+                )
+                .await
+                .map_err(|error| {
+                    format!(
+                        "the jump host could not reach {target}: {error}",
+                        target = hop.account.target()
+                    )
+                })?;
+            client::connect_stream(config.clone(), channel.into_stream(), handler).await
         }
     };
-    authenticate(&mut handle, account).await?;
-    Ok((Arc::new(handle), check))
+    connected.map_err(|error| connect_error(&hop.account, check, &error))
 }
 
 /// The one message a connect failure gets: a changed host key is the case the
@@ -683,15 +1128,16 @@ fn connect_error(account: &Account, check: &Arc<Mutex<HostKeyCheck>>, error: &ru
     format!("could not reach {target}: {error}", target = account.target())
 }
 
-/// Authenticates with the account's key and then its password, telling the user
-/// which one the machine refused.
-async fn authenticate(handle: &mut Handle<Client>, account: &Account) -> Result<(), String> {
-    if !account.private_key.is_empty() {
-        let key = russh::keys::decode_secret_key(
-            &account.private_key,
-            Some(account.passphrase.as_str()).filter(|pass| !pass.is_empty()),
-        )
-        .map_err(|error| format!("the private key could not be read: {error}"))?;
+/// Authenticates with the hop's key and then the account's password, telling the
+/// user which one the machine refused. A machine may accept both, and the key is
+/// the stronger of the two; a key saved beside a password keeps the password as
+/// the fallback it always was.
+async fn authenticate(
+    handle: &mut Handle<Client>,
+    account: &Account,
+    credential: &Credential,
+) -> Result<(), String> {
+    if let Credential::Key(key) = credential {
         let hash = handle
             .best_supported_rsa_hash()
             .await
@@ -700,7 +1146,7 @@ async fn authenticate(handle: &mut Handle<Client>, account: &Account) -> Result<
         let result = handle
             .authenticate_publickey(
                 account.user.clone(),
-                PrivateKeyWithHashAlg::new(Arc::new(key), hash),
+                PrivateKeyWithHashAlg::new(Arc::new(key.clone()), hash),
             )
             .await
             .map_err(|error| format!("the key was not accepted: {error}"))?;
@@ -708,9 +1154,15 @@ async fn authenticate(handle: &mut Handle<Client>, account: &Account) -> Result<
             return Ok(());
         }
     }
-    if !account.password.is_empty() {
+    // A machine may accept both; a key saved beside a password keeps the
+    // password as the fallback it always was.
+    let password = match credential {
+        Credential::Password(password) => Some(password.as_str()),
+        Credential::Key(_) => Some(account.password.as_str()).filter(|password| !password.is_empty()),
+    };
+    if let Some(password) = password {
         let result = handle
-            .authenticate_password(account.user.clone(), account.password.clone())
+            .authenticate_password(account.user.clone(), password.to_owned())
             .await
             .map_err(|error| format!("the password was not accepted: {error}"))?;
         if result.success() {
@@ -728,7 +1180,7 @@ async fn authenticate(handle: &mut Handle<Client>, account: &Account) -> Result<
                     client::KeyboardInteractiveAuthResponse::Success => return Ok(()),
                     client::KeyboardInteractiveAuthResponse::Failure { .. } => break,
                     client::KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
-                        let answers = vec![account.password.clone(); prompts.len()];
+                        let answers = vec![password.to_owned(); prompts.len()];
                         match handle.authenticate_keyboard_interactive_respond(answers).await {
                             Ok(next) => response = next,
                             Err(_) => break,
@@ -953,19 +1405,24 @@ async fn start_forward(
 mod tests {
     use super::*;
 
+    use russh::Channel;
     use russh::ChannelId;
     use russh::server::{Auth, Msg, Server as _, Session};
-    use russh::Channel;
+    use std::io::{Read, Write};
+    use std::os::unix::fs::PermissionsExt;
 
     const DESCRIPTOR: &str =
         r#"{"ok":true,"endpoint":"127.0.0.1:1","daemonInstanceId":"inst-1","workingDirectory":"/srv/checkout"}"#;
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
 
     /// A real SSH server on loopback: it accepts one password, answers the daemon
-    /// script with a descriptor and the token script with a token, and echoes back
-    /// anything that arrives on a forwarded channel.
+    /// script with a descriptor and the token script with a token. A forwarded
+    /// channel is either echoed back (`bridge` off, the machine behind the
+    /// forward) or piped to the address the channel asked for (`bridge` on, a
+    /// jump host).
     struct TestServer {
         password: String,
+        bridge: bool,
     }
 
     impl russh::server::Server for TestServer {
@@ -973,15 +1430,21 @@ mod tests {
         fn new_client(&mut self, _: Option<SocketAddr>) -> TestHandler {
             TestHandler {
                 password: self.password.clone(),
+                bridge: self.bridge,
                 forwarded: Vec::new(),
+                bridged: Vec::new(),
             }
         }
     }
 
     struct TestHandler {
         password: String,
+        /// Whether a `direct-tcpip` channel is piped to its destination.
+        bridge: bool,
         /// Channels opened as `direct-tcpip`, which echo what they receive.
         forwarded: Vec<ChannelId>,
+        /// Channels a jump host is piping, whose bytes it does not touch.
+        bridged: Vec<ChannelId>,
     }
 
     impl russh::server::Handler for TestHandler {
@@ -1008,15 +1471,29 @@ mod tests {
         async fn channel_open_direct_tcpip(
             &mut self,
             channel: Channel<Msg>,
-            _host: &str,
-            _port: u32,
+            host: &str,
+            port: u32,
             _origin: &str,
             _origin_port: u32,
             reply: russh::server::ChannelOpenHandle,
             _session: &mut Session,
         ) -> Result<(), Self::Error> {
-            self.forwarded.push(channel.id());
             reply.accept().await;
+            if self.bridge {
+                // A jump host: the channel is a TCP connection the machine behind
+                // it opens, so the bytes go to the address the client asked for.
+                self.bridged.push(channel.id());
+                let destination = format!("{host}:{port}");
+                tokio::spawn(async move {
+                    let Ok(mut ahead) = tokio::net::TcpStream::connect(destination).await else {
+                        return;
+                    };
+                    let mut channel = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut ahead, &mut channel).await;
+                });
+                return Ok(());
+            }
+            self.forwarded.push(channel.id());
             Ok(())
         }
 
@@ -1036,6 +1513,10 @@ mod tests {
             data: &[u8],
             session: &mut Session,
         ) -> Result<(), Self::Error> {
+            if self.bridged.contains(&channel) {
+                // A jump host: the bytes belong to the connection behind it.
+                return Ok(());
+            }
             if self.forwarded.contains(&channel) {
                 session.data(channel, data.to_vec())?;
                 return Ok(());
@@ -1050,8 +1531,8 @@ mod tests {
         }
     }
 
-    /// Starts the server on a loopback port and returns it.
-    fn start_server(password: &str) -> u16 {
+    /// Starts the server on a loopback port and returns the port it listens on.
+    fn start_server(password: &str, bridge: bool) -> u16 {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
@@ -1071,7 +1552,7 @@ mod tests {
                     inactivity_timeout: None,
                     ..russh::server::Config::default()
                 });
-                let mut server = TestServer { password };
+                let mut server = TestServer { password, bridge };
                 let _ = server.run_on_socket(config, &listener).await;
             });
         });
@@ -1079,24 +1560,37 @@ mod tests {
     }
 
     fn account_for(port: u16) -> Account {
-        Account {
-            target: "ada@127.0.0.1".to_owned(),
+        let mut account = Account {
             host: "127.0.0.1".to_owned(),
             port,
             user: "ada".to_owned(),
             password: "secret".to_owned(),
             ..Account::default()
+        };
+        account.target = account.target();
+        account
+    }
+
+    fn hop_for(account: &Account) -> Hop {
+        Hop {
+            account: account.clone(),
+            credential: credential(account).expect("a saved credential"),
         }
+    }
+
+    fn connect_one(account: &Account) -> Result<(Vec<Arc<Handle<Client>>>, Vec<(String, String)>), String> {
+        runtime().block_on(connect_chain(&[hop_for(account)]))
     }
 
     #[test]
     fn a_phone_authenticates_executes_and_forwards() {
-        let port = start_server("secret");
+        let port = start_server("secret", false);
         let account = account_for(port);
 
-        let (handle, check) = runtime().block_on(connect(&account)).expect("connect");
-        let seen = lock(&check).seen.clone();
+        let (handles, pins) = connect_one(&account).expect("connect");
+        let seen = &pins[0].1;
         assert!(seen.starts_with("SHA256:"), "the host key is pinned as {seen}");
+        let handle = handles[0].clone();
 
         let descriptor = runtime()
             .block_on(run_script(&handle, "cat \"$HOME/.nexo/daemon.json\""))
@@ -1114,31 +1608,108 @@ mod tests {
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         stream.write_all(b"ping").unwrap();
         let mut echoed = [0u8; 4];
-        std::io::Read::read_exact(&mut stream, &mut echoed).unwrap();
+        stream.read_exact(&mut echoed).unwrap();
         assert_eq!(&echoed, b"ping", "the forward carries bytes both ways");
         forward.abort();
     }
 
     #[test]
+    fn a_machine_is_reached_through_its_jump_host() {
+        let target_port = start_server("target-secret", false);
+        let jump_port = start_server("jump-secret", true);
+        let mut target = account_for(target_port);
+        target.password = "target-secret".to_owned();
+        let mut jump = account_for(jump_port);
+        jump.password = "jump-secret".to_owned();
+        target.via = jump.target();
+
+        let (handles, pins) = runtime()
+            .block_on(connect_chain(&[hop_for(&target), hop_for(&jump)]))
+            .expect("the chain connects");
+        assert_eq!(handles.len(), 2, "the target rides the jump host's connection");
+        assert_eq!(pins.len(), 2);
+        assert_eq!(pins[0].0, target.target());
+        assert_eq!(pins[1].0, jump.target());
+        assert!(pins.iter().all(|(_, seen)| seen.starts_with("SHA256:")));
+
+        // The inner connection is a full SSH session: it runs the daemon script...
+        let descriptor = runtime()
+            .block_on(run_script(&handles[0], "cat \"$HOME/.nexo/daemon.json\""))
+            .expect("the prepare script runs through the jump host");
+        assert!(descriptor.contains("daemonInstanceId"));
+
+        // ...and its forward comes back through both hops.
+        let (local, forward) = runtime()
+            .block_on(start_forward(handles[0].clone(), 4242))
+            .expect("a forward starts");
+        let mut stream = std::net::TcpStream::connect_timeout(&local, Duration::from_secs(2)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream.write_all(b"hello").unwrap();
+        let mut echoed = [0u8; 5];
+        stream.read_exact(&mut echoed).unwrap();
+        assert_eq!(&echoed, b"hello");
+        forward.abort();
+    }
+
+    #[test]
+    fn a_jump_channel_carries_bytes_to_an_echo_server() {
+        let echo = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let echo_port = echo.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in echo.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                std::thread::spawn(move || {
+                    let mut buffer = [0u8; 1024];
+                    loop {
+                        match stream.read(&mut buffer) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if stream.write_all(&buffer[..n]).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        let jump_port = start_server("jump-secret", true);
+        let mut jump = account_for(jump_port);
+        jump.password = "jump-secret".to_owned();
+        let (handles, _) = connect_one(&jump).expect("connect to the jump host");
+        let channel = runtime()
+            .block_on(handles[0].channel_open_direct_tcpip(
+                "127.0.0.1",
+                u32::from(echo_port),
+                "127.0.0.1",
+                0,
+            ))
+            .expect("a forwarded channel");
+        runtime().block_on(async {
+            let mut stream = channel.into_stream();
+            tokio::io::AsyncWriteExt::write_all(&mut stream, b"ping").await.unwrap();
+            let mut echoed = [0u8; 4];
+            tokio::io::AsyncReadExt::read_exact(&mut stream, &mut echoed).await.unwrap();
+            assert_eq!(&echoed, b"ping");
+        });
+    }
+
+    #[test]
     fn a_changed_host_key_is_refused_in_words() {
-        let port = start_server("secret");
+        let port = start_server("secret", false);
         let mut account = account_for(port);
         account.host_key = "SHA256:not-the-same-key".to_owned();
-        let failure = runtime().block_on(connect(&account));
-        let message = match failure {
-            Ok(_) => panic!("a changed host key must be refused"),
-            Err(message) => message,
-        };
+        let message = connect_one(&account).err().expect("refused");
         assert!(message.contains("HOST_KEY_CHANGED"), "{message}");
         assert!(message.contains("SHA256:not-the-same-key"), "{message}");
     }
 
     #[test]
     fn a_wrong_password_is_refused_in_words() {
-        let port = start_server("secret");
+        let port = start_server("secret", false);
         let mut account = account_for(port);
         account.password = "wrong".to_owned();
-        let message = runtime().block_on(connect(&account)).err().expect("refused");
+        let message = connect_one(&account).err().expect("refused");
         assert!(message.contains("AUTH_REFUSED"), "{message}");
     }
 
@@ -1154,12 +1725,16 @@ mod tests {
 
     #[test]
     fn an_account_names_its_machine_and_its_port() {
-        let account = parse_account(r#"{"host":"mac.local","user":"ada","password":"x"}"#).unwrap();
-        assert_eq!(account.target(), "ada@mac.local");
-        assert_eq!(account.port, 22);
         let account =
-            parse_account(r#"{"host":"mac.local","port":2222,"user":"ada","password":"x"}"#).unwrap();
-        assert_eq!(account.target(), "ada@mac.local:2222");
+            parse_account(r#"{"host":"mac.local","user":"ada","password":"x"}"#, None).unwrap();
+        assert_eq!(account.target(), format!("{}@{}", "ada", "mac.local"));
+        assert_eq!(account.port, 22);
+        let account = parse_account(
+            r#"{"host":"mac.local","port":2222,"user":"ada","password":"x"}"#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(account.target(), format!("{}@{}:2222", "ada", "mac.local"));
     }
 
     #[test]
@@ -1174,8 +1749,26 @@ mod tests {
             r#"{"host":"mac.local","user":"ada","privateKey":"not a key"}"#,
             "not json",
         ] {
-            assert!(parse_account(refused).is_err(), "{refused} must be refused");
+            assert!(
+                parse_account(refused, None).is_err(),
+                "{refused} must be refused"
+            );
         }
+    }
+
+    #[test]
+    fn a_credential_left_out_keeps_the_saved_one() {
+        let previous = Account {
+            host: "mac.local".to_owned(),
+            user: "ada".to_owned(),
+            password: "saved".to_owned(),
+            ..Account::default()
+        };
+        let account =
+            parse_account(r#"{"host":"mac.local","user":"ada","name":"studio"}"#, Some(&previous))
+                .unwrap();
+        assert_eq!(account.password, "saved");
+        assert_eq!(account.name, "studio");
     }
 
     #[test]
@@ -1184,6 +1777,7 @@ mod tests {
         assert!(read_accounts(&path).unwrap().is_empty());
         let mut account = parse_account(
             r#"{"host":"mac.local","user":"ada","password":"first","privateKey":""}"#,
+            None,
         )
         .unwrap();
         account.host_key = "SHA256:abc".to_owned();
@@ -1203,6 +1797,249 @@ mod tests {
         remove_account(&path, &account.target()).unwrap();
         assert!(read_accounts(&path).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// One machine list and one key list in this run's own directory.
+    fn files(name: &str) -> (PathBuf, PathBuf) {
+        let directory = temp_dir(name);
+        (
+            directory.join(ACCOUNTS_FILE),
+            directory.join(ssh_keys::KEYS_FILE),
+        )
+    }
+
+    #[test]
+    fn a_machine_is_saved_with_a_name_and_a_jump_host() {
+        let (accounts, keys) = files("named-jump");
+        save_account(
+            &accounts,
+            &keys,
+            "",
+            r#"{"name":"studio","host":"mac.local","user":"ada","password":"x"}"#,
+        )
+        .unwrap();
+        save_account(
+            &accounts,
+            &keys,
+            "",
+            r#"{"name":"bastion","host":"jump.local","user":"ada","password":"y"}"#,
+        )
+        .unwrap();
+        let saved = read_accounts(&accounts).unwrap();
+        let studio = saved.iter().find(|account| account.name == "studio").unwrap().clone();
+        let bastion = saved.iter().find(|account| account.name == "bastion").unwrap().clone();
+        save_account(
+            &accounts,
+            &keys,
+            &studio.target(),
+            &json!({
+                "name": "studio",
+                "host": "mac.local",
+                "user": "ada",
+                "via": bastion.target(),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let saved = read_accounts(&accounts).unwrap();
+        let studio = saved.iter().find(|account| account.name == "studio").unwrap();
+        assert_eq!(studio.via, bastion.target());
+        assert_eq!(studio.password, "x", "the credential was kept");
+        assert_eq!(saved.len(), 2);
+        let _ = std::fs::remove_dir_all(accounts.parent().unwrap());
+    }
+
+    #[test]
+    fn editing_a_machine_keeps_its_host_key_only_at_the_same_address() {
+        let (accounts, keys) = files("host-key-edit");
+        save_account(
+            &accounts,
+            &keys,
+            "",
+            r#"{"host":"mac.local","user":"ada","password":"x"}"#,
+        )
+        .unwrap();
+        let mut saved = read_accounts(&accounts).unwrap();
+        saved[0].host_key = "SHA256:pinned".to_owned();
+        write_accounts(&accounts, &saved).unwrap();
+
+        let target = read_accounts(&accounts).unwrap()[0].target();
+
+        // Another label, same machine: the key it was trusted with stays.
+        save_account(
+            &accounts,
+            &keys,
+            &target,
+            r#"{"name":"studio","host":"mac.local","user":"ada"}"#,
+        )
+        .unwrap();
+        let saved = read_accounts(&accounts).unwrap();
+        assert_eq!(saved[0].host_key, "SHA256:pinned");
+        assert_eq!(saved[0].name, "studio");
+
+        // Another address is another machine: it is trusted afresh.
+        save_account(
+            &accounts,
+            &keys,
+            &target,
+            r#"{"name":"studio","host":"mac.local","port":2222,"user":"ada"}"#,
+        )
+        .unwrap();
+        let saved = read_accounts(&accounts).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].port, 2222);
+        assert_eq!(saved[0].host_key, "");
+        assert_eq!(saved[0].password, "x");
+        let _ = std::fs::remove_dir_all(accounts.parent().unwrap());
+    }
+
+    #[test]
+    fn renaming_a_machine_points_its_jumpers_at_the_new_id() {
+        let (accounts, keys) = files("rename");
+        save_account(
+            &accounts,
+            &keys,
+            "",
+            r#"{"host":"jump.local","user":"ada","password":"y"}"#,
+        )
+        .unwrap();
+        let jump = read_accounts(&accounts).unwrap()[0].clone();
+        save_account(
+            &accounts,
+            &keys,
+            "",
+            &json!({ "host": "mac.local", "user": "ada", "password": "x", "via": jump.target() }).to_string(),
+        )
+        .unwrap();
+        // The jump host moves to another name.
+        save_account(
+            &accounts,
+            &keys,
+            &jump.target(),
+            r#"{"host":"bastion.local","user":"ada"}"#,
+        )
+        .unwrap();
+        let saved = read_accounts(&accounts).unwrap();
+        let moved = saved.iter().find(|account| account.host == "bastion.local").unwrap();
+        let studio = saved.iter().find(|account| account.host == "mac.local").unwrap();
+        assert_eq!(studio.via, moved.target());
+        let _ = std::fs::remove_dir_all(accounts.parent().unwrap());
+    }
+
+    #[test]
+    fn a_jump_host_loop_is_refused_when_it_is_saved() {
+        let (accounts, keys) = files("loop");
+        save_account(
+            &accounts,
+            &keys,
+            "",
+            r#"{"host":"a.local","user":"ada","password":"x"}"#,
+        )
+        .unwrap();
+        let a = read_accounts(&accounts).unwrap()[0].clone();
+        save_account(
+            &accounts,
+            &keys,
+            "",
+            &json!({ "host": "b.local", "user": "ada", "password": "y", "via": a.target() }).to_string(),
+        )
+        .unwrap();
+        let b = read_accounts(&accounts).unwrap()[1].clone();
+        let refused = save_account(
+            &accounts,
+            &keys,
+            &a.target(),
+            &json!({ "host": "a.local", "user": "ada", "via": b.target() }).to_string(),
+        )
+        .unwrap_err();
+        assert!(refused.contains("JUMP_LOOP"), "{refused}");
+        // The file still says what it said.
+        assert_eq!(read_accounts(&accounts).unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(accounts.parent().unwrap());
+    }
+
+    #[test]
+    fn a_jump_host_that_is_not_saved_is_refused() {
+        let (accounts, keys) = files("missing-hint");
+        let nowhere = format!("{}@{}", "nobody", "nowhere.invalid");
+        let refused = save_account(
+            &accounts,
+            &keys,
+            "",
+            &json!({ "host": "a.local", "user": "ada", "password": "x", "via": nowhere }).to_string(),
+        )
+        .unwrap_err();
+        assert!(refused.contains("JUMP_MISSING"), "{refused}");
+        let _ = std::fs::remove_dir_all(accounts.parent().unwrap());
+    }
+
+    #[test]
+    fn removing_a_jump_host_in_use_is_refused() {
+        let (accounts, keys) = files("jump-in-use");
+        save_account(
+            &accounts,
+            &keys,
+            "",
+            r#"{"host":"jump.local","user":"ada","password":"y"}"#,
+        )
+        .unwrap();
+        let jump = read_accounts(&accounts).unwrap()[0].clone();
+        save_account(
+            &accounts,
+            &keys,
+            "",
+            &json!({ "host": "mac.local", "user": "ada", "password": "x", "via": jump.target() }).to_string(),
+        )
+        .unwrap();
+        let refused = remove_account(&accounts, &jump.target()).unwrap_err();
+        assert!(refused.contains("JUMP_IN_USE"), "{refused}");
+        let studio = read_accounts(&accounts).unwrap()[1].clone();
+        remove_account(&accounts, &studio.target()).unwrap();
+        remove_account(&accounts, &jump.target()).unwrap();
+        assert!(read_accounts(&accounts).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(accounts.parent().unwrap());
+    }
+
+    #[test]
+    fn a_key_a_machine_signs_in_with_cannot_be_removed() {
+        let (accounts, keys) = files("key-in-use");
+        ssh_keys::write_keys(
+            &keys,
+            &[ssh_keys::SshKey {
+                id: "abc".to_owned(),
+                name: "studio".to_owned(),
+                key_type: "ED25519".to_owned(),
+                private_key: "PRIVATE KEY".to_owned(),
+                ..ssh_keys::SshKey::default()
+            }],
+        )
+        .unwrap();
+        let mut account = account_for(2222);
+        account.key_id = "abc".to_owned();
+        account.password.clear();
+        let target = account.target();
+        add_account(&accounts, account).unwrap();
+
+        let refused = remove_key_at(&accounts, &keys, "abc").unwrap_err();
+        assert!(refused.contains("KEY_IN_USE"), "{refused}");
+        remove_account(&accounts, &target).unwrap();
+        remove_key_at(&accounts, &keys, "abc").unwrap();
+        assert!(ssh_keys::read_keys(&keys).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(accounts.parent().unwrap());
+    }
+
+    #[test]
+    fn forgetting_a_host_key_makes_the_next_contact_a_first_one() {
+        let (accounts, _keys) = files("forget");
+        let account = account_for(2222);
+        add_account(&accounts, account.clone()).unwrap();
+        let mut saved = read_accounts(&accounts).unwrap();
+        saved[0].host_key = "SHA256:pinned".to_owned();
+        write_accounts(&accounts, &saved).unwrap();
+
+        forget_host_key(&accounts, &account.target()).unwrap();
+        assert_eq!(read_accounts(&accounts).unwrap()[0].host_key, "");
+        let _ = std::fs::remove_dir_all(accounts.parent().unwrap());
     }
 
     #[test]

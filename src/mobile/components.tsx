@@ -11,6 +11,7 @@
 import { Keyboard, View, Text, Scroll, safeAreaInsets, keyboardFrame, platform } from "nsh";
 import type { JSX, TextStyle, ViewStyle } from "nsh";
 import { Button, Input, NavPage, Dialog, NavStack, createNavStack } from "nsh/base";
+import type { NavStackState } from "nsh/base";
 import { palette } from "../theme";
 
 /** The roles the phone draws with, named once. */
@@ -85,9 +86,11 @@ export function ButtonText(props: {
   disabled?: boolean;
   primary?: boolean;
   danger?: boolean;
+  testID?: string;
 }) {
   return (
     <Button
+      testID={props.testID}
       accessibilityLabel={props.title}
       onPress={props.action}
       disabled={props.disabled}
@@ -179,6 +182,8 @@ export function Field(props: {
   multiline?: boolean;
   number?: boolean;
   mono?: boolean;
+  onSubmit?: () => void;
+  onBlur?: () => void;
 }) {
   return (
     <Row style={{ paddingHorizontal: 16, minHeight: props.multiline ? 132 : 52, gap: 10, alignItems: props.multiline ? "flex-start" : "center" }}>
@@ -189,6 +194,8 @@ export function Field(props: {
         value={props.value}
         placeholder={props.placeholder}
         onChange={(event) => props.onChange(event.value)}
+        onSubmit={() => props.onSubmit?.()}
+        onBlur={() => props.onBlur?.()}
         masked={props.secret}
         multiline={props.multiline}
         autoCorrect={false}
@@ -225,9 +232,10 @@ export function InfoRow(props: { title: string; value: string; mono?: boolean })
   );
 }
 
-export function LinkRow(props: { title: string; action: () => void; value?: string; disabled?: boolean }) {
+export function LinkRow(props: { title: string; action: () => void; value?: string; disabled?: boolean; testID?: string }) {
   return (
     <Button
+      testID={props.testID}
       accessibilityLabel={props.title}
       onPress={props.action}
       disabled={props.disabled}
@@ -275,6 +283,105 @@ export function Segments<T extends string>(props: { options: ReadonlyArray<reado
   );
 }
 
+/** One row of a chooser: the picked value wears the accent check. */
+export function ChoiceRow(props: {
+  title: string;
+  detail?: string;
+  selected?: boolean;
+  onPress: () => void;
+  danger?: boolean;
+  testID?: string;
+}) {
+  return (
+    <Button
+      testID={props.testID}
+      accessibilityLabel={props.title}
+      selected={props.selected}
+      onPress={props.onPress}
+      activeStyle={{ opacity: 0.5 }}
+      style={{ minHeight: 48, paddingHorizontal: 16, justifyContent: "center" }}
+    >
+      <Row>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Label size={16} tone={props.danger ? "failed" : "text"} lines={1}>
+            {props.title}
+          </Label>
+        </View>
+        {props.detail ? (
+          <Label size={13} tone="muted" lines={1} style={{ flexShrink: 1 }}>
+            {props.detail}
+          </Label>
+        ) : null}
+        {props.selected ? (
+          <Label size={16} tone="accent">
+            ✓
+          </Label>
+        ) : null}
+      </Row>
+    </Button>
+  );
+}
+
+/** A sheet whose body changes under one header.
+ *
+ * The header is drawn here rather than by the system navigation stack: a stack
+ * nested in a dialog keeps the page it was given, so a body swapped under it
+ * would keep showing the first screen. A plain page sheet with its own title row
+ * follows the body it is handed, and swipe-down still dismisses it.
+ */
+export function SheetScreen(props: {
+  title: string;
+  left?: JSX.Element | null;
+  right?: JSX.Element | null;
+  close: () => void;
+  children?: JSX.Element;
+  testID?: string;
+}) {
+  return (
+    <Dialog
+      testID={props.testID}
+      presentation="pageSheet"
+      onCancel={props.close}
+      onOpenChange={(event) => {
+        if (!event.open) props.close();
+        Keyboard.dismiss();
+      }}
+      style={{ flex: 1, minHeight: 0, backgroundColor: c().background }}
+    >
+      <View style={{ flex: 1, minHeight: 0 }}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            paddingHorizontal: 12,
+            paddingTop: 10,
+            paddingBottom: 6,
+            minHeight: 54,
+            gap: 6,
+          }}
+        >
+          <View style={{ width: 96, alignItems: "flex-start" }}>{props.left ?? null}</View>
+          <Text
+            style={{
+              numberOfLines: 1,
+              flex: 1,
+              textAlign: "center",
+              fontFamily: "system-ui",
+              fontSize: 17,
+              fontWeight: 600,
+              color: c().text,
+            }}
+          >
+            {props.title}
+          </Text>
+          <View style={{ width: 96, alignItems: "flex-end" }}>{props.right ?? null}</View>
+        </View>
+        <View style={{ flex: 1, minHeight: 0 }}>{props.children}</View>
+      </View>
+    </Dialog>
+  );
+}
+
 /* ------------------------------------------------------------- the pages ---- */
 
 /** One page of the phone's stack: the system header, the system colours. */
@@ -313,8 +420,8 @@ export function Sheet(props: {
   title: string;
   children?: JSX.Element;
   close: () => void;
-  left?: JSX.Element;
-  right?: JSX.Element;
+  left?: JSX.Element | null;
+  right?: JSX.Element | null;
   testID?: string;
 }) {
   const navigation = createNavStack(["sheet"]);
@@ -333,8 +440,8 @@ export function Sheet(props: {
         {() => (
           <Page
             title={props.title}
-            left={props.left}
-            right={props.right === undefined ? <ButtonText title="Done" action={props.close} /> : props.right}
+            left={props.left ?? undefined}
+            right={props.right === undefined ? <ButtonText title="Done" action={props.close} /> : (props.right ?? undefined)}
             onDismiss={props.close}
           >
             {props.children}

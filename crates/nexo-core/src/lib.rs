@@ -50,6 +50,12 @@ pub mod remote;
 // (accounts, validation) are tested by the same `cargo test`.
 #[cfg(any(target_os = "ios", test))]
 pub mod remote_ssh;
+// The named keys machines sign in with. Same reason: iOS saves them, and the
+// host tests read and write them.
+#[cfg(any(target_os = "ios", test))]
+pub mod ssh_keys;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod private_file;
 #[cfg(not(target_arch = "wasm32"))]
 mod remote_release;
 pub mod runtime;
