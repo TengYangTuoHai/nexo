@@ -9,8 +9,8 @@
 
 use nexo_core::projection::{MESSAGES_PER_THREAD, Projector, raw};
 use nexo_proto::entities::{
-    CallState, ContentBlock, DialogKind, MessageContent, PromptImage, PromptIntent, RuntimeState,
-    ThreadStatus,
+    AgentKind, CallState, ContentBlock, DialogKind, JobStatus, MessageContent, PromptImage,
+    PromptIntent, RunStatus, RuntimeState, ThreadStatus,
 };
 use nexo_proto::events::EventBody;
 use serde_json::{Value, json};
@@ -42,8 +42,8 @@ fn fold(projector: &mut Projector, clock: &mut Clock, record: Value) -> Vec<Even
 
 fn open_two(projector: &mut Projector) -> Clock {
     let clock = Clock(1_700_000_000_000i64);
-    projector.open(T1, "nexo-nsh", "List the files", clock.0);
-    projector.open(T2, "nexo-nsh", "Add the transport", clock.0);
+    projector.open(T1, "nexo-nsh", "List the files", AgentKind::Pi, clock.0);
+    projector.open(T2, "nexo-nsh", "Add the transport", AgentKind::Pi, clock.0);
     clock
 }
 
@@ -90,8 +90,8 @@ fn ids_are_minted_from_the_fold_not_from_the_clock() {
 
     let mut second = Projector::new();
     let mut clock = Clock(1_800_000_000_000i64);
-    second.open(T1, "nexo-nsh", "List the files", clock.0);
-    second.open(T2, "nexo-nsh", "Add the transport", clock.0);
+    second.open(T1, "nexo-nsh", "List the files", AgentKind::Pi, clock.0);
+    second.open(T2, "nexo-nsh", "Add the transport", AgentKind::Pi, clock.0);
     for record in &records {
         fold(&mut second, &mut clock, record.clone());
     }
@@ -375,6 +375,213 @@ fn writing_into_a_settled_thread_opens_it_again() {
     assert!(state.shell.unsettled_at_ms.is_some());
 }
 
+#[test]
+fn a_turn_the_agent_failed_closes_its_run_and_keeps_what_was_said() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"threadId": T1, "type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "message_update",
+            "assistantMessageEvent": {"type": "text_delta", "delta": "Looking into it."},
+        }),
+    );
+
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "agent_failed",
+            "error": "the model route has no credentials",
+        }),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    // Not "working" any more: the run is closed and says how.
+    assert_eq!(state.shell.status, ThreadStatus::Failed);
+    let run = state.shell.run.as_ref().expect("a run");
+    assert_eq!(run.status, RunStatus::Failed);
+    assert!(run.completed_at_ms.is_some());
+    // The text a client already showed stays, under its finished row.
+    assert!(
+        state.messages.iter().any(|message| message
+            .content
+            .blocks()
+            .is_some_and(|blocks| blocks
+                .iter()
+                .any(|block| matches!(block, ContentBlock::Text { text } if text == "Looking into it.")))),
+        "{:?}",
+        state.messages
+    );
+    // And the reason reaches the client as its own event, not only as status.
+    assert!(
+        events.iter().any(|event| matches!(event, EventBody::BridgeError { message } if message.contains("credentials"))),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_mode_the_agent_changed_itself_reaches_the_row() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({"threadId": T1, "type": "work_mode_update", "mode": "read-only"}),
+    );
+    assert_eq!(
+        projector.thread(T1).expect("thread").shell.work_mode,
+        "read-only"
+    );
+    assert!(matches!(events.as_slice(), [EventBody::ThreadUpsert { .. }]));
+
+    // The same mode again is not a change: a projection repeats itself.
+    let again = fold(
+        &mut projector,
+        &mut clock,
+        json!({"threadId": T1, "type": "work_mode_update", "mode": "read-only"}),
+    );
+    assert!(again.is_empty(), "{again:?}");
+}
+
+#[test]
+fn a_background_job_is_a_row_while_the_host_lists_it() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    let started = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "job_update",
+            "id": "bash-1",
+            "label": "npm run dev",
+            "kind": "bash",
+            "status": "running",
+            "detail": "compiling",
+            "startedAt": 1_700_000_000_000i64,
+        }),
+    );
+    assert!(matches!(started.as_slice(), [EventBody::JobUpsert { .. }]), "{started:?}");
+    assert_eq!(projector.thread(T1).expect("thread").jobs.len(), 1);
+
+    // The same row again is not a change.
+    let again = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "job_update",
+            "id": "bash-1",
+            "label": "npm run dev",
+            "kind": "bash",
+            "status": "running",
+            "detail": "compiling",
+            "startedAt": 1_700_000_000_000i64,
+        }),
+    );
+    assert!(again.is_empty(), "{again:?}");
+
+    // A settled job keeps its place: the list is by start time, not by update.
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "job_update",
+            "id": "bash-2",
+            "label": "sleep 30",
+            "kind": "bash",
+            "status": "running",
+            "startedAt": 1_700_000_001_000i64,
+        }),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "job_update",
+            "id": "bash-1",
+            "label": "npm run dev",
+            "kind": "bash",
+            "status": "completed",
+            "detail": "exit code: 0",
+            "startedAt": 1_700_000_000_000i64,
+            "completedAt": 1_700_000_002_000i64,
+        }),
+    );
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.jobs.len(), 2);
+    assert_eq!(state.jobs[0].id, "bash-2", "newest first");
+    assert_eq!(state.jobs[1].status, JobStatus::Completed);
+
+    // A job the host stopped listing is removed, not kept as finished.
+    let removed = fold(
+        &mut projector,
+        &mut clock,
+        json!({"threadId": T1, "type": "job_remove", "id": "bash-1"}),
+    );
+    assert!(matches!(removed.as_slice(), [EventBody::JobRemove { .. }]), "{removed:?}");
+    assert_eq!(projector.thread(T1).expect("thread").jobs.len(), 1);
+    // Removing a job nobody has is not an event.
+    assert!(
+        fold(&mut projector, &mut clock, json!({"threadId": T1, "type": "job_remove", "id": "nope"})).is_empty()
+    );
+}
+
+#[test]
+fn what_the_agent_spent_is_one_row_that_only_moves_when_it_changes() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "usage_update",
+            "contextUsed": 12_400,
+            "contextSize": 200_000,
+            "inputTokens": 9_100,
+            "outputTokens": 1_250,
+        }),
+    );
+    assert_eq!(events.len(), 1, "{events:?}");
+    let EventBody::UsageReplace { usage } = &events[0] else {
+        panic!("expected a usage row, got {:?}", events[0]);
+    };
+    assert_eq!(usage.thread_id, T1);
+    assert_eq!(usage.context_used, Some(12_400));
+    assert_eq!(usage.cache_read_tokens, None, "an absent figure is absent");
+
+    // The same figures again are not a change: a re-reported meter must not append
+    // an event per step.
+    let again = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "threadId": T1,
+            "type": "usage_update",
+            "contextUsed": 12_400,
+            "contextSize": 200_000,
+            "inputTokens": 9_100,
+            "outputTokens": 1_250,
+        }),
+    );
+    assert!(again.is_empty(), "{again:?}");
+
+    // A report with nothing in it is not a row either.
+    let empty = fold(&mut projector, &mut clock, json!({"threadId": T2, "type": "usage_update"}));
+    assert!(empty.is_empty(), "{empty:?}");
+}
+
 /* ----------------------------------------------------------- lifecycle ---- */
 
 #[test]
@@ -511,8 +718,8 @@ fn an_idle_thread_settles_itself_and_a_recent_one_does_not() {
 fn auto_settle_skips_pinned_blocked_and_deliberately_reopened_threads() {
     let mut projector = Projector::new();
     let mut clock = open_two(&mut projector);
-    projector.open("t-3", "nexo-nsh", "Waiting on a person", clock.0);
-    projector.open("t-4", "nexo-nsh", "Brought back by hand", clock.0);
+    projector.open("t-3", "nexo-nsh", "Waiting on a person", AgentKind::Pi, clock.0);
+    projector.open("t-4", "nexo-nsh", "Brought back by hand", AgentKind::Pi, clock.0);
     for thread_id in [T1, T2, "t-3", "t-4"] {
         fold(&mut projector, &mut clock, json!({"threadId": thread_id, "type": "agent_start"}));
         fold(&mut projector, &mut clock, json!({"threadId": thread_id, "type": "agent_settled"}));
@@ -1218,7 +1425,7 @@ fn get_state_mirrors_the_session_and_the_model() {
     assert_eq!(projector.thread(T2).expect("thread").shell.title, "My own title");
 
     // A thread nobody named takes Pi's session name.
-    projector.open("t-new", "nexo-nsh", "New thread", clock.0);
+    projector.open("t-new", "nexo-nsh", "New thread", AgentKind::Pi, clock.0);
     fold(
         &mut projector,
         &mut clock,

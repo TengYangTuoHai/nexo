@@ -87,7 +87,8 @@
     "showAllProjects": "显示所有项目",
     "delete": "删除",
     "copyPath": "复制路径",
-    "copyBranch": "复制分支"
+    "copyBranch": "复制分支",
+    "fork": "派生一个新对话"
   },
   "header": {
     "threadDetails": "线程详情",
@@ -281,7 +282,8 @@
     "channel": "渠道",
     "development": "开发版",
     "release": "正式版",
-    "applicationId": "应用 ID"
+    "applicationId": "应用 ID",
+    "harness": "Harness"
   },
   "dialogs": {
     "addProject": {

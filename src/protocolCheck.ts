@@ -34,6 +34,8 @@ import type {
   PromptIntent,
   Project,
   Queue,
+  Usage,
+  Job,
   QueuedPrompt,
   ReceiptState,
   Request,
@@ -165,6 +167,20 @@ function requiredString(object: Record<string, unknown>, key: string, path: stri
   return string(field(object, key, path), `${path}.${key}`);
 }
 
+/** A string whose key may be absent, which means the value the Rust side defaults
+ * to: a row written before the field existed still has to parse. */
+function defaultedString(
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+  fallback: string,
+): string {
+  if (!(key in object)) return fallback;
+  const value = object[key];
+  if (value === null) return fallback;
+  return string(value, `${path}.${key}`);
+}
+
 function optionalString(object: Record<string, unknown>, key: string, path: string): string | null {
   const value = field(object, key, path);
   if (value === null) return null;
@@ -283,6 +299,8 @@ const THREAD_STATUSES = [
 ] as const;
 
 const RUNTIME_STATES = ["absent", "starting", "running", "waiting", "stopping", "gone"] as const;
+const AGENT_KINDS = ["pi", "dsh"] as const;
+const JOB_STATUSES = ["running", "stopping", "completed", "killed", "failed"] as const;
 const DIALOG_KINDS = ["select", "confirm", "input", "editor"] as const;
 const MESSAGE_ROLES = ["user", "assistant"] as const;
 const CALL_STATES = ["running", "done", "failed"] as const;
@@ -399,6 +417,17 @@ export function checkThreadShell(value: unknown, path = "value"): ThreadShell {
     id: requiredString(object, "id", path),
     projectId: requiredString(object, "projectId", path),
     title: requiredString(object, "title", path),
+    /* Both fields arrived after the first protocol version, so an absent one is
+     * the value that build behaved as: Pi, and no permission prompts. */
+    agent: enumValue(
+      defaultedString(object, "agent", path, "pi"),
+      AGENT_KINDS,
+      `${path}.agent`,
+    ),
+    /* The ids belong to the agent — a harness host names its own permission
+     * presets — so any non-empty word is a mode. The catalog that says which are
+     * real comes from the daemon, and the picker only offers those. */
+    workMode: defaultedString(object, "workMode", path, "fullAccess"),
     branch: optionalString(object, "branch", path),
     worktreePath: optionalString(object, "worktreePath", path),
     sessionFile: optionalString(object, "sessionFile", path),
@@ -542,6 +571,39 @@ function checkQueuedPrompt(value: unknown, path: string): QueuedPrompt {
 
 /** A queue, including the empty one: an absent queue and an empty queue are
  * different answers, and only one of them is a protocol error. */
+/** One background job. */
+export function checkJob(value: unknown, path = "value"): Job {
+  const object = record(value, path);
+  return {
+    id: requiredString(object, "id", path),
+    threadId: requiredString(object, "threadId", path),
+    label: requiredString(object, "label", path),
+    kind: requiredString(object, "kind", path),
+    status: enumValue(field(object, "status", path), JOB_STATUSES, `${path}.status`) as Job["status"],
+    detail: optionalString(object, "detail", path),
+    output: optionalString(object, "output", path),
+    startedAtMs: number(object, "startedAtMs", path),
+    completedAtMs: optionalNumber(object, "completedAtMs", path),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+  };
+}
+
+/** One thread's spend. Every figure may be absent: an agent that reports one and
+ * not the other still has something to show. */
+export function checkUsage(value: unknown, path = "value"): Usage {
+  const object = record(value, path);
+  return {
+    threadId: requiredString(object, "threadId", path),
+    contextUsed: optionalNumber(object, "contextUsed", path),
+    contextSize: optionalNumber(object, "contextSize", path),
+    inputTokens: optionalNumber(object, "inputTokens", path),
+    outputTokens: optionalNumber(object, "outputTokens", path),
+    cacheReadTokens: optionalNumber(object, "cacheReadTokens", path),
+    cacheWriteTokens: optionalNumber(object, "cacheWriteTokens", path),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+  };
+}
+
 export function checkQueue(value: unknown, path = "value"): Queue {
   const object = record(value, path);
   return {
@@ -626,6 +688,12 @@ export function checkEventBody(value: unknown, path = "value"): EventBody {
       return { kind, call: checkCall(field(object, "call", path), `${path}.call`) };
     case "queueReplace":
       return { kind, queue: checkQueue(field(object, "queue", path), `${path}.queue`) };
+    case "usageReplace":
+      return { kind, usage: checkUsage(field(object, "usage", path), `${path}.usage`) };
+    case "jobUpsert":
+      return { kind, job: checkJob(field(object, "job", path), `${path}.job`) };
+    case "jobRemove":
+      return { kind, jobId: requiredString(object, "jobId", path) };
     case "messageRemove":
       return { kind, messageId: requiredString(object, "messageId", path) };
     case "interrupted":
@@ -681,6 +749,11 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
   const object = record(value, path);
   const transcript = field(object, "transcript", path);
   const queue = field(object, "queue", path);
+  /* Absent on a daemon that has not heard of usage rows yet; absent and `null`
+   * both mean the thread has reported nothing, which is the exact answer. */
+  const usage = "usage" in object ? object["usage"] : null;
+  /* Absent on a daemon that has never reported a job, which is an empty roster. */
+  const jobs = "jobs" in object ? object["jobs"] : [];
   const runtime = field(object, "runtime", path);
   const setup = field(object, "setup", path);
   return {
@@ -691,6 +764,8 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
     threads: checkThreadPage(field(object, "threads", path), `${path}.threads`),
     transcript: transcript === null ? null : checkTranscriptPage(transcript, `${path}.transcript`),
     queue: queue === null ? null : checkQueue(queue, `${path}.queue`),
+    usage: usage === null ? null : checkUsage(usage, `${path}.usage`),
+    jobs: "jobs" in object ? optionalList(object, "jobs", path, checkJob) : [],
     runtime: runtime === null ? null : checkRuntime(runtime, `${path}.runtime`),
     setup: setup === null ? null : checkWorktreeSetup(setup, `${path}.setup`),
   };

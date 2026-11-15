@@ -87,7 +87,8 @@
     "showAllProjects": "Show all projects",
     "delete": "Delete",
     "copyPath": "Copy path",
-    "copyBranch": "Copy branch"
+    "copyBranch": "Copy branch",
+    "fork": "Fork conversation"
   },
   "header": {
     "threadDetails": "Thread details",
@@ -281,7 +282,8 @@
     "channel": "Channel",
     "development": "Development",
     "release": "Release",
-    "applicationId": "Application ID"
+    "applicationId": "Application ID",
+    "harness": "Harness"
   },
   "dialogs": {
     "addProject": {

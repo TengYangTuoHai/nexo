@@ -30,7 +30,9 @@ import type {
   ThreadEvent,
   ThreadPage,
   TranscriptPage,
+  Job,
   ThreadShell as ProtocolThreadShell,
+  Usage,
   WorktreeSetup,
 } from "./protocol";
 import type {
@@ -89,6 +91,10 @@ type Row = {
    * thread's process has reported no queue, which is an empty queue rather than an
    * unknown one — Pi sends both lists in full whenever either changes. */
   queue: Queue | null;
+  /** What this thread has spent, as its agent last reported it. */
+  usage: Usage | null;
+  /** The background jobs the thread's agent still lists, newest first. */
+  jobs: Job[];
 };
 
 const rows = new Map<string, Row>();
@@ -253,6 +259,8 @@ export function shellFromProtocol(row: ProtocolThreadShell, environmentId: Envir
     project: scoped ? scopedProjectId(environmentId, row.projectId) : row.projectId,
     branch: row.branch,
     worktreePath: row.worktreePath,
+    agent: row.agent,
+    workMode: row.workMode,
     sessionFile: row.sessionFile,
     sessionId: row.sessionId,
     model: modelFromProtocol(row.model),
@@ -402,6 +410,8 @@ function rowFor(threadId: string, environmentId: EnvironmentId = "local"): Row {
       waitingCalls: new Map(),
       setup: null,
       queue: null,
+      usage: null,
+      jobs: [],
     };
     rows.set(threadId, row);
     order.push(threadId);
@@ -420,6 +430,11 @@ function emptyShell(threadId: string, environmentId: EnvironmentId): ThreadShell
     project: DEFAULT_PROJECT_ID,
     branch: null,
     worktreePath: null,
+    // A row the daemon has not described yet: Pi and full access are what the
+    // fields default to on the wire, and the row that replaces this one carries
+    // the real answer.
+    agent: "pi",
+    workMode: "fullAccess",
     sessionFile: null,
     sessionId: null,
     model: null,
@@ -522,6 +537,8 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
     // nothing.
     row.setup = snapshot.setup;
     row.queue = snapshot.queue;
+    row.usage = snapshot.usage;
+    row.jobs = snapshot.jobs;
     if (snapshot.transcript) {
       row.messages = [];
       row.messageIndex.clear();
@@ -684,6 +701,22 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
       publishShellChange(environmentId, row);
       break;
     }
+    case "usageReplace":
+      rowFor(body.usage.threadId, environmentId).usage = body.usage;
+      break;
+    case "jobUpsert": {
+      const row = rowFor(body.job.threadId, environmentId);
+      const at = row.jobs.findIndex((job) => job.id === body.job.id);
+      // Newest first, the order the roster list is read in.
+      if (at >= 0) row.jobs[at] = body.job;
+      else row.jobs = [...row.jobs, body.job].sort((a, b) => b.startedAtMs - a.startedAtMs);
+      break;
+    }
+    case "jobRemove": {
+      const row = rowFor(event.threadId, environmentId);
+      row.jobs = row.jobs.filter((job) => job.id !== body.jobId);
+      break;
+    }
     case "queueReplace":
       // Pi reports both queues in full, so the newest one replaces the mirror;
       // there is no per-item add/remove to apply.
@@ -744,6 +777,18 @@ export function projectionRevision(): number {
 export function projectedThreadIds(): string[] {
   revision();
   return [...order];
+}
+
+/** The background jobs one thread's agent still lists, newest first. */
+export function projectedJobs(id: string): Job[] {
+  revision();
+  return rows.get(id)?.jobs ?? [];
+}
+
+/** What one thread's agent has spent, or `null` before it has reported anything. */
+export function projectedUsage(id: string): Usage | null {
+  revision();
+  return rows.get(id)?.usage ?? null;
 }
 
 export function projectedShell(id: string): ThreadShell | null {

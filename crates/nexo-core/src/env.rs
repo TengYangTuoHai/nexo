@@ -43,15 +43,20 @@ pub struct EnvironmentConfig {
     pub extra_path: Vec<String>,
 }
 
-/// Why Pi could not be started, in terms a user can act on.
+/// Why an agent could not be started, in terms a user can act on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchError {
     /// A path was named and it is not an executable file.
     ConfiguredPathUnusable(String),
-    /// Nothing named Pi was found in the PATH the daemon would pass to the child.
-    PiNotFound(String),
-    /// Pi was found, but the interpreter its shebang asks for is not reachable.
-    InterpreterMissing { pi: String, interpreter: String },
+    /// Nothing named `program` was found in the PATH the daemon would pass to the
+    /// child.
+    NotFound { program: String, path: String },
+    /// The program was found, but the interpreter its shebang asks for is not
+    /// reachable.
+    InterpreterMissing {
+        program: String,
+        interpreter: String,
+    },
     /// The configured value is empty or whitespace, which is a settings bug rather
     /// than a missing program.
     ConfiguredPathEmpty,
@@ -64,12 +69,18 @@ impl std::fmt::Display for LaunchError {
                 f,
                 "the Pi program you set ({path}) is not an executable file; fix the setting rather than letting another Pi be used"
             ),
-            LaunchError::PiNotFound(path) => {
-                write!(f, "no pi program was found on the PATH the daemon has ({path})")
+            LaunchError::NotFound { program, path } => {
+                write!(
+                    f,
+                    "no {program} program was found on the PATH the daemon has ({path})"
+                )
             }
-            LaunchError::InterpreterMissing { pi, interpreter } => write!(
+            LaunchError::InterpreterMissing {
+                program,
+                interpreter,
+            } => write!(
                 f,
-                "{pi} runs under `{interpreter}`, which is not on the PATH the daemon has"
+                "{program} runs under `{interpreter}`, which is not on the PATH the daemon has"
             ),
             LaunchError::ConfiguredPathEmpty => {
                 write!(f, "the Pi program setting is empty; set a path or clear it to use the one on your PATH")
@@ -80,10 +91,10 @@ impl std::fmt::Display for LaunchError {
 
 impl std::error::Error for LaunchError {}
 
-/// What to exec, and with what PATH. Both are decided together, because a Pi that
-/// is found but cannot run is not a usable answer.
+/// What to exec, and with what PATH. Both are decided together, because a program
+/// that is found but cannot run is not a usable answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PiLaunch {
+pub struct AgentLaunch {
     pub program: PathBuf,
     pub path: String,
     /// Where the PATH came from, so a diagnostic can say whether the shell probe
@@ -204,9 +215,25 @@ impl Environment {
         }
     }
 
+    /// Finds the program that runs one agent.
+    ///
+    /// Pi follows the user's setting, then an inherited `PI_BINARY`, then `pi` on
+    /// the PATH. DeepSeek Harness has no setting yet, so it follows `DSH_BINARY`
+    /// and then `dsh`; both are resolved against the same PATH the child gets, and
+    /// both check the interpreter their shebang names — `dsh` is an npm shim too.
+    pub fn resolve_agent(
+        &self,
+        agent: nexo_proto::entities::AgentKind,
+    ) -> Result<AgentLaunch, LaunchError> {
+        match agent {
+            nexo_proto::entities::AgentKind::Pi => self.resolve_pi(),
+            nexo_proto::entities::AgentKind::Dsh => self.resolve_dsh(),
+        }
+    }
+
     /// Finds the Pi program to exec, following the fixed priority: the user's
     /// setting, then an inherited `PI_BINARY`, then `pi` on the PATH.
-    pub fn resolve_pi(&self) -> Result<PiLaunch, LaunchError> {
+    pub fn resolve_pi(&self) -> Result<AgentLaunch, LaunchError> {
         let path = self.path.path.clone();
 
         if let Some(configured) = self.config.pi_binary.as_deref() {
@@ -238,13 +265,47 @@ impl Environment {
 
         match find_in_path("pi", &path) {
             Some(found) => self.with_interpreter(found, path),
-            None => Err(LaunchError::PiNotFound(path)),
+            None => Err(LaunchError::NotFound {
+                program: "pi".to_owned(),
+                path,
+            }),
+        }
+    }
+
+    /// Finds the DeepSeek Harness program to exec: an inherited `DSH_BINARY`, then
+    /// `dsh` on the PATH.
+    pub fn resolve_dsh(&self) -> Result<AgentLaunch, LaunchError> {
+        let path = self.path.path.clone();
+        if let Some(inherited) = std::env::var_os("DSH_BINARY") {
+            let inherited = inherited.to_string_lossy().into_owned();
+            if !inherited.trim().is_empty() {
+                let candidate = Path::new(inherited.trim());
+                if !is_executable(candidate) {
+                    // Inherited from whoever started the daemon: a bad value there
+                    // is still a bad value.
+                    return Err(LaunchError::ConfiguredPathUnusable(
+                        inherited.trim().to_owned(),
+                    ));
+                }
+                return self.with_interpreter(candidate.to_path_buf(), path);
+            }
+        }
+        match find_in_path("dsh", &path) {
+            Some(found) => self.with_interpreter(found, path),
+            None => Err(LaunchError::NotFound {
+                program: "dsh".to_owned(),
+                path,
+            }),
         }
     }
 
     /// A `pi` found by name is only usable if the interpreter its shebang names is
     /// reachable on the same PATH.
-    fn with_interpreter(&self, program: PathBuf, path: String) -> Result<PiLaunch, LaunchError> {
+    fn with_interpreter(
+        &self,
+        program: PathBuf,
+        path: String,
+    ) -> Result<AgentLaunch, LaunchError> {
         if let Some(interpreter) = shebang_interpreter(&program) {
             // An absolute shebang needs no lookup; a bare name has to be found on
             // the PATH we are about to hand over.
@@ -255,12 +316,12 @@ impl Environment {
             };
             if !reachable {
                 return Err(LaunchError::InterpreterMissing {
-                    pi: program.display().to_string(),
+                    program: program.display().to_string(),
                     interpreter,
                 });
             }
         }
-        Ok(PiLaunch {
+        Ok(AgentLaunch {
             program,
             path,
             path_source: self.path.source,
@@ -584,7 +645,10 @@ mod tests {
         let error = environment(path.clone(), None)
             .resolve_pi()
             .expect_err("nothing named pi is there");
-        assert!(matches!(error, LaunchError::PiNotFound(_)), "{error}");
+        assert!(
+            matches!(error, LaunchError::NotFound { ref program, .. } if program == "pi"),
+            "{error}"
+        );
 
         // A script whose interpreter is not on the PATH: Pi is found, and the
         // problem is the thing it runs under.

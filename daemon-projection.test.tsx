@@ -9,7 +9,7 @@
  */
 import { describe, expect, test } from "nsh/test";
 import { PROTOCOL_FIXTURES } from "./src/protocolFixtures";
-import { checkServerFrame } from "./src/protocolCheck";
+import { checkServerFrame, checkThreadShell } from "./src/protocolCheck";
 import {
   applyEvent,
   applySnapshot,
@@ -28,6 +28,7 @@ import {
   projectedQueue,
   projectedQueueRevision,
   projectedStreaming,
+  projectedUsage,
   shellFromProtocol,
 } from "./src/daemonProjection";
 import type {
@@ -115,6 +116,8 @@ function threadRow(overrides: Partial<ThreadShell> = {}): ThreadShell {
     id: "t-1",
     projectId: "p-1",
     title: "A thread",
+    agent: "pi",
+    workMode: "fullAccess",
     branch: "main",
     worktreePath: null,
     sessionFile: null,
@@ -547,7 +550,103 @@ describe("the daemon projection follows live events", () => {
   });
 });
 
+describe("what a thread has spent", () => {
+  test("the snapshot and its updates both reach the row", () => {
+    clearProjection();
+    applySnapshot(
+      threadSnapshot(threadRow(), transcriptPage("t-1", [])),
+      "local",
+      0,
+      undefined,
+    );
+    /* A thread whose agent has reported nothing has no usage at all, which is not
+     * the same claim as having spent none. */
+    expect(projectedUsage("t-1")).toBeNull();
+
+    applyEvent(
+      {
+        seq: nextSequence + 1,
+        epoch: null,
+        epochSeq: null,
+        threadId: "t-1",
+        atMs: T0,
+        commandId: null,
+        body: {
+          kind: "usageReplace",
+          usage: {
+            threadId: "t-1",
+            contextUsed: 12_400,
+            contextSize: 200_000,
+            inputTokens: 9_100,
+            outputTokens: 1_250,
+            cacheReadTokens: 31_000,
+            cacheWriteTokens: 0,
+            throughSeq: nextSequence + 1,
+          },
+        },
+      },
+      "local",
+    );
+    expect(projectedUsage("t-1")).toMatchObject({
+      contextUsed: 12_400,
+      contextSize: 200_000,
+      outputTokens: 1_250,
+    });
+  });
+});
+
 describe("the mapping keeps its vocabulary honest", () => {
+  test("a snapshot from before jobs still parses as an empty roster", () => {
+    const { jobs: _jobs, usage: _usage, ...older } = {
+      ...shellSnapshot([threadRow()]),
+      usage: null,
+      jobs: [],
+    } as Record<string, unknown>;
+    const checked = checkServerFrame({ kind: "snapshot", snapshot: older }) as {
+      snapshot: { jobs: unknown[] };
+    };
+    expect(checked.snapshot.jobs).toEqual([]);
+  });
+
+  test("the row's agent and work mode survive the frame check", () => {
+    // Both fields arrived after the first protocol version, and the checker
+    // rebuilds every row it validates: a field it does not know about is a field
+    // the window never sees, which is how a harness thread once read as Pi with
+    // no mode at all.
+    const checked = checkServerFrame({
+      kind: "update",
+      update: {
+        subscriptionId: "s-1",
+        storeId: "store-1",
+        throughSeq: 2,
+        events: [
+          {
+            seq: 1,
+            epoch: null,
+            epochSeq: null,
+            threadId: "t-1",
+            atMs: T0,
+            commandId: null,
+            body: {
+              kind: "threadUpsert",
+              thread: threadRow({ agent: "dsh", workMode: "supervised" }),
+            },
+          },
+        ],
+      },
+    });
+    const update = (checked as { update: { events: { body: { thread: ThreadShell } }[] } }).update;
+    expect(update.events[0].body.thread.agent).toBe("dsh");
+    expect(update.events[0].body.thread.workMode).toBe("supervised");
+
+    // A daemon written before the fields existed still parses, as what it was:
+    // the keys are absent, not empty.
+    const { agent: _agent, workMode: _workMode, ...legacyRow } = threadRow();
+    const legacy = shellFromProtocol(checkThreadShell(legacyRow));
+    expect(legacy.agent).toBe("pi");
+    expect(legacy.workMode).toBe("fullAccess");
+  });
+
   test("the protocol's camelCase status and intent reach the app's own words", () => {
     const shell = shellFromProtocol(
       threadRow({ status: "rolledBack", run: runRow({ status: "rolledBack", completedAtMs: T0 }) }),

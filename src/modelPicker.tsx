@@ -35,9 +35,10 @@ import {
 import {
   PermissionsPopover,
   closePermissionsMenu,
-  permissionLabel,
-  permissionMode,
-  permissionOption,
+  modeLabel,
+  type PermissionMode,
+  type PermissionOption,
+  workModeOption,
   permissionsMenu,
 } from "./permissions";
 
@@ -121,6 +122,11 @@ export type ModelPickerProps = {
   currentLevel: string | null;
   onPickModel: (model: PiModel) => void;
   onPickLevel: (level: string) => void;
+  /** This thread's work mode, as its row says. */
+  workMode: () => PermissionMode;
+  /** The work modes this thread's agent offers, as it named them. */
+  workOptions: PermissionOption[];
+  onPickWorkMode: (mode: PermissionMode) => void;
   onClose: () => void;
 };
 
@@ -272,11 +278,15 @@ export function ModelPicker(props: ModelPickerProps) {
           anchor={(node) => {
             footerTrigger.set(node);
           }}
+          mode={props.workMode}
         />
         <If when={permissionsMenu() === "picker"}>
           <PermissionsPopover
             anchor={footerTrigger()}
             onClose={closePermissionsMenu}
+            mode={props.workMode}
+            options={props.workOptions}
+            onPick={props.onPickWorkMode}
             testID="picker-permissions-menu"
           />
         </If>
@@ -289,7 +299,10 @@ export function ModelPicker(props: ModelPickerProps) {
  * carry: the permission mode, on the row under the three columns. Its label is
  * the mode rather than the word "Permissions", which is the tooltip's and the
  * selector's caption's; the chevron says it opens upward. */
-function PickerFooter(props: { anchor: (node: ViewRef) => void }) {
+function PickerFooter(props: {
+  anchor: (node: ViewRef) => void;
+  mode: () => PermissionMode;
+}) {
   return (
     <View
       style={{
@@ -306,7 +319,7 @@ function PickerFooter(props: { anchor: (node: ViewRef) => void }) {
       <View
         ref={props.anchor}
         testID="picker-permissions"
-        accessibilityLabel={t("permissions.prefix", { label: permissionLabel(permissionMode()) })}
+        accessibilityLabel={t("permissions.prefix", { label: modeLabel(workModeOption(props.mode())) })}
         onPress={() => permissionsMenu.set(permissionsMenu() === "picker" ? null : "picker")}
         hoverStyle={{ backgroundColor: palette.accent }}
         style={{
@@ -319,10 +332,10 @@ function PickerFooter(props: { anchor: (node: ViewRef) => void }) {
         }}
       >
         <Image
-          src={permissionOption(permissionMode()).icon}
+          src={workModeOption(props.mode()).icon}
           style={{ width: 14, height: 14, flexShrink: 0, tintColor: palette.mutedForeground }}
         />
-        <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{permissionLabel(permissionMode())}</Text>
+        <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{modeLabel(workModeOption(props.mode()))}</Text>
         <Image
           src={chevronDownIcon}
           style={{ width: 12, height: 12, flexShrink: 0, tintColor: palette.mutedForeground, transform: "rotate(180deg)" }}

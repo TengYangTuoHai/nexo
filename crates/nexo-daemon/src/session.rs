@@ -678,7 +678,7 @@ fn log(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexo_proto::entities::ThreadShell;
+    use nexo_proto::entities::{AgentKind, PI_FULL_ACCESS, ThreadShell};
     use nexo_proto::events::{EventBody, ThreadEvent};
 
     fn shell_event(thread_id: &str, title: &str, seq: u64) -> ServerFrame {
@@ -694,6 +694,8 @@ mod tests {
                     thread: Box::new(ThreadShell {
                         id: thread_id.to_owned(),
                         project_id: "local".to_owned(),
+                        agent: AgentKind::Pi,
+                        work_mode: PI_FULL_ACCESS.to_owned(),
                         title: title.to_owned(),
                         branch: None,
                         worktree_path: None,

@@ -24,7 +24,7 @@ mod project_repository;
 use nexo_core::bridge::{REQUEST_TIMEOUT, Record};
 use nexo_core::projection::Projector;
 use nexo_core::runtime::{RuntimeError, RuntimeHandle, RuntimeManager, RuntimeSpec};
-use nexo_proto::entities::{PiProgram, ThreadShell};
+use nexo_proto::entities::{AgentKind, PiProgram, ThreadShell, WorkMode};
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::events::EventBody;
 use nexo_store::{Store, StoreError, StoreOptions};
@@ -36,6 +36,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use commands::QueueRewrite;
 pub use error::ServiceError;
+
+/// The session a runtime of this thread's agent resumes from.
+///
+/// The two agents name a conversation differently: Pi writes a session file per
+/// conversation, DeepSeek Harness keeps its own session id. The row carries both
+/// columns, and which one is the cursor follows from which agent owns the thread,
+/// so neither can be mistaken for the other's.
+pub(crate) fn resume_of(shell: &ThreadShell) -> Option<String> {
+    match shell.agent {
+        AgentKind::Pi => shell.session_file.clone(),
+        AgentKind::Dsh => shell.session_id.clone(),
+    }
+}
 
 /// How the service tells time. Injectable so a test can make a sequence of
 /// actions happen at known instants rather than racing a clock.
@@ -195,10 +208,14 @@ impl Service {
         &self,
         thread_id: &str,
         workspace: &Path,
+        agent: AgentKind,
+        work_mode: WorkMode,
         resume_session: Option<&str>,
     ) -> Result<bool, ServiceError> {
         let spec = RuntimeSpec {
             thread_id: thread_id.to_owned(),
+            agent,
+            work_mode,
             workspace: workspace.to_path_buf(),
             resume_session: resume_session.map(str::to_owned),
         };
@@ -375,7 +392,13 @@ impl Service {
             .thread(thread_id)?
             .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
         let workspace = self.workspace_for(&shell)?;
-        self.open_runtime(thread_id, &workspace, shell.session_file.as_deref())?;
+        self.open_runtime(
+            thread_id,
+            &workspace,
+            shell.agent,
+            shell.work_mode.clone(),
+            resume_of(&shell).as_deref(),
+        )?;
         self.live_runtime(thread_id)
             .ok_or(ServiceError::Runtime(RuntimeError::NotStarted))
     }

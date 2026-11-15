@@ -1,4 +1,4 @@
-//! Which threads have a Pi process, and how one is started, reused or retired.
+//! Which threads have an agent process, and how one is started, reused or retired.
 //!
 //! The unit of ownership is the thread: one thread, one Pi process, one working
 //! directory. That falls out of Pi's RPC, which cannot move a running process to a
@@ -20,8 +20,10 @@
 //!   must not mark the runtime that replaced it as gone.
 
 use crate::bridge::{Bridge, BridgeConfig, BridgeError, Record, REQUEST_TIMEOUT};
+use crate::dshweb::DshSession;
+use crate::dshweb::host::HostConfig;
 use crate::env::Environment;
-use nexo_proto::entities::ThreadId;
+use nexo_proto::entities::{AgentKind, ThreadId, WorkMode};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -101,14 +103,89 @@ impl From<BridgeError> for RuntimeError {
     }
 }
 
+/// What the daemon needs from one agent process.
+///
+/// The two transports differ in protocol and in what a "request" is, but they
+/// agree on the shape of ownership: one process generation, a stamped record
+/// stream, a way to ask, a way to say, and a way to stop. Everything above this
+/// trait — the runtime table, the service, the fold — is written against it, so
+/// adding an agent is adding a transport rather than a second daemon.
+pub trait Transport: Send + Sync {
+    /// The process generation, stamped on every record read.
+    fn epoch(&self) -> &str;
+    fn is_alive(&self) -> bool;
+    /// The last of what the process wrote to stderr, for a diagnostic.
+    fn stderr_tail(&self) -> String;
+    /// Sends one command in this daemon's vocabulary and waits for its answer.
+    fn request(&self, record: Value, timeout: Duration) -> Result<Value, BridgeError>;
+    /// Sends one record and waits for nothing.
+    fn write(&self, record: Value) -> Result<(), BridgeError>;
+    /// The work modes this agent offers right now. Empty means the agent defines
+    /// none and the daemon's own vocabulary is the catalog.
+    fn work_modes(&self) -> Vec<nexo_proto::entities::WorkModeOption> {
+        Vec::new()
+    }
+    /// The slash commands this agent advertises, in its own order.
+    fn commands(&self) -> Vec<crate::bridge::SlashCommand> {
+        Vec::new()
+    }
+    /// More of one background job's output than its row carries.
+    fn job_output(&self, _job_id: &str) -> Option<String> {
+        None
+    }
+    fn close(&self);
+    fn join(&self);
+}
+
+impl Transport for Bridge {
+    fn epoch(&self) -> &str {
+        Bridge::epoch(self)
+    }
+
+    fn is_alive(&self) -> bool {
+        Bridge::is_alive(self)
+    }
+
+    fn stderr_tail(&self) -> String {
+        Bridge::stderr_tail(self)
+    }
+
+    fn request(&self, record: Value, timeout: Duration) -> Result<Value, BridgeError> {
+        Bridge::request(self, record, timeout)
+    }
+
+    fn write(&self, record: Value) -> Result<(), BridgeError> {
+        Bridge::write(self, record).map(|_id| ())
+    }
+
+    fn close(&self) {
+        Bridge::close(self)
+    }
+
+    fn join(&self) {
+        Bridge::join(self)
+    }
+
+    fn commands(&self) -> Vec<crate::bridge::SlashCommand> {
+        Bridge::commands(self)
+    }
+}
+
 /// What a runtime needs to exist.
 #[derive(Debug, Clone)]
 pub struct RuntimeSpec {
     pub thread_id: ThreadId,
-    /// The checkout this thread works in. Pi is started there; it is never asked
-    /// to change directory afterwards.
+    /// Which agent runs this thread. It decides the program, the transport and
+    /// what the process is told to resume.
+    pub agent: AgentKind,
+    /// What this thread may do without asking. A transport that can ask is told
+    /// here rather than by a command afterwards, so a restarted process is never
+    /// running a mode the row does not name.
+    pub work_mode: WorkMode,
+    /// The checkout this thread works in. The agent is started there; neither
+    /// transport can move a running process to another directory afterwards.
     pub workspace: PathBuf,
-    /// A stored session to resume. Without it Pi opens a fresh session.
+    /// A stored session to resume, in whatever form this agent names one.
     pub resume_session: Option<String>,
 }
 
@@ -131,10 +208,10 @@ struct Runtime {
     thread_id: ThreadId,
     runtime_id: String,
     generation: u64,
-    /// The checkout the process was started in. Pi cannot move a running process,
-    /// so a thread that changes checkout needs a new process.
+    /// The checkout the process was started in. Neither agent can move a running
+    /// process, so a thread that changes checkout needs a new process.
     workspace: PathBuf,
-    bridge: Bridge,
+    transport: Arc<dyn Transport>,
     /// Serialises writes for this thread only.
     dispatch: Mutex<()>,
     /// The session Pi confirmed, learned from `get_state`. A restart resumes it.
@@ -165,12 +242,12 @@ impl RuntimeHandle {
 
     #[must_use]
     pub fn epoch(&self) -> &str {
-        self.inner.bridge.epoch()
+        self.inner.transport.epoch()
     }
 
     #[must_use]
     pub fn is_alive(&self) -> bool {
-        self.inner.bridge.is_alive()
+        self.inner.transport.is_alive()
     }
 
     pub fn session_file(&self) -> Option<String> {
@@ -178,7 +255,22 @@ impl RuntimeHandle {
     }
 
     pub fn stderr_tail(&self) -> String {
-        self.inner.bridge.stderr_tail()
+        self.inner.transport.stderr_tail()
+    }
+
+    /// The work modes this runtime's agent offers, straight from the agent.
+    pub fn work_modes(&self) -> Vec<nexo_proto::entities::WorkModeOption> {
+        self.inner.transport.work_modes()
+    }
+
+    /// The slash commands this runtime's agent advertises.
+    pub fn commands(&self) -> Vec<crate::bridge::SlashCommand> {
+        self.inner.transport.commands()
+    }
+
+    /// One background job's retained output, when the agent keeps more than the row.
+    pub fn job_output(&self, job_id: &str) -> Option<String> {
+        self.inner.transport.job_output(job_id)
     }
 
     /// Sends one record and waits for the answer. Holding the thread's dispatch
@@ -190,7 +282,7 @@ impl RuntimeHandle {
             .dispatch
             .lock()
             .map_err(|_| RuntimeError::Gone("the dispatch lock was poisoned".to_owned()))?;
-        let answer = self.inner.bridge.request(record, timeout)?;
+        let answer = self.inner.transport.request(record, timeout)?;
         Ok(answer)
     }
 
@@ -209,14 +301,14 @@ impl RuntimeHandle {
     /// stdin whole under the bridge's own write lock, and a dialog answer is not
     /// part of any sequence.
     pub fn write(&self, record: Value) -> Result<(), RuntimeError> {
-        self.inner.bridge.write(record)?;
+        self.inner.transport.write(record)?;
         Ok(())
     }
 
     /// Stops this runtime's process. Idempotent.
     pub fn stop(&self) {
-        self.inner.bridge.close();
-        self.inner.bridge.join();
+        self.inner.transport.close();
+        self.inner.transport.join();
     }
 }
 
@@ -263,13 +355,16 @@ impl RuntimeManager {
 
     #[must_use]
     pub fn running(&self) -> usize {
-        self.live.values().filter(|runtime| runtime.bridge.is_alive()).count()
+        self.live
+            .values()
+            .filter(|runtime| runtime.transport.is_alive())
+            .count()
     }
 
     /// Returns the thread's runtime, starting one if there is none live.
     pub fn ensure(&mut self, spec: &RuntimeSpec) -> Result<StartOutcome, RuntimeError> {
         if let Some(existing) = self.live.get(&spec.thread_id) {
-            if existing.bridge.is_alive() && existing.workspace == spec.workspace {
+            if existing.transport.is_alive() && existing.workspace == spec.workspace {
                 return Ok(StartOutcome::Reused {
                     handle: RuntimeHandle {
                         inner: Arc::clone(existing),
@@ -281,8 +376,8 @@ impl RuntimeManager {
             // prompt in a directory it no longer belongs to, so it goes first.
             let retired = self.live.remove(&spec.thread_id);
             if let Some(retired) = retired {
-                retired.bridge.close();
-                retired.bridge.join();
+                retired.transport.close();
+                retired.transport.join();
             }
         }
 
@@ -298,49 +393,76 @@ impl RuntimeManager {
 
         let launch = self
             .environment
-            .resolve_pi()
+            .resolve_agent(spec.agent)
             .map_err(|error| RuntimeError::PiMissing(error.to_string()))?;
 
         let generation = self.next_generation;
         self.next_generation += 1;
 
-        let bridge_config = BridgeConfig {
-            program: launch.program,
-            path: launch.path,
+        let config = BridgeConfig {
+            program: launch.program.clone(),
+            path: launch.path.clone(),
             cwd: spec.workspace.clone(),
+            // Pi's own line protocol. Harness is not started here: it has no
+            // per-thread process, so its transport takes the program and PATH and
+            // joins the host that serves every thread.
             args: vec!["--mode".to_owned(), "rpc".to_owned()],
             extra_env: Vec::new(),
         };
-        let (bridge, records) = Bridge::start(&bridge_config, generation)
-            .map_err(|error| RuntimeError::Startup(error.to_string()))?;
-        let _ = &records;
+
+        // Starting the transport is where an agent's own handshake happens: Pi's
+        // `get_state` and session switch, Harness's host boot and session create or
+        // resume. Both are `open` here and both can refuse, which leaves nothing
+        // running rather than a half-open process.
+        let started: Result<(Arc<dyn Transport>, Receiver<Record>, Option<String>), RuntimeError> =
+            match spec.agent {
+                AgentKind::Pi => Bridge::start(&config, generation)
+                    .map_err(|error| RuntimeError::Startup(error.to_string()))
+                    .and_then(|(bridge, records)| {
+                        let transport: Arc<dyn Transport> = Arc::new(bridge);
+                        let session = open_pi(&*transport, spec.resume_session.as_deref())?;
+                        Ok((transport, records, session))
+                    }),
+                AgentKind::Dsh => {
+                    // The web host has its own idea of a program and a PATH: a
+                    // session names its own directory, and the host serves every
+                    // thread at once.
+                    let host_config = HostConfig {
+                        program: launch.program.clone(),
+                        path: launch.path.clone(),
+                    };
+                    DshSession::start(
+                        &host_config,
+                        generation,
+                        &spec.workspace,
+                        spec.resume_session.as_deref(),
+                        spec.work_mode.clone(),
+                    )
+                    .map_err(RuntimeError::Startup)
+                    .map(|(session, records)| {
+                        let transport: Arc<dyn Transport> = Arc::new(session);
+                        (transport, records, None)
+                    })
+                }
+            };
+        let (transport, records, session_file) = match started {
+            Ok(started) => started,
+            Err(error) => return Err(error),
+        };
 
         let runtime = Arc::new(Runtime {
             thread_id: spec.thread_id.clone(),
             runtime_id: format!("{}-g{generation}", spec.thread_id),
             generation,
             workspace: spec.workspace.clone(),
-            bridge,
+            transport,
             dispatch: Mutex::new(()),
-            session_file: Mutex::new(None),
+            session_file: Mutex::new(session_file),
             records: Mutex::new(Some(records)),
         });
         let handle = RuntimeHandle {
             inner: Arc::clone(&runtime),
         };
-
-        // The startup order is not a detail: a prompt sent before the session is
-        // confirmed goes to whatever session Pi happens to have open.
-        if let Err(error) = confirm_state(&handle).and_then(|_| {
-            match spec.resume_session.as_deref() {
-                Some(file) if !file.is_empty() => resume_session(&handle, file),
-                _ => Ok(()),
-            }
-        }) {
-            handle.stop();
-            return Err(error);
-        }
-
         self.live.insert(spec.thread_id.clone(), Arc::clone(&runtime));
         Ok(StartOutcome::Started { handle })
     }
@@ -368,7 +490,7 @@ impl RuntimeManager {
     pub fn live_threads(&self) -> Vec<ThreadId> {
         self.live
             .iter()
-            .filter(|(_, runtime)| runtime.bridge.is_alive())
+                .filter(|(_, runtime)| runtime.transport.is_alive())
             .map(|(thread_id, _)| thread_id.clone())
             .collect()
     }
@@ -401,8 +523,8 @@ impl RuntimeManager {
     pub fn shutdown(&mut self) {
         let runtimes: Vec<_> = self.live.drain().map(|(_, runtime)| runtime).collect();
         for runtime in runtimes {
-            runtime.bridge.close();
-            runtime.bridge.join();
+            runtime.transport.close();
+            runtime.transport.join();
         }
     }
 }
@@ -415,35 +537,42 @@ impl Drop for RuntimeManager {
 
 /* ------------------------------------------------------------- startup order ---- */
 
-/// Asks Pi what session it has open, and remembers the answer.
-fn confirm_state(handle: &RuntimeHandle) -> Result<(), RuntimeError> {
-    let answer = handle.ask(json!({ "type": "get_state" }))?;
+/// Opens Pi on the session this thread owns, and reports the session file it
+/// confirmed.
+///
+/// The order is not a detail: a prompt sent before the session is confirmed goes to
+/// whatever session Pi happens to have open. So the process is asked what it has,
+/// then pointed at the stored session when there is one, and asked again because
+/// the session's model and thinking level are Pi's to report, not ours.
+fn open_pi(transport: &dyn Transport, resume: Option<&str>) -> Result<Option<String>, RuntimeError> {
+    let mut file = confirm_pi_state(transport)?;
+    if let Some(stored) = resume.filter(|file| !file.is_empty()) {
+        let answer = transport.request(
+            json!({ "type": "switch_session", "sessionPath": stored }),
+            REQUEST_TIMEOUT,
+        )?;
+        if answer.get("success").and_then(Value::as_bool) != Some(true) {
+            return Err(RuntimeError::Pi(format!(
+                "the session {stored} could not be resumed: {}",
+                pi_error_text(&answer)
+            )));
+        }
+        file = confirm_pi_state(transport)?;
+    }
+    Ok(file)
+}
+
+/// Asks Pi what session it has open, and returns its file.
+fn confirm_pi_state(transport: &dyn Transport) -> Result<Option<String>, RuntimeError> {
+    let answer = transport.request(json!({ "type": "get_state" }), REQUEST_TIMEOUT)?;
     if answer.get("success").and_then(Value::as_bool) != Some(true) {
         return Err(RuntimeError::Pi(pi_error_text(&answer)));
     }
-    if let Some(file) = answer
+    Ok(answer
         .get("data")
         .and_then(|data| data.get("sessionFile"))
         .and_then(Value::as_str)
-    {
-        *handle.inner.session_file.lock().expect("session lock") = Some(file.to_owned());
-    }
-    Ok(())
-}
-
-/// Points Pi at a stored session, then re-reads the state: the session's model and
-/// thinking level are Pi's, not ours, and a later command must not run against the
-/// values from before the switch.
-fn resume_session(handle: &RuntimeHandle, file: &str) -> Result<(), RuntimeError> {
-    let answer = handle.ask(json!({ "type": "switch_session", "sessionPath": file }))?;
-    if answer.get("success").and_then(Value::as_bool) != Some(true) {
-        return Err(RuntimeError::Pi(format!(
-            "Pi could not resume the session {file}: {}",
-            pi_error_text(&answer)
-        )));
-    }
-    *handle.inner.session_file.lock().expect("session lock") = Some(file.to_owned());
-    confirm_state(handle)
+        .map(str::to_owned))
 }
 
 fn pi_error_text(answer: &Value) -> String {

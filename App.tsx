@@ -5,8 +5,10 @@ import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
 import { DaemonCommands, DaemonFailure } from "./src/daemonCommands";
+import type { HarnessCredential } from "./src/daemonCommands";
 import { DEFAULT_PROJECT_ID } from "./src/protocol";
-import type { Project, PromptImage } from "./src/protocol";
+import type { AgentKind, Project, PromptImage } from "./src/protocol";
+
 import { startupProblem } from "./src/startupProblem";
 import type { StartupProblem } from "./src/startupProblem";
 import {
@@ -34,6 +36,8 @@ import {
   lastActivityMs,
   projectedQueue,
   projectedQueueRevision,
+  projectedJobs,
+  projectedUsage,
   projectedMessages,
   projectedSetup,
   projectedShell,
@@ -57,6 +61,15 @@ import type { SidebarThreadAction } from "./src/sidebarThreadMenu";
 import { SidebarThreadRename } from "./src/sidebarThreadRename";
 import { AddProjectDialog } from "./src/addProjectDialog";
 import { NewThreadDialog } from "./src/newThreadDialog";
+import { agentMark } from "./src/agents";
+import {
+  clearCommands,
+  commandQuery,
+  completedDraft,
+  availableCommands,
+  filterCommands,
+  noteCommands,
+} from "./src/composerCommands";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
 import { setLocale, t } from "nsh/i18n";
 import { restoreThemeAppearance, palette, withAlpha } from "./src/theme";
@@ -64,12 +77,14 @@ import { appLanguage, restoreAppLanguage } from "./src/i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./src/modelPicker";
 import {
   PermissionsPopover,
+  availableWorkModes,
   closePermissionsMenu,
   defaultPermissionMode,
-  permissionMode,
-  permissionLabel,
-  permissionOption,
+  modeLabel,
+  noteWorkModes,
   permissionsMenu,
+  workModeOption,
+  type PermissionMode,
 } from "./src/permissions";
 import { MarkdownBody, promptHasList } from "./src/markdownView";
 import {
@@ -95,9 +110,11 @@ import {
 import {
   forgetModel,
   forgetThinkingLevel,
+  preferredAgent,
   preferredModel,
   preferredThinkingLevel,
   readStoredPreference,
+  rememberAgent,
   rememberModel,
   rememberThinkingLevel,
 } from "./src/sessionPreference";
@@ -647,15 +664,24 @@ function newThreadFromSidebar(useCurrent = false): void {
 }
 
 /** Both sidebar creation paths use the same project checkout and UI transition. */
-async function createProjectThread(daemon: DaemonCommands, project: ScopedProject): Promise<void> {
+async function createProjectThread(
+  daemon: DaemonCommands,
+  project: ScopedProject,
+  agent: AgentKind = preferredAgent(),
+  sessionId?: string,
+): Promise<void> {
+  rememberAgent(agent);
   const created = await daemon.createThread({
     title: t("sidebar.newThread"), projectId: project.daemonId, workspace: project.path,
+    agent,
+    // A stored conversation to start on, when the picker offered one.
+    ...(sessionId === undefined ? {} : { sessionId }),
   });
   if (commandsForEnvironment(project.environmentId) !== daemon) return;
   /* The session Pi just started runs what `pi` is configured with. Putting the
    * remembered choice on it before the thread opens is what makes the control
    * name the model the first prompt will run, instead of Pi's default. */
-  await applyPreferredSession(daemon, created.threadId);
+  await applyPreferredSession(daemon, created.threadId, agent);
   if (commandsForEnvironment(project.environmentId) !== daemon) return;
   if (projectScope().length > 0 && !expandedProjectScope().includes(project.id)) projectScope.set([project.id]);
   search.set("");
@@ -1160,6 +1186,7 @@ function openModelPicker() {
     return;
   }
   closePermissionsMenu();
+  refreshWorkModes();
   beginModelPicker(currentShell()?.model ?? null);
   setCatalogFetching(true);
   modelMenuOpen.set(true);
@@ -1183,6 +1210,47 @@ function closeModelPicker(): void {
   closePermissionsMenu();
 }
 
+/** What this thread may do without asking, as its row says. No thread means no
+ * claim: nothing is running that a mode could apply to. */
+function threadWorkMode(): PermissionMode {
+  return currentShell()?.workMode ?? defaultPermissionMode;
+}
+
+/** Asks the thread's agent which modes it offers, and keeps the answer for the
+ * control. The ids are the agent's: Pi answers with this app's three words, a
+ * harness host with its own presets. */
+function refreshWorkModes(): void {
+  const id = activeThreadId();
+  const daemon = commandsForThread(id);
+  if (id === null || daemon === null) return;
+  void daemon
+    .availableWorkModes(id)
+    .then((answer) => noteWorkModes(answer.data))
+    .catch((error: unknown) => reportFailure("pi.availableWorkModes", error));
+}
+
+/** Whether the composer shows the mode under the input.
+ *
+ * T3 Code shows it only while the thread is off the default, and for Pi that is
+ * the whole story. DeepSeek Harness runs supervised by default, so its control is
+ * always there: it is the only place the mode can be seen before a tool asks. */
+function showsWorkMode(): boolean {
+  const shell = currentShell();
+  if (shell === null) return false;
+  return shell.agent === "dsh" || shell.workMode !== defaultPermissionMode;
+}
+
+/** Writes the mode where both the row and the running agent follow it. */
+function pickWorkMode(mode: PermissionMode): void {
+  const id = activeThreadId();
+  const daemon = commandsForThread(id);
+  if (id === null || daemon === null) return;
+  void daemon
+    .setWorkMode(id, mode)
+    .then(() => refreshWorkModes())
+    .catch((error: unknown) => reportFailure("threads.setWorkMode", error));
+}
+
 /** T3 Code's `composer.mode`: opens the permission selector, or closes it again.
  * While the picker is open its footer owns the trigger, so the key opens that
  * selector rather than a second one against the composer. With the chip gone —
@@ -1194,6 +1262,7 @@ function openPermissionSelector(): void {
     return;
   }
   if (sidebarPanel() !== null || settingsOpen()) return;
+  refreshWorkModes();
   if (modelMenuOpen()) {
     permissionsMenu.set("picker");
     return;
@@ -1369,6 +1438,7 @@ function runSidebarThreadAction(id: string, action: SidebarThreadAction): void {
     case "copy-branch": copied = shell.branch; break;
     case "copy-thread-id": copied = id; break;
     case "rename": startRename(id, "sidebar"); return;
+    case "fork": forkThread(id); return;
     case "delete": askDeleteThread(id); return;
     case "settle": {
       const wasCurrent = activeThreadId() === id;
@@ -1621,6 +1691,19 @@ function dispatchPrompt(alternateModifier = false, text = draft()) {
   const prompt = text.trim();
   if (!prompt || connection() !== "ready" || projectActionBusy()) return;
 
+  /* Return while a command word is still being typed completes the top row instead
+   * of sending: `/permission` alone is not a line anyone means to run bare. The
+   * second Return, after the space, sends it with its arguments. */
+  const query = commandQuery(text);
+  if (query !== null) {
+    const rows = filterCommands(query);
+    if (rows.length > 0) {
+      draft.set(completedDraft(rows[0].name));
+      historyIndex.set(null);
+      return;
+    }
+  }
+
   const tooLong = promptLengthError(text);
   if (tooLong !== null) {
     connectionError.set(tooLong);
@@ -1711,6 +1794,216 @@ function sendMessage(prompt: string, images: readonly PromptImage[] = [], existi
   void sendTo(daemon, id, prompt, images);
 }
 
+/** Whether the user dismissed the `/` list for the draft they are typing. It comes
+ * back the next time the command word changes, which is what makes Esc a "not now"
+ * rather than "never". */
+const composerCommandsHidden = signal(false);
+const composerCommandsKey = signal("");
+
+/** The thread whose command catalog the composer last asked for. A `/` list is the
+ * agent's, so switching threads has to ask again rather than show the old one. */
+let commandsFetchedFor: string | null = null;
+
+/** The commands the current draft is choosing between, or `null` when the draft is
+ * not typing a command word. */
+function slashRows(): ReturnType<typeof filterCommands> | null {
+  const query = commandQuery(draft());
+  return query === null ? null : filterCommands(query);
+}
+
+/** Asks the thread's agent what commands it has, once per thread. */
+function refreshCommands(): void {
+  const id = activeThreadId();
+  if (id === null || commandsFetchedFor === id) return;
+  const daemon = commandsForThread(id);
+  if (daemon === null) return;
+  commandsFetchedFor = id;
+  clearCommands();
+  void daemon
+    .availableCommands(id)
+    .then((answer) => noteCommands(answer.data))
+    .catch((error: unknown) => reportFailure("pi.availableCommands", error));
+}
+
+/** What the harness host needs to authenticate, and which of those it has. The
+ * values are never read back; each field is a write waiting to happen. */
+const harnessCredentials = signal<HarnessCredential[]>([]);
+const harnessCredentialsProblem = signal<string | null>(null);
+const harnessCredentialsBusy = signal(false);
+const harnessCredentialDrafts = signal<Record<string, string>>({});
+let harnessCredentialsGeneration = 0;
+
+function credentialDraft(reference: string): string {
+  return harnessCredentialDrafts()[reference] ?? "";
+}
+
+function noteCredentialDraft(reference: string, value: string): void {
+  harnessCredentialDrafts.set({ ...harnessCredentialDrafts(), [reference]: value });
+}
+
+/** Asks the selected environment's harness what it needs. The host may have to boot,
+ * so this is a page-open cost, not a render one. */
+function loadHarnessCredentials(): void {
+  const daemon = commandsForEnvironment(settingsEnvironmentId());
+  if (daemon === null) return;
+  const generation = ++harnessCredentialsGeneration;
+  harnessCredentialsBusy.set(true);
+  harnessCredentialsProblem.set(null);
+  void daemon
+    .harnessCredentials()
+    .then((answer) => {
+      if (generation !== harnessCredentialsGeneration) return;
+      harnessCredentials.set(answer.credentials);
+      harnessCredentialsProblem.set(answer.problem);
+    })
+    .catch((error: unknown) => {
+      if (generation !== harnessCredentialsGeneration) return;
+      harnessCredentials.set([]);
+      harnessCredentialsProblem.set(error instanceof Error ? error.message : String(error));
+    })
+    .finally(() => {
+      if (generation === harnessCredentialsGeneration) harnessCredentialsBusy.set(false);
+    });
+}
+
+/** Writes one key to the host and re-reads what it says it has. */
+function saveHarnessCredential(reference: string): void {
+  const daemon = commandsForEnvironment(settingsEnvironmentId());
+  const value = credentialDraft(reference).trim();
+  if (daemon === null || value === "" || harnessCredentialsBusy()) return;
+  harnessCredentialsBusy.set(true);
+  harnessCredentialsProblem.set(null);
+  void daemon
+    .setHarnessCredential(reference, value)
+    .then(() => {
+      noteCredentialDraft(reference, "");
+    })
+    .then(() => loadHarnessCredentials())
+    .catch((error: unknown) => {
+      harnessCredentialsProblem.set(error instanceof Error ? error.message : String(error));
+      harnessCredentialsBusy.set(false);
+    });
+}
+
+function clearHarnessCredential(reference: string): void {
+  const daemon = commandsForEnvironment(settingsEnvironmentId());
+  if (daemon === null || harnessCredentialsBusy()) return;
+  harnessCredentialsBusy.set(true);
+  harnessCredentialsProblem.set(null);
+  void daemon
+    .clearHarnessCredential(reference)
+    .then(() => loadHarnessCredentials())
+    .catch((error: unknown) => {
+      harnessCredentialsProblem.set(error instanceof Error ? error.message : String(error));
+      harnessCredentialsBusy.set(false);
+    });
+}
+
+/** The conversations the harness host already holds, newest first, and why it
+ * could not be asked when it could not. */
+type HostSession = { sessionId: string; title: string; cwd: string; updatedAtMs: number | null };
+const hostSessions = signal<HostSession[]>([]);
+const hostSessionsProblem = signal<string | null>(null);
+let hostSessionsGeneration = 0;
+
+/** Asks the environment's harness host what it already has. Best effort: a machine
+ * with no harness answers with none, and the dialog offers "Start fresh" anyway. */
+function loadHostSessions(environmentId: EnvironmentId): void {
+  const daemon = commandsForEnvironment(environmentId);
+  if (daemon === null) return;
+  const generation = ++hostSessionsGeneration;
+  hostSessionsProblem.set(null);
+  void daemon
+    .availableSessions()
+    .then((answer) => {
+      if (generation !== hostSessionsGeneration) return;
+      hostSessions.set(answer.sessions);
+      hostSessionsProblem.set(answer.problem);
+    })
+    .catch((error: unknown) => {
+      if (generation !== hostSessionsGeneration) return;
+      hostSessions.set([]);
+      hostSessionsProblem.set(error instanceof Error ? error.message : String(error));
+    });
+}
+
+/** Branches a thread's conversation into a new thread and opens it.
+ *
+ * The daemon makes the row and starts it on the branch the agent returned, so this
+ * only has to subscribe the new thread: a fork is another way to continue the same
+ * work, in the same checkout, with the same agent. */
+function forkThread(id: string): void {
+  const shell = projectedShell(id);
+  const daemon = commandsForThread(id);
+  if (shell === null || daemon === null) return;
+  const environment = shell.environmentId;
+  pendingThreadActions.set([...pendingThreadActions(), id]);
+  void daemon
+    .forkSession(id)
+    .then((answer) => {
+      if (commandsForEnvironment(environment) !== daemon) return;
+      openThread(answer.threadId, environment);
+    })
+    .catch((error: unknown) => reportFailure("pi.forkSession", error))
+    .finally(() => {
+      pendingThreadActions.set(pendingThreadActions().filter((entry) => entry !== id));
+    });
+}
+
+/** Which background job's log is open, and the logs read so far. One at a time, and
+ * read when opened: a log is not part of the row a subscription carries. */
+const expandedJob = signal<string | null>(null);
+const jobLogs = signal<Record<string, string>>({});
+const jobLogBusy = signal(false);
+
+/** Opens one job's log, reading it the first time. */
+function toggleJobLog(jobId: string): void {
+  if (expandedJob() === jobId) {
+    expandedJob.set(null);
+    return;
+  }
+  expandedJob.set(jobId);
+  if (jobLogs()[jobId] !== undefined) return;
+  const id = activeThreadId();
+  const daemon = commandsForThread(id);
+  if (id === null || daemon === null) return;
+  jobLogBusy.set(true);
+  void daemon
+    .jobOutput(id, jobId)
+    .then((answer) => {
+      jobLogs.set({ ...jobLogs(), [jobId]: answer.output ?? "" });
+    })
+    .catch((error: unknown) => reportFailure("pi.jobOutput", error))
+    .finally(() => jobLogBusy.set(false));
+}
+
+/** The background jobs the thread on screen is running, newest first. */
+function backgroundJobs(): ReturnType<typeof projectedJobs> {
+  const id = activeThreadId();
+  return id === null ? [] : projectedJobs(id);
+}
+
+/** The last line a job printed, for the one-line status strip: what it is doing
+ * now is the tail, not the head. */
+function lastLine(output: string | null): string {
+  if (output === null || output === undefined) return "";
+  const lines = output.trimEnd().split("\n");
+  const last = (lines[lines.length - 1] ?? "").trim();
+  if (last === "") return "";
+  const clipped = last.length > 60 ? `${last.slice(0, 60)}…` : last;
+  return ` · ${clipped}`;
+}
+
+/** Stops one background job. The list follows the agent, so this only asks. */
+function killBackgroundJob(jobId: string): void {
+  const id = activeThreadId();
+  const daemon = commandsForThread(id);
+  if (id === null || daemon === null) return;
+  void daemon
+    .killJob(id, jobId)
+    .catch((error: unknown) => reportFailure("pi.killJob", error));
+}
+
 /** The thread's first prompt, in a thread that does not exist yet.
  *
  * A thread aimed at a new checkout is created without a workspace: the checkout is
@@ -1734,6 +2027,7 @@ async function createAndSend(prompt: string, images: readonly PromptImage[]): Pr
     const created = await daemon.createThread({
       title: t("sidebar.newThread"),
       projectId,
+      agent: preferredAgent(),
       ...(wantsWorktree ? {} : { workspace: directory }),
     });
     const id = created.threadId;
@@ -1769,7 +2063,17 @@ async function createAndSend(prompt: string, images: readonly PromptImage[]): Pr
  * offers, or a level the chosen model does not have, is dropped and the prompt
  * goes ahead without it rather than failing. The model goes first, because the
  * levels belong to it. */
-async function applyPreferredSession(daemon: DaemonCommands, threadId: string): Promise<void> {
+async function applyPreferredSession(
+  daemon: DaemonCommands,
+  threadId: string,
+  agent: AgentKind = projectedShell(threadId)?.agent ?? "pi",
+): Promise<void> {
+  /* The remembered model and level are Pi's: DeepSeek Harness names its models
+   * itself and reports them through its own catalog, so a Pi model id would be
+   * refused there — and forgetting the preference on that refusal would lose the
+   * user's choice for their Pi threads too. The caller says which agent the thread
+   * runs, because at creation time the row may not have arrived yet. */
+  if (agent !== "pi") return;
   let applied = false;
   const model = preferredModel();
   if (model !== null) {
@@ -1871,7 +2175,11 @@ function recallPrompt(direction: "backward" | "forward") {
  * The daemon starts its process in the project's own checkout, so a thread that had
  * one of its own does not leave the next one stranded in it, and its session is
  * Pi's to begin. */
-function startNewThread(targetProjectId?: string) {
+function startNewThread(
+  targetProjectId?: string,
+  agent: AgentKind = preferredAgent(),
+  sessionId?: string,
+) {
   if (projectActionBusy()) return;
   const target = projects()[targetProjectId ?? currentShell()?.project ?? projectId() ?? ""];
   if (!target) {
@@ -1890,7 +2198,7 @@ function startNewThread(targetProjectId?: string) {
   queueExpanded.set(false);
   void (async () => {
     try {
-      await createProjectThread(daemon, target);
+      await createProjectThread(daemon, target, agent, sessionId);
     } catch (error: unknown) {
       if (commandsForEnvironment(target.environmentId) === daemon) {
         projectActionError.set(error instanceof Error ? error.message : String(error));
@@ -2187,6 +2495,27 @@ function App() {
     setLocale(chosen === "system" ? null : chosen);
   });
 
+  /* The work-mode chip labels itself from the agent's catalog, not from the id on
+   * the row, so the catalog is read as soon as a thread is on screen. It costs one
+   * command and starts nothing: a thread with no live agent answers with the
+   * presets its agent is known to ship. */
+  effect(() => {
+    if (activeThreadId() === null) return;
+    refreshWorkModes();
+  });
+
+  /* The composer's `/` list: the agent's catalog is asked for the first time a
+   * draft starts naming a command, and hidden-again is forgotten as the word
+   * changes. */
+  effect(() => {
+    const key = `${activeThreadId() ?? ""}:${commandQuery(draft()) ?? ""}`;
+    if (key !== composerCommandsKey()) {
+      composerCommandsKey.set(key);
+      composerCommandsHidden.set(false);
+    }
+    if (commandQuery(draft()) !== null) refreshCommands();
+  });
+
   /* Opening settings starts on the environment whose thread is on screen. Choosing
    * another environment inside the page re-reads that daemon without moving the
    * window: this effect only runs when the dialog opens or closes. */
@@ -2259,6 +2588,12 @@ function App() {
   /* Esc: a rename in the header is what Esc leaves first; then a queued prompt
    * being edited; then Pi's RPC docs: clear the queue, abort, give the text back. */
   keymap.bind("escape", () => {
+    if (composerCommandsHidden() === false && slashRows() !== null) {
+      // Leaving the list is what Esc means while it is open; the draft stays, so
+      // the user can keep typing the line they were writing.
+      composerCommandsHidden.set(true);
+      return;
+    }
     if (sidebarPanel() !== null) {
       if (sidebarPanel() === "add" && projectActionBusy()) return;
       closeSidebarPanel();
@@ -2477,14 +2812,26 @@ function App() {
           environments={() => environmentSessions().map((session) => ({ id: session.id, label: session.id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : session.label, ready: session.status === "live" }))}
           groups={() => projectGroups()}
           currentProjectId={() => currentShell()?.project ?? projectId()}
+          currentAgent={() => preferredAgent()}
+          sessions={() => hostSessions()}
+          sessionsProblem={() => hostSessionsProblem()}
           busy={() => projectActionBusy()}
           error={() => projectActionError()}
-          onChoose={(id) => startNewThread(id)}
+          onAgent={(_agent, environmentId) => loadHostSessions(environmentId)}
+          onChoose={(id, agent, sessionId) => startNewThread(id, agent, sessionId)}
           onClose={closeSidebarPanel}
         />
       </If>
       <If when={settingsOpen()}>
         <SettingsDialog
+          credentials={() => harnessCredentials()}
+          credentialsProblem={() => harnessCredentialsProblem()}
+          credentialsBusy={() => harnessCredentialsBusy()}
+          credentialDraft={credentialDraft}
+          onCredentialDraft={noteCredentialDraft}
+          onSaveCredential={saveHarnessCredential}
+          onClearCredential={clearHarnessCredential}
+          onHarnessOpen={loadHarnessCredentials}
           startupProblem={() => startupFailure()}
           onCopyDetails={copyStartupDetails}
           onSave={savePiProgram}
@@ -2502,12 +2849,18 @@ function App() {
           currentLevel={currentShell()?.thinkingLevel ?? null}
           onPickModel={pickModel}
           onPickLevel={pickThinkingLevel}
+          workMode={threadWorkMode}
+          workOptions={availableWorkModes()}
+          onPickWorkMode={pickWorkMode}
           onClose={closeModelPicker}
         />
       </If>
       <If when={permissionsMenu() === "composer"}>
         <PermissionsPopover
-          anchor={permissionMode() !== defaultPermissionMode ? permissionControl : modelControl}
+          anchor={showsWorkMode() ? permissionControl : modelControl}
+          mode={threadWorkMode}
+          options={availableWorkModes()}
+          onPick={pickWorkMode}
           onClose={closePermissionsMenu}
         />
       </If>
@@ -2895,8 +3248,42 @@ function TopBar() {
  * muted value at the trailing edge — and floats over the canvas in the composer
  * card's own glass. The frame that holds it to the canvas's right edge is the
  * caller's. */
+/** A token count the way a meter reads it: whole thousands above 1k. */
+function formatTokens(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
+  return `${tokens}`;
+}
+
 function ThreadDetailsCard() {
   const shell = () => currentShell();
+  /* What this thread has spent, once its agent has said. Pi reports nothing, so
+   * the rows simply are not there. */
+  const usage = () => {
+    const s = shell();
+    return s === null ? null : projectedUsage(s.id);
+  };
+  const contextLabel = () => {
+    const report = usage();
+    const used = report?.contextUsed ?? null;
+    const size = report?.contextSize ?? null;
+    if (used !== null && size !== null) return `${formatTokens(used)} / ${formatTokens(size)}`;
+    if (used !== null) return formatTokens(used);
+    if (size !== null) return `of ${formatTokens(size)}`;
+    return "not reported";
+  };
+  const tokenLabel = () => {
+    const report = usage();
+    if (report === null) return "not reported";
+    const parts: string[] = [];
+    if (report.inputTokens !== null && report.inputTokens !== undefined)
+      parts.push(`${formatTokens(report.inputTokens)} in`);
+    if (report.outputTokens !== null && report.outputTokens !== undefined)
+      parts.push(`${formatTokens(report.outputTokens)} out`);
+    if (report.cacheReadTokens !== null && report.cacheReadTokens !== undefined && report.cacheReadTokens > 0)
+      parts.push(`${formatTokens(report.cacheReadTokens)} cached`);
+    return parts.length === 0 ? "not reported" : parts.join(" · ");
+  };
   const checkout = () => {
     const s = shell();
     if (s === null) return "";
@@ -2973,6 +3360,14 @@ function ThreadDetailsCard() {
               <DetailsRow icon={calendarClockIcon} label={t("header.created")} trailing={relativeTime(Date.parse(shell()!.createdAt))} />
               <DetailsRow icon={fileTextIcon} label={sessionFile()} />
             </DetailsGroup>
+            {/* Where T3 Code closes with usage and context: the numbers this
+             * thread's agent reported, and nothing when it reports none. */}
+            <If when={usage() !== null}>
+              <DetailsGroup separated={true}>
+                <DetailsRow testID="details-context" icon={chartIcon} label="Context" trailing={contextLabel()} />
+                <DetailsRow testID="details-tokens" icon={activityIcon} label="Tokens" trailing={tokenLabel()} />
+              </DetailsGroup>
+            </If>
           </If>
         </View>
       </Scroll>
@@ -4916,6 +5311,180 @@ function Composer() {
       <If when={setupCardVisible()}>
         <WorktreeSetupCard />
       </If>
+      {/* Background work: what the agent started that outlives the call which
+       * started it, with the one action a person can take on it. */}
+      <If when={backgroundJobs().length > 0}>
+        <View
+          testID="background-jobs"
+          class="w-full flex-col"
+          style={{ width: "100%", flexDirection: "column", gap: 6, paddingBottom: 8 }}
+        >
+          <Each of={backgroundJobs()} key={(job) => job.id}>
+            {(job) => (
+              <View
+                testID={`background-job-${job().id}`}
+                class="w-full flex-col"
+                style={{
+                  width: "100%",
+                  flexDirection: "column",
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: withAlpha(palette.border, 0.7),
+                  backgroundColor: withAlpha(palette.muted, 0.45),
+                  overflow: "hidden",
+                }}
+              >
+                <View
+                  class="w-full flex-row items-center"
+                  style={{
+                    width: "100%",
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 10,
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                  }}
+                >
+                  <WorkingSpinner
+                    testID={`background-job-spinner-${job().id}`}
+                    size={10}
+                    tint={job().status === "running" ? palette.update : palette.mutedForeground}
+                  />
+                  <Text
+                    style={{
+                      color: palette.foreground,
+                      fontSize: 12,
+                      flexShrink: 1,
+                      minWidth: 0,
+                      numberOfLines: 1,
+                      textOverflow: "ellipsis",
+                    }}
+                  >
+                    {job().label}
+                  </Text>
+                  {/* The line opens the log: a job is a status line until someone
+                   * wants to read what it printed. */}
+                  <View
+                    testID={`background-job-toggle-${job().id}`}
+                    onPress={() => toggleJobLog(job().id)}
+                    hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.05) }}
+                    style={{ flex: 1, minWidth: 0, borderRadius: 6, paddingHorizontal: 4, paddingVertical: 2 }}
+                  >
+                    <Text
+                      testID={`background-job-line-${job().id}`}
+                      style={{ color: palette.mutedForeground, fontSize: 11, minWidth: 0, numberOfLines: 1 }}
+                    >
+                      {`${job().status}${job().detail === null ? "" : ` · ${job().detail}`}${lastLine(job().output)}`}
+                    </Text>
+                  </View>
+                  <If when={job().status === "running" || job().status === "stopping"}>
+                    <View
+                      testID={`background-job-kill-${job().id}`}
+                      accessibilityLabel={`Stop ${job().label}`}
+                      onPress={() => killBackgroundJob(job().id)}
+                      hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.08) }}
+                      style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}
+                    >
+                      <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>Stop</Text>
+                    </View>
+                  </If>
+                </View>
+                <If when={expandedJob() === job().id}>
+                  <View
+                    testID={`background-job-log-${job().id}`}
+                    style={{
+                      borderTopWidth: 1,
+                      borderTopColor: withAlpha(palette.border, 0.5),
+                      backgroundColor: withAlpha(palette.background, 0.6),
+                    }}
+                  >
+                    <Scroll style={{ maxHeight: 200, paddingHorizontal: 10, paddingVertical: 8 }}>
+                      <Text
+                        style={{
+                          color: palette.foreground,
+                          fontSize: 11,
+                          lineHeight: 16,
+                          fontFamily: "monospace",
+                        }}
+                      >
+                        {(jobLogs()[job().id] ?? (jobLogBusy() ? "Reading…" : "")).trim() ||
+                          (job().output ?? "").trim() ||
+                          "This job has printed nothing yet."}
+                      </Text>
+                    </Scroll>
+                  </View>
+                </If>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
+
+      {/* The `/` list sits on the composer's own card, where T3 Code puts its
+       * command menu: the rows the agent advertises, filtered by the word being
+       * typed. A pick completes the line rather than sending it. */}
+      <If
+        when={
+          !composerCommandsHidden() &&
+          activeThreadId() !== null &&
+          slashRows() !== null &&
+          (slashRows()?.length ?? 0) > 0
+        }
+      >
+        <View
+          testID="composer-commands"
+          class="flex-col overflow-hidden"
+          style={{
+            marginBottom: 8,
+            borderRadius: 12,
+            borderWidth: 1,
+            borderColor: palette.border,
+            backgroundColor: palette.popover,
+            overflow: "hidden",
+          }}
+        >
+          <Scroll style={{ maxHeight: 220 }}>
+            <Each of={slashRows() ?? []} key={(command) => command.name}>
+              {(command) => (
+                <View
+                  testID={`composer-command-${command().name}`}
+                  accessibilityLabel={`/${command().name}`}
+                  onPress={() => {
+                    draft.set(completedDraft(command().name));
+                    historyIndex.set(null);
+                  }}
+                  hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.06) }}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "baseline",
+                    gap: 10,
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                  }}
+                >
+                  <Text style={{ color: palette.foreground, fontSize: 13, fontFamily: "monospace" }}>
+                    {`/${command().name}`}
+                  </Text>
+                  <If when={command().description !== ""}>
+                    <Text
+                      style={{
+                        color: palette.mutedForeground,
+                        fontSize: 12,
+                        flex: 1,
+                        minWidth: 0,
+                        numberOfLines: 1,
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {command().description}
+                    </Text>
+                  </If>
+                </View>
+              )}
+            </Each>
+          </Scroll>
+        </View>
+      </If>
       <View
         testID="composer-card"
         class="w-full flex-col overflow-hidden"
@@ -5010,25 +5579,25 @@ function Composer() {
                   bright={modelMenuOpen() || modelControlHover()}
                 />
               }
-              icon={<PiMark size={16} />}
+              icon={<PiMark size={16} {...agentMark(currentShell()?.agent ?? "pi")} />}
               maxWidth={224}
             />
             {/* T3 Code shows this chip only while the thread's mode differs from
              * the default: the presence of the chip is the signal that this thread
              * is not running Full access. It opens the same selector the picker's
              * footer does. */}
-            <If when={permissionMode() !== defaultPermissionMode}>
+            <If when={showsWorkMode()}>
               <ComposerControl
                 testID="permissions-control"
                 ref={(node) => {
                   permissionControl = node;
                 }}
-                accessibilityLabel={t("permissions.prefix", { label: permissionLabel(permissionMode()) })}
+                accessibilityLabel={t("permissions.prefix", { label: modeLabel(workModeOption(threadWorkMode())) })}
                 onPress={openPermissionSelector}
-                label={permissionLabel(permissionMode())}
+                label={modeLabel(workModeOption(threadWorkMode()))}
                 icon={
                   <Image
-                    src={permissionOption(permissionMode()).icon}
+                    src={workModeOption(threadWorkMode()).icon}
                     style={{ width: 12, height: 12, tintColor: palette.mutedForeground }}
                   />
                 }
@@ -5886,7 +6455,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
             <Image testID={`sidebar-thread-environment-${shell().id}`} src={serverIcon} accessibilityLabel={t("sidebar.onEnvironment", { environment: environmentLabel(shell().environmentId) })}
               tooltip={environmentLabel(shell().environmentId)} style={{ width: 14, height: 14, tintColor: palette.sidebarMutedForeground }} />
           </If>
-          <PiMark size={13} />
+          <PiMark size={13} {...agentMark(shell().agent)} />
         </View>
       </View>
     </View>
@@ -5970,7 +6539,7 @@ function ThreadHoverCard(props: { shell: () => ThreadShell }) {
         </If>
         <If when={model() !== null}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <PiMark size={12} />
+            <PiMark size={12} {...agentMark(shell().agent)} />
             <Text style={{ flex: 1, minWidth: 0, color: palette.sidebarMutedForeground, fontSize: 12, numberOfLines: 1 }}>
               {`${model() ?? ""}${shell().thinkingLevel === null ? "" : ` · ${thinkingLevelLabel(shell().thinkingLevel ?? "")}`}`}
             </Text>

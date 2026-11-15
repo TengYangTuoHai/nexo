@@ -10,6 +10,7 @@
 
 import { Storage, signal } from "nsh";
 import type { PiModel } from "./modelCatalog";
+import type { AgentKind } from "./protocol";
 
 export const SESSION_PREFERENCE_STORAGE_KEY = "session_preference";
 /** The key an earlier build stored the model alone under. Read once, then
@@ -17,12 +18,27 @@ export const SESSION_PREFERENCE_STORAGE_KEY = "session_preference";
 export const LEGACY_MODEL_STORAGE_KEY = "model_preference";
 
 type SessionPreference = {
+  /** Which agent a thread the user has not opened yet should run. Kept here
+   * because it is the same kind of decision as the model: what a new session
+   * starts with, not what an existing one is. */
+  agent: AgentKind;
   model: PiModel | null;
   thinkingLevel: string | null;
 };
 
-const NONE: SessionPreference = { model: null, thinkingLevel: null };
+const NONE: SessionPreference = { agent: "pi", model: null, thinkingLevel: null };
 const preferred = signal<SessionPreference>(NONE);
+
+/** The agent to start a new thread with. A stored word this build does not know
+ * reads as Pi, which is what a window written before the choice existed means. */
+export function preferredAgent(): AgentKind {
+  return preferred().agent;
+}
+
+/** Keeps the agent the user just chose for the threads that follow. */
+export function rememberAgent(agent: AgentKind): void {
+  store({ ...preferred(), agent });
+}
 
 /** The model to start a new session with, `null` before one was picked or after
  * the stored one turned out not to exist in Pi's catalog any more. */
@@ -54,8 +70,13 @@ export async function readStoredPreference(): Promise<void> {
   try {
     const raw = await Storage.getItem(SESSION_PREFERENCE_STORAGE_KEY);
     if (raw !== null) {
-      const parsed = JSON.parse(raw) as { model?: unknown; thinkingLevel?: unknown };
+      const parsed = JSON.parse(raw) as {
+        agent?: unknown;
+        model?: unknown;
+        thinkingLevel?: unknown;
+      };
       next = {
+        agent: parsed.agent === "dsh" ? "dsh" : "pi",
         model: modelFrom(parsed.model),
         thinkingLevel: typeof parsed.thinkingLevel === "string" ? parsed.thinkingLevel : null,
       };
@@ -73,7 +94,7 @@ export async function readStoredPreference(): Promise<void> {
 function store(next: SessionPreference): void {
   preferred.set(next);
   const written =
-    next.model === null && next.thinkingLevel === null
+    next.model === null && next.thinkingLevel === null && next.agent === "pi"
       ? Storage.removeItem(SESSION_PREFERENCE_STORAGE_KEY)
       : Storage.setItem(SESSION_PREFERENCE_STORAGE_KEY, JSON.stringify(next));
   void written

@@ -44,6 +44,8 @@ pub fn thread_shell() -> ThreadShell {
     ThreadShell {
         id: "t-1".to_owned(),
         project_id: "p-1".to_owned(),
+        agent: AgentKind::Pi,
+        work_mode: PI_FULL_ACCESS.to_owned(),
         title: "List the files in this folder".to_owned(),
         branch: Some("main".to_owned()),
         worktree_path: None,
@@ -90,6 +92,8 @@ pub fn thread_shell_worktree() -> ThreadShell {
     ThreadShell {
         id: "t-2".to_owned(),
         project_id: "p-1".to_owned(),
+        agent: AgentKind::Pi,
+        work_mode: PI_FULL_ACCESS.to_owned(),
         title: "Add the daemon transport".to_owned(),
         branch: Some("daemon/transport".to_owned()),
         worktree_path: Some(
@@ -576,6 +580,37 @@ pub fn event_runtime_dialog() -> ThreadEvent {
 
 /* -------------------------------------------------------------- subscribe ---- */
 
+/// How a thread's spend is reported: cumulative buckets plus the context it would
+/// fill next.
+pub fn usage_reported() -> Usage {
+    Usage {
+        thread_id: "t-1".to_owned(),
+        context_used: Some(12_400),
+        context_size: Some(200_000),
+        input_tokens: Some(9_100),
+        output_tokens: Some(1_250),
+        cache_read_tokens: Some(31_000),
+        cache_write_tokens: Some(0),
+        through_seq: seq(11),
+    }
+}
+
+/// A background job as a host reports it.
+pub fn job_running() -> Job {
+    Job {
+        id: "bash-7a1c".to_owned(),
+        thread_id: "t-1".to_owned(),
+        label: "npm run dev".to_owned(),
+        kind: "bash".to_owned(),
+        status: JobStatus::Running,
+        detail: Some("compiling 3/10".to_owned()),
+        output: Some("vite v6.0.0  ready in 412 ms\n".to_owned()),
+        started_at_ms: 1_700_000_000_000,
+        completed_at_ms: None,
+        through_seq: seq(10),
+    }
+}
+
 pub fn snapshot_thread() -> Snapshot {
     Snapshot {
         subscription_id: "s-thread-1".to_owned(),
@@ -593,6 +628,8 @@ pub fn snapshot_thread() -> Snapshot {
         },
         transcript: Some(transcript_page()),
         queue: Some(queue_two_rows()),
+        usage: Some(usage_reported()),
+        jobs: vec![job_running()],
         runtime: Some(runtime_running()),
         setup: Some(worktree_setup_running()),
     }
@@ -607,6 +644,8 @@ pub fn snapshot_shell() -> Snapshot {
         threads: thread_page(),
         transcript: None,
         queue: None,
+        usage: None,
+        jobs: Vec::new(),
         runtime: None,
         setup: None,
     }

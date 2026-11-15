@@ -10,7 +10,9 @@ use crate::Service;
 use crate::error::ServiceError;
 use nexo_core::runtime::RuntimeHandle;
 use nexo_proto::DEFAULT_PROJECT_ID;
-use nexo_proto::entities::{DialogKind, PromptImage, PromptIntent, Queue};
+use nexo_proto::entities::{
+    AgentKind, DialogKind, PromptImage, PromptIntent, Queue, WorkModeOption, work_mode_for_agent,
+};
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::error::{Error, ErrorCode, Retry};
 use nexo_proto::methods::Method;
@@ -128,6 +130,92 @@ impl Service {
             Method::PiQueueSteer => self.pi_queue_steer(request),
             Method::PiClearQueue => self.pi_clear_queue(request),
             Method::PiAnswerDialog => self.pi_answer_dialog(request),
+            Method::PiForkSession => {
+                let thread_id = thread_of(&request.payload)?;
+                let at_seq = request.payload.get("atSeq").and_then(Value::as_u64);
+                let shell = self
+                    .store
+                    .thread(&thread_id)?
+                    .filter(|shell| !shell.is_deleted())
+                    .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+                let workspace = self.workspace_for(&shell)?;
+                let record = match at_seq {
+                    Some(at) => json!({ "type": "fork_session", "atSeq": at }),
+                    None => json!({ "type": "fork_session" }),
+                };
+                let answer = self.ask_pi(&thread_id, record)?;
+                if answer.get("success").and_then(Value::as_bool) != Some(true) {
+                    return Err(ServiceError::Pi(pi_text(&answer)));
+                }
+                let forked = answer
+                    .get("data")
+                    .and_then(|data| data.get("sessionId"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        ServiceError::Pi("the agent forked no session".to_owned())
+                    })?
+                    .to_owned();
+
+                // The branch is a thread of its own, in the same checkout and with
+                // the same agent: a fork is another way to continue the same work.
+                let fork_id = format!("t{}", uuid::Uuid::new_v4());
+                let at_ms = self.now();
+                let title = fork_title(&shell.title);
+                self.mutate(
+                    &fork_id,
+                    at_ms,
+                    Some(&request.command_id),
+                    None,
+                    |projector| {
+                        projector
+                            .open(&fork_id, &shell.project_id, &title, shell.agent, at_ms)
+                            .map(|body| vec![body])
+                            .ok_or_else(|| {
+                                ServiceError::BadRequest("a thread needs a title".to_owned())
+                            })
+                    },
+                )?;
+                self.open_runtime(
+                    &fork_id,
+                    &workspace,
+                    shell.agent,
+                    shell.work_mode.clone(),
+                    Some(&forked),
+                )?;
+                Ok(json!({ "threadId": fork_id, "sourceThreadId": thread_id }))
+            }
+            Method::PiSetHarnessCredential => {
+                let reference = credential_reference(&request.payload)?;
+                let value = str_field(&request.payload, "value")?;
+                if value.trim().is_empty() {
+                    return Err(ServiceError::BadRequest(
+                        "a credential needs a value".to_owned(),
+                    ));
+                }
+                let config = self.harness_host()?;
+                nexo_core::dshweb::set_credential(&config, &reference, &value)
+                    .map_err(ServiceError::BadRequest)?;
+                Ok(json!({ "reference": reference }))
+            }
+            Method::PiClearHarnessCredential => {
+                let reference = credential_reference(&request.payload)?;
+                let config = self.harness_host()?;
+                nexo_core::dshweb::clear_credential(&config, &reference)
+                    .map_err(ServiceError::BadRequest)?;
+                Ok(json!({ "reference": reference }))
+            }
+            Method::PiKillJob => {
+                let thread_id = thread_of(&request.payload)?;
+                let job_id = str_field(&request.payload, "jobId")?;
+                let answer = self.ask_pi(
+                    &thread_id,
+                    json!({ "type": "kill_job", "jobId": job_id }),
+                )?;
+                if answer.get("success").and_then(Value::as_bool) != Some(true) {
+                    return Err(ServiceError::Pi(pi_text(&answer)));
+                }
+                Ok(json!({ "threadId": thread_id, "jobId": job_id, "data": answer.get("data") }))
+            }
             Method::PiAbort => {
                 let thread_id = thread_of(&request.payload)?;
                 let answer = self.ask_live_pi(&thread_id, json!({ "type": "abort" }))?;
@@ -192,6 +280,7 @@ impl Service {
             Method::ThreadsUnsettle => self.threads_local(request, LocalChange::Unsettle),
             Method::ThreadsReplaceQueue => self.threads_replace_queue(request),
             Method::ThreadsPin => self.threads_local(request, LocalChange::Pin),
+            Method::ThreadsSetWorkMode => self.threads_set_work_mode(request),
             Method::ThreadsArchive => self.threads_local(request, LocalChange::Archive),
             Method::ThreadsUnarchive => self.threads_local(request, LocalChange::Unarchive),
             Method::ThreadsDelete => self.threads_delete(request),
@@ -607,6 +696,10 @@ impl Service {
             requested_project.unwrap_or(DEFAULT_PROJECT_ID).to_owned()
         };
 
+        // Which agent runs this thread is a creation-time decision: the two speak
+        // different transports and keep different session identities, so a thread
+        // cannot change its mind later without losing its conversation.
+        let agent = agent_field(&request.payload)?;
         let thread_id = format!("t{}", uuid::Uuid::new_v4());
         let at_ms = self.now();
         self.mutate(
@@ -616,7 +709,7 @@ impl Service {
             None,
             |projector| {
                 projector
-                    .open(&thread_id, &project_id, &title, at_ms)
+                    .open(&thread_id, &project_id, &title, agent, at_ms)
                     .map(|body| vec![body])
                     .ok_or_else(|| ServiceError::BadRequest("a thread needs a title".to_owned()))
             },
@@ -626,12 +719,28 @@ impl Service {
         // row exists before the runtime starts, so records arriving from Pi land
         // on a thread the projector already knows.
         if let Some(workspace) = workspace {
-            let resume = request
-                .payload
-                .get("sessionFile")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            self.open_runtime(&thread_id, &workspace, resume.as_deref())?;
+            // Each agent names a conversation its own way: a Pi session file, or a
+            // harness session id. A thread can start on one the daemon has never
+            // seen — that is what resuming a stored conversation means.
+            let resume = match agent {
+                AgentKind::Pi => request
+                    .payload
+                    .get("sessionFile")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                AgentKind::Dsh => request
+                    .payload
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            };
+            self.open_runtime(
+                &thread_id,
+                &workspace,
+                agent,
+                work_mode_for_agent(agent),
+                resume.as_deref(),
+            )?;
         }
 
         // A thread created with a first prompt sends it only after the runtime is
@@ -651,6 +760,82 @@ impl Service {
             "threadId": thread_id,
             "thread": shell.map(serde_json::to_value).transpose().expect("a shell is JSON"),
         }))
+    }
+
+    /// `threads.setWorkMode`: how much this thread may do without asking.
+    ///
+    /// The ids belong to the agent, so they are checked against the catalog it
+    /// offers right now — a host's presets are the host's to name, and a daemon
+    /// that kept its own list would refuse the ones it has not heard of. The
+    /// process is told first and the row second: a row that says one thing while
+    /// the running agent does another would be a claim about work that is not going
+    /// to happen that way.
+    fn threads_set_work_mode(&self, request: &Request) -> Result<Value, ServiceError> {
+        let thread_id = thread_of(&request.payload)?;
+        let mode = str_field(&request.payload, "workMode")?;
+        let shell = self
+            .store
+            .thread(&thread_id)?
+            .filter(|shell| !shell.is_deleted())
+            .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+
+        let offered = self.work_modes_for(&shell.agent, &thread_id)?;
+        if !offered.iter().any(|option| option.id == mode) {
+            let names: Vec<&str> = offered.iter().map(|option| option.id.as_str()).collect();
+            return Err(ServiceError::BadRequest(format!(
+                "this thread's agent has no work mode called {mode}; it offers {}",
+                names.join(", ")
+            )));
+        }
+
+        // An agent that cannot ask has nothing to be told. Pi ignores the value, so
+        // the runtime is only written to when there is a live process that acts on it.
+        if let Some(handle) = self.live_runtime(&thread_id) {
+            self.ask_handle(
+                &handle,
+                json!({ "type": "set_work_mode", "mode": mode.as_str() }),
+            )?;
+        }
+
+        let at_ms = self.now();
+        self.mutate(
+            &thread_id,
+            at_ms,
+            Some(&request.command_id),
+            None,
+            |projector| Ok(projector.set_work_mode(&thread_id, &mode, at_ms)),
+        )?;
+        Ok(json!({ "threadId": thread_id, "workMode": mode }))
+    }
+
+    /// What a thread's agent offers as work modes right now.
+    ///
+    /// Pi's three are this app's own vocabulary — it enforces none of them. An
+    /// agent that defines its own presets answers for itself, and its answer can
+    /// only come from a live process: the catalog lives in the agent, not in this
+    /// build. A thread with no live process answers with Pi's list until the agent
+    /// starts, which is what the picker shows before anything has run.
+    fn work_modes_for(
+        &self,
+        agent: &AgentKind,
+        thread_id: &str,
+    ) -> Result<Vec<WorkModeOption>, ServiceError> {
+        if *agent == AgentKind::Pi {
+            return Ok(WorkModeOption::pi_catalog());
+        }
+        match self.live_runtime(thread_id) {
+            Some(handle) => {
+                let modes = handle.work_modes();
+                // A host that composes no permission service answers nothing; the
+                // shipped presets are what such a thread can be given.
+                Ok(if modes.is_empty() {
+                    WorkModeOption::dsh_catalog()
+                } else {
+                    modes
+                })
+            }
+            None => Ok(WorkModeOption::dsh_catalog()),
+        }
     }
 
     fn threads_rename(&self, request: &Request) -> Result<Value, ServiceError> {
@@ -825,7 +1010,9 @@ impl Service {
         self.open_runtime(
             &thread_id,
             std::path::Path::new(&worktree_path),
-            shell.session_file.as_deref(),
+            shell.agent,
+            shell.work_mode.clone(),
+            crate::resume_of(&shell).as_deref(),
         )?;
 
         // The prompt that made the user want a separate checkout is sent last: a
@@ -992,7 +1179,9 @@ impl Service {
         self.open_runtime(
             &thread_id,
             std::path::Path::new(&path),
-            shell.session_file.as_deref(),
+            shell.agent,
+            shell.work_mode.clone(),
+            crate::resume_of(&shell).as_deref(),
         )?;
 
         Ok(json!({
@@ -1120,6 +1309,85 @@ impl Service {
                 let thread_id = thread_of(&request.payload)?;
                 let answer = self.ask_pi(&thread_id, json!({ "type": "get_available_models" }))?;
                 Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
+            }
+            Method::PiJobOutput => {
+                let thread_id = thread_of(&request.payload)?;
+                let job_id = str_field(&request.payload, "jobId")?;
+                // A read: the panel may ask again, and asking again must not start a
+                // process or write a receipt.
+                let output = match self.live_runtime(&thread_id) {
+                    Some(handle) => handle.job_output(&job_id),
+                    None => None,
+                };
+                Ok(json!({ "threadId": thread_id, "jobId": job_id, "output": output }))
+            }
+            Method::PiHarnessCredentials => {
+                /* The host's own settings name the providers and the references
+                 * they read; the host's credential store says which are set.
+                 * Values never come back, so this is a state read, not a secret. */
+                match self.harness_credentials() {
+                    Ok(credentials) => Ok(json!({ "data": { "credentials": credentials } })),
+                    Err(problem) => Ok(json!({
+                        "data": { "credentials": Vec::<Value>::new(), "problem": problem },
+                    })),
+                }
+            }
+            Method::PiAvailableSessions => {
+                /* Host-wide, so it asks the harness host this environment would
+                 * start rather than any one thread: the conversations live in the
+                 * host's own store. A machine with no harness answers with none
+                 * rather than an error, because "no sessions yet" is the truth. */
+                let environment = self.environment();
+                let config = match environment.resolve_agent(AgentKind::Dsh) {
+                    Ok(launch) => nexo_core::dshweb::host::HostConfig {
+                        program: launch.program,
+                        path: launch.path,
+                    },
+                    Err(error) => {
+                        return Ok(json!({
+                            "data": { "sessions": Vec::<Value>::new(), "problem": error.to_string() },
+                        }));
+                    }
+                };
+                match nexo_core::dshweb::list_sessions(&config) {
+                    Ok(sessions) => Ok(json!({ "data": { "sessions": sessions } })),
+                    Err(problem) => Ok(json!({
+                        "data": { "sessions": Vec::<Value>::new(), "problem": problem },
+                    })),
+                }
+            }
+            Method::PiAvailableCommands => {
+                let thread_id = thread_of(&request.payload)?;
+                self.store
+                    .thread(&thread_id)?
+                    .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+                /* Both agents answer for themselves, from their own transport: Pi
+                 * pushes its list once its process is up, a harness host names its
+                 * own. A thread with no process yet has nothing to offer, and
+                 * starting one to list commands is not what a composer asks for. */
+                let commands = match self.live_runtime(&thread_id) {
+                    Some(handle) => handle
+                        .commands()
+                        .into_iter()
+                        .map(|command| {
+                            json!({ "name": command.name, "description": command.description })
+                        })
+                        .collect::<Vec<Value>>(),
+                    None => Vec::new(),
+                };
+                Ok(json!({ "threadId": thread_id, "data": { "commands": commands } }))
+            }
+            Method::PiAvailableWorkModes => {
+                let thread_id = thread_of(&request.payload)?;
+                let shell = self
+                    .store
+                    .thread(&thread_id)?
+                    .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+                let modes = self.work_modes_for(&shell.agent, &thread_id)?;
+                Ok(json!({
+                    "threadId": thread_id,
+                    "data": { "modes": modes, "current": shell.work_mode },
+                }))
             }
             Method::PiAvailableThinkingLevels => {
                 let thread_id = thread_of(&request.payload)?;
@@ -1328,7 +1596,56 @@ enum LocalChange {
     Unarchive,
 }
 
+/* ---------------------------------------------------------------- credentials ---- */
+
+impl Service {
+    /// Where this environment's harness host is, or why there is none.
+    fn harness_host(&self) -> Result<nexo_core::dshweb::host::HostConfig, ServiceError> {
+        let environment = self.environment();
+        let launch = environment
+            .resolve_agent(AgentKind::Dsh)
+            .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
+        Ok(nexo_core::dshweb::host::HostConfig {
+            program: launch.program,
+            path: launch.path,
+        })
+    }
+
+    fn harness_credentials(&self) -> Result<Vec<Value>, String> {
+        let config = self
+            .harness_host()
+            .map_err(|error| error.to_string())?;
+        nexo_core::dshweb::credentials(&config)
+    }
+}
+
 /* ------------------------------------------------------------------ helpers ---- */
+
+/// What a fork is called: the conversation it branched from, and that it is one.
+fn fork_title(source: &str) -> String {
+    let trimmed = source.trim();
+    let kept: String = trimmed.chars().take(28).collect();
+    format!("{kept} (fork)")
+}
+
+/// A credential reference the way a host names one: an upper-case environment-
+/// variable-shaped word. Anything else is a settings bug, not a key.
+fn credential_reference(payload: &Value) -> Result<String, ServiceError> {
+    let reference = str_field(payload, "reference")?;
+    let valid = reference
+        .chars()
+        .all(|character| character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_')
+        && reference
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_uppercase());
+    if !valid {
+        return Err(ServiceError::BadRequest(format!(
+            "{reference} is not a credential reference; a host names them like environment variables"
+        )));
+    }
+    Ok(reference)
+}
 
 fn thread_id_of(payload: &Value) -> Option<String> {
     payload
@@ -1363,6 +1680,26 @@ fn prompt_of(payload: &Value) -> Result<String, ServiceError> {
         ));
     }
     Ok(text)
+}
+
+/// Which agent a request asks a new thread to run.
+///
+/// Absent means Pi: every client written before the field existed was creating Pi
+/// threads, and a client that leaves it out is asking for the same thing. A word
+/// this build does not know is refused rather than defaulted, because starting the
+/// wrong agent would write a transcript nobody can resume.
+fn agent_field(payload: &Value) -> Result<AgentKind, ServiceError> {
+    match payload.get("agent") {
+        None | Some(Value::Null) => Ok(AgentKind::Pi),
+        Some(value) => {
+            let word = value.as_str().ok_or_else(|| {
+                ServiceError::BadRequest("agent has to be a name, or null for pi".to_owned())
+            })?;
+            AgentKind::from_stored(word).ok_or_else(|| {
+                ServiceError::BadRequest(format!("this daemon has no agent called {word}"))
+            })
+        }
+    }
 }
 
 /// The images a prompt carries, and the budget they are held to.

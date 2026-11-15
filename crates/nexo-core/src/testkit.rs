@@ -188,6 +188,12 @@ while IFS= read -r line; do
             # Die without answering.
             exit 7
             ;;
+        commands)
+            # Pi pushes its slash-command list rather than answering for it.
+            printf '{"type":"available_commands_update","commands":[{"name":"compact","description":"Compact history"},{"name":"model","description":""}]}\n'
+            answer "$type" ""
+            continue
+            ;;
         badjson)
             printf 'this is not a record\n'
             answer "$type" ""

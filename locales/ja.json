@@ -87,7 +87,8 @@
     "showAllProjects": "すべてのプロジェクトを表示",
     "delete": "削除",
     "copyPath": "パスをコピー",
-    "copyBranch": "ブランチをコピー"
+    "copyBranch": "ブランチをコピー",
+    "fork": "会話を分岐"
   },
   "header": {
     "threadDetails": "スレッドの詳細",
@@ -281,7 +282,8 @@
     "channel": "チャンネル",
     "development": "開発版",
     "release": "リリース版",
-    "applicationId": "アプリケーション ID"
+    "applicationId": "アプリケーション ID",
+    "harness": "ハーネス"
   },
   "dialogs": {
     "addProject": {

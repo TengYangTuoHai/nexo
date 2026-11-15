@@ -176,6 +176,20 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
   "frame-snapshot-thread": {
     "kind": "snapshot",
     "snapshot": {
+      "jobs": [
+        {
+          "completedAtMs": null,
+          "detail": "compiling 3/10",
+          "id": "bash-7a1c",
+          "kind": "bash",
+          "label": "npm run dev",
+          "output": "vite v6.0.0  ready in 412 ms\n",
+          "startedAtMs": 1700000000000,
+          "status": "running",
+          "threadId": "t-1",
+          "throughSeq": 10
+        }
+      ],
       "queue": {
         "followUp": [
           {
@@ -240,6 +254,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
       "threads": {
         "items": [
           {
+            "agent": "pi",
             "archivedAtMs": null,
             "branch": "main",
             "createdAtMs": 1699999940000,
@@ -277,6 +292,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
             "title": "List the files in this folder",
             "unsettledAtMs": null,
             "updatedAtMs": 1700000001200,
+            "workMode": "fullAccess",
             "worktreePath": null
           }
         ],
@@ -355,12 +371,23 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "throughSeq": 12,
         "totalMessages": 2,
         "truncated": false
+      },
+      "usage": {
+        "cacheReadTokens": 31000,
+        "cacheWriteTokens": 0,
+        "contextSize": 200000,
+        "contextUsed": 12400,
+        "inputTokens": 9100,
+        "outputTokens": 1250,
+        "threadId": "t-1",
+        "throughSeq": 11
       }
     }
   },
   "frame-snapshot-shell": {
     "kind": "snapshot",
     "snapshot": {
+      "jobs": [],
       "queue": null,
       "runtime": null,
       "scope": {
@@ -373,6 +400,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
       "threads": {
         "items": [
           {
+            "agent": "pi",
             "archivedAtMs": null,
             "branch": "main",
             "createdAtMs": 1699999940000,
@@ -410,9 +438,11 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
             "title": "List the files in this folder",
             "unsettledAtMs": null,
             "updatedAtMs": 1700000001200,
+            "workMode": "fullAccess",
             "worktreePath": null
           },
           {
+            "agent": "pi",
             "archivedAtMs": null,
             "branch": "daemon/transport",
             "createdAtMs": 1699999880000,
@@ -441,6 +471,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
             "title": "Add the daemon transport",
             "unsettledAtMs": null,
             "updatedAtMs": 1699999970000,
+            "workMode": "fullAccess",
             "worktreePath": "/Users/dev/.nexo/worktrees/nexo-nsh/daemon-transport-0a1b2c3d4e5f6071"
           }
         ],
@@ -450,7 +481,8 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "truncated": false
       },
       "throughSeq": 12,
-      "transcript": null
+      "transcript": null,
+      "usage": null
     }
   },
   "frame-replay": {
@@ -1010,6 +1042,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "throughSeq": 20
   },
   "thread-shell": {
+    "agent": "pi",
     "archivedAtMs": null,
     "branch": "main",
     "createdAtMs": 1699999940000,
@@ -1047,9 +1080,11 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "title": "List the files in this folder",
     "unsettledAtMs": null,
     "updatedAtMs": 1700000001200,
+    "workMode": "fullAccess",
     "worktreePath": null
   },
   "thread-shell-worktree": {
+    "agent": "pi",
     "archivedAtMs": null,
     "branch": "daemon/transport",
     "createdAtMs": 1699999880000,
@@ -1078,6 +1113,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "title": "Add the daemon transport",
     "unsettledAtMs": null,
     "updatedAtMs": 1699999970000,
+    "workMode": "fullAccess",
     "worktreePath": "/Users/dev/.nexo/worktrees/nexo-nsh/daemon-transport-0a1b2c3d4e5f6071"
   },
   "project": {
@@ -1190,6 +1226,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
   "thread-page": {
     "items": [
       {
+        "agent": "pi",
         "archivedAtMs": null,
         "branch": "main",
         "createdAtMs": 1699999940000,
@@ -1227,9 +1264,11 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "title": "List the files in this folder",
         "unsettledAtMs": null,
         "updatedAtMs": 1700000001200,
+        "workMode": "fullAccess",
         "worktreePath": null
       },
       {
+        "agent": "pi",
         "archivedAtMs": null,
         "branch": "daemon/transport",
         "createdAtMs": 1699999880000,
@@ -1258,6 +1297,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "title": "Add the daemon transport",
         "unsettledAtMs": null,
         "updatedAtMs": 1699999970000,
+        "workMode": "fullAccess",
         "worktreePath": "/Users/dev/.nexo/worktrees/nexo-nsh/daemon-transport-0a1b2c3d4e5f6071"
       }
     ],
@@ -1499,6 +1539,15 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "pi.availableModels",
   "pi.setThinkingLevel",
   "pi.availableThinkingLevels",
+  "pi.availableWorkModes",
+  "pi.availableCommands",
+  "pi.killJob",
+  "pi.availableSessions",
+  "pi.forkSession",
+  "pi.jobOutput",
+  "pi.harnessCredentials",
+  "pi.setHarnessCredential",
+  "pi.clearHarnessCredential",
   "pi.refreshState",
   "pi.getMessages",
   "threads.list",
@@ -1511,6 +1560,7 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "threads.unarchive",
   "threads.delete",
   "threads.pin",
+  "threads.setWorkMode",
   "threads.messages",
   "projects.register",
   "projects.list",

@@ -31,6 +31,34 @@ pub enum Method {
     PiAvailableModels,
     PiSetThinkingLevel,
     PiAvailableThinkingLevels,
+    /// The work modes this thread's agent offers right now, and the one it runs.
+    /// The ids belong to the agent: Pi's are this app's vocabulary, a harness
+    /// host's are its own permission presets.
+    PiAvailableWorkModes,
+    /// The slash commands this thread's agent offers. A command line is run by the
+    /// agent's own runner; this is the list a composer offers before it is typed.
+    PiAvailableCommands,
+    /// Stops one of this thread's background jobs. A job is not a tool call: it
+    /// outlives the call that started it and is addressed by its own id.
+    PiKillJob,
+    /// The conversations a harness host already holds, so a thread can resume one
+    /// instead of starting over. Host-wide, not per thread: the store belongs to
+    /// the host.
+    PiAvailableSessions,
+    /// The credentials this environment's harness host needs, with which are
+    /// configured. Values never travel the other way.
+    /// Branches the thread's conversation into a new thread, leaving this one as it
+    /// is. A fork is a conversation the agent makes, so the new thread starts on the
+    /// branch the agent returned.
+    PiForkSession,
+    /// The retained output of one background job, for a panel that wants more than
+    /// the row's tail.
+    PiJobOutput,
+    PiHarnessCredentials,
+    /// Stores one credential in the host's own store.
+    PiSetHarnessCredential,
+    /// Removes one.
+    PiClearHarnessCredential,
     PiRefreshState,
     PiGetMessages,
     ThreadsList,
@@ -49,6 +77,10 @@ pub enum Method {
     /// names it stays readable; see [`crate::entities::ThreadShell::deleted_at_ms`].
     ThreadsDelete,
     ThreadsPin,
+    /// Sets how much this thread's agent may do without asking a person. The
+    /// daemon enforces it where the agent asks; an agent that cannot ask ignores
+    /// it, which is why the value is the row's and not a window's.
+    ThreadsSetWorkMode,
     ThreadsMessages,
     /// Names the checkout a project is, so the daemon can start a thread's Pi
     /// process there. A thread row says which project it belongs to and which
@@ -81,7 +113,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 44] = [
+pub const METHODS: [Method; 54] = [
     Method::CommandsGet,
     Method::PiSend,
     Method::PiSteer,
@@ -97,6 +129,15 @@ pub const METHODS: [Method; 44] = [
     Method::PiAvailableModels,
     Method::PiSetThinkingLevel,
     Method::PiAvailableThinkingLevels,
+    Method::PiAvailableWorkModes,
+    Method::PiAvailableCommands,
+    Method::PiKillJob,
+    Method::PiAvailableSessions,
+    Method::PiForkSession,
+    Method::PiJobOutput,
+    Method::PiHarnessCredentials,
+    Method::PiSetHarnessCredential,
+    Method::PiClearHarnessCredential,
     Method::PiRefreshState,
     Method::PiGetMessages,
     Method::ThreadsList,
@@ -109,6 +150,7 @@ pub const METHODS: [Method; 44] = [
     Method::ThreadsUnarchive,
     Method::ThreadsDelete,
     Method::ThreadsPin,
+    Method::ThreadsSetWorkMode,
     Method::ThreadsMessages,
     Method::ProjectsRegister,
     Method::ProjectsList,
@@ -147,6 +189,15 @@ impl Method {
             Method::PiAvailableModels => "pi.availableModels",
             Method::PiSetThinkingLevel => "pi.setThinkingLevel",
             Method::PiAvailableThinkingLevels => "pi.availableThinkingLevels",
+            Method::PiAvailableWorkModes => "pi.availableWorkModes",
+            Method::PiAvailableCommands => "pi.availableCommands",
+            Method::PiKillJob => "pi.killJob",
+            Method::PiAvailableSessions => "pi.availableSessions",
+            Method::PiForkSession => "pi.forkSession",
+            Method::PiJobOutput => "pi.jobOutput",
+            Method::PiHarnessCredentials => "pi.harnessCredentials",
+            Method::PiSetHarnessCredential => "pi.setHarnessCredential",
+            Method::PiClearHarnessCredential => "pi.clearHarnessCredential",
             Method::PiRefreshState => "pi.refreshState",
             Method::PiGetMessages => "pi.getMessages",
             Method::ThreadsList => "threads.list",
@@ -159,6 +210,7 @@ impl Method {
             Method::ThreadsUnarchive => "threads.unarchive",
             Method::ThreadsDelete => "threads.delete",
             Method::ThreadsPin => "threads.pin",
+            Method::ThreadsSetWorkMode => "threads.setWorkMode",
             Method::ThreadsMessages => "threads.messages",
             Method::ProjectsRegister => "projects.register",
             Method::ProjectsList => "projects.list",
@@ -189,6 +241,11 @@ impl Method {
                 | Method::ThreadsMessages
                 | Method::PiAvailableModels
                 | Method::PiAvailableThinkingLevels
+                | Method::PiAvailableWorkModes
+                | Method::PiAvailableCommands
+                | Method::PiAvailableSessions
+                | Method::PiHarnessCredentials
+                | Method::PiJobOutput
                 | Method::PiGetMessages
                 | Method::ProjectsList
                 | Method::ProjectsBrowse

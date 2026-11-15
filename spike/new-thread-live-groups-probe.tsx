@@ -12,7 +12,9 @@ function Probe() {
   return <View><NewThreadDialog
     environments={() => [{ id: "local", label: "This Mac", ready: true }]}
     groups={() => groupProjects(projects, () => identified() ? "example.com/team/shared" : null)}
-    currentProjectId={() => "a"} busy={() => false} error={() => ""}
+    currentProjectId={() => "a"} currentAgent={() => "pi"}
+    sessions={() => []} sessionsProblem={() => null} onAgent={() => {}}
+    busy={() => false} error={() => ""}
     onChoose={() => {}} onClose={() => {}}
   /></View>;
 }

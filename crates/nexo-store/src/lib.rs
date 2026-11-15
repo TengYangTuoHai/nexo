@@ -42,7 +42,7 @@ pub use write::{Append, Appended, Claim, Source};
 
 use nexo_proto::PROTOCOL_VERSION;
 use nexo_proto::entities::{
-    Message, Project, Queue, Runtime, StoreId, StoreInfo, ThreadShell, WorktreeSetup,
+    Message, Project, Queue, Runtime, StoreId, StoreInfo, ThreadShell, Usage, WorktreeSetup,
 };
 use nexo_proto::events::ThreadEvent;
 use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
@@ -253,6 +253,12 @@ impl Store {
     }
 
     /// The worktree setup a thread has in flight, or the last one it finished.
+    pub fn usage(&self, thread_id: &str) -> Result<Option<Usage>, StoreError> {
+        let thread_id = thread_id.to_owned();
+        self.worker
+            .call(move |conn| read::read_usage(conn, &thread_id))
+    }
+
     pub fn setup(&self, thread_id: &str) -> Result<Option<WorktreeSetup>, StoreError> {
         let thread_id = thread_id.to_owned();
         self.worker
