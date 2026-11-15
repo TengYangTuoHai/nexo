@@ -95,6 +95,44 @@ fn a_turn_streams_and_settles() {
     panic!("the turn never settled");
 }
 
+/// A prompt's images reach the host as images.
+///
+/// The host reads a prompt's raster parts itself — the base64, the declared type —
+/// and refuses what it cannot take, so an accepted prompt with an image is proof
+/// the image arrived rather than being dropped on the way. What the turn then
+/// does with it is the model's business.
+#[test]
+#[ignore = "needs an installed DeepSeek Harness with a working profile"]
+fn a_prompt_carries_its_images() {
+    let (session, _records) = open();
+    // One green pixel: the smallest thing the host will admit.
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    let answer = ask(
+        &session,
+        json!({
+            "type": "prompt",
+            "message": "What colour is this pixel? One word.",
+            "images": [{ "type": "image", "data": PNG, "mimeType": "image/png" }],
+        }),
+    );
+    assert_eq!(answer["success"], json!(true), "{answer}");
+
+    // And the type is carried, not assumed: a part the host has no use for is
+    // refused here rather than at the model.
+    let refused = session.request(
+        json!({
+            "type": "prompt",
+            "message": "And this one?",
+            "images": [{ "type": "image", "data": PNG, "mimeType": "image/tiff" }],
+        }),
+        Duration::from_secs(30),
+    );
+    assert!(
+        refused.is_err(),
+        "a type the host does not take is refused: {refused:?}"
+    );
+}
+
 #[test]
 #[ignore = "needs an installed DeepSeek Harness with a working profile"]
 fn a_work_mode_switch_is_the_hosts_own_preset() {

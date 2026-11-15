@@ -306,9 +306,9 @@ impl DshSession {
     fn command(&self, record: &Value) -> Result<Value, String> {
         let command = record.get("type").and_then(Value::as_str).unwrap_or("");
         let answer = match command {
-            "prompt" => self.prompt(prompt_text(record), "queue"),
-            "steer" => self.prompt(prompt_text(record), "steer"),
-            "follow_up" => self.prompt(prompt_text(record), "queue"),
+            "prompt" => self.prompt(prompt_text(record), prompt_images(record), "queue"),
+            "steer" => self.prompt(prompt_text(record), prompt_images(record), "steer"),
+            "follow_up" => self.prompt(prompt_text(record), prompt_images(record), "queue"),
             "abort" => self.abort(),
             "get_state" => Ok(self.state_value_answer()),
             "set_model" => self.set_model(
@@ -407,15 +407,20 @@ impl DshSession {
     /// message: it runs through `commands/execute` and answers "handled", which is
     /// how the fold learns no turn is coming. What the command said becomes a row,
     /// because a command whose output nobody sees is a command nobody can use.
-    fn prompt(&self, text: &str, mode: &str) -> Result<Value, String> {
-        if text.trim().is_empty() {
+    fn prompt(&self, text: &str, images: &[Value], mode: &str) -> Result<Value, String> {
+        if text.trim().is_empty() && images.is_empty() {
             return Ok(json!({ "success": false, "error": "there is nothing to send" }));
         }
-        let command = self
-            .state
-            .lock()
-            .expect("session state")
-            .command_in(text);
+        // A line that names a command is a command, not a message; images ride on
+        // messages, so a line carrying them is never read as one.
+        let command = if images.is_empty() {
+            self.state
+                .lock()
+                .expect("session state")
+                .command_in(text)
+        } else {
+            None
+        };
         if let Some(command) = command {
             return self.run_command(&command, text);
         }
@@ -428,7 +433,7 @@ impl DshSession {
                     "requestId": request_id,
                     "sessionId": session_id,
                     "mode": mode,
-                    "content": [{ "type": "text", "text": text }],
+                    "content": prompt_content(text, images),
                 },
             }),
         )?;
@@ -944,6 +949,36 @@ pub fn list_sessions(config: &HostConfig) -> Result<Vec<Value>, String> {
 
 fn prompt_text(record: &Value) -> &str {
     record.get("message").and_then(Value::as_str).unwrap_or("")
+}
+
+/// The images a prompt carries, in the daemon's own `{ data, mimeType }` shape.
+///
+/// Forwarded rather than dropped: the host accepts raster parts in a prompt and
+/// says so itself when one is not an image it takes, which is better than a
+/// prompt that quietly arrived without what the person attached to it.
+fn prompt_images(record: &Value) -> &[Value] {
+    record
+        .get("images")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// One prompt's content, in the host's own part vocabulary: the words, if there
+/// are any, then the images.
+fn prompt_content(text: &str, images: &[Value]) -> Vec<Value> {
+    let mut content = Vec::with_capacity(images.len() + 1);
+    if !text.trim().is_empty() {
+        content.push(json!({ "type": "text", "text": text }));
+    }
+    for image in images {
+        content.push(json!({
+            "type": "image",
+            "mediaType": image.get("mimeType").and_then(Value::as_str).unwrap_or_default(),
+            "data": image.get("data").and_then(Value::as_str).unwrap_or_default(),
+        }));
+    }
+    content
 }
 
 /// The bounded queue and sequence a session's records travel on, shaped like the

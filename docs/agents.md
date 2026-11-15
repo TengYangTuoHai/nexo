@@ -105,6 +105,13 @@ are the host's, they are what an edit or a removal names.
 - A prompt's transcript row is the host's own echo, written when the prompt is
   delivered into a turn — at once for a turn start, later for a queued one.
 
+A prompt's images ride the same call. The daemon names them `{ data, mimeType }`
+and the host's parts say `mediaType`, so the transport rewrites the part rather
+than dropping it: the host reads the raster and its declared type itself, and
+refuses what it cannot take at the prompt, which is a better answer than a turn
+that quietly ran without what was attached to it. A line that starts with `/` is
+only read as a command when it carries no images — a command has no use for them.
+
 ## Continuing a stored conversation
 
 A harness thread can start on a conversation the host already holds. `session/list`
