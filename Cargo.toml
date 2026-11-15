@@ -9,6 +9,9 @@ members = ["crates/nexo-core", "crates/nexo-proto", "crates/nexo-store",
            "crates/nexo-service",
            "crates/nexo-daemon"]
 
+[build-dependencies]
+toml = "0.8"
+
 [dependencies]
 nsh-core = "0.5.0"
 

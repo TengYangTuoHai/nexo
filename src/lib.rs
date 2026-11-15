@@ -157,7 +157,7 @@ impl RemoteEnvironments {
     pub async fn ensure(this: Instance<Self>, target: String) -> String {
         let _ = this;
         let report = blocking(move || {
-            nexo_core::remote::ensure(&target)
+            nexo_core::remote::ensure(&target, env!("NEXO_DAEMON_RELEASE_VERSION"))
                 .map(|endpoint| (endpoint.to_string(), nexo_core::remote::working_directory(&target)))
         })
         .await;
@@ -176,7 +176,7 @@ impl RemoteEnvironments {
     /// remote token stays here; the script side receives only the ticket.
     pub async fn ticket(this: Instance<Self>, target: String) -> String {
         let _ = this;
-        let report = blocking(move || nexo_core::remote::ticket(&target)).await;
+        let report = blocking(move || nexo_core::remote::ticket(&target, env!("NEXO_DAEMON_RELEASE_VERSION"))).await;
         match report {
             Ok(Ok(answer)) => json_of(answer),
             Ok(Err(message)) => json_of(remote_error(&message)),

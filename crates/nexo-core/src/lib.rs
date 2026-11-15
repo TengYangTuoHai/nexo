@@ -45,6 +45,8 @@ pub mod http;
 pub mod pi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod remote;
+#[cfg(not(target_arch = "wasm32"))]
+mod remote_release;
 pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod testkit;
