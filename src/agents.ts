@@ -7,33 +7,31 @@
  */
 
 import type { ImageAsset } from "nsh";
+import { t } from "nsh/i18n";
 import dshMark from "../assets/icons/dsh-sparkle.svg";
 import piMark from "../assets/pi-mark.svg";
 import type { AgentKind } from "./protocol";
 
 export type AgentChoice = {
   id: AgentKind;
-  title: string;
-  subtitle: string;
   /** The agent's own mark, for a row that names it. */
   icon: ImageAsset;
 };
 
 /** The agents this build can run, in the order the picker offers them. */
 export const AGENT_CHOICES: AgentChoice[] = [
-  {
-    id: "pi",
-    title: "Pi",
-    subtitle: "Pi's own RPC session",
-    icon: piMark,
-  },
-  {
-    id: "dsh",
-    title: "DeepSeek Harness",
-    subtitle: "Its own resident web host",
-    icon: dshMark,
-  },
+  { id: "pi", icon: piMark },
+  { id: "dsh", icon: dshMark },
 ];
+
+/** What an agent is called and what choosing it means, read where they are shown
+ * so a language picked in settings reaches the picker. */
+export function agentWords(agent: AgentKind): { title: string; subtitle: string } {
+  return {
+    title: t(`agents.${agent}Name`),
+    subtitle: t(`agents.${agent}Subtitle`),
+  };
+}
 
 /** The mark to draw for a thread of this agent, and the tint a monochrome one
  * needs. Pi's mark carries its own colours; the harness's is a stroke drawing. */

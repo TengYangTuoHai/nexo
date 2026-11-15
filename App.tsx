@@ -1215,20 +1215,20 @@ function ThreadDetailsCard() {
     const size = report?.contextSize ?? null;
     if (used !== null && size !== null) return `${formatTokens(used)} / ${formatTokens(size)}`;
     if (used !== null) return formatTokens(used);
-    if (size !== null) return `of ${formatTokens(size)}`;
-    return "not reported";
+    if (size !== null) return t("usage.of", { size: formatTokens(size) });
+    return t("usage.notReported");
   };
   const tokenLabel = () => {
     const report = usage();
-    if (report === null) return "not reported";
+    if (report === null) return t("usage.notReported");
     const parts: string[] = [];
     if (report.inputTokens !== null && report.inputTokens !== undefined)
-      parts.push(`${formatTokens(report.inputTokens)} in`);
+      parts.push(t("usage.input", { tokens: formatTokens(report.inputTokens) }));
     if (report.outputTokens !== null && report.outputTokens !== undefined)
-      parts.push(`${formatTokens(report.outputTokens)} out`);
+      parts.push(t("usage.output", { tokens: formatTokens(report.outputTokens) }));
     if (report.cacheReadTokens !== null && report.cacheReadTokens !== undefined && report.cacheReadTokens > 0)
-      parts.push(`${formatTokens(report.cacheReadTokens)} cached`);
-    return parts.length === 0 ? "not reported" : parts.join(" · ");
+      parts.push(t("usage.cached", { tokens: formatTokens(report.cacheReadTokens) }));
+    return parts.length === 0 ? t("usage.notReported") : parts.join(" · ");
   };
   const checkout = () => {
     const s = shell();
@@ -1310,8 +1310,8 @@ function ThreadDetailsCard() {
              * thread's agent reported, and nothing when it reports none. */}
             <If when={usage() !== null}>
               <DetailsGroup separated={true}>
-                <DetailsRow testID="details-context" icon={chartIcon} label="Context" trailing={contextLabel()} />
-                <DetailsRow testID="details-tokens" icon={activityIcon} label="Tokens" trailing={tokenLabel()} />
+                <DetailsRow testID="details-context" icon={chartIcon} label={t("usage.context")} trailing={contextLabel()} />
+                <DetailsRow testID="details-tokens" icon={activityIcon} label={t("usage.tokens")} trailing={tokenLabel()} />
               </DetailsGroup>
             </If>
           </If>

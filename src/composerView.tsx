@@ -251,6 +251,8 @@ import stopIcon from "../assets/icons/stop.svg";
 import xIcon from "../assets/icons/x.svg";
 
 import {
+  setModelControl,
+  setPermissionControl,
   EDITOR_LINE_HEIGHT,
   MAX_EDITOR_HEIGHT,
   MIN_EDITOR_HEIGHT,
@@ -298,8 +300,6 @@ import {
   toggleJobLog,
   usePreviousWorktree,
   workspaceMenuOpen,
-  setModelControl,
-  setPermissionControl,
 } from "./appModel";
 import { MenuRow, PiMark, WorkingSpinner } from "./ui";
 
@@ -452,12 +452,12 @@ export function Composer() {
                   <If when={job().status === "running" || job().status === "stopping"}>
                     <View
                       testID={`background-job-kill-${job().id}`}
-                      accessibilityLabel={`Stop ${job().label}`}
+                      accessibilityLabel={t("jobs.stopLabel", { label: job().label })}
                       onPress={() => killBackgroundJob(job().id)}
                       hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.08) }}
                       style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}
                     >
-                      <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>Stop</Text>
+                      <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>{t("jobs.stop")}</Text>
                     </View>
                   </If>
                 </View>
@@ -479,9 +479,9 @@ export function Composer() {
                           fontFamily: "monospace",
                         }}
                       >
-                        {(jobLogs()[job().id] ?? (jobLogBusy() ? "Reading…" : "")).trim() ||
+                        {(jobLogs()[job().id] ?? (jobLogBusy() ? t("jobs.reading") : "")).trim() ||
                           (job().output ?? "").trim() ||
-                          "This job has printed nothing yet."}
+                          t("jobs.nothing")}
                       </Text>
                     </Scroll>
                   </View>

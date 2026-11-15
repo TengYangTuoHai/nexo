@@ -512,11 +512,11 @@ export function SettingsDialog(props: SettingsDialogProps) {
             </If>
 
             <If when={section() === "harness"}>
-              <SettingsSection testID="settings-harness" title="DeepSeek Harness access">
+              <SettingsSection testID="settings-harness" title={t("settings.dsh.title")}>
                 <SettingsRow
                   first
-                  title="Keys"
-                  description="The harness reads these from its own store. What is typed here goes to the host; this window never reads a value back."
+                  title={t("settings.dsh.keys")}
+                  description={t("settings.dsh.keysDescription")}
                 >
                   <View style={{ gap: 10, paddingTop: 2 }}>
                     <If when={props.credentialsProblem() !== null}>
@@ -526,7 +526,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                     </If>
                     <If when={props.credentials().length === 0 && props.credentialsProblem() === null}>
                       <Text style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17 }}>
-                        {props.credentialsBusy() ? "Asking the harness…" : "This harness names no keys."}
+                        {props.credentialsBusy() ? t("settings.dsh.asking") : t("settings.dsh.noKeys")}
                       </Text>
                     </If>
                     <Each of={props.credentials()} key={(row) => row.reference}>
@@ -545,12 +545,12 @@ export function SettingsDialog(props: SettingsDialogProps) {
                                 {row.reference}
                               </Text>
                               <Text style={{ color: palette.mutedForeground, fontSize: 11, flex: 1, minWidth: 0 }}>
-                                {`${row.provider} · ${row.configured ? (row.source === null ? "set" : `set (${row.source})`) : "not set"}`}
+                                {`${row.provider} · ${row.configured ? (row.source === null ? t("settings.dsh.set") : t("settings.dsh.setFrom", { source: row.source })) : t("settings.dsh.notSet")}`}
                               </Text>
                               <If when={row.configured && row.writable}>
                                 <SettingsButton
                                   testID={`settings-harness-clear-${row.reference}`}
-                                  label="Clear"
+                                  label={t("settings.dsh.clear")}
                                   enabled={!busy()}
                                   onPress={() => props.onClearCredential(row.reference)}
                                 />
@@ -572,14 +572,14 @@ export function SettingsDialog(props: SettingsDialogProps) {
                               <Input
                                 testID={`settings-harness-input-${row.reference}`}
                                 value={props.credentialDraft(row.reference)}
-                                placeholder={row.configured ? "Replace the stored key" : "Paste the key"}
+                                placeholder={row.configured ? t("settings.dsh.replace") : t("settings.dsh.paste")}
                                 disabled={!row.writable || busy()}
                                 style={{ flex: 1, minWidth: 0, color: palette.foreground, fontSize: 13 }}
                                 onChange={(event) => props.onCredentialDraft(row.reference, event.value)}
                               />
                               <SettingsButton
                                 testID={`settings-harness-save-${row.reference}`}
-                                label="Save"
+                                label={t("settings.dsh.save")}
                                 primary
                                 enabled={canSave()}
                                 onPress={() => props.onSaveCredential(row.reference)}

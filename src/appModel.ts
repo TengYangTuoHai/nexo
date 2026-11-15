@@ -2150,7 +2150,7 @@ export async function sendTo(
   const answer = await daemon.send(threadId, prompt, images);
   /* `threads.rename` also names Pi's session, so the session and the row are called
    * the same thing — but a name is not something the turn waits on. */
-  if (projectedShell(threadId)?.title === "New thread") {
+  if (projectedShell(threadId)?.title === t("sidebar.newThread")) {
     void daemon.renameThread(threadId, shorten(prompt)).catch((error: unknown) =>
       reportFailure("threads.rename", error),
     );

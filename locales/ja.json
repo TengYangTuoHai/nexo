@@ -10,6 +10,7 @@
     "add": "追加",
     "added": "追加済み",
     "adding": "追加中…",
+    "creatingThread": "スレッドを作成中…",
     "remove": "削除",
     "copyDetails": "詳細をコピー",
     "unknown": "不明",
@@ -107,11 +108,41 @@
     "noBranch": "ブランチなし",
     "noSession": "セッションはまだありません"
   },
+  "usage": {
+    "context": "コンテキスト",
+    "tokens": "トークン",
+    "notReported": "未報告",
+    "of": "全 %{size}",
+    "input": "入力 %{tokens}",
+    "output": "出力 %{tokens}",
+    "cached": "キャッシュ %{tokens}"
+  },
   "model": {
     "choose": "モデルを選択",
     "search": "モデルを検索…",
     "current": "現在のモデル",
     "thinking": "思考"
+  },
+  "agents": {
+    "step": "エージェント · %{environment}",
+    "title": "新しいスレッドのエージェント",
+    "placeholder": "どのエージェントで動かす…",
+    "search": "スレッドを動かすエージェントを検索",
+    "empty": "選べるエージェントがありません。",
+    "lastUsed": "前回使用 ·",
+    "piName": "Pi",
+    "piSubtitle": "Pi 自身の RPC セッション",
+    "dshName": "DeepSeek Harness",
+    "dshSubtitle": "自身の常駐ウェブホスト"
+  },
+  "sessions": {
+    "group": "会話",
+    "placeholder": "新規または続きから…",
+    "title": "新しいスレッドの保存済み会話",
+    "search": "保存済みの会話を検索",
+    "empty": "保存済みの会話はまだありません。",
+    "fresh": "新規に始める",
+    "freshSubtitle": "このプロジェクトでの新しい会話"
   },
   "permissions": {
     "title": "権限",
@@ -183,6 +214,12 @@
       "input": "入力待ち"
     }
   },
+  "jobs": {
+    "stop": "停止",
+    "stopLabel": "%{label} を停止",
+    "reading": "読み込み中…",
+    "nothing": "このジョブはまだ何も出力していません。"
+  },
   "composer": {
     "askAnything": "何でも入力。@ ファイル、$ スキル、/ コマンド",
     "attachImages": "画像を添付",
@@ -225,6 +262,7 @@
     "general": "一般",
     "appearance": "外観",
     "environments": "環境",
+    "harness": "ハーネス",
     "about": "このアプリについて",
     "close": "設定を閉じる",
     "language": {
@@ -262,6 +300,20 @@
       "copyDetailsDescription": "ローカル環境の起動詳細を問題の報告にコピーします。",
       "programPlaceholder": "/path/to/pi"
     },
+    "dsh": {
+      "title": "DeepSeek Harness へのアクセス",
+      "keys": "キー",
+      "keysDescription": "Harness はこれらを自身のストアから読みます。ここで入力した内容はホストへ送られ、このウィンドウが値を読み返すことはありません。",
+      "asking": "Harness に問い合わせ中…",
+      "noKeys": "この Harness はキーを宣言していません。",
+      "set": "設定済み",
+      "setFrom": "設定済み（%{source}）",
+      "notSet": "未設定",
+      "clear": "消去",
+      "replace": "保存済みのキーを置き換える",
+      "paste": "キーを貼り付け",
+      "save": "保存"
+    },
     "env": {
       "thisComputerDescription": "このコンピュータ上のプロジェクトとスレッド。",
       "liveDescription": "SSH 転送が開いています。このデーモンは独自のストア、プロジェクト、Pi を持ちます。",
@@ -282,8 +334,7 @@
     "channel": "チャンネル",
     "development": "開発版",
     "release": "リリース版",
-    "applicationId": "アプリケーション ID",
-    "harness": "ハーネス"
+    "applicationId": "アプリケーション ID"
   },
   "dialogs": {
     "addProject": {

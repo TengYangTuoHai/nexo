@@ -10,7 +10,7 @@ import monitorIcon from "../assets/icons/monitor.svg";
 import serverIcon from "../assets/icons/server.svg";
 import squarePenIcon from "../assets/icons/square-pen.svg";
 import { t } from "nsh/i18n";
-import { AGENT_CHOICES } from "./agents";
+import { AGENT_CHOICES, agentWords } from "./agents";
 import type { AgentChoice } from "./agents";
 import { LOCAL_ENVIRONMENT } from "./environments";
 import type { ProjectGroup } from "./projectGrouping";
@@ -152,8 +152,8 @@ function NewThreadSessions(props: {
     {
       id: "fresh",
       icon: squarePenIcon,
-      title: "Start fresh",
-      subtitle: "A new conversation in this project",
+      title: t("sessions.fresh"),
+      subtitle: t("sessions.freshSubtitle"),
     },
     ...props.sessions().map((session) => ({
       id: session.sessionId,
@@ -167,16 +167,16 @@ function NewThreadSessions(props: {
   return <PaletteDialog
     testID="sidebar-new-thread-dialog"
     backdropTestID="sidebar-new-thread-backdrop"
-    group="Conversation"
-    placeholder="Start fresh or continue one…"
-    accessibilityLabel="Stored conversations for a new thread"
-    searchAccessibilityLabel="Search stored conversations"
+    group={t("sessions.group")}
+    placeholder={t("sessions.placeholder")}
+    accessibilityLabel={t("sessions.title")}
+    searchAccessibilityLabel={t("sessions.search")}
     prefixIcon={squarePenIcon}
     rows={rows}
     rowTestIDPrefix="sidebar-new-thread-session-"
-    emptyLabel="No stored conversations yet."
+    emptyLabel={t("sessions.empty")}
     busy={props.busy}
-    busyLabel="Creating thread…"
+    busyLabel={t("common.creatingThread")}
     error={() => props.error() || props.problem() || ""}
     highlight="fresh"
     onSelect={(id) => props.onChoose(id === "fresh" ? undefined : id)}
@@ -199,24 +199,24 @@ function NewThreadAgents(props: {
     AGENT_CHOICES.map((choice) => ({
       id: choice.id,
       icon: choice.icon,
-      title: choice.title,
-      subtitle: choice.subtitle,
-      ...(choice.id === props.currentAgent() ? { subtitlePrefix: "Last used ·" } : {}),
+      title: agentWords(choice.id).title,
+      subtitle: agentWords(choice.id).subtitle,
+      ...(choice.id === props.currentAgent() ? { subtitlePrefix: t("agents.lastUsed") } : {}),
     })),
   );
   return <PaletteDialog
     testID="sidebar-new-thread-dialog"
     backdropTestID="sidebar-new-thread-backdrop"
-    group={`Agent · ${props.environment().label}`}
-    placeholder="Run this thread with…"
-    accessibilityLabel="Agents for a new thread"
-    searchAccessibilityLabel="Search agents to run a thread with"
+    group={t("agents.step", { environment: props.environment().label })}
+    placeholder={t("agents.placeholder")}
+    accessibilityLabel={t("agents.title")}
+    searchAccessibilityLabel={t("agents.search")}
     prefixIcon={squarePenIcon}
     rows={rows}
     rowTestIDPrefix="sidebar-new-thread-agent-"
-    emptyLabel="No agents to choose from."
+    emptyLabel={t("agents.empty")}
     busy={props.busy}
-    busyLabel="Creating thread…"
+    busyLabel={t("common.creatingThread")}
     error={props.error}
     highlight={rows().find((row) => row.id === props.currentAgent())?.id ?? rows()[0]?.id ?? null}
     onSelect={(id) => {

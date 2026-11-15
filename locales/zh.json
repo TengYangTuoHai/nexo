@@ -10,6 +10,7 @@
     "add": "添加",
     "added": "已添加",
     "adding": "正在添加…",
+    "creatingThread": "正在创建线程…",
     "remove": "移除",
     "copyDetails": "复制详情",
     "unknown": "未知",
@@ -107,11 +108,41 @@
     "noBranch": "无分支",
     "noSession": "尚无会话"
   },
+  "usage": {
+    "context": "上下文",
+    "tokens": "Token",
+    "notReported": "未报告",
+    "of": "共 %{size}",
+    "input": "输入 %{tokens}",
+    "output": "输出 %{tokens}",
+    "cached": "缓存 %{tokens}"
+  },
   "model": {
     "choose": "选择模型",
     "search": "搜索模型…",
     "current": "当前模型",
     "thinking": "思考"
+  },
+  "agents": {
+    "step": "智能体 · %{environment}",
+    "title": "新线程使用的智能体",
+    "placeholder": "用哪个智能体运行…",
+    "search": "搜索可以运行线程的智能体",
+    "empty": "没有可选的智能体。",
+    "lastUsed": "上次使用 ·",
+    "piName": "Pi",
+    "piSubtitle": "Pi 自带的 RPC 会话",
+    "dshName": "DeepSeek Harness",
+    "dshSubtitle": "它自己的常驻 Web 主机"
+  },
+  "sessions": {
+    "group": "对话",
+    "placeholder": "新建或继续对话…",
+    "title": "新线程可用的已存对话",
+    "search": "搜索已存对话",
+    "empty": "还没有已存对话。",
+    "fresh": "新建对话",
+    "freshSubtitle": "在这个项目里新建一个对话"
   },
   "permissions": {
     "title": "权限",
@@ -183,6 +214,12 @@
       "input": "待输入"
     }
   },
+  "jobs": {
+    "stop": "停止",
+    "stopLabel": "停止 %{label}",
+    "reading": "读取中…",
+    "nothing": "这个任务还没有输出。"
+  },
   "composer": {
     "askAnything": "随便问。@ 文件、$ 技能、/ 命令",
     "attachImages": "附加图片",
@@ -225,6 +262,7 @@
     "general": "通用",
     "appearance": "外观",
     "environments": "环境",
+    "harness": "Harness",
     "about": "关于",
     "close": "关闭设置",
     "language": {
@@ -262,6 +300,20 @@
       "copyDetailsDescription": "把本机的启动详情复制到问题报告中。",
       "programPlaceholder": "/path/to/pi"
     },
+    "dsh": {
+      "title": "DeepSeek Harness 访问",
+      "keys": "密钥",
+      "keysDescription": "Harness 从自己的存储里读取这些密钥。在这里输入的内容会送到宿主，这个窗口从不回读任何值。",
+      "asking": "正在询问 Harness…",
+      "noKeys": "这个 Harness 没有声明任何密钥。",
+      "set": "已设置",
+      "setFrom": "已设置（%{source}）",
+      "notSet": "未设置",
+      "clear": "清除",
+      "replace": "替换已存的密钥",
+      "paste": "粘贴密钥",
+      "save": "保存"
+    },
     "env": {
       "thisComputerDescription": "这台电脑上的项目和线程。",
       "liveDescription": "SSH 转发已打开；该守护进程有自己的存储、项目和 Pi。",
@@ -282,8 +334,7 @@
     "channel": "渠道",
     "development": "开发版",
     "release": "正式版",
-    "applicationId": "应用 ID",
-    "harness": "Harness"
+    "applicationId": "应用 ID"
   },
   "dialogs": {
     "addProject": {
