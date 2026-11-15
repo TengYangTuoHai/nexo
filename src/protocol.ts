@@ -96,6 +96,28 @@ export type PromptIntent = "turnStart"
   | "steer"
   | "promotedQueuedToSteer";
 
+export type AgentKind = "pi"
+  | "dsh";
+
+/** What a thread may do without asking, as its agent's catalog names it. */
+export type WorkMode = string;
+
+
+export type WorkModeOption = {
+  /**
+   * The id `threads.setWorkMode` takes.
+   */
+  id: string,
+  /**
+   * The label a person reads.
+   */
+  name: string,
+  /**
+   * One sentence on what it means, when the agent says.
+   */
+  description: string | null,
+};
+
 export type Run = {
   id: string,
   threadId: string,
@@ -108,6 +130,62 @@ export type Run = {
    * the agent finished, and the daemon could not tell which.
    */
   outcomeUnknown: boolean,
+};
+
+export type Job = {
+  id: string,
+  threadId: string,
+  /**
+   * The producer's one-line label: what the job is.
+   */
+  label: string,
+  /**
+   * The producer's kind (`bash`, …), as an open string: a host may register
+   * kinds this build has never seen.
+   */
+  kind: string,
+  status: JobStatus,
+  /**
+   * The producer's live progress line while it runs, its terminal reason after.
+   */
+  detail: string | null,
+  /**
+   * The tail of what the job printed: the last few hundred characters, so a
+   * person can see what it is doing without the whole log crossing the wire.
+   */
+  output: string | null,
+  startedAtMs: number,
+  completedAtMs: number | null,
+  throughSeq: Seq,
+};
+
+export type JobStatus = "running"
+  | "stopping"
+  | "completed"
+  | "killed"
+  | "failed";
+
+export type Usage = {
+  threadId: string,
+  /**
+   * What the next request's prompt would cost, when the agent reported it.
+   */
+  contextUsed: number | null,
+  /**
+   * The route's window, when the agent advertised one.
+   */
+  contextSize: number | null,
+  /**
+   * Uncached input tokens, cumulative for the session.
+   */
+  inputTokens: number | null,
+  outputTokens: number | null,
+  cacheReadTokens: number | null,
+  cacheWriteTokens: number | null,
+  /**
+   * The highest event sequence this row reflects.
+   */
+  throughSeq: Seq,
 };
 
 export type LatestMessage = {

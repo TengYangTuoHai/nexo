@@ -87,6 +87,15 @@ export const METHODS: readonly Method[] = [
   "pi.availableModels",
   "pi.setThinkingLevel",
   "pi.availableThinkingLevels",
+  "pi.availableWorkModes",
+  "pi.availableCommands",
+  "pi.killJob",
+  "pi.availableSessions",
+  "pi.forkSession",
+  "pi.jobOutput",
+  "pi.harnessCredentials",
+  "pi.setHarnessCredential",
+  "pi.clearHarnessCredential",
   "pi.refreshState",
   "pi.getMessages",
   "threads.list",
@@ -99,6 +108,7 @@ export const METHODS: readonly Method[] = [
   "threads.unarchive",
   "threads.delete",
   "threads.pin",
+  "threads.setWorkMode",
   "threads.messages",
   "projects.register",
   "projects.list",
@@ -115,7 +125,7 @@ export const METHODS: readonly Method[] = [
   "environment.info",
   "environment.ping",
   "environment.piProgram",
-  "environment.setPiProgram",
+  "environment.setPiProgram"
 ];
 
 /** The largest integer JavaScript represents exactly; a sequence past it is a

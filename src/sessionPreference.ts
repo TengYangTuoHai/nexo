@@ -83,7 +83,7 @@ export async function readStoredPreference(): Promise<void> {
     } else {
       /* A model stored alone by an earlier build is still the user's choice. */
       const legacy = await Storage.getItem(LEGACY_MODEL_STORAGE_KEY);
-      if (legacy !== null) next = { model: modelFrom(JSON.parse(legacy)), thinkingLevel: null };
+      if (legacy !== null) next = { agent: "pi", model: modelFrom(JSON.parse(legacy)), thinkingLevel: null };
     }
   } catch {
     /* Stored text that is not JSON reads as no preference. */

@@ -20,8 +20,10 @@ import type { ThreadShell } from "./src/threads";
 function shell(overrides: Partial<ThreadShell> = {}): ThreadShell {
   return {
     environmentId: "local",
-  id: "t-1",
+    id: "t-1",
     title: "A thread",
+    agent: "pi",
+    workMode: "fullAccess",
     project: "nexo",
     branch: null,
     worktreePath: null,

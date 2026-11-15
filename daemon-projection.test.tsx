@@ -273,6 +273,8 @@ function shellSnapshot(items: ThreadShell[], throughSeq = ++nextSequence): Snaps
     transcript: null,
     queue: null,
     runtime: null,
+    usage: null,
+    jobs: [],
     setup: null,
   };
 }
@@ -288,6 +290,8 @@ function threadSnapshot(shell: ThreadShell, transcript: TranscriptPage, throughS
     transcript,
     queue: null,
     runtime: null,
+    usage: null,
+    jobs: [],
     setup: null,
   };
 }
@@ -556,8 +560,6 @@ describe("what a thread has spent", () => {
     applySnapshot(
       threadSnapshot(threadRow(), transcriptPage("t-1", [])),
       "local",
-      0,
-      undefined,
     );
     /* A thread whose agent has reported nothing has no usage at all, which is not
      * the same claim as having spent none. */
@@ -585,6 +587,7 @@ describe("what a thread has spent", () => {
           },
         },
       },
+      true,
       "local",
     );
     expect(projectedUsage("t-1")).toMatchObject({
