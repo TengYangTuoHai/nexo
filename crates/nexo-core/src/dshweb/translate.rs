@@ -10,16 +10,11 @@
 //! lets the tests drive them without a host.
 
 use super::host::{self, Sink};
+use crate::dialogs::{ALLOW_LABEL, DENY_LABEL};
 use nexo_proto::entities::WorkModeOption;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-
-/// The label the dialog offers for "let it run", and the one the daemon matches
-/// an answer back through.
-pub const ALLOW_LABEL: &str = "Allow once";
-/// The label for refusing.
-pub const DENY_LABEL: &str = "Deny";
 
 /// The host's two usage projections, folded into the one row the transcript keeps.
 ///

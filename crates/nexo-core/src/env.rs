@@ -219,8 +219,9 @@ impl Environment {
     ///
     /// Pi follows the user's setting, then an inherited `PI_BINARY`, then `pi` on
     /// the PATH. DeepSeek Harness has no setting yet, so it follows `DSH_BINARY`
-    /// and then `dsh`; both are resolved against the same PATH the child gets, and
-    /// both check the interpreter their shebang names — `dsh` is an npm shim too.
+    /// and then `dsh`; Codex follows `CODEX_BINARY` and then `codex`. All are
+    /// resolved against the same PATH the child gets, and each checks the
+    /// interpreter its shebang names — `dsh` and `codex` are npm shims too.
     pub fn resolve_agent(
         &self,
         agent: nexo_proto::entities::AgentKind,
@@ -228,6 +229,7 @@ impl Environment {
         match agent {
             nexo_proto::entities::AgentKind::Pi => self.resolve_pi(),
             nexo_proto::entities::AgentKind::Dsh => self.resolve_dsh(),
+            nexo_proto::entities::AgentKind::Codex => self.resolve_codex(),
         }
     }
 
@@ -294,6 +296,31 @@ impl Environment {
             Some(found) => self.with_interpreter(found, path),
             None => Err(LaunchError::NotFound {
                 program: "dsh".to_owned(),
+                path,
+            }),
+        }
+    }
+
+    /// Finds the Codex program to exec: an inherited `CODEX_BINARY`, then `codex`
+    /// on the PATH.
+    pub fn resolve_codex(&self) -> Result<AgentLaunch, LaunchError> {
+        let path = self.path.path.clone();
+        if let Some(inherited) = std::env::var_os("CODEX_BINARY") {
+            let inherited = inherited.to_string_lossy().into_owned();
+            if !inherited.trim().is_empty() {
+                let candidate = Path::new(inherited.trim());
+                if !is_executable(candidate) {
+                    return Err(LaunchError::ConfiguredPathUnusable(
+                        inherited.trim().to_owned(),
+                    ));
+                }
+                return self.with_interpreter(candidate.to_path_buf(), path);
+            }
+        }
+        match find_in_path("codex", &path) {
+            Some(found) => self.with_interpreter(found, path),
+            None => Err(LaunchError::NotFound {
+                program: "codex".to_owned(),
                 path,
             }),
         }

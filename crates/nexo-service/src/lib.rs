@@ -49,14 +49,14 @@ pub enum ServiceProgress {
 
 /// The session a runtime of this thread's agent resumes from.
 ///
-/// The two agents name a conversation differently: Pi writes a session file per
-/// conversation, DeepSeek Harness keeps its own session id. The row carries both
-/// columns, and which one is the cursor follows from which agent owns the thread,
-/// so neither can be mistaken for the other's.
+/// The agents name a conversation differently: Pi writes a session file per
+/// conversation, DeepSeek Harness and Codex keep their own session/thread id. The
+/// row carries both columns, and which one is the cursor follows from which agent
+/// owns the thread, so neither can be mistaken for the other's.
 pub(crate) fn resume_of(shell: &ThreadShell) -> Option<String> {
     match shell.agent {
         AgentKind::Pi => shell.session_file.clone(),
-        AgentKind::Dsh => shell.session_id.clone(),
+        AgentKind::Dsh | AgentKind::Codex => shell.session_id.clone(),
     }
 }
 

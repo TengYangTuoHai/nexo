@@ -29,22 +29,19 @@
 pub mod host;
 mod translate;
 
-pub use translate::ALLOW_LABEL;
+pub use crate::dialogs::ALLOW_LABEL;
 
-use crate::bridge::{Record, MAX_BUFFERED_RECORDS};
+use crate::bridge::Record;
 use crate::runtime::{InitialSessionOptions, Transport};
 use host::{Host, HostConfig, Sink};
 use nexo_proto::entities::WorkMode;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, TrySendError, sync_channel};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use translate::Session;
-
-/// How long the record that ends a session waits for a slot in a full queue.
-const FINAL_DELIVERY_WAIT: Duration = Duration::from_secs(5);
 
 /// One session of one host, as the daemon's transport.
 pub struct DshSession {
@@ -773,7 +770,7 @@ impl DshSession {
             .unwrap_or(false);
         let value = record.get("value").and_then(Value::as_str);
         let allowed = !cancelled
-            && value.is_some_and(|label| label.eq_ignore_ascii_case(translate::ALLOW_LABEL));
+            && value.is_some_and(|label| label.eq_ignore_ascii_case(ALLOW_LABEL));
         let event_id = {
             let mut state = self.state.lock().expect("session state");
             state.take_question(dialog_id)
@@ -1146,55 +1143,9 @@ fn prompt_content(text: &str, images: &[Value]) -> Vec<Value> {
 /// new daemon's first harness stream look like a repeat of an old one, and every
 /// record on it would be dropped in silence.
 fn record_sink(boot_id: &str, generation: u64) -> (Sink, Receiver<Record>, String) {
-    let (sender, receiver) = sync_channel(MAX_BUFFERED_RECORDS);
     let epoch = format!("dsh-{boot_id}-{generation}");
-    let epoch_value = epoch.clone();
-    let sequence = Arc::new(AtomicU64::new(0));
-    let sink: Sink = Arc::new(move |record: Value| {
-        let record = Record {
-            epoch: epoch.clone(),
-            epoch_seq: sequence.fetch_add(1, Ordering::SeqCst) + 1,
-            value: record,
-        };
-        match sender.try_send(record) {
-            Ok(()) => {}
-            // The fold stopped reading. Saying so once, on the stream, is what
-            // turns a stalled consumer into a visible gap instead of a session
-            // that quietly stopped recording.
-            Err(TrySendError::Full(record)) => {
-                let final_record = Record {
-                    epoch: record.epoch.clone(),
-                    // A number of its own: reusing the refused record's position
-                    // would have the next record deduped as a repeat.
-                    epoch_seq: sequence.fetch_add(1, Ordering::SeqCst) + 1,
-                    value: json!({
-                        "type": "bridge_error",
-                        "error": "the daemon's fold is not keeping up with this session",
-                    }),
-                };
-                let deadline = std::time::Instant::now() + FINAL_DELIVERY_WAIT;
-                let mut pending = final_record;
-                loop {
-                    match sender.try_send(pending) {
-                        Ok(()) => break,
-                        Err(TrySendError::Full(given)) => {
-                            pending = given;
-                            if std::time::Instant::now() >= deadline {
-                                eprintln!(
-                                    "nexo-dsh: the fold never took this session's overflow notice"
-                                );
-                                return;
-                            }
-                            std::thread::sleep(Duration::from_millis(2));
-                        }
-                        Err(TrySendError::Disconnected(_)) => return,
-                    }
-                }
-            }
-            Err(TrySendError::Disconnected(_)) => {}
-        }
-    });
-    (sink, receiver, epoch_value)
+    let (sink, records) = crate::records::record_stream(epoch.clone());
+    (sink, records, epoch)
 }
 
 #[cfg(test)]

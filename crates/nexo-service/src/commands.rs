@@ -763,21 +763,24 @@ impl Service {
         agent: &AgentKind,
         thread_id: &str,
     ) -> Result<Vec<WorkModeOption>, ServiceError> {
-        if *agent == AgentKind::Pi {
-            return Ok(WorkModeOption::pi_catalog());
-        }
-        match self.live_runtime(thread_id) {
-            Some(handle) => {
-                let modes = handle.work_modes();
-                // A host that composes no permission service answers nothing; the
-                // shipped presets are what such a thread can be given.
-                Ok(if modes.is_empty() {
-                    WorkModeOption::dsh_catalog()
-                } else {
-                    modes
-                })
+        match agent {
+            AgentKind::Pi => Ok(WorkModeOption::pi_catalog()),
+            AgentKind::Dsh | AgentKind::Codex => {
+                let shipped = || match agent {
+                    AgentKind::Codex => WorkModeOption::codex_catalog(),
+                    _ => WorkModeOption::dsh_catalog(),
+                };
+                match self.live_runtime(thread_id) {
+                    Some(handle) => {
+                        let modes = handle.work_modes();
+                        // A host that composes no permission service answers
+                        // nothing; the shipped presets are what such a thread can
+                        // be given.
+                        Ok(if modes.is_empty() { shipped() } else { modes })
+                    }
+                    None => Ok(shipped()),
+                }
             }
-            None => Ok(WorkModeOption::dsh_catalog()),
         }
     }
 
@@ -1644,6 +1647,14 @@ impl Service {
             .map(|offer| nexo_core::catalog_cache::Catalog {
                 models: offer.models,
                 presets: Some(offer.presets),
+            }),
+            AgentKind::Codex => nexo_core::codex::offer(&nexo_core::codex::host::HostConfig {
+                program: launch.program.clone(),
+                path: launch.path.clone(),
+            })
+            .map(|models| nexo_core::catalog_cache::Catalog {
+                models,
+                presets: None,
             }),
         };
         match live {

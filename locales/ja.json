@@ -127,7 +127,8 @@
   },
   "agents": {
     "piName": "Pi",
-    "dshName": "DeepSeek Harness"
+    "dshName": "DeepSeek Harness",
+    "codexName": "Codex"
   },
   "sessions": {
     "group": "会話",

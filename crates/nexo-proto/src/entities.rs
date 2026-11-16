@@ -48,10 +48,11 @@ pub type StoreId = String;
 
 /// Which agent program runs one thread.
 ///
-/// A thread owns its agent for life: the two speak different transports, keep
+/// A thread owns its agent for life: the agents speak different transports, keep
 /// different session identities, and resuming a conversation across them is not a
-/// thing either can do. The row therefore names the agent, the daemon starts that
-/// one, and a thread created before this field existed reads as [`AgentKind::Pi`].
+/// thing any of them can do. The row therefore names the agent, the daemon starts
+/// that one, and a thread created before this field existed reads as
+/// [`AgentKind::Pi`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentKind {
@@ -60,6 +61,8 @@ pub enum AgentKind {
     Pi,
     /// DeepSeek Harness, over its resident web host.
     Dsh,
+    /// OpenAI Codex, over its resident app server.
+    Codex,
 }
 
 impl AgentKind {
@@ -69,6 +72,7 @@ impl AgentKind {
         match self {
             AgentKind::Pi => "pi",
             AgentKind::Dsh => "dsh",
+            AgentKind::Codex => "codex",
         }
     }
 
@@ -78,6 +82,7 @@ impl AgentKind {
         match value {
             "pi" => Some(AgentKind::Pi),
             "dsh" => Some(AgentKind::Dsh),
+            "codex" => Some(AgentKind::Codex),
             _ => None,
         }
     }
@@ -104,6 +109,9 @@ pub const PI_FULL_ACCESS: &str = "fullAccess";
 /// The host preset a harness thread starts on: the workspace is writable, and
 /// anything outside it asks.
 pub const DSH_WORKSPACE_WRITE: &str = "workspace-write";
+/// What a Codex thread starts on: Codex's own default, a writable workspace with
+/// approvals for anything the sandbox does not cover.
+pub const CODEX_WORKSPACE_WRITE: &str = "workspace-write";
 
 /// What a freshly created thread of this agent runs with: T3 Code's default for an
 /// agent that cannot ask, and the host's own default preset for one that can.
@@ -112,6 +120,7 @@ pub fn work_mode_for_agent(agent: AgentKind) -> WorkMode {
     match agent {
         AgentKind::Pi => PI_FULL_ACCESS.to_owned(),
         AgentKind::Dsh => DSH_WORKSPACE_WRITE.to_owned(),
+        AgentKind::Codex => CODEX_WORKSPACE_WRITE.to_owned(),
     }
 }
 
@@ -183,6 +192,34 @@ impl WorkModeOption {
                 id: PI_FULL_ACCESS.to_owned(),
                 name: "Full access".to_owned(),
                 description: Some("Allow commands and edits without prompts.".to_owned()),
+            },
+        ]
+    }
+
+    /// The modes a Codex thread offers. Codex owns the ids, and each bundles a
+    /// sandbox mode with an approval policy:
+    ///
+    /// * `read-only` runs nothing that writes and never asks — an approval under a
+    ///   read-only sandbox could be approved into writing, which is not read-only.
+    /// * `workspace-write` writes inside the checkout and asks before escaping it.
+    /// * `danger-full-access` writes anywhere without asking.
+    #[must_use]
+    pub fn codex_catalog() -> Vec<WorkModeOption> {
+        vec![
+            WorkModeOption {
+                id: "read-only".to_owned(),
+                name: "read-only".to_owned(),
+                description: Some("Read, and run nothing that writes.".to_owned()),
+            },
+            WorkModeOption {
+                id: CODEX_WORKSPACE_WRITE.to_owned(),
+                name: CODEX_WORKSPACE_WRITE.to_owned(),
+                description: Some("Write inside the workspace; anything else asks.".to_owned()),
+            },
+            WorkModeOption {
+                id: "danger-full-access".to_owned(),
+                name: "danger-full-access".to_owned(),
+                description: Some("Write anywhere without asking.".to_owned()),
             },
         ]
     }

@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+# A Codex app-server whose answers are scripted, for the tests.
+#
+# The daemon and the window drive a real subprocess, so the tests need one without
+# an account, a provider or a rollout store. `scripts/test.sh` hands this program to
+# the daemon as `CODEX_BINARY`, the same setting a person would use to point Nexo at
+# a Codex of their own.
+#
+# It speaks the slice of the app-server protocol the transport reads: `initialize`,
+# `thread/start`, `thread/resume`, `turn/start`, `turn/steer`, `turn/interrupt`,
+# `thread/name/set`, `thread/unsubscribe`, `model/list`, `modelProvider/list`, and
+# the notifications a turn produces. A prompt that mentions `approval` asks for one;
+# one that mentions `sleep` keeps its turn open for a few seconds; one that mentions
+# `fail` ends the turn failed. Everything else completes with "Scripted reply".
+
+import json
+import sys
+import threading
+import time
+
+write_lock = threading.Lock()
+threads = {}
+next_thread = 0
+next_turn = 0
+approvals = {}
+turn_lock = threading.Lock()
+
+
+def send(message):
+    with write_lock:
+        sys.stdout.write(json.dumps(message) + "\n")
+        sys.stdout.flush()
+
+
+def notify(method, params):
+    send({"jsonrpc": "2.0", "method": method, "params": params})
+
+
+def ask_client(request_id, method, params):
+    """A server request: the client has to answer it before the turn continues."""
+    send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
+
+
+def answer(request_id, result=None, error=None):
+    message = {"jsonrpc": "2.0", "id": request_id}
+    if error is not None:
+        message["error"] = error
+    else:
+        message["result"] = result if result is not None else {}
+    send(message)
+
+
+def thread_snapshot(thread_id, cwd, settings):
+    return {
+        "id": thread_id,
+        "sessionId": thread_id,
+        "cwd": cwd,
+        "name": None,
+        "ephemeral": False,
+        "model": settings.get("model", "fake-model"),
+        "modelProvider": "fake",
+        "reasoningEffort": settings.get("effort", "low"),
+        "createdAt": int(time.time()),
+        "status": {"type": "idle"},
+        "turns": [],
+    }
+
+
+def start_turn(thread_id, params):
+    global next_turn
+    with turn_lock:
+        next_turn += 1
+        turn_number = next_turn
+    turn_id = f"turn-{turn_number}"
+    threads.setdefault(thread_id, {})
+    text = ""
+    for part in params.get("input", []):
+        if part.get("type") == "text":
+            text += part.get("text", "")
+
+    def run():
+        notify(
+            "turn/started",
+            {
+                "threadId": thread_id,
+                "turn": {"id": turn_id, "status": "inProgress", "items": []},
+            },
+        )
+        notify(
+            "item/started",
+            {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "item": {
+                    "type": "userMessage",
+                    "id": f"user-{turn_id}",
+                    "content": [{"type": "text", "text": text}],
+                },
+                "startedAtMs": int(time.time() * 1000),
+            },
+        )
+        notify(
+            "item/completed",
+            {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "item": {
+                    "type": "userMessage",
+                    "id": f"user-{turn_id}",
+                    "content": [{"type": "text", "text": text}],
+                },
+                "completedAtMs": int(time.time() * 1000),
+            },
+        )
+        if "approval" in text.lower():
+            request_id = 9000 + turn_number
+            event = threading.Event()
+            approvals[request_id] = event
+            ask_client(
+                request_id,
+                "item/commandExecution/requestApproval",
+                {
+                    "threadId": thread_id,
+                    "turnId": turn_id,
+                    "itemId": f"call-{turn_id}",
+                    "command": "touch /tmp/nexo-fake-codex-approval",
+                    "cwd": threads.get(thread_id, {}).get("cwd", "/tmp"),
+                },
+            )
+            event.wait(30)
+            approvals.pop(request_id, None)
+        if "tools" in text.lower():
+            notify(
+                "item/started",
+                {
+                    "threadId": thread_id,
+                    "turnId": turn_id,
+                    "item": {
+                        "type": "commandExecution",
+                        "id": f"call-{turn_id}",
+                        "command": "printf scripted",
+                        "cwd": threads.get(thread_id, {}).get("cwd", "/tmp"),
+                        "status": "inProgress",
+                        "commandActions": [],
+                    },
+                },
+            )
+            notify(
+                "item/completed",
+                {
+                    "threadId": thread_id,
+                    "turnId": turn_id,
+                    "item": {
+                        "type": "commandExecution",
+                        "id": f"call-{turn_id}",
+                        "command": "printf scripted",
+                        "cwd": threads.get(thread_id, {}).get("cwd", "/tmp"),
+                        "status": "completed",
+                        "commandActions": [],
+                        "aggregatedOutput": "scripted",
+                        "exitCode": 0,
+                    },
+                },
+            )
+        if "fail" in text.lower():
+            notify(
+                "turn/completed",
+                {
+                    "threadId": thread_id,
+                    "turn": {
+                        "id": turn_id,
+                        "status": "failed",
+                        "error": {"message": "scripted failure"},
+                        "items": [],
+                    },
+                },
+            )
+            return
+        delay = 0 if "[complete-before-ack]" in text else (5.0 if "sleep" in text.lower() else 1.0)
+        deadline = time.time() + delay
+        while time.time() < deadline:
+            with turn_lock:
+                if threads.get(thread_id, {}).get("interrupted") == turn_id:
+                    notify(
+                        "turn/completed",
+                        {
+                            "threadId": thread_id,
+                            "turn": {"id": turn_id, "status": "interrupted", "items": []},
+                        },
+                    )
+                    return
+            time.sleep(0.05)
+        item_id = f"msg-{turn_id}"
+        notify(
+            "item/started",
+            {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "item": {
+                    "type": "agentMessage",
+                    "id": item_id,
+                    "text": "",
+                    "phase": None,
+                },
+                "startedAtMs": int(time.time() * 1000),
+            },
+        )
+        notify(
+            "item/agentMessage/delta",
+            {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "itemId": item_id,
+                "delta": "Scripted reply",
+            },
+        )
+        notify(
+            "item/completed",
+            {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "item": {
+                    "type": "agentMessage",
+                    "id": item_id,
+                    "text": "Scripted reply",
+                    "phase": "final_answer",
+                },
+                "completedAtMs": int(time.time() * 1000),
+            },
+        )
+        notify(
+            "thread/tokenUsage/updated",
+            {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "tokenUsage": {
+                    "last": {"totalTokens": 1200},
+                    "total": {
+                        "inputTokens": 9000,
+                        "outputTokens": 300,
+                        "cachedInputTokens": 4000,
+                        "cacheWriteInputTokens": 0,
+                        "reasoningOutputTokens": 0,
+                        "totalTokens": 9300,
+                    },
+                    "modelContextWindow": 200000,
+                },
+            },
+        )
+        notify(
+            "turn/completed",
+            {
+                "threadId": thread_id,
+                "turn": {
+                    "id": turn_id,
+                    "status": "completed",
+                    "items": [],
+                    "durationMs": 50,
+                },
+            },
+        )
+
+    if "[complete-before-ack]" in text:
+        run()
+    else:
+        threading.Thread(target=run, daemon=True).start()
+    return {
+        "turn": {
+            "id": turn_id,
+            "status": "inProgress",
+            "items": [],
+            "itemsView": "notLoaded",
+        }
+    }
+
+
+def main():
+    global next_thread
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        method = message.get("method")
+        request_id = message.get("id")
+        params = message.get("params") or {}
+        if method is None:
+            # A response to our approval request.
+            event = approvals.get(request_id)
+            if event is not None:
+                event.set()
+            continue
+        if method == "initialize":
+            answer(
+                request_id,
+                {
+                    "userAgent": "codex-cli/0.0.0-fake",
+                    "codexHome": "/tmp/nexo-fake-codex-home",
+                    "platformFamily": "unix",
+                    "platformOs": "macos",
+                },
+            )
+        elif method == "modelProvider/list":
+            answer(
+                request_id,
+                {
+                    "canChangeDefault": False,
+                    "defaultProviderId": "fake",
+                    "data": [
+                        {
+                            "id": "fake",
+                            "name": "Fake",
+                            "canEdit": False,
+                            "settings": {},
+                        }
+                    ],
+                },
+            )
+        elif method == "model/list":
+            answer(
+                request_id,
+                {
+                    "data": [
+                        {
+                            "id": "codex-one",
+                            "model": "codex-one",
+                            "displayName": "Codex One",
+                            "hidden": False,
+                            "isDefault": True,
+                            "supportedReasoningEfforts": [
+                                {"reasoningEffort": "none", "description": ""},
+                                {"reasoningEffort": "low", "description": ""},
+                                {"reasoningEffort": "high", "description": ""},
+                            ],
+                            "defaultReasoningEffort": "low",
+                        },
+                        {
+                            "id": "codex-two",
+                            "model": "codex-two",
+                            "displayName": "Codex Two",
+                            "hidden": False,
+                            "isDefault": False,
+                            "supportedReasoningEfforts": [
+                                {"reasoningEffort": "low", "description": ""},
+                                {"reasoningEffort": "high", "description": ""},
+                            ],
+                            "defaultReasoningEffort": "low",
+                        },
+                        {
+                            "id": "codex-hidden",
+                            "model": "codex-hidden",
+                            "displayName": "Codex Hidden",
+                            "hidden": True,
+                            "isDefault": False,
+                            "supportedReasoningEfforts": [],
+                        },
+                    ]
+                },
+            )
+        elif method in ("thread/start", "thread/resume"):
+            if method == "thread/start":
+                next_thread += 1
+                thread_id = f"thread-{next_thread}"
+            else:
+                thread_id = params.get("threadId") or f"thread-missing"
+            cwd = params.get("cwd") or "/tmp"
+            threads[thread_id] = {"cwd": cwd, "interrupted": None}
+            answer(
+                request_id,
+                {
+                    "thread": thread_snapshot(thread_id, cwd, {}),
+                    "model": "fake-model",
+                    "modelProvider": "fake",
+                    "reasoningEffort": "low",
+                    "approvalPolicy": params.get("approvalPolicy", "on-request"),
+                    "approvalsReviewer": "user",
+                    "sandbox": {"type": "readOnly", "networkAccess": False},
+                    "cwd": cwd,
+                    "disabledPluginIds": [],
+                },
+            )
+        elif method == "turn/start":
+            text = "".join(part.get("text", "") for part in params.get("input", []) if part.get("type") == "text")
+            if "[refuse-start]" in text:
+                answer(request_id, error={"code": -32602, "message": "scripted start refusal"})
+            elif "[close-host]" in text:
+                return
+            elif "[unload-thread]" in text:
+                notify("thread/closed", {"threadId": params.get("threadId")})
+                answer(request_id, {"turn": {"id": "unloaded"}})
+            else:
+                result = start_turn(params.get("threadId"), params)
+                if "[delay-start-ack]" in text:
+                    delayed = threading.Timer(0.25, answer, args=(request_id, result))
+                    delayed.daemon = True
+                    delayed.start()
+                else:
+                    answer(request_id, result)
+        elif method == "turn/steer":
+            answer(request_id, {"turnId": params.get("expectedTurnId")})
+        elif method == "turn/interrupt":
+            thread_id = params.get("threadId")
+            threads.setdefault(thread_id, {})["interrupted"] = params.get("turnId")
+            answer(request_id, {})
+        elif method == "thread/name/set":
+            answer(request_id, {})
+            notify(
+                "thread/name/updated",
+                {"threadId": params.get("threadId"), "threadName": params.get("name")},
+            )
+        elif method == "thread/unsubscribe":
+            answer(request_id, {"status": "unsubscribed"})
+        else:
+            answer(
+                request_id,
+                error={"code": -32601, "message": f"fake codex has no {method}"},
+            )
+
+
+if __name__ == "__main__":
+    main()

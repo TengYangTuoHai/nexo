@@ -702,7 +702,7 @@ function sourceOf(model: ThreadModel | CatalogModel | null | undefined): string 
 function emptyReason(): string {
   const filtered = railFilter();
   const agent = filtered === null ? scopeAgent() : (filtered as AgentKind);
-  const candidates = agent === null ? ["pi", "dsh"] as AgentKind[] : [agent];
+  const candidates = agent === null ? ["pi", "dsh", "codex"] as AgentKind[] : [agent];
   for (const candidate of candidates) {
     const problem = catalogProblem(candidate);
     if (problem !== null) return problem;

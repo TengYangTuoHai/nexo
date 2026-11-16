@@ -72,4 +72,10 @@ if [[ -z "${DSH_BINARY:-}" ]]; then
   export DSH_BINARY="$PWD/spike/fake-dsh"
 fi
 
+# The same for Codex: a scripted app-server keeps a UI test off the person's Codex
+# account, configuration and rollout store.
+if [[ -z "${CODEX_BINARY:-}" ]]; then
+  export CODEX_BINARY="$PWD/spike/fake-codex"
+fi
+
 NEXO_STATE_DIR="$STATE" NEXO_HELPER_PATH="$HELPER" nsh test "$@"

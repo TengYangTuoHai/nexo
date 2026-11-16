@@ -16,8 +16,10 @@
 //!   asked together with the compositions a session can be built from
 //!   ([`crate::dshweb::offer`]). Both live in `crate::dshweb` with the rest of the
 //!   host's surface.
+//! * **Codex** — its app server is resident too, and `model/list` is a host-wide
+//!   call; [`crate::codex::offer`] joins the shared host and asks it.
 //!
-//! Both are reads a client asked for, bounded by [`PROBE_TIMEOUT`]: a slow or
+//! All are reads a client asked for, bounded by [`PROBE_TIMEOUT`]: a slow or
 //! missing agent answers with a problem string, which a picker shows as an empty
 //! list rather than as a thread that failed.
 
@@ -98,7 +100,16 @@ pub fn model_row(row: &Value) -> Option<Value> {
         .filter(|name| !name.is_empty())
         .unwrap_or(id);
     let mut wire = json!({ "provider": provider, "id": id, "name": name });
-    if let Some(levels) = row_levels(row) {
+    // An agent that already speaks the wire shape (Codex) names its levels
+    // directly. Pi declares them as a `thinkingLevelMap` instead.
+    if let Some(levels) = row.get("levels").and_then(Value::as_array) {
+        let levels: Vec<&str> = levels
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|level| !level.is_empty())
+            .collect();
+        wire["levels"] = json!(levels);
+    } else if let Some(levels) = row_levels(row) {
         wire["levels"] = json!(levels);
     }
     Some(wire)
@@ -166,6 +177,20 @@ mod tests {
         assert_eq!(
             model_row(&row).and_then(|wire| wire.get("levels").cloned()),
             Some(json!(["low", "high", "xhigh", "max"]))
+        );
+    }
+
+    #[test]
+    fn a_row_that_already_names_its_levels_keeps_them() {
+        let row = json!({
+            "provider": "magpie",
+            "id": "gpt",
+            "name": "GPT",
+            "levels": ["low", "high"],
+        });
+        assert_eq!(
+            model_row(&row).and_then(|wire| wire.get("levels").cloned()),
+            Some(json!(["low", "high"]))
         );
     }
 
