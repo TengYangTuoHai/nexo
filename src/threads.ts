@@ -12,7 +12,7 @@
  */
 
 import { signal } from "nsh";
-import type { AgentKind, WorkMode } from "./protocol";
+import type { AgentKind, Job, WorkMode } from "./protocol";
 
 /** Identifies the daemon a row belongs to: `local`, or the ssh target of a saved
  * environment. Rows from different environments share the window, not an id. */
@@ -184,6 +184,17 @@ export function isThreadWorking(shell: ThreadShell, nowMs: number): boolean {
 
 export function isSettled(shell: ThreadShell): boolean {
   return shell.settledOverride === "settled";
+}
+
+/** The background work a window shows above the composer: the jobs still doing
+ * something, which are the ones with output to watch and a process to stop.
+ *
+ * "The agent still lists it" is not that claim. Harness keeps every job its owner
+ * ever started on its roster, so a thread there would stack a card per command it
+ * has run, each with the spinner that says work is going. A settled job's story is
+ * the call row that started it, not a card that outlives the turn. */
+export function liveBackgroundJobs(jobs: readonly Job[]): Job[] {
+  return jobs.filter((job) => job.status === "running" || job.status === "stopping");
 }
 
 /** Whether a turn is in flight right now, without the exit grace `isThreadWorking`

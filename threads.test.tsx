@@ -6,6 +6,7 @@ import {
   isSettled,
   isThreadWorking,
   lastActivityMs,
+  liveBackgroundJobs,
   pinnedFrom,
   setActiveThread,
   sidebarRunStatus,
@@ -14,6 +15,7 @@ import {
   WORKING_EXIT_GRACE_MS,
 } from "./src/threads";
 import type { ThreadShell } from "./src/threads";
+import type { Job } from "./src/protocol";
 
 /** A sidebar row, as the daemon's projection hands one over. Only the fields these
  * rules read are worth spelling out; the rest are what a row always carries. */
@@ -209,4 +211,36 @@ test("which thread a window is looking at is the window's own", () => {
   expect(activeThreadId()).toBe("t-1");
   setActiveThread(null);
   expect(activeThreadId()).toBeNull();
+});
+
+/** One background job, as the daemon hands it over. */
+function job(id: string, status: Job["status"]): Job {
+  return {
+    id,
+    threadId: "t-1",
+    label: `job ${id}`,
+    kind: "bash",
+    status,
+    detail: null,
+    output: null,
+    startedAtMs: T0,
+    completedAtMs: status === "running" || status === "stopping" ? null : T0 + SECOND,
+    throughSeq: 1,
+  };
+}
+
+test("only the background work still going gets a card above the composer", () => {
+  /* A host may keep listing a job after it settles — Harness keeps every job its
+   * owner ever started — so the roster is not the list of work in progress. A
+   * settled job's card would spin a spinner for a process that is gone. */
+  const roster = [
+    job("a", "completed"),
+    job("b", "running"),
+    job("c", "failed"),
+    job("d", "stopping"),
+    job("e", "killed"),
+  ];
+  expect(liveBackgroundJobs(roster).map((row) => row.id)).toEqual(["b", "d"]);
+  expect(liveBackgroundJobs([])).toEqual([]);
+  expect(liveBackgroundJobs([job("f", "completed")])).toEqual([]);
 });

@@ -387,7 +387,9 @@ export function Composer() {
         <WorktreeSetupCard />
       </If>
       {/* Background work: what the agent started that outlives the call which
-       * started it, with the one action a person can take on it. */}
+       * started it, while it is still going — with the one action a person can take
+       * on it. A job the host has settled is history and keeps no card here, which
+       * is what `backgroundJobs` decides. */}
       <If when={backgroundJobs().length > 0}>
         <View
           testID="background-jobs"

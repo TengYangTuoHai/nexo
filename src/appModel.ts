@@ -136,7 +136,7 @@ import {
   rememberModel,
   rememberThinkingLevel,
 } from "./sessionPreference";
-import { activeThreadId, hasRunInFlight, setActiveThread, sidebarRunStatus } from "./threads";
+import { activeThreadId, hasRunInFlight, liveBackgroundJobs, setActiveThread, sidebarRunStatus } from "./threads";
 import {
   dismissThreadNotification,
   quietThreadNotification,
@@ -2141,10 +2141,12 @@ export function toggleJobLog(jobId: string): void {
     .finally(() => jobLogBusy.set(false));
 }
 
-/** The background jobs the thread on screen is running, newest first. */
+/** The background work the thread on screen is running now, newest first: the
+ * jobs still doing something. A settled job is history, not work in progress, so
+ * it does not get a card above the composer — see `liveBackgroundJobs`. */
 export function backgroundJobs(): ReturnType<typeof projectedJobs> {
   const id = activeThreadId();
-  return id === null ? [] : projectedJobs(id);
+  return id === null ? [] : liveBackgroundJobs(projectedJobs(id));
 }
 
 /** The last line a job printed, for the one-line status strip: what it is doing
