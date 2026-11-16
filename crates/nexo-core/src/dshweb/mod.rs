@@ -82,7 +82,7 @@ impl DshSession {
         agent_preset: Option<&str>,
     ) -> Result<(DshSession, Receiver<Record>), String> {
         let host = host::acquire(config)?;
-        let (sink, records, epoch) = record_sink(generation);
+        let (sink, records, epoch) = record_sink(host.boot_id(), generation);
         let state = Arc::new(Mutex::new(Session::default()));
         let host_frames: Sink = {
             let state = Arc::clone(&state);
@@ -445,7 +445,11 @@ impl DshSession {
             return self.run_command(&command, text);
         }
         let session_id = self.state.lock().expect("session state").id.clone();
-        let request_id = self.state.lock().expect("session state").next_prompt();
+        let request_id = self
+            .state
+            .lock()
+            .expect("session state")
+            .next_prompt(&self.epoch);
         self.host.rpc(
             "session/prompt",
             json!({
@@ -804,6 +808,14 @@ impl Transport for DshSession {
         if let Some(stream) = previous {
             self.host.close_stream(&stream);
         }
+        // The job roster is a stream of its own and the session owns it. Closing it
+        // is also what drops its sink, which is the one that opens a stream per
+        // running job and therefore holds the host: leaving it registered would keep
+        // a retired thread's host alive for as long as the daemon runs.
+        let roster = self.jobs_stream.lock().expect("jobs lock").take();
+        if let Some(stream) = roster {
+            self.host.close_stream(&stream);
+        }
         let session_id = self.state.lock().expect("session state").id.clone();
         if !session_id.is_empty() {
             self.host.detach_session(&session_id);
@@ -1062,9 +1074,15 @@ fn prompt_content(text: &str, images: &[Value]) -> Vec<Value> {
 
 /// The bounded queue and sequence a session's records travel on, shaped like the
 /// stdio bridge's so the fold sees one kind of stream.
-fn record_sink(generation: u64) -> (Sink, Receiver<Record>, String) {
+///
+/// The epoch names the host process *and* the session in it. The store dedupes a
+/// record by `(epoch, epoch_seq)` and keeps that key across daemon runs, so a
+/// generation number alone — which restarts at 1 with every daemon — would make a
+/// new daemon's first harness stream look like a repeat of an old one, and every
+/// record on it would be dropped in silence.
+fn record_sink(boot_id: &str, generation: u64) -> (Sink, Receiver<Record>, String) {
     let (sender, receiver) = sync_channel(MAX_BUFFERED_RECORDS);
-    let epoch = format!("dsh-{generation}");
+    let epoch = format!("dsh-{boot_id}-{generation}");
     let epoch_value = epoch.clone();
     let sequence = Arc::new(AtomicU64::new(0));
     let sink: Sink = Arc::new(move |record: Value| {
@@ -1081,7 +1099,9 @@ fn record_sink(generation: u64) -> (Sink, Receiver<Record>, String) {
             Err(TrySendError::Full(record)) => {
                 let final_record = Record {
                     epoch: record.epoch.clone(),
-                    epoch_seq: record.epoch_seq + 1,
+                    // A number of its own: reusing the refused record's position
+                    // would have the next record deduped as a repeat.
+                    epoch_seq: sequence.fetch_add(1, Ordering::SeqCst) + 1,
                     value: json!({
                         "type": "bridge_error",
                         "error": "the daemon's fold is not keeping up with this session",
@@ -1123,5 +1143,22 @@ mod tests {
         assert_eq!(preset_id(&"workspace-write".to_owned()), "workspace-write");
         assert_eq!(preset_id(&"danger-full-access".to_owned()), "danger-full-access");
         assert_eq!(preset_id(&"read-only".to_owned()), "read-only");
+    }
+
+    #[test]
+    fn a_stream_is_named_by_its_host_and_not_only_its_generation() {
+        // The store remembers `(epoch, epoch_seq)` across daemon runs. Two daemons
+        // both start their first harness runtime on generation 1, so naming a stream
+        // by the generation alone would let a new daemon's records be read as
+        // repeats of an old daemon's and dropped.
+        let (_, _, first) = record_sink("100-1700000000000", 1);
+        let (_, _, second) = record_sink("100-1700000000000", 2);
+        let (_, _, later) = record_sink("200-1800000000000", 1);
+        assert_eq!(first, "dsh-100-1700000000000-1");
+        assert_ne!(first, second, "two sessions of one host share a name");
+        assert_ne!(
+            first, later,
+            "a new host's first generation reuses the old host's stream"
+        );
     }
 }

@@ -108,6 +108,14 @@ row of a resumed session.
 The seam for both agents is the `Transport` trait in
 `crates/nexo-core/src/runtime.rs`: epoch, liveness, ask, write, stop.
 
+The epoch is not a label: `source_records` dedupes by `(epoch, epoch_seq)` and keeps
+that key for the life of the state directory, so an epoch has to name one process
+generation for good. Pi's carries the child's pid and start time; the harness's
+carries its host's boot identity and the session's generation, because the
+generation alone restarts at 1 with every daemon and a fresh daemon would otherwise
+replay its first stream as duplicates of an older one — silently, since a duplicate
+is skipped rather than rejected.
+
 ## Work mode
 
 `ThreadShell.work_mode` is the thread's, written by `threads.setWorkMode` and stored
@@ -168,6 +176,10 @@ are the host's, they are what an edit or a removal names.
   re-send, exactly as for Pi, and every client sees the host's next projection.
 - A prompt's transcript row is the host's own echo, written when the prompt is
   delivered into a turn — at once for a turn start, later for a queued one.
+- A prompt's `requestId` carries the stream's epoch. The host refuses an id it
+  already finds in the session log, and that log outlives the daemon: a counter
+  alone restarts at 1 after a restart and the first prompt of a resumed
+  conversation is accepted as a repeat of the one that opened it, and dropped.
 
 A prompt's images ride the same call. The daemon names them `{ data, mimeType }`
 and the host's parts say `mediaType`, so the transport rewrites the part rather

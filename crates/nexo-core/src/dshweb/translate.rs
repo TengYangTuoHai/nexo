@@ -198,9 +198,16 @@ pub struct Session {
 impl Session {
     /// A prompt request id. The host keeps it on the message it accepts, which is
     /// how a client tells its own prompt apart from injected context.
-    pub fn next_prompt(&mut self) -> String {
+    ///
+    /// The host also uses it to refuse a request it has already admitted, and it
+    /// reads that history from the whole session log — not only from this process's
+    /// life. The id therefore carries the stream's epoch, which names this host and
+    /// generation: a counter alone restarts at 1 after a daemon restart, and the
+    /// first prompt of a resumed conversation would be taken for the one that opened
+    /// it, accepted, and silently dropped.
+    pub fn next_prompt(&mut self, epoch: &str) -> String {
         self.next_prompt += 1;
-        format!("nexo-{}", self.next_prompt)
+        format!("{epoch}-p{}", self.next_prompt)
     }
 
     /// The model as the row names it.
@@ -1111,6 +1118,20 @@ fn catalog_models(catalog: &Value) -> Vec<ModelRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_id_names_the_stream_that_minted_it() {
+        // The host refuses a request id it finds in the session's own log, so the
+        // prompt that resumes a conversation must not carry the id of the prompt
+        // that opened it — a counter alone restarts at 1 with every daemon.
+        let mut first = Session::default();
+        assert_eq!(first.next_prompt("dsh-1-100-1"), "dsh-1-100-1-p1");
+        assert_eq!(first.next_prompt("dsh-1-100-1"), "dsh-1-100-1-p2");
+
+        let mut resumed = Session::default();
+        assert_eq!(resumed.next_prompt("dsh-2-200-1"), "dsh-2-200-1-p1");
+        assert_ne!(resumed.next_prompt("dsh-2-200-1"), "dsh-1-100-1-p1");
+    }
 
     fn session() -> Session {
         Session {

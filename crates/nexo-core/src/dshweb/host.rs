@@ -119,6 +119,12 @@ pub struct Host {
     /// The host's name for this client, from the `$events` stream's `ready`
     /// frame. A decision taken on the user's behalf is answered with it.
     client_id: Mutex<Option<String>>,
+    /// This process's own name, from its pid and the moment it was started. A
+    /// session's record stream is stamped with it because the store dedupes a
+    /// record by `(epoch, epoch_seq)`: the runtime generation restarts at 1 with
+    /// every daemon, so a stream named by the generation alone would collide with
+    /// an older daemon's records and every new record would be read as a repeat.
+    boot_id: String,
     closed: Mutex<Option<String>>,
     /// The pool slot this host is the resident process of, once it has one. It is
     /// what lets the pool learn that the host stopped and serialise the next start
@@ -158,6 +164,16 @@ impl Host {
         let mut child = command
             .spawn()
             .map_err(|error| format!("the harness could not be started: {error}"))?;
+        // The pid alone repeats across reboots and process-id wraparound; the boot
+        // time is what makes two hosts ever namesakes of nothing.
+        let boot_id = format!(
+            "{}-{}",
+            child.id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+        );
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or("the harness's output was not piped")?;
         let stderr = child.stderr.take().ok_or("the harness's errors were not piped")?;
@@ -219,6 +235,7 @@ impl Host {
             sessions: Mutex::new(HashMap::new()),
             next_stream: AtomicU64::new(1),
             client_id: Mutex::new(None),
+            boot_id,
             closed: Mutex::new(None),
             slot: OnceLock::new(),
         });
@@ -338,6 +355,12 @@ impl Host {
     #[must_use]
     pub fn client_id(&self) -> Option<String> {
         self.client_id.lock().expect("client lock").clone()
+    }
+
+    /// The name of this host process, unique among every host this store has run.
+    #[must_use]
+    pub fn boot_id(&self) -> &str {
+        &self.boot_id
     }
 
     /// Why the host is gone, when it is.
