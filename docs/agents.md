@@ -13,6 +13,32 @@ session identities — there is no conversation to carry across.
 (`pi`, `dsh`); the thread row carries it, and a row written before the field existed
 reads as Pi because that was the only agent the older build could start.
 
+## Adding an agent
+
+An agent is a `Transport` plus four answers. Everything above it — the runtime table,
+the catalog cache, the picker, the fold, the store — is written against that shape, so
+a new agent inherits it rather than reimplementing it. What a third one owes:
+
+- `AgentKind` (`crates/nexo-proto/src/entities.rs`): the wire and store word, and its
+  `from_stored` arm, so a row written by an older build still reads.
+- A `Transport` (`crates/nexo-core/src/runtime.rs`): the generation stamped on its
+  records, liveness, one request/answer pair, the record stream's shape, and a stop.
+  `Bridge` is the per-thread child; `DshSession` is the resident-server one to read
+  when the agent serves many threads from one process.
+- One startup arm in `start_process`: what "open" means for it — spawn and confirm a
+  session, or join a host and create one there. The runtime table starts it outside
+  its lock, counts the start against the ceiling, and makes a second caller for the
+  same thread wait for it.
+- One live answer in `catalog_without_thread`: what it offers a thread that does not
+  exist yet, as a `catalog_cache::Catalog`. Any successful answer is kept (one
+  `agent-catalog-<agent>.json` beside the store) and served to a `cacheOnly` read
+  without starting anything, so the picker opens with rows for every agent.
+- `presets` in that `Catalog` only for an agent whose threads are composed. An agent
+  with nothing to compose leaves it `None`, and its answer has no such field.
+- `crates/nexo-core/src/process.rs` is the stop both transports use — signal the group,
+  wait a bounded grace, kill — so an agent that spawns children of its own, or ignores
+  its stdin, needs nothing written for it.
+
 ## The Harness host
 
 Unlike Pi, Harness is a resident server: `dsh web` serves many sessions and every
