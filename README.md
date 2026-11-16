@@ -113,10 +113,11 @@ with the same build dependencies can run `scripts/package-linux.sh` directly.
 Each build produces a complete application archive, a separate
 `nexo-daemon-<platform>-<architecture>.tar.gz`, and SHA-256 files in `dist/`.
 The daemon archive extracts to an executable named `nexo-daemon` suitable for
-`~/.nexo/bin/` or a directory on `PATH`. It is also included in every application
-archive. `dist/Nexo.app` is the last macOS bundle built; use the architecture-named
-ZIPs for distribution. The app and standalone daemon packages come from the same
-build; keep matching versions together.
+`~/.nexo/bin/` or a directory on `PATH`; it holds that file and nothing else,
+because the app refuses any archive with another entry. It is also included in
+every application archive. `dist/Nexo.app` is the last macOS bundle built; use
+the architecture-named ZIPs for distribution. The app and standalone daemon
+packages come from the same build; keep matching versions together.
 
 After committing and pushing the sources used for the builds, create separate
 GitHub Release drafts for the application and daemon, using distinct tags:

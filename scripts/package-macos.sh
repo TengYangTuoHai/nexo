@@ -234,7 +234,24 @@ step "Archiving the standalone daemon"
 DAEMON_ARCHIVE_NAME="nexo-daemon-macos-$ARCH.tar.gz"
 mkdir "$STAGING/daemon"
 cp "$BUNDLE/Contents/Resources/nexo-daemon" "$STAGING/daemon/nexo-daemon"
-tar -czf "$STAGING/$DAEMON_ARCHIVE_NAME" -C "$STAGING/daemon" nexo-daemon
+# The signed helper carries xattrs, and bsdtar turns them into an AppleDouble
+# `._nexo-daemon` member. The app installs from an archive that holds exactly
+# the executable, so the metadata member must never be written.
+COPYFILE_DISABLE=1 tar -czf "$STAGING/$DAEMON_ARCHIVE_NAME" -C "$STAGING/daemon" nexo-daemon
+python3 - "$STAGING/$DAEMON_ARCHIVE_NAME" <<'PY'
+import sys, tarfile
+
+with tarfile.open(sys.argv[1]) as archive:
+    members = archive.getmembers()
+    if len(members) != 1 or members[0].name != "nexo-daemon":
+        listed = ", ".join(repr(member.name) for member in members) or "nothing"
+        sys.exit(f"daemon archive must contain only nexo-daemon, found {listed}")
+    daemon = members[0]
+    if not daemon.isfile() or daemon.size == 0:
+        sys.exit("daemon archive has no daemon executable")
+    if not daemon.mode & 0o111:
+        sys.exit("daemon archive entry is not executable")
+PY
 
 FINAL_BUNDLE="$OUT/$APP.app"
 if [[ -e "$FINAL_BUNDLE" ]]; then
