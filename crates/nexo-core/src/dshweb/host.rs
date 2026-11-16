@@ -40,6 +40,10 @@ use std::os::unix::process::CommandExt;
 /// this daemon still wants it. The tick is the reader's liveness check.
 const READ_TICK: Duration = Duration::from_secs(2);
 /// How long booting may take. A cold profile composes its plugin tree first.
+///
+/// The window's bound on a command that may start this sits above it
+/// (`SLOW_WORK_ANSWER_MS` in `src/daemonCommands.ts`): a boot this slow is reported
+/// by this daemon, in its own words, rather than dropped by the client as a timeout.
 const READY_TIMEOUT: Duration = Duration::from_secs(90);
 /// How much of the host's stderr is kept for diagnostics.
 const STDERR_TAIL_BYTES: usize = 16 * 1024;

@@ -215,17 +215,17 @@ export class DaemonCommands {
   /** Sends a prompt as a new turn. The daemon records the user's own copy before
    * it asks Pi, so the transcript does not wait on a subprocess. */
   send(threadId: string, text: string, images: readonly PromptImage[] = []): Promise<SendAnswer> {
-    return this.call("pi.send", promptPayload(threadId, text, images), readSend);
+    return this.agentCall("pi.send", promptPayload(threadId, text, images), readSend);
   }
 
   /** Delivers a prompt into the running turn. */
   steer(threadId: string, text: string, images: readonly PromptImage[] = []): Promise<SendAnswer> {
-    return this.call("pi.steer", promptPayload(threadId, text, images), readSend);
+    return this.agentCall("pi.steer", promptPayload(threadId, text, images), readSend);
   }
 
   /** Queues a prompt for after the whole run. */
   followUp(threadId: string, text: string, images: readonly PromptImage[] = []): Promise<SendAnswer> {
-    return this.call("pi.followUp", promptPayload(threadId, text, images), readSend);
+    return this.agentCall("pi.followUp", promptPayload(threadId, text, images), readSend);
   }
 
   /** Promotes one queued prompt to steering by its daemon-side id.
@@ -263,13 +263,13 @@ export class DaemonCommands {
   /** Points the thread's session at one of Pi's models. The daemon re-reads the
    * session's state afterwards, so the thread row follows Pi's answer. */
   setModel(threadId: string, provider: string, modelId: string): Promise<ThreadAnswer> {
-    return this.call("pi.setModel", { threadId, provider, modelId }, readThread);
+    return this.agentCall("pi.setModel", { threadId, provider, modelId }, readThread);
   }
 
   /** Sets the session's thinking level. Pi answers with success alone, so a
    * caller that wants the level back on the row follows this with `refreshState`. */
   setThinkingLevel(threadId: string, level: string): Promise<ThreadAnswer> {
-    return this.call("pi.setThinkingLevel", { threadId, level }, readThread);
+    return this.agentCall("pi.setThinkingLevel", { threadId, level }, readThread);
   }
 
   /** Asks the thread's process for its current state again. Refused when no
@@ -284,14 +284,14 @@ export class DaemonCommands {
    * the catalog has no other source, so refusing to start a process would leave
    * the picker with nothing to show rather than with an answer. */
   availableModels(threadId: string): Promise<PiDataAnswer> {
-    return this.call("pi.availableModels", { threadId }, readPiData);
+    return this.agentCall("pi.availableModels", { threadId }, readPiData);
   }
 
   /** The models an agent offers in a checkout, for a composer whose thread does not
    * exist yet. The daemon asks the agent itself: Pi in one short-lived process that
    * opens no session, the harness through its resident host's catalog. */
   catalog(agent: AgentKind, workspace: string): Promise<CatalogAnswer> {
-    return this.call("pi.availableModels", { agent, workspace }, readCatalog);
+    return this.agentCall("pi.availableModels", { agent, workspace }, readCatalog);
   }
 
   /** What the daemon last heard an agent offer, without asking it again. A harness
@@ -304,7 +304,7 @@ export class DaemonCommands {
   /** The thinking levels the current model supports. The levels belong to the
    * model this thread's session runs with, so this thread's process is asked. */
   availableThinkingLevels(threadId: string): Promise<PiDataAnswer> {
-    return this.call("pi.availableThinkingLevels", { threadId }, readPiData);
+    return this.agentCall("pi.availableThinkingLevels", { threadId }, readPiData);
   }
 
   /** The work modes this thread's agent offers, and the one the thread runs. The
@@ -318,7 +318,7 @@ export class DaemonCommands {
    * roster is the answer, which is why `threadId` is optional and the result carries
    * no thread. */
   availableAgentPresets(threadId?: string): Promise<CatalogAnswer> {
-    return this.call(
+    return this.agentCall(
       "pi.availableAgentPresets",
       threadId === undefined ? {} : { threadId },
       readCatalog,
@@ -334,7 +334,7 @@ export class DaemonCommands {
   /** Branches the thread's conversation into a new thread, in the same checkout and
    * with the same agent. The daemon creates the row and starts it on the branch. */
   forkSession(threadId: string): Promise<{ threadId: string; sourceThreadId: string }> {
-    return this.call("pi.forkSession", { threadId }, readFork);
+    return this.agentCall("pi.forkSession", { threadId }, readFork);
   }
 
   /** More of one background job's output than its row carries. A read: the panel may
@@ -352,22 +352,22 @@ export class DaemonCommands {
   /** The credentials the environment's harness host needs, and which are set. No
    * method here returns a value. */
   harnessCredentials(): Promise<HarnessCredentialsAnswer> {
-    return this.call("pi.harnessCredentials", {}, readHarnessCredentials);
+    return this.agentCall("pi.harnessCredentials", {}, readHarnessCredentials);
   }
 
   setHarnessCredential(reference: string, value: string): Promise<{ reference: string }> {
-    return this.call("pi.setHarnessCredential", { reference, value }, readCredential);
+    return this.agentCall("pi.setHarnessCredential", { reference, value }, readCredential);
   }
 
   clearHarnessCredential(reference: string): Promise<{ reference: string }> {
-    return this.call("pi.clearHarnessCredential", { reference }, readCredential);
+    return this.agentCall("pi.clearHarnessCredential", { reference }, readCredential);
   }
 
   /** The conversations the environment's harness host already holds, so a thread
    * can resume one instead of starting over. Host-wide: no thread is named, which
    * is why it has a reader of its own. */
   availableSessions(): Promise<SessionsAnswer> {
-    return this.call("pi.availableSessions", {}, readSessions);
+    return this.agentCall("pi.availableSessions", {}, readSessions);
   }
 
   /** The slash commands this thread's agent offers, for the composer's `/` list. */
@@ -394,7 +394,7 @@ export class DaemonCommands {
     agentPreset?: string;
     prompt?: string;
   }): Promise<CreateAnswer> {
-    return this.call("threads.create", input, readCreate);
+    return this.agentCall("threads.create", input, readCreate);
   }
 
   /** Sets how much this thread may do without asking. The daemon tells the agent
@@ -565,7 +565,7 @@ export class DaemonCommands {
       "workspace.createWorktree",
       input,
       readWorktree,
-      { timeoutMs: WORKTREE_ANSWER_MS },
+      { timeoutMs: SLOW_WORK_ANSWER_MS },
     );
   }
 
@@ -600,6 +600,17 @@ export class DaemonCommands {
 
   /** One request: send it, read the answer, and turn anything else into a
    * `DaemonFailure` that says which kind of "else" it was. */
+  /** One command that may have to bring an agent up before it can answer: a thread
+   * with no live process is started where its row says it runs. The only difference
+   * from `call` is the bound. */
+  private async agentCall<T>(
+    method: Method,
+    payload: JsonValue,
+    read: (value: unknown) => T,
+  ): Promise<T> {
+    return this.call(method, payload, read, { timeoutMs: SLOW_WORK_ANSWER_MS });
+  }
+
   private async call<T>(
     method: Method,
     payload: JsonValue,
@@ -624,9 +635,12 @@ export class DaemonCommands {
   }
 }
 
-/** The daemon's own bound on a worktree checkout, plus the socket's share of it.
- * Shorter than that and the client would give up on a daemon that is still right. */
-const WORKTREE_ANSWER_MS = 150_000;
+/** The daemon's own bounds on the slowest things it does, plus the socket's share:
+ * two minutes for a checkout, ninety seconds for bringing an agent up
+ * (`READY_TIMEOUT` in `dshweb::host`). A client that used the default 30 s here would
+ * give up on a daemon that is still right — and a prompt's caller would be told its
+ * outcome is unknown over a start that is still arriving. */
+const SLOW_WORK_ANSWER_MS = 150_000;
 
 /** The payload of a `pi.send`, `pi.steer` or `pi.followUp`.
  *

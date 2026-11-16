@@ -104,6 +104,30 @@ test("repository identity reads the registered project's canonical key", async (
   expect((await failureOf(() => new DaemonCommands(invalid).projectRepository("p-1"))).code).toBe("BAD_ANSWER");
 });
 
+test("a command that may start an agent gets the daemon's own bound", async () => {
+  /* A thread with no live process is started before it can answer, and a harness
+   * host composes its plugin tree before it listens: 90 s in the daemon against the
+   * socket's 30 s default. The client would otherwise report an unknown outcome
+   * over a start that is still arriving, and a prompt's caller would re-send it. */
+  const prompts = new FakeTransport();
+  prompts.replies({ threadId: "t-1", disposition: "turnStart" });
+  await new DaemonCommands(prompts).send("t-1", "hello");
+  expect(prompts.only().options.timeoutMs).toBeGreaterThan(120_000);
+  expect(prompts.only().payload).toEqual({ threadId: "t-1", text: "hello" });
+
+  const catalog = new FakeTransport();
+  catalog.replies({ models: [] });
+  await new DaemonCommands(catalog).catalog("dsh", "/repo");
+  expect(catalog.only().options.timeoutMs).toBeGreaterThan(120_000);
+
+  /* What only asks a process that is already running keeps the socket's bound: the
+   * daemon never starts anything for it. */
+  const modes = new FakeTransport();
+  modes.replies({ threadId: "t-1", data: { modes: [] } });
+  await new DaemonCommands(modes).availableWorkModes("t-1");
+  expect(modes.only().options.timeoutMs).toBeUndefined();
+});
+
 test("pin actions send explicit intent while existing toggle callers keep their payload", async () => {
   for (const pinned of [true, false, undefined]) {
     const transport = new FakeTransport();
@@ -208,7 +232,9 @@ describe("the calls send what the daemon's method table asks for", () => {
     expect(transport.only()).toEqual({
       method: "pi.send",
       payload: { threadId: "t-1", text: "list the files" },
-      options: {},
+      /* A send may have to start the thread's process first, so it carries the
+       * agent's bound rather than the socket's default. */
+      options: { timeoutMs: 150_000 },
     });
     expect(answer).toEqual({ threadId: "t-1", disposition: "queued" });
   });
@@ -298,6 +324,7 @@ describe("the calls send what the daemon's method table asks for", () => {
      * default 30 s would report an unknown outcome over a checkout that is
      * arriving, and the caller would retry an action that is already running. */
     expect(sent.options.timeoutMs).toBeGreaterThan(120_000);
+
     expect(sent.payload).toEqual({
       threadId: "t-1",
       workspace: "/repo",
