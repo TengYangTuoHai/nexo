@@ -247,6 +247,78 @@ fn a_prompt_with_images_keeps_them_in_its_row() {
 }
 
 #[test]
+fn an_echo_that_carries_pis_note_answers_the_prompt_on_screen() {
+    // Pi writes its own note after a blank line when it resizes an image or takes
+    // one out. The echo is still the prompt the daemon recorded — the same message
+    // with what Pi did said underneath — so it must not become a second row. The
+    // row keeps the user's words and the image they sent.
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    let image = PromptImage {
+        data: "AAEC".to_owned(),
+        mime_type: "image/png".to_owned(),
+    };
+    projector.record_prompt(
+        T1,
+        "What is in this picture?",
+        std::slice::from_ref(&image),
+        Some(PromptIntent::TurnStart),
+        clock.at(100),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "message_end",
+            "message": {"role": "user", "content": [{
+                "type": "text",
+                "text": "What is in this picture?\n\n[Image: original 4000x2000, displayed at 2000x1000. Multiply coordinates by 2.00 to map to original image.]",
+            }]},
+        }),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.messages.len(), 1, "Pi's note put the prompt on screen twice");
+    assert_eq!(state.messages[0].intent, Some(PromptIntent::TurnStart));
+    assert_eq!(
+        state.messages[0].content,
+        MessageContent::Blocks(vec![
+            ContentBlock::Text {
+                text: "What is in this picture?".to_owned(),
+            },
+            ContentBlock::Image {
+                data: image.data.clone(),
+                mime_type: image.mime_type.clone(),
+            },
+        ])
+    );
+    assert!(state.pending_prompts.is_empty());
+}
+
+#[test]
+fn an_echo_that_only_begins_with_a_prompt_is_a_row_of_its_own() {
+    // A prompt that merely starts with one the daemon remembers — and is not Pi's
+    // note after a blank line — is a different message, so it keeps its own row.
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    projector.record_prompt(T1, "List the files", &[], Some(PromptIntent::TurnStart), clock.at(100));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "message_end",
+            "message": {"role": "user", "content": [{"type": "text", "text": "List the files and folders"}]},
+        }),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.messages.len(), 2);
+    assert_eq!(state.messages[1].intent, None);
+}
+
+#[test]
 fn a_prompt_read_back_from_pi_keeps_its_images() {
     // A thread whose session is resumed is rebuilt from Pi's own messages, and Pi
     // stores a prompt's images as `ImageContent` blocks. Dropping them here would

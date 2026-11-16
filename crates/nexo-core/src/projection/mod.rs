@@ -879,15 +879,34 @@ fn remember(state: &mut ThreadState, text: &str, intent: Option<PromptIntent>) {
 ///
 /// Matching is by text rather than by position because Pi delivers a steer before
 /// a follow-up sent earlier: position would mark each row with the other one's
-/// intent. A prompt whose text Pi changed — a skill command or template is expanded
-/// before it is sent — is therefore not recognised, and its row is shown unmarked
-/// rather than given an intent this daemon cannot point at.
+/// intent. Pi's own additions to the text are answered: after the prompt it took,
+/// it writes a note on a blank line — the dimensions it resized an image to, or
+/// that it left one out — so an echo whose first paragraph is a prompt this daemon
+/// remembers is that prompt, and the row on screen keeps the user's own words.
+/// A prompt whose text Pi replaced outright — a skill command or template is
+/// expanded before it is sent — is still not recognised, and its row is shown
+/// unmarked rather than given an intent this daemon cannot point at.
 fn take_pending(state: &mut ThreadState, text: &str) -> Option<Option<PromptIntent>> {
     let index = state
         .pending_prompts
         .iter()
-        .position(|pending| pending.text == text)?;
+        .position(|pending| pending.text == text)
+        .or_else(|| {
+            state
+                .pending_prompts
+                .iter()
+                .enumerate()
+                .filter(|(_, pending)| has_note_after(&pending.text, text))
+                .max_by_key(|(_, pending)| pending.text.len())
+                .map(|(index, _)| index)
+        })?;
     Some(state.pending_prompts.remove(index).intent)
+}
+
+/// Whether an echo is the prompt plus a note Pi wrote after a blank line.
+fn has_note_after(prompt: &str, echo: &str) -> bool {
+    echo.strip_prefix(prompt)
+        .is_some_and(|rest| rest.starts_with("\n\n"))
 }
 
 /// Drops the memory of every prompt Pi's queue was holding.
