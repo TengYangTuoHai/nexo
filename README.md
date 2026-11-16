@@ -1,6 +1,6 @@
 # Nexo
 
-A T3 Code-inspired coding-agent UI in light and dark appearances and three languages, built with NSH TSX and Tailwind classes. Each thread runs an agent — Pi as a per-thread subprocess in RPC mode (`pi --mode rpc`), DeepSeek Harness as a session on its resident web host (`dsh web`) — but the window never talks to either: a per-machine **daemon** owns the agent processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
+A T3 Code-inspired coding-agent UI in light and dark appearances and three languages, built with NSH TSX and Tailwind classes. Each thread runs an agent — Pi as a per-thread subprocess in RPC mode (`pi --mode rpc`), DeepSeek Harness as a session on its resident web host (`dsh web`), or OpenAI Codex as a thread on its resident app server (`codex app-server`) — but the window never talks to any of them: a per-machine **daemon** owns the agent processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
 
 ## Requirements
 
@@ -62,6 +62,25 @@ a client shows:
 The host is started on demand and shared: every harness thread is a session on the
 same `dsh web`, and the process goes when the last thread that needed it does. A
 daemon that has to start it pays the boot once, not once per thread.
+
+### OpenAI Codex
+
+A thread can also run OpenAI Codex, chosen the same way: its models appear in the
+picker's rail, and the row a person picks decides the thread's agent. The daemon
+starts `codex app-server` once and every Codex thread is a thread inside it, so the
+process — and the first turn's MCP and hook setup — is shared rather than repeated.
+It needs the `codex` CLI on the daemon's `PATH` (or `CODEX_BINARY` pointing at it)
+signed in with `codex login`; Nexo has no login page of its own.
+
+Codex's work modes are sandbox/approval pairs: `read-only` (never asks),
+`workspace-write` (the default; anything outside the checkout asks) and
+`danger-full-access`. An approval request is the same Allow once / Deny dialog the
+harness uses. The model, reasoning effort and work mode a thread runs with are
+applied to its next turn; a prompt sent while a turn is running waits in the
+thread's queue and starts when the turn ends. The composer's `/` list is empty for
+Codex because app-server 0.169 advertises no command catalog. Continuing an existing
+Codex thread from the new-thread picker and forking one are not part of this build
+yet; see [docs/agents.md](docs/agents.md).
 
 ## Tests
 

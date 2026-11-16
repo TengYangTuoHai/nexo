@@ -8,10 +8,12 @@ session identities — there is no conversation to carry across.
 |---|---|---|---|
 | Pi | `pi --mode rpc` | one JSON record per line over stdio, id-correlated | a session file |
 | DeepSeek Harness | `dsh web --host 127.0.0.1 --port 0` | its browser API: unary HTTP calls plus one multiplexed WebSocket | a session id |
+| OpenAI Codex | `codex app-server --listen stdio://` | JSON-RPC over stdio, one resident server | a thread id |
 
 `AgentKind` in `crates/nexo-proto/src/entities.rs` is the wire and store word
-(`pi`, `dsh`); the thread row carries it, and a row written before the field existed
-reads as Pi because that was the only agent the older build could start.
+(`pi`, `dsh`, `codex`); the thread row carries it, and a row written before the
+field existed reads as Pi because that was the only agent the older build could
+start.
 
 ## Adding an agent
 
@@ -79,6 +81,74 @@ The two clients underneath are hand-written for the same reason the daemon's
 WebSocket server is: no runtime crate is pulled in. `crates/nexo-core/src/wsclient.rs`
 is the client half of the handshake, `crates/nexo-core/src/http.rs` is the HTTP/1.1
 client, and both share `crates/nexo-core/src/codec.rs` with the daemon's server.
+
+## The Codex app server
+
+Codex is resident like the harness, but its wire is JSON-RPC over one object per
+line. `crates/nexo-core/src/codex/host.rs` owns the process: one app server per
+resolved program for the daemon's whole life, booted by `initialize`, shared by
+every thread and by the model catalog. The pool is stronger than the harness's on
+purpose — Codex's first turn loads the user's MCP servers and hooks, so a host that
+stopped whenever a picker closed would pay that cost again on the next thread.
+
+- **Answers are matched by id**, registered before the write. A late answer for a
+  request nobody waits for is dropped, never handed to the next caller.
+- **Frames are routed by thread.** Notifications and server requests name a
+  `threadId`; a request for a thread no session owns is answered (a refusal) rather
+  than left blocking the server.
+- **The reader never waits.** It is the only thread that can deliver a response, so
+  approvals are answered with a write and queued turns are started by the session's
+  own worker thread.
+- **A dead host closes every session**, and the next `acquire` boots a replacement.
+
+A thread is `thread/start` (with its own `cwd`) or `thread/resume` by the stored
+thread id; `excludeTurns` keeps the daemon from receiving history it already has.
+`thread/unsubscribe` is sent when a session retires; the host remains up.
+
+Translation lives in `codex/translate.rs` and speaks the same record vocabulary as
+the other agents. Two details are Codex's:
+
+- **Tool calls are items, not message content.** The fold's assistant `message_end`
+  takes its content from the record, so the translator accumulates a turn's
+  thinking and tool-call blocks and attaches them to the next assistant message; a
+  turn that only called a tool flushes those blocks when it ends.
+- **The queue is the session's.** App-server 0.169 has no client-facing queue
+  methods, so a prompt sent while a turn runs is held by `CodexSession` and started
+  when the turn completes. `queue_update` is the same event the composer already
+  reads; a queue is lost with the process, exactly as Pi's is.
+
+Work modes pair a sandbox with an approval policy, and `codex/translate.rs`'s
+`sandbox_for` is the one place that mapping lives:
+
+| Mode | Sandbox | Approval |
+|---|---|---|
+| `read-only` | `read-only` | `never` |
+| `workspace-write` (default) | `workspace-write` | `on-request` |
+| `danger-full-access` | `danger-full-access` | `never` |
+
+`read-only` never asks on purpose: an approval-capable read-only mode can be
+approved into writing. A mode change applies to the next turn (`turn/start` carries
+`sandboxPolicy` and `approvalPolicy`); model and effort changes travel the same way.
+
+An approval request becomes the same `select` dialog the harness uses (`Allow once`
+/ `Deny`); the answer is returned in the shape the method that asked expects,
+including the legacy `execCommandApproval` / `applyPatchApproval` envelope.
+`requestUserInput` is shown when it is one question with options and refused with a
+`bridge_error` otherwise, because the composer has no form for several at once.
+
+The verified protocol is `codex-cli 0.169.0`. app-server is experimental, so the
+translator ignores notifications and fields it does not know instead of failing a
+thread over them.
+
+What this integration does not have yet: continuing an existing Codex thread from
+the new-thread picker, forking one from the sidebar, a Codex settings page (login
+is `codex login` outside Nexo), slash commands (the app-server advertises no list),
+and background jobs (there is no roster to read).
+
+The protocol translation and the host's framing are covered by unit tests beside
+the code, and the transport end to end by `crates/nexo-core/tests/codex.rs` over
+`spike/fake-codex`. The window is covered by `codex-ui.test.tsx`, run through
+`scripts/test.sh` with `CODEX_BINARY` pointing at the same fake.
 
 ## One record vocabulary
 

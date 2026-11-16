@@ -26,6 +26,8 @@
 //!   process over one conversation.
 
 use crate::bridge::{Bridge, BridgeConfig, BridgeError, Record, REQUEST_TIMEOUT};
+use crate::codex::CodexSession;
+use crate::codex::host::HostConfig as CodexHostConfig;
 use crate::dshweb::DshSession;
 use crate::dshweb::host::HostConfig;
 use crate::env::{AgentLaunch, Environment};
@@ -675,6 +677,26 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
                     spec.resume_session.as_deref(),
                     spec.work_mode.clone(),
                     spec.agent_preset.as_deref(),
+                )
+                .map_err(RuntimeError::Startup)
+                .map(|(session, records)| {
+                    let transport: Arc<dyn Transport> = Arc::new(session);
+                    (transport, records, None)
+                })
+            }
+            AgentKind::Codex => {
+                // Codex's app server is resident too: a thread names its own
+                // directory, and the host serves every thread and the catalog.
+                let host_config = CodexHostConfig {
+                    program: ticket.launch.program.clone(),
+                    path: ticket.launch.path.clone(),
+                };
+                CodexSession::start(
+                    &host_config,
+                    generation,
+                    &spec.workspace,
+                    spec.resume_session.as_deref(),
+                    spec.work_mode.clone(),
                 )
                 .map_err(RuntimeError::Startup)
                 .map(|(session, records)| {

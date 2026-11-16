@@ -67,4 +67,10 @@ if [[ -z "${PI_BINARY:-}" ]]; then
   export PI_BINARY="$PWD/spike/fake-pi"
 fi
 
+# The same for Codex: a scripted app-server keeps a UI test off the person's Codex
+# account, configuration and rollout store.
+if [[ -z "${CODEX_BINARY:-}" ]]; then
+  export CODEX_BINARY="$PWD/spike/fake-codex"
+fi
+
 NEXO_STATE_DIR="$STATE" NEXO_HELPER_PATH="$HELPER" nsh test "$@"

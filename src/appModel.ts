@@ -1360,12 +1360,13 @@ export function refreshWorkModes(): void {
 /** Whether the composer shows the mode under the input.
  *
  * T3 Code shows it only while the thread is off the default, and for Pi that is
- * the whole story. DeepSeek Harness runs supervised by default, so its control is
- * always there: it is the only place the mode can be seen before a tool asks. */
+ * the whole story. DeepSeek Harness and Codex run supervised by default, so their
+ * control is always there: it is the only place the mode can be seen before a tool
+ * asks. */
 export function showsWorkMode(): boolean {
   const shell = currentShell();
   if (shell === null) return false;
-  return shell.agent === "dsh" || shell.workMode !== defaultPermissionMode;
+  return shell.agent === "dsh" || shell.agent === "codex" || shell.workMode !== defaultPermissionMode;
 }
 
 /** Writes the mode where both the row and the running agent follow it. */

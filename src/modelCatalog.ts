@@ -50,11 +50,11 @@ export type ModelRef = {
 };
 
 /** The empty catalog of each agent, so every reader sees the same shape. */
-const NONE: Record<AgentKind, CatalogModel[]> = { pi: [], dsh: [] };
+const NONE: Record<AgentKind, CatalogModel[]> = { pi: [], dsh: [], codex: [] };
 const catalogs = signal<Record<AgentKind, CatalogModel[]>>(NONE);
 /** Why an agent could not name its models — not installed, no profile, no
  * credentials. A problem is the agent's own words, shown where the models would be. */
-const problems = signal<Record<AgentKind, string | null>>({ pi: null, dsh: null });
+const problems = signal<Record<AgentKind, string | null>>({ pi: null, dsh: null, codex: null });
 /** The agents a catalog request is in flight for, so an empty list means loading,
  * not none. */
 const fetching = signal<AgentKind[]>([]);
@@ -66,7 +66,7 @@ const levels = signal<string[]>([]);
 /** Every model the window knows, from every agent. */
 export function availableModels(): CatalogModel[] {
   const known = catalogs();
-  return [...known.pi, ...known.dsh];
+  return [...known.pi, ...known.dsh, ...known.codex];
 }
 
 /** The models of one agent, or of every agent when `agent` is null — which is what

@@ -32,6 +32,8 @@ pub mod bootstrap;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod codec;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod codex;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod bridge;
 // What an agent offers before a thread exists: the catalog a composer shows for a
 // window that has not sent its first prompt yet.
@@ -44,6 +46,8 @@ pub mod catalog_cache;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dshweb;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod dialogs;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod env;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod events;
@@ -51,6 +55,8 @@ pub mod events;
 pub mod http;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pi;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod records;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod remote;
 // iOS has no ssh binary and no daemon of its own: the transport is an SSH client

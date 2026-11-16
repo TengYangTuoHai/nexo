@@ -721,15 +721,15 @@ impl Service {
         // on a thread the projector already knows.
         if let Some(workspace) = workspace {
             // Each agent names a conversation its own way: a Pi session file, or a
-            // harness session id. A thread can start on one the daemon has never
-            // seen — that is what resuming a stored conversation means.
+            // harness/Codex session id. A thread can start on one the daemon has
+            // never seen — that is what resuming a stored conversation means.
             let resume = match agent {
                 AgentKind::Pi => request
                     .payload
                     .get("sessionFile")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
-                AgentKind::Dsh => request
+                AgentKind::Dsh | AgentKind::Codex => request
                     .payload
                     .get("sessionId")
                     .and_then(Value::as_str)
@@ -822,21 +822,24 @@ impl Service {
         agent: &AgentKind,
         thread_id: &str,
     ) -> Result<Vec<WorkModeOption>, ServiceError> {
-        if *agent == AgentKind::Pi {
-            return Ok(WorkModeOption::pi_catalog());
-        }
-        match self.live_runtime(thread_id) {
-            Some(handle) => {
-                let modes = handle.work_modes();
-                // A host that composes no permission service answers nothing; the
-                // shipped presets are what such a thread can be given.
-                Ok(if modes.is_empty() {
-                    WorkModeOption::dsh_catalog()
-                } else {
-                    modes
-                })
+        match agent {
+            AgentKind::Pi => Ok(WorkModeOption::pi_catalog()),
+            AgentKind::Dsh | AgentKind::Codex => {
+                let shipped = || match agent {
+                    AgentKind::Codex => WorkModeOption::codex_catalog(),
+                    _ => WorkModeOption::dsh_catalog(),
+                };
+                match self.live_runtime(thread_id) {
+                    Some(handle) => {
+                        let modes = handle.work_modes();
+                        // A host that composes no permission service answers
+                        // nothing; the shipped presets are what such a thread can
+                        // be given.
+                        Ok(if modes.is_empty() { shipped() } else { modes })
+                    }
+                    None => Ok(shipped()),
+                }
             }
-            None => Ok(WorkModeOption::dsh_catalog()),
         }
     }
 
@@ -1747,6 +1750,14 @@ impl Service {
             .map(|offer| nexo_core::catalog_cache::Catalog {
                 models: offer.models,
                 presets: Some(offer.presets),
+            }),
+            AgentKind::Codex => nexo_core::codex::offer(&nexo_core::codex::host::HostConfig {
+                program: launch.program.clone(),
+                path: launch.path.clone(),
+            })
+            .map(|models| nexo_core::catalog_cache::Catalog {
+                models,
+                presets: None,
             }),
         };
         match live {
