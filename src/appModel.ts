@@ -13,6 +13,7 @@ import { Bootstrap } from "nexo/native";
 import { localDaemon } from "./platform";
 import { DaemonCommands, DaemonFailure } from "./daemonCommands";
 import type { HarnessCredential } from "./daemonCommands";
+import { ThreadSubscription } from "./threadSubscription";
 import { DEFAULT_PROJECT_ID } from "./protocol";
 import type { AgentKind, Project, PromptImage } from "./protocol";
 
@@ -744,8 +745,7 @@ export function startNewThread(targetProjectId?: string): void {
   queueExpanded.set(false);
   /* The thread that was on screen stops being read: its rows are the projection's,
    * and a draft subscribes to nothing until its first prompt makes a thread. */
-  const leaving = activeThreadId();
-  if (leaving !== null) commandsForThread(leaving)?.unsubscribe(THREAD_SUBSCRIPTION);
+  threadSubscription.close();
   setActiveThread(null);
   projectId.set(target.id);
   projectLabel.set(target.label);
@@ -1135,6 +1135,11 @@ export const THREAD_SUBSCRIPTION = "s-thread";
 /** The subscription that carries every thread row: the sidebar's whole view. */
 export const SHELL_SUBSCRIPTION = "s-shell";
 
+/** The window's one thread subscription. Its owner is remembered where it opens,
+ * not read back from the row of the thread that is leaving: a thread created a
+ * moment ago has no row yet, and a deleted one has none any more. */
+const threadSubscription = new ThreadSubscription(THREAD_SUBSCRIPTION);
+
 export function openThread(id: string, environmentId?: EnvironmentId) {
   // A newly created id can arrive in its response before the shell subscription.
   // Its thread snapshot supplies the row, just as it supplies the transcript, so
@@ -1142,6 +1147,7 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
   const leaving = activeThreadId();
   const environment = projectedShell(id)?.environmentId ?? environmentId ?? null;
   if (environment !== null) draftEnvironment.set(environment);
+  const daemon = environment === null ? null : commandsForEnvironment(environment);
   setActiveThread(id);
   // The person is looking at the thread, so its banner has nothing left to say.
   if (environment !== null) dismissThreadNotification(environment, id);
@@ -1156,18 +1162,18 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
   editingQueueRow.set(null);
   queueExpanded.set(false);
 
-  if (leaving === id) return;
+  /* Already reading this thread on this daemon. A missing owner means the
+   * subscription was dropped by its environment, and opening it again restores it. */
+  if (leaving === id && (daemon === null || threadSubscription.heldBy(daemon))) return;
   probeWorkspace();
-  const previous = commandsForThread(leaving);
-  const daemon = environment === null ? null : commandsForEnvironment(environment);
   /* The old thread stops being read before the new one starts: the daemon drops a
    * subscription's cursor when it unsubscribes, and two live thread subscriptions
-   * would both be handed transcripts. A thread on another environment unsubscribes
-   * from its own daemon, not from this one. */
-  if (previous !== null) previous.unsubscribe(THREAD_SUBSCRIPTION);
+   * would both be handed transcripts. With no daemon to open on, the old one still
+   * has to end: nothing would ever close it. */
+  threadSubscription.close();
   if (daemon === null) return;
-  void daemon
-    .subscribe(THREAD_SUBSCRIPTION, { kind: "thread", threadId: id })
+  void threadSubscription
+    .open(daemon, { kind: "thread", threadId: id })
     .then(() => {
       if (activeThreadId() === id && commandsForEnvironment(environment!) === daemon) {
         transcriptList?.scrollToEnd({ animated: false });
@@ -2600,6 +2606,10 @@ export function forgetEnvironmentState(environmentId: EnvironmentId): void {
   }
   const thread = activeThreadId();
   if (thread !== null && projectedShell(thread) === null) {
+    /* The thread that was on screen went with the environment's store, so its
+     * subscription has nothing left to read. Closing it here is what lets the
+     * snapshot that follows open a thread instead of being refused as a duplicate. */
+    threadSubscription.close();
     setActiveThread(null);
     projectScope.set([]);
     closeSidebarPanel();

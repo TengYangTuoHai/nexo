@@ -353,9 +353,13 @@ from. Three modules on the TS side split that job, so none of them does another'
 rules that turn rows into the Working, Active and Settled shelves. Those rules are
 pure over the list they are given, so the projection and a test call the same
 function. The one piece of state left in a window is which thread it is looking at —
-two windows show two threads. `src/environments.ts` owns one connection per
-environment and feeds each `DaemonClient`'s snapshots into the shared projection
-under that environment's id; `src/lib.rs` keeps the native `Bootstrap` and
+two windows show two threads. The subscription that carries those rows is the
+window's too, and `src/threadSubscription.ts` holds it: the daemon client that opened
+`s-thread` is remembered where the subscription opens, not read back from the row of
+the thread that is leaving, because a thread created a moment ago has no row yet and
+one another window deleted has none any more. `src/environments.ts` owns one
+connection per environment and feeds each `DaemonClient`'s snapshots into the shared
+projection under that environment's id; `src/lib.rs` keeps the native `Bootstrap` and
 `RemoteEnvironments` classes — find or start the local daemon, open or close an SSH
 forward, and hand back a ticket.
 
