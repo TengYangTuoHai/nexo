@@ -12,8 +12,10 @@
 //!   appear in Pi's own session list. Its records are drained and dropped: nothing
 //!   here belongs to a thread, a fold or the store.
 //! * **DeepSeek Harness** — the host is a resident server, so its catalog is a
-//!   host-wide call, the same one opening a session makes (`session/modelCatalog`).
-//!   It lives in [`crate::dshweb::models`] with the rest of the host's surface.
+//!   host-wide call, the same one opening a session makes (`session/modelCatalog`),
+//!   asked together with the compositions a session can be built from
+//!   ([`crate::dshweb::offer`]). Both live in `crate::dshweb` with the rest of the
+//!   host's surface.
 //!
 //! Both are reads a client asked for, bounded by [`PROBE_TIMEOUT`]: a slow or
 //! missing agent answers with a problem string, which a picker shows as an empty

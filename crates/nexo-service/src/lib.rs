@@ -58,7 +58,9 @@ pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 pub struct Service {
     store: Arc<Store>,
     projector: Mutex<Projector>,
-    runtimes: Mutex<RuntimeManager>,
+    /// The threads with an agent process, and the lock that orders their starts.
+    /// The manager owns that lock itself, so a start it performs never holds it.
+    runtimes: RuntimeManager,
     workspace: Mutex<nexo_core::workspace::WorkspaceService>,
     clock: Clock,
     /// How long a command waits for Pi before the outcome is called unknown.
@@ -96,7 +98,7 @@ impl Service {
         Service {
             store,
             projector: Mutex::new(Projector::new()),
-            runtimes: Mutex::new(runtimes),
+            runtimes,
             workspace: Mutex::new(workspace),
             clock,
             request_timeout: REQUEST_TIMEOUT,
@@ -221,12 +223,7 @@ impl Service {
             resume_session: resume_session.map(str::to_owned),
             agent_preset,
         };
-        let mut outcome = self
-            .runtimes
-            .lock()
-            .expect("runtimes lock")
-            .ensure(&spec)
-            .map_err(ServiceError::Runtime);
+        let mut outcome = self.runtimes.ensure(&spec).map_err(ServiceError::Runtime);
         // The ceiling is a limit on processes, not a fact about this thread: if
         // another thread is doing nothing, its process is what should give way.
         // One attempt, because a second refusal means there was nothing to reclaim.
@@ -235,12 +232,7 @@ impl Service {
             Err(ServiceError::Runtime(RuntimeError::AtCapacity { .. }))
         ) && self.make_room()
         {
-            outcome = self
-                .runtimes
-                .lock()
-                .expect("runtimes lock")
-                .ensure(&spec)
-                .map_err(ServiceError::Runtime);
+            outcome = self.runtimes.ensure(&spec).map_err(ServiceError::Runtime);
         }
         let outcome = outcome?;
         Ok(matches!(
@@ -264,7 +256,7 @@ impl Service {
     /// one place that decides what an exit means, whether the process died on its
     /// own or was retired to make room.
     fn make_room(&self) -> bool {
-        let live = self.runtimes.lock().expect("runtimes lock").live_threads();
+        let live = self.runtimes.live_threads();
         let idle: Vec<String> = {
             let projector = self.projector_lock();
             live.iter()
@@ -301,27 +293,21 @@ impl Service {
 
     /// Takes the record stream of a thread's runtime, for a fold loop.
     pub fn take_records(&self, thread_id: &str) -> Option<Receiver<Record>> {
-        self.runtimes
-            .lock()
-            .expect("runtimes lock")
-            .take_records(thread_id)
+        self.runtimes.take_records(thread_id)
     }
 
     /// The environment children would be started in, for a caller that wants to
     /// improve it and hand it back.
     #[must_use]
     pub fn environment(&self) -> nexo_core::env::Environment {
-        self.runtimes.lock().expect("runtimes lock").environment()
+        self.runtimes.environment()
     }
 
     /// Replaces the environment used for future spawns. Already-running processes
     /// keep the one they started with — a Pi process is not re-executed under a
     /// new PATH behind its own back.
     pub fn set_environment(&self, environment: nexo_core::env::Environment) {
-        self.runtimes
-            .lock()
-            .expect("runtimes lock")
-            .set_environment(environment);
+        self.runtimes.set_environment(environment);
     }
 
     /// Which Pi the daemon would start for a new thread, and why if it cannot.
@@ -360,14 +346,11 @@ impl Service {
     /// Stops every Pi process. Called on the way out, so a daemon that is
     /// shutting down does not leave children behind.
     pub fn shutdown(&self) {
-        self.runtimes.lock().expect("runtimes lock").shutdown();
+        self.runtimes.shutdown();
     }
 
     pub fn close_runtime(&self, thread_id: &str) {
-        self.runtimes
-            .lock()
-            .expect("runtimes lock")
-            .retire(thread_id);
+        self.runtimes.retire(thread_id);
     }
 
     /// The runtime for a thread: the live one if there is one, otherwise one
@@ -408,8 +391,6 @@ impl Service {
 
     fn live_runtime(&self, thread_id: &str) -> Option<RuntimeHandle> {
         self.runtimes
-            .lock()
-            .expect("runtimes lock")
             .handle(thread_id)
             .filter(|handle| handle.is_alive())
     }

@@ -26,6 +26,7 @@
 //!   projection. `read-only` is offered by the host but has no equivalent in this
 //!   app's three modes, so it is not one of them.
 
+pub mod cache;
 pub mod host;
 mod translate;
 
@@ -939,34 +940,46 @@ fn preset_id(mode: &WorkMode) -> &str {
     mode.as_str()
 }
 
-/// The conversations the harness host for this program already holds.
+/// What this environment's harness host offers a thread that does not exist yet.
 ///
-/// Host-wide: the sessions live in the host's own store, so this asks the pooled
-/// host directly rather than any one thread's session. Blank sessions, subagents
-/// and fork children are the host's bookkeeping and are not worth resuming; a row
-/// whose working directory is not absolute cannot be resumed into anyway.
-/// The compositions this environment's harness host can build, without a thread.
+/// Both halves are host-wide and both are creation-time choices: the routes the
+/// picker lists (`session/modelCatalog`) and the compositions a session is built
+/// from (`agentPresets/list`). A draft is where the two are chosen together, so
+/// one lease answers both — asking twice would be a second read of the same host,
+/// and, on a host that is not up yet, a second boot.
+pub struct Offer {
+    /// The picker's rows: provider, id, name, and the efforts the route declares.
+    pub models: Vec<Value>,
+    /// The roster in the shape a session reports it: `{ presets, selected }`.
+    pub presets: Value,
+}
+
+pub fn offer(config: &HostConfig) -> Result<Offer, String> {
+    let host = host::acquire(config)?;
+    let catalog = host.rpc("session/modelCatalog", json!({}))?;
+    let roster = host.rpc("agentPresets/list", json!({}))?;
+    Ok(Offer {
+        models: translate::catalog_values(&catalog),
+        presets: preset_roster(&roster),
+    })
+}
+
+/// The compositions alone, for a caller whose routes are already known.
 ///
 /// The roster belongs to the host, so a composer that has no thread yet can offer
 /// it before anything exists: the same call a session makes when it opens.
 pub fn presets(config: &HostConfig) -> Result<Value, String> {
     let host = host::acquire(config)?;
     let roster = host.rpc("agentPresets/list", json!({}))?;
-    let mut session = translate::Session::default();
-    session.adopt_agent_presets(&roster);
-    Ok(session.agent_preset_value())
+    Ok(preset_roster(&roster))
 }
 
-/// The routes this environment's harness host offers, without a thread.
-///
-/// The catalog belongs to the host, not to a session: `dsh web` answers it once for
-/// every session it serves, which is why a composer for a thread that does not
-/// exist yet can show the same models a harness thread's picker shows. Booting the
-/// host here is the call's own cost, and the pool keeps it for the next reader.
-pub fn models(config: &HostConfig) -> Result<Vec<Value>, String> {
-    let host = host::acquire(config)?;
-    let catalog = host.rpc("session/modelCatalog", json!({}))?;
-    Ok(translate::catalog_values(&catalog))
+/// The host's roster folded into the shape a session reports, so a draft and a
+/// thread read the same field.
+fn preset_roster(roster: &Value) -> Value {
+    let mut session = translate::Session::default();
+    session.adopt_agent_presets(roster);
+    session.agent_preset_value()
 }
 
 pub fn list_sessions(config: &HostConfig) -> Result<Vec<Value>, String> {

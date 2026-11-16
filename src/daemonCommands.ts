@@ -294,6 +294,13 @@ export class DaemonCommands {
     return this.call("pi.availableModels", { agent, workspace }, readCatalog);
   }
 
+  /** What the daemon last heard an agent offer, without asking it again. A harness
+   * has one — its host is a process that may not be up — and an empty answer means
+   * nothing was kept yet, not that the agent offers nothing. */
+  cachedCatalog(agent: AgentKind): Promise<CatalogAnswer> {
+    return this.call("pi.availableModels", { agent, cacheOnly: true }, readCatalog);
+  }
+
   /** The thinking levels the current model supports. The levels belong to the
    * model this thread's session runs with, so this thread's process is asked. */
   availableThinkingLevels(threadId: string): Promise<PiDataAnswer> {

@@ -27,10 +27,24 @@ session names its own working directory, so **one process serves every thread**.
 4. `/api/remote.mux` carries every stream of every session as `item` frames tagged
    with the `streamId` this client minted.
 
-The child is started with its stdin held open and never written to: when the daemon
-dies without cleanup, that end closes with the process and the host reads EOF as
-"no client left". Hosts are pooled by binary (`host::acquire`), so every pi… every
-harness thread shares one, and the last session to let go stops it.
+The host runs under a small shell guardian, and the guardian is what makes a closed
+pipe mean "no client left": the host does not read its stdin, so it would outlive a
+daemon that died without cleanup. The guardian holds the daemon's pipe, gives the
+host `/dev/null` instead, and signals the host when that pipe ends — including when
+the operating system closes it because the daemon is gone. A stop signals the
+process group and escalates to `SIGKILL` only if the guardian and the host both
+ignore it. Hosts are pooled by binary (`host::acquire`) in one slot per program: a
+start and a stop are ordered against each other, and a caller that arrives while a
+boot is in flight waits for that boot instead of starting a second host — two over
+one Harness session store is the race the slot prevents.
+
+Booting costs seconds, so a picker that opens while no host is up does not wait for
+one. The daemon keeps what the host last offered (`dshweb::cache`, one
+`harness-offer.json` beside the store) and answers a `cacheOnly` read from it
+without starting anything; the live read on the same open replaces those rows, and
+is the only thing that writes them. A read that failed or answered nothing leaves
+the file alone, so a broken profile cannot shrink a picker, and the record names the
+program that wrote it — a daemon pointed at another harness reads no cache at all.
 
 The two clients underneath are hand-written for the same reason the daemon's
 WebSocket server is: no runtime crate is pulled in. `crates/nexo-core/src/wsclient.rs`

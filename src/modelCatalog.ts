@@ -12,6 +12,10 @@
  * yet offers either one: the picker then shows every agent's providers, and the row
  * a person picks is what decides which agent the thread is created with. A thread
  * that exists asks only its own agent.
+ *
+ * A harness also answers twice — what the daemon kept from its last read, then the
+ * live one — and only the second is the agent speaking. The kept rows fill the list
+ * early and nothing else: they settle no read and never empty one.
  */
 
 import { signal } from "nsh";
@@ -152,6 +156,19 @@ export function noteAvailableModels(agent: AgentKind, raw: unknown): void {
   setCatalogFetching(agent, false);
   catalogs.set({ ...catalogs(), [agent]: readModels(agent, raw) });
   problems.set({ ...problems(), [agent]: readProblem(raw) });
+}
+
+/** Folds a `cacheOnly` answer: only the rows it carries, and only if it carries
+ * some.
+ *
+ * A cache is a head start, not an answer. It does not settle the agent's read — the
+ * live one is still on its way — and an empty cache leaves the list alone rather
+ * than emptying it, so "nothing was kept" reads as "nothing yet" and the picker
+ * keeps saying it is loading. */
+export function noteCachedModels(agent: AgentKind, raw: unknown): void {
+  const models = readModels(agent, raw);
+  if (models.length === 0) return;
+  catalogs.set({ ...catalogs(), [agent]: models });
 }
 
 /** Folds a `get_available_thinking_levels` response. */

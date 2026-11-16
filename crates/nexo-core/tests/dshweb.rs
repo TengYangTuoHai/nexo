@@ -48,6 +48,25 @@ fn ask(session: &DshSession, record: Value) -> Value {
 
 #[test]
 #[ignore = "needs an installed DeepSeek Harness with a working profile"]
+fn two_callers_share_one_host_instead_of_booting_two() {
+    // Opening the picker for a draft asks for a composer's routes and for its
+    // compositions at once, and both are reads of the same host. A boot is seconds
+    // and a second host would write the harness's own session store beside the
+    // first, so the pool answers both from one process.
+    let config = config();
+    let (first, second) = std::thread::scope(|scope| {
+        let one = scope.spawn(|| nexo_core::dshweb::host::acquire(&config).expect("a host"));
+        let other = scope.spawn(|| nexo_core::dshweb::host::acquire(&config).expect("a host"));
+        (one.join().expect("first"), other.join().expect("second"))
+    });
+    assert!(
+        std::sync::Arc::ptr_eq(&first, &second),
+        "two callers were handed two hosts"
+    );
+}
+
+#[test]
+#[ignore = "needs an installed DeepSeek Harness with a working profile"]
 fn a_session_reports_its_identity_and_its_catalog() {
     let (session, _records) = open();
     let state = ask(&session, json!({ "type": "get_state" }));

@@ -28,6 +28,10 @@ pub enum Method {
     PiSwitchSession,
     PiSetSessionName,
     PiSetModel,
+    /// The models an agent offers without a thread, for a composer whose thread does
+    /// not exist yet. A harness answers the compositions it can build there too: both
+    /// are one read of the host that would build the session, and both are chosen in
+    /// the same place.
     PiAvailableModels,
     PiSetThinkingLevel,
     PiAvailableThinkingLevels,

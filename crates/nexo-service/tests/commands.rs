@@ -2634,6 +2634,34 @@ fn the_model_catalog_brings_an_idle_thread_up_because_nothing_else_can_answer() 
     );
 }
 
+/// A cache-only catalog starts nothing.
+///
+/// A picker opens with what the daemon kept from the last live read, so a machine
+/// whose harness host is down still lists routes at once. The flag is the whole
+/// contract: no process, no session, and an empty list when nothing was kept — which
+/// a picker reads as "still loading" rather than as "this agent has no models".
+#[test]
+fn a_cache_only_catalog_starts_nothing() {
+    let harness = Harness::new("cacheonlycatalog");
+    let answer = harness.request(
+        "cmd-cache",
+        Method::PiAvailableModels,
+        json!({ "agent": "pi", "cacheOnly": true }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let data = answer.data.as_ref().expect("data")["data"].clone();
+    assert_eq!(data["models"], json!([]), "{data}");
+    assert!(
+        data.get("problem").is_none(),
+        "an empty cache is not a failed read: {data}"
+    );
+    assert!(
+        harness.asked().is_empty(),
+        "a cache-only read started the agent: {:?}",
+        harness.asked()
+    );
+}
+
 #[test]
 fn an_idle_thread_gives_its_process_to_a_thread_that_needs_one() {
     // The ceiling is about processes, not about which thread the user happened to

@@ -18,21 +18,37 @@
 //!   past the limit the answer is a refusal the client can show, not a fork bomb.
 //! * **Retirement is by generation.** A killed process that reports its exit late
 //!   must not mark the runtime that replaced it as gone.
+//! * **A start does not hold the table.** A start is seconds — a harness host boots,
+//!   a Pi session is confirmed — so the table it reserves in is locked to decide,
+//!   not to wait. Reads of other threads, and the queries a thread can answer
+//!   without its process, do not queue behind somebody else's boot; a second caller
+//!   wanting the same thread waits for that one start rather than opening a second
+//!   process over one conversation.
 
 use crate::bridge::{Bridge, BridgeConfig, BridgeError, Record, REQUEST_TIMEOUT};
 use crate::dshweb::DshSession;
 use crate::dshweb::host::HostConfig;
-use crate::env::Environment;
+use crate::env::{AgentLaunch, Environment};
 use nexo_proto::entities::{AgentKind, ThreadId, WorkMode};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// How many Pi processes one daemon will run at once.
 pub const MAX_CONCURRENT_RUNTIMES: usize = 16;
+
+/// How long a caller waits for a start somebody else is performing on the same
+/// thread before reporting it as stuck. A start is bounded by the agents' own
+/// handshakes (a harness profile gets `READY_TIMEOUT`), so this only catches a
+/// start that will never report at all.
+const START_WAIT: Duration = Duration::from_secs(180);
+
+/// How often a waiting caller looks again. The signal is what normally wakes it;
+/// the tick is the floor under a starter that never signals.
+const START_TICK: Duration = Duration::from_millis(200);
 
 /// Why a runtime could not be used. Each case is a different thing for the user to
 /// fix, which is why they are not collapsed into one string.
@@ -326,66 +342,244 @@ impl std::fmt::Debug for RuntimeHandle {
     }
 }
 
-/// The set of live runtimes.
+/// The set of live runtimes, and the lock that orders their starts and stops.
+///
+/// The table and the lock are one object because they answer one question: which
+/// threads have a process. What a start costs, though, is seconds — a harness host
+/// boots, a Pi session is confirmed — so a caller leaves the lock to do it. Holding
+/// the table across that is what made one picker open block every other thread's
+/// reads for as long as a boot took.
+///
+/// A start in flight is part of the table rather than a private matter of its
+/// caller: it counts against the ceiling, and a second caller asking for the same
+/// thread waits for it instead of starting a rival process over the same
+/// conversation.
 pub struct RuntimeManager {
+    state: Mutex<State>,
+    /// Signalled whenever a start in flight ends, whether it produced a process or
+    /// a refusal, so a waiter can ask the table again.
+    started: Condvar,
+}
+
+struct State {
     environment: Environment,
     limit: usize,
     next_generation: u64,
     live: HashMap<ThreadId, Arc<Runtime>>,
+    /// The threads a caller is starting right now.
+    starting: HashSet<ThreadId>,
+}
+
+/// What the table decided for a thread that was asked to be up.
+enum Claim {
+    /// A live process for this thread, which is the answer.
+    Live(RuntimeHandle),
+    /// This caller starts it. The reservation counts against the ceiling and keeps
+    /// every other caller waiting, so it has to be published or abandoned.
+    Start(StartTicket),
+    /// Somebody else is starting this thread.
+    Starting,
+}
+
+/// One reserved start: what the caller was told to run, and the generation the
+/// process it starts will be known by.
+struct StartTicket {
+    spec: RuntimeSpec,
+    launch: AgentLaunch,
+    generation: u64,
 }
 
 impl RuntimeManager {
     #[must_use]
     pub fn new(environment: Environment, limit: usize) -> RuntimeManager {
         RuntimeManager {
-            environment,
-            limit: limit.max(1),
-            next_generation: 1,
-            live: HashMap::new(),
+            state: Mutex::new(State {
+                environment,
+                limit: limit.max(1),
+                next_generation: 1,
+                live: HashMap::new(),
+                starting: HashSet::new(),
+            }),
+            started: Condvar::new(),
         }
     }
 
     /// The environment currently used for spawns.
     #[must_use]
     pub fn environment(&self) -> Environment {
-        self.environment.clone()
+        self.state.lock().expect("runtime table").environment.clone()
     }
 
     /// Replaces the environment used for future spawns. Nothing already running is
     /// restarted: a PATH change does not move a live process.
-    pub fn set_environment(&mut self, environment: Environment) {
-        self.environment = environment;
+    pub fn set_environment(&self, environment: Environment) {
+        self.state.lock().expect("runtime table").environment = environment;
     }
 
     #[must_use]
     pub fn running(&self) -> usize {
+        self.state.lock().expect("runtime table").running()
+    }
+
+    /// Returns the thread's runtime, starting one if there is none live.
+    ///
+    /// The start runs on this thread with the table unlocked, so the length of a
+    /// boot is this caller's problem alone. A caller asking for the same thread in
+    /// the meantime waits for that start — two processes for one thread would fork
+    /// the transcript.
+    pub fn ensure(&self, spec: &RuntimeSpec) -> Result<StartOutcome, RuntimeError> {
+        let deadline = Instant::now() + START_WAIT;
+        loop {
+            let claim = self.state.lock().expect("runtime table").claim(spec)?;
+            let ticket = match claim {
+                Claim::Live(handle) => return Ok(StartOutcome::Reused { handle }),
+                Claim::Start(ticket) => ticket,
+                Claim::Starting => {
+                    // The tick is the floor under a starter that never reports; the
+                    // signal is what normally ends this wait.
+                    if Instant::now() >= deadline {
+                        return Err(RuntimeError::Startup(
+                            "another start for this thread never reported".to_owned(),
+                        ));
+                    }
+                    let state = self.state.lock().expect("runtime table");
+                    let _ = self
+                        .started
+                        .wait_timeout(state, START_TICK)
+                        .expect("runtime table");
+                    continue;
+                }
+            };
+            let started = start_process(&ticket);
+            let mut state = self.state.lock().expect("runtime table");
+            let outcome = match started {
+                Ok(runtime) => Ok(StartOutcome::Started {
+                    handle: state.publish(&ticket, runtime),
+                }),
+                Err(error) => {
+                    state.abandon(&ticket);
+                    Err(error)
+                }
+            };
+            drop(state);
+            self.started.notify_all();
+            return outcome;
+        }
+    }
+
+    /// Takes the record stream of a thread's runtime, once. Whoever takes it owns
+    /// the fold for that process; while nobody holds it, records queue up and the
+    /// runtime is declared failing rather than accumulating without bound.
+    pub fn take_records(&self, thread_id: &str) -> Option<Receiver<Record>> {
+        self.state
+            .lock()
+            .expect("runtime table")
+            .live
+            .get(thread_id)
+            .and_then(|runtime| runtime.records.lock().expect("records lock").take())
+    }
+
+    /// The live runtime for a thread, if there is one.
+    pub fn handle(&self, thread_id: &str) -> Option<RuntimeHandle> {
+        self.state
+            .lock()
+            .expect("runtime table")
+            .live
+            .get(thread_id)
+            .map(|runtime| RuntimeHandle {
+                inner: Arc::clone(runtime),
+            })
+    }
+
+    /// Which threads have a live process. A caller deciding what to retire reads
+    /// this rather than asking per thread, because the set is bounded by the
+    /// limit and the thread list is not.
+    #[must_use]
+    pub fn live_threads(&self) -> Vec<ThreadId> {
+        self.state
+            .lock()
+            .expect("runtime table")
+            .live
+            .iter()
+            .filter(|(_, runtime)| runtime.transport.is_alive())
+            .map(|(thread_id, _)| thread_id.clone())
+            .collect()
+    }
+
+    /// Stops a thread's runtime and forgets it.
+    ///
+    /// The stop happens under the table's lock, unlike a start: it takes as long as
+    /// a process takes to die, and a replacement started beside a dying process
+    /// would be two agents over one conversation.
+    pub fn retire(&self, thread_id: &str) -> Option<RuntimeHandle> {
+        self.state.lock().expect("runtime table").retire(thread_id)
+    }
+
+    /// Retires a runtime only if it is still the current one for that thread.
+    /// A process that exits late, after being replaced, must not take the
+    /// replacement down with it, so the check and the retirement are one step under
+    /// the lock.
+    pub fn retire_if_generation(&self, thread_id: &str, generation: u64) -> bool {
+        let mut state = self.state.lock().expect("runtime table");
+        match state.live.get(thread_id) {
+            Some(runtime) if runtime.generation == generation => state.retire(thread_id).is_some(),
+            _ => false,
+        }
+    }
+
+    /// Stops everything. Called when the daemon shuts down, and again when the
+    /// table itself goes away.
+    pub fn shutdown(&self) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let runtimes: Vec<_> = state.live.drain().map(|(_, runtime)| runtime).collect();
+        drop(state);
+        for runtime in runtimes {
+            runtime.transport.close();
+            runtime.transport.join();
+        }
+    }
+}
+
+impl Drop for RuntimeManager {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+impl State {
+    fn running(&self) -> usize {
         self.live
             .values()
             .filter(|runtime| runtime.transport.is_alive())
             .count()
     }
 
-    /// Returns the thread's runtime, starting one if there is none live.
-    pub fn ensure(&mut self, spec: &RuntimeSpec) -> Result<StartOutcome, RuntimeError> {
+    /// Decides what a caller asking for this thread has to do, and reserves the
+    /// start when the answer is that it starts one. Everything here is cheap; the
+    /// expensive part is the caller's, outside the lock.
+    fn claim(&mut self, spec: &RuntimeSpec) -> Result<Claim, RuntimeError> {
         if let Some(existing) = self.live.get(&spec.thread_id) {
             if existing.transport.is_alive() && existing.workspace == spec.workspace {
-                return Ok(StartOutcome::Reused {
-                    handle: RuntimeHandle {
-                        inner: Arc::clone(existing),
-                    },
-                });
+                return Ok(Claim::Live(RuntimeHandle {
+                    inner: Arc::clone(existing),
+                }));
             }
             // Either the process died, or the thread moved to another checkout.
             // Reusing a process rooted in the old one would run the thread's next
             // prompt in a directory it no longer belongs to, so it goes first.
-            let retired = self.live.remove(&spec.thread_id);
-            if let Some(retired) = retired {
+            if let Some(retired) = self.live.remove(&spec.thread_id) {
                 retired.transport.close();
                 retired.transport.join();
             }
         }
 
-        if self.running() >= self.limit {
+        if self.starting.contains(&spec.thread_id) {
+            return Ok(Claim::Starting);
+        }
+
+        if self.running() + self.starting.len() >= self.limit {
             return Err(RuntimeError::AtCapacity { limit: self.limit });
         }
 
@@ -402,106 +596,32 @@ impl RuntimeManager {
 
         let generation = self.next_generation;
         self.next_generation += 1;
-
-        let config = BridgeConfig {
-            program: launch.program.clone(),
-            path: launch.path.clone(),
-            cwd: spec.workspace.clone(),
-            // Pi's own line protocol. Harness is not started here: it has no
-            // per-thread process, so its transport takes the program and PATH and
-            // joins the host that serves every thread.
-            args: vec!["--mode".to_owned(), "rpc".to_owned()],
-            extra_env: Vec::new(),
-        };
-
-        // Starting the transport is where an agent's own handshake happens: Pi's
-        // `get_state` and session switch, Harness's host boot and session create or
-        // resume. Both are `open` here and both can refuse, which leaves nothing
-        // running rather than a half-open process.
-        let started: Result<(Arc<dyn Transport>, Receiver<Record>, Option<String>), RuntimeError> =
-            match spec.agent {
-                AgentKind::Pi => Bridge::start(&config, generation)
-                    .map_err(|error| RuntimeError::Startup(error.to_string()))
-                    .and_then(|(bridge, records)| {
-                        let transport: Arc<dyn Transport> = Arc::new(bridge);
-                        let session = open_pi(&*transport, spec.resume_session.as_deref())?;
-                        Ok((transport, records, session))
-                    }),
-                AgentKind::Dsh => {
-                    // The web host has its own idea of a program and a PATH: a
-                    // session names its own directory, and the host serves every
-                    // thread at once.
-                    let host_config = HostConfig {
-                        program: launch.program.clone(),
-                        path: launch.path.clone(),
-                    };
-                    DshSession::start(
-                        &host_config,
-                        generation,
-                        &spec.workspace,
-                        spec.resume_session.as_deref(),
-                        spec.work_mode.clone(),
-                        spec.agent_preset.as_deref(),
-                    )
-                    .map_err(RuntimeError::Startup)
-                    .map(|(session, records)| {
-                        let transport: Arc<dyn Transport> = Arc::new(session);
-                        (transport, records, None)
-                    })
-                }
-            };
-        let (transport, records, session_file) = match started {
-            Ok(started) => started,
-            Err(error) => return Err(error),
-        };
-
-        let runtime = Arc::new(Runtime {
-            thread_id: spec.thread_id.clone(),
-            runtime_id: format!("{}-g{generation}", spec.thread_id),
+        self.starting.insert(spec.thread_id.clone());
+        Ok(Claim::Start(StartTicket {
+            spec: spec.clone(),
+            launch,
             generation,
-            workspace: spec.workspace.clone(),
-            transport,
-            dispatch: Mutex::new(()),
-            session_file: Mutex::new(session_file),
-            records: Mutex::new(Some(records)),
-        });
+        }))
+    }
+
+    /// Installs the process a start produced, and releases its reservation.
+    fn publish(&mut self, ticket: &StartTicket, runtime: Arc<Runtime>) -> RuntimeHandle {
+        self.starting.remove(&ticket.spec.thread_id);
         let handle = RuntimeHandle {
             inner: Arc::clone(&runtime),
         };
-        self.live.insert(spec.thread_id.clone(), Arc::clone(&runtime));
-        Ok(StartOutcome::Started { handle })
+        self.live.insert(ticket.spec.thread_id.clone(), runtime);
+        handle
     }
 
-    /// Takes the record stream of a thread's runtime, once. Whoever takes it owns
-    /// the fold for that process; while nobody holds it, records queue up and the
-    /// runtime is declared failing rather than accumulating without bound.
-    pub fn take_records(&self, thread_id: &str) -> Option<Receiver<Record>> {
-        self.live
-            .get(thread_id)
-            .and_then(|runtime| runtime.records.lock().expect("records lock").take())
+    /// Releases a reservation whose start refused, so the next caller may try.
+    fn abandon(&mut self, ticket: &StartTicket) {
+        self.starting.remove(&ticket.spec.thread_id);
     }
 
-    /// The live runtime for a thread, if there is one.
-    pub fn handle(&self, thread_id: &str) -> Option<RuntimeHandle> {
-        self.live.get(thread_id).map(|runtime| RuntimeHandle {
-            inner: Arc::clone(runtime),
-        })
-    }
-
-    /// Which threads have a live process. A caller deciding what to retire reads
-    /// this rather than asking per thread, because the set is bounded by the
-    /// limit and the thread list is not.
-    #[must_use]
-    pub fn live_threads(&self) -> Vec<ThreadId> {
-        self.live
-            .iter()
-                .filter(|(_, runtime)| runtime.transport.is_alive())
-            .map(|(thread_id, _)| thread_id.clone())
-            .collect()
-    }
-
-    /// Stops a thread's runtime and forgets it.
-    pub fn retire(&mut self, thread_id: &str) -> Option<RuntimeHandle> {
+    /// Stops and forgets a runtime. The caller holds the lock, which is what makes
+    /// a retirement of a named generation one step rather than a check and a race.
+    fn retire(&mut self, thread_id: &str) -> Option<RuntimeHandle> {
         self.live.remove(thread_id).map(|runtime| {
             let handle = RuntimeHandle {
                 inner: Arc::clone(&runtime),
@@ -510,34 +630,71 @@ impl RuntimeManager {
             handle
         })
     }
-
-    /// Retires a runtime only if it is still the current one for that thread.
-    /// A process that exits late, after being replaced, must not take the
-    /// replacement down with it.
-    pub fn retire_if_generation(&mut self, thread_id: &str, generation: u64) -> bool {
-        match self.live.get(thread_id) {
-            Some(runtime) if runtime.generation == generation => {
-                self.retire(thread_id);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Stops everything. Called when the daemon shuts down.
-    pub fn shutdown(&mut self) {
-        let runtimes: Vec<_> = self.live.drain().map(|(_, runtime)| runtime).collect();
-        for runtime in runtimes {
-            runtime.transport.close();
-            runtime.transport.join();
-        }
-    }
 }
 
-impl Drop for RuntimeManager {
-    fn drop(&mut self) {
-        self.shutdown();
-    }
+/// Starts the process a ticket names, with no lock held: this is the part of a
+/// request that takes seconds.
+fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
+    let spec = &ticket.spec;
+    let generation = ticket.generation;
+    let config = BridgeConfig {
+        program: ticket.launch.program.clone(),
+        path: ticket.launch.path.clone(),
+        cwd: spec.workspace.clone(),
+        // Pi's own line protocol. Harness is not started here: it has no
+        // per-thread process, so its transport takes the program and PATH and
+        // joins the host that serves every thread.
+        args: vec!["--mode".to_owned(), "rpc".to_owned()],
+        extra_env: Vec::new(),
+    };
+
+    // Starting the transport is where an agent's own handshake happens: Pi's
+    // `get_state` and session switch, Harness's host boot and session create or
+    // resume. Both are `open` here and both can refuse, which leaves nothing
+    // running rather than a half-open process.
+    let started: Result<(Arc<dyn Transport>, Receiver<Record>, Option<String>), RuntimeError> =
+        match spec.agent {
+            AgentKind::Pi => Bridge::start(&config, generation)
+                .map_err(|error| RuntimeError::Startup(error.to_string()))
+                .and_then(|(bridge, records)| {
+                    let transport: Arc<dyn Transport> = Arc::new(bridge);
+                    let session = open_pi(&*transport, spec.resume_session.as_deref())?;
+                    Ok((transport, records, session))
+                }),
+            AgentKind::Dsh => {
+                // The web host has its own idea of a program and a PATH: a session
+                // names its own directory, and the host serves every thread at once.
+                let host_config = HostConfig {
+                    program: ticket.launch.program.clone(),
+                    path: ticket.launch.path.clone(),
+                };
+                DshSession::start(
+                    &host_config,
+                    generation,
+                    &spec.workspace,
+                    spec.resume_session.as_deref(),
+                    spec.work_mode.clone(),
+                    spec.agent_preset.as_deref(),
+                )
+                .map_err(RuntimeError::Startup)
+                .map(|(session, records)| {
+                    let transport: Arc<dyn Transport> = Arc::new(session);
+                    (transport, records, None)
+                })
+            }
+        };
+    let (transport, records, session_file) = started?;
+
+    Ok(Arc::new(Runtime {
+        thread_id: spec.thread_id.clone(),
+        runtime_id: format!("{}-g{generation}", spec.thread_id),
+        generation,
+        workspace: spec.workspace.clone(),
+        transport,
+        dispatch: Mutex::new(()),
+        session_file: Mutex::new(session_file),
+        records: Mutex::new(Some(records)),
+    }))
 }
 
 /* ------------------------------------------------------------- startup order ---- */

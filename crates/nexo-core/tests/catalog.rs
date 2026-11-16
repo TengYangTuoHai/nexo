@@ -42,17 +42,27 @@ fn a_program_that_is_not_there_is_a_problem_string_and_not_a_panic() {
 
 #[test]
 #[ignore = "needs an installed DeepSeek Harness with a working profile"]
-fn the_harness_answers_with_its_routes_without_a_thread() {
+fn the_harness_answers_with_its_routes_and_compositions_without_a_thread() {
     let config = nexo_core::dshweb::host::HostConfig {
         program: std::env::var("DSH_BINARY").unwrap_or_else(|_| "dsh".to_owned()).into(),
         path: std::env::var("PATH").unwrap_or_default(),
     };
-    let rows = nexo_core::dshweb::models(&config).expect("a catalog");
-    assert!(!rows.is_empty(), "{rows:?}");
-    for row in rows {
+    // One read of the host answers both halves a draft draws: the routes it can run
+    // and the compositions it can be built from.
+    let offer = nexo_core::dshweb::offer(&config).expect("an offer");
+    assert!(!offer.models.is_empty(), "{:?}", offer.models);
+    for row in &offer.models {
         assert!(row["provider"].as_str().is_some_and(|value| !value.is_empty()), "{row}");
         assert!(row["id"].as_str().is_some_and(|value| !value.is_empty()), "{row}");
     }
+    let presets = offer.presets["presets"].as_array().expect("preset rows");
+    assert!(!presets.is_empty(), "{}", offer.presets);
+    assert!(
+        presets.iter().any(|row| row["isDefault"] == json!(true)),
+        "{}",
+        offer.presets
+    );
+    assert_eq!(offer.presets["selected"], serde_json::Value::Null);
 }
 /// The compositions a host offers, before any session exists.
 ///

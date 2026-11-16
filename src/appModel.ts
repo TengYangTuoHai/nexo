@@ -121,6 +121,7 @@ import {
   clearThinkingLevels,
   declaredLevels,
   noteAvailableModels,
+  noteCachedModels,
   noteThinkingLevels,
   setCatalogFetching,
   thinkingLevelLabel,
@@ -1211,16 +1212,21 @@ export function openModelPicker() {
   const current = id === null ? preferredModel() : (currentShell()?.model ?? null);
   beginModelPicker(current, threadAgent);
   modelMenuOpen.set(true);
+  /* A thread's compositions are its session's answer. A draft's arrive with its
+   * routes: the harness answers both in one read of the host, so this only marks
+   * the footer as waiting and lets the catalog below settle it. */
   if (draftAgent === "dsh") {
     clearAgentPresets();
     beginAgentPresetsRead();
-    void daemon
-      .availableAgentPresets(id === null ? undefined : id)
-      .then((answer) => noteAgentPresets(answer.data))
-      .catch((error: unknown) => {
-        failAgentPresets(error instanceof Error ? error.message : String(error));
-        reportFailure("pi.availableAgentPresets", error);
-      });
+    if (id !== null) {
+      void daemon
+        .availableAgentPresets(id)
+        .then((answer) => noteAgentPresets(answer.data))
+        .catch((error: unknown) => {
+          failAgentPresets(error instanceof Error ? error.message : String(error));
+          reportFailure("pi.availableAgentPresets", error);
+        });
+    }
   }
   if (id !== null) {
     refreshWorkModes();
@@ -1239,22 +1245,70 @@ export function openModelPicker() {
     return;
   }
   /* Both agents are asked at once, and each answers on its own: Pi's list is a
-   * short-lived process, the harness's a catalogue call on its resident host, so
-   * waiting for the slower one would hold back the rows the other already has. */
+   * short-lived process, the harness's the catalog of its resident host, so waiting
+   * for the slower one would hold back the rows the other already has.
+   *
+   * The harness is also asked what it said last time, before the live read is
+   * issued: a picker that opens while no host is up lists its routes at once rather
+   * than after a boot. Those rows are never the answer — the live read replaces them
+   * — so a cached answer that lands afterwards is dropped. */
   const workspace = projectDirectory();
+  const answered: AgentKind[] = [];
   for (const choice of AGENT_CHOICES) {
     setCatalogFetching(choice.id, true);
     void daemon
+      .cachedCatalog(choice.id)
+      .then((answer) => {
+        if (answered.includes(choice.id)) return;
+        noteCachedModels(choice.id, answer.data);
+        if (choice.id === "dsh") noteCachedCompositions(answer.data);
+      })
+      /* A cache that cannot answer is not a failure to report: the live read is the
+       * one whose refusal the picker shows. */
+      .catch(() => {});
+    void daemon
       .catalog(choice.id, workspace)
       .then((answer) => {
+        answered.push(choice.id);
         noteAvailableModels(choice.id, answer.data);
+        if (choice.id === "dsh") noteDraftCompositions(answer.data);
         focusModel(preferredModel());
       })
       .catch((error: unknown) => {
         setCatalogFetching(choice.id, false);
+        if (choice.id === "dsh") {
+          failAgentPresets(error instanceof Error ? error.message : String(error));
+        }
         reportFailure("pi.availableModels", error);
       });
   }
+}
+
+/** Folds a harness draft's compositions out of the catalog answer that carried
+ * them. A host that could not be asked says so in both halves at once, which is
+ * the same reason the model list shows. */
+function noteDraftCompositions(data: unknown): void {
+  const answer = (typeof data === "object" && data !== null ? data : {}) as {
+    presets?: unknown;
+    problem?: unknown;
+  };
+  if (answer.presets !== undefined && answer.presets !== null) {
+    noteAgentPresets(answer.presets);
+    return;
+  }
+  failAgentPresets(typeof answer.problem === "string" ? answer.problem : "");
+}
+
+/** The same fold for what a cache-only read carried. A cache that kept nothing is
+ * silence, not an answer: the footer keeps waiting for the live read instead of
+ * being told the host has no compositions. */
+function noteCachedCompositions(data: unknown): void {
+  const answer = (typeof data === "object" && data !== null ? data : {}) as { presets?: unknown };
+  const presets = answer.presets;
+  if (typeof presets !== "object" || presets === null) return;
+  const rows = (presets as { presets?: unknown }).presets;
+  if (!Array.isArray(rows) || rows.length === 0) return;
+  noteAgentPresets(presets);
 }
 
 /** Closes the model picker and whatever its footer opened, so a selector cannot
@@ -1337,10 +1391,10 @@ export function pickModel(model: CatalogModel) {
     dropLevelThisRouteLacks(model);
     /* A harness draft can start on a conversation its host already holds and be
      * composed from one of its presets; a Pi draft has neither, so what an earlier
-     * pick left is dropped. */
+     * pick left is dropped. The compositions are not asked for again: this pick was
+     * made on rows the picker's own catalog answer carried them with. */
     if (model.agent === "dsh") {
       loadHostSessions(draftEnvironment());
-      readDraftPresets();
     } else {
       draftSessionId.set(null);
       draftAgentPreset.set(null);
@@ -2072,22 +2126,6 @@ export function agentPresetChoice(): AgentPresetChoice | null {
     return { current: draftAgentPreset() ?? defaultAgentPreset(), options, editable: true };
   }
   return { current: selectedAgentPreset(), options, editable: projectedMessages(id).length === 0 };
-}
-
-/** Asks the environment's harness host for the compositions a draft could be built
- * from. A draft that has not become a harness one yet has nothing to ask. */
-function readDraftPresets(): void {
-  const daemon = draftCommands();
-  if (daemon === null) return;
-  clearAgentPresets();
-  beginAgentPresetsRead();
-  void daemon
-    .availableAgentPresets()
-    .then((answer) => noteAgentPresets(answer.data))
-    .catch((error: unknown) => {
-      failAgentPresets(error instanceof Error ? error.message : String(error));
-      reportFailure("pi.availableAgentPresets", error);
-    });
 }
 
 /** Keeps the composition a draft would be built with, or asks the session to

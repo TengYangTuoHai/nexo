@@ -7,6 +7,7 @@ use nexo_core::runtime::{RuntimeError, RuntimeManager, RuntimeSpec, StartOutcome
 use nexo_proto::entities::{AgentKind, PI_FULL_ACCESS};
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn manager(scratch: &Scratch, limit: usize) -> RuntimeManager {
@@ -30,10 +31,25 @@ fn spec(scratch: &Scratch, name: &str) -> RuntimeSpec {
     }
 }
 
+
+/// A manager whose agent takes half a second to open, so a test can look at the
+/// table while a start is in flight.
+fn manager_with_a_slow_agent(scratch: &Scratch) -> Arc<RuntimeManager> {
+    let program = scratch.write(
+        "slow-pi",
+        &format!("#!/bin/sh\nsleep 0.5\nexec '{}' \"$@\"\n", fake_pi(scratch).display()),
+    );
+    let environment = Environment::detect(EnvironmentConfig {
+        pi_binary: Some(program.to_string_lossy().into_owned()),
+        extra_path: Vec::new(),
+    });
+    Arc::new(RuntimeManager::new(environment, 4))
+}
+
 #[test]
 fn a_thread_gets_one_process_and_a_second_ask_reuses_it() {
     let scratch = Scratch::new("reuse");
-    let mut runtimes = manager(&scratch, 4);
+    let runtimes = manager(&scratch, 4);
     let thread = spec(&scratch, "t1");
 
     let first = runtimes.ensure(&thread).expect("start");
@@ -54,7 +70,7 @@ fn a_thread_gets_one_process_and_a_second_ask_reuses_it() {
 #[test]
 fn each_thread_gets_its_own_process_in_its_own_checkout() {
     let scratch = Scratch::new("two");
-    let mut runtimes = manager(&scratch, 4);
+    let runtimes = manager(&scratch, 4);
 
     let left = runtimes.ensure(&spec(&scratch, "left")).expect("left");
     let right = runtimes.ensure(&spec(&scratch, "right")).expect("right");
@@ -77,7 +93,7 @@ fn each_thread_gets_its_own_process_in_its_own_checkout() {
 #[test]
 fn a_workspace_that_is_gone_is_reported_before_anything_starts() {
     let scratch = Scratch::new("noworkspace");
-    let mut runtimes = manager(&scratch, 4);
+    let runtimes = manager(&scratch, 4);
     let thread = RuntimeSpec {
         thread_id: "gone".to_owned(),
         agent: AgentKind::Pi,
@@ -102,7 +118,7 @@ fn a_missing_pi_is_reported_as_a_missing_program() {
         pi_binary: Some(scratch.path().join("no-pi-here").to_string_lossy().into_owned()),
         extra_path: Vec::new(),
     });
-    let mut runtimes = RuntimeManager::new(environment, 4);
+    let runtimes = RuntimeManager::new(environment, 4);
 
     let error = runtimes
         .ensure(&spec(&scratch, "t1"))
@@ -120,7 +136,7 @@ fn a_pi_that_refuses_startup_leaves_no_process_behind() {
     // The marker lives in the working directory the process is about to start in.
     std::fs::write(thread.workspace.join(".refuse"), "").expect("marker");
 
-    let mut runtimes = manager(&scratch, 4);
+    let runtimes = manager(&scratch, 4);
     let error = runtimes.ensure(&thread).expect_err("Pi refused");
     assert!(matches!(error, RuntimeError::Pi(_)), "{error}");
     assert_eq!(runtimes.running(), 0, "a failed startup must not linger");
@@ -130,7 +146,7 @@ fn a_pi_that_refuses_startup_leaves_no_process_behind() {
 #[test]
 fn the_ceiling_is_a_refusal_the_client_can_show() {
     let scratch = Scratch::new("capacity");
-    let mut runtimes = manager(&scratch, 2);
+    let runtimes = manager(&scratch, 2);
 
     runtimes.ensure(&spec(&scratch, "one")).expect("one");
     runtimes.ensure(&spec(&scratch, "two")).expect("two");
@@ -149,7 +165,7 @@ fn the_ceiling_is_a_refusal_the_client_can_show() {
 #[test]
 fn a_restarted_runtime_resumes_the_session_it_had() {
     let scratch = Scratch::new("resume");
-    let mut runtimes = manager(&scratch, 4);
+    let runtimes = manager(&scratch, 4);
     let thread = spec(&scratch, "t1");
 
     let started = runtimes.ensure(&thread).expect("start");
@@ -200,7 +216,7 @@ fn a_restarted_runtime_resumes_the_session_it_had() {
 #[test]
 fn a_process_that_dies_is_replaced_on_the_next_ask() {
     let scratch = Scratch::new("died");
-    let mut runtimes = manager(&scratch, 4);
+    let runtimes = manager(&scratch, 4);
     let thread = spec(&scratch, "t1");
 
     let handle = match runtimes.ensure(&thread).expect("start") {
@@ -231,7 +247,7 @@ fn a_process_that_dies_is_replaced_on_the_next_ask() {
 #[test]
 fn a_late_exit_does_not_take_down_the_runtime_that_replaced_it() {
     let scratch = Scratch::new("late");
-    let mut runtimes = manager(&scratch, 4);
+    let runtimes = manager(&scratch, 4);
     let thread = spec(&scratch, "t1");
 
     let old = match runtimes.ensure(&thread).expect("start") {
@@ -256,7 +272,7 @@ fn a_late_exit_does_not_take_down_the_runtime_that_replaced_it() {
 #[test]
 fn a_thread_waits_for_its_own_previous_request() {
     let scratch = Scratch::new("serial");
-    let mut runtimes = manager(&scratch, 4);
+    let runtimes = manager(&scratch, 4);
     let handle = match runtimes.ensure(&spec(&scratch, "t1")).expect("start") {
         StartOutcome::Started { handle, .. } => handle,
         StartOutcome::Reused { .. } => panic!("the first ask starts"),
@@ -287,7 +303,7 @@ fn a_thread_waits_for_its_own_previous_request() {
 #[test]
 fn another_thread_is_not_held_up_by_a_slow_request() {
     let scratch = Scratch::new("parallel");
-    let mut runtimes = manager(&scratch, 4);
+    let runtimes = manager(&scratch, 4);
 
     let slow = match runtimes.ensure(&spec(&scratch, "slow")).expect("slow") {
         StartOutcome::Started { handle, .. } => handle,
@@ -320,7 +336,7 @@ fn another_thread_is_not_held_up_by_a_slow_request() {
 #[test]
 fn shutting_down_leaves_no_process_running() {
     let scratch = Scratch::new("shutdown");
-    let mut runtimes = manager(&scratch, 4);
+    let runtimes = manager(&scratch, 4);
 
     let first = match runtimes.ensure(&spec(&scratch, "one")).expect("one") {
         StartOutcome::Started { handle, .. } => handle,
@@ -343,7 +359,7 @@ fn shutting_down_leaves_no_process_running() {
 #[test]
 fn a_stream_nobody_reads_fails_the_runtime_instead_of_piling_up() {
     let scratch = Scratch::new("unread");
-    let mut runtimes = manager(&scratch, 4);
+    let runtimes = manager(&scratch, 4);
     let thread = spec(&scratch, "t1");
     let handle = match runtimes.ensure(&thread).expect("start") {
         StartOutcome::Started { handle, .. } => handle,
@@ -361,7 +377,7 @@ fn a_stream_nobody_reads_fails_the_runtime_instead_of_piling_up() {
 #[test]
 fn a_fold_that_goes_away_takes_its_runtime_with_it() {
     let scratch = Scratch::new("foldgone");
-    let mut runtimes = manager(&scratch, 4);
+    let runtimes = manager(&scratch, 4);
     let thread = spec(&scratch, "t1");
     let handle = match runtimes.ensure(&thread).expect("start") {
         StartOutcome::Started { handle, .. } => handle,
@@ -385,7 +401,7 @@ fn a_runtime_starts_in_the_checkout_it_was_given() {
     let scratch = Scratch::new("cwd");
     let workspace = scratch.path().join("a checkout with spaces");
     std::fs::create_dir_all(&workspace).expect("workspace");
-    let mut runtimes = manager(&scratch, 4);
+    let runtimes = manager(&scratch, 4);
 
     let outcome = runtimes
         .ensure(&RuntimeSpec {
@@ -412,7 +428,7 @@ fn a_runtime_starts_in_the_checkout_it_was_given() {
 #[test]
 fn a_thread_that_moves_checkout_gets_a_process_in_the_new_one() {
     let scratch = Scratch::new("moved");
-    let mut runtimes = manager(&scratch, 4);
+    let runtimes = manager(&scratch, 4);
     let original = spec(&scratch, "mover");
     let elsewhere = scratch.path().join("other checkout");
     std::fs::create_dir_all(&elsewhere).expect("checkout");
@@ -447,4 +463,44 @@ fn a_thread_that_moves_checkout_gets_a_process_in_the_new_one() {
         vec!["get_state".to_owned()],
         "the old checkout was asked again"
     );
+}
+
+#[test]
+fn a_start_in_flight_does_not_hold_the_table() {
+    // A harness boot takes seconds, and the table used to be locked for all of it:
+    // opening a picker for one thread made every other thread's reads wait. The
+    // start now runs with the table unlocked, and it is still one start per thread.
+    let scratch = Scratch::new("starting");
+    let runtimes = manager_with_a_slow_agent(&scratch);
+    let thread = spec(&scratch, "slow");
+
+    let starting = {
+        let runtimes = Arc::clone(&runtimes);
+        let thread = thread.clone();
+        std::thread::spawn(move || runtimes.ensure(&thread))
+    };
+    // The agent sleeps before it opens, so this lands inside the start rather than
+    // before it.
+    std::thread::sleep(Duration::from_millis(150));
+
+    let at = Instant::now();
+    assert!(runtimes.handle("slow").is_none(), "the start already answered");
+    assert!(runtimes.live_threads().is_empty());
+    assert_eq!(runtimes.running(), 0);
+    let _ = runtimes.environment();
+    assert!(
+        at.elapsed() < Duration::from_millis(250),
+        "a read waited for the start: {:?}",
+        at.elapsed()
+    );
+
+    // A second caller for the same thread waits for that start instead of opening a
+    // second process, and the table is what tells it so.
+    let second = runtimes.ensure(&thread).expect("the same start");
+    assert!(matches!(second, StartOutcome::Reused { .. }), "{second:?}");
+    assert_eq!(runtimes.running(), 1);
+
+    let first = starting.join().expect("the starting thread");
+    assert!(matches!(first.expect("started"), StartOutcome::Started { .. }));
+    assert_eq!(runtimes.running(), 1, "two processes for one thread");
 }

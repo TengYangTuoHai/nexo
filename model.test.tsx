@@ -2,12 +2,15 @@ import { describe, expect, test } from "nsh/test";
 import {
   availableModels,
   availableThinkingLevels,
+  catalogFetching,
   catalogModels,
   catalogProblem,
   catalogSources,
   declaredLevels,
   filterModels,
   noteAvailableModels,
+  noteCachedModels,
+  setCatalogFetching,
   noteThinkingLevels,
   sourceKey,
   thinkingLevelLabel,
@@ -119,5 +122,29 @@ describe("The levels a route declares", () => {
     /* Neither: only a session could say. */
     expect(declaredLevels({ provider: "gone", id: "x", agent: "dsh" })).toBe(null);
     expect(declaredLevels(null)).toBe(null);
+  });
+});
+
+describe("The rows a daemon kept from its last read", () => {
+  test("a cached answer fills the rows and leaves the question open", () => {
+    setCatalogFetching("dsh", true);
+    noteCachedModels("dsh", {
+      models: [{ id: "flash", provider: "magpie", name: "Flash", levels: ["low", "high"] }],
+    });
+    expect(catalogModels("dsh").map((model) => model.name)).toEqual(["Flash"]);
+    expect(catalogModels("dsh")[0].levels).toEqual(["low", "high"]);
+    /* A cache is not the agent's answer: the live read it is waiting for still is,
+     * so the list keeps reading as loading and nothing claims a problem. */
+    expect(catalogFetching()).toBe(true);
+    expect(catalogProblem("dsh")).toBe(null);
+  });
+
+  test("a cache that kept nothing leaves the rows it could not replace", () => {
+    noteAvailableModels("dsh", {
+      models: [{ id: "kept", provider: "magpie", name: "Kept" }],
+    });
+    noteCachedModels("dsh", { models: [] });
+    expect(catalogModels("dsh").map((model) => model.name)).toEqual(["Kept"]);
+    expect(catalogFetching()).toBe(false);
   });
 });

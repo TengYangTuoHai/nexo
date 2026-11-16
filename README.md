@@ -887,7 +887,10 @@ A draft — a composer whose thread does not exist yet — opens the same picker
 rail offers every agent: the row a person picks is what decides which agent the
 thread is created with, which is why the catalog is asked for without a thread
 (`pi.availableModels` with `{agent, workspace}`, a one-shot Pi probe or the harness host's
-catalog). The picker is T3 Code's in every other respect:
+catalog). A harness host is a process that may not be up, so the daemon keeps what it last
+answered (`harness-offer.json` beside the store) and the picker opens with those rows: a
+`cacheOnly` read of the same command starts nothing, and the live answer replaces the rows
+when it lands. The picker is T3 Code's in every other respect:
 an `Overlay` anchored to the control itself, `placement="top" align="end"`, so it opens
 above the control right-aligned to it, moves to the other side when the window has no
 room there, and closes on a press outside it or on Esc. Its three columns are T3 Code's

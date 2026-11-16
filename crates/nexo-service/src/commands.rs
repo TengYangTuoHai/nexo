@@ -1335,7 +1335,19 @@ impl Service {
                     .get("workspace")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                Ok(json!({ "data": self.catalog_without_thread(agent, workspace.as_deref()) }))
+                /* A cache-only read answers what the last live read kept, and starts
+                 * nothing. It is how a picker opens with rows instead of waiting for
+                 * a host to boot; the live read that follows is what keeps them true.
+                 * `threadId` reads have no cache: a session is the answer there and it
+                 * costs nothing to ask. */
+                let cache_only = request
+                    .payload
+                    .get("cacheOnly")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                Ok(json!({
+                    "data": self.catalog_without_thread(agent, workspace.as_deref(), cache_only),
+                }))
             }
             Method::PiJobOutput => {
                 let thread_id = thread_of(&request.payload)?;
@@ -1676,7 +1688,8 @@ impl Service {
     }
 
     /// What one agent offers without a thread: the models a composer shows before
-    /// its first prompt.
+    /// its first prompt, and, for an agent that composes sessions, the compositions
+    /// a draft could be built from.
     ///
     /// A missing or unwell agent is not a failed read — the picker still has the
     /// other agent's rows — so the answer carries the models it has and a
@@ -1685,7 +1698,22 @@ impl Service {
     /// checkout the prompt would run in; Pi is asked there because that is where a
     /// thread of it would start, and the daemon's own directory is the answer for a
     /// draft that has no project yet.
-    fn catalog_without_thread(&self, agent: AgentKind, workspace: Option<&str>) -> Value {
+    ///
+    /// The harness answers `presets` as well, in the shape its own
+    /// `pi.availableAgentPresets` report uses. Routes and compositions are one read
+    /// of one host, and a draft chooses both in the same place: asking twice would
+    /// take a second lease on the same answer.
+    ///
+    /// `cache_only` is the other half of that: the same answer, from the copy the
+    /// last live read kept (`dshweb::cache`), without starting anything. Pi has no
+    /// kept catalog — its probe is one short-lived process — so a cache-only read of
+    /// it is empty, which is what "nothing is known yet" means to a picker.
+    fn catalog_without_thread(
+        &self,
+        agent: AgentKind,
+        workspace: Option<&str>,
+        cache_only: bool,
+    ) -> Value {
         let environment = self.environment();
         let launch = match environment.resolve_agent(agent) {
             Ok(launch) => launch,
@@ -1696,19 +1724,42 @@ impl Service {
             .map(PathBuf::from)
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("/"));
-        let outcome = match agent {
-            AgentKind::Pi => {
-                nexo_core::catalog::pi_models(&launch.program, &launch.path, &cwd)
+        if agent == AgentKind::Pi {
+            if cache_only {
+                return json!({ "models": Vec::<Value>::new() });
             }
-            AgentKind::Dsh => nexo_core::dshweb::models(&nexo_core::dshweb::host::HostConfig {
-                program: launch.program,
-                path: launch.path,
-            }),
+            return match nexo_core::catalog::pi_models(&launch.program, &launch.path, &cwd) {
+                Ok(models) => json!({ "models": models }),
+                Err(problem) => json!({ "models": Vec::<Value>::new(), "problem": problem }),
+            };
+        }
+        let config = nexo_core::dshweb::host::HostConfig {
+            program: launch.program,
+            path: launch.path,
         };
-        match outcome {
-            Ok(models) => json!({ "models": models }),
+        let kept = self.harness_offer_path();
+        if cache_only {
+            return match nexo_core::dshweb::cache::read(&kept, &config.program) {
+                Some(offer) => json!({ "models": offer.models, "presets": offer.presets }),
+                None => json!({ "models": Vec::<Value>::new() }),
+            };
+        }
+        match nexo_core::dshweb::offer(&config) {
+            Ok(offer) => {
+                // The next picker may open when this host is gone: what it said is
+                // worth keeping, and a read that answered nothing is not.
+                nexo_core::dshweb::cache::keep(&kept, &config.program, &offer);
+                json!({ "models": offer.models, "presets": offer.presets })
+            }
             Err(problem) => json!({ "models": Vec::<Value>::new(), "problem": problem }),
         }
+    }
+
+    /// Where this daemon keeps what the harness last offered. Beside the store, so a
+    /// state directory is the unit that owns it: switching environments switches the
+    /// cache with the threads it describes.
+    fn harness_offer_path(&self) -> PathBuf {
+        self.store.path().with_file_name("harness-offer.json")
     }
 }
 
