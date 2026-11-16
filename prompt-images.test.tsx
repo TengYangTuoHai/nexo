@@ -44,6 +44,21 @@ describe("a prompt's images", () => {
     expect(atob(prompt.data)).toBe("\0\0\0");
   });
 
+  test("reads an image larger than one base64 slice as one unpadded stream", async () => {
+    /* Past the 32 KiB a full slice holds, and not a multiple of three bytes: the
+     * joined string has to end in the only padding the whole image needs. A
+     * slice's own padding in the middle would make Pi decode just the first
+     * slice. */
+    const bytes = Uint8Array.from({ length: 40_000 }, (_, index) => (index * 37) % 256);
+    const [prompt] = await promptImages([{ id: "1", file: new File([bytes], "a.png", { type: "image/png" }), preview: "blob:1" }]);
+    const padding = prompt.data.length - prompt.data.replace(/=+$/, "").length;
+    expect(padding).toBe(2);
+    expect(prompt.data.slice(0, prompt.data.length - padding)).not.toContain("=");
+    const decoded = atob(prompt.data);
+    expect(decoded.length).toBe(bytes.length);
+    expect(Array.from(decoded, (character) => character.charCodeAt(0))).toEqual(Array.from(bytes));
+  });
+
   test("draws a stored image from its bytes and media type", () => {
     expect(imageSource({ data: "AAEC", mimeType: "image/png" })).toBe("data:image/png;base64,AAEC");
   });

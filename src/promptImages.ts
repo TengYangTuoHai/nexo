@@ -31,8 +31,14 @@ export const MAX_DRAFT_IMAGES = 8;
 const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
 /** `btoa` takes one string, so a file's bytes go through it in slices: building
- * the whole character string first would hold the image three times over. */
-const BASE64_CHUNK = 0x8000;
+ * the whole character string first would hold the image three times over.
+ *
+ * A slice is a whole number of three-byte groups, because `btoa` pads every call
+ * to a multiple of four characters. A slice that ended mid-group would leave
+ * `=` inside the joined string, and a decoder stops there: Pi decodes a prompt's
+ * image as one stream, so a 32 KiB slice boundary would cut it off at 32 KiB.
+ * 32766 is 10922 groups, and small enough for `fromCharCode`'s argument list. */
+const BASE64_CHUNK = 0x7ffe;
 
 export type ImageIntake = {
   images: ComposerImage[];
