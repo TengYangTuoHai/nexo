@@ -273,6 +273,7 @@ import {
   draftImageError,
   draftImages,
   draftSessionId,
+  writingInComposer,
   hostSessions,
   openDraftSessions,
   expandedJob,
@@ -597,9 +598,13 @@ export function Composer() {
             onChange={(event) => {
               draft.set(event.value);
               historyIndex.set(null);
+              writingInComposer();
             }}
             onPaste={(event) => admitDraftImages(event.files)}
             onSubmit={() => dispatchPrompt(false)}
+            /* The text field is a native view that takes its own presses, so a tap
+             * on it is the input's focus, never a press a popover over it hears. */
+            onFocus={writingInComposer}
             placeholder={t("composer.askAnything")}
             multiline
             submitBehavior="submit"

@@ -1319,6 +1319,19 @@ export function closeModelPicker(): void {
   closeAgentPresetsMenu();
 }
 
+/** The person is writing a prompt in the composer's input.
+ *
+ * A popover over the composer closes on a press outside it, but a native text
+ * field takes that press itself: a tap on the input reaches it as the input's
+ * focus, and the text that follows as its `onChange`, never as a press the popover
+ * hears. So writing is what ends the choice — the picker left open over the prompt
+ * goes, with the selector its footer may have opened and the selector the
+ * composer's own chip opens, and so does the workspace menu. */
+export function writingInComposer(): void {
+  closeModelPicker();
+  workspaceMenuOpen.set(false);
+}
+
 /** What this thread may do without asking, as its row says. No thread means no
  * claim: nothing is running that a mode could apply to. */
 export function threadWorkMode(): PermissionMode {

@@ -894,7 +894,10 @@ takes half a second to open — so the daemon keeps what the agent last answered
 when it lands. The picker is T3 Code's in every other respect:
 an `Overlay` anchored to the control itself, `placement="top" align="end"`, so it opens
 above the control right-aligned to it, moves to the other side when the window has no
-room there, and closes on a press outside it or on Esc. Its three columns are T3 Code's
+room there, and closes on a press outside it, on Esc, and as soon as something is
+written in the composer: a native text field takes a press on it itself, so the tap
+reaches the app as the input's focus and its text as `onChange`, never as a press the
+overlay hears (`writingInComposer` in `src/appModel.ts`). Its three columns are T3 Code's
 proportions — a 44pt agent rail with a 3×20pt bar of `--primary` marking one entry, a
 324pt column whose 44pt search row carries the accent underline and whose 34pt rows list
 the model, its provider and the ⌘1…⌘9 that picks it, and a 192pt thinking column with the
