@@ -47,18 +47,20 @@ while IFS= read -r line; do
             answer get_available_thinking_levels ',"data":{"levels":["off","low","high"]}'
             ;;
         set_model)
+            # `id` is the answer's address: the daemon matches Pi's response to the
+            # record it sent by it, so the model's own id must not overwrite it.
             provider=$(field "$line" provider)
-            id=$(field "$line" modelId)
-            name=$id
-            case "$id" in
+            picked=$(field "$line" modelId)
+            name=$picked
+            case "$picked" in
                 other-model) name="Other Model" ;;
                 third-model) name="Third Model" ;;
                 fake-model) name="Fake Model" ;;
             esac
             model_provider=$provider
-            model_id=$id
+            model_id=$picked
             model_name=$name
-            answer set_model ',"data":{"model":{"id":"'"$id"'","provider":"'"$provider"'","name":"'"$name"'"}}'
+            answer set_model ',"data":{"model":{"id":"'"$picked"'","provider":"'"$provider"'","name":"'"$name"'"}}'
             ;;
         new_session)
             answer new_session ',"data":{"sessionId":"session-fake-2","sessionFile":"'"$PWD"'/session-fake-2.jsonl"}'
