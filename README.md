@@ -884,14 +884,14 @@ changed it in the meantime is refused with the queue that won, rather than appli
 
 The composer's model control opens T3 Code's `ProviderModelPicker` (`src/modelPicker.tsx`).
 A draft — a composer whose thread does not exist yet — opens the same picker, and there the
-rail offers every agent's providers: the row a person picks is what decides which agent the
+rail offers every agent: the row a person picks is what decides which agent the
 thread is created with, which is why the catalog is asked for without a thread
 (`pi.availableModels` with `{agent, workspace}`, a one-shot Pi probe or the harness host's
 catalog). The picker is T3 Code's in every other respect:
 an `Overlay` anchored to the control itself, `placement="top" align="end"`, so it opens
 above the control right-aligned to it, moves to the other side when the window has no
 room there, and closes on a press outside it or on Esc. Its three columns are T3 Code's
-proportions — a 44pt provider rail with a 3×20pt bar of `--primary` marking one entry, a
+proportions — a 44pt agent rail with a 3×20pt bar of `--primary` marking one entry, a
 324pt column whose 44pt search row carries the accent underline and whose 34pt rows list
 the model, its provider and the ⌘1…⌘9 that picks it, and a 192pt thinking column with the
 levels of the model on screen — a thread's, from its session, or a draft's, from the route
@@ -914,7 +914,7 @@ harness's `session/modelCatalog`, through the same answer) and
 `get_available_thinking_levels`, and the answers arrive on the same event stream as every
 other Pi message, so the popover never waits on the subprocess. `src/modelCatalog.ts`
 mirrors those answers and owns the rules the picker applies — the search (every token has
-to match somewhere in the model's name, id or provider), the rail's providers, and Pi's
+to match somewhere in the model's name, id or provider), the rail's agents, and Pi's
 level ids in T3 Code's words (`xhigh` is "Extra High"). A catalog row names the levels
 its route declares — the harness as `reasoning.efforts`, Pi as a reasoning model's
 `thinkingLevelMap` — and the daemon flattens either into the row's `levels`. That is how a
@@ -930,9 +930,11 @@ to the model, so they are re-read after it, and a level Pi accepted comes back t
 `get_state` rather than being assumed. The two catalog questions (`pi.availableModels`,
 `pi.availableThinkingLevels`) are the one read that is allowed to bring an idle thread's
 Pi up, because nothing the daemon stores can answer them; a read of "what is it now" never
-does, or the sidebar would fork a Pi per idle thread. The rail lists Pi's providers and
-filters the list to one — T3 Code's rail switches between provider instances (agents),
-which Nexo has one of.
+does, or the sidebar would fork a Pi per idle thread. The rail lists the agents and
+filters the list to one: T3 Code's rail switches between provider instances, and an agent
+is the only instance Nexo has. A provider is a row's label instead, so a harness host's
+provider groups stay visible on the models they serve rather than filling the rail with
+the same mark once per group.
 
 While it is open the picker owns the keys: the arrows move the highlight, Return picks the
 row under it, and ⌘1…⌘9 pick by position. Those bindings are made while it renders and

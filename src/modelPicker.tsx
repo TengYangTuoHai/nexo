@@ -5,7 +5,7 @@
  * T3 Code's popover does (`side="top" align="end"`): it opens above the control,
  * right-aligned to it, moves to the other side when the window has no room
  * there, and closes on a press outside it. Three columns in T3 Code's
- * proportions: the provider rail, the search and the model list, and the
+ * proportions: the agent rail, the search and the model list, and the
  * thinking levels of the model on screen — the thread's session's, or, before a
  * draft has one, the levels the catalog says its route declares. Under them sits
  * the footer T3 Code puts there: the permission control, which opens its own
@@ -110,10 +110,10 @@ export function ModelEffort(props: { level: string | null; bright: boolean }) {
   );
 }
 
-/** The picker's own interaction state: what is typed, which source the rail has
+/** The picker's own interaction state: what is typed, which agent the rail has
  * filtered to, and which row the keyboard is on. */
 const query = signal("");
-/** The rail entry in view, as `sourceKey` spells it. */
+/** The rail entry in view: the agent's own name, as `sourceKey` spells it. */
 const railFilter = signal<string | null>(null);
 const highlighted = signal(0);
 
@@ -127,12 +127,12 @@ const scopeAgent = signal<AgentKind | null>(null);
  * thread is created with. */
 const offered = computed<CatalogModel[]>(() => catalogModels(scopeAgent()));
 
-/** The rows on screen: the rail's source, then the search. A derived value, so
+/** The rows on screen: the rail's agent, then the search. A derived value, so
  * the list, the keyboard and the rail all follow the same rows as the search
  * changes — a press cannot aim at a row that is gone. */
 const rows = computed(() => {
   const filter = railFilter();
-  const models = offered().filter((model) => filter === null || sourceKey(model) === filter);
+  const models = offered().filter((model) => filter === null || model.agent === filter);
   return filterModels(models, query());
 });
 /** The row the keyboard is on, kept inside the rows that are actually there. */
@@ -285,7 +285,7 @@ export function ModelPicker(props: ModelPickerProps) {
              * than a filter the user has to remember to clear. */
             marked={() => railFilter() ?? sourceOf(rows()[index()]) ?? sourceOf(props.current) ?? null}
             onPick={(entry) => {
-              /* A rail entry filters the list to that source; pressing the one
+              /* A rail entry filters the list to that agent; pressing the one
                * already marked lifts the filter again. */
               railFilter.set(railFilter() === entry ? null : entry);
               highlighted.set(0);
@@ -440,10 +440,11 @@ function PickerFooter(props: {
   );
 }
 
-/** T3 Code's provider rail: `w-11 bg-muted/30`, 44pt entries, a 3×20pt bar of
- * `--primary` marking the one in view. An entry is one agent's provider: a draft
- * offers both agents', and the mark is the agent's, so two providers with the same
- * name are still two different places to run a model. */
+/** T3 Code's provider rail, regrouped by agent: `w-11 bg-muted/30`, 44pt
+ * entries, a 3×20pt bar of `--primary` marking the one in view. An entry is one
+ * agent, because that is what a pick decides for a draft — which agent runs the
+ * thread — while a provider is a row's own label: a harness host's catalog is one
+ * agent however many provider groups it serves. */
 function Rail(props: { sources: () => CatalogSource[]; marked: () => string | null; onPick: (entry: string) => void }) {
   return (
     <View style={{ width: RAIL_WIDTH, backgroundColor: palette.muted, borderRightWidth: 1, borderRightColor: palette.border }}>
@@ -459,7 +460,7 @@ function Rail(props: { sources: () => CatalogSource[]; marked: () => string | nu
             <View
               testID={`model-source-${key}`}
               onPress={() => props.onPick(key)}
-              accessibilityLabel={`${agentName(source.agent)} · ${source.provider}`}
+              accessibilityLabel={agentName(source.agent)}
               hoverStyle={{ backgroundColor: palette.accent }}
               style={{
                 width: RAIL_ENTRY,
@@ -687,19 +688,19 @@ function isCurrent(model: CatalogModel, current: ThreadModel | CatalogModel | nu
   return !("agent" in current) || current.agent === model.agent;
 }
 
-/** A model's rail entry, for a row or the model a person already runs. A row that
- * is not there (an empty list) names no source. */
+/** A model's rail entry: the agent that runs it. A row that is not there (an
+ * empty list) names no source. */
 function sourceOf(model: ThreadModel | CatalogModel | null | undefined): string | null {
   if (model === null || model === undefined) return null;
   const agent = "agent" in model ? model.agent : scopeAgent() ?? "pi";
-  return sourceKey({ agent, provider: model.provider });
+  return sourceKey({ agent });
 }
 
 /** What an empty list means. An agent that could not answer says why; otherwise
  * there is simply no row matching the search or the rail. */
 function emptyReason(): string {
   const filtered = railFilter();
-  const agent = filtered === null ? scopeAgent() : (filtered.split(":")[0] as AgentKind);
+  const agent = filtered === null ? scopeAgent() : (filtered as AgentKind);
   const candidates = agent === null ? ["pi", "dsh"] as AgentKind[] : [agent];
   for (const candidate of candidates) {
     const problem = catalogProblem(candidate);

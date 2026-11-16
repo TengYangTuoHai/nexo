@@ -5,7 +5,7 @@
  * its own process, DeepSeek Harness keeps its provider routes in its host. What a
  * thread can run is therefore its agent's list, and which model a thread runs with
  * is the other half — that lives on the thread's shell (`src/threads.ts`). This
- * module mirrors what each agent reported and turns it into the rows, the source
+ * module mirrors what each agent reported and turns it into the rows, the agent
  * rail and the thinking levels the picker draws.
  *
  * Both agents can be known at once, because a composer whose thread does not exist
@@ -123,7 +123,7 @@ function readModels(agent: AgentKind, raw: unknown): CatalogModel[] {
   const next: CatalogModel[] = [];
   for (const entry of list) {
     if (typeof entry !== "object" || entry === null) continue;
-    const model = entry as { id?: unknown; name?: unknown; provider?: unknown };
+    const model = entry as { id?: unknown; name?: unknown; provider?: unknown; levels?: unknown };
     if (typeof model.id !== "string" || typeof model.provider !== "string") continue;
     next.push({
       agent,
@@ -168,29 +168,27 @@ export function clearThinkingLevels(): void {
   levels.set([]);
 }
 
-/** One entry of the picker's rail: a provider of one agent. Two agents can name the
- * same provider, so the pair is the entry's identity. */
-export type CatalogSource = { agent: AgentKind; provider: string };
+/** One entry of the picker's rail: an agent whose models the catalog holds.
+ *
+ * The rail groups by agent and stops there. A harness host names its own provider
+ * groups — a dozen routes over two upstreams are still one agent's catalog — and a
+ * provider is a row's own label, so a rail that split on it would draw the same
+ * agent mark once per group. */
+export type CatalogSource = { agent: AgentKind };
 
-/** The sources the catalog holds, in the order its models first name them: the
- * picker's rail. */
+/** The agents the catalog holds models for, in the order its models first name
+ * them: the picker's rail. */
 export function catalogSources(models: CatalogModel[]): CatalogSource[] {
   const seen: CatalogSource[] = [];
   for (const model of models) {
-    if (!seen.some((entry) => entry.agent === model.agent && entry.provider === model.provider)) {
-      seen.push({ agent: model.agent, provider: model.provider });
-    }
+    if (!seen.some((entry) => entry.agent === model.agent)) seen.push({ agent: model.agent });
   }
   return seen;
 }
 
 /** A rail entry's key, stable across renders. */
 export function sourceKey(source: CatalogSource): string {
-  return `${source.agent}:${source.provider}`;
-}
-
-export function sameSource(left: CatalogSource | null, right: CatalogModel | null): boolean {
-  return left !== null && right !== null && left.agent === right.agent && left.provider === right.provider;
+  return source.agent;
 }
 
 /** T3 Code's search rule, kept simple: every token has to appear somewhere in the

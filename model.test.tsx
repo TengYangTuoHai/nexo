@@ -24,7 +24,8 @@ describe("The agents' model catalogs", () => {
       ],
     });
     expect(availableModels().map((model) => model.name)).toEqual(["Beta", "Alpha"]);
-    expect(catalogSources(availableModels()).map(sourceKey)).toEqual(["pi:beta", "pi:alpha"]);
+    /* The rail groups by agent: two providers of one agent are one entry. */
+    expect(catalogSources(availableModels()).map(sourceKey)).toEqual(["pi"]);
   });
 
   test("another agent's answer does not replace the first one's", () => {
@@ -60,6 +61,20 @@ describe("The agents' model catalogs", () => {
     expect(availableThinkingLevels()).toEqual(["low", "medium", "high", "xhigh", "max"]);
     expect(thinkingLevelLabel("xhigh")).toBe("Extra High");
     expect(thinkingLevelLabel("off")).toBe("Off");
+  });
+
+  test("a harness host's provider groups are one agent's entry, not one each", () => {
+    noteAvailableModels("dsh", {
+      models: [
+        { id: "chat", provider: "deepseek-account", name: "Chat" },
+        { id: "flash", provider: "tokenflox", name: "Flash" },
+        { id: "grok", provider: "magpie", name: "Grok" },
+      ],
+    });
+    /* Six routes over four upstreams are still the one harness a person picks. */
+    expect(catalogSources(catalogModels("dsh")).map(sourceKey)).toEqual(["dsh"]);
+    /* A draft's rail offers the agents, in the order their models first appear. */
+    expect(catalogSources(catalogModels(null)).map(sourceKey)).toEqual(["pi", "dsh"]);
   });
 });
 
