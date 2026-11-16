@@ -55,11 +55,17 @@ function modelFrom(raw: unknown): CatalogModel | null {
   if (typeof raw !== "object" || raw === null) return null;
   const model = raw as { provider?: unknown; id?: unknown; name?: unknown };
   if (typeof model.provider !== "string" || typeof model.id !== "string") return null;
+  const levels = (model as { levels?: unknown }).levels;
   return {
     agent: (model as { agent?: unknown }).agent === "dsh" ? "dsh" : "pi",
     provider: model.provider,
     id: model.id,
     name: typeof model.name === "string" && model.name !== "" ? model.name : model.id,
+    /* A remembered harness route keeps the levels it declared, so a draft can
+     * offer them again before the catalog has answered. */
+    levels: Array.isArray(levels)
+      ? levels.filter((level): level is string => typeof level === "string")
+      : null,
   };
 }
 

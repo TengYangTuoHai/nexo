@@ -6,8 +6,10 @@
  * right-aligned to it, moves to the other side when the window has no room
  * there, and closes on a press outside it. Three columns in T3 Code's
  * proportions: the provider rail, the search and the model list, and the
- * thinking levels of the model the thread runs with. Under them sits the footer
- * T3 Code puts there: the permission control, which opens its own selector.
+ * thinking levels of the model on screen — the thread's session's, or, before a
+ * draft has one, the levels the catalog says its route declares. Under them sits
+ * the footer T3 Code puts there: the permission control, which opens its own
+ * selector.
  *
  * The catalog is Pi's and lives in `src/modelCatalog.ts`; which model a thread
  * runs with lives on that thread's shell (`src/threads.ts`). The permission
@@ -38,6 +40,7 @@ import {
   catalogModels,
   catalogProblem,
   catalogSources,
+  declaredLevels,
   filterModels,
   sourceKey,
   thinkingLevelLabel,
@@ -162,10 +165,30 @@ export type ModelPickerProps = {
   onClose: () => void;
 };
 
-/** Whether the levels of the model on screen are known. A draft has no session, so
- * no model has reported its levels yet; the column says so rather than offering
- * levels that belong to something else. */
-const levelsKnown = () => scopeAgent() !== null;
+/** What the thinking column draws: the levels to offer, and, when there are none
+ * to offer, which of the two reasons to say. */
+type ColumnLevels = {
+  levels: string[];
+  note: null | "afterFirstTurn" | "none";
+};
+
+/** The levels of the model the picker is on.
+ *
+ * A thread's column is its session's answer, which arrives after a switch — an
+ * empty list there is "not answered yet", not a claim about the model, so the
+ * column says nothing. A draft has no session, so what it can offer is what the
+ * catalog says the route it would run declares: the harness declares each route's
+ * efforts up front, while Pi names a model's levels only for the session already
+ * running it. */
+function pickerLevels(
+  agent: AgentKind | null,
+  current: ThreadModel | CatalogModel | null,
+): ColumnLevels {
+  if (agent !== null) return { levels: availableThinkingLevels(), note: null };
+  const declared = declaredLevels(current);
+  if (declared === null) return { levels: [], note: "afterFirstTurn" };
+  return { levels: declared, note: declared.length === 0 ? "none" : null };
+}
 
 /** A fresh open starts with an empty search and no rail filter, so every model the
  * agent has is reachable, and puts the cursor on the thread's own model — the one
@@ -308,7 +331,7 @@ export function ModelPicker(props: ModelPickerProps) {
           </View>
 
           <ThinkingColumn
-            known={levelsKnown()}
+            levels={() => pickerLevels(scopeAgent(), props.current)}
             currentLevel={props.currentLevel}
             model={props.current}
             onPickLevel={props.onPickLevel}
@@ -571,16 +594,22 @@ function ModelRow(props: {
   );
 }
 
-/** The thinking levels of the model the thread runs with: T3 Code's docked
- * effort column, `w-48 bg-muted/30 border-l`. */
+/** The thinking levels of the model on screen: T3 Code's docked effort column,
+ * `w-48 bg-muted/30 border-l`. A thread's are its session's answer; a draft's are
+ * the route's own, from the catalog. */
 function ThinkingColumn(props: {
-  /** Whether the model's levels are known. A draft has no session yet, so they are
-   * not: the column says that rather than showing another agent's levels. */
-  known: boolean;
+  /** The levels to offer, and why there are none when there are not: a Pi draft's
+   * arrive with its first session, a harness route may declare none at all. */
+  levels: () => ColumnLevels;
   currentLevel: string | null;
   model: ThreadModel | null;
   onPickLevel: (level: string) => void;
 }) {
+  const note = (): string | null => {
+    const { note } = props.levels();
+    if (note === null) return null;
+    return t(note === "none" ? "model.noLevels" : "model.levelsAfterFirstTurn");
+  };
   return (
     <View style={{ width: THINKING_WIDTH, backgroundColor: palette.muted, borderLeftWidth: 1, borderLeftColor: palette.border }}>
       <View
@@ -608,12 +637,12 @@ function ThinkingColumn(props: {
         </Text>
       </View>
       <View style={{ height: 1, backgroundColor: palette.border }} />
-      <If when={!props.known}>
+      <If when={note() !== null}>
         <Text style={{ color: palette.mutedForeground, fontSize: 12, paddingHorizontal: 12, paddingTop: 10 }}>
-          {t("model.levelsAfterFirstTurn")}
+          {note() ?? ""}
         </Text>
       </If>
-      <Each of={availableThinkingLevels()} key={(level) => level}>
+      <Each of={props.levels().levels} key={(level) => level}>
         {(entry) => {
           const level = entry();
           /* The check follows the level Pi accepted, which arrives after the

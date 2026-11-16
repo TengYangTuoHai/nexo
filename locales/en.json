@@ -122,7 +122,8 @@
     "search": "Search models…",
     "current": "Current model",
     "thinking": "Thinking",
-    "levelsAfterFirstTurn": "Available after the first message"
+    "levelsAfterFirstTurn": "Available after the first message",
+    "noLevels": "This model offers no thinking levels"
   },
   "agents": {
     "piName": "Pi",

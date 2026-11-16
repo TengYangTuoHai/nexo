@@ -894,7 +894,8 @@ room there, and closes on a press outside it or on Esc. Its three columns are T3
 proportions — a 44pt provider rail with a 3×20pt bar of `--primary` marking one entry, a
 324pt column whose 44pt search row carries the accent underline and whose 34pt rows list
 the model, its provider and the ⌘1…⌘9 that picks it, and a 192pt thinking column with the
-levels of the model the thread runs with. The sheet is `--popover` (#111) with a 1pt
+levels of the model on screen — a thread's, from its session, or a draft's, from the route
+the catalog says it declares. The sheet is `--popover` (#111) with a 1pt
 `#29292b` border and a 12pt radius; the rail and the thinking column sit on
 `bg-muted/30`.
 
@@ -904,7 +905,9 @@ level's word after the model's name, in `text-muted-foreground` at `max-w-24
 truncate`, taking the label's own colour under the pointer or while the popover is
 open. It reads the thread's `thinkingLevel`, which the daemon mirrors from Pi's
 `get_state`, so the word is there before the picker has ever been opened and changes
-when Pi accepts another level; a session that has not reported one shows no word.
+when Pi accepts another level; a session that has not reported one shows no word. A draft
+shows the preference instead — the level its first prompt will run — because that is the
+one the picker is about to set.
 
 The catalog is the agent's, not the app's: opening asks for `get_available_models` (or the
 harness's `session/modelCatalog`, through the same answer) and
@@ -912,8 +915,14 @@ harness's `session/modelCatalog`, through the same answer) and
 other Pi message, so the popover never waits on the subprocess. `src/modelCatalog.ts`
 mirrors those answers and owns the rules the picker applies — the search (every token has
 to match somewhere in the model's name, id or provider), the rail's providers, and Pi's
-level ids in T3 Code's words (`xhigh` is "Extra High"). Which model a thread runs with is
-the other half and lives on that thread's shell (`model`, `thinkingLevel` in
+level ids in T3 Code's words (`xhigh` is "Extra High"). A harness catalog row also names
+the efforts its route declares (`reasoning.efforts`, flattened by the daemon into the row's
+`levels`), which is how a draft can offer them with no session to ask: the row is the
+route's own answer, and the pick is what the first prompt puts on the session it creates.
+Pi names a model's levels only for the session already running it, so a Pi draft keeps the
+column's note — "Available after the first message" — rather than a claim it cannot make.
+Which model a thread runs with is the other half and lives on that thread's shell (`model`,
+`thinkingLevel` in
 `src/threads.ts`), mirrored by the daemon from Pi's own `get_state` and `set_model`
 answers, so switching threads cannot show another thread's model and a restart cannot
 invent one. A pick sends `pi.setModel` for the thread's session; thinking levels belong

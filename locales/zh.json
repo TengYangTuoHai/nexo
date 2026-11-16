@@ -122,7 +122,8 @@
     "search": "搜索模型…",
     "current": "当前模型",
     "thinking": "思考",
-    "levelsAfterFirstTurn": "发送第一条消息后可选"
+    "levelsAfterFirstTurn": "发送第一条消息后可选",
+    "noLevels": "这个模型没有思考强度可选"
   },
   "agents": {
     "piName": "Pi",

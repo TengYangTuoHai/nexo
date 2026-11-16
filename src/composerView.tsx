@@ -282,6 +282,7 @@ import {
   jobLogs,
   killBackgroundJob,
   lastLine,
+  composerThinkingLevel,
   modelControlHover,
   modelMenuOpen,
   now,
@@ -652,7 +653,7 @@ export function Composer() {
               label={currentShell()?.model?.name ?? preferredModel()?.name ?? t("model.choose")}
               suffix={
                 <ModelEffort
-                  level={currentShell()?.thinkingLevel ?? null}
+                  level={composerThinkingLevel()}
                   bright={modelMenuOpen() || modelControlHover()}
                 />
               }

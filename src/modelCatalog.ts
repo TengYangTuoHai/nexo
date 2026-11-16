@@ -17,9 +17,9 @@
 import { signal } from "nsh";
 import type { AgentKind } from "./protocol";
 
-/** One model of one agent's catalog. Pi's `get_available_models` reports these
- * directly; the harness's `session/modelCatalog` flattens to the same three fields,
- * and the daemon adds nothing else the picker would show. */
+/** One model of one agent's catalog. Pi's `get_available_models` reports a name
+ * and a route; the harness's `session/modelCatalog` also names the efforts that
+ * route declares, and the daemon passes them along as they are. */
 export type CatalogModel = {
   /** Which agent runs this model. A thread's agent is fixed, so this is the row
    * that says which half of a draft's catalog a model came from. */
@@ -27,6 +27,20 @@ export type CatalogModel = {
   provider: string;
   id: string;
   name: string;
+  /** The thinking levels this route declares, in the agent's own order — or null
+   * when only a session can say. The harness names each route's efforts in its
+   * catalog, which is how a draft can offer them before any session exists; Pi
+   * names a model's levels only for the session already running it. */
+  levels: string[] | null;
+};
+
+/** What it takes to name a model: a catalog row, a thread's own model, or the copy
+ * a draft remembered. Only a catalog row can carry the agent and the levels. */
+export type ModelRef = {
+  provider: string;
+  id: string;
+  agent?: AgentKind;
+  levels?: string[] | null;
 };
 
 /** The empty catalog of each agent, so every reader sees the same shape. */
@@ -38,7 +52,9 @@ const problems = signal<Record<AgentKind, string | null>>({ pi: null, dsh: null 
 /** The agents a catalog request is in flight for, so an empty list means loading,
  * not none. */
 const fetching = signal<AgentKind[]>([]);
-/** The thinking levels the current model supports, in the agent's own order. */
+/** The thinking levels the session on screen runs with, in the agent's own order.
+ * A session is the only thing that can answer for Pi, which is why this is the
+ * session's answer and `declaredLevels` is the catalog's. */
 const levels = signal<string[]>([]);
 
 /** Every model the window knows, from every agent. */
@@ -63,6 +79,20 @@ export function availableThinkingLevels(): string[] {
   return levels();
 }
 
+/** The levels a route declares, before any session runs it: the row the catalog
+ * lists it as, else the copy a draft remembered when it picked. Null when the
+ * agent only answers per session — Pi — or when the row is not in the catalog. */
+export function declaredLevels(model: ModelRef | null): string[] | null {
+  if (model === null) return null;
+  const row = availableModels().find(
+    (entry) =>
+      entry.provider === model.provider &&
+      entry.id === model.id &&
+      (model.agent === undefined || entry.agent === model.agent),
+  );
+  return row === undefined ? (model.levels ?? null) : row.levels;
+}
+
 /** Whether any catalog request is still running, which is what makes an empty list
  * read as "loading" rather than "nothing to show". */
 export function catalogFetching(): boolean {
@@ -73,6 +103,13 @@ export function setCatalogFetching(agent: AgentKind, active: boolean): void {
   const current = fetching();
   const next = active ? [...current.filter((entry) => entry !== agent), agent] : current.filter((entry) => entry !== agent);
   fetching.set(next.length === 0 ? [] : next);
+}
+
+/** A route's declared levels, as the agent spelled them; null when it named none,
+ * which is what an agent that only answers per session means. */
+function readLevels(raw: unknown): string[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw.filter((level): level is string => typeof level === "string" && level !== "");
 }
 
 /** A model an agent cannot be pointed at again — no provider or id — is not a row
@@ -91,6 +128,7 @@ function readModels(agent: AgentKind, raw: unknown): CatalogModel[] {
       provider: model.provider,
       id: model.id,
       name: typeof model.name === "string" && model.name !== "" ? model.name : model.id,
+      levels: readLevels(model.levels),
     });
   }
   return next;

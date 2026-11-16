@@ -342,6 +342,7 @@ import {
   openPermissionSelector,
   pickModel,
   pickThinkingLevel,
+  composerThinkingLevel,
   openSettings,
   savePiProgram,
   cancelTitleMenu,
@@ -802,7 +803,7 @@ function DesktopShell() {
           anchor={modelControlView()}
           agent={currentShell()?.agent ?? null}
           current={currentShell()?.model ?? preferredModel()}
-          currentLevel={currentShell()?.thinkingLevel ?? null}
+          currentLevel={composerThinkingLevel()}
           onPickModel={pickModel}
           onPickLevel={pickThinkingLevel}
           agentPreset={agentPresetChoice}

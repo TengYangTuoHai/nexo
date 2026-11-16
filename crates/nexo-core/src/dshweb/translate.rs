@@ -1049,10 +1049,21 @@ pub fn catalog_values(catalog: &Value) -> Vec<Value> {
 }
 
 /// The same rows, for a session that already flattened its catalog.
+///
+/// The efforts travel with the row because they belong to the route, not to the
+/// session that runs it: a composer whose thread does not exist yet has no session
+/// to ask, and the host's catalog already knows which levels each route declares.
 #[must_use]
 pub fn model_values(rows: &[ModelRow]) -> Vec<Value> {
     rows.iter()
-        .map(|model| json!({ "provider": model.provider, "id": model.id, "name": model.name }))
+        .map(|model| {
+            json!({
+                "provider": model.provider,
+                "id": model.id,
+                "name": model.name,
+                "levels": model.efforts,
+            })
+        })
         .collect()
 }
 
@@ -1422,6 +1433,26 @@ mod tests {
         let id = dialog["id"].as_str().expect("a dialog id").to_owned();
         assert_eq!(state.take_question(&id).as_deref(), Some("evt-1"));
         assert_eq!(state.take_question(&id), None, "an answer is taken once");
+    }
+
+    #[test]
+    fn the_rows_carry_the_efforts_so_a_threadless_picker_can_offer_them() {
+        let rows = catalog_models(&json!({
+            "groups": [{
+                "id": "magpie",
+                "models": [
+                    { "id": "a", "name": "A", "reasoning": { "efforts": [{ "id": "low" }, { "id": "high" }] } },
+                    { "id": "b", "name": "B" },
+                ],
+            }],
+        }));
+        assert_eq!(
+            model_values(&rows),
+            vec![
+                json!({ "provider": "magpie", "id": "a", "name": "A", "levels": ["low", "high"] }),
+                json!({ "provider": "magpie", "id": "b", "name": "B", "levels": [] }),
+            ]
+        );
     }
 
     #[test]

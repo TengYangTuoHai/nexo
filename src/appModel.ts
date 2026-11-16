@@ -119,6 +119,7 @@ import {
 } from "./settingsDialog";
 import {
   clearThinkingLevels,
+  declaredLevels,
   noteAvailableModels,
   noteThinkingLevels,
   setCatalogFetching,
@@ -1333,6 +1334,7 @@ export function pickModel(model: CatalogModel) {
      * remembered rather than written anywhere — there is nowhere yet to write. */
     rememberModel(model);
     clearThinkingLevels();
+    dropLevelThisRouteLacks(model);
     /* A harness draft can start on a conversation its host already holds and be
      * composed from one of its presets; a Pi draft has neither, so what an earlier
      * pick left is dropped. */
@@ -1368,8 +1370,14 @@ export function pickModel(model: CatalogModel) {
  * the row mirrors comes back from the daemon's re-read of the session. */
 export function pickThinkingLevel(level: string) {
   const id = activeThreadId();
+  if (id === null) {
+    /* A draft has no session to tell: the level it picks is the one its first
+     * prompt puts on the session the prompt creates. */
+    rememberThinkingLevel(level);
+    return;
+  }
   const daemon = commandsForThread(id);
-  if (id === null || daemon === null) return;
+  if (daemon === null) return;
   void daemon
     .setThinkingLevel(id, level)
     .then(() => {
@@ -1379,6 +1387,29 @@ export function pickThinkingLevel(level: string) {
     })
     .then(() => daemon.refreshState(id))
     .catch((error: unknown) => reportFailure("pi.setThinkingLevel", error));
+}
+
+/** Drops a remembered level the route a draft now runs does not declare.
+ *
+ * The levels belong to the model, so a pick on a harness route can leave the
+ * remembered one behind: the first prompt would be refused for it, and forgetting
+ * it there would look like the choice was lost. A route that declares no levels —
+ * every Pi model, until a session runs it — keeps it: only its session can say,
+ * and that is where the level is tried. */
+function dropLevelThisRouteLacks(model: CatalogModel): void {
+  const levels = declaredLevels(model);
+  const level = preferredThinkingLevel();
+  if (levels === null || level === null) return;
+  if (!levels.includes(level)) forgetThinkingLevel();
+}
+
+/** The thinking level the composer's control names: the thread's own, or, for a
+ * draft, the level its first prompt will run. A thread whose row has not arrived
+ * yet shows none rather than the last draft's. */
+export function composerThinkingLevel(): string | null {
+  const shell = currentShell();
+  if (shell !== null) return shell.thinkingLevel;
+  return activeThreadId() === null ? preferredThinkingLevel() : null;
 }
 
 /* The settings dialog. One setting lives here: which Pi the daemon starts. It is

@@ -122,7 +122,8 @@
     "search": "モデルを検索…",
     "current": "現在のモデル",
     "thinking": "思考",
-    "levelsAfterFirstTurn": "最初のメッセージの後に選択できます"
+    "levelsAfterFirstTurn": "最初のメッセージの後に選択できます",
+    "noLevels": "このモデルには思考レベルがありません"
   },
   "agents": {
     "piName": "Pi",
