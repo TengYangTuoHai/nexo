@@ -1901,20 +1901,22 @@ export function AssistantTurn(props: { row: () => TimelineRow }) {
       }}
     >
       <View style={{ paddingHorizontal: ROW_PADDING_X, paddingVertical: ROW_PADDING_Y }}>
-        {row().text === "" && !row().live ? (
+        {/* If keeps this branch while tokens arrive and the message settles.
+         * A dynamic ternary would recreate TextView on every row update. */}
+        <If when={row().text !== "" || row().live} else={
           <Text
             testID={`assistant-text-${row().id}`}
             style={{ color: messageForeground(), fontSize: PROMPT_FONT_SIZE, lineHeight: PROMPT_LINE_HEIGHT }}
           >
             {t("transcript.emptyResponse")}
           </Text>
-        ) : (
+        }>
           <MarkdownBody
             text={row().text}
             testID={`assistant-text-${row().live ? LIVE_ROW_ID : row().id}`}
             streaming={row().live}
           />
-        )}
+        </If>
         <If when={row().showsMeta}>
           <AssistantMeta row={row} />
         </If>

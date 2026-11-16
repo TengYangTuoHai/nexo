@@ -1163,6 +1163,16 @@ indented 20pt, a quotation behind a 2pt rule, code on white at 3.5%, inline code
 at 0.85em on white at 10%, links at `--info-foreground` `#60a5fa`, table cells at
 12×7.2pt) and the one prompt rule its parser has no switch for.
 
+- **A reply keeps its text view while it streams and settles.** `AssistantTurn`
+  switches between Markdown and the empty-response fallback with `<If>`. In nsh,
+  a ternary child rebuilds its branch whenever a dependency changes, even if it
+  chooses the same branch. Reading `row()` in that ternary recreated the whole
+  text view on every token, including completed tables, code blocks and disclosure
+  state. `<If>` switches only when the condition's truth changes, so the text
+  view can retain its completed blocks. The cell's existing keyed `<Each>` still
+  starts a fresh subtree when it receives a different message id. This follows
+  nsh's [control-flow semantics](https://nsh.dev/docs/jsx-and-components.md#control-flow)
+  and [streaming TextView example](https://nsh.dev/elements/text-view.md#streaming-ai-replies).
 - **A prompt keeps its newlines** (T3 Code's `lineBreaks`). CommonMark joins a lone
   newline to the next line, so `promptMarkdown` gives every prose line the two
   trailing spaces CommonMark reads as a hard break, leaving fenced blocks alone
@@ -1184,18 +1194,27 @@ at 0.85em on white at 10%, links at `--info-foreground` `#60a5fa`, table cells a
 Verification:
 
 ```sh
-nsh test markdown.test.ts
-nsh test markdown-ui.test.tsx --target macos --display 2
-nsh test spike/markdown-probe.test.tsx --target macos --display 2
-nsh test spike/daemon-cleanup.test.tsx
+scripts/test.sh markdown.test.ts
+scripts/test.sh markdown-streaming.test.tsx --target macos --display 2 --trace
+scripts/test.sh markdown-ui.test.tsx --target macos --display 2
+scripts/test.sh spike/markdown-probe.test.tsx --target macos --display 2
 ```
 
-The UI test sends real prompts, so it needs a working Pi; it checks the bubble's
-heading, inline code, strong text and list markers by their spans, the reply's
-body at 14pt with its syntax gone, and the fold at its eighth line, writing
-`shots/md-*.png`. The probe renders every shape once without a daemon, for
-restyling. Both leave threads behind; `spike/daemon-cleanup.test.tsx` hands them
-back through the daemon, which is the only place their rows live.
+The streaming regression uses the production `List` and `TimelineCell` without a
+thread or model. It opens a disclosure, appends twenty tokens, and settles the
+reply, checking that the disclosure stays open alongside the completed code block
+and table. It also checks code copying, unfinished syntax when streaming ends,
+that replacing the message resets that state, and the empty-reply fallback.
+Native screenshots are
+`shots/markdown-streaming-{dark,light}.png`; `--trace` records native node changes
+so completed blocks can be checked for unnecessary recreation.
+
+The UI test sends prompts through the wrapper's scripted Pi; it checks the
+bubble's heading, inline code, strong text and list markers by their spans, the
+reply's body at 14pt with its syntax gone, and the fold at its eighth line,
+writing `shots/md-*.png`. The probe renders every shape once without a daemon,
+for restyling. The wrapper isolates any test threads from the person's sessions
+and removes its temporary daemon and state when the run ends.
 
 ## Message content
 
