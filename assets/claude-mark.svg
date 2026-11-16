@@ -1,0 +1,10 @@
+<!-- Claude Code's mark: the asterisk the Claude apps use, one monochrome shape so
+     the window can tint it where it draws it. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <g stroke="#000" stroke-width="6" stroke-linecap="round">
+    <path d="M32 8v48"/>
+    <path d="M8 32h48"/>
+    <path d="M15 15l34 34"/>
+    <path d="M49 15L15 49"/>
+  </g>
+</svg>

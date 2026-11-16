@@ -51,18 +51,24 @@ export function preferredThinkingLevel(): string | null {
   return preferred().thinkingLevel;
 }
 
+/** The agent a stored word names. A word this build does not know reads as Pi,
+ * which is what a window written before the other choices existed means. */
+function agentFrom(raw: unknown): AgentKind {
+  return raw === "dsh" || raw === "claude" ? raw : "pi";
+}
+
 function modelFrom(raw: unknown): CatalogModel | null {
   if (typeof raw !== "object" || raw === null) return null;
   const model = raw as { provider?: unknown; id?: unknown; name?: unknown };
   if (typeof model.provider !== "string" || typeof model.id !== "string") return null;
   const levels = (model as { levels?: unknown }).levels;
   return {
-    agent: (model as { agent?: unknown }).agent === "dsh" ? "dsh" : "pi",
+    agent: agentFrom((model as { agent?: unknown }).agent),
     provider: model.provider,
     id: model.id,
     name: typeof model.name === "string" && model.name !== "" ? model.name : model.id,
-    /* A remembered harness route keeps the levels it declared, so a draft can
-     * offer them again before the catalog has answered. */
+    /* A remembered route keeps the levels it declared, so a draft can offer them
+     * again before the catalog has answered. */
     levels: Array.isArray(levels)
       ? levels.filter((level): level is string => typeof level === "string")
       : null,
@@ -83,7 +89,7 @@ export async function readStoredPreference(): Promise<void> {
         thinkingLevel?: unknown;
       };
       next = {
-        agent: parsed.agent === "dsh" ? "dsh" : "pi",
+        agent: agentFrom(parsed.agent),
         model: modelFrom(parsed.model),
         thinkingLevel: typeof parsed.thinkingLevel === "string" ? parsed.thinkingLevel : null,
       };

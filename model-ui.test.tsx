@@ -348,3 +348,36 @@ test("a draft offers the model's levels before any thread exists", async () => {
   expect(app.shows("text:High")).toBe(false);
   await app.screenshot("shots/model-15-draft-no-levels.png");
 }, 90_000);
+
+test("a draft can be pointed at Claude Code from the same rail", async () => {
+  const app = await launch();
+  await openLocalDraft(app);
+
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  /* Every agent with a catalog is a rail entry, in the order its first row
+   * appeared. The scripted Claude Code answers the same handshake the real one
+   * does, so selecting it is the same act as selecting Pi or the harness. */
+  await app.waitFor("id:model-source-claude", { timeout: 30000 });
+  await app.press("id:model-source-claude");
+  await app.waitFor("text:Claude Sonnet");
+  await app.screenshot("shots/model-16-claude-rail.png");
+
+  await app.keyboard.press("enter");
+  await app.wait(400);
+  await app.keyboard.press("escape");
+  await app.wait(300);
+  /* The pick is the draft's agent: the closed control names Claude's model, and
+   * the thread the next prompt creates runs it. */
+  expect(app.shows("text:Claude Sonnet")).toBe(true);
+
+  await app.type("id:composer-input", "Claude thread");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:transcript >> text:Claude thread", { timeout: 60000 });
+  await app.waitUntil(() => !app.shows("id:composer-stop"), { timeout: 120000 });
+  expect(app.shows("text:Scripted reply")).toBe(true);
+  /* The run's end reaches the sidebar and the header before the turn's own row
+   * does; the screenshot is of the settled thread, not of that gap. */
+  await app.wait(900);
+  await app.screenshot("shots/model-17-claude-thread.png");
+}, 120_000);

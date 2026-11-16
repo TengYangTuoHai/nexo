@@ -66,5 +66,10 @@ printf 'test state: %s\n' "$STATE" >&2
 if [[ -z "${PI_BINARY:-}" ]]; then
   export PI_BINARY="$PWD/spike/fake-pi"
 fi
+# Claude Code is the same: a draft's model picker asks every agent, and a test must
+# not depend on the installed CLI or start one it did not ask for.
+if [[ -z "${CLAUDE_BINARY:-}" ]]; then
+  export CLAUDE_BINARY="$PWD/spike/fake-claude"
+fi
 
 NEXO_STATE_DIR="$STATE" NEXO_HELPER_PATH="$HELPER" nsh test "$@"

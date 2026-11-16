@@ -697,8 +697,8 @@ impl Service {
             requested_project.unwrap_or(DEFAULT_PROJECT_ID).to_owned()
         };
 
-        // Which agent runs this thread is a creation-time decision: the two speak
-        // different transports and keep different session identities, so a thread
+        // Which agent runs this thread is a creation-time decision: each speaks a
+        // different transport and keeps its own session identity, so a thread
         // cannot change its mind later without losing its conversation.
         let agent = agent_field(&request.payload)?;
         let thread_id = format!("t{}", uuid::Uuid::new_v4());
@@ -721,15 +721,16 @@ impl Service {
         // on a thread the projector already knows.
         if let Some(workspace) = workspace {
             // Each agent names a conversation its own way: a Pi session file, or a
-            // harness session id. A thread can start on one the daemon has never
-            // seen — that is what resuming a stored conversation means.
+            // session id for the agents that keep one (Harness and Claude Code). A
+            // thread can start on one the daemon has never seen — that is what
+            // resuming a stored conversation means.
             let resume = match agent {
                 AgentKind::Pi => request
                     .payload
                     .get("sessionFile")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
-                AgentKind::Dsh => request
+                AgentKind::Dsh | AgentKind::Claude => request
                     .payload
                     .get("sessionId")
                     .and_then(Value::as_str)
@@ -815,8 +816,9 @@ impl Service {
     /// Pi's three are this app's own vocabulary — it enforces none of them. An
     /// agent that defines its own presets answers for itself, and its answer can
     /// only come from a live process: the catalog lives in the agent, not in this
-    /// build. A thread with no live process answers with Pi's list until the agent
-    /// starts, which is what the picker shows before anything has run.
+    /// build. A thread with no live process answers with the agent's shipped list
+    /// until the agent starts, which is what the picker shows before anything has
+    /// run.
     fn work_modes_for(
         &self,
         agent: &AgentKind,
@@ -825,18 +827,19 @@ impl Service {
         if *agent == AgentKind::Pi {
             return Ok(WorkModeOption::pi_catalog());
         }
+        let fallback = match agent {
+            AgentKind::Dsh => WorkModeOption::dsh_catalog(),
+            AgentKind::Claude => WorkModeOption::claude_catalog(),
+            AgentKind::Pi => WorkModeOption::pi_catalog(),
+        };
         match self.live_runtime(thread_id) {
             Some(handle) => {
                 let modes = handle.work_modes();
-                // A host that composes no permission service answers nothing; the
-                // shipped presets are what such a thread can be given.
-                Ok(if modes.is_empty() {
-                    WorkModeOption::dsh_catalog()
-                } else {
-                    modes
-                })
+                // An agent that composes no permission service answers nothing;
+                // the shipped list is what such a thread can be given.
+                Ok(if modes.is_empty() { fallback } else { modes })
             }
-            None => Ok(WorkModeOption::dsh_catalog()),
+            None => Ok(fallback),
         }
     }
 
@@ -1692,12 +1695,12 @@ impl Service {
     /// a draft could be built from.
     ///
     /// A missing or unwell agent is not a failed read — the picker still has the
-    /// other agent's rows — so the answer carries the models it has and a
+    /// other agents' rows — so the answer carries the models it has and a
     /// `problem` naming what it could not get, the same shape a host that cannot be
     /// started already answers `pi.availableSessions` with. `workspace` is the
-    /// checkout the prompt would run in; Pi is asked there because that is where a
-    /// thread of it would start, and the daemon's own directory is the answer for a
-    /// draft that has no project yet.
+    /// checkout the prompt would run in; Pi and Claude Code are asked there because
+    /// that is where a thread of theirs would start, and the daemon's own directory
+    /// is the answer for a draft that has no project yet.
     ///
     /// The harness answers `presets` as well, in the shape its own
     /// `pi.availableAgentPresets` report uses. Routes and compositions are one read
@@ -1747,6 +1750,19 @@ impl Service {
             .map(|offer| nexo_core::catalog_cache::Catalog {
                 models: offer.models,
                 presets: Some(offer.presets),
+            }),
+            AgentKind::Claude => nexo_core::claude::models(&nexo_core::claude::ClaudeConfig {
+                program: launch.program.clone(),
+                path: launch.path.clone(),
+                cwd: cwd.clone(),
+                work_mode: work_mode_for_agent(AgentKind::Claude),
+                resume_session: None,
+                // A catalog read must leave no session behind.
+                persist_session: false,
+            })
+            .map(|models| nexo_core::catalog_cache::Catalog {
+                models,
+                presets: None,
             }),
         };
         match live {

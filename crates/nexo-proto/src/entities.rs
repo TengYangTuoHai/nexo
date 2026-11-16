@@ -48,10 +48,11 @@ pub type StoreId = String;
 
 /// Which agent program runs one thread.
 ///
-/// A thread owns its agent for life: the two speak different transports, keep
+/// A thread owns its agent for life: the agents speak different transports, keep
 /// different session identities, and resuming a conversation across them is not a
-/// thing either can do. The row therefore names the agent, the daemon starts that
-/// one, and a thread created before this field existed reads as [`AgentKind::Pi`].
+/// thing any of them can do. The row therefore names the agent, the daemon starts
+/// that one, and a thread created before this field existed reads as
+/// [`AgentKind::Pi`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentKind {
@@ -60,6 +61,8 @@ pub enum AgentKind {
     Pi,
     /// DeepSeek Harness, over its resident web host.
     Dsh,
+    /// Claude Code, over its stream-json control channel.
+    Claude,
 }
 
 impl AgentKind {
@@ -69,6 +72,7 @@ impl AgentKind {
         match self {
             AgentKind::Pi => "pi",
             AgentKind::Dsh => "dsh",
+            AgentKind::Claude => "claude",
         }
     }
 
@@ -78,6 +82,7 @@ impl AgentKind {
         match value {
             "pi" => Some(AgentKind::Pi),
             "dsh" => Some(AgentKind::Dsh),
+            "claude" => Some(AgentKind::Claude),
             _ => None,
         }
     }
@@ -94,8 +99,10 @@ impl AgentKind {
 /// defines permission presets that bundle a sandbox mode with an approval policy,
 /// and it owns the list — `read-only`, `workspace-write`, `danger-full-access` —
 /// which is why this is an open id rather than a closed enum: a host may name
-/// presets this build has never seen. [`WorkModeOption`] is the catalog that says
-/// which ids exist right now.
+/// presets this build has never seen. Claude Code likewise owns its permission
+/// modes (`default`, `acceptEdits`, `plan`, `dontAsk`, `auto`,
+/// `bypassPermissions`). [`WorkModeOption`] is the catalog that says which ids
+/// exist right now.
 pub type WorkMode = String;
 
 /// T3 Code's "allow anything without asking", which is what a Pi thread ran with
@@ -104,14 +111,19 @@ pub const PI_FULL_ACCESS: &str = "fullAccess";
 /// The host preset a harness thread starts on: the workspace is writable, and
 /// anything outside it asks.
 pub const DSH_WORKSPACE_WRITE: &str = "workspace-write";
+/// The permission mode a Claude Code thread starts on: tools that would change
+/// something ask before they run.
+pub const CLAUDE_ASK: &str = "default";
 
 /// What a freshly created thread of this agent runs with: T3 Code's default for an
-/// agent that cannot ask, and the host's own default preset for one that can.
+/// agent that cannot ask, the host's own default preset for one that can, and
+/// Claude Code's ask-first mode.
 #[must_use]
 pub fn work_mode_for_agent(agent: AgentKind) -> WorkMode {
     match agent {
         AgentKind::Pi => PI_FULL_ACCESS.to_owned(),
         AgentKind::Dsh => DSH_WORKSPACE_WRITE.to_owned(),
+        AgentKind::Claude => CLAUDE_ASK.to_owned(),
     }
 }
 
@@ -183,6 +195,49 @@ impl WorkModeOption {
                 id: PI_FULL_ACCESS.to_owned(),
                 name: "Full access".to_owned(),
                 description: Some("Allow commands and edits without prompts.".to_owned()),
+            },
+        ]
+    }
+
+    /// The permission modes a Claude Code thread offers.
+    ///
+    /// The ids are Claude Code's own (`PermissionMode`), which is what its
+    /// `set_permission_mode` control request takes; `default` is the CLI's canonical
+    /// word for its ask-first mode. `bypassPermissions` is offered because the
+    /// transport starts the process with the option enabled, and its own catalog
+    /// lists it — it still has to be chosen deliberately.
+    #[must_use]
+    pub fn claude_catalog() -> Vec<WorkModeOption> {
+        vec![
+            WorkModeOption {
+                id: CLAUDE_ASK.to_owned(),
+                name: "Ask".to_owned(),
+                description: Some("Ask before commands and file changes.".to_owned()),
+            },
+            WorkModeOption {
+                id: "acceptEdits".to_owned(),
+                name: "Auto-accept edits".to_owned(),
+                description: Some("Auto-approve edits, ask before other actions.".to_owned()),
+            },
+            WorkModeOption {
+                id: "plan".to_owned(),
+                name: "Plan".to_owned(),
+                description: Some("Read and plan; run nothing that changes anything.".to_owned()),
+            },
+            WorkModeOption {
+                id: "dontAsk".to_owned(),
+                name: "Never ask".to_owned(),
+                description: Some("Deny anything that is not already allowed.".to_owned()),
+            },
+            WorkModeOption {
+                id: "auto".to_owned(),
+                name: "Auto".to_owned(),
+                description: Some("Let a classifier approve or deny each action.".to_owned()),
+            },
+            WorkModeOption {
+                id: "bypassPermissions".to_owned(),
+                name: "Bypass".to_owned(),
+                description: Some("Run commands and edits without asking.".to_owned()),
             },
         ]
     }

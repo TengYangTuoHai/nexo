@@ -97,7 +97,8 @@ export type PromptIntent = "turnStart"
   | "promotedQueuedToSteer";
 
 export type AgentKind = "pi"
-  | "dsh";
+  | "dsh"
+  | "claude";
 
 /** What a thread may do without asking, as its agent's catalog names it. */
 export type WorkMode = string;
