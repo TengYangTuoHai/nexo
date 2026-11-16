@@ -265,6 +265,21 @@ nsh component add ios
 nsh run --target ios                      # a booted simulator, or --device name
 ```
 
+A device takes a signed `.ipa`:
+
+```sh
+make package-ios                          # dist/Nexo.ipa
+scripts/package-ios.sh --profile Dev.mobileprovision
+```
+
+The script takes the profile Xcode wrote for `dev.nexo.nsh` (or the one
+`--profile` names) and the certificate that profile names, signs with it, and
+publishes the `.ipa` only after checking the bundle's signature and identity.
+`nsh.json` gives iOS an icon of its own: a square PNG without transparency,
+1024×1024. `.cargo/config.toml` builds the runner for the 15.0 the package
+declares. Without a profile, `nsh package --target ios` writes an unsigned
+`.app`.
+
 There is no machine to reach on a fresh simulator, so the app starts on its
 empty state. To exercise the whole loop against this Mac, run a loopback SSH
 server and seed the daemon it reaches:

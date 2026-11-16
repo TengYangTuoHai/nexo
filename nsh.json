@@ -8,7 +8,14 @@
     "ja"
   ],
   "build": 1,
-  "icon": "assets/nexo-icon@4x.png",
+  "icon": {
+    "ios": "assets/nexo-icon-ios.png",
+    "macos": "assets/nexo-icon@4x.png",
+    "windows": "assets/nexo-icon@4x.png",
+    "linux": "assets/nexo-icon@4x.png",
+    "android": "assets/nexo-icon@4x.png",
+    "web": "assets/nexo-icon@4x.png"
+  },
   "rust": ".",
   "appearance": "system",
   "theme": {

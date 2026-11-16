@@ -1,0 +1,7 @@
+# `nsh package --target ios` compiles the C dependencies against the SDK's
+# default system version unless this is set, while rustc links for the target's
+# own minimum (10.0): the C objects then call `___chkstk_darwin`, which that
+# link does not provide. The same version the iOS package declares, so the
+# build and its `MinimumOSVersion` agree.
+[env]
+IPHONEOS_DEPLOYMENT_TARGET = "15.0"
