@@ -305,6 +305,78 @@ fn the_work_modes_are_codexs_three_sandbox_pairs() {
 }
 
 #[test]
+fn work_mode_changes_are_refused_until_the_active_turn_finishes() {
+    let (session, records) = open();
+    assert_eq!(
+        ask(
+            &session,
+            json!({
+                "type": "set_work_mode", "mode": "read-only",
+            })
+        )["success"],
+        true
+    );
+    assert_eq!(
+        ask(
+            &session,
+            json!({
+                "type": "set_work_mode", "mode": "workspace-write",
+            })
+        )["success"],
+        true
+    );
+    ask(
+        &session,
+        json!({ "type": "prompt", "message": "approval please" }),
+    );
+    let seen = wait_for(&records, Duration::from_secs(5), |record| {
+        record["type"] == "extension_ui_request"
+    });
+    let dialog_id = seen.last().unwrap()["id"].clone();
+    let refused = ask(
+        &session,
+        json!({
+            "type": "set_work_mode", "mode": "danger-full-access",
+        }),
+    );
+    assert_eq!(refused["success"], false);
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("current Codex turn to finish")
+    );
+    assert_eq!(
+        ask(
+            &session,
+            json!({
+                "type": "set_work_mode", "mode": "workspace-write",
+            })
+        )["success"],
+        true
+    );
+    ask(
+        &session,
+        json!({
+            "type": "extension_ui_response", "id": dialog_id, "value": nexo_core::dialogs::DENY_LABEL,
+        }),
+    );
+    wait_for(&records, Duration::from_secs(5), |record| {
+        record["type"] == "agent_settled"
+    });
+    assert_eq!(
+        ask(
+            &session,
+            json!({
+                "type": "set_work_mode", "mode": "danger-full-access",
+            })
+        )["success"],
+        true
+    );
+    session.close();
+}
+
+#[test]
 fn a_prompt_acknowledgement_keeps_its_admitted_run_identity() {
     let (session, records) = open();
     let answer = ask(

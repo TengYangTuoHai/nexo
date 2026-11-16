@@ -1,0 +1,1355 @@
+//! Claude Code over its stream-json control channel: one process per thread,
+//! translated into the records the daemon's fold already reads.
+//!
+//! Claude Code is a stdio agent like Pi and unlike the Harness host: a thread owns
+//! one `claude` process, started in the thread's checkout and resumed by session
+//! id. Its headless surface is not Pi's RPC, though, so this module carries the
+//! differences:
+//!
+//! * **Two protocols on one pipe.** Assistant turns, tool results and the turn's
+//!   `result` arrive as stream-json messages. Permission prompts, model switches
+//!   and interrupts travel as `control_request` / `control_response` frames on the
+//!   same stdin and stdout. [`translate`] owns the first; this module owns the
+//!   second.
+//! * **The catalog is the handshake.** The `initialize` control request answers
+//!   with the models the session may run, the slash commands it offers and its
+//!   account. That is what the picker opens with, so the startup waits for it:
+//!   a process that cannot answer is not one a thread can use.
+//! * **A decision is the client's.** Claude Code asks before a tool whose call the
+//!   permission mode does not cover. That ask becomes the daemon's dialog, and its
+//!   answer goes back with the same `updatedInput` the CLI sent, which is what its
+//!   control channel requires for an allow.
+//! * **A turn is not a session.** Closing stdin ends the session; a `result`
+//!   message ends a turn. The process stays up for the next one, so a thread pays
+//!   for its CLI start once.
+
+pub mod translate;
+
+pub use translate::{ALLOW_LABEL, DENY_LABEL};
+
+use crate::bridge::{
+    BridgeError, MAX_BUFFERED_RECORDS, MAX_RECORD_BYTES, REQUEST_TIMEOUT, Record,
+    STDERR_TAIL_BYTES, SlashCommand,
+};
+use crate::process;
+use crate::runtime::Transport;
+use nexo_proto::entities::WorkModeOption;
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
+/// What the agent is called in a message the daemon shows.
+pub const DISPLAY_NAME: &str = "Claude Code";
+
+/// How long the process gets to answer `initialize`. The handshake loads settings,
+/// plugins and MCP servers, so it is slower than a request; it is still a bound on
+/// a process that will never answer.
+pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long the record that ends a session's stream waits for a slot in a full
+/// queue, so a stalled fold becomes a visible gap rather than a silent one.
+const FINAL_DELIVERY_WAIT: Duration = Duration::from_secs(5);
+
+/// The entrypoint word the CLI's SDK host protocol is established under.
+const SDK_ENTRYPOINT: &str = "sdk-ts";
+
+/// What starting one thread's Claude Code needs.
+#[derive(Debug, Clone)]
+pub struct ClaudeConfig {
+    /// The program to exec, already resolved.
+    pub program: PathBuf,
+    /// The PATH handed to the child; the daemon's own environment is never mutated.
+    pub path: String,
+    /// The checkout the process works in.
+    pub cwd: PathBuf,
+    /// The thread's permission mode, in Claude Code's own words.
+    pub work_mode: String,
+    /// A stored session to resume, by id.
+    pub resume_session: Option<String>,
+    /// Whether this process keeps a session that a later one can resume. A catalog
+    /// probe says no: it exists to answer one question and must leave nothing in
+    /// the person's own Claude Code store.
+    pub persist_session: bool,
+}
+
+/// One model the CLI's catalog offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRow {
+    /// The value `--model` and `set_model` take. This is what the picker shows and
+    /// what the thread stores, because the resolved model id can change between
+    /// Claude Code releases while the alias does not.
+    pub id: String,
+    /// The name a person reads.
+    pub name: String,
+    /// The effort levels the route declares, in its own order.
+    pub levels: Vec<String>,
+    /// The model the alias resolved to when the catalog was read, when the CLI
+    /// named one. A session reports this id, so matching it back to the alias is
+    /// what keeps the picker's current row and the thread's model the same.
+    pub resolved_model: Option<String>,
+}
+
+/// A permission request the CLI is blocked on.
+#[derive(Debug, Clone)]
+struct DialogWait {
+    request_id: String,
+    /// The input as the CLI sent it. An allow has to hand it back unchanged.
+    input: Value,
+}
+
+/// Why a control request had no success payload.
+enum ControlFailure {
+    /// Claude Code answered and refused; the words are its answer to show.
+    Refused(String),
+    /// The request did not reach the agent, or the process went away.
+    Transport(BridgeError),
+}
+
+impl ControlFailure {
+    fn into_answer(self) -> Result<Value, BridgeError> {
+        match self {
+            ControlFailure::Refused(problem) => Ok(json!({ "success": false, "error": problem })),
+            ControlFailure::Transport(error) => Err(error),
+        }
+    }
+}
+
+/// One interrupt belongs to one accepted turn. A result that races the control
+/// answer waits here until we know whether cancellation actually succeeded.
+#[derive(Debug)]
+struct PendingAbort {
+    turn: u64,
+    acknowledged: bool,
+    terminal: Option<Value>,
+}
+
+/// The session the reader thread and the commands share.
+#[derive(Debug, Default)]
+pub struct State {
+    pub session_id: Option<String>,
+    pub model: Option<String>,
+    pub model_name: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<String>,
+    pub models: Vec<ModelRow>,
+    pub commands: Vec<SlashCommand>,
+    /// The commands the CLI says are bound to a terminal (`exit`, `statusline`).
+    /// They are not offered by the composer, whichever message named them first.
+    terminal_commands: Vec<String>,
+    /// The permission dialogs waiting on a person, by the id the daemon's dialog
+    /// row carries.
+    dialogs: HashMap<String, DialogWait>,
+    next_question: u64,
+    /// Whether a turn is open, so the many steps of one turn open one run.
+    turn_open: bool,
+    /// Accepted prompts, including one whose first output has not arrived. The
+    /// CLI consumes these in order; each result retires one identity.
+    pending_turns: VecDeque<u64>,
+    next_turn: u64,
+    pending_abort: Option<PendingAbort>,
+}
+
+impl State {
+    /// Takes the models, slash commands and account from the `initialize` answer.
+    fn adopt_initialize(&mut self, response: &Value) {
+        if let Some(models) = response.get("models").and_then(Value::as_array) {
+            self.models = models
+                .iter()
+                .filter_map(|model| {
+                    let id = model.get("value").and_then(Value::as_str)?.to_owned();
+                    let name = model
+                        .get("displayName")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(&id)
+                        .to_owned();
+                    let levels = model
+                        .get("supportedEffortLevels")
+                        .and_then(Value::as_array)
+                        .map(|levels| {
+                            levels
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .filter(|levels: &Vec<String>| !levels.is_empty())
+                        .or_else(|| {
+                            // A route that does not support effort declares no
+                            // levels; one that does but names none leaves the list
+                            // empty, which is the same answer for a picker.
+                            (model.get("supportsEffort").and_then(Value::as_bool) == Some(false))
+                                .then(Vec::new)
+                        })
+                        .unwrap_or_default();
+                    Some(ModelRow {
+                        id,
+                        name,
+                        levels,
+                        resolved_model: model
+                            .get("resolvedModel")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                    })
+                })
+                .collect();
+        }
+        if let Some(commands) = response.get("commands").and_then(Value::as_array) {
+            self.commands = commands
+                .iter()
+                .filter_map(|command| {
+                    let name = command.get("name").and_then(Value::as_str)?.to_owned();
+                    let description = command
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    Some(SlashCommand { name, description })
+                })
+                .filter(|command| !self.terminal_commands.contains(&command.name))
+                .collect();
+        }
+        // system/init may be read before this control answer is adopted. Resolve
+        // its model again now that the alias catalog is available.
+        if let Some(model) = self.model.clone() {
+            self.adopt_reported_model(&model);
+        }
+    }
+
+    fn take_dialogs(&mut self) -> Vec<String> {
+        self.dialogs.drain().map(|(id, _)| id).collect()
+    }
+
+    fn reserve_turn(&mut self) -> u64 {
+        self.next_turn += 1;
+        self.pending_turns.push_back(self.next_turn);
+        self.next_turn
+    }
+
+    /// Resolves an interrupt without letting its late answer attach to a later
+    /// turn. A refused or lost interrupt releases any result held while waiting.
+    fn finish_abort(&mut self, turn: u64, succeeded: bool) -> Option<Value> {
+        let pending = self
+            .pending_abort
+            .as_mut()
+            .filter(|pending| pending.turn == turn)?;
+        if succeeded && pending.terminal.is_none() {
+            pending.acknowledged = true;
+            return None;
+        }
+        let pending = self.pending_abort.take().expect("matching interrupt");
+        if succeeded { None } else { pending.terminal }
+    }
+
+    /// Records a model the person picked, by the alias the picker offered. The
+    /// alias is the choice; the id it resolves to can move between releases.
+    fn adopt_model(&mut self, model: &str) {
+        match self.models.iter().find(|row| row.id == model) {
+            Some(row) => {
+                self.model = Some(row.id.clone());
+                self.model_name = Some(row.name.clone());
+            }
+            None => {
+                self.model = Some(model.to_owned());
+                self.model_name = None;
+            }
+        }
+    }
+
+    /// Records the model a session reports. A session reports the id an alias
+    /// resolved to, and several aliases can resolve to the same model — a profile
+    /// that points Opus and Sonnet at one upstream does exactly that. So an id
+    /// that matches one alias is that alias; one that matches several leaves the
+    /// current choice alone, because nothing in the report says which was chosen.
+    fn adopt_reported_model(&mut self, model: &str) {
+        if let Some(row) = self.models.iter().find(|row| row.id == model) {
+            self.model = Some(row.id.clone());
+            self.model_name = Some(row.name.clone());
+            return;
+        }
+        let mut matches = self
+            .models
+            .iter()
+            .filter(|row| row.resolved_model.as_deref() == Some(model));
+        match (matches.next(), matches.next()) {
+            (Some(row), None) => {
+                self.model = Some(row.id.clone());
+                self.model_name = Some(row.name.clone());
+            }
+            _ if self.model.is_some() => {}
+            _ => {
+                self.model = Some(model.to_owned());
+                self.model_name = None;
+            }
+        }
+    }
+}
+
+/// The parts the reader thread and the transport share.
+struct Inner {
+    generation: u64,
+    epoch: String,
+    stdin: Mutex<Option<ChildStdin>>,
+    child: Mutex<Option<Child>>,
+    closed: Mutex<Option<String>>,
+    stopped: AtomicBool,
+    stderr_tail: Mutex<Vec<u8>>,
+    sink: SyncSender<Record>,
+    next_seq: AtomicU64,
+    next_request: AtomicU64,
+    /// Control requests this daemon sent, by id, waiting for their answers.
+    waiting: Mutex<HashMap<String, SyncSender<Result<Value, BridgeError>>>>,
+    state: Mutex<State>,
+    readers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+impl Inner {
+    /// One record into the fold's queue, stamped with its position.
+    fn emit(&self, record: Value) {
+        let record = Record {
+            epoch: self.epoch.clone(),
+            epoch_seq: self.next_seq.fetch_add(1, Ordering::SeqCst) + 1,
+            value: record,
+        };
+        match self.sink.try_send(record) {
+            Ok(()) => {}
+            Err(TrySendError::Full(record)) => {
+                let final_record = Record {
+                    epoch: record.epoch,
+                    epoch_seq: self.next_seq.fetch_add(1, Ordering::SeqCst) + 1,
+                    value: json!({
+                        "type": "bridge_error",
+                        "error": "the daemon's fold is not keeping up with this session",
+                    }),
+                };
+                let deadline = Instant::now() + FINAL_DELIVERY_WAIT;
+                let mut pending = final_record;
+                loop {
+                    match self.sink.try_send(pending) {
+                        Ok(()) => break,
+                        Err(TrySendError::Full(given)) => {
+                            pending = given;
+                            if Instant::now() >= deadline {
+                                eprintln!(
+                                    "nexo-claude: the fold never took this session's overflow notice"
+                                );
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(TrySendError::Disconnected(_)) => return,
+                    }
+                }
+            }
+            Err(TrySendError::Disconnected(_)) => {}
+        }
+    }
+
+    /// Writes one frame to the CLI's stdin.
+    fn write_value(&self, value: &Value) -> Result<(), BridgeError> {
+        if let Some(reason) = self.closed.lock().expect("closed lock").clone() {
+            return Err(BridgeError::Gone(reason));
+        }
+        let mut line =
+            serde_json::to_string(value).map_err(|error| BridgeError::Write(error.to_string()))?;
+        line.push('\n');
+        let mut guard = self
+            .stdin
+            .lock()
+            .map_err(|_| BridgeError::Gone("the input lock was poisoned".to_owned()))?;
+        let stdin = guard
+            .as_mut()
+            .ok_or_else(|| BridgeError::Gone("Claude Code's input is closed".to_owned()))?;
+        stdin
+            .write_all(line.as_bytes())
+            .and_then(|()| stdin.flush())
+            .map_err(|error| {
+                self.fail("Claude Code's input closed");
+                BridgeError::Write(error.to_string())
+            })
+    }
+
+    /// Hands one control answer to whoever is waiting for it.
+    fn deliver(&self, response: &Value) {
+        let Some(id) = response.get("request_id").and_then(Value::as_str) else {
+            return;
+        };
+        let waiter = self.waiting.lock().expect("waiting lock").remove(id);
+        if let Some(waiter) = waiter {
+            let _ = waiter.send(Ok(response.clone()));
+        }
+    }
+
+    /// Marks the session gone and resolves every control caller, so nobody waits
+    /// out a timeout for a process that is not there.
+    fn fail(&self, reason: &str) {
+        {
+            let mut closed = self.closed.lock().expect("closed lock");
+            if closed.is_none() {
+                *closed = Some(reason.to_owned());
+            }
+        }
+        let waiters = std::mem::take(&mut *self.waiting.lock().expect("waiting lock"));
+        for (_, waiter) in waiters {
+            let _ = waiter.send(Err(BridgeError::Gone(reason.to_owned())));
+        }
+    }
+}
+
+/// One Claude Code process, as the daemon's transport.
+pub struct ClaudeSession {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for ClaudeSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaudeSession")
+            .field("epoch", &self.inner.epoch)
+            .field("alive", &self.is_alive())
+            .finish()
+    }
+}
+
+impl ClaudeSession {
+    /// Starts the CLI in a thread's checkout and waits for its handshake.
+    pub fn start(
+        config: &ClaudeConfig,
+        generation: u64,
+    ) -> Result<(ClaudeSession, Receiver<Record>), String> {
+        Self::start_with_timeout(config, generation, INITIALIZE_TIMEOUT)
+    }
+
+    /// The same start with a caller-chosen handshake bound, for a catalog probe
+    /// whose deadline is shorter than a thread's.
+    pub fn start_with_timeout(
+        config: &ClaudeConfig,
+        generation: u64,
+        timeout: Duration,
+    ) -> Result<(ClaudeSession, Receiver<Record>), String> {
+        if !config.cwd.is_dir() {
+            return Err(format!(
+                "the workspace directory {} does not exist",
+                config.cwd.display()
+            ));
+        }
+
+        let mut args = vec![
+            "--print".to_owned(),
+            "--verbose".to_owned(),
+            "--input-format".to_owned(),
+            "stream-json".to_owned(),
+            "--output-format".to_owned(),
+            "stream-json".to_owned(),
+            // The deltas are what let the transcript write a row while it is being
+            // said; the full message still closes it.
+            "--include-partial-messages".to_owned(),
+            // A prompt this daemon queued is echoed when the CLI takes it, which
+            // is what makes a queued row appear at the moment it is delivered.
+            "--replay-user-messages".to_owned(),
+            // Permission asks travel over the control channel rather than being
+            // denied with no one to answer them.
+            "--permission-prompt-tool".to_owned(),
+            "stdio".to_owned(),
+            "--permission-mode".to_owned(),
+            flag_permission_mode(&config.work_mode).to_owned(),
+            // The option this permits is still off until the mode is chosen; the
+            // catalog lists `bypassPermissions`, so it has to be selectable.
+            "--allow-dangerously-skip-permissions".to_owned(),
+        ];
+        if let Some(session) = config
+            .resume_session
+            .as_deref()
+            .map(str::trim)
+            .filter(|session| !session.is_empty())
+        {
+            args.push("--resume".to_owned());
+            args.push(session.to_owned());
+        }
+        if !config.persist_session {
+            // A probe opens no conversation: it must not appear in the person's
+            // own Claude Code session list.
+            args.push("--no-session-persistence".to_owned());
+        }
+
+        let mut command = Command::new(&config.program);
+        command
+            .args(&args)
+            .current_dir(&config.cwd)
+            .env("PATH", &config.path)
+            .env("PWD", &config.cwd)
+            .env("CLAUDE_CODE_ENTRYPOINT", SDK_ENTRYPOINT)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        command.process_group(0);
+
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("{DISPLAY_NAME} could not be started: {error}"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| format!("{DISPLAY_NAME}'s input was not piped"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| format!("{DISPLAY_NAME}'s output was not piped"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| format!("{DISPLAY_NAME}'s stderr was not piped"))?;
+
+        let (sink, records) = sync_channel(MAX_BUFFERED_RECORDS);
+        let started_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        let epoch = format!("claude-{}-{started_at}", child.id());
+        let inner = Arc::new(Inner {
+            generation,
+            epoch,
+            stdin: Mutex::new(Some(stdin)),
+            child: Mutex::new(Some(child)),
+            closed: Mutex::new(None),
+            stopped: AtomicBool::new(false),
+            stderr_tail: Mutex::new(Vec::new()),
+            sink,
+            next_seq: AtomicU64::new(0),
+            next_request: AtomicU64::new(1),
+            waiting: Mutex::new(HashMap::new()),
+            state: Mutex::new(State::default()),
+            readers: Mutex::new(Vec::new()),
+        });
+        let session = ClaudeSession {
+            inner: Arc::clone(&inner),
+        };
+
+        let reader = std::thread::Builder::new()
+            .name(format!("nexo-claude-stdout-{generation}"))
+            .spawn({
+                let inner = Arc::clone(&inner);
+                move || read_stdout(inner, stdout)
+            })
+            .map_err(|error| format!("{DISPLAY_NAME}'s reader could not start: {error}"))?;
+        inner.readers.lock().expect("readers lock").push(reader);
+        let stderr_reader = match std::thread::Builder::new()
+            .name(format!("nexo-claude-stderr-{generation}"))
+            .spawn({
+                let inner = Arc::clone(&inner);
+                move || drain_stderr(inner, stderr)
+            }) {
+            Ok(reader) => reader,
+            Err(error) => {
+                // The process and the reader that is already running would outlive
+                // a start that never happens.
+                session.close();
+                session.join();
+                return Err(format!(
+                    "{DISPLAY_NAME}'s stderr reader could not start: {error}"
+                ));
+            }
+        };
+        inner
+            .readers
+            .lock()
+            .expect("readers lock")
+            .push(stderr_reader);
+
+        let initialized = session
+            .control_request(json!({ "subtype": "initialize" }), timeout)
+            .map_err(|error| error.to_string())
+            .and_then(|response| success_value(&response));
+        let initialized = match initialized {
+            Ok(value) => value,
+            Err(problem) => {
+                session.close();
+                session.join();
+                return Err(format!("{DISPLAY_NAME} did not initialize: {problem}"));
+            }
+        };
+        session
+            .inner
+            .state
+            .lock()
+            .expect("session state")
+            .adopt_initialize(&initialized);
+        session.emit_state();
+        Ok((session, records))
+    }
+
+    /// The models this process offers, for a catalog probe that wants nothing else.
+    #[must_use]
+    pub fn models(&self) -> Vec<Value> {
+        self.inner.state.lock().expect("session state").catalog()
+    }
+
+    /// The `get_state` answer, emitted so the thread row learns the session.
+    fn emit_state(&self) {
+        let record = {
+            let state = self.inner.state.lock().expect("session state");
+            translate::state_record(&state)
+        };
+        self.inner.emit(record);
+    }
+
+    /// Sends a control request and waits for its answer object. A refusal is an
+    /// answer too; [`success_value`] decides which it was.
+    fn control_request(&self, request: Value, timeout: Duration) -> Result<Value, BridgeError> {
+        let request_id = format!(
+            "nexo-{}-{}",
+            self.inner.generation,
+            self.inner.next_request.fetch_add(1, Ordering::Relaxed)
+        );
+        let (reply, answer) = sync_channel(1);
+        self.inner
+            .waiting
+            .lock()
+            .expect("waiting lock")
+            .insert(request_id.clone(), reply);
+        let frame = json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": request,
+        });
+        if let Err(error) = self.inner.write_value(&frame) {
+            self.inner
+                .waiting
+                .lock()
+                .expect("waiting lock")
+                .remove(&request_id);
+            return Err(error);
+        }
+        match answer.recv_timeout(timeout) {
+            Ok(response) => response,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                self.inner
+                    .waiting
+                    .lock()
+                    .expect("waiting lock")
+                    .remove(&request_id);
+                Err(BridgeError::Timeout(request_id))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(BridgeError::Gone(
+                self.inner
+                    .closed
+                    .lock()
+                    .expect("closed lock")
+                    .clone()
+                    .unwrap_or_else(|| format!("{DISPLAY_NAME} went away")),
+            )),
+        }
+    }
+
+    /// A control request whose refusal is the caller's answer: `Ok` is the success
+    /// payload, `Err` says whether Claude Code refused or the transport failed.
+    fn control_call(&self, request: Value, timeout: Duration) -> Result<Value, ControlFailure> {
+        match self.control_request(request, timeout) {
+            Ok(response) => success_value(&response).map_err(ControlFailure::Refused),
+            Err(error) => Err(ControlFailure::Transport(error)),
+        }
+    }
+
+    /// One prompt into the CLI's input. The CLI queues it while a turn runs and
+    /// runs it after, and the replay of the same message is its transcript row.
+    fn prompt(&self, record: &Value) -> Result<Value, BridgeError> {
+        let text = record.get("message").and_then(Value::as_str).unwrap_or("");
+        let images = record
+            .get("images")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if text.trim().is_empty() && images.is_empty() {
+            return Ok(json!({ "success": false, "error": "there is nothing to send" }));
+        }
+        let mut content = Vec::with_capacity(images.len() + 1);
+        if !text.trim().is_empty() {
+            content.push(json!({ "type": "text", "text": text }));
+        }
+        for image in images {
+            content.push(json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image.get("mimeType").and_then(Value::as_str).unwrap_or(""),
+                    "data": image.get("data").and_then(Value::as_str).unwrap_or(""),
+                },
+            }));
+        }
+        let session_id = self
+            .inner
+            .state
+            .lock()
+            .expect("session state")
+            .session_id
+            .clone()
+            .unwrap_or_default();
+        let frame = json!({
+            "type": "user",
+            "session_id": session_id,
+            "message": { "role": "user", "content": content },
+            "parent_tool_use_id": Value::Null,
+        });
+        // Register before writing: a fast CLI can finish the turn before its
+        // write acknowledgement is mirrored into the fold.
+        let (turn, queued) = {
+            let mut state = self.inner.state.lock().expect("session state");
+            let queued = !state.pending_turns.is_empty();
+            (state.reserve_turn(), queued)
+        };
+        if let Err(error) = self.inner.write_value(&frame) {
+            self.inner
+                .state
+                .lock()
+                .expect("session state")
+                .pending_turns
+                .retain(|pending| *pending != turn);
+            return Err(error);
+        }
+        Ok(json!({ "success": true, "data": {
+            "disposition": if queued { "queued" } else { "started" },
+        } }))
+    }
+
+    /// Stops the accepted turn, including the wait before its first output. The
+    /// marker is installed before the write so a result racing the answer remains
+    /// attached to this turn; an idle abort installs no marker at all.
+    fn abort(&self, timeout: Duration) -> Result<Value, BridgeError> {
+        let turn = {
+            let mut state = self.inner.state.lock().expect("session state");
+            let Some(turn) = state.pending_turns.front().copied() else {
+                return Ok(json!({ "success": true, "aborted": false }));
+            };
+            if state.pending_abort.is_some() {
+                // The first response already owns the cancellation. Repeating it
+                // must not cancel a later run admitted while its result is pending.
+                return Ok(json!({ "success": true, "aborted": false }));
+            }
+            state.pending_abort = Some(PendingAbort {
+                turn,
+                acknowledged: false,
+                terminal: None,
+            });
+            turn
+        };
+        let answer = self.control_call(json!({ "subtype": "interrupt" }), timeout);
+        let released = self
+            .inner
+            .state
+            .lock()
+            .expect("session state")
+            .finish_abort(turn, answer.is_ok());
+        if let Some(terminal) = released {
+            self.inner.emit(terminal);
+        }
+        if let Err(failure) = answer {
+            return failure.into_answer();
+        }
+        let dialogs = {
+            let mut state = self.inner.state.lock().expect("session state");
+            state.take_dialogs()
+        };
+        for id in dialogs {
+            // A question no process is waiting on any more: the projection clears
+            // its dialog rather than leaving the composer paused forever.
+            self.inner.emit(json!({
+                "type": "extension_ui_response",
+                "id": id,
+                "cancelled": true,
+            }));
+        }
+        Ok(json!({ "success": true, "aborted": true }))
+    }
+
+    /// Points the session at one of the CLI's models.
+    fn set_model(&self, model: &str, timeout: Duration) -> Result<Value, BridgeError> {
+        if model.trim().is_empty() {
+            return Ok(json!({ "success": false, "error": "the request names no model" }));
+        }
+        let answer = match self.control_call(
+            json!({ "subtype": "set_model", "model": model.trim() }),
+            timeout,
+        ) {
+            Ok(answer) => answer,
+            Err(ControlFailure::Refused(problem)) => {
+                return Ok(json!({ "success": false, "error": problem }));
+            }
+            Err(ControlFailure::Transport(error)) => return Err(error),
+        };
+        let applied = answer
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or(model)
+            .to_owned();
+        let mut state = self.inner.state.lock().expect("session state");
+        // The request names the alias the picker offered; the answer names what it
+        // resolved to, which may be a model several aliases share.
+        if state.models.iter().any(|row| row.id == model.trim()) {
+            state.adopt_model(model.trim());
+        } else {
+            state.adopt_reported_model(&applied);
+        }
+        let model = state.model_value();
+        Ok(json!({ "success": true, "data": { "model": model } }))
+    }
+
+    /// The effort of the next turn. The CLI keeps it in its flag-settings layer,
+    /// which is the one part of its settings a session can change while running.
+    fn set_effort(&self, level: &str, timeout: Duration) -> Result<Value, BridgeError> {
+        if level.trim().is_empty() {
+            return Ok(json!({ "success": false, "error": "the request names no thinking level" }));
+        }
+        match self.control_call(
+            json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": level.trim() } }),
+            timeout,
+        ) {
+            Ok(_) => {
+                self.inner.state.lock().expect("session state").effort =
+                    Some(level.trim().to_owned());
+                Ok(json!({ "success": true }))
+            }
+            Err(failure) => failure.into_answer(),
+        }
+    }
+
+    /// Applies a work mode by the id Claude Code's own catalog names.
+    fn set_work_mode(&self, mode: &str, timeout: Duration) -> Result<Value, BridgeError> {
+        if mode.trim().is_empty() {
+            return Ok(json!({ "success": false, "error": "the request names no work mode" }));
+        }
+        let canonical = canonical_permission_mode(mode);
+        match self.control_call(
+            json!({ "subtype": "set_permission_mode", "mode": canonical }),
+            timeout,
+        ) {
+            Ok(_) => {
+                self.inner
+                    .state
+                    .lock()
+                    .expect("session state")
+                    .permission_mode = Some(canonical.to_owned());
+                Ok(json!({ "success": true }))
+            }
+            Err(failure) => failure.into_answer(),
+        }
+    }
+
+    /// Answers one permission request with the same input the CLI sent.
+    fn answer_dialog(&self, record: &Value) -> Result<Value, String> {
+        let dialog_id = record.get("id").and_then(Value::as_str).unwrap_or_default();
+        let cancelled = record
+            .get("cancelled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let value = record.get("value").and_then(Value::as_str);
+        let allowed =
+            !cancelled && value.is_some_and(|label| label.eq_ignore_ascii_case(ALLOW_LABEL));
+        let wait = self
+            .inner
+            .state
+            .lock()
+            .expect("session state")
+            .dialogs
+            .remove(dialog_id)
+            .ok_or_else(|| "that question has already been answered or replaced".to_owned())?;
+        let permission = if allowed {
+            json!({ "behavior": "allow", "updatedInput": wait.input })
+        } else {
+            json!({
+                "behavior": "deny",
+                "message": "The person declined this tool call.",
+            })
+        };
+        self.inner
+            .write_value(&json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": wait.request_id,
+                    "response": permission,
+                },
+            }))
+            .map_err(|error| error.to_string())?;
+        Ok(json!({ "success": true }))
+    }
+
+    /// Runs one command in the daemon's vocabulary and returns its answer. The
+    /// flag says whether the fold reads this command's `response` record: the ones
+    /// that change a run or a session do, the reads do not.
+    fn command(&self, record: &Value, timeout: Duration) -> Result<(Value, bool), BridgeError> {
+        let command = record.get("type").and_then(Value::as_str).unwrap_or("");
+        let (answer, mirrored) = match command {
+            "prompt" | "steer" | "follow_up" => (self.prompt(record)?, true),
+            "abort" => (self.abort(timeout)?, true),
+            "get_state" => {
+                let answer = {
+                    let state = self.inner.state.lock().expect("session state");
+                    json!({ "success": true, "data": state.state_value() })
+                };
+                (answer, true)
+            }
+            "set_model" => {
+                let model = record.get("modelId").and_then(Value::as_str).unwrap_or("");
+                (self.set_model(model, timeout)?, true)
+            }
+            "set_thinking_level" => {
+                let level = record.get("level").and_then(Value::as_str).unwrap_or("");
+                (self.set_effort(level, timeout)?, false)
+            }
+            "get_available_models" => {
+                let models = self.inner.state.lock().expect("session state").catalog();
+                (
+                    json!({ "success": true, "data": { "models": models } }),
+                    false,
+                )
+            }
+            "get_available_thinking_levels" => {
+                let levels = self.inner.state.lock().expect("session state").levels();
+                (
+                    json!({ "success": true, "data": { "levels": levels } }),
+                    false,
+                )
+            }
+            "available_work_modes" => (
+                json!({ "success": true, "data": { "modes": WorkModeOption::claude_catalog() } }),
+                false,
+            ),
+            "set_work_mode" => {
+                let mode = record.get("mode").and_then(Value::as_str).unwrap_or("");
+                (self.set_work_mode(mode, timeout)?, false)
+            }
+            "set_session_name" => {
+                let name = record.get("name").and_then(Value::as_str).unwrap_or("");
+                if name.trim().is_empty() {
+                    (
+                        json!({ "success": false, "error": "a session needs a name" }),
+                        false,
+                    )
+                } else {
+                    match self.control_call(
+                        json!({ "subtype": "rename_session", "title": name.trim() }),
+                        timeout,
+                    ) {
+                        Ok(_) => (json!({ "success": true }), false),
+                        Err(failure) => (failure.into_answer()?, false),
+                    }
+                }
+            }
+            "extension_ui_response" => (
+                self.answer_dialog(record).map_err(BridgeError::Gone)?,
+                false,
+            ),
+            "get_messages" => (
+                json!({
+                    "success": false,
+                    "error": format!(
+                        "{DISPLAY_NAME} does not replay a session's transcript; this daemon's store is the transcript"
+                    ),
+                }),
+                false,
+            ),
+            // The CLI holds its own prompt queue and does not expose it; clearing
+            // one prompt at a time would need ids this daemon never sees. Saying so
+            // is better than reporting a queue that is still there.
+            "clear_queue" => (
+                json!({
+                    "success": false,
+                    "error": format!(
+                        "{DISPLAY_NAME} keeps its own prompt queue; this daemon cannot clear it"
+                    ),
+                }),
+                false,
+            ),
+            "new_session" | "switch_session" | "fork_session" => (
+                json!({
+                    "success": false,
+                    "error": format!(
+                        "{DISPLAY_NAME} continues a conversation by session id on the thread that owns it; start another thread for a different one"
+                    ),
+                }),
+                false,
+            ),
+            "available_agent_presets" | "set_agent_preset" => (
+                json!({
+                    "success": false,
+                    "error": format!("{DISPLAY_NAME} builds no session compositions"),
+                }),
+                false,
+            ),
+            "kill_job" | "job_output" => (
+                json!({
+                    "success": false,
+                    "error": format!("{DISPLAY_NAME} does not report background jobs to this daemon"),
+                }),
+                false,
+            ),
+            other => (
+                json!({
+                    "success": false,
+                    "error": format!("{DISPLAY_NAME} has no answer for `{other}`"),
+                }),
+                false,
+            ),
+        };
+        Ok((answer, mirrored))
+    }
+
+    fn emit_response(&self, command: &str, answer: &Value, id: Option<&Value>) {
+        let mut record = answer.clone();
+        if let Value::Object(ref mut object) = record {
+            object.insert("type".to_owned(), json!("response"));
+            object.insert("command".to_owned(), json!(command));
+            if let Some(id) = id {
+                object.insert("id".to_owned(), id.clone());
+            }
+        }
+        self.inner.emit(record);
+    }
+
+    fn closed_reason(&self) -> Option<String> {
+        self.inner.closed.lock().expect("closed lock").clone()
+    }
+}
+
+impl Transport for ClaudeSession {
+    fn epoch(&self) -> &str {
+        &self.inner.epoch
+    }
+
+    fn is_alive(&self) -> bool {
+        self.closed_reason().is_none()
+    }
+
+    fn stderr_tail(&self) -> String {
+        let tail = self.inner.stderr_tail.lock().expect("stderr lock");
+        String::from_utf8_lossy(&tail).into_owned()
+    }
+
+    fn request(&self, record: Value, timeout: Duration) -> Result<Value, BridgeError> {
+        let command = record
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let (answer, mirrored) = self.command(&record, timeout)?;
+        if mirrored {
+            self.emit_response(&command, &answer, record.get("id"));
+        }
+        Ok(answer)
+    }
+
+    fn write(&self, record: Value) -> Result<(), BridgeError> {
+        match record.get("type").and_then(Value::as_str) {
+            Some("extension_ui_response") => self.command(&record, REQUEST_TIMEOUT).map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+
+    fn close(&self) {
+        if self.inner.stopped.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // Closing the CLI's input is what ends its session; a process that ignores
+        // it is signalled, and its process group takes its children with it.
+        drop(self.inner.stdin.lock().expect("input lock").take());
+        if let Some(mut child) = self.inner.child.lock().expect("child lock").take() {
+            process::stop(&mut child);
+        }
+        self.inner.fail("the daemon retired this thread's runtime");
+    }
+
+    fn join(&self) {
+        let readers = std::mem::take(&mut *self.inner.readers.lock().expect("readers lock"));
+        for reader in readers {
+            let _ = reader.join();
+        }
+    }
+
+    fn work_modes(&self) -> Vec<WorkModeOption> {
+        WorkModeOption::claude_catalog()
+    }
+
+    fn commands(&self) -> Vec<SlashCommand> {
+        self.inner
+            .state
+            .lock()
+            .expect("session state")
+            .commands
+            .clone()
+    }
+}
+
+/* ------------------------------------------------------------------ reading ---- */
+
+/// Reads the CLI's stdout until it ends, translating each frame.
+fn read_stdout(inner: Arc<Inner>, stdout: impl Read) {
+    let mut reader = BufReader::new(stdout);
+    loop {
+        match read_bounded_line(&mut reader, MAX_RECORD_BYTES) {
+            Ok(Some(line)) => {
+                let line = line.trim_ascii();
+                if line.is_empty() {
+                    continue;
+                }
+                let frame: Value = match serde_json::from_slice(line) {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        eprintln!("nexo-claude: a frame was not JSON: {error}");
+                        continue;
+                    }
+                };
+                handle_frame(&inner, frame);
+            }
+            Ok(None) => break,
+            Err(error) => {
+                eprintln!("nexo-claude: the output stream could not be read: {error}");
+                break;
+            }
+        }
+    }
+    let stopped = inner.stopped.load(Ordering::SeqCst);
+    inner.emit(json!({
+        "type": "process_exit",
+        "epoch": inner.epoch,
+        "reason": if stopped {
+            "the daemon retired this thread's runtime".to_owned()
+        } else {
+            format!("{DISPLAY_NAME} closed its output stream")
+        },
+        "stopped": stopped,
+    }));
+    inner.fail("Claude Code closed its output stream");
+}
+
+/// One frame from stdout: an answer to a control request, a request of the CLI's
+/// own, or a message in the stream-json vocabulary.
+fn handle_frame(inner: &Arc<Inner>, frame: Value) {
+    match frame.get("type").and_then(Value::as_str).unwrap_or("") {
+        "control_response" => {
+            if let Some(response) = frame.get("response") {
+                inner.deliver(response);
+            }
+        }
+        "control_request" => handle_control_request(inner, &frame),
+        _ => {
+            let records = {
+                let mut state = inner.state.lock().expect("session state");
+                translate::message(&mut state, &frame)
+            };
+            for record in records {
+                inner.emit(record);
+            }
+        }
+    }
+}
+
+/// A request the CLI makes of this host. A permission ask becomes the daemon's
+/// dialog; anything this host has no surface for is refused, so a turn is not left
+/// blocked on a question nobody was shown.
+fn handle_control_request(inner: &Arc<Inner>, frame: &Value) {
+    let request_id = frame
+        .get("request_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let request = frame.get("request").unwrap_or(&Value::Null);
+    match request.get("subtype").and_then(Value::as_str).unwrap_or("") {
+        "can_use_tool" => {
+            let dialog_id = {
+                let mut state = inner.state.lock().expect("session state");
+                state.next_question += 1;
+                let dialog_id = format!("claude-q{}", state.next_question);
+                state.dialogs.insert(
+                    dialog_id.clone(),
+                    DialogWait {
+                        request_id,
+                        input: request.get("input").cloned().unwrap_or(Value::Null),
+                    },
+                );
+                dialog_id
+            };
+            let tool = request
+                .get("tool_name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .unwrap_or("a tool");
+            let title = request
+                .get("title")
+                .and_then(Value::as_str)
+                .filter(|title| !title.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("Allow {tool}?"));
+            let message = request
+                .get("description")
+                .and_then(Value::as_str)
+                .or_else(|| request.get("decision_reason").and_then(Value::as_str))
+                .map(str::to_owned);
+            inner.emit(json!({
+                "type": "extension_ui_request",
+                "id": dialog_id,
+                "method": "select",
+                "title": title,
+                "message": message,
+                "options": translate::permission_options(),
+            }));
+        }
+        other => {
+            eprintln!("nexo-claude: declining a `{other}` request the daemon cannot surface");
+            let _ = inner.write_value(&json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "error",
+                    "request_id": request_id,
+                    "error": format!("this daemon cannot answer a `{other}` request"),
+                },
+            }));
+        }
+    }
+}
+
+/// Reads one line without letting a runaway or corrupted stream allocate without
+/// bound. `Ok(None)` is the end of the stream.
+fn read_bounded_line(reader: &mut impl BufRead, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok((!line.is_empty()).then_some(line));
+        }
+        if let Some(at) = available.iter().position(|byte| *byte == b'\n') {
+            line.extend_from_slice(&available[..at]);
+            reader.consume(at + 1);
+            if line.len() > limit {
+                return Err(io::Error::other(
+                    "a frame was larger than the daemon accepts",
+                ));
+            }
+            return Ok(Some(line));
+        }
+        line.extend_from_slice(available);
+        let read = available.len();
+        reader.consume(read);
+        if line.len() > limit {
+            return Err(io::Error::other(
+                "a frame was larger than the daemon accepts",
+            ));
+        }
+    }
+}
+
+/// Keeps the tail of the CLI's stderr for a diagnostic.
+fn drain_stderr(inner: Arc<Inner>, mut stderr: impl Read) {
+    let mut buffer = [0u8; 4096];
+    while let Ok(read) = stderr.read(&mut buffer) {
+        if read == 0 {
+            return;
+        }
+        let mut tail = inner.stderr_tail.lock().expect("stderr lock");
+        tail.extend_from_slice(&buffer[..read]);
+        let excess = tail.len().saturating_sub(STDERR_TAIL_BYTES);
+        if excess > 0 {
+            tail.drain(0..excess);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ helpers ---- */
+
+/// The success payload of a control answer, or the agent's words for why it
+/// refused.
+fn success_value(response: &Value) -> Result<Value, String> {
+    if response.get("subtype").and_then(Value::as_str) == Some("success") {
+        return Ok(response.get("response").cloned().unwrap_or(Value::Null));
+    }
+    Err(response
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|error| !error.is_empty())
+        .unwrap_or("Claude Code refused the request")
+        .to_owned())
+}
+
+/// The word the CLI's `--permission-mode` flag takes. Its canonical `default` is
+/// spelled `manual` on the flag, and the control protocol keeps the canonical word.
+fn flag_permission_mode(mode: &str) -> &str {
+    match mode.trim() {
+        "" | "default" | "manual" => "manual",
+        other => other,
+    }
+}
+
+/// The canonical permission-mode id, which is what the control protocol accepts.
+fn canonical_permission_mode(mode: &str) -> &str {
+    match mode.trim() {
+        "" | "manual" => "default",
+        other => other,
+    }
+}
+
+/// What this environment's Claude Code offers a thread that does not exist yet.
+///
+/// The models come from the same `initialize` handshake a thread's process makes;
+/// the process is started in `cwd` because that is where a thread would run and
+/// the CLI's answer can depend on the checkout it starts in.
+pub fn models(config: &ClaudeConfig) -> Result<Vec<Value>, String> {
+    let mut probe = config.clone();
+    probe.persist_session = false;
+    let (session, _records) =
+        ClaudeSession::start_with_timeout(&probe, 0, crate::catalog::PROBE_TIMEOUT)?;
+    let models = session.models();
+    session.close();
+    session.join();
+    Ok(models)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_flag_and_the_control_protocol_spell_the_ask_mode_differently() {
+        assert_eq!(flag_permission_mode("default"), "manual");
+        assert_eq!(canonical_permission_mode("manual"), "default");
+        assert_eq!(flag_permission_mode("acceptEdits"), "acceptEdits");
+        assert_eq!(canonical_permission_mode("acceptEdits"), "acceptEdits");
+        assert_eq!(flag_permission_mode(""), "manual");
+    }
+
+    #[test]
+    fn a_refusal_is_the_agents_words_rather_than_a_payload() {
+        let refusal = json!({ "subtype": "error", "request_id": "r1", "error": "no such model" });
+        assert_eq!(success_value(&refusal), Err("no such model".to_owned()));
+        let success =
+            json!({ "subtype": "success", "request_id": "r1", "response": { "model": "opus" } });
+        assert_eq!(success_value(&success), Ok(json!({ "model": "opus" })));
+    }
+
+    #[test]
+    fn a_line_is_bounded_and_keeps_its_content() {
+        let mut reader = std::io::Cursor::new(b"{\"a\":1}\n{\"b\":2}\n".to_vec());
+        assert_eq!(
+            read_bounded_line(&mut reader, 1024).expect("line"),
+            Some(b"{\"a\":1}".to_vec())
+        );
+        assert_eq!(
+            read_bounded_line(&mut reader, 1024).expect("line"),
+            Some(b"{\"b\":2}".to_vec())
+        );
+        assert_eq!(read_bounded_line(&mut reader, 1024).expect("end"), None);
+    }
+
+    #[test]
+    fn a_frame_past_the_limit_is_refused_rather_than_allocated() {
+        let mut reader = std::io::Cursor::new(vec![b'x'; 32]);
+        assert!(read_bounded_line(&mut reader, 8).is_err());
+    }
+}

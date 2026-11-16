@@ -1,5 +1,6 @@
 import { expect, test } from "nsh/test";
 import codexMark from "./assets/codex-mark.svg";
+import claudeMark from "./assets/claude-mark.svg";
 import dshMark from "./assets/dsh-mark.svg";
 import piMark from "./assets/pi-mark.svg";
 
@@ -12,7 +13,7 @@ import piMark from "./assets/pi-mark.svg";
  * last row, which carried the Working and Settled shelves off the bottom. The
  * asset now declares 64pt; a mark drawn at 13pt keeps this well under a row. */
 test("an agent's mark measures at a size a row can hold", () => {
-  for (const mark of [piMark, dshMark, codexMark]) {
+  for (const mark of [piMark, dshMark, codexMark, claudeMark]) {
     expect(mark.size.width).toBeLessThanOrEqual(96);
     expect(mark.size.height).toBeLessThanOrEqual(96);
   }

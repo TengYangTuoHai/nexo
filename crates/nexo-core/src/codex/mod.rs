@@ -547,15 +547,11 @@ impl CodexSession {
     }
 
     fn set_work_mode(&self, mode: &str) -> Result<Value, String> {
-        let offered = nexo_proto::entities::WorkModeOption::codex_catalog();
-        if !offered.iter().any(|option| option.id == mode) {
-            return Ok(json!({
-                "success": false,
-                "error": format!("Codex has no work mode called {mode}"),
-            }));
-        }
-        self.state.lock().expect("session state").work_mode = mode.to_owned();
-        Ok(json!({ "success": true }))
+        Ok(self
+            .state
+            .lock()
+            .expect("session state")
+            .set_work_mode(mode))
     }
 
     fn rename(&self, name: &str) -> Result<Value, String> {

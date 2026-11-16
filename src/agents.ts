@@ -9,6 +9,7 @@
 import type { ImageAsset } from "nsh";
 import { t } from "nsh/i18n";
 import codexMark from "../assets/codex-mark.svg";
+import claudeMark from "../assets/claude-mark.svg";
 import dshMark from "../assets/dsh-mark.svg";
 import piMark from "../assets/pi-mark.svg";
 import type { AgentKind } from "./protocol";
@@ -24,6 +25,7 @@ export const AGENT_CHOICES: AgentChoice[] = [
   { id: "pi", icon: piMark },
   { id: "dsh", icon: dshMark },
   { id: "codex", icon: codexMark },
+  { id: "claude", icon: claudeMark },
 ];
 
 /** What an agent is called, read where it is shown so a language picked in settings
@@ -33,11 +35,12 @@ export function agentName(agent: AgentKind): string {
 }
 
 /** The mark to draw for a thread of this agent, and the tint a monochrome one
- * needs. Pi's mark carries its own colours; the harness's and Codex's are one solid
- * shape, so the window decides what colour they take. */
+ * needs. Pi's mark carries its own colours; the other marks are solid shapes,
+ * so the window decides what colour each takes. */
 export function agentMark(agent: AgentKind): { src: ImageAsset; tint?: string } {
   if (agent === "dsh") return { src: dshMark, tint: "#a1a1a1" };
   if (agent === "codex") return { src: codexMark, tint: "#a1a1a1" };
+  if (agent === "claude") return { src: claudeMark, tint: "#d97757" };
   return { src: piMark };
 }
 

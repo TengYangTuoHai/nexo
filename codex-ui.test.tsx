@@ -44,9 +44,8 @@ test("a Codex model can be picked from the same rail as Pi and Harness", async (
   await app.keyboard.press("enter");
 
   await app.waitFor("id:transcript >> text:hello codex", { timeout: 60000 });
-  /* The turn is running: the stop control is there until the host reports the
-   * turn's end. */
-  await app.waitFor("id:composer-stop", { timeout: 60000 });
+  /* Admission precedes runtime preparation; wait for the durable reply even when
+   * the scripted turn finishes between rendered frames. */
   await app.waitFor("id:transcript >> text:Scripted reply", { timeout: 60000 });
   await app.waitUntil(() => !app.shows("id:composer-stop"), { timeout: 60000 });
   /* The sidebar keeps a finished run in Working for a moment, so the row settles
@@ -55,11 +54,10 @@ test("a Codex model can be picked from the same rail as Pi and Harness", async (
   await app.screenshot("shots/codex-2-thread.png");
 
   /* The composer's work-mode control is Codex's own catalog: a Codex thread
-   * starts supervised, so the chip is there. The model name comes from the
-   * thread's own session, which is what proves the daemon created a Codex
-   * thread rather than a Pi one. */
+   * starts supervised, so the chip is there. The catalog gives the selected
+   * Codex route its display name. */
   expect(app.shows("text:workspace-write")).toBe(true);
-  expect(app.shows("text:codex-one")).toBe(true);
+  expect(app.shows("text:Codex One")).toBe(true);
   expect(app.shows("text:Scripted reply")).toBe(true);
 
   /* Take the thread back: the daemon outlives this window, and the tests that

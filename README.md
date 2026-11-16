@@ -1,12 +1,13 @@
 # Nexo
 
-A T3 Code-inspired coding-agent UI in light and dark appearances and three languages, built with NSH TSX and Tailwind classes. Each thread runs an agent — Pi as a per-thread subprocess in RPC mode (`pi --mode rpc`), DeepSeek Harness as a session on its resident web host (`dsh web`), or OpenAI Codex as a thread on its resident app server (`codex app-server`) — but the window never talks to any of them: a per-machine **daemon** owns the agent processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
+A T3 Code-inspired coding-agent UI in light and dark appearances and three languages, built with NSH TSX and Tailwind classes. Each thread runs an agent — Pi as a per-thread subprocess in RPC mode (`pi --mode rpc`), DeepSeek Harness as a session on its resident web host (`dsh web`), OpenAI Codex as a thread on its resident app server (`codex app-server`), or Claude Code as a per-thread stream-json process (`claude -p`) — but the window never talks to any of them: a per-machine **daemon** owns the agent processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
 
 ## Requirements
 
 - NSH CLI 0.5 or newer
 - Node.js 22.19 or newer for the Pi CLI
 - Pi coding agent installed and authenticated on this machine
+- Optionally, DeepSeek Harness (`dsh`), Codex (`codex`) and Claude Code (`claude`) — each is needed only for threads that run it
 
 Install Pi and sign in once:
 
@@ -105,6 +106,30 @@ Codex because app-server 0.169 advertises no command catalog. Continuing an exis
 Codex thread from the new-thread picker and forking one are not part of this build
 yet; see [docs/agents.md](docs/agents.md).
 
+### Claude Code
+
+A thread can also run Claude Code, chosen the same way — by picking one of its
+models in the composer. The daemon starts `claude -p` in the thread's checkout and
+speaks its stream-json control channel: assistant steps and tool calls become the
+same transcript rows Pi produces, and the session id it reports is what a
+restarted thread resumes. It needs the `claude` CLI on the daemon's `PATH` (or
+`CLAUDE_BINARY` pointing at it), authenticated the way you already use it; sign-in
+stays in Claude Code's own store, not in this app.
+
+The model list and the slash-command list come from the CLI's `initialize`
+handshake, so the picker offers what that installation actually has. A thread
+starts on the `default` permission mode, which asks before tools that would change
+something: an ask becomes the composer's permission dialog, and Allow or Deny goes
+back to the CLI unchanged. The picker also offers `acceptEdits`, `plan`,
+`dontAsk`, `auto` and `bypassPermissions`, and switching one runs the CLI's own
+`set_permission_mode`. Thinking effort is the model's own (`low` … `max`), changed
+through Claude Code's flag-settings layer.
+
+The CLI keeps its prompts and its transcript. This daemon therefore refuses to
+clear its queue or replay a session, does not offer forks or a stored-conversation
+list, and lists no background jobs — the same rule as the harness: what the route
+does not expose is refused rather than faked.
+
 ## Tests
 
 Run the tests through `scripts/test.sh` (or `make test`). It gives the run a state directory of its own — a temporary folder with its own daemon, stopped and removed when the run ends — and builds the daemon that the isolated app has to start:
@@ -114,7 +139,7 @@ scripts/test.sh                                   # every test file
 scripts/test.sh topbar-ui.test.tsx --target macos --display 2
 ```
 
-Arguments reach `nsh test` unchanged. The screenshot tests need a real platform (`--target macos --display 2`). The wrapper defaults to local Pi and DSH protocol fixtures, so remembered choices for either agent stay local. Explicit `PI_BINARY` and `DSH_BINARY` values override those fixtures.
+Arguments reach `nsh test` unchanged. Screenshot tests need a real platform (`--target macos --display 2`). The wrapper defaults all four agents to local protocol fixtures, so remembered model choices stay local. Explicit `PI_BINARY`, `DSH_BINARY`, `CODEX_BINARY` and `CLAUDE_BINARY` values override their respective fixtures.
 
 `nsh test` on its own connects to the daemon at `~/.nexo`, where the person's real sessions live. A UI test that presses **New thread** or sends a prompt then writes rows beside them, and those rows outlive the test window: the daemon owns them, so only its `threads.delete` takes them away. `spike/daemon-cleanup.test.tsx` is the manual cleanup for a run that started before this wrapper.
 

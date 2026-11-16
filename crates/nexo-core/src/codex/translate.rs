@@ -335,6 +335,28 @@ impl Session {
         WorkModeOption::codex_catalog()
     }
 
+    /// Changes permissions only between turns, under the same lock that starts
+    /// one. A running or starting turn still uses the policy it was sent with.
+    pub fn set_work_mode(&mut self, mode: &str) -> Value {
+        if !self.work_modes().iter().any(|option| option.id == mode) {
+            return json!({
+                "success": false,
+                "error": format!("Codex has no work mode called {mode}"),
+            });
+        }
+        if self.work_mode == mode {
+            return json!({ "success": true });
+        }
+        if self.turn.is_some() || self.starting_turn {
+            return json!({
+                "success": false,
+                "error": "wait for the current Codex turn to finish before changing its work mode",
+            });
+        }
+        self.work_mode = mode.to_owned();
+        json!({ "success": true })
+    }
+
     /// One catalog row by model id.
     pub fn catalog_row(&self, id: &str) -> Option<&ModelRow> {
         self.catalog.iter().find(|row| row.id == id)
@@ -956,12 +978,21 @@ fn item_completed(state: &mut Session, params: &Value, records: &mut Vec<Value>)
             };
             let status = item["status"].as_str().unwrap_or("completed");
             let failed = matches!(status, "failed" | "declined");
+            let mut output = tool.output;
             let summary = match item["type"].as_str().unwrap_or("") {
-                "commandExecution" => item["aggregatedOutput"]
+                "commandExecution" => match item["aggregatedOutput"]
                     .as_str()
                     .filter(|output| !output.is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| item["exitCode"].as_i64().map(|code| format!("exit {code}"))),
+                {
+                    Some(aggregate) => {
+                        output.clear();
+                        Some(aggregate.to_owned())
+                    }
+                    None if output.is_empty() => {
+                        item["exitCode"].as_i64().map(|code| format!("exit {code}"))
+                    }
+                    None => None,
+                },
                 "fileChange" => Some(file_changes_text(&item["changes"])),
                 _ => item["result"]
                     .as_str()
@@ -973,7 +1004,6 @@ fn item_completed(state: &mut Session, params: &Value, records: &mut Vec<Value>)
                     })
                     .or_else(|| item["error"]["message"].as_str().map(str::to_owned)),
             };
-            let mut output = tool.output;
             if let Some(summary) = summary.filter(|summary| !summary.is_empty()) {
                 push_bounded(&mut output, &summary, TOOL_OUTPUT_CHARS);
             }
@@ -1214,6 +1244,104 @@ mod tests {
             completed.records[0],
             json!({ "type": "agent_failed", "error": "the turn was interrupted" })
         );
+    }
+
+    #[test]
+    fn an_idle_session_can_change_its_work_mode() {
+        let mut state = session();
+        assert_eq!(state.set_work_mode("read-only")["success"], true);
+        assert_eq!(state.work_mode, "read-only");
+        assert_eq!(state.set_work_mode("danger-full-access")["success"], true);
+        assert_eq!(state.work_mode, "danger-full-access");
+    }
+
+    #[test]
+    fn a_starting_turn_refuses_permission_changes_without_changing_its_mode() {
+        let mut state = session();
+        state.begin_turn_start();
+        let refused = state.set_work_mode("read-only");
+        assert_eq!(refused["success"], false);
+        assert!(
+            refused["error"]
+                .as_str()
+                .unwrap()
+                .contains("current Codex turn to finish")
+        );
+        assert_eq!(state.work_mode, CODEX_WORKSPACE_WRITE);
+        assert_eq!(state.set_work_mode(CODEX_WORKSPACE_WRITE)["success"], true);
+        assert!(state.starting_turn);
+    }
+
+    #[test]
+    fn an_active_turn_keeps_its_permissions_until_it_completes() {
+        let mut state = session();
+        notification(
+            &mut state,
+            "turn/started",
+            &json!({ "turn": { "id": "active" } }),
+        );
+        assert_eq!(state.set_work_mode("danger-full-access")["success"], false);
+        assert_eq!(state.work_mode, CODEX_WORKSPACE_WRITE);
+        assert_eq!(state.set_work_mode(CODEX_WORKSPACE_WRITE)["success"], true);
+        notification(
+            &mut state,
+            "turn/completed",
+            &json!({ "turn": { "id": "active", "status": "completed" } }),
+        );
+        assert_eq!(state.set_work_mode("read-only")["success"], true);
+        assert_eq!(state.work_mode, "read-only");
+    }
+
+    fn completed_command_output(deltas: &[&str], aggregate: Option<&str>, exit_code: i64) -> Value {
+        let mut state = session();
+        notification(
+            &mut state,
+            "item/started",
+            &json!({
+                "item": { "type": "commandExecution", "id": "command", "command": "printf output", "cwd": "/tmp" },
+            }),
+        );
+        for delta in deltas {
+            notification(
+                &mut state,
+                "item/commandExecution/outputDelta",
+                &json!({
+                    "itemId": "command", "delta": delta,
+                }),
+            );
+        }
+        let completed = notification(
+            &mut state,
+            "item/completed",
+            &json!({
+                "item": { "type": "commandExecution", "id": "command", "status": "completed",
+                    "aggregatedOutput": aggregate, "exitCode": exit_code },
+            }),
+        );
+        assert_eq!(completed.records.len(), 1);
+        assert_eq!(completed.records[0]["type"], "tool_execution_end");
+        completed.records[0]["result"]["content"][0]["text"].clone()
+    }
+
+    #[test]
+    fn a_commands_complete_output_replaces_its_streamed_parts() {
+        assert_eq!(
+            completed_command_output(&["first\n", "second\n"], Some("first\nsecond\nfinal\n"), 0),
+            "first\nsecond\nfinal\n"
+        );
+    }
+
+    #[test]
+    fn command_deltas_survive_without_an_aggregate_and_do_not_append_an_exit_code() {
+        assert_eq!(
+            completed_command_output(&["first\n", "second\n"], None, 7),
+            "first\nsecond\n"
+        );
+    }
+
+    #[test]
+    fn a_command_with_no_output_reports_its_exit_code() {
+        assert_eq!(completed_command_output(&[], None, 7), "exit 7");
     }
 
     #[test]

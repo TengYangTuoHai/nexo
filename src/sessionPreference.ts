@@ -54,7 +54,7 @@ export function preferredThinkingLevel(): string | null {
 /** The agent a remembered value names. A word this build does not know reads as
  * Pi, which is what every older preference was. */
 function agentFrom(raw: unknown): AgentKind {
-  return raw === "dsh" ? "dsh" : raw === "codex" ? "codex" : "pi";
+  return raw === "dsh" || raw === "codex" || raw === "claude" ? raw : "pi";
 }
 
 function modelFrom(raw: unknown): CatalogModel | null {

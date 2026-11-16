@@ -1,17 +1,18 @@
 # Agents
 
 A thread runs one agent program. Which one is decided when the thread is created
-and never changes, because the two speak different transports and keep different
-session identities — there is no conversation to carry across.
+and never changes, because the agents speak different transports and keep
+different session identities — there is no conversation to carry across.
 
 | Agent | Program | Transport | Session identity |
 |---|---|---|---|
 | Pi | `pi --mode rpc` | one JSON record per line over stdio, id-correlated | a session file |
 | DeepSeek Harness | `dsh web --host 127.0.0.1 --port 0` | its browser API: unary HTTP calls plus one multiplexed WebSocket | a session id |
 | OpenAI Codex | `codex app-server --listen stdio://` | JSON-RPC over stdio, one resident server | a thread id |
+| Claude Code | `claude -p --input-format stream-json --output-format stream-json` | stream-json messages plus a `control_request`/`control_response` channel on the same stdio | a session id |
 
 `AgentKind` in `crates/nexo-proto/src/entities.rs` is the wire and store word
-(`pi`, `dsh`, `codex`); the thread row carries it, and a row written before the
+(`pi`, `dsh`, `codex`, `claude`); the thread row carries it, and a row written before the
 field existed reads as Pi because that was the only agent the older build could
 start.
 
@@ -19,14 +20,16 @@ start.
 
 An agent is a `Transport` plus four answers. Everything above it — the runtime table,
 the catalog cache, the picker, the fold, the store — is written against that shape, so
-a new agent inherits it rather than reimplementing it. What a third one owes:
+a new agent inherits it rather than reimplementing it. What a new one owes:
 
 - `AgentKind` (`crates/nexo-proto/src/entities.rs`): the wire and store word, and its
   `from_stored` arm, so a row written by an older build still reads.
 - A `Transport` (`crates/nexo-core/src/runtime.rs`): the generation stamped on its
   records, liveness, one request/answer pair, the record stream's shape, and a stop.
-  `Bridge` is the per-thread child; `DshSession` is the resident-server one to read
-  when the agent serves many threads from one process.
+  `Bridge` is the per-thread Pi child; `DshSession` is the resident-server one to read
+  when the agent serves many threads from one process; `ClaudeSession`
+  (`crates/nexo-core/src/claude/`) is the per-thread one whose agent has a second
+  protocol on the same pipe.
 - One startup arm in `start_process`: what "open" means for it — spawn and confirm a
   session, or join a host and create one there. The runtime table starts it outside
   its lock, counts the start against the ceiling, and makes a second caller for the
@@ -37,7 +40,7 @@ a new agent inherits it rather than reimplementing it. What a third one owes:
   without starting anything, so the picker opens with rows for every agent.
 - `presets` in that `Catalog` only for an agent whose threads are composed. An agent
   with nothing to compose leaves it `None`, and its answer has no such field.
-- `crates/nexo-core/src/process.rs` is the stop both transports use — signal the group,
+- `crates/nexo-core/src/process.rs` is the stop the transports use — signal the group,
   wait a bounded grace, kill — so an agent that spawns children of its own, or ignores
   its stdin, needs nothing written for it.
 
@@ -127,8 +130,10 @@ Work modes pair a sandbox with an approval policy, and `codex/translate.rs`'s
 | `danger-full-access` | `danger-full-access` | `never` |
 
 `read-only` never asks on purpose: an approval-capable read-only mode can be
-approved into writing. A mode change applies to the next turn (`turn/start` carries
-`sandboxPolicy` and `approvalPolicy`); model and effort changes travel the same way.
+approved into writing. Work modes can be changed while the thread is idle; an
+active turn keeps its current mode until it ends. `turn/start` carries
+`sandboxPolicy` and `approvalPolicy`; model and effort choices also travel with
+the next turn.
 
 An approval request becomes the same `select` dialog the harness uses (`Allow once`
 / `Deny`); the answer is returned in the shape the method that asked expects,
@@ -149,6 +154,38 @@ The protocol translation and the host's framing are covered by unit tests beside
 the code, and the transport end to end by `crates/nexo-core/tests/codex.rs` over
 `spike/fake-codex`. The window is covered by `codex-ui.test.tsx`, run through
 `scripts/test.sh` with `CODEX_BINARY` pointing at the same fake.
+
+## The Claude Code process
+
+Claude Code is a per-thread child like Pi, but it has two protocols on one stdio.
+The launch is `claude -p --verbose --input-format stream-json --output-format
+stream-json --include-partial-messages --replay-user-messages
+--permission-prompt-tool stdio --permission-mode <mode>`; the mode is the thread's
+work mode, spelled `manual` on the flag for the canonical `default`. The process
+stays up across turns, and closing its stdin ends its session.
+
+`crates/nexo-core/src/claude/` owns:
+
+1. the `initialize` control request, sent at startup. Its answer is the model
+   catalog (`value`, `displayName`, `supportedEffortLevels`) and the slash commands;
+   a process that cannot answer it is refused rather than left half-open;
+2. `control_request` / `control_response` correlation by id, for `set_model`,
+   `set_permission_mode`, `apply_flag_settings`, `rename_session` and `interrupt`;
+3. `can_use_tool`: the CLI's ask becomes an `extension_ui_request` dialog, and the
+   daemon's answer becomes a control response. An allow hands back the same
+   `updatedInput` the CLI sent, which its channel requires;
+4. the record stream: the reader stamps and translates every stdout line, and
+   `crate::process` stops the process group on teardown.
+
+A catalog probe starts the same process but with `--no-session-persistence`: it
+asks one question and must leave no conversation in the person's own store.
+
+The CLI keeps its prompt queue and its transcript, so `clear_queue`, `get_messages`,
+`new_session`, `switch_session`, `fork_session` and the job calls are refused with
+the CLI's own limit as the reason. A prompt sent while a turn is running is queued
+by the CLI for the next turn — it has no mid-turn steer, so `pi.steer` travels the
+same way — and its replay is the row it gets. A resumed thread passes the session id
+on its row as `--resume`.
 
 ## One record vocabulary
 
@@ -175,7 +212,25 @@ row. The opening `snapshot`'s records are **dropped**: they are the host's copy 
 the conversation, and this daemon owns one — replaying them would duplicate every
 row of a resumed session.
 
-The seam for both agents is the `Transport` trait in
+Claude Code's messages are Anthropic's, so `crates/nexo-core/src/claude/translate.rs`
+maps them as well:
+
+| Claude Code | The daemon's record |
+|---|---|
+| `system/init` | a `get_state` answer carrying the session id, model and permission mode |
+| `stream_event` `text_delta` / `thinking_delta` | `message_update` with `text_delta` / `thinking_delta` |
+| `assistant` (text, thinking, `tool_use` blocks) | `message_end`, with calls as `toolCall` blocks |
+| `user` `tool_result` blocks | `tool_execution_end` |
+| a replayed `user` message (`isReplay`) | `message_end` role `user` — the row for a queued prompt |
+| `result` (`success` / other) | `agent_settled` / `agent_failed`, plus `usage_update` |
+| CLI closed | `process_exit` |
+
+A subagent's output (`parent_tool_use_id` non-null) and the CLI's own `user`
+notices (an interrupt marker) are not transcript rows. The first streamed message
+of a turn opens the run; the `result` closes it. The `result` after an interrupt is
+not reported: the daemon already cancelled that run.
+
+The seam for every agent is the `Transport` trait in
 `crates/nexo-core/src/runtime.rs`: epoch, liveness, ask, write, stop.
 
 The epoch is not a label: `source_records` dedupes by `(epoch, epoch_seq)` and keeps
@@ -196,6 +251,7 @@ answers with the catalog that is real right now, and only those ids are accepted
 |---|---|---|
 | Pi | T3 Code's `supervised`, `autoAcceptEdits`, `fullAccess` | nothing — Pi never asks before a tool |
 | DeepSeek Harness | the host's `permissionPresets/catalog` (`read-only`, `workspace-write`, `danger-full-access` by default) | the host, which bundles a sandbox mode with an approval policy |
+| Claude Code | its own `PermissionMode`: `default`, `acceptEdits`, `plan`, `dontAsk`, `auto`, `bypassPermissions` | the CLI; an ask is a `can_use_tool` control request, shown as the daemon's dialog |
 
 A harness work mode is the host's own preset: switching runs `/permission <id>`
 through `commands/execute`, and the current value comes back in the `permissions`
@@ -346,6 +402,14 @@ because it needs an installed Harness with a working profile:
 
 ```sh
 cargo test -p nexo-core --test dshweb -- --ignored --nocapture
+```
+
+Claude Code's transport is covered against a script that speaks its protocol, and
+its real handshake by an `#[ignore]`d test that starts no model turn:
+
+```sh
+cargo test -p nexo-core --test claude
+cargo test -p nexo-core --test claude -- --ignored
 ```
 
 It opens a session, reads the profile's own catalog, runs a turn to its end, and

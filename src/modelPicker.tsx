@@ -144,7 +144,8 @@ export type ModelPickerProps = {
   /** The composer's model control, which the popover is placed against. */
   anchor: ViewRef | null;
   /** The agent the thread on screen runs, or null while the thread does not exist
-   * yet — a draft composer offers both agents and the pick is what fixes one. */
+   * yet — a draft composer offers every agent's rows, and the pick is what fixes
+   * one. */
   agent: AgentKind | null;
   /** This thread's model, mirrored from the agent; null until it has named one. For
    * a draft, the model the first prompt will run. */
@@ -178,7 +179,7 @@ type ColumnLevels = {
  * A thread's column is its session's answer, which arrives after a switch — an
  * empty list there is "not answered yet", not a claim about the model, so the
  * column says nothing. A draft has no session, so what it can offer is what the
- * catalog says the route it would run declares: both agents name each route's
+ * catalog says the route it would run declares: every agent names each route's
  * levels there, the harness as `reasoning.efforts` and Pi as the model's
  * `thinkingLevelMap`, so a draft offers the same levels a session would. */
 function pickerLevels(
@@ -702,7 +703,7 @@ function sourceOf(model: ThreadModel | CatalogModel | null | undefined): string 
 function emptyReason(): string {
   const filtered = railFilter();
   const agent = filtered === null ? scopeAgent() : (filtered as AgentKind);
-  const candidates = agent === null ? ["pi", "dsh", "codex"] as AgentKind[] : [agent];
+  const candidates = agent === null ? ["pi", "dsh", "codex", "claude"] as AgentKind[] : [agent];
   for (const candidate of candidates) {
     const problem = catalogProblem(candidate);
     if (problem !== null) return problem;

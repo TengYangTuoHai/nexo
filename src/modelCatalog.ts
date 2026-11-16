@@ -8,7 +8,7 @@
  * module mirrors what each agent reported and turns it into the rows, the agent
  * rail and the thinking levels the picker draws.
  *
- * Both agents can be known at once, because a composer whose thread does not exist
+ * Every agent can be known at once, because a composer whose thread does not exist
  * yet offers either one: the picker then shows every agent's providers, and the row
  * a person picks is what decides which agent the thread is created with. A thread
  * that exists asks only its own agent.
@@ -32,7 +32,7 @@ export type CatalogModel = {
   id: string;
   name: string;
   /** The thinking levels this route declares, in the agent's own order — or null
-   * when it said nothing about them. Both agents declare them in their catalog:
+   * when it said nothing about them. Every agent declares them in its catalog:
    * the harness as `reasoning.efforts`, Pi as each reasoning model's
    * `thinkingLevelMap`, which the daemon flattens into this field. That is how a
    * draft, which has no session to ask, can still offer the levels of the model it
@@ -49,12 +49,16 @@ export type ModelRef = {
   levels?: string[] | null;
 };
 
+/** The order every agent's rows are shown in: the picker's rail, and the drafts
+ * that offer every agent at once. */
+const AGENT_ORDER: AgentKind[] = ["pi", "dsh", "codex", "claude"];
+
 /** The empty catalog of each agent, so every reader sees the same shape. */
-const NONE: Record<AgentKind, CatalogModel[]> = { pi: [], dsh: [], codex: [] };
+const NONE: Record<AgentKind, CatalogModel[]> = { pi: [], dsh: [], codex: [], claude: [] };
 const catalogs = signal<Record<AgentKind, CatalogModel[]>>(NONE);
 /** Why an agent could not name its models — not installed, no profile, no
  * credentials. A problem is the agent's own words, shown where the models would be. */
-const problems = signal<Record<AgentKind, string | null>>({ pi: null, dsh: null, codex: null });
+const problems = signal<Record<AgentKind, string | null>>({ pi: null, dsh: null, codex: null, claude: null });
 /** The agents a catalog request is in flight for, so an empty list means loading,
  * not none. */
 const fetching = signal<AgentKind[]>([]);
@@ -63,10 +67,10 @@ const fetching = signal<AgentKind[]>([]);
  * known current level when an older Pi omits its level map. */
 const levels = signal<string[]>([]);
 
-/** Every model the window knows, from every agent. */
+/** Every model the window knows, from every agent, in the agents' own order. */
 export function availableModels(): CatalogModel[] {
   const known = catalogs();
-  return [...known.pi, ...known.dsh, ...known.codex];
+  return AGENT_ORDER.flatMap((agent) => known[agent]);
 }
 
 /** The models of one agent, or of every agent when `agent` is null — which is what

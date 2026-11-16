@@ -1,0 +1,74 @@
+#!/bin/sh
+# A Claude Code whose stream is scripted, for the UI tests.
+#
+# The tests drive the real daemon and the real window, so their agent is a real
+# subprocess. Without this one, a draft's picker would start the installed CLI (or
+# report it missing), and every Claude turn would wait on a provider.
+# `scripts/test.sh` hands this program to the daemon as `CLAUDE_BINARY`, the same
+# setting a person would use to point Nexo at a Claude Code of their own.
+#
+# It speaks the two protocols on one pipe: the `initialize` handshake that is the
+# catalog, the control requests a session acts on, and stream-json messages for one
+# turn. Like the real CLI it replays a prompt before answering it, which is the row
+# a queued prompt gets.
+
+field() { printf '%s' "$1" | sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\1/p"; }
+
+session=claude-fake
+previous=
+for argument in "$@"; do
+    if [ "$previous" = "--resume" ]; then session=$argument; fi
+    previous=$argument
+done
+
+model=sonnet
+level=high
+
+control() {
+    # $1: the request id, $2: the success payload.
+    printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":%s}}\n' "$1" "$2"
+}
+
+catalog='{"models":[{"value":"sonnet","displayName":"Claude Sonnet","description":"","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]},{"value":"opus","displayName":"Claude Opus","description":"","supportsEffort":true,"supportedEffortLevels":["low","medium","high","max"]}],"commands":[{"name":"compact","description":"Compact the conversation","argumentHint":""},{"name":"cost","description":"Show what the session has spent","argumentHint":""}],"agents":[],"output_style":"default","available_output_styles":["default"],"account":{}}'
+
+while IFS= read -r line; do
+    request_id=$(field "$line" request_id)
+    subtype=$(field "$line" subtype)
+    case "$line" in
+        *'"type":"control_request"'*)
+            case "$subtype" in
+                initialize)
+                    control "$request_id" "$catalog"
+                    printf '{"type":"system","subtype":"init","session_id":"%s","model":"%s","permissionMode":"default","slash_commands":["compact","cost"],"cwd":"%s","tools":[]}\n' "$session" "$model" "$PWD"
+                    ;;
+                set_model)
+                    model=$(field "$line" model)
+                    control "$request_id" '{"model":"'"$model"'"}'
+                    ;;
+                set_permission_mode)
+                    control "$request_id" '{"mode":"'"$(field "$line" mode)"'"}'
+                    ;;
+                apply_flag_settings)
+                    level=$(printf '%s' "$line" | sed -n 's/.*"effortLevel":"\([^"]*\)".*/\1/p')
+                    control "$request_id" '{}'
+                    ;;
+                interrupt)
+                    control "$request_id" '{"still_queued":[]}'
+                    ;;
+                *)
+                    control "$request_id" '{}'
+                    ;;
+            esac
+            ;;
+        *'"type":"user"'*)
+            # The replay is the prompt row: the daemon matches its text to the
+            # prompt it sent and marks the row with the queue it went into.
+            content=$(printf '%s' "$line" | sed -n 's/.*"content":\(\[[^]]*\]\).*/\1/p')
+            printf '{"type":"user","isReplay":true,"message":{"role":"user","content":%s},"parent_tool_use_id":null,"session_id":"%s"}\n' "$content" "$session"
+            printf '{"type":"stream_event","event":{"type":"message_start"},"parent_tool_use_id":null}\n'
+            printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Scripted reply"}},"parent_tool_use_id":null}\n'
+            printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Scripted reply"}],"stop_reason":"end_turn"},"parent_tool_use_id":null,"session_id":"%s"}\n' "$session"
+            printf '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":12,"output_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{},"permission_denials":[],"session_id":"%s"}\n' "$session"
+            ;;
+    esac
+done

@@ -1250,7 +1250,7 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
  * thread's process up to answer: a model list exists nowhere else, so refusing to
  * start a process would leave the picker with nothing to show rather than with an
  * answer. A draft has no process — and must not create a thread just to list
- * models — so it asks both agents what they offer in the checkout the first prompt
+ * models — so it asks every agent what it offers in the checkout the first prompt
  * would run in. The answers arrive as promises, so opening the popover never waits
  * on a subprocess on the thread that draws it. */
 export function openModelPicker() {
@@ -1417,13 +1417,13 @@ export function refreshWorkModes(): void {
 /** Whether the composer shows the mode under the input.
  *
  * T3 Code shows it only while the thread is off the default, and for Pi that is
- * the whole story. DeepSeek Harness and Codex run supervised by default, so their
- * control is always there: it is the only place the mode can be seen before a tool
- * asks. */
+ * the whole story. DeepSeek Harness and Codex keep their controls visible before
+ * a tool asks. Claude Code shows its chip once it moves off its own default. */
 export function showsWorkMode(): boolean {
   const shell = currentShell();
   if (shell === null) return false;
-  return shell.agent === "dsh" || shell.agent === "codex" || shell.workMode !== defaultPermissionMode;
+  const defaultMode = shell.agent === "claude" ? "default" : defaultPermissionMode;
+  return shell.agent === "dsh" || shell.agent === "codex" || shell.workMode !== defaultMode;
 }
 
 /** Writes the mode where both the row and the running agent follow it. */

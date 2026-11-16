@@ -219,9 +219,9 @@ impl Environment {
     ///
     /// Pi follows the user's setting, then an inherited `PI_BINARY`, then `pi` on
     /// the PATH. DeepSeek Harness has no setting yet, so it follows `DSH_BINARY`
-    /// and then `dsh`; Codex follows `CODEX_BINARY` and then `codex`. All are
-    /// resolved against the same PATH the child gets, and each checks the
-    /// interpreter its shebang names — `dsh` and `codex` are npm shims too.
+    /// and then `dsh`; Codex follows `CODEX_BINARY`/`codex`, and Claude
+    /// Code follows `CLAUDE_BINARY`/`claude`. Each resolves against the
+    /// child PATH and checks the interpreter named by its shebang.
     pub fn resolve_agent(
         &self,
         agent: nexo_proto::entities::AgentKind,
@@ -230,6 +230,7 @@ impl Environment {
             nexo_proto::entities::AgentKind::Pi => self.resolve_pi(),
             nexo_proto::entities::AgentKind::Dsh => self.resolve_dsh(),
             nexo_proto::entities::AgentKind::Codex => self.resolve_codex(),
+            nexo_proto::entities::AgentKind::Claude => self.resolve_claude(),
         }
     }
 
@@ -310,6 +311,8 @@ impl Environment {
             if !inherited.trim().is_empty() {
                 let candidate = Path::new(inherited.trim());
                 if !is_executable(candidate) {
+                    // Inherited from whoever started the daemon: a bad value there
+                    // is still a bad value.
                     return Err(LaunchError::ConfiguredPathUnusable(
                         inherited.trim().to_owned(),
                     ));
@@ -321,6 +324,33 @@ impl Environment {
             Some(found) => self.with_interpreter(found, path),
             None => Err(LaunchError::NotFound {
                 program: "codex".to_owned(),
+                path,
+            }),
+        }
+    }
+
+    /// Finds the Claude Code program to exec: an inherited `CLAUDE_BINARY`, then `claude`
+    /// on the PATH.
+    pub fn resolve_claude(&self) -> Result<AgentLaunch, LaunchError> {
+        let path = self.path.path.clone();
+        if let Some(inherited) = std::env::var_os("CLAUDE_BINARY") {
+            let inherited = inherited.to_string_lossy().into_owned();
+            if !inherited.trim().is_empty() {
+                let candidate = Path::new(inherited.trim());
+                if !is_executable(candidate) {
+                    // Inherited from whoever started the daemon: a bad value there
+                    // is still a bad value.
+                    return Err(LaunchError::ConfiguredPathUnusable(
+                        inherited.trim().to_owned(),
+                    ));
+                }
+                return self.with_interpreter(candidate.to_path_buf(), path);
+            }
+        }
+        match find_in_path("claude", &path) {
+            Some(found) => self.with_interpreter(found, path),
+            None => Err(LaunchError::NotFound {
+                program: "claude".to_owned(),
                 path,
             }),
         }
@@ -687,6 +717,24 @@ mod tests {
             LaunchError::InterpreterMissing { interpreter, .. } => assert_eq!(interpreter, "node"),
             other => panic!("expected a missing interpreter, got {other}"),
         }
+    }
+
+    #[test]
+    fn claude_is_found_by_its_own_name_and_reports_its_own_absence() {
+        let scratch = Scratch::new("claude");
+        let error = environment(scratch.path().to_string_lossy().into_owned(), None)
+            .resolve_claude()
+            .expect_err("nothing named claude is there");
+        assert!(
+            matches!(error, LaunchError::NotFound { ref program, .. } if program == "claude"),
+            "{error}"
+        );
+
+        let claude = scratch.write_script("claude", "#!/bin/sh\necho hi\n");
+        let resolved = environment(scratch.path().to_string_lossy().into_owned(), None)
+            .resolve_claude()
+            .expect("resolve");
+        assert_eq!(resolved.program, claude);
     }
 
     #[test]

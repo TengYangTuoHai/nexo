@@ -1,10 +1,8 @@
 //! What an agent offers before a thread exists.
 //!
-//! A thread's catalog is the agent's own answer for that thread's process
-//! (`pi.availableModels` with a `threadId`). A composer for a thread that does not
-//! exist yet has no process to ask, and a person choosing a model before the first
-//! prompt needs the same list. So this module asks the agents the only way that
-//! leaves no thread behind:
+//! Drafts and existing threads use the same independent catalog. A thread names
+//! its agent and checkout; reading its models never starts that thread's runtime
+//! or takes its dispatch lock. These probes leave no conversation behind:
 //!
 //! * **Pi** — one short-lived `pi --mode rpc --no-session` process, asked
 //!   `get_available_models` and stopped. The daemon's per-thread runtimes stay the
@@ -18,6 +16,10 @@
 //!   host's surface.
 //! * **Codex** — its app server is resident too, and `model/list` is a host-wide
 //!   call; [`crate::codex::offer`] joins the shared host and asks it.
+//! * **Claude Code** — its catalog is the `initialize` handshake every session
+//!   makes, so a probe is one short-lived CLI process that answers it and is
+//!   stopped (`crate::claude::models`). `--no-session-persistence` is the
+//!   `--no-session` of this agent: a probe must leave no conversation behind.
 //!
 //! All are reads a client asked for, bounded by [`PROBE_TIMEOUT`]: a slow or
 //! missing agent answers with a problem string, which a picker shows as an empty
@@ -118,6 +120,10 @@ pub fn model_row(row: &Value) -> Option<Value> {
 /// The thinking levels a row declares, flattened into the `levels` field a harness
 /// route's efforts already arrive in.
 ///
+/// Two agents name them in the wire shape directly — the harness as `levels`, Claude
+/// Code from its `supportedEffortLevels` — and those are passed through as the agent
+/// said them.
+///
 /// Pi writes a reasoning model's `thinkingLevelMap` as the levels it knows, each
 /// mapped to the provider's word for it, with `null` where the model has no such
 /// level. That is the route's own declaration, and reading it here is what lets a
@@ -125,6 +131,15 @@ pub fn model_row(row: &Value) -> Option<Value> {
 /// does not reason declares no levels; a row that says nothing leaves the field
 /// out, which reads as "only a session could tell".
 fn row_levels(row: &Value) -> Option<Vec<String>> {
+    if let Some(levels) = row.get("levels").and_then(Value::as_array) {
+        return Some(
+            levels
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        );
+    }
     if row.get("reasoning").and_then(Value::as_bool) == Some(false) {
         return Some(Vec::new());
     }
@@ -155,6 +170,22 @@ mod tests {
     fn a_row_that_names_no_provider_is_not_a_model() {
         assert_eq!(model_row(&json!({ "id": "m", "name": "M" })), None);
         assert_eq!(model_row(&json!({ "provider": "p", "name": "M" })), None);
+    }
+
+    #[test]
+    fn a_claude_row_keeps_its_explicit_levels() {
+        // The harness and Claude Code name the route's efforts directly; a
+        // thread's catalog and a draft's must describe a route the same way.
+        let row = json!({
+            "provider": "claude",
+            "id": "sonnet",
+            "name": "Sonnet",
+            "levels": ["low", "high", "max"],
+        });
+        assert_eq!(
+            model_row(&row).and_then(|wire| wire.get("levels").cloned()),
+            Some(json!(["low", "high", "max"]))
+        );
     }
 
     #[test]

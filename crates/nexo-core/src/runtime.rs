@@ -276,7 +276,7 @@ struct Runtime {
     thread_id: ThreadId,
     runtime_id: String,
     generation: u64,
-    /// The checkout the process was started in. Neither agent can move a running
+    /// The checkout the process was started in. No agent can move a running
     /// process, so a thread that changes checkout needs a new process.
     workspace: PathBuf,
     transport: Arc<dyn Transport>,
@@ -712,9 +712,9 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
         program: ticket.launch.program.clone(),
         path: ticket.launch.path.clone(),
         cwd: spec.workspace.clone(),
-        // Pi's own line protocol. Harness is not started here: it has no
-        // per-thread process, so its transport takes the program and PATH and
-        // joins the host that serves every thread.
+        // Pi's own line protocol. The other two bring their own config: Harness is
+        // a resident host rather than a per-thread child, and Claude Code's launch
+        // carries a permission mode and a session id its transport owns.
         args: vec!["--mode".to_owned(), "rpc".to_owned()],
         extra_env: Vec::new(),
     };
@@ -772,6 +772,26 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
                     let transport: Arc<dyn Transport> = Arc::new(session);
                     (transport, records, None)
                 })
+            }
+            AgentKind::Claude => {
+                // Claude Code is a per-thread child like Pi, but its handshake is
+                // the initialize control request rather than `get_state`, and its
+                // permission mode is a launch argument.
+                let claude_config = crate::claude::ClaudeConfig {
+                    program: ticket.launch.program.clone(),
+                    path: ticket.launch.path.clone(),
+                    cwd: spec.workspace.clone(),
+                    work_mode: spec.work_mode.clone(),
+                    resume_session: spec.resume_session.clone(),
+                    // A thread's conversation is the row's to resume.
+                    persist_session: true,
+                };
+                crate::claude::ClaudeSession::start(&claude_config, generation)
+                    .map_err(RuntimeError::Startup)
+                    .map(|(session, records)| {
+                        let transport: Arc<dyn Transport> = Arc::new(session);
+                        (transport, records, None)
+                    })
             }
         };
     let (transport, records, session_file) = started?;

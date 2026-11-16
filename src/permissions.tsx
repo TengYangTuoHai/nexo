@@ -57,6 +57,14 @@ const ICONS: Record<string, ImageAsset> = {
   "read-only": lockIcon,
   "workspace-write": penLineIcon,
   "danger-full-access": shieldOffIcon,
+  // Claude Code's permission modes. The catalog's names are shown as the agent
+  // reported them; only the glyph is this side's.
+  default: lockIcon,
+  acceptEdits: penLineIcon,
+  plan: lockIcon,
+  dontAsk: lockIcon,
+  auto: penLineIcon,
+  bypassPermissions: shieldOffIcon,
 };
 
 /** The ids whose words are this UI's own, as their glyphs are. A harness names

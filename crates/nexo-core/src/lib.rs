@@ -44,6 +44,8 @@ pub mod catalog;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod catalog_cache;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod claude;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod dshweb;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dialogs;
