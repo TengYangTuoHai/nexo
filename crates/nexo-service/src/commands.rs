@@ -1318,7 +1318,16 @@ impl Service {
                 if let Some(thread_id) = request.payload.get("threadId").and_then(Value::as_str) {
                     let answer =
                         self.ask_pi(thread_id, json!({ "type": "get_available_models" }))?;
-                    return Ok(json!({ "threadId": thread_id, "data": answer.get("data") }));
+                    /* The same rows the threadless probe answers with, so a row means
+                     * the same thing whichever half of a picker asked: Pi's own
+                     * `thinkingLevelMap` becomes the route's `levels` here too. */
+                    let models: Vec<Value> = answer
+                        .get("data")
+                        .and_then(|data| data.get("models"))
+                        .and_then(Value::as_array)
+                        .map(|rows| rows.iter().filter_map(nexo_core::catalog::model_row).collect())
+                        .unwrap_or_default();
+                    return Ok(json!({ "threadId": thread_id, "data": { "models": models } }));
                 }
                 let agent = agent_field(&request.payload)?;
                 let workspace = request

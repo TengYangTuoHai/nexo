@@ -1391,11 +1391,10 @@ export function pickThinkingLevel(level: string) {
 
 /** Drops a remembered level the route a draft now runs does not declare.
  *
- * The levels belong to the model, so a pick on a harness route can leave the
- * remembered one behind: the first prompt would be refused for it, and forgetting
- * it there would look like the choice was lost. A route that declares no levels —
- * every Pi model, until a session runs it — keeps it: only its session can say,
- * and that is where the level is tried. */
+ * The levels belong to the model, so a pick on a route can leave the remembered
+ * one behind: the first prompt would be refused for it, and forgetting it there
+ * would look like the choice was lost. A route the agent said nothing about keeps
+ * it: only its session can say, and that is where the level is tried. */
 function dropLevelThisRouteLacks(model: CatalogModel): void {
   const levels = declaredLevels(model);
   const level = preferredThinkingLevel();

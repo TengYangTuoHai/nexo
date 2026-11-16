@@ -37,7 +37,11 @@ while IFS= read -r line; do
             answer get_state ',"data":{"sessionId":"session-fake","sessionFile":"'"$state"'/session-fake.jsonl","sessionName":"","model":{"id":"'"$model_id"'","provider":"'"$model_provider"'","name":"'"$model_name"'"},"thinkingLevel":"'"$level"'"}'
             ;;
         get_available_models)
-            answer get_available_models ',"data":{"models":[{"id":"fake-model","provider":"fake","name":"Fake Model"},{"id":"other-model","provider":"fake","name":"Other Model"},{"id":"third-model","provider":"other","name":"Third Model"}]}'
+            # The rows carry what Pi's own catalog carries: `reasoning`, and the
+            # levels the model has as a `thinkingLevelMap` with a null where it has
+            # none. The daemon flattens the map into the row's `levels`, which is
+            # what a draft's picker offers before any session runs the model.
+            answer get_available_models ',"data":{"models":[{"id":"fake-model","provider":"fake","name":"Fake Model","reasoning":true,"thinkingLevelMap":{"off":"none","minimal":null,"low":"low","medium":null,"high":"high","xhigh":null,"max":null}},{"id":"other-model","provider":"fake","name":"Other Model","reasoning":true,"thinkingLevelMap":{"off":"none","minimal":null,"low":"low","medium":null,"high":"high","xhigh":null,"max":null}},{"id":"third-model","provider":"other","name":"Third Model","reasoning":false}]}'
             ;;
         set_thinking_level)
             level=$(field "$line" level)

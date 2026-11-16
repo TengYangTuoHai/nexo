@@ -1,13 +1,13 @@
 import type { open } from "nsh/test";
 
-/** Opens a thread on screen, through the same device and project picker a person
- * uses.
+type TestApp = Awaited<ReturnType<typeof open>>;
+
+/** Opens a draft in the current project: the same device and project picker a
+ * person uses, stopped before the prompt that would create the thread.
  *
- * A thread is created by its first prompt, so the picker leaves a draft and this
- * sends one. The prompt says "New thread" because that is what the header calls a
- * thread with no name yet: the daemon renames it from the first prompt, and a test
- * that looks for the default title must not find the prompt in its place. */
-export async function startLocalTestThread(app: Awaited<ReturnType<typeof open>>): Promise<void> {
+ * A thread is created by its first prompt, so what the picker leaves behind is a
+ * composer with no row — the state a test of that composer's choices needs. */
+export async function openLocalDraft(app: TestApp): Promise<void> {
   await app.press("id:sidebar-new-thread");
   await app.waitFor("id:sidebar-new-thread-environment-local", { timeout: 15000 });
   await app.press("id:sidebar-new-thread-environment-local");
@@ -19,6 +19,17 @@ export async function startLocalTestThread(app: Awaited<ReturnType<typeof open>>
   }
   await app.waitFor("id:sidebar-new-thread-dialog", { state: "gone", timeout: 15000 });
   await app.waitFor("id:composer-input", { timeout: 15000 });
+}
+
+/** Opens a thread on screen, through the same device and project picker a person
+ * uses.
+ *
+ * A thread is created by its first prompt, so the picker leaves a draft and this
+ * sends one. The prompt says "New thread" because that is what the header calls a
+ * thread with no name yet: the daemon renames it from the first prompt, and a test
+ * that looks for the default title must not find the prompt in its place. */
+export async function startLocalTestThread(app: TestApp): Promise<void> {
+  await openLocalDraft(app);
   await app.type("id:composer-input", "New thread");
   await app.keyboard.press("enter");
   /* The prompt is delivered into a turn when its row reaches the transcript, which

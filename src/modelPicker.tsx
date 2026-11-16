@@ -177,9 +177,9 @@ type ColumnLevels = {
  * A thread's column is its session's answer, which arrives after a switch — an
  * empty list there is "not answered yet", not a claim about the model, so the
  * column says nothing. A draft has no session, so what it can offer is what the
- * catalog says the route it would run declares: the harness declares each route's
- * efforts up front, while Pi names a model's levels only for the session already
- * running it. */
+ * catalog says the route it would run declares: both agents name each route's
+ * levels there, the harness as `reasoning.efforts` and Pi as the model's
+ * `thinkingLevelMap`, so a draft offers the same levels a session would. */
 function pickerLevels(
   agent: AgentKind | null,
   current: ThreadModel | CatalogModel | null,
@@ -638,7 +638,15 @@ function ThinkingColumn(props: {
       </View>
       <View style={{ height: 1, backgroundColor: palette.border }} />
       <If when={note() !== null}>
-        <Text style={{ color: palette.mutedForeground, fontSize: 12, paddingHorizontal: 12, paddingTop: 10 }}>
+        <Text
+          style={{
+            color: palette.mutedForeground,
+            fontSize: 12,
+            paddingHorizontal: 12,
+            paddingTop: 10,
+            numberOfLines: 3,
+          }}
+        >
           {note() ?? ""}
         </Text>
       </If>

@@ -81,9 +81,13 @@ pub fn pi_models(program: &Path, path: &str, workspace: &Path) -> Result<Vec<Val
     Ok(rows.iter().filter_map(model_row).collect())
 }
 
+/// Pi's thinking levels in the order the picker shows them. `thinkingLevelMap` is
+/// keyed by them, and a level the model has not got is `null` there.
+const PI_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 /// One Pi catalog row as the wire carries it. A row Pi cannot be pointed at again —
 /// no provider or id — is not something a picker could act on.
-fn model_row(row: &Value) -> Option<Value> {
+pub fn model_row(row: &Value) -> Option<Value> {
     let provider = row.get("provider").and_then(Value::as_str)?;
     let id = row.get("id").and_then(Value::as_str)?;
     let name = row
@@ -91,7 +95,34 @@ fn model_row(row: &Value) -> Option<Value> {
         .and_then(Value::as_str)
         .filter(|name| !name.is_empty())
         .unwrap_or(id);
-    Some(json!({ "provider": provider, "id": id, "name": name }))
+    let mut wire = json!({ "provider": provider, "id": id, "name": name });
+    if let Some(levels) = row_levels(row) {
+        wire["levels"] = json!(levels);
+    }
+    Some(wire)
+}
+
+/// The thinking levels a row declares, flattened into the `levels` field a harness
+/// route's efforts already arrive in.
+///
+/// Pi writes a reasoning model's `thinkingLevelMap` as the levels it knows, each
+/// mapped to the provider's word for it, with `null` where the model has no such
+/// level. That is the route's own declaration, and reading it here is what lets a
+/// picker offer a Pi model's levels before any session runs it. A row that says it
+/// does not reason declares no levels; a row that says nothing leaves the field
+/// out, which reads as "only a session could tell".
+fn row_levels(row: &Value) -> Option<Vec<String>> {
+    if row.get("reasoning").and_then(Value::as_bool) == Some(false) {
+        return Some(Vec::new());
+    }
+    let map = row.get("thinkingLevelMap")?.as_object()?;
+    Some(
+        PI_LEVELS
+            .iter()
+            .filter(|level| matches!(map.get(**level), Some(Value::String(_))))
+            .map(|level| (*level).to_owned())
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -111,5 +142,39 @@ mod tests {
     fn a_row_that_names_no_provider_is_not_a_model() {
         assert_eq!(model_row(&json!({ "id": "m", "name": "M" })), None);
         assert_eq!(model_row(&json!({ "provider": "p", "name": "M" })), None);
+    }
+
+    #[test]
+    fn a_rows_levels_are_the_ones_its_map_names() {
+        let row = json!({
+            "provider": "magpie",
+            "id": "flash",
+            "name": "Flash",
+            "reasoning": true,
+            "thinkingLevelMap": {
+                "off": null,
+                "minimal": null,
+                "low": "low",
+                "medium": null,
+                "high": "high",
+                "xhigh": "high",
+                "max": "max",
+            },
+        });
+        assert_eq!(
+            model_row(&row).and_then(|wire| wire.get("levels").cloned()),
+            Some(json!(["low", "high", "xhigh", "max"]))
+        );
+    }
+
+    #[test]
+    fn a_row_that_does_not_reason_declares_no_levels_and_a_silent_one_says_nothing() {
+        let plain = json!({ "provider": "p", "id": "m", "reasoning": false });
+        assert_eq!(
+            model_row(&plain).and_then(|wire| wire.get("levels").cloned()),
+            Some(json!([]))
+        );
+        let silent = json!({ "provider": "p", "id": "m", "reasoning": true });
+        assert_eq!(model_row(&silent), Some(json!({ "provider": "p", "id": "m", "name": "m" })));
     }
 }

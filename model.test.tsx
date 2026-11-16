@@ -64,7 +64,7 @@ describe("The agents' model catalogs", () => {
 });
 
 describe("The levels a route declares", () => {
-  test("a harness row names its route's efforts; a Pi row names none", () => {
+  test("the rows carry each route's levels, whichever agent named them", () => {
     noteAvailableModels("dsh", {
       models: [
         { id: "flash", provider: "magpie", name: "Flash", levels: ["low", "high", "max"] },
@@ -72,16 +72,24 @@ describe("The levels a route declares", () => {
         { id: "bare", provider: "magpie", name: "Bare" },
       ],
     });
-    noteAvailableModels("pi", { models: [{ id: "fast", provider: "pi", name: "Fast" }] });
+    /* Pi's `thinkingLevelMap` arrives flattened the same way, which is what lets a
+     * draft offer a Pi model's levels before any session runs it. */
+    noteAvailableModels("pi", {
+      models: [{ id: "fast", provider: "pi", name: "Fast", levels: ["low", "high", "max"] }],
+    });
     const dsh = catalogModels("dsh");
     expect(dsh[0].levels).toEqual(["low", "high", "max"]);
     /* A route that declares no levels is a route with none to offer — not an
      * answer still to come. */
     expect(dsh[1].levels).toEqual([]);
+    /* A row its agent said nothing about leaves the question to a session. */
     expect(dsh[2].levels).toBe(null);
-    /* Pi names a model's levels only for the session running it. */
-    expect(catalogModels("pi")[0].levels).toBe(null);
-    expect(declaredLevels({ provider: "pi", id: "fast", agent: "pi" })).toBe(null);
+    expect(catalogModels("pi")[0].levels).toEqual(["low", "high", "max"]);
+    expect(declaredLevels({ provider: "pi", id: "fast", agent: "pi" })).toEqual([
+      "low",
+      "high",
+      "max",
+    ]);
   });
 
   test("a draft reads the row, or the copy it remembered before the catalog arrived", () => {

@@ -915,12 +915,12 @@ harness's `session/modelCatalog`, through the same answer) and
 other Pi message, so the popover never waits on the subprocess. `src/modelCatalog.ts`
 mirrors those answers and owns the rules the picker applies — the search (every token has
 to match somewhere in the model's name, id or provider), the rail's providers, and Pi's
-level ids in T3 Code's words (`xhigh` is "Extra High"). A harness catalog row also names
-the efforts its route declares (`reasoning.efforts`, flattened by the daemon into the row's
-`levels`), which is how a draft can offer them with no session to ask: the row is the
-route's own answer, and the pick is what the first prompt puts on the session it creates.
-Pi names a model's levels only for the session already running it, so a Pi draft keeps the
-column's note — "Available after the first message" — rather than a claim it cannot make.
+level ids in T3 Code's words (`xhigh` is "Extra High"). A catalog row names the levels
+its route declares — the harness as `reasoning.efforts`, Pi as a reasoning model's
+`thinkingLevelMap` — and the daemon flattens either into the row's `levels`. That is how a
+draft offers them with no session to ask: the row is the route's own answer, and the pick
+is what the first prompt puts on the session it creates. The column's note is for a route
+its agent said nothing about, not for a draft as such.
 Which model a thread runs with is the other half and lives on that thread's shell (`model`,
 `thinkingLevel` in
 `src/threads.ts`), mirrored by the daemon from Pi's own `get_state` and `set_model`

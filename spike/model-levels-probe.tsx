@@ -1,7 +1,5 @@
-/** A draft's model picker on its own: the catalog fixture names each harness
- * route's efforts, so the thinking column's draft branch is what the test checks.
- * A Pi row names none — Pi answers per session — which is the case the note is
- * still for. */
+/** A draft's model picker on its own: the catalog fixture names each route's
+ * levels, so the thinking column's draft branch is what the test checks. */
 import { mount, signal, Text, View } from "nsh";
 import type { ViewRef } from "nsh";
 import { ModelPicker, beginModelPicker } from "../src/modelPicker";
@@ -10,7 +8,17 @@ import { noteAvailableModels, type CatalogModel } from "../src/modelCatalog";
 const ROUTES: CatalogModel[] = [
   { agent: "dsh", provider: "magpie", id: "flash", name: "DeepSeek Flash", levels: ["low", "high", "max"] },
   { agent: "dsh", provider: "magpie", id: "plain", name: "Plain Route", levels: [] },
-  { agent: "pi", provider: "pi", id: "fast", name: "Pi Fast", levels: null },
+  /* Pi declares a reasoning model's levels as its `thinkingLevelMap`, which the
+   * daemon flattens into the row before the picker ever sees it. */
+  {
+    agent: "pi",
+    provider: "pi",
+    id: "fast",
+    name: "Pi Fast",
+    levels: ["low", "medium", "high", "xhigh", "max"],
+  },
+  /* A row its agent said nothing about is the case the column's note is for. */
+  { agent: "pi", provider: "pi", id: "quiet", name: "Pi Quiet", levels: null },
 ];
 noteAvailableModels("dsh", { models: ROUTES.filter((route) => route.agent === "dsh") });
 noteAvailableModels("pi", { models: ROUTES.filter((route) => route.agent === "pi") });

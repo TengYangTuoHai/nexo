@@ -28,9 +28,11 @@ export type CatalogModel = {
   id: string;
   name: string;
   /** The thinking levels this route declares, in the agent's own order — or null
-   * when only a session can say. The harness names each route's efforts in its
-   * catalog, which is how a draft can offer them before any session exists; Pi
-   * names a model's levels only for the session already running it. */
+   * when it said nothing about them. Both agents declare them in their catalog:
+   * the harness as `reasoning.efforts`, Pi as each reasoning model's
+   * `thinkingLevelMap`, which the daemon flattens into this field. That is how a
+   * draft, which has no session to ask, can still offer the levels of the model it
+   * would run. */
   levels: string[] | null;
 };
 

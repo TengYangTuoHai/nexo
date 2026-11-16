@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { startLocalTestThread } from "./spike/test-new-thread";
+import { openLocalDraft, startLocalTestThread } from "./spike/test-new-thread";
 import { thinkingLevelLabel } from "./src/modelCatalog";
 
 /** The model picker on the macOS host: T3 Code's `ProviderModelPicker` — an
@@ -306,3 +306,45 @@ test("the closed control names the thinking level the thread runs with", async (
   expect(triggerEffort(app.texts())).toBe(other);
   await app.screenshot("shots/model-10-picked-effort.png");
 });
+
+test("a draft offers the model's levels before any thread exists", async () => {
+  const app = await launch();
+
+  /* A draft: the project is chosen, but no prompt has created a thread, so there is
+   * no session to ask what a model supports. */
+  await openLocalDraft(app);
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.waitFor("text:Thinking");
+
+  /* The levels are the route's own declaration, which the daemon flattens out of
+   * Pi's catalog row — so they are there with nothing running. */
+  await app.press("id:model-picker >> text:Fake Model");
+  await app.wait(600);
+  expect(app.shows("text:Off")).toBe(true);
+  expect(app.shows("text:Low")).toBe(true);
+  expect(app.shows("text:High")).toBe(true);
+  expect(app.shows("text:Available after the first message")).toBe(false);
+  await app.screenshot("shots/model-13-draft-levels.png");
+
+  /* The pick is the draft's: the column marks it and the closed control names it,
+   * and the composer is still the draft's rather than a thread's. */
+  await app.press("id:model-picker >> text:High");
+  await app.wait(400);
+  expect(app.shows("id:thinking-selected-high")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.wait(300);
+  expect(triggerEffort(app.texts())).toBe("High");
+  expect(app.shows("text:or start without a project")).toBe(true);
+  await app.screenshot("shots/model-14-draft-level-picked.png");
+
+  /* A route that declares no levels says so, rather than keeping the levels of the
+   * model the person just left. */
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.press("id:model-picker >> text:Third Model");
+  await app.wait(500);
+  expect(app.shows("text:This model offers no thinking levels")).toBe(true);
+  expect(app.shows("text:High")).toBe(false);
+  await app.screenshot("shots/model-15-draft-no-levels.png");
+}, 90_000);
