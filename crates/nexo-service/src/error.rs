@@ -107,6 +107,9 @@ impl ServiceError {
     #[must_use]
     pub fn outcome_unknown(&self) -> bool {
         matches!(self, ServiceError::Runtime(RuntimeError::Timeout(_)))
+            || matches!(self, ServiceError::Refused(error) if error.details.as_ref()
+                .and_then(|details| details.get("outcomeUnknown"))
+                .and_then(serde_json::Value::as_bool) == Some(true))
     }
 }
 

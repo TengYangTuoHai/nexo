@@ -258,7 +258,16 @@ while IFS= read -r line; do
             answer new_session ',"data":{"sessionId":"session-2","sessionFile":"'"$PWD"'/session-2.jsonl"}'
             ;;
         prompt)
+            if [ -f .handled_prompt ]; then
+                answer prompt ',"data":{"disposition":"handled"}'
+                continue
+            fi
             [ -f .slow_prompt ] && sleep 2
+            hold_attempt=0
+            while [ -f .hold_prompt ] && [ "$hold_attempt" -lt 1000 ]; do
+                sleep 0.01
+                hold_attempt=$((hold_attempt + 1))
+            done
             answer prompt ',"data":{"disposition":"running"}'
             # A whole turn, so a test can watch a transcript arrive: the queue
             # empties, the agent starts, text streams, the message ends, the

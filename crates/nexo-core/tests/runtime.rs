@@ -3,7 +3,7 @@
 
 use nexo_core::testkit::{Scratch, asked_in, fake_pi, session_file_in, wait_until};
 use nexo_core::env::{Environment, EnvironmentConfig};
-use nexo_core::runtime::{RuntimeError, RuntimeManager, RuntimeSpec, StartOutcome};
+use nexo_core::runtime::{InitialSessionOptions, RuntimeError, RuntimeManager, RuntimeSpec, StartOutcome};
 use nexo_proto::entities::{AgentKind, PI_FULL_ACCESS};
 use serde_json::json;
 use std::path::PathBuf;
@@ -65,6 +65,71 @@ fn a_thread_gets_one_process_and_a_second_ask_reuses_it() {
         vec!["get_state".to_owned()]
     );
     assert_eq!(runtimes.running(), 1);
+}
+
+#[test]
+fn initial_choices_are_applied_and_confirmed_before_the_prompt() {
+    let scratch = Scratch::new("initial-choices");
+    let runtimes = manager(&scratch, 4);
+    let thread = spec(&scratch, "t1");
+    let StartOutcome::Started { handle } = runtimes.ensure(&thread).expect("start") else {
+        panic!("the first ask starts");
+    };
+    let _records = runtimes.take_records("t1").expect("the stream");
+    let options: InitialSessionOptions = serde_json::from_value(json!({
+        "model": { "provider": "fake", "id": "chosen", "name": "Chosen" },
+        "thinkingLevel": "high",
+    }))
+    .expect("the service's initial choices");
+    handle
+        .configure_initial(&options, Duration::from_secs(5))
+        .expect("configure the session");
+    handle.ask(json!({ "type": "prompt", "message": "First" })).expect("prompt");
+    assert_eq!(
+        asked_in(&thread.workspace),
+        vec!["get_state", "set_model", "set_thinking_level", "get_state", "prompt"],
+        "confirm startup, apply both choices, confirm once, then send",
+    );
+}
+
+#[test]
+fn an_initial_model_refusal_leaves_the_effort_and_prompt_untouched() {
+    let scratch = Scratch::new("initial-refusal");
+    let runtimes = manager(&scratch, 4);
+    let thread = spec(&scratch, "t1");
+    let StartOutcome::Started { handle } = runtimes.ensure(&thread).expect("start") else {
+        panic!("the first ask starts");
+    };
+    let _records = runtimes.take_records("t1").expect("the stream");
+    std::fs::write(thread.workspace.join(".refuse"), "").expect("refuse configuration");
+    let options = serde_json::from_value(json!({
+        "model": { "provider": "fake", "id": "unavailable", "name": "Unavailable" },
+        "thinkingLevel": "high",
+    }))
+    .expect("choices");
+    let error = handle
+        .configure_initial(&options, Duration::from_secs(5))
+        .and_then(|()| handle.ask(json!({ "type": "prompt", "message": "First" })))
+        .expect_err("a preparation refusal prevents dispatch");
+    assert!(matches!(error, RuntimeError::Pi(ref text) if text.contains("the model refused")), "{error}");
+    assert_eq!(asked_in(&thread.workspace), vec!["get_state", "set_model"]);
+    assert!(handle.is_alive(), "a refused choice does not kill the session");
+}
+
+#[test]
+fn absent_initial_choices_leave_the_confirmed_session_alone() {
+    let scratch = Scratch::new("initial-empty");
+    let runtimes = manager(&scratch, 4);
+    let thread = spec(&scratch, "t1");
+    let StartOutcome::Started { handle } = runtimes.ensure(&thread).expect("start") else {
+        panic!("the first ask starts");
+    };
+    let _records = runtimes.take_records("t1").expect("the stream");
+    handle
+        .configure_initial(&InitialSessionOptions::default(), Duration::from_secs(5))
+        .expect("no choices to apply");
+    handle.ask(json!({ "type": "prompt", "message": "First" })).expect("prompt");
+    assert_eq!(asked_in(&thread.workspace), vec!["get_state", "prompt"]);
 }
 
 #[test]

@@ -38,6 +38,7 @@ import {
   availableThinkingLevels,
   catalogFetching,
   catalogModels,
+  catalogModelName,
   catalogProblem,
   catalogSources,
   declaredLevels,
@@ -333,7 +334,7 @@ export function ModelPicker(props: ModelPickerProps) {
           <ThinkingColumn
             levels={() => pickerLevels(scopeAgent(), props.current)}
             currentLevel={props.currentLevel}
-            model={props.current}
+            modelName={() => catalogModelName(props.agent ?? scopeAgent(), props.current) ?? ""}
             onPickLevel={props.onPickLevel}
           />
         </View>
@@ -603,7 +604,7 @@ function ThinkingColumn(props: {
    * arrive with its first session, a harness route may declare none at all. */
   levels: () => ColumnLevels;
   currentLevel: string | null;
-  model: ThreadModel | null;
+  modelName: () => string;
   onPickLevel: (level: string) => void;
 }) {
   const note = (): string | null => {
@@ -634,7 +635,7 @@ function ThinkingColumn(props: {
             numberOfLines: 1,
           }}
         >
-          {props.model?.name ?? ""}
+          {props.modelName()}
         </Text>
       </View>
       <View style={{ height: 1, backgroundColor: palette.border }} />

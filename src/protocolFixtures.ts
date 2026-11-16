@@ -141,6 +141,16 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
       }
     }
   },
+  "frame-accepted": {
+    "accepted": {
+      "commandId": "submit-1",
+      "messageId": "t-1-m1",
+      "requestId": "request-submit-1",
+      "runId": "t-1-r1",
+      "threadId": "t-1"
+    },
+    "kind": "accepted"
+  },
   "frame-response-ok": {
     "kind": "response",
     "response": {
@@ -1525,6 +1535,7 @@ export const PROTOCOL_BAD_FIXTURES: Record<string, unknown> = {
 /** The method table, as the wire spells it. */
 export const PROTOCOL_METHOD_NAMES: string[] = [
   "commands.get",
+  "threads.submit",
   "pi.send",
   "pi.steer",
   "pi.followUp",

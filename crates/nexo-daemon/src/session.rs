@@ -239,7 +239,17 @@ fn reader_loop(
                 thread::spawn(move || {
                     // Pi can take tens of seconds. Running here, off the reader,
                     // is what keeps this client's keepalive and next click moving.
-                    let response = context.service.execute(&request);
+                    let response = context.service.execute_with_progress(&request, |progress| {
+                        match progress {
+                            nexo_service::ServiceProgress::Accepted(accepted) => {
+                                // A disconnected client cannot revoke durable admission.
+                                let _ = send(&outbound, None, ServerFrame::Accepted { accepted });
+                            }
+                            nexo_service::ServiceProgress::RuntimeReady { thread_id } => {
+                                start_fold(&context, &thread_id);
+                            }
+                        }
+                    });
                     // A thread the request *created* names itself in the answer,
                     // not in the payload, and its runtime needs a fold thread the
                     // same moment a client could next ask it something.

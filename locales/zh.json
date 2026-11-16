@@ -217,6 +217,9 @@
   },
   "composer": {
     "askAnything": "随便问。@ 文件、$ 技能、/ 命令",
+    "submitting": "正在提交…",
+    "preparing": "正在准备…",
+    "starting": "正在启动 Agent…",
     "attachImages": "附加图片",
     "tooManyImages": "最多可以附加 %{count} 张图片。",
     "tooLong": {

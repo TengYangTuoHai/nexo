@@ -497,6 +497,16 @@ fn append_batch(transaction: &Transaction, append: &Append) -> Result<Appended, 
         }
     }
 
+    // Creation-time actions learn their thread id only at admission. Associate
+    // the receipt in the same transaction as the first durable entities, so an
+    // in-flight submission is visible to recovery and runtime reclamation.
+    if let Some(command_id) = &append.command_id {
+        transaction.execute(
+            "UPDATE command_receipts SET thread_id = ?2 WHERE command_id = ?1 AND thread_id IS NULL",
+            params![command_id, append.thread_id],
+        )?;
+    }
+
     let mut seq = next_seq(transaction)?;
     let first_seq = seq;
     let mut events = Vec::with_capacity(append.bodies.len());

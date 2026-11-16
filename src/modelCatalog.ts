@@ -58,9 +58,9 @@ const problems = signal<Record<AgentKind, string | null>>({ pi: null, dsh: null 
 /** The agents a catalog request is in flight for, so an empty list means loading,
  * not none. */
 const fetching = signal<AgentKind[]>([]);
-/** The thinking levels the session on screen runs with, in the agent's own order.
- * A session is the only thing that can answer for Pi, which is why this is the
- * session's answer and `declaredLevels` is the catalog's. */
+/** The thinking levels of the session's current route, in the agent's own order.
+ * The daemon derives them from its independent catalog read and retains the
+ * known current level when an older Pi omits its level map. */
 const levels = signal<string[]>([]);
 
 /** Every model the window knows, from every agent. */
@@ -76,6 +76,13 @@ export function catalogModels(agent: AgentKind | null): CatalogModel[] {
   return catalogs()[agent];
 }
 
+/** Catalog metadata supplies the display name; the selected route stays owned by
+ * the session. A late catalog read never changes that route or its effort. */
+export function catalogModelName(agent: AgentKind | null, model: (ModelRef & { name: string }) | null): string | null {
+  if (model === null) return null;
+  return catalogModels(agent).find((row) => row.provider === model.provider && row.id === model.id)?.name ?? model.name;
+}
+
 /** What an agent said when it could not name its models, if anything. */
 export function catalogProblem(agent: AgentKind): string | null {
   return problems()[agent];
@@ -87,7 +94,7 @@ export function availableThinkingLevels(): string[] {
 
 /** The levels a route declares, before any session runs it: the row the catalog
  * lists it as, else the copy a draft remembered when it picked. Null when the
- * agent only answers per session — Pi — or when the row is not in the catalog. */
+ * agent omits the route's metadata, or when the row is not in the catalog. */
 export function declaredLevels(model: ModelRef | null): string[] | null {
   if (model === null) return null;
   const row = availableModels().find(

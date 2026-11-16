@@ -268,6 +268,10 @@ import {
   dialogAnswerFor,
   dialogBusy,
   dispatchPrompt,
+  changeComposerDraft,
+  composerModelName,
+  submissionLocked,
+  submissionPreparation,
   draft,
   draftEnvMode,
   draftImageError,
@@ -376,7 +380,9 @@ export function Composer() {
   const notice = () => draftImageError() ?? tooLong();
   /* T3 Code: Stop while the composer holds text stays a send button, so a steer
    * is one click away; only an empty composer shows the red stop. */
-  const showStop = () => running() && !hasDraft();
+  const showStop = () => running() && !hasDraft() && !submissionLocked();
+  const submissionLabel = () => submissionPreparation() === "preparing" ? t("composer.preparing")
+    : submissionPreparation() === "starting" ? t("composer.starting") : t("composer.submitting");
   const mode = () => resolveDispatchMode({ running: running(), alternateModifier: alternateModifier() });
   const tooLong = () => promptLengthError(draft());
 
@@ -596,7 +602,7 @@ export function Composer() {
             readonly={projectActionBusy() || permissionsMenu() === "composer"}
             value={draft()}
             onChange={(event) => {
-              draft.set(event.value);
+              changeComposerDraft(event.value);
               historyIndex.set(null);
               writingInComposer();
             }}
@@ -655,7 +661,8 @@ export function Composer() {
               }}
               onPress={openModelPicker}
               onHoverChange={(hovered) => modelControlHover.set(hovered)}
-              label={currentShell()?.model?.name ?? preferredModel()?.name ?? t("model.choose")}
+              label={composerModelName()}
+              disabled={submissionLocked()}
               suffix={
                 <ModelEffort
                   level={composerThinkingLevel()}
@@ -672,6 +679,7 @@ export function Composer() {
             <If when={showsWorkMode()}>
               <ComposerControl
                 testID="permissions-control"
+                disabled={submissionLocked()}
                 ref={(node) => {
                   setPermissionControl(node);
                 }}
@@ -689,6 +697,16 @@ export function Composer() {
             </If>
           </View>
 
+          <If when={submissionLocked()}>
+            <View
+              testID="composer-submission-progress"
+              accessibilityLabel={submissionLabel()}
+              style={{ flexDirection: "row", alignItems: "center", gap: 6, marginLeft: 8, height: 32 }}
+            >
+              <WorkingSpinner size={14} tint={palette.mutedForeground} />
+              <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{submissionLabel()}</Text>
+            </View>
+          </If>
           <If when={showStop()}>
             <View
               testID="composer-stop"
@@ -714,7 +732,7 @@ export function Composer() {
               <Image src={stopIcon} style={{ width: 12, height: 12, tintColor: palette.primaryForeground }} />
             </View>
           </If>
-          <If when={!showStop()}>
+          <If when={!showStop() && !submissionLocked()}>
             <View
               testID="composer-send"
               disabled={projectActionBusy()}
@@ -800,7 +818,7 @@ export function WorkspaceControl() {
       : effective() === "worktree"
         ? resolveEnvModeLabel("worktree")
         : resolveCurrentWorkspaceLabel(null);
-  const interactive = () => isGitRepo() && worktreePath() === null;
+  const interactive = () => isGitRepo() && worktreePath() === null && !submissionLocked();
   const tint = () => (worktreePath() !== null ? palette.secondaryLabel : palette.mutedForeground);
   return (
     <View
@@ -1197,6 +1215,7 @@ export function SetupStageRow(props: { stage: () => SetupStage }) {
 /** A footer control of T3 Code's composer: `ComposerControl`, sm and xs. */
 export function ComposerControl(props: {
   label: string;
+  disabled?: boolean;
   icon: JSX.Element;
   onPress: () => void;
   /** T3 Code's `triggerSuffix`: what the control shows after its label. */
@@ -1219,6 +1238,7 @@ export function ComposerControl(props: {
       ref={props.ref}
       testID={props.testID}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
+      disabled={props.disabled}
       onPress={props.onPress}
       onMouseEnter={hover === undefined ? undefined : () => hover(true)}
       onMouseLeave={hover === undefined ? undefined : () => hover(false)}

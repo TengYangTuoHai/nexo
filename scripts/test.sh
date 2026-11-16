@@ -66,5 +66,10 @@ printf 'test state: %s\n' "$STATE" >&2
 if [[ -z "${PI_BINARY:-}" ]]; then
   export PI_BINARY="$PWD/spike/fake-pi"
 fi
+# Drafts can remember either agent. Keep their DSH route local too, so a saved
+# model choice cannot turn an otherwise isolated test into a provider call.
+if [[ -z "${DSH_BINARY:-}" ]]; then
+  export DSH_BINARY="$PWD/spike/fake-dsh"
+fi
 
 NEXO_STATE_DIR="$STATE" NEXO_HELPER_PATH="$HELPER" nsh test "$@"

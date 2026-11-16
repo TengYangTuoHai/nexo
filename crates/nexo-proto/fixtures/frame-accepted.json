@@ -1,0 +1,10 @@
+{
+  "accepted": {
+    "commandId": "submit-1",
+    "messageId": "t-1-m1",
+    "requestId": "request-submit-1",
+    "runId": "t-1-r1",
+    "threadId": "t-1"
+  },
+  "kind": "accepted"
+}

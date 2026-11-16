@@ -53,6 +53,7 @@ fn parse(dir: &Path, name: &str) {
             check::<ClientFrame>(value)
         }
         "frame-welcome"
+        | "frame-accepted"
         | "frame-response-ok"
         | "frame-response-error"
         | "frame-snapshot-thread"

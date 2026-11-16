@@ -38,6 +38,7 @@ pub const CAPABILITIES: &[&str] = &[
     "resume",
     "coalesce",
     "commandReceipts",
+    "submissionProgress",
     "pagedTranscript",
     "projectBrowse",
     "projectRepository",

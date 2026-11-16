@@ -17,6 +17,9 @@ use std::str::FromStr;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Method {
     CommandsGet,
+    /// Accepts a new turn, announces its durable message and preparing run, then
+    /// prepares the workspace and agent before returning the final send outcome.
+    ThreadsSubmit,
     PiSend,
     PiSteer,
     PiFollowUp,
@@ -129,8 +132,9 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 56] = [
+pub const METHODS: [Method; 57] = [
     Method::CommandsGet,
+    Method::ThreadsSubmit,
     Method::PiSend,
     Method::PiSteer,
     Method::PiFollowUp,
@@ -193,6 +197,7 @@ impl Method {
     pub fn as_str(self) -> &'static str {
         match self {
             Method::CommandsGet => "commands.get",
+            Method::ThreadsSubmit => "threads.submit",
             Method::PiSend => "pi.send",
             Method::PiSteer => "pi.steer",
             Method::PiFollowUp => "pi.followUp",

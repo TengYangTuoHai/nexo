@@ -63,6 +63,29 @@ The host is started on demand and shared: every harness thread is a session on t
 same `dsh web`, and the process goes when the last thread that needed it does. A
 daemon that has to start it pays the boot once, not once per thread.
 
+Both agents submit through `threads.submit`. The daemon first commits the thread,
+user message and a `preparing` run, then sends an `accepted` progress frame. The
+window clears the submitted input and shows that durable message while the same
+request worker prepares the checkout, starts or resumes the agent, applies the
+initial model and thinking level, and sends the prompt. DSH applies both choices
+in one selection request; Pi applies its required commands and confirms state once.
+The final response and command receipt still describe the send outcome: acceptance
+alone does not mean the prompt has reached the provider. New clients require the
+`submissionProgress` capability and report an older daemon without disconnecting it.
+
+Preparing and starting runs temporarily disable sending, Stop and operations that
+replace their session or checkout. A known preparation failure settles the run and
+restores unchanged input. A lost prompt acknowledgement remains unknown and is
+never automatically resent; late output stays attached to the original run. The
+agent must settle that run before another submission can be admitted.
+
+Model and thinking-level reads use the agent's independent catalog, including when
+a thread is named. They neither start that thread's runtime nor take its command
+lock. The selected provider/model determines its levels; an older Pi without level
+metadata retains only its known current level. Catalog errors belong to the picker
+and can be retried. Opening or resuming DSH sessions does not fetch every provider's
+catalog, so unrelated remote model discovery cannot delay session preparation.
+
 ## Tests
 
 Run the tests through `scripts/test.sh` (or `make test`). It gives the run a state directory of its own — a temporary folder with its own daemon, stopped and removed when the run ends — and builds the daemon that the isolated app has to start:
@@ -72,7 +95,7 @@ scripts/test.sh                                   # every test file
 scripts/test.sh topbar-ui.test.tsx --target macos --display 2
 ```
 
-Arguments reach `nsh test` unchanged. The screenshot tests need a real platform (`--target macos --display 2`); the ones that send prompts need Pi on `PATH`.
+Arguments reach `nsh test` unchanged. The screenshot tests need a real platform (`--target macos --display 2`). The wrapper defaults to local Pi and DSH protocol fixtures, so remembered choices for either agent stay local. Explicit `PI_BINARY` and `DSH_BINARY` values override those fixtures.
 
 `nsh test` on its own connects to the daemon at `~/.nexo`, where the person's real sessions live. A UI test that presses **New thread** or sends a prompt then writes rows beside them, and those rows outlive the test window: the daemon owns them, so only its `threads.delete` takes them away. `spike/daemon-cleanup.test.tsx` is the manual cleanup for a run that started before this wrapper.
 

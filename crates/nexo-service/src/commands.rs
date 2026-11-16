@@ -6,7 +6,7 @@
 //! it can re-send loses the user's prompts, and a prompt sent before a session is
 //! confirmed goes to the wrong session.
 
-use crate::Service;
+use crate::{Service, ServiceProgress};
 use crate::error::ServiceError;
 use nexo_core::runtime::RuntimeHandle;
 use nexo_proto::DEFAULT_PROJECT_ID;
@@ -47,7 +47,7 @@ pub struct QueueRewrite {
 
 impl Service {
     /// Runs one request, applying the receipt rules around it.
-    pub(crate) fn commands_execute(&self, request: &Request) -> Response {
+    pub(crate) fn commands_execute(&self, request: &Request, progress: &mut dyn FnMut(ServiceProgress)) -> Response {
         if !request.method.is_action() {
             return match self.query(request) {
                 Ok(data) => Response::ok(&request.command_id, data),
@@ -89,7 +89,7 @@ impl Service {
 
         // The receipt exists now, so whatever happens next is at least recorded as
         // having been attempted.
-        let outcome = self.action(request);
+        let outcome = self.action(request, progress);
         let unknown = matches!(&outcome, Err(error) if error.outcome_unknown());
         let response = match &outcome {
             Ok(data) => Response::ok(&request.command_id, data.clone()),
@@ -120,8 +120,10 @@ impl Service {
 
     /* -------------------------------------------------------------- actions ---- */
 
-    fn action(&self, request: &Request) -> Result<Value, ServiceError> {
+    fn action(&self, request: &Request, progress: &mut dyn FnMut(ServiceProgress)) -> Result<Value, ServiceError> {
+        self.guard_preparation(request)?;
         match request.method {
+            Method::ThreadsSubmit => self.submit_prompt(request, progress),
             Method::PiSend => self.pi_send(request),
             Method::PiSteer => self.pi_queue_prompt(request, "steer", PromptIntent::Steer),
             Method::PiFollowUp => {
@@ -386,20 +388,35 @@ impl Service {
         images: &[PromptImage],
         command_id: &str,
     ) -> Result<Value, ServiceError> {
+        if !self.run_in_flight(thread_id) {
+            // Legacy entry points share the same admission and failure rules.
+            // Only threads.submit asks its transport to publish progress frames.
+            let request = Request {
+                request_id: command_id.to_owned(), command_id: command_id.to_owned(),
+                method: Method::ThreadsSubmit,
+                payload: json!({"threadId": thread_id, "text": text, "images": images}),
+            };
+            let answer = self.submit_prompt(&request, &mut |_| {})?;
+            return Ok(json!({"success": true, "data": {"disposition": answer.get("disposition")}}));
+        }
         let handle = self.runtime(thread_id)?;
-
+        let mut run_id = None;
         let at_ms = self.now();
         self.mutate(thread_id, at_ms, Some(command_id), None, |projector| {
-            Ok(projector.record_prompt(
-                thread_id,
-                text,
-                images,
-                Some(PromptIntent::TurnStart),
-                at_ms,
-            ))
+            let open = projector.thread(thread_id).and_then(|state| state.shell.run.as_ref())
+                .is_some_and(|run| run.is_open());
+            let events = if open {
+                projector.record_prompt(thread_id, text, images, Some(PromptIntent::TurnStart), at_ms)
+            } else {
+                projector.prepare_prompt(thread_id, text, images, at_ms)
+            };
+            run_id = projector.thread(thread_id).and_then(|state| state.shell.run.as_ref()).map(|run| run.id.clone());
+            Ok(events)
         })?;
 
-        let answer = self.ask_handle(&handle, prompt_record("prompt", text, images))?;
+        let mut record = prompt_record("prompt", text, images);
+        if let Some(run_id) = run_id { record["id"] = json!(format!("nexo-submit:{run_id}")); }
+        let answer = self.ask_handle(&handle, record)?;
         if answer.get("success").and_then(Value::as_bool) != Some(true) {
             self.forget_echo(thread_id, text);
             return Err(ServiceError::Pi(pi_text(&answer)));
@@ -427,11 +444,11 @@ impl Service {
     ///
     /// This is the service's job rather than the fold's because only the caller
     /// still has the text: Pi's response names the command, not the message.
-    fn forget_echo(&self, thread_id: &str, text: &str) {
+    pub(crate) fn forget_echo(&self, thread_id: &str, text: &str) {
         self.projector_lock().forget_prompt(thread_id, text);
     }
 
-    fn forget_handled_echo(&self, thread_id: &str, answer: &Value, text: &str) {
+    pub(crate) fn forget_handled_echo(&self, thread_id: &str, answer: &Value, text: &str) {
         if answer
             .get("data")
             .and_then(|data| data.get("disposition"))
@@ -668,100 +685,24 @@ impl Service {
     }
 
     fn threads_create(&self, request: &Request) -> Result<Value, ServiceError> {
-        let title = str_field(&request.payload, "title")?;
-        let requested_project = request
-            .payload
-            .get("projectId")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty());
-        let workspace = request
-            .payload
-            .get("workspace")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .map(PathBuf::from);
-        let project_id = if let Some(path) = &workspace {
-            let canonical = path
-                .canonicalize()
-                .map_err(|error| ServiceError::BadRequest(error.to_string()))?;
-            if !canonical.is_dir() {
-                return Err(ServiceError::BadRequest(
-                    "workspace must be a directory".into(),
-                ));
-            }
-            let label = canonical.file_name().unwrap_or_default().to_string_lossy();
-            self.store
-                .resolve_project(&canonical.to_string_lossy(), &label, requested_project)?
-                .id
-        } else {
-            requested_project.unwrap_or(DEFAULT_PROJECT_ID).to_owned()
-        };
-
-        // Which agent runs this thread is a creation-time decision: the two speak
-        // different transports and keep different session identities, so a thread
-        // cannot change its mind later without losing its conversation.
-        let agent = agent_field(&request.payload)?;
-        let thread_id = format!("t{}", uuid::Uuid::new_v4());
+        let plan = self.plan_thread(&request.payload)?;
+        let thread_id = &plan.id;
         let at_ms = self.now();
-        self.mutate(
-            &thread_id,
-            at_ms,
-            Some(&request.command_id),
-            None,
-            |projector| {
-                projector
-                    .open(&thread_id, &project_id, &title, agent, at_ms)
-                    .map(|body| vec![body])
-                    .ok_or_else(|| ServiceError::BadRequest("a thread needs a title".to_owned()))
-            },
-        )?;
-
-        // A thread is only useful once it has a process. The order matters: the
-        // row exists before the runtime starts, so records arriving from Pi land
-        // on a thread the projector already knows.
-        if let Some(workspace) = workspace {
-            // Each agent names a conversation its own way: a Pi session file, or a
-            // harness session id. A thread can start on one the daemon has never
-            // seen — that is what resuming a stored conversation means.
-            let resume = match agent {
-                AgentKind::Pi => request
-                    .payload
-                    .get("sessionFile")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                AgentKind::Dsh => request
-                    .payload
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            };
-            self.open_runtime(
-                &thread_id,
-                &workspace,
-                agent,
-                work_mode_for_agent(agent),
-                resume.as_deref(),
-                agent_preset_of(&request.payload),
-            )?;
+        self.mutate(thread_id, at_ms, Some(&request.command_id), None, |projector| {
+            projector.open(thread_id, &plan.project_id, &plan.title, plan.agent, at_ms)
+                .map(|body| vec![body])
+                .ok_or_else(|| ServiceError::BadRequest("a thread needs a title".into()))
+        })?;
+        if let Some(workspace) = &plan.workspace {
+            self.open_runtime(thread_id, workspace, plan.agent, work_mode_for_agent(plan.agent),
+                plan.resume.as_deref(), plan.preset)?;
         }
-
-        // A thread created with a first prompt sends it only after the runtime is
-        // up and its session confirmed, which `open_runtime` has just done.
-        if let Some(text) = request
-            .payload
-            .get("prompt")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-        {
+        if let Some(text) = request.payload.get("prompt").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) {
             let images = images_of(&request.payload)?;
-            self.send_turn_prompt(&thread_id, text, &images, &request.command_id)?;
+            self.send_turn_prompt(thread_id, text, &images, &request.command_id)?;
         }
-
-        let shell = self.store.thread(&thread_id)?;
-        Ok(json!({
-            "threadId": thread_id,
-            "thread": shell.map(serde_json::to_value).transpose().expect("a shell is JSON"),
-        }))
+        let shell = self.store.thread(thread_id)?;
+        Ok(json!({ "threadId": thread_id, "thread": shell }))
     }
 
     /// `threads.setWorkMode`: how much this thread may do without asking.
@@ -1305,50 +1246,12 @@ impl Service {
                 Ok(serde_json::to_value(page).expect("a page is JSON"))
             }
             Method::PiGetMessages => {
+                self.guard_preparation(request)?;
                 let thread_id = thread_of(&request.payload)?;
                 let answer = self.ask_live_pi(&thread_id, json!({ "type": "get_messages" }))?;
                 Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
             }
-            Method::PiAvailableModels => {
-                /* A thread's catalog is its agent's own answer. A composer for a
-                 * thread that does not exist yet names an agent and a workspace
-                 * instead, and gets what that agent offers there — no thread, no
-                 * session, nothing left behind. Both shapes answer as `data` so a
-                 * picker reads one field either way. */
-                if let Some(thread_id) = request.payload.get("threadId").and_then(Value::as_str) {
-                    let answer =
-                        self.ask_pi(thread_id, json!({ "type": "get_available_models" }))?;
-                    /* The same rows the threadless probe answers with, so a row means
-                     * the same thing whichever half of a picker asked: Pi's own
-                     * `thinkingLevelMap` becomes the route's `levels` here too. */
-                    let models: Vec<Value> = answer
-                        .get("data")
-                        .and_then(|data| data.get("models"))
-                        .and_then(Value::as_array)
-                        .map(|rows| rows.iter().filter_map(nexo_core::catalog::model_row).collect())
-                        .unwrap_or_default();
-                    return Ok(json!({ "threadId": thread_id, "data": { "models": models } }));
-                }
-                let agent = agent_field(&request.payload)?;
-                let workspace = request
-                    .payload
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                /* A cache-only read answers what the last live read kept, and starts
-                 * nothing. It is how a picker opens with rows instead of waiting for
-                 * a host to boot; the live read that follows is what keeps them true.
-                 * `threadId` reads have no cache: a session is the answer there and it
-                 * costs nothing to ask. */
-                let cache_only = request
-                    .payload
-                    .get("cacheOnly")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                Ok(json!({
-                    "data": self.catalog_without_thread(agent, workspace.as_deref(), cache_only),
-                }))
-            }
+            Method::PiAvailableModels => self.query_available_models(request),
             Method::PiJobOutput => {
                 let thread_id = thread_of(&request.payload)?;
                 let job_id = str_field(&request.payload, "jobId")?;
@@ -1372,6 +1275,7 @@ impl Service {
                 }
             }
             Method::PiAvailableAgentPresets => {
+                self.guard_preparation(request)?;
                 /* With a thread, the answer is its session's: what the host
                  * recorded, and what it can build. Without one — a composer whose
                  * thread does not exist yet — it is the host's own roster, asked
@@ -1458,14 +1362,7 @@ impl Service {
                     "data": { "modes": modes, "current": shell.work_mode },
                 }))
             }
-            Method::PiAvailableThinkingLevels => {
-                let thread_id = thread_of(&request.payload)?;
-                let answer = self.ask_pi(
-                    &thread_id,
-                    json!({ "type": "get_available_thinking_levels" }),
-                )?;
-                Ok(json!({ "threadId": thread_id, "data": answer.get("data") }))
-            }
+            Method::PiAvailableThinkingLevels => self.query_available_thinking_levels(request),
             Method::ProjectsBrowse => {
                 let path = str_field(&request.payload, "path")?;
                 crate::project_browser::browse(&path)
@@ -1710,7 +1607,7 @@ impl Service {
     /// agent it is about, and an empty cache is what "nothing is known yet" means. An
     /// agent added later needs only its live read here; the file, the cache-only
     /// answer and the picker are already the same for all of them.
-    fn catalog_without_thread(
+    pub(crate) fn catalog_without_thread(
         &self,
         agent: AgentKind,
         workspace: Option<&str>,
@@ -1815,12 +1712,12 @@ fn thread_id_of(payload: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn thread_of(payload: &Value) -> Result<String, ServiceError> {
+pub(crate) fn thread_of(payload: &Value) -> Result<String, ServiceError> {
     thread_id_of(payload)
         .ok_or_else(|| ServiceError::BadRequest("the request names no thread".to_owned()))
 }
 
-fn str_field(payload: &Value, key: &str) -> Result<String, ServiceError> {
+pub(crate) fn str_field(payload: &Value, key: &str) -> Result<String, ServiceError> {
     payload
         .get(key)
         .and_then(Value::as_str)
@@ -1832,7 +1729,7 @@ fn str_field(payload: &Value, key: &str) -> Result<String, ServiceError> {
 /// The prompt a send, steer or follow-up request carries. Pi's own limit is checked
 /// by the caller that has a thread to refuse; this only rejects an empty one, which
 /// would otherwise reach Pi as a turn with nothing in it.
-fn prompt_of(payload: &Value) -> Result<String, ServiceError> {
+pub(crate) fn prompt_of(payload: &Value) -> Result<String, ServiceError> {
     let text = str_field(payload, "text")?;
     if text.trim().is_empty() {
         return Err(ServiceError::BadRequest(
@@ -1848,7 +1745,7 @@ fn prompt_of(payload: &Value) -> Result<String, ServiceError> {
 /// composed one, its log carries the preset and later starts pass none. A word
 /// this build knows nothing about is the host's to refuse, not this function's to
 /// filter — the roster is the host's.
-fn agent_preset_of(payload: &Value) -> Option<String> {
+pub(crate) fn agent_preset_of(payload: &Value) -> Option<String> {
     payload
         .get("agentPreset")
         .and_then(Value::as_str)
@@ -1863,7 +1760,7 @@ fn agent_preset_of(payload: &Value) -> Option<String> {
 /// threads, and a client that leaves it out is asking for the same thing. A word
 /// this build does not know is refused rather than defaulted, because starting the
 /// wrong agent would write a transcript nobody can resume.
-fn agent_field(payload: &Value) -> Result<AgentKind, ServiceError> {
+pub(crate) fn agent_field(payload: &Value) -> Result<AgentKind, ServiceError> {
     match payload.get("agent") {
         None | Some(Value::Null) => Ok(AgentKind::Pi),
         Some(value) => {
@@ -1884,7 +1781,7 @@ fn agent_field(payload: &Value) -> Result<AgentKind, ServiceError> {
 /// exist because a frame above them cannot be sent at all, so a client that
 /// skipped its own check would have its request refused by the socket after the
 /// files had been read.
-fn images_of(payload: &Value) -> Result<Vec<PromptImage>, ServiceError> {
+pub(crate) fn images_of(payload: &Value) -> Result<Vec<PromptImage>, ServiceError> {
     let Some(value) = payload.get("images") else {
         return Ok(Vec::new());
     };
@@ -1943,7 +1840,7 @@ fn base64_bytes(encoded: &str) -> usize {
 }
 
 /// The RPC record that sends a prompt to Pi, with the images it carries.
-fn prompt_record(kind: &str, text: &str, images: &[PromptImage]) -> Value {
+pub(crate) fn prompt_record(kind: &str, text: &str, images: &[PromptImage]) -> Value {
     let mut record = json!({ "type": kind, "message": text });
     if !images.is_empty() {
         record["images"] = Value::Array(
@@ -2013,7 +1910,7 @@ fn page_request(payload: &Value) -> PageRequest {
     }
 }
 
-fn pi_text(answer: &Value) -> String {
+pub(crate) fn pi_text(answer: &Value) -> String {
     answer
         .get("error")
         .and_then(Value::as_str)
@@ -2023,7 +1920,7 @@ fn pi_text(answer: &Value) -> String {
 }
 
 /// What Pi did with a prompt: `"handled"`, `"queued"` or `"started"`.
-fn disposition_of(answer: &Value) -> Option<&str> {
+pub(crate) fn disposition_of(answer: &Value) -> Option<&str> {
     answer
         .get("data")
         .and_then(|data| data.get("disposition"))

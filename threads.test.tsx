@@ -71,6 +71,13 @@ test("working is derived from the run, and survives the exit grace", () => {
   expect(isThreadWorking(shell(), T0 + 10_000)).toBe(false);
 });
 
+test("a preparation failure leaves Working immediately", () => {
+  const failed = shell({ status: "failed", latestRunStartedAt: null,
+    runEndedAt: new Date(T0).toISOString() });
+  expect(isThreadWorking(failed, T0 + 1)).toBe(false);
+  expect(sidebarRunStatus(failed, T0 + 1)).toBe(null);
+});
+
 test("a thread blocked on a person is not working", () => {
   const blocked = shell({
     status: "waiting",

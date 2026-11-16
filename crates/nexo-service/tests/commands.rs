@@ -678,7 +678,7 @@ fn an_agent_this_daemon_does_not_have_is_refused() {
 }
 
 #[test]
-fn a_thread_with_no_runtime_is_refused_before_anything_is_recorded() {
+fn a_thread_without_a_checkout_preserves_its_admitted_prompt_as_a_known_failure() {
     let harness = Harness::new("noruntime");
     // No workspace in the payload, so the thread is created without a runtime.
     let created = harness.request(
@@ -697,13 +697,17 @@ fn a_thread_with_no_runtime_is_refused_before_anything_is_recorded() {
         json!({ "threadId": thread_id, "text": "hello" }),
     );
     assert!(!answer.ok, "{answer:?}");
-    assert_eq!(
-        answer.error.expect("an error").code,
-        nexo_proto::error::ErrorCode::RuntimeGone
-    );
-    // Nothing was written: a prompt the daemon never sent should not appear as if
-    // it had been.
-    assert!(harness.transcript(&thread_id).is_empty());
+    let error = answer.error.expect("an error");
+    assert_eq!(error.code, nexo_proto::error::ErrorCode::RuntimeGone);
+    assert_eq!(error.details.unwrap()["promptDispatched"], false);
+    let messages = harness.transcript(&thread_id);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["content"], "hello");
+    let shell = harness.store.thread(&thread_id).unwrap().unwrap();
+    let run = shell.run.unwrap();
+    assert_eq!(run.status, nexo_proto::entities::RunStatus::Failed);
+    assert!(!run.outcome_unknown);
+    assert!(harness.asked().is_empty(), "no agent could receive the prompt");
 }
 
 #[test]
@@ -2569,7 +2573,7 @@ fn a_query_about_an_idle_thread_does_not_start_a_process() {
 }
 
 #[test]
-fn the_model_catalog_brings_an_idle_thread_up_because_nothing_else_can_answer() {
+fn the_model_catalog_answers_without_starting_an_idle_threads_runtime() {
     // The two catalog questions are the exception to the rule above, and the
     // reason is that they have no other source: Pi's configured models live in Pi,
     // and the thinking levels belong to the model *this* session runs with, so a
@@ -2621,17 +2625,11 @@ fn the_model_catalog_brings_an_idle_thread_up_because_nothing_else_can_answer() 
         "the answer was reshaped on the way through"
     );
 
-    // One process for both questions, and it is the thread's own.
-    let asked = harness.asked();
-    assert_eq!(
-        asked,
-        vec![
-            "get_state".to_owned(),
-            "get_available_models".to_owned(),
-            "get_available_thinking_levels".to_owned()
-        ],
-        "the catalog asked more than it had to"
-    );
+    // The independent probe reads metadata. A thread with no selected model has
+    // no route whose thinking levels could be inferred from that probe's default.
+    assert_eq!(harness.asked(), vec!["get_available_models".to_owned()]);
+    assert!(harness.service.take_records(&thread_id).is_none());
+    assert_eq!(levels.data.unwrap()["data"]["levels"], json!([]));
 }
 
 /// A cache-only catalog starts nothing.

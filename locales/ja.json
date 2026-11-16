@@ -217,6 +217,9 @@
   },
   "composer": {
     "askAnything": "何でも入力。@ ファイル、$ スキル、/ コマンド",
+    "submitting": "送信中…",
+    "preparing": "準備中…",
+    "starting": "エージェントを起動中…",
     "attachImages": "画像を添付",
     "tooManyImages": "画像は最大 %{count} 枚まで添付できます。",
     "tooLong": {

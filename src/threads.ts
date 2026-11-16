@@ -178,6 +178,8 @@ export const ARCHIVED_SHELF_LIMIT = 25;
 export function isThreadWorking(shell: ThreadShell, nowMs: number): boolean {
   if (shell.pendingRuntimeRequest !== null) return false;
   if (shell.activityRunStatus !== null) return true;
+  // Preparation failed before the agent began; no continuation is in flight.
+  if (shell.status === "failed" && shell.latestRunStartedAt === null) return false;
   const endedAt = shell.runEndedAt === null ? Number.NaN : Date.parse(shell.runEndedAt);
   return Number.isFinite(endedAt) && nowMs - endedAt < WORKING_EXIT_GRACE_MS;
 }

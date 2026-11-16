@@ -31,7 +31,7 @@
  * client that called these would be doing the daemon's job from the outside.
  */
 
-import type { DaemonClient } from "./daemonClient";
+import type { DaemonClient, RequestOptions } from "./daemonClient";
 import { DaemonOutcomeUnknown } from "./daemonClient";
 import {
   checkPiProgram,
@@ -45,6 +45,8 @@ import type {
   JsonValue,
   WorkMode,
   Method,
+  Model,
+  SubmissionAccepted,
   PiProgram,
   Project,
   PromptImage,
@@ -90,7 +92,9 @@ export class DaemonFailure extends Error {
     this.code = code;
     this.retry = retry;
     this.details = details;
-    this.outcomeUnknown = outcomeUnknown;
+    this.outcomeUnknown = method === "threads.submit" && details !== null && typeof details === "object"
+      && !Array.isArray(details) && typeof details.outcomeUnknown === "boolean"
+      ? details.outcomeUnknown : outcomeUnknown;
   }
 
   /** A refusal the daemon answered. Its message is meant for a person, so the UI
@@ -145,6 +149,39 @@ export class DaemonFailure extends Error {
 /** What Pi said about where a prompt went. `null` when Pi said nothing, which is
  * how a Pi build without the field reads rather than a guess. */
 export type SendAnswer = { threadId: string; disposition: string | null };
+export type SubmitAnswer = SendAnswer & { runId: string; messageId: string };
+export type SubmitFailureDetails = Pick<SubmitAnswer, "threadId" | "runId" | "messageId"> & {
+  promptDispatched: boolean | null;
+  outcomeUnknown: boolean;
+};
+/** Only complete, typed daemon identities can associate a failed submission with
+ * a stored turn. Missing dispatch knowledge never authorizes restoring a prompt. */
+export function submissionFailureDetails(error: unknown): SubmitFailureDetails | null {
+  if (!(error instanceof DaemonFailure) || error.method !== "threads.submit") return null;
+  const details = error.details;
+  if (details === null || typeof details !== "object" || Array.isArray(details)
+      || typeof details.threadId !== "string" || typeof details.runId !== "string"
+      || typeof details.messageId !== "string") return null;
+  return {
+    threadId: details.threadId, runId: details.runId, messageId: details.messageId,
+    promptDispatched: typeof details.promptDispatched === "boolean" ? details.promptDispatched : null,
+    outcomeUnknown: error.outcomeUnknown,
+  };
+}
+export type SubmitInput = {
+  threadId?: string;
+  title?: string;
+  projectId?: string;
+  agent?: AgentKind;
+  workspace?: string;
+  sessionId?: string;
+  sessionFile?: string;
+  agentPreset?: string;
+  text: string;
+  images?: readonly PromptImage[];
+  initialSession?: { model?: Model | null; thinkingLevel?: string | null };
+  worktree?: { workspace: string; branch: string; baseRef: string; startFromOrigin: boolean };
+};
 export type ThreadAnswer = { threadId: string };
 export type AbortAnswer = { threadId: string; aborted: boolean };
 /** The prompts Pi dropped, in the order it would have run them. The texts are the
@@ -208,6 +245,23 @@ export class DaemonCommands {
   /** Cancels a subscription on this environment's daemon. */
   unsubscribe(id: string): void {
     this.transport.unsubscribe(id);
+  }
+
+  /** The daemon admits the turn before preparing its checkout, runtime and initial
+   * session options. Progress never resolves this promise; receipts stay authoritative. */
+  submit(input: SubmitInput, onAccepted?: (accepted: SubmissionAccepted) => void): Promise<SubmitAnswer> {
+    const { images, initialSession, ...fields } = input;
+    const payload: JsonValue = { ...fields };
+    if (images && images.length > 0) {
+      payload.images = images.map((image) => ({ data: image.data, mimeType: image.mimeType }));
+    }
+    if (initialSession) {
+      payload.initialSession = {
+        ...(initialSession.model === undefined ? {} : { model: initialSession.model === null ? null : { ...initialSession.model } }),
+        ...(initialSession.thinkingLevel === undefined ? {} : { thinkingLevel: initialSession.thinkingLevel }),
+      };
+    }
+    return this.call("threads.submit", payload, readSubmit, { timeoutMs: SUBMISSION_ANSWER_MS, onAccepted });
   }
 
   /* ---------------------------------------------------------------- pi ---- */
@@ -615,7 +669,7 @@ export class DaemonCommands {
     method: Method,
     payload: JsonValue,
     read: (value: unknown) => T,
-    options: { timeoutMs?: number } = {},
+    options: RequestOptions = {},
   ): Promise<T> {
     let response: Response;
     try {
@@ -641,6 +695,8 @@ export class DaemonCommands {
  * give up on a daemon that is still right — and a prompt's caller would be told its
  * outcome is unknown over a start that is still arriving. */
 const SLOW_WORK_ANSWER_MS = 150_000;
+/** One submission can prepare a checkout, boot an agent and configure it in order. */
+const SUBMISSION_ANSWER_MS = 360_000;
 
 /** The payload of a `pi.send`, `pi.steer` or `pi.followUp`.
  *
@@ -697,6 +753,11 @@ function whole(object: Record<string, unknown>, key: string): number {
     throw new Error(`${key} to be a whole number`);
   }
   return value;
+}
+
+function readSubmit(value: unknown): SubmitAnswer {
+  const answer = object(value, "a submission answer");
+  return { ...readSend(value), runId: text(answer, "runId"), messageId: text(answer, "messageId") };
 }
 
 function readSend(value: unknown): SendAnswer {

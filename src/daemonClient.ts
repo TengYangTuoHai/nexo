@@ -7,7 +7,7 @@ import { randomUUID } from "crypto";
 import { checkReceipt, decodeServerFrame } from "./protocolCheck";
 import { ACTION_METHODS, PROTOCOL_VERSION } from "./protocol";
 import type { ClientFrame, JsonValue, Method, ResyncReason, Response, Scope,
-  ServerFrame, Snapshot, ThreadEvent, Welcome } from "./protocol";
+  ServerFrame, Snapshot, SubmissionAccepted, ThreadEvent, Welcome } from "./protocol";
 
 export type Ticket = { endpoint: string; ticket: string };
 export type TicketSource = () => Promise<Ticket>;
@@ -17,7 +17,12 @@ export type DaemonSnapshot = (snapshot: Snapshot) => void;
 export type DaemonResync = (subscriptionId: string, reason: ResyncReason) => void;
 export type DaemonStateChange = (state: ConnectionState, detail: string) => void;
 export type SocketOpener = (endpoint: string, ticket: string) => Promise<WebSocketConnection>;
-export type RequestOptions = { commandId?: string; timeoutMs?: number };
+export type RequestOptions = {
+  commandId?: string;
+  timeoutMs?: number;
+  /** Durable admission, before preparation. The final response still owns the request. */
+  onAccepted?: (accepted: SubmissionAccepted) => void;
+};
 export interface DaemonClientOptions {
   ticket: TicketSource;
   open?: SocketOpener;
@@ -59,6 +64,8 @@ type Pending = {
   mutation: boolean;
   sent: boolean;
   storeId: string;
+  accepted: boolean;
+  onAccepted?: (accepted: SubmissionAccepted) => void;
   resolve: (response: Response) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -128,6 +135,9 @@ export class DaemonClient {
     if (method === "projects.repository" && !this.capabilities.includes("projectRepository")) {
       return Promise.reject(new Error("This environment's daemon does not report repository identity."));
     }
+    if (method === "threads.submit" && !this.capabilities.includes("submissionProgress")) {
+      return Promise.reject(new Error("This environment's daemon needs an update to submit messages."));
+    }
     if (this.requests.size >= 128) return Promise.reject(new Error("too many pending daemon requests"));
     const commandId = options.commandId ?? randomUUID();
     const requestId = randomUUID();
@@ -135,7 +145,7 @@ export class DaemonClient {
       const timeoutMs = options.timeoutMs ?? this.options.requestTimeoutMs ?? 30_000;
       const pending: Pending = {
         requestId, commandId, method, payload, mutation: ACTION_METHODS.includes(method),
-        sent: false, storeId: this.storeId!, resolve, reject,
+        sent: false, storeId: this.storeId!, accepted: false, onAccepted: options.onAccepted, resolve, reject,
         timer: setTimeout(() => this.finish(pending, pending.mutation && pending.sent
           ? new DaemonTimeout(`no answer to ${method} within ${timeoutMs} ms`, commandId)
           : new Error(`no answer to ${method} within ${timeoutMs} ms`)), timeoutMs),
@@ -223,7 +233,7 @@ export class DaemonClient {
     // Handle both failures without leaving a rejected welcome promise unobserved.
     try {
       const [, welcome] = await Promise.all([
-        this.write({ kind: "hello", hello: { protocolVersion: PROTOCOL_VERSION, clientVersion: "nexo-gui", capabilities: [] } }),
+        this.write({ kind: "hello", hello: { protocolVersion: PROTOCOL_VERSION, clientVersion: "nexo-gui", capabilities: ["submissionProgress"] } }),
         greeted,
       ]);
       if (generation !== this.generation || this.connection !== connection) throw new Error("connection cancelled during handshake");
@@ -307,6 +317,17 @@ export class DaemonClient {
     switch (frame.kind) {
       case "welcome": this.welcome?.resolve(frame.welcome); return;
       case "versionUnsupported": this.welcome?.reject(new Error(frame.error.message)); return;
+      case "accepted": {
+        const accepted = frame.accepted;
+        const pending = this.requests.get(accepted.requestId);
+        if (pending?.method === "threads.submit" && pending.sent && !pending.accepted
+            && pending.commandId === accepted.commandId) {
+          pending.accepted = true;
+          // An observer cannot change whether a durable command gets reconciled.
+          try { pending.onAccepted?.(accepted); } catch { /* Keep waiting for the final response. */ }
+        }
+        return;
+      }
       case "response": {
         const pending = this.requests.get(frame.response.requestId);
         if (pending && pending.commandId === frame.response.commandId) this.finish(pending, frame.response);
@@ -372,7 +393,7 @@ export class DaemonClient {
           throw new Error("receipt does not match the action");
         if (receipt.state === "unknown") this.finish(pending, this.lost(pending, "the daemon cannot establish the action's outcome"));
         else if (receipt.response) this.finish(pending, { ...receipt.response, requestId: pending.requestId });
-        else if (receipt.state === "received") {
+        else if (receipt.state === "received" && !pending.accepted) {
           this.requests.delete(pending.requestId);
           pending.requestId = randomUUID();
           this.requests.set(pending.requestId, pending);

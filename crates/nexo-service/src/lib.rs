@@ -15,7 +15,9 @@
 //!   transcript arrives through the fold of Pi's own records, not by this layer
 //!   guessing what Pi will do.
 
+mod catalog_queries;
 mod commands;
+mod submission;
 pub mod error;
 mod mutation;
 mod project_browser;
@@ -36,6 +38,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use commands::QueueRewrite;
 pub use error::ServiceError;
+
+/// Progress which the daemon publishes while its request worker keeps executing.
+/// An admission does not complete the command receipt or its final response.
+#[derive(Debug, Clone)]
+pub enum ServiceProgress {
+    Accepted(nexo_proto::envelope::SubmissionAccepted),
+    RuntimeReady { thread_id: String },
+}
 
 /// The session a runtime of this thread's agent resumes from.
 ///
@@ -219,7 +229,9 @@ impl Service {
             thread_id: thread_id.to_owned(),
             agent,
             work_mode,
-            workspace: workspace.to_path_buf(),
+            workspace: workspace.canonicalize().map_err(|_| {
+                ServiceError::Runtime(RuntimeError::WorkspaceMissing(workspace.to_string_lossy().into_owned()))
+            })?,
             resume_session: resume_session.map(str::to_owned),
             agent_preset,
         };
@@ -395,9 +407,11 @@ impl Service {
             .filter(|handle| handle.is_alive())
     }
 
-    /// Which process generation is live for a thread, if there is one.
-    fn live_epoch(&self, thread_id: &str) -> Option<String> {
-        self.live_runtime(thread_id)
+    /// The registered generation, including a process whose final record is
+    /// still being folded. A dead current process retains ownership until replaced.
+    fn current_epoch(&self, thread_id: &str) -> Option<String> {
+        self.runtimes
+            .handle(thread_id)
             .map(|handle| handle.epoch().to_owned())
     }
 
@@ -435,21 +449,32 @@ impl Service {
     /// Folds one Pi record: the projector turns it into entity updates, the store
     /// commits them, and only then are subscribers told (which is T5's job).
     pub fn ingest(&self, thread_id: &str, record: &Record) -> Result<(), ServiceError> {
-        // A record from a process that is not this thread's current process is not
-        // folded. The case that matters is a runtime the daemon replaced — a thread
-        // that moved checkout, or one whose process was reclaimed to make room: its
-        // exit can reach the fold after a replacement has started, and folding it
-        // would rewrite the row from a dead generation. A thread with no live
-        // process accepts anything, which is how the last record of a process that
-        // just died is still recorded.
-        if self
-            .live_epoch(thread_id)
-            .is_some_and(|epoch| epoch != record.epoch)
-        {
-            return Ok(());
-        }
         let at_ms = self.now();
         self.mutate(thread_id, at_ms, None, Some(record), |candidate| {
+            // Agent records can update only an existing business thread. Late
+            // records after deletion must not publish rows a client could recreate.
+            let Some(state) = candidate.thread(thread_id).filter(|state| !state.shell.is_deleted()) else {
+                return Ok(Vec::new());
+            };
+            // Admission and runtime binding use this same projection boundary.
+            // Checking here prevents an old record from passing a check before a
+            // new run is admitted and only being applied after that admission.
+            let registered = self.current_epoch(thread_id);
+            if registered.as_ref().is_some_and(|epoch| epoch != &record.epoch) {
+                return Ok(Vec::new());
+            }
+            let preparing = state.shell.run.as_ref().is_some_and(|run| {
+                run.status == nexo_proto::entities::RunStatus::Preparing
+            });
+            let bound = state.runtime.epoch.as_deref();
+            if preparing && bound != Some(record.epoch.as_str()) {
+                return Ok(Vec::new());
+            }
+            // Outside preparation a registered runtime can replace one opened
+            // by a legacy command. Its current epoch wins over the old row.
+            if registered.is_none() && bound.is_some_and(|epoch| epoch != record.epoch) {
+                return Ok(Vec::new());
+            }
             Ok(candidate.apply(thread_id, &record.value, at_ms))
         })?;
         Ok(())
@@ -471,7 +496,17 @@ impl Service {
 
     /// Runs one request, with the receipt rules applied around it.
     pub fn execute(&self, request: &Request) -> Response {
-        let mut response = self.commands_execute(request);
+        self.execute_with_progress(request, |_| {})
+    }
+
+    /// Runs on the caller's worker. Progress callbacks perform only transport
+    /// notification or attach a fold; they never transfer execution ownership.
+    pub fn execute_with_progress(
+        &self,
+        request: &Request,
+        mut progress: impl FnMut(ServiceProgress),
+    ) -> Response {
+        let mut response = self.commands_execute(request, &mut progress);
         response.request_id.clone_from(&request.request_id);
         response
     }

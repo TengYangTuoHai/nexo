@@ -32,7 +32,7 @@ mod translate;
 pub use translate::ALLOW_LABEL;
 
 use crate::bridge::{Record, MAX_BUFFERED_RECORDS};
-use crate::runtime::Transport;
+use crate::runtime::{InitialSessionOptions, Transport};
 use host::{Host, HostConfig, Sink};
 use nexo_proto::entities::WorkMode;
 use serde_json::{Value, json};
@@ -227,13 +227,14 @@ impl DshSession {
         Ok(())
     }
 
-    /// Reads the session's model, its efforts and its permission preset from the
-    /// host's own projections, and its catalog from the host's own catalog.
+    /// Reads the session baseline and the local command and preset metadata.
+    ///
+    /// The full model catalog may discover remote providers. It belongs to a
+    /// picker read, so opening or resuming a session never waits on that discovery.
     fn refresh(&self) -> Result<(), String> {
         let session_id = self.state.lock().expect("session state").id.clone();
-        // A resumed conversation has no live agent until it is first used, so its
-        // state comes from the follow snapshot instead; the catalog is host-wide
-        // and always answers.
+        // A resumed conversation may have no live agent yet. Its stored
+        // projections and follow snapshot still name its route and permissions.
         let projections = self
             .host
             .rpc(
@@ -242,7 +243,6 @@ impl DshSession {
             )
             .unwrap_or(Value::Null);
         let values = &projections["values"];
-        let catalog = self.host.rpc("session/modelCatalog", json!({}))?;
         let presets = self.host.rpc("permissionPresets/catalog", json!({}))?;
         let agent_presets = self
             .host
@@ -253,10 +253,28 @@ impl DshSession {
             .rpc("commands/list", json!({ "agentId": session_id }))
             .unwrap_or(Value::Null);
         let mut state = self.state.lock().expect("session state");
-        state.adopt_projections(values, &catalog);
+        state.adopt_projections(values);
         state.adopt_presets(&presets);
         state.adopt_agent_presets(&agent_presets);
         state.adopt_commands(&commands);
+        Ok(())
+    }
+
+    /// Fetches the model picker's metadata on demand. Never hold the session
+    /// lock across provider discovery: projections must keep following the host.
+    fn refresh_catalog(&self) -> Result<(), String> {
+        let catalog = self.host.rpc("session/modelCatalog", json!({}))?;
+        self.state.lock().expect("session state").adopt_catalog(&catalog);
+        // A route initially uses its id as its display name. Publish the name
+        // learned from the catalog through the same state record as any selection.
+        self.emit_state();
+        Ok(())
+    }
+
+    fn ensure_catalog(&self) -> Result<(), String> {
+        if !self.state.lock().expect("session state").has_catalog() {
+            self.refresh_catalog()?;
+        }
         Ok(())
     }
 
@@ -332,14 +350,20 @@ impl DshSession {
             "set_thinking_level" => self.set_effort(
                 record.get("level").and_then(Value::as_str).unwrap_or(""),
             ),
-            "get_available_models" => Ok(json!({
-                "success": true,
-                "data": { "models": self.state.lock().expect("session state").models() },
-            })),
-            "get_available_thinking_levels" => Ok(json!({
-                "success": true,
-                "data": { "levels": self.state.lock().expect("session state").efforts() },
-            })),
+            "get_available_models" => {
+                self.refresh_catalog()?;
+                Ok(json!({
+                    "success": true,
+                    "data": { "models": self.state.lock().expect("session state").models() },
+                }))
+            }
+            "get_available_thinking_levels" => {
+                self.ensure_catalog()?;
+                Ok(json!({
+                    "success": true,
+                    "data": { "levels": self.state.lock().expect("session state").efforts() },
+                }))
+            }
             "available_work_modes" => Ok(json!({
                 "success": true,
                 "data": { "modes": self.state.lock().expect("session state").presets.clone() },
@@ -401,16 +425,17 @@ impl DshSession {
             command,
             "prompt" | "steer" | "follow_up" | "abort" | "get_state" | "set_model"
         ) {
-            self.emit_response(command, &answer);
+            self.emit_response(command, &answer, record.get("id"));
         }
         Ok(answer)
     }
 
-    fn emit_response(&self, command: &str, answer: &Value) {
+    fn emit_response(&self, command: &str, answer: &Value, id: Option<&Value>) {
         let mut record = answer.clone();
         if let Value::Object(ref mut object) = record {
             object.insert("type".to_owned(), json!("response"));
             object.insert("command".to_owned(), json!(command));
+            if let Some(id) = id { object.insert("id".to_owned(), id.clone()); }
         }
         self.emit(record);
     }
@@ -783,11 +808,51 @@ impl Transport for DshSession {
         self.host.stderr_tail()
     }
 
+    fn configure_initial(
+        &self,
+        options: &InitialSessionOptions,
+        _timeout: Duration,
+    ) -> Result<Value, crate::bridge::BridgeError> {
+        if options.is_empty() {
+            return Ok(json!({ "success": true }));
+        }
+        // The session already knows its provider and route. Selecting both the
+        // model and effort takes one host call and never needs the full catalog.
+        let answer = match &options.model {
+            Some(model) => self.set_model(
+                &model.provider,
+                &model.id,
+                options.thinking_level.as_deref(),
+            ),
+            None => self.set_effort(options.thinking_level.as_deref().unwrap_or_default()),
+        };
+        match answer {
+            Ok(answer) => {
+                if answer.get("success").and_then(Value::as_bool) == Some(true) {
+                    self.emit_state();
+                }
+                Ok(answer)
+            }
+            Err(error) if self.is_alive() => Ok(json!({ "success": false, "error": error })),
+            Err(error) => Err(crate::bridge::BridgeError::Gone(error)),
+        }
+    }
+
     fn request(&self, record: Value, _timeout: Duration) -> Result<Value, crate::bridge::BridgeError> {
         // The command is translated, not forwarded: Harness has no request/reply
         // per turn, and the answer here is this module's.
-        self.command(&record)
-            .map_err(crate::bridge::BridgeError::Gone)
+        match self.command(&record) {
+            Err(error)
+                if matches!(record["type"].as_str(),
+                    Some("get_available_models" | "get_available_thinking_levels"))
+                    && self.is_alive() =>
+            {
+                // A provider's catalog can fail while the session keeps working.
+                // Report that read's refusal, rather than a dead runtime.
+                Ok(json!({ "success": false, "error": error }))
+            }
+            answer => answer.map_err(crate::bridge::BridgeError::Gone),
+        }
     }
 
     fn write(&self, record: Value) -> Result<(), crate::bridge::BridgeError> {

@@ -92,6 +92,19 @@ impl Response {
     }
 }
 
+/// A submission durably accepted before workspace or agent preparation starts.
+/// This is progress for one transport attempt; its final response and receipt
+/// still report whether the prompt reached the agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmissionAccepted {
+    pub request_id: String,
+    pub command_id: String,
+    pub thread_id: String,
+    pub run_id: String,
+    pub message_id: String,
+}
+
 /// What a client may send.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(
@@ -135,6 +148,9 @@ pub enum ServerFrame {
     },
     Response {
         response: Response,
+    },
+    Accepted {
+        accepted: SubmissionAccepted,
     },
     // Boxed, as the thread row is in [`crate::events::EventBody`]: a snapshot is
     // the largest thing the daemon sends, and a frame is copied through the hub,

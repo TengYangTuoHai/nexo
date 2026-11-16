@@ -22,6 +22,7 @@
 //! log and sequence numbers (T3b), and the transport (T5).
 
 pub mod raw;
+mod submission;
 
 use nexo_proto::AUTO_SETTLE_AFTER_DAYS;
 use nexo_proto::entities::{
@@ -834,7 +835,8 @@ fn run_for(state: &mut ThreadState, at_ms: i64) -> &mut Run {
         .shell
         .run
         .as_ref()
-        .is_some_and(|run| is_open(run.status));
+        .is_some_and(|run| is_open(run.status)
+            || (run.status == RunStatus::Interrupted && run.outcome_unknown));
     if !open {
         state.next_run += 1;
         state.shell.run = Some(Run {
@@ -1031,6 +1033,14 @@ fn apply_response(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<Ev
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let data = record.get("data");
+    if command == "prompt" {
+        if let Some(run_id) = record.get("id").and_then(Value::as_str)
+            .and_then(|id| id.strip_prefix("nexo-submit:")) {
+            if state.shell.run.as_ref().is_none_or(|run| run.id != run_id) {
+                return Vec::new();
+            }
+        }
+    }
 
     match command {
         "get_state" if succeeded => {
@@ -1090,15 +1100,40 @@ fn apply_response(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<Ev
                 let mut events = Vec::new();
                 finalize_draft(state, at_ms, &mut events);
                 state.live = LiveTurn::default();
+                if let Some(run) = state.shell.run.as_mut().filter(|run| {
+                    matches!(run.status, RunStatus::Preparing | RunStatus::Starting | RunStatus::Queued)
+                        || (run.status == RunStatus::Interrupted && run.outcome_unknown)
+                }) {
+                    run.status = RunStatus::Completed;
+                    run.completed_at_ms = Some(at_ms);
+                    run.outcome_unknown = false;
+                    state.pending_prompts.clear();
+                    state.shell.status = ThreadStatus::Completed;
+                    touch(state, at_ms);
+                    events.extend(run_upsert(state));
+                    events.push(thread_upsert(state));
+                }
                 return events;
+            }
+            // A fast turn may already have settled before the transport's prompt
+            // acknowledgement arrives. That response belongs to the closed run.
+            if state.shell.run.as_ref().is_some_and(|run| !run.is_open()) {
+                return Vec::new();
             }
             let run = run_for(state, at_ms);
             if run.requested_at_ms.is_none() {
                 run.requested_at_ms = Some(at_ms);
             }
-            state.shell.status = ThreadStatus::Queued;
+            // agent_start can precede this acknowledgement. Never move a running
+            // or waiting turn back into the queue when that late response arrives.
+            if matches!(run.status, RunStatus::Preparing | RunStatus::Starting | RunStatus::Queued) {
+                run.status = RunStatus::Queued;
+                state.shell.status = ThreadStatus::Queued;
+            }
             touch(state, at_ms);
-            vec![thread_upsert(state)]
+            let mut events: Vec<_> = run_upsert(state).into_iter().collect();
+            events.push(thread_upsert(state));
+            events
         }
         "prompt" if !succeeded => {
             // The turn never started; nothing it had begun should stay on screen —
@@ -1106,6 +1141,18 @@ fn apply_response(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<Ev
             let mut events = Vec::new();
             drop_draft(state, &mut events);
             state.live = LiveTurn::default();
+            if let Some(run) = state.shell.run.as_mut().filter(|run| {
+                matches!(run.status, RunStatus::Preparing | RunStatus::Starting | RunStatus::Queued)
+                    && run.started_at_ms.is_none()
+            }) {
+                run.status = RunStatus::Failed;
+                run.completed_at_ms = Some(at_ms);
+                state.shell.status = ThreadStatus::Failed;
+                state.pending_prompts.clear();
+                touch(state, at_ms);
+                events.extend(run_upsert(state));
+                events.push(thread_upsert(state));
+            }
             events
         }
         "abort" => {
@@ -1122,6 +1169,7 @@ fn apply_response(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<Ev
             if let Some(run) = state.shell.run.as_mut() {
                 run.status = RunStatus::Cancelled;
                 run.completed_at_ms = Some(at_ms);
+                run.outcome_unknown = false;
             }
             state.shell.status = ThreadStatus::Cancelled;
             touch(state, at_ms);
@@ -1137,6 +1185,14 @@ fn apply_response(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<Ev
 /// Pi's history read: the transcript, with each call's outcome taken from the
 /// `toolResult` message that answers it rather than from a row of its own.
 fn apply_get_messages(state: &mut ThreadState, data: Option<&Value>, at_ms: i64) -> Vec<EventBody> {
+    // A history request may have passed its service guard just before admission.
+    // Its late response must not replace a durable prompt whose delivery is
+    // still being prepared or whose dispatch outcome is not yet known.
+    if state.shell.run.as_ref().is_some_and(|run| {
+        run.outcome_unknown || matches!(run.status, RunStatus::Preparing | RunStatus::Starting)
+    }) {
+        return Vec::new();
+    }
     let messages = data
         .and_then(|d| d.get("messages"))
         .and_then(Value::as_array)
@@ -1713,6 +1769,7 @@ fn apply_agent_start(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
     {
         let run = run_for(state, at_ms);
         run.status = RunStatus::Running;
+        run.outcome_unknown = false;
         run.started_at_ms.get_or_insert(at_ms);
         run.completed_at_ms = None;
     }
@@ -1744,6 +1801,7 @@ fn apply_agent_settled(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
             RunStatus::Completed
         };
         run.completed_at_ms = Some(at_ms);
+        run.outcome_unknown = false;
     }
     state.shell.status = if failed {
         ThreadStatus::Failed
@@ -1793,13 +1851,17 @@ fn apply_process_exit(state: &mut ThreadState, record: &Value, at_ms: i64) -> Ve
     finalize_draft(state, at_ms, &mut events);
     state.live = LiveTurn::default();
     state.runtime.dialog = None;
-    let run_id = state.shell.run.as_ref().map(|run| run.id.clone());
-    if let Some(run) = state.shell.run.as_mut() {
-        run.status = RunStatus::Interrupted;
+    let mut interrupted_run = None;
+    if let Some(run) = state.shell.run.as_mut().filter(|run| run.is_open()) {
+        // No prompt has been dispatched during preparation. A process dying
+        // there is a known failed submission, even if its exit races the worker.
+        let preparing = run.status == RunStatus::Preparing;
+        run.status = if preparing { RunStatus::Failed } else { RunStatus::Interrupted };
         run.completed_at_ms = Some(at_ms);
-        run.outcome_unknown = true;
+        run.outcome_unknown = !preparing;
+        state.shell.status = run.status.into();
+        if !preparing { interrupted_run = Some(run.id.clone()); }
     }
-    state.shell.status = ThreadStatus::Interrupted;
     state.runtime.state = RuntimeState::Gone;
     state.runtime.epoch = record
         .get("epoch")
@@ -1815,11 +1877,17 @@ fn apply_process_exit(state: &mut ThreadState, record: &Value, at_ms: i64) -> Ve
         },
     );
     touch(state, at_ms);
-    events.push(EventBody::Interrupted {
-        runtime_id: state.runtime.id.clone(),
-        run_id,
-        reason: "Pi closed the RPC connection.".to_owned(),
-    });
+    if let Some(run_id) = interrupted_run {
+        events.push(EventBody::Interrupted {
+            runtime_id: state.runtime.id.clone(),
+            run_id: Some(run_id),
+            reason: "Pi closed the RPC connection.".to_owned(),
+        });
+    } else {
+        events.push(EventBody::BridgeError {
+            message: state.runtime.last_error.clone().unwrap_or_default(),
+        });
+    }
     events.extend(run_upsert(state));
     events.push(thread_upsert(state));
     events.push(runtime_upsert(state));
@@ -1843,9 +1911,10 @@ fn apply_agent_failed(state: &mut ThreadState, record: &Value, at_ms: i64) -> Ve
     let mut events = Vec::new();
     finalize_draft(state, at_ms, &mut events);
     state.live = LiveTurn::default();
-    if let Some(run) = state.shell.run.as_mut().filter(|run| run.is_open()) {
+    if let Some(run) = state.shell.run.as_mut().filter(|run| run.is_open() || run.outcome_unknown) {
         run.status = RunStatus::Failed;
         run.completed_at_ms = Some(at_ms);
+        run.outcome_unknown = false;
     }
     state.shell.status = ThreadStatus::Failed;
     touch(state, at_ms);

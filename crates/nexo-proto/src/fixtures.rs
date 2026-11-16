@@ -846,6 +846,15 @@ pub fn valid() -> Vec<(&'static str, Value)> {
             named(&ServerFrame::Welcome { welcome: welcome() }),
         ),
         (
+            "frame-accepted",
+            named(&ServerFrame::Accepted {
+                accepted: SubmissionAccepted {
+                    request_id: "request-submit-1".into(), command_id: "submit-1".into(),
+                    thread_id: "t-1".into(), run_id: "t-1-r1".into(), message_id: "t-1-m1".into(),
+                },
+            }),
+        ),
+        (
             "frame-response-ok",
             named(&ServerFrame::Response {
                 response: response_ok(),

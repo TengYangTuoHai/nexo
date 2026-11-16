@@ -21,6 +21,7 @@ model_provider=fake
 model_id=fake-model
 model_name="Fake Model"
 level=low
+state_reads=0
 
 answer() {
     # $1: the command, $2: extra fields of the answer object.
@@ -34,6 +35,10 @@ while IFS= read -r line; do
 
     case "$type" in
         get_state)
+            if [ "$state_reads" -eq 0 ] && [ -n "${NEXO_TEST_PI_STARTUP_DELAY_SECONDS:-}" ]; then
+                sleep "$NEXO_TEST_PI_STARTUP_DELAY_SECONDS"
+            fi
+            state_reads=$((state_reads + 1))
             answer get_state ',"data":{"sessionId":"session-fake","sessionFile":"'"$state"'/session-fake.jsonl","sessionName":"","model":{"id":"'"$model_id"'","provider":"'"$model_provider"'","name":"'"$model_name"'"},"thinkingLevel":"'"$level"'"}'
             ;;
         get_available_models)

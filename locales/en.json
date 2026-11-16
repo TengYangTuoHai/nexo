@@ -217,6 +217,9 @@
   },
   "composer": {
     "askAnything": "Ask anything. @ files, $ skills, / commands",
+    "submitting": "Submitting…",
+    "preparing": "Preparing…",
+    "starting": "Starting agent…",
     "attachImages": "Attach images",
     "tooManyImages": "You can attach up to %{count} images.",
     "tooLong": {

@@ -843,6 +843,14 @@ export type Response = {
   error: Error | null,
 };
 
+export type SubmissionAccepted = {
+  requestId: string,
+  commandId: string,
+  threadId: string,
+  runId: string,
+  messageId: string,
+};
+
 export type ClientFrame = {
   "kind": "hello",
   hello: Hello,
@@ -877,6 +885,10 @@ export type ServerFrame = {
   response: Response,
 }
   | {
+  "kind": "accepted",
+  accepted: SubmissionAccepted,
+}
+  | {
   "kind": "snapshot",
   snapshot: Snapshot,
 }
@@ -902,11 +914,12 @@ export type ServerFrame = {
 };
 
 export const PROTOCOL_VERSION = 2 as const;
-export const ACTION_METHODS: readonly Method[] = ["pi.send", "pi.steer", "pi.followUp", "pi.queueSteer", "pi.clearQueue", "pi.answerDialog", "pi.abort", "pi.newSession", "pi.switchSession", "pi.setSessionName", "pi.setModel", "pi.setThinkingLevel", "pi.setAgentPreset", "pi.killJob", "pi.forkSession", "pi.setHarnessCredential", "pi.clearHarnessCredential", "pi.refreshState", "threads.create", "threads.rename", "threads.settle", "threads.unsettle", "threads.replaceQueue", "threads.archive", "threads.unarchive", "threads.delete", "threads.pin", "threads.setWorkMode", "projects.register", "workspace.createWorktree", "workspace.removeWorktree", "workspace.attachWorktree", "environment.setPiProgram"];
+export const ACTION_METHODS: readonly Method[] = ["threads.submit", "pi.send", "pi.steer", "pi.followUp", "pi.queueSteer", "pi.clearQueue", "pi.answerDialog", "pi.abort", "pi.newSession", "pi.switchSession", "pi.setSessionName", "pi.setModel", "pi.setThinkingLevel", "pi.setAgentPreset", "pi.killJob", "pi.forkSession", "pi.setHarnessCredential", "pi.clearHarnessCredential", "pi.refreshState", "threads.create", "threads.rename", "threads.settle", "threads.unsettle", "threads.replaceQueue", "threads.archive", "threads.unarchive", "threads.delete", "threads.pin", "threads.setWorkMode", "projects.register", "workspace.createWorktree", "workspace.removeWorktree", "workspace.attachWorktree", "environment.setPiProgram"];
 
 /** Every method this protocol accepts. */
 export type Method =
   | "commands.get"
+  | "threads.submit"
   | "pi.send"
   | "pi.steer"
   | "pi.followUp"

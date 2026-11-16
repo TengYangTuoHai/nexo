@@ -76,7 +76,8 @@ class FakeSocket {
   }
 }
 
-const welcome = PROTOCOL_FIXTURES["welcome"] as Record<string, unknown>;
+const baseWelcome = PROTOCOL_FIXTURES["welcome"] as Record<string, unknown>;
+const welcome = { ...baseWelcome, capabilities: [...(baseWelcome.capabilities as string[]), "submissionProgress"] };
 const shellSnapshot = (PROTOCOL_FIXTURES["frame-snapshot-shell"] as { snapshot: Snapshot }).snapshot;
 const threadSnapshot = (PROTOCOL_FIXTURES["frame-snapshot-thread"] as { snapshot: Snapshot }).snapshot;
 
@@ -271,6 +272,97 @@ describe("the connection layer over an injected transport", () => {
     await client.stop();
   });
 });
+
+describe("durable submission admission", () => {
+  test("accepted matches both attempt identities once and never resolves the request", async () => {
+    const { client, socket } = await connected();
+    const admissions: string[] = [];
+    let resolved = false;
+    const result = client.request("threads.submit", { text: "hello" }, {
+      onAccepted: accepted => { admissions.push(accepted.threadId); },
+    }).then(answer => { resolved = true; return answer; });
+    await flush();
+    const action = lastRequest(socket, "threads.submit");
+    const accepted = { requestId: action.requestId, commandId: action.commandId, threadId: "t-new", runId: "run", messageId: "message" };
+    socket.give({ kind: "accepted", accepted: { ...accepted, commandId: "another-command" } });
+    socket.give({ kind: "accepted", accepted: { ...accepted, requestId: "old-attempt" } });
+    await flush();
+    expect(admissions).toEqual([]);
+    socket.give({ kind: "accepted", accepted });
+    socket.give({ kind: "accepted", accepted });
+    await flush();
+    expect(admissions).toEqual(["t-new"]);
+    expect(resolved).toBe(false);
+    socket.give({ kind: "response", response: { requestId: action.requestId, commandId: action.commandId, ok: true,
+      data: { threadId: "t-new", runId: "run", messageId: "message", disposition: "queued" }, error: null } });
+    expect((await result).data).toEqual({ threadId: "t-new", runId: "run", messageId: "message", disposition: "queued" });
+    socket.give({ kind: "accepted", accepted });
+    await flush();
+    expect(admissions).toEqual(["t-new"]);
+    await client.stop();
+  });
+
+  test("an admission observer cannot break the connection or final response", async () => {
+    const { client, socket } = await connected();
+    const result = client.request("threads.submit", { text: "hello" }, { onAccepted: () => { throw new Error("view disposed"); } });
+    await flush();
+    const action = lastRequest(socket, "threads.submit");
+    socket.give({ kind: "accepted", accepted: { requestId: action.requestId, commandId: action.commandId, threadId: "t", runId: "run", messageId: "m" } });
+    await flush();
+    expect(client.connectionState).toBe("live");
+    socket.give({ kind: "response", response: { requestId: action.requestId, commandId: action.commandId, ok: true, data: "done", error: null } });
+    expect((await result).data).toBe("done");
+    await client.stop();
+  });
+
+  test("an older daemon is rejected locally before an unknown method can close its socket", async () => {
+    const { client, socket } = makeClient();
+    const starting = client.start(); await flush();
+    socket.give({ kind: "welcome", welcome: { ...baseWelcome, capabilities: [] } });
+    await starting;
+    const error = await client.request("threads.submit", { text: "hello" }).catch(error => error);
+    expect(error instanceof Error).toBe(true);
+    expect(error.message).toContain("needs an update");
+    expect(socket.sent.filter(frame => frame.kind === "request").length).toBe(0);
+    expect(client.connectionState).toBe("live");
+    await client.stop();
+  });
+
+  for (const admitBeforeDisconnect of [true, false]) {
+    test(`a ${admitBeforeDisconnect ? "received" : "lost"} accepted frame preserves receipt recovery without resubmitting`, async () => {
+      const { client, sockets } = await reconnecting();
+      let admissions = 0;
+      let resolved = false;
+      const result = client.request("threads.submit", { text: "once" }, { onAccepted: () => { admissions++; } })
+        .then(answer => { resolved = true; return answer; });
+      await flush();
+      const action = lastRequest(sockets[0], "threads.submit");
+      const accepted = { requestId: action.requestId, commandId: action.commandId, threadId: "t-created", runId: "run", messageId: "m" };
+      if (admitBeforeDisconnect) sockets[0].give({ kind: "accepted", accepted });
+      await flush();
+      expect(resolved).toBe(false);
+      sockets[0].fail("final response lost"); await flush(); await flush();
+      const query = lastRequest(sockets[1], "commands.get");
+      if (admitBeforeDisconnect) sockets[1].give({ kind: "accepted", accepted });
+      const data = { threadId: "t-created", runId: "run", messageId: "m", disposition: "queued" };
+      sockets[1].give({ kind: "response", response: {
+        requestId: query.requestId, commandId: query.commandId, ok: true, error: null,
+        data: { commandId: action.commandId, threadId: "t-created", method: "threads.submit", state: "completed", createdAtMs: 1, updatedAtMs: 2,
+          response: { requestId: action.requestId, commandId: action.commandId, ok: true, data, error: null } },
+      } });
+      expect((await result).data).toEqual(data);
+      expect(admissions).toBe(admitBeforeDisconnect ? 1 : 0);
+      expect(sockets[1].sent.filter(frame => frame.kind === "request" && frame.request.method === "threads.submit").length).toBe(0);
+      await client.stop();
+    });
+  }
+});
+
+function lastRequest(socket: FakeSocket, method: string) {
+  const frame = socket.sent.filter(frame => frame.kind === "request" && frame.request.method === method).at(-1);
+  if (frame?.kind !== "request") throw new Error(`no ${method} request`);
+  return frame.request;
+}
 
 function lastSubscription(socket: FakeSocket): string {
   const frame = socket.sent.filter(frame => frame.kind === "subscribe").at(-1);

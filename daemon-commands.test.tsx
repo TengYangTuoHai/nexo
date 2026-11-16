@@ -12,7 +12,7 @@
  * make, not this file's to assume.
  */
 import { describe, expect, test } from "nsh/test";
-import { DaemonCommands, DaemonFailure } from "./src/daemonCommands";
+import { DaemonCommands, DaemonFailure, submissionFailureDetails } from "./src/daemonCommands";
 import { DaemonClient, DaemonTimeout } from "./src/daemonClient";
 import type { RequestOptions } from "./src/daemonClient";
 import type { ErrorCode, JsonValue, Method, Response, Retry } from "./src/protocol";
@@ -480,6 +480,59 @@ describe("the timeout decision is the client's, not this file's", () => {
     await client.stop();
   });
 })
+
+describe("one submission for every agent", () => {
+  for (const agent of ["pi", "dsh"] as const) {
+    test(`${agent} draft submits input and initial options in one long-lived command`, async () => {
+      const transport = new FakeTransport();
+      transport.replies({ threadId: "t", runId: "run", messageId: "m", disposition: "queued" });
+      const commands = new DaemonCommands(transport);
+      const onAccepted = () => undefined;
+      const input = {
+        title: "new task", projectId: "p", agent, workspace: "/repo", text: "hello",
+        images: [{ data: "AA==", mimeType: "image/png" }],
+        initialSession: { model: { provider: "provider", id: "model", name: "Friendly model" }, thinkingLevel: "high" },
+        worktree: { workspace: "/repo", branch: "task", baseRef: "HEAD", startFromOrigin: false },
+      };
+      expect(await commands.submit(input, onAccepted)).toEqual({ threadId: "t", runId: "run", messageId: "m", disposition: "queued" });
+      expect(transport.only().method).toBe("threads.submit");
+      expect(transport.only().payload).toEqual(input);
+      expect(transport.only().options.onAccepted).toBe(onAccepted);
+      expect((transport.only().options.timeoutMs ?? 0) >= 300_000).toBe(true);
+    });
+  }
+
+  test("an existing thread's next turn carries no implicit initial session changes", async () => {
+    const transport = new FakeTransport();
+    transport.replies({ threadId: "t", runId: "run", messageId: "m", disposition: null });
+    await new DaemonCommands(transport).submit({ threadId: "t", text: "next" });
+    expect(transport.only().payload).toEqual({ threadId: "t", text: "next" });
+  });
+
+  test("a final answer without durable identities is refused", async () => {
+    const transport = new FakeTransport();
+    transport.replies({ threadId: "t", disposition: "queued" });
+    const failure = await failureOf(() => new DaemonCommands(transport).submit({ text: "hello" }));
+    expect(failure.code).toBe("BAD_ANSWER");
+  });
+
+  test("dispatch knowledge takes priority over a generic timeout code", () => {
+    const details = { threadId: "t", runId: "run", messageId: "m", promptDispatched: false, outcomeUnknown: false };
+    const known = DaemonFailure.refused("threads.submit", {
+      requestId: "r", commandId: "c", ok: false, data: null,
+      error: { code: "TIMEOUT", message: "startup timed out", retry: "newCommand", details },
+    });
+    expect(known.outcomeUnknown).toBe(false);
+    expect(submissionFailureDetails(known)).toEqual(details);
+    const unknown = new DaemonFailure("threads.submit", "RUNTIME_GONE", "lost", "never", { ...details, outcomeUnknown: true });
+    expect(submissionFailureDetails(unknown)?.outcomeUnknown).toBe(true);
+    const missingDispatchKnowledge = new DaemonFailure("threads.submit", "INTERNAL", "bad metadata", "never", {
+      threadId: "t", runId: "run", messageId: "m", promptDispatched: "false",
+    });
+    expect(submissionFailureDetails(missingDispatchKnowledge)?.promptDispatched).toBeNull();
+    expect(submissionFailureDetails(DaemonFailure.unknown("threads.submit", "lost", "command"))).toBeNull();
+  });
+});
 
 const STORE = {
   storeId: "s-1",

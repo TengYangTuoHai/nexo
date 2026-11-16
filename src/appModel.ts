@@ -11,11 +11,12 @@ import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
 import { localDaemon } from "./platform";
-import { DaemonCommands, DaemonFailure } from "./daemonCommands";
-import type { HarnessCredential } from "./daemonCommands";
+import { DaemonCommands, DaemonFailure, submissionFailureDetails } from "./daemonCommands";
+import type { HarnessCredential, SubmitInput } from "./daemonCommands";
+import { SubmissionDraft } from "./composerSubmission";
 import { ThreadSubscription } from "./threadSubscription";
 import { DEFAULT_PROJECT_ID } from "./protocol";
-import type { AgentKind, Project, PromptImage } from "./protocol";
+import type { AgentKind, Project, PromptImage, SubmissionAccepted } from "./protocol";
 
 import { startupProblem } from "./startupProblem";
 import type { StartupProblem } from "./startupProblem";
@@ -120,6 +121,8 @@ import {
 } from "./settingsDialog";
 import {
   clearThinkingLevels,
+  catalogModels,
+  catalogModelName,
   declaredLevels,
   noteAvailableModels,
   noteCachedModels,
@@ -334,6 +337,54 @@ export const draft = signal("");
  * both, and an image that cannot go says why in `draftImageError` instead of
  * disappearing. */
 export const draftImages = signal<ComposerImage[]>([]);
+/** Input/navigation revisions protect a submission's snapshot from later editing. */
+let composerView = 0;
+let composerRevision = 0;
+/** The current input still explicitly asks for initial options after a known
+ * undispatched failure. The next attempt reads the current selection afresh. */
+let composerNeedsInitialSelection = false;
+type SubmissionIdentity = Pick<SubmissionAccepted, "threadId" | "runId" | "messageId">;
+type ComposerAttempt = {
+  input: SubmissionDraft<ComposerImage>;
+  environment: EnvironmentId;
+  originThread: string | null;
+  daemon: DaemonCommands;
+  payload: SubmitInput;
+  accepted: SubmissionIdentity | null;
+  token: object;
+  project: Promise<string | null>;
+};
+const submissionTransport = signal<{ token: object; view: number; accepted: SubmissionIdentity | null } | null>(null);
+
+export function changeComposerDraft(value: string): void {
+  ++composerRevision;
+  draft.set(value);
+}
+
+function leaveSubmissionComposer(): void {
+  ++composerView;
+  composerNeedsInitialSelection = false;
+  submissionTransport.set(null);
+}
+
+/** Only the transport gap is local. Once the daemon's run arrives it decides
+ * whether the composer is preparing, running or ready for another turn. */
+export const submissionTransportPending = computed(() => {
+  const guard = submissionTransport();
+  if (guard === null || guard.view !== composerView) return false;
+  return guard.accepted === null
+    || projectedShell(guard.accepted.threadId)?.latestRunId !== guard.accepted.runId;
+});
+export const submissionPreparation = computed(() => {
+  const status = currentShell()?.activityRunStatus;
+  return status === "preparing" || status === "starting" ? status : null;
+});
+export const submissionLocked = computed(() => submissionTransportPending() || submissionPreparation() !== null);
+export function threadSubmissionPreparing(id: string): boolean {
+  const status = projectedShell(id)?.activityRunStatus;
+  return status === "preparing" || status === "starting"
+    || (activeThreadId() === id && submissionTransportPending());
+}
 /** The last image a paste refused, and why. Cleared by the next paste or removal. */
 export const draftImageError = signal<string | null>(null);
 /** Names one draft image. The ids only have to tell one from another while the
@@ -644,11 +695,14 @@ export async function currentProject(daemon: DaemonCommands, environmentId: Envi
    * chose. It is the draft's starting point, not an implicit project. */
   if (session?.implicitProject !== true || session.workingDirectory === "") return null;
   const directory = session.workingDirectory;
+  const view = composerView;
   const pending = daemon.registerProject({ path: directory }).then(project => {
     if (registrations.get(environmentId) === pending) {
       const scoped = scopeProject(project, environmentId);
-      projectId.set(scoped.id);
-      projectLabel.set(project.label);
+      if (composerView === view) {
+        projectId.set(scoped.id);
+        projectLabel.set(project.label);
+      }
       projects.set({ ...projects(), [scoped.id]: scoped });
     }
     return project.id;
@@ -726,7 +780,7 @@ export function newThreadFromSidebar(useCurrent = false): void {
  * leaves an empty "New thread" behind in the sidebar, a session file in Pi's store
  * and a harness session on its host. So the choice only says where the prompt would
  * run — the project's environment and checkout — and the first prompt is what
- * creates the thread (`createAndSend`). The agent and model the last pick left are
+ * creates the thread (`threads.submit`). The agent and model the last pick left are
  * shown by the composer, and the model picker changes them until then. */
 export function startNewThread(targetProjectId?: string): void {
   if (projectActionBusy()) return;
@@ -736,6 +790,7 @@ export function startNewThread(targetProjectId?: string): void {
     return;
   }
   if (commandsForEnvironment(target.environmentId) === null) return;
+  leaveSubmissionComposer();
   cancelTitleMenu();
   renaming.set(null);
   connectionError.set("");
@@ -1146,6 +1201,7 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
   // the caller that created it passes the environment its response came from.
   const leaving = activeThreadId();
   const environment = projectedShell(id)?.environmentId ?? environmentId ?? null;
+  if (leaving !== id || environment !== activeEnvironmentId()) leaveSubmissionComposer();
   if (environment !== null) draftEnvironment.set(environment);
   const daemon = environment === null ? null : commandsForEnvironment(environment);
   setActiveThread(id);
@@ -1198,6 +1254,7 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
  * would run in. The answers arrive as promises, so opening the popover never waits
  * on a subprocess on the thread that draws it. */
 export function openModelPicker() {
+  if (submissionLocked()) return;
   if (modelMenuOpen()) {
     closeModelPicker();
     return;
@@ -1370,6 +1427,7 @@ export function showsWorkMode(): boolean {
 
 /** Writes the mode where both the row and the running agent follow it. */
 export function pickWorkMode(mode: PermissionMode): void {
+  if (submissionLocked()) return;
   const id = activeThreadId();
   const daemon = commandsForThread(id);
   if (id === null || daemon === null) return;
@@ -1385,6 +1443,7 @@ export function pickWorkMode(mode: PermissionMode): void {
  * the mode is the default — the selector opens against the model control, which
  * is what the chip would sit beside. */
 export function openPermissionSelector(): void {
+  if (submissionLocked()) return;
   if (permissionsMenu() !== null) {
     closePermissionsMenu();
     return;
@@ -1401,6 +1460,7 @@ export function openPermissionSelector(): void {
 /** Points this thread's session at one of Pi's models. The daemon re-reads the
  * session afterwards, so the row follows Pi's answer rather than a guess here. */
 export function pickModel(model: CatalogModel) {
+  if (submissionLocked()) return;
   const id = activeThreadId();
   if (id === null) {
     /* No thread yet: this pick is what the first prompt creates it with, so it is
@@ -1442,6 +1502,7 @@ export function pickModel(model: CatalogModel) {
 /** Sets the session's thinking level. Pi answers with success alone, so the level
  * the row mirrors comes back from the daemon's re-read of the session. */
 export function pickThinkingLevel(level: string) {
+  if (submissionLocked()) return;
   const id = activeThreadId();
   if (id === null) {
     /* A draft has no session to tell: the level it picks is the one its first
@@ -1475,9 +1536,16 @@ function dropLevelThisRouteLacks(model: CatalogModel): void {
   if (!levels.includes(level)) forgetThinkingLevel();
 }
 
-/** The thinking level the composer's control names: the thread's own, or, for a
- * draft, the level its first prompt will run. A thread whose row has not arrived
- * yet shows none rather than the last draft's. */
+/** Friendly metadata enriches the route's label without mutating the live session. */
+export function composerModelName(): string {
+  const shell = currentShell();
+  const model = shell?.model ?? (activeThreadId() === null ? preferredModel() : null);
+  if (model === null) return t("model.choose");
+  const agent = shell?.agent ?? preferredAgent();
+  return catalogModelName(agent, model) ?? t("model.choose");
+}
+
+/** The thread's own thinking level, or the remembered choice for a draft. */
 export function composerThinkingLevel(): string | null {
   const shell = currentShell();
   if (shell !== null) return shell.thinkingLevel;
@@ -1608,7 +1676,7 @@ export function openSidebarThreadMenu(id: string, at: { x: number; y: number }):
   cancelTitleMenu();
   const items = sidebarThreadMenu({
     shell, project: projects()[shell.project], scope: expandedProjectScope(),
-    canMutate: environmentReady(shell.environmentId) && !pendingThreadActions().includes(id),
+    canMutate: environmentReady(shell.environmentId) && !pendingThreadActions().includes(id) && !threadSubmissionPreparing(id),
     working: isThreadWorking(shell, now()),
     onAction: (action) => runSidebarThreadAction(id, action),
   });
@@ -1654,7 +1722,7 @@ export function runSidebarThreadAction(id: string, action: SidebarThreadAction):
 /** Asks before deleting. The row is read again when the answer comes, because a
  * native menu can outlive the thread it was opened on. */
 export function askDeleteThread(id: string): void {
-  if (commandsForThread(id) === null || pendingThreadActions().includes(id)) return;
+  if (commandsForThread(id) === null || pendingThreadActions().includes(id) || threadSubmissionPreparing(id)) return;
   if (projectedShell(id) === null) return;
   deletingThread.set(id);
 }
@@ -1687,7 +1755,7 @@ export function renamingTitle(): string | null {
 }
 
 export function startRename(id = activeThreadId(), surface: "header" | "sidebar" = "header") {
-  if (id === null || commandsForThread(id) === null || pendingThreadActions().includes(id)) return;
+  if (id === null || commandsForThread(id) === null || pendingThreadActions().includes(id) || threadSubmissionPreparing(id)) return;
   const shell = projectedShell(id);
   if (shell === null) return;
   renaming.set({ id: shell.id, title: shell.title, surface });
@@ -1706,7 +1774,7 @@ export function commitRename(expectedId = renaming()?.id) {
 /** A row has at most one local write in flight, including inline title edits. */
 export function runThreadCommand(id: string, method: string, action: (daemon: DaemonCommands) => Promise<unknown>): void {
   const daemon = commandsForThread(id);
-  if (daemon === null || pendingThreadActions().includes(id)) return;
+  if (daemon === null || pendingThreadActions().includes(id) || threadSubmissionPreparing(id)) return;
   pendingThreadActions.set([...pendingThreadActions(), id]);
   void action(daemon).catch((error: unknown) => {
     if (commandsForThread(id) === daemon) reportFailure(method, error);
@@ -1792,7 +1860,7 @@ export function usePreviousWorktree() {
   const id = activeThreadId();
   const shell = currentShell();
   const daemon = commandsForThread(id);
-  if (id === null || shell === null || daemon === null) return;
+  if (id === null || shell === null || daemon === null || threadSubmissionPreparing(id)) return;
   const seed = resolvePreviousWorktreeSeed(allShells(), shell.worktreePath);
   if (seed === null) return;
   void daemon
@@ -1810,7 +1878,7 @@ export function removeActiveWorktree() {
   const id = activeThreadId();
   const shell = currentShell();
   const daemon = commandsForThread(id);
-  if (id === null || shell === null || shell.worktreePath === null || daemon === null) return;
+  if (id === null || shell === null || shell.worktreePath === null || daemon === null || threadSubmissionPreparing(id)) return;
   void daemon
     .removeWorktree(id, repoRoot(), shell.worktreePath)
     .then(() => probeWorkspace())
@@ -1844,6 +1912,7 @@ export function reportFailure(method: string, error: unknown): void {
 export function admitDraftImages(files: readonly File[]) {
   if (files.length === 0) return;
   const intake = addPastedImages(draftImages(), files, () => `image-${++nextDraftImageId}`);
+  ++composerRevision;
   draftImages.set(intake.images);
   draftImageError.set(intake.error);
 }
@@ -1861,6 +1930,7 @@ export function pickDraftImages() {
 export function removeDraftImage(id: string) {
   const image = draftImages().find((entry) => entry.id === id);
   if (image === undefined) return;
+  ++composerRevision;
   releaseImages([image]);
   draftImages.set(draftImages().filter((entry) => entry !== image));
   draftImageError.set(null);
@@ -1880,7 +1950,7 @@ export function dropDraftImages(dropped: readonly ComposerImage[]) {
  * idle, steering into the running one, or a queue for after it (⌘/Ctrl held). */
 export function dispatchPrompt(alternateModifier = false, text = draft()) {
   const prompt = text.trim();
-  if (!prompt || connection() !== "ready" || projectActionBusy()) return;
+  if (!prompt || connection() !== "ready" || projectActionBusy() || submissionLocked()) return;
 
   /* Return while a command word is still being typed completes the top row instead
    * of sending: `/permission` alone is not a line anyone means to run bare. The
@@ -1889,7 +1959,7 @@ export function dispatchPrompt(alternateModifier = false, text = draft()) {
   if (query !== null) {
     const rows = filterCommands(query);
     if (rows.length > 0) {
-      draft.set(completedDraft(rows[0].name));
+      changeComposerDraft(completedDraft(rows[0].name));
       historyIndex.set(null);
       return;
     }
@@ -1909,80 +1979,157 @@ export function dispatchPrompt(alternateModifier = false, text = draft()) {
  * The read is the only part that waits: the bytes go out base64, beside the text,
  * in the one command that carries both, so a prompt is never sent in halves. */
 export async function dispatchPromptWithImages(prompt: string, alternateModifier: boolean) {
-  /* The mode is decided at the keystroke, not after the read: a run that ends
-   * while four megabytes are being read must not turn a steer into a new turn. */
+  if (submissionLocked()) return;
+  // Resolve the route and options before reading files or awaiting registration.
   const mode = resolveDispatchMode({ running: runInFlight(), alternateModifier });
-  const id = activeThreadId();
-  const images = draftImages();
-  const attached = await promptImages(images).catch((error: unknown) => {
-    connectionError.set(
-      t("errors.pastedImages", { error: error instanceof Error ? error.message : String(error) }),
-    );
-    return null;
-  });
-  if (attached === null) return;
-  /* The bytes are in hand, so the draft lets go of them: the previews have nothing
-   * left to show, and a prompt sent twice is not one prompt. */
-  dropDraftImages(images);
-
-  if (mode === "send" || id === null) {
-    /* Steering needs a turn to steer into. With no thread on screen there is no
-     * run, so this is a new one. */
-    sendMessage(prompt, attached);
-    return;
-  }
-  const daemon = commandsForThread(id);
-  if (daemon === null) return;
-  const method = mode === "steer" ? "pi.steer" : "pi.followUp";
-  const call = mode === "steer" ? daemon.steer(id, prompt, attached) : daemon.followUp(id, prompt, attached);
-  void call
-    .then(() => {
-      draft.set("");
-      historyIndex.set(null);
-    })
-    .catch((error: unknown) => reportFailure(method, error));
+  const attempt = beginComposerSubmission(prompt, draftImages());
+  if (attempt === null) return;
+  try {
+    const attached = await promptImages(attempt.input.snapshot.images);
+    if (mode === "send" || attempt.originThread === null) {
+      await submitComposerAttempt(attempt, attached);
+    } else {
+      const id = attempt.originThread;
+      const method = mode === "steer" ? "pi.steer" : "pi.followUp";
+      try {
+        if (mode === "steer") await attempt.daemon.steer(id, prompt, attached);
+        else await attempt.daemon.followUp(id, prompt, attached);
+        clearAcceptedInput(attempt);
+      } catch (error: unknown) { reportFailure(method, error); }
+    }
+  } catch (error: unknown) {
+    if (attempt.input.owns(composerView)) {
+      connectionError.set(t("errors.pastedImages", { error: error instanceof Error ? error.message : String(error) }));
+    }
+  } finally { finishComposerAttempt(attempt); }
 }
 
-/** Puts a prompt into a thread, making the thread when there is none.
- *
- * The daemon owns the checkout's setup: `workspace.createWorktree` returns once the
- * worktree's process is up, and the prompt is sent after it through the same path
- * as every other prompt, so a session with no turn behind it is first put on the
- * model and level the user remembers. */
-export function sendMessage(prompt: string, images: readonly PromptImage[] = [], existingId?: string) {
-  /* Every prompt belongs to a thread; sending into a settled one brings it back. */
-  let id = existingId ?? activeThreadId();
-  if (id === null || projectedShell(id) === null) {
-    void createAndSend(prompt, images);
-    return;
-  }
-  const daemon = commandsForThread(id);
-  if (daemon === null) return;
-  const shell = projectedShell(id)!;
-  if (isSettled(shell)) {
-    void daemon.unsettleThread(id).catch((error: unknown) => reportFailure("threads.unsettle", error));
-  }
+function composerInput() {
+  return { view: composerView, revision: composerRevision, text: draft(), images: draftImages() };
+}
 
-  const wantsWorktree = shell.worktreePath === null && draftEnvMode() === "worktree" && isGitRepo();
-  if (wantsWorktree) {
-    const branch = branchNameFromPrompt(prompt, knownBranches());
-    void daemon
-      .createWorktree({
-        threadId: id,
-        workspace: repoRoot(),
-        branch,
-        baseRef: repoBranch() ?? "HEAD",
-        startFromOrigin: startFromOrigin(),
-      })
-      .then(() => {
-        draftEnvMode.set("local");
-        void sendTo(daemon, id, prompt, images);
-      })
-      .catch((error: unknown) => reportFailure("workspace.createWorktree", error));
-    return;
-  }
+/** Only a request attempt is local. Messages, runs and their phase belong to the daemon. */
+function beginComposerSubmission(prompt: string, images: readonly ComposerImage[], existingId?: string): ComposerAttempt | null {
+  if (submissionLocked()) return null;
+  const id = existingId ?? activeThreadId();
+  const shell = id === null ? null : projectedShell(id);
+  if (id !== null && (shell === null || threadSubmissionPreparing(id))) return null;
+  const environment = shell?.environmentId ?? draftEnvironment();
+  const daemon = id === null ? commandsForEnvironment(environment) : commandsForThread(id);
+  if (daemon === null) return null;
+  const snapshot = composerInput();
+  const wantsWorktree = id === null && draftEnvMode() === "worktree" && isGitRepo();
+  const selectedModel = preferredModel();
+  const retryInitialSelection = composerNeedsInitialSelection && id === activeThreadId() && shell?.agent === preferredAgent();
+  const initialSession = id === null || sessionNeedsPreference(id) || retryInitialSelection ? {
+    model: selectedModel === null ? null : { provider: selectedModel.provider, id: selectedModel.id, name: selectedModel.name },
+    thinkingLevel: preferredThinkingLevel(),
+  } : undefined;
+  const input = new SubmissionDraft({ ...snapshot, images,
+    revision: snapshot.text.trim() === prompt ? snapshot.revision : -1 }, initialSession !== undefined);
+  const sessionId = draftSessionId();
+  const preset = draftAgentPreset();
+  const payload: SubmitInput = id === null ? {
+    title: shorten(prompt), agent: preferredAgent(), text: prompt,
+    ...(wantsWorktree ? {} : { workspace: projectDirectory() }),
+    ...(sessionId === null ? {} : { sessionId }),
+    ...(preset === null ? {} : { agentPreset: preset }),
+  } : { threadId: id, text: prompt };
+  if (initialSession) payload.initialSession = initialSession;
+  if (wantsWorktree) payload.worktree = {
+    workspace: repoRoot(), branch: branchNameFromPrompt(prompt, knownBranches()),
+    baseRef: repoBranch() ?? "HEAD", startFromOrigin: startFromOrigin(),
+  };
+  const attempt: ComposerAttempt = { input, environment, originThread: id, daemon, payload,
+    accepted: null, token: {}, project: id === null ? currentProject(daemon, environment) : Promise.resolve(null) };
+  // A file read can fail before the registration promise is awaited.
+  void attempt.project.catch(() => undefined);
+  submissionTransport.set({ token: attempt.token, view: composerView, accepted: null });
+  workspaceMenuOpen.set(false);
+  closeModelPicker();
+  closePermissionsMenu();
+  sessionPanel.set(false);
+  return attempt;
+}
 
-  void sendTo(daemon, id, prompt, images);
+function clearAcceptedInput(attempt: ComposerAttempt): boolean {
+  const plan = attempt.input.accept(composerInput());
+  if (plan === null) return false;
+  if (plan.clearText) draft.set("");
+  const removed = new Set(plan.removeImages.map((image) => image.id));
+  // The attempt retains the previews until its outcome is known, for failure recovery.
+  draftImages.set(draftImages().filter((image) => !removed.has(image.id)));
+  historyIndex.set(null);
+  draftImageError.set(null);
+  return true;
+}
+
+function acceptedComposerSubmission(attempt: ComposerAttempt, accepted: SubmissionIdentity): void {
+  if (attempt.accepted !== null) return;
+  attempt.accepted = accepted;
+  if (!clearAcceptedInput(attempt)) return;
+  connectionError.set("");
+  if (attempt.originThread === null) {
+    openThread(accepted.threadId, attempt.environment);
+    attempt.input.moveTo(composerView);
+  }
+  submissionTransport.set({ token: attempt.token, view: composerView, accepted });
+}
+
+async function submitComposerAttempt(attempt: ComposerAttempt, images: readonly PromptImage[]): Promise<void> {
+  try {
+    if (attempt.originThread === null) {
+      const projectId = await attempt.project;
+      if (projectId === null) {
+        if (attempt.input.owns(composerView)) {
+          addProjectEnvironment.set(attempt.environment);
+          openSidebarPanel("add");
+        }
+        return;
+      }
+      attempt.payload.projectId = projectId;
+    }
+    const answer = await attempt.daemon.submit({ ...attempt.payload, images },
+      (accepted) => acceptedComposerSubmission(attempt, accepted));
+    // The accepted frame may have been lost. A final/reconciled response is sufficient.
+    acceptedComposerSubmission(attempt, answer);
+    if (attempt.input.owns(composerView)) {
+      composerNeedsInitialSelection = false;
+      if (attempt.payload.worktree) draftEnvMode.set("local");
+      if (answer.disposition === "handled") probeWorkspace();
+      transcriptList?.scrollToEnd({ animated: false });
+    }
+    if (attempt.originThread !== null && projectedShell(answer.threadId)?.title === t("sidebar.newThread")) {
+      void attempt.daemon.renameThread(answer.threadId, shorten(attempt.payload.text))
+        .catch((error: unknown) => reportFailure("threads.rename", error));
+    }
+  } catch (error: unknown) {
+    const details = submissionFailureDetails(error);
+    if (details) acceptedComposerSubmission(attempt, details);
+    if (details && attempt.input.retryRequiresInitialSession(composerView, details)) {
+      composerNeedsInitialSelection = true;
+    } else if (attempt.input.owns(composerView)
+        && (details?.promptDispatched === true || details?.outcomeUnknown || (error instanceof DaemonFailure && error.outcomeUnknown))) {
+      composerNeedsInitialSelection = false;
+    }
+    if (details?.promptDispatched === false && !details.outcomeUnknown && attempt.input.canRestore(composerInput())) {
+      draft.set(attempt.input.snapshot.text);
+      draftImages.set([...attempt.input.snapshot.images]);
+    }
+    if (attempt.input.owns(composerView)) reportFailure("threads.submit", error);
+  }
+}
+
+function finishComposerAttempt(attempt: ComposerAttempt): void {
+  const held = new Set(draftImages().map((image) => image.id));
+  releaseImages(attempt.input.snapshot.images.filter((image) => !held.has(image.id)));
+  if (submissionTransport()?.token === attempt.token && attempt.accepted === null) submissionTransport.set(null);
+}
+
+/** A new turn, for either agent and either an existing thread or a draft. */
+export function sendMessage(prompt: string, images: readonly PromptImage[] = [], existingId?: string): void {
+  const attempt = beginComposerSubmission(prompt, [], existingId);
+  if (attempt !== null) void submitComposerAttempt(attempt, images).finally(() => finishComposerAttempt(attempt));
 }
 
 /** Whether the user dismissed the `/` list for the draft they are typing. It comes
@@ -2150,6 +2297,7 @@ export function agentPresetChoice(): AgentPresetChoice | null {
 /** Keeps the composition a draft would be built with, or asks the session to
  * recompose. The host is the one that decides whether a change still takes. */
 export function pickAgentPreset(preset: string): void {
+  if (submissionLocked()) return;
   const id = activeThreadId();
   if (id === null) {
     draftAgentPreset.set(preset);
@@ -2168,12 +2316,14 @@ export function pickAgentPreset(preset: string): void {
  * list is asked for on the press, so a draft that never opens it never starts a
  * harness host to answer. */
 export function openDraftSessions(): void {
+  if (submissionLocked()) return;
   loadHostSessions(draftEnvironment());
   sessionPanel.set(true);
 }
 
 /** Keeps the conversation the first prompt would continue. */
 export function chooseDraftSession(sessionId: string | null): void {
+  if (submissionLocked()) return;
   draftSessionId.set(sessionId);
   sessionPanel.set(false);
 }
@@ -2186,7 +2336,7 @@ export function chooseDraftSession(sessionId: string | null): void {
 export function forkThread(id: string): void {
   const shell = projectedShell(id);
   const daemon = commandsForThread(id);
-  if (shell === null || daemon === null) return;
+  if (shell === null || daemon === null || threadSubmissionPreparing(id)) return;
   const environment = shell.environmentId;
   pendingThreadActions.set([...pendingThreadActions(), id]);
   void daemon
@@ -2257,116 +2407,6 @@ export function killBackgroundJob(jobId: string): void {
     .catch((error: unknown) => reportFailure("pi.killJob", error));
 }
 
-/** The thread's first prompt, in a thread that does not exist yet — the one place a
- * draft becomes a thread.
- *
- * A draft says where it would run (its project's environment and checkout), which
- * agent it would start and which model, and this is the moment all of that is written
- * down: the row, its first prompt, and nothing until then. A thread aimed at a new
- * checkout is created without a workspace: the checkout is what starts its process,
- * and a runtime opened in the project's checkout first would be stopped and
- * restarted a moment later. */
-export async function createAndSend(prompt: string, images: readonly PromptImage[]): Promise<void> {
-  const environment = draftEnvironment();
-  const daemon = commandsForEnvironment(environment);
-  if (daemon === null) return;
-  const wantsWorktree = draftEnvMode() === "worktree" && isGitRepo();
-  const directory = projectDirectory();
-  try {
-    const projectId = await currentProject(daemon, environment);
-    if (projectId === null) {
-      /* This environment has no project yet: adding one is the next step, and the
-       * add dialog opens on the environment the prompt was aimed at. */
-      addProjectEnvironment.set(environment);
-      openSidebarPanel("add");
-      return;
-    }
-    /* The agent is the draft's, and the model is the last pick: `applyPreferredSession`
-     * puts it on the session before the prompt, which is the one moment it matters. */
-    const agent = preferredAgent();
-    const sessionId = agent === "dsh" ? draftSessionId() : null;
-    const preset = agent === "dsh" ? draftAgentPreset() ?? undefined : undefined;
-    const created = await daemon.createThread({
-      title: t("sidebar.newThread"),
-      projectId,
-      agent,
-      ...(preset === undefined ? {} : { agentPreset: preset }),
-      /* A harness draft continues the conversation the person chose, when they
-       * chose one; Pi starts every draft on a new session. */
-      ...(sessionId === null ? {} : { sessionId }),
-      ...(wantsWorktree ? {} : { workspace: directory }),
-    });
-    const id = created.threadId;
-    /* `openThread` subscribes the new thread on this environment's daemon; a
-     * second subscribe would be refused as an already-open subscription. */
-    openThread(id, environment);
-    if (wantsWorktree) {
-      const branch = branchNameFromPrompt(prompt, knownBranches());
-      await daemon.createWorktree({
-        threadId: id,
-        workspace: repoRoot(),
-        branch,
-        baseRef: repoBranch() ?? "HEAD",
-        startFromOrigin: startFromOrigin(),
-        ...(preset === undefined ? {} : { agentPreset: preset }),
-      });
-      draftEnvMode.set("local");
-    }
-    await sendTo(daemon, id, prompt, images);
-  } catch (error: unknown) {
-    reportFailure("threads.create", error);
-  }
-}
-
-/** Puts the model and thinking level the user picked last on a session that has
- * not run a turn yet: when the thread opens, and again before its first prompt.
- *
- * An agent starts every session on what it is configured with, so without this the
- * choices a thread made would be forgotten by the next one. A thread opens on
- * the preference so the control and the session agree before anything runs; the
- * first prompt covers an empty thread that was already open when the preference was
- * read, and `sessionNeedsPreference` is what keeps that from being a write when the
- * session is already on it. The write is best-effort: a model the agent no longer
- * offers, or a level the chosen model does not have, is dropped and the prompt
- * goes ahead without it rather than failing. The model goes first, because the
- * levels belong to it. */
-export async function applyPreferredSession(
-  daemon: DaemonCommands,
-  threadId: string,
-  agent: AgentKind = projectedShell(threadId)?.agent ?? "pi",
-): Promise<void> {
-  /* The remembered model names the agent it came from: a harness route would be
-   * refused by Pi and a Pi model by the harness, and forgetting the preference on
-   * that refusal would lose the person's choice for the agent that does offer it.
-   * The caller says which agent the thread runs, because at creation time the row
-   * may not have arrived yet. */
-  if (preferredAgent() !== agent) return;
-  let applied = false;
-  const model = preferredModel();
-  if (model !== null) {
-    try {
-      await daemon.setModel(threadId, model.provider, model.id);
-      applied = true;
-    } catch {
-      forgetModel();
-    }
-  }
-  const level = preferredThinkingLevel();
-  if (level !== null) {
-    try {
-      await daemon.setThinkingLevel(threadId, level);
-      applied = true;
-    } catch {
-      forgetThinkingLevel();
-    }
-  }
-  /* The shell names what Pi reports, so the control only shows the level once Pi
-   * has answered with it: the set commands promise success, not the state. */
-  if (applied) {
-    await daemon.refreshState(threadId).catch(() => undefined);
-  }
-}
-
 /** Whether this thread's session still has to be put on the remembered choice.
  *
  * The row mirrors what Pi reports, so the comparison is the whole question: a session
@@ -2376,8 +2416,9 @@ export async function applyPreferredSession(
  * point where the preference decides anything, and one Pi has not answered about has
  * no row to compare with. */
 export function sessionNeedsPreference(threadId: string): boolean {
-  if (projectedMessages(threadId).length > 0 || projectedStreaming(threadId) !== null) return false;
   const shell = projectedShell(threadId);
+  if (shell !== null && (shell.itemCount > 0 || shell.latestRunId !== null)) return false;
+  if (projectedMessages(threadId).length > 0 || projectedStreaming(threadId) !== null) return false;
   /* A thread of another agent has no use for this preference: its model names one
    * agent's route, and that is the only agent that could accept it. */
   if (shell !== null && shell.agent !== preferredAgent()) return false;
@@ -2389,40 +2430,6 @@ export function sessionNeedsPreference(threadId: string): boolean {
   }
   const level = preferredThinkingLevel();
   return level !== null && shell.thinkingLevel !== level;
-}
-
-/** One turn into a thread that exists, and the title its prompt gives it.
- *
- * The order is what the person waits on. The draft empties at once, so the keystroke
- * is visibly taken. The remembered model has to be on the session before the prompt
- * goes out — a first turn runs on whatever Pi has — and nothing else does: the title
- * arrives through the shell subscription like every other row change, and Pi is told
- * the session's name after it has the prompt, which is the one moment its process is
- * known to be up. The transcript row for the prompt is the daemon's — it records what
- * it sent and answers Pi's echo with the intent it went out with — so nothing here
- * writes one. */
-export async function sendTo(
-  daemon: DaemonCommands,
-  threadId: string,
-  prompt: string,
-  images: readonly PromptImage[],
-): Promise<void> {
-  draft.set("");
-  historyIndex.set(null);
-  connectionError.set("");
-  if (sessionNeedsPreference(threadId)) await applyPreferredSession(daemon, threadId);
-  const answer = await daemon.send(threadId, prompt, images);
-  /* `threads.rename` also names Pi's session, so the session and the row are called
-   * the same thing — but a name is not something the turn waits on. */
-  if (projectedShell(threadId)?.title === t("sidebar.newThread")) {
-    void daemon.renameThread(threadId, shorten(prompt)).catch((error: unknown) =>
-      reportFailure("threads.rename", error),
-    );
-  }
-  if (activeThreadId() === threadId && commandsForThread(threadId) === daemon) transcriptList?.scrollToEnd({ animated: false });
-  /* Pi says when it consumed the prompt itself instead of starting a turn — a
-   * slash command, for instance. That is the run's whole life, and the row follows. */
-  if (answer.disposition === "handled") probeWorkspace();
 }
 
 /** ArrowUp/ArrowDown through the prompts already sent. */
@@ -2437,7 +2444,7 @@ export function recallPrompt(direction: "backward" | "forward") {
   });
   if (step === null) return;
   historyIndex.set(step.index);
-  draft.set(step.prompt);
+  changeComposerDraft(step.prompt);
 }
 
 /** Esc on a running thread: stop the turn, and give back what was never read.
@@ -2449,7 +2456,7 @@ export function recallPrompt(direction: "backward" | "forward") {
 export function stopRun() {
   const id = activeThreadId();
   const daemon = commandsForThread(id);
-  if (id === null || daemon === null) return;
+  if (id === null || daemon === null || threadSubmissionPreparing(id)) return;
   // The person asked for this, so the completion it produces is not announced.
   quietThreadNotification(id);
   void daemon
@@ -2480,7 +2487,7 @@ export function rewriteQueue(
 ): boolean {
   const id = activeThreadId();
   const daemon = commandsForThread(id);
-  if (id === null || daemon === null || queueBusy()) return false;
+  if (id === null || daemon === null || queueBusy() || threadSubmissionPreparing(id)) return false;
   queueBusy.set(true);
   void daemon
     .replaceQueue(id, next.steering, next.followUp, projectedQueueRevision(id))
@@ -2509,7 +2516,7 @@ export function beginQueueEdit(row: QueuedPrompt) {
     /* Pi's queue holds text, so the images a draft was holding are not the edited
      * row's: the composer starts this edit with the row alone. */
     dropDraftImages(draftImages());
-    draft.set(removed.text);
+    changeComposerDraft(removed.text);
     historyIndex.set(null);
   })) {
     return;
@@ -2523,7 +2530,7 @@ export function cancelQueueEdit() {
   const text = draft().trim();
   if (!rewriteQueue(requeueAfterEdit(queue(), row, text === "" ? row.text : text))) return;
   editingQueueRow.set(null);
-  draft.set("");
+  changeComposerDraft("");
   dropDraftImages(draftImages());
 }
 
@@ -2534,7 +2541,7 @@ export function cancelQueueEdit() {
  * item's id, and it re-sends the rest with the intent each one keeps, so the row
  * that leaves is marked as promoted rather than as the queue it came from. */
 export function sendQueuedNow(row: QueuedPrompt) {
-  if (queueBusy()) return;
+  if (queueBusy() || submissionLocked()) return;
   const id = activeThreadId();
   const daemon = commandsForThread(id);
   if (id === null || daemon === null) return;
@@ -2589,6 +2596,7 @@ export function answerDialog(answer: { cancelled?: boolean; confirmed?: boolean;
 /** Drops the rows of one environment after its store changed or it went away. The
  * other environments keep their projects and threads: they are different daemons. */
 export function forgetEnvironmentState(environmentId: EnvironmentId): void {
+  if (activeEnvironmentId() === environmentId) leaveSubmissionComposer();
   ++workspaceProbeGeneration;
   const remainingScope = selectedGroups().flatMap((group) => {
     const survivor = group.members.find((member) => member.environmentId !== environmentId);
@@ -2642,7 +2650,7 @@ export function startEnvironments(): void {
        * open shows: the top of the list, the thread most recently worth reading. */
       /* A desktop window opens on a thread; a phone opens on the list, where
          every thread's state is visible before one is chosen. */
-      if (localDaemon && activeThreadId() === null) {
+      if (localDaemon && activeThreadId() === null && submissionTransport() === null) {
         const first = projectedThreadIds()[0];
         if (first !== undefined) openThread(first);
       }

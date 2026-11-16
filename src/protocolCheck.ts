@@ -48,6 +48,7 @@ import type {
   RuntimeState,
   Scope,
   ServerFrame,
+  SubmissionAccepted,
   Synchronized,
   ResyncReason,
   ResyncRequired,
@@ -73,6 +74,7 @@ import type {
  * name it was never told about without importing the generated constant. */
 export const METHODS: readonly Method[] = [
   "commands.get",
+  "threads.submit",
   "pi.send",
   "pi.steer",
   "pi.followUp",
@@ -874,6 +876,18 @@ function checkWelcome(value: unknown, path: string): Welcome {
   };
 }
 
+/** Admission carries identities only; it is not the command's final response. */
+export function checkSubmissionAccepted(value: unknown, path = "value"): SubmissionAccepted {
+  const object = record(value, path);
+  return {
+    requestId: requiredString(object, "requestId", path),
+    commandId: requiredString(object, "commandId", path),
+    threadId: requiredString(object, "threadId", path),
+    runId: requiredString(object, "runId", path),
+    messageId: requiredString(object, "messageId", path),
+  };
+}
+
 /** One frame off the daemon's side of the socket. */
 export function checkServerFrame(value: unknown, path = "frame"): ServerFrame {
   const object = record(value, path);
@@ -886,6 +900,8 @@ export function checkServerFrame(value: unknown, path = "frame"): ServerFrame {
         kind,
         error: checkErrorBody(field(object, "error", path), `${path}.error`),
       };
+    case "accepted":
+      return { kind, accepted: checkSubmissionAccepted(field(object, "accepted", path), `${path}.accepted`) };
     case "response":
       return { kind, response: checkResponse(field(object, "response", path), `${path}.response`) };
     case "snapshot":

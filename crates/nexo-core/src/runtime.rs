@@ -29,7 +29,8 @@ use crate::bridge::{Bridge, BridgeConfig, BridgeError, Record, REQUEST_TIMEOUT};
 use crate::dshweb::DshSession;
 use crate::dshweb::host::HostConfig;
 use crate::env::{AgentLaunch, Environment};
-use nexo_proto::entities::{AgentKind, ThreadId, WorkMode};
+use nexo_proto::entities::{AgentKind, Model, ThreadId, WorkMode};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -119,6 +120,21 @@ impl From<BridgeError> for RuntimeError {
     }
 }
 
+/// Choices applied to a confirmed session before its first prompt is dispatched.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InitialSessionOptions {
+    pub model: Option<Model>,
+    pub thinking_level: Option<String>,
+}
+
+impl InitialSessionOptions {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none() && self.thinking_level.is_none()
+    }
+}
+
 /// What the daemon needs from one agent process.
 ///
 /// The two transports differ in protocol and in what a "request" is, but they
@@ -134,6 +150,36 @@ pub trait Transport: Send + Sync {
     fn stderr_tail(&self) -> String;
     /// Sends one command in this daemon's vocabulary and waits for its answer.
     fn request(&self, record: Value, timeout: Duration) -> Result<Value, BridgeError>;
+    /// Applies initial choices as one ordered operation. A refusal stops the
+    /// sequence before any later choice or the state refresh can be sent.
+    fn configure_initial(
+        &self,
+        options: &InitialSessionOptions,
+        timeout: Duration,
+    ) -> Result<Value, BridgeError> {
+        if options.is_empty() {
+            return Ok(json!({ "success": true }));
+        }
+        if let Some(model) = &options.model {
+            let answer = self.request(
+                json!({ "type": "set_model", "provider": model.provider, "modelId": model.id }),
+                timeout,
+            )?;
+            if answer.get("success").and_then(Value::as_bool) != Some(true) {
+                return Ok(answer);
+            }
+        }
+        if let Some(level) = &options.thinking_level {
+            let answer = self.request(
+                json!({ "type": "set_thinking_level", "level": level }),
+                timeout,
+            )?;
+            if answer.get("success").and_then(Value::as_bool) != Some(true) {
+                return Ok(answer);
+            }
+        }
+        self.request(json!({ "type": "get_state" }), timeout)
+    }
     /// Sends one record and waits for nothing.
     fn write(&self, record: Value) -> Result<(), BridgeError>;
     /// The work modes this agent offers right now. Empty means the agent defines
@@ -304,6 +350,29 @@ impl RuntimeHandle {
             .map_err(|_| RuntimeError::Gone("the dispatch lock was poisoned".to_owned()))?;
         let answer = self.inner.transport.request(record, timeout)?;
         Ok(answer)
+    }
+
+    /// Applies the first prompt's choices under the same dispatch lock as other
+    /// commands, without sending that prompt. The caller can therefore distinguish
+    /// preparation failure from a prompt whose dispatch outcome is unknown.
+    pub fn configure_initial(
+        &self,
+        options: &InitialSessionOptions,
+        timeout: Duration,
+    ) -> Result<(), RuntimeError> {
+        if options.is_empty() {
+            return Ok(());
+        }
+        let _guard = self
+            .inner
+            .dispatch
+            .lock()
+            .map_err(|_| RuntimeError::Gone("the dispatch lock was poisoned".to_owned()))?;
+        let answer = self.inner.transport.configure_initial(options, timeout)?;
+        if answer.get("success").and_then(Value::as_bool) != Some(true) {
+            return Err(RuntimeError::Pi(pi_error_text(&answer)));
+        }
+        Ok(())
     }
 
     /// Sends one record and waits, with the standard timeout.

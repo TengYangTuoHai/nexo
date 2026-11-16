@@ -1,0 +1,11 @@
+#!/bin/sh
+# Local DSH protocol fixture for isolated UI tests; it never calls a provider.
+set -eu
+fixture_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+if [ "${NEXO_TEST_DSH_FAIL_SELECTION_ONCE:-0}" = 1 ]; then
+  set -- --fail-selection-once "$@"
+fi
+exec python3 "$fixture_root/crates/nexo-core/tests/fixtures/dshweb-host.py" \
+  --requests "${NEXO_STATE_DIR:?isolated test state is required}/dsh-fixture-requests.jsonl" \
+  --session-delay-ms "${NEXO_TEST_DSH_SESSION_DELAY_MS:-0}" \
+  --selection-delay-ms "${NEXO_TEST_DSH_SELECTION_DELAY_MS:-0}" "$@"

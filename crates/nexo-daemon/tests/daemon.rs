@@ -356,6 +356,71 @@ fn a_gap_wider_than_the_resume_limit_is_told_to_start_again() {
 }
 
 #[test]
+fn admission_and_initial_state_arrive_before_prompt_ack_and_survive_disconnect() {
+    let harness = Harness::new("submit-progress");
+    let gate = harness.workspace.join(".hold_prompt");
+    std::fs::write(&gate, "").unwrap();
+    let payload = json!({"title":"Submitted task", "workspace":harness.workspace, "text":"hello"});
+    let mut sender = harness.client();
+    let started = Instant::now();
+    sender.request("submit-progress", Method::ThreadsSubmit, payload.clone());
+    let accepted = match sender.read().expect("admission") {
+        ServerFrame::Accepted { accepted } => accepted,
+        other => panic!("expected admission before prompt completion: {other:?}"),
+    };
+    let admitted_in = started.elapsed();
+    let receipt = harness.store().receipt("submit-progress").unwrap().unwrap();
+    assert_eq!(receipt.state, nexo_proto::receipt::ReceiptState::Dispatching);
+    assert_eq!(receipt.thread_id.as_deref(), Some(accepted.thread_id.as_str()));
+    assert!(receipt.response.is_none());
+
+    // A follower can hydrate and receive startup state while the first prompt's
+    // RPC is deliberately blocked. Starting the fold only after the final
+    // response would leave this reader waiting forever.
+    let mut follower = harness.client();
+    follower.subscribe("submitted", Scope::Thread { thread_id: accepted.thread_id.clone() }, None);
+    let mut saw_model = false;
+    let mut saw_user = false;
+    while !saw_model || !saw_user {
+        match follower.read().expect("startup state before final response") {
+            ServerFrame::Snapshot { snapshot } => {
+                saw_model |= snapshot.threads.items.iter().any(|thread| thread.model.is_some());
+                saw_user |= snapshot.transcript.as_ref().is_some_and(|page| page.messages.iter()
+                    .any(|message| message.id == accepted.message_id));
+            }
+            ServerFrame::Update { update } => {
+                for event in update.events {
+                    match event.body {
+                        EventBody::ThreadUpsert { thread } => saw_model |= thread.model.is_some(),
+                        EventBody::MessageUpsert { message } => saw_user |= message.id == accepted.message_id,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(harness.store().receipt("submit-progress").unwrap().unwrap().state,
+        nexo_proto::receipt::ReceiptState::Dispatching);
+    drop(sender);
+    std::fs::remove_file(&gate).unwrap();
+    wait_until(|| harness.store().receipt("submit-progress").unwrap().unwrap().state
+        == nexo_proto::receipt::ReceiptState::Completed);
+    let completed_in = started.elapsed();
+    let mut reconnected = harness.client();
+    let replayed = request(&mut reconnected, "submit-progress", Method::ThreadsSubmit, payload);
+    assert!(replayed.ok, "{replayed:?}");
+    assert_eq!(replayed.data.unwrap()["threadId"], accepted.thread_id);
+    let prompts = nexo_core::testkit::asked_in(&harness.workspace).iter()
+        .filter(|command| command.as_str() == "prompt").count();
+    assert_eq!(prompts, 1, "reconnect must not send an admitted prompt twice");
+    println!("submission accepted in {admitted_in:?}; final acknowledgement in {completed_in:?}");
+    drop(follower);
+    drop(reconnected);
+    harness.shutdown();
+}
+
+#[test]
 fn a_prompt_reaches_pi_and_the_transcript_comes_back_as_events() {
     let harness = Harness::new("live");
     let mut client = harness.client();

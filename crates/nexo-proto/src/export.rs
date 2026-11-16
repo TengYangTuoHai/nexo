@@ -242,6 +242,7 @@ pub fn typescript_types() -> String {
         decl::<envelope::Welcome>(),
         decl::<envelope::Request>(),
         decl::<envelope::Response>(),
+        decl::<envelope::SubmissionAccepted>(),
         decl::<envelope::ClientFrame>(),
         decl::<envelope::ServerFrame>(),
     ];

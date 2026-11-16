@@ -51,6 +51,7 @@ const decoders: Record<string, (value: unknown) => unknown> = {
   "frame-request": checkClientFrame,
   "frame-welcome": checkServerFrame,
   "frame-response-ok": checkServerFrame,
+  "frame-accepted": checkServerFrame,
   "frame-response-error": checkServerFrame,
   "frame-version-unsupported": checkServerFrame,
   "frame-snapshot-thread": checkServerFrame,
@@ -133,8 +134,19 @@ describe("the shared fixture batch", () => {
 
   test("the method table is the one the Rust side generated", () => {
     expect([...METHODS]).toEqual(PROTOCOL_METHOD_NAMES);
-    expect(METHODS.length).toBe(54);
+    expect(METHODS.length).toBe(57);
   });
+});
+
+test("accepted requires every submission identity before reaching an observer", () => {
+  const accepted = { requestId: "request", commandId: "command", threadId: "thread", runId: "run", messageId: "message" };
+  expect(checkServerFrame({ kind: "accepted", accepted })).toEqual({ kind: "accepted", accepted });
+  for (const key of Object.keys(accepted)) {
+    const missing: Record<string, unknown> = { ...accepted };
+    delete missing[key];
+    expect(violation(() => checkServerFrame({ kind: "accepted", accepted: missing }))?.path).toBe(`frame.accepted.${key}`);
+    expect(violation(() => checkServerFrame({ kind: "accepted", accepted: { ...accepted, [key]: 17 } }))?.path).toBe(`frame.accepted.${key}`);
+  }
 });
 
 describe("what the decoded values have to be", () => {

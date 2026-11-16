@@ -162,7 +162,9 @@ pub struct Session {
     pub preset: Option<String>,
     /// The name the host gave the session, once it has one.
     pub title: Option<String>,
-    catalog: Vec<ModelRow>,
+    /// Loaded when a picker asks, rather than before the first prompt. `None`
+    /// differs from a successfully loaded catalog with no routes.
+    catalog: Option<Vec<ModelRow>>,
     /// The permission presets the host offers, from its own catalog.
     pub presets: Vec<WorkModeOption>,
     /// The composition the host recorded for this session (`standard`, `ptc`, …),
@@ -223,10 +225,29 @@ impl Session {
         }
     }
 
+    #[must_use]
+    pub fn has_catalog(&self) -> bool {
+        self.catalog.is_some()
+    }
+
+    /// Adopts picker metadata without changing the session's route or effort. A
+    /// selection can arrive while the catalog is being read, so enrich the model
+    /// that is current now, not the one that was current before that read.
+    pub fn adopt_catalog(&mut self, catalog: &Value) {
+        let rows = catalog_models(catalog);
+        if let Some(current) = &mut self.model
+            && let Some(row) = rows.iter()
+                .find(|row| row.provider == current.provider && row.id == current.id)
+        {
+            current.name.clone_from(&row.name);
+        }
+        self.catalog = Some(rows);
+    }
+
     /// Every route the catalog offers, flattened for the picker.
     #[must_use]
     pub fn models(&self) -> Vec<Value> {
-        model_values(&self.catalog)
+        model_values(self.catalog.as_deref().unwrap_or_default())
     }
 
     /// The efforts the current route declares.
@@ -236,6 +257,8 @@ impl Session {
             .as_ref()
             .map(|current| {
                 self.catalog
+                    .as_deref()
+                    .unwrap_or_default()
                     .iter()
                     .find(|row| row.provider == current.provider && row.id == current.id)
                     .map(|row| row.efforts.clone())
@@ -521,12 +544,7 @@ impl Session {
 
     /// Reads the host's projections: the route the session runs with, its effort,
     /// and its permission preset.
-    pub fn adopt_projections(&mut self, values: &Value, catalog: &Value) {
-        // The catalog is a separate host call. A caller that only has a
-        // projection keeps the routes it already knows.
-        if catalog.get("groups").is_some() {
-            self.catalog = catalog_models(catalog);
-        }
+    pub fn adopt_projections(&mut self, values: &Value) {
         if let Some(selection) = values.get("modelSelection") {
             if let Some(used) = selection.get("lastUsed").filter(|value| value.is_object()) {
                 self.adopt_selection(used);
@@ -564,6 +582,8 @@ impl Session {
         };
         let name = self
             .catalog
+            .as_deref()
+            .unwrap_or_default()
             .iter()
             .find(|row| row.provider == provider && row.id == model)
             .map(|row| row.name.clone())
@@ -657,8 +677,7 @@ fn snapshot(state: &mut Session, frame: &Value) -> Vec<Value> {
     if let Some(projections) = frame.get("projections")
         && let Some(values) = projections.get("values")
     {
-        // The catalog is not part of a snapshot; the caller asked for it when the
-        // session opened, and this keeps what it learned.
+        // Session snapshots leave the separately loaded picker catalog intact.
         adopt_values(state, values);
     }
     /* A resumed conversation already has a work mode, and the row has to follow it:
@@ -1495,20 +1514,40 @@ mod tests {
     }
 
     #[test]
+    fn a_late_catalog_enriches_the_current_route_without_changing_its_effort() {
+        let mut state = session();
+        state.adopt_selection(&json!({ "provider": "old", "model": "m", "reasoningEffort": "low" }));
+        assert!(!state.has_catalog());
+        assert_eq!(state.model_value()["name"], "m");
+        // The selected route changed while the picker was reading the catalog.
+        state.adopt_selection(&json!({ "provider": "current", "model": "m", "reasoningEffort": "high" }));
+        state.adopt_catalog(&json!({ "groups": [
+            { "id": "old", "models": [{ "id": "m", "name": "Old Model" }] },
+            { "id": "current", "models": [{ "id": "m", "name": "Current Model" }] },
+        ] }));
+        assert!(state.has_catalog());
+        assert_eq!(state.model_value(), json!({ "provider": "current", "id": "m", "name": "Current Model" }));
+        assert_eq!(state.effort.as_deref(), Some("high"));
+        // A loaded empty catalog is a result, and cannot erase a session's route.
+        state.adopt_catalog(&json!({ "groups": [] }));
+        assert!(state.has_catalog());
+        assert!(state.models().is_empty());
+        assert_eq!(state.model_value()["name"], "Current Model");
+        assert_eq!(state.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
     fn the_rows_model_and_efforts_follow_the_projection() {
         let mut state = session();
-        state.catalog = catalog_models(&json!({
+        state.adopt_catalog(&json!({
             "groups": [{ "id": "p", "models": [
                 { "id": "m", "name": "Model M", "reasoning": { "efforts": [{ "id": "low" }] } },
             ]}],
         }));
-        state.adopt_projections(
-            &json!({
-                "modelSelection": { "lastUsed": { "provider": "p", "model": "m", "reasoningEffort": "low" } },
-                "permissions": { "currentValue": "workspace-write" },
-            }),
-            &Value::Null,
-        );
+        state.adopt_projections(&json!({
+            "modelSelection": { "lastUsed": { "provider": "p", "model": "m", "reasoningEffort": "low" } },
+            "permissions": { "currentValue": "workspace-write" },
+        }));
         assert_eq!(
             state.model_value(),
             json!({ "provider": "p", "id": "m", "name": "Model M" })
