@@ -445,9 +445,7 @@ impl Inner {
         }
         let mut guard = self.child.lock().expect("child lock");
         if let Some(mut child) = guard.take() {
-            #[cfg(unix)]
-            kill_group(child.id());
-            let _ = child.wait();
+            crate::process::stop(&mut child);
         }
     }
 }
@@ -676,18 +674,6 @@ fn drain_stderr(inner: Arc<Inner>, mut stderr: std::process::ChildStderr) {
         }
     }
 }
-
-#[cfg(unix)]
-fn kill_group(pid: u32) {
-    unsafe {
-        // The negative pid signals the group Pi was started in, which takes Pi's
-        // own children with it.
-        libc::kill(-(pid as i32), libc::SIGTERM);
-    }
-}
-
-#[cfg(not(unix))]
-fn kill_group(_pid: u32) {}
 
 /* ------------------------------------------------------------------- timing ---- */
 

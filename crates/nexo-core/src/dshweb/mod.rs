@@ -26,7 +26,6 @@
 //!   projection. `read-only` is offered by the host but has no equivalent in this
 //!   app's three modes, so it is not one of them.
 
-pub mod cache;
 pub mod host;
 mod translate;
 

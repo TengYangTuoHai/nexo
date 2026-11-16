@@ -32,6 +32,10 @@ pub enum Method {
     /// not exist yet. A harness answers the compositions it can build there too: both
     /// are one read of the host that would build the session, and both are chosen in
     /// the same place.
+    ///
+    /// `cacheOnly` answers from the catalog the daemon kept from the last live read,
+    /// starting nothing, so a picker opens with rows before any agent is up; an empty
+    /// answer means nothing has been read in this state directory yet.
     PiAvailableModels,
     PiSetThinkingLevel,
     PiAvailableThinkingLevels,

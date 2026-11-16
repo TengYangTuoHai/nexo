@@ -1704,10 +1704,12 @@ impl Service {
     /// of one host, and a draft chooses both in the same place: asking twice would
     /// take a second lease on the same answer.
     ///
-    /// `cache_only` is the other half of that: the same answer, from the copy the
-    /// last live read kept (`dshweb::cache`), without starting anything. Pi has no
-    /// kept catalog — its probe is one short-lived process — so a cache-only read of
-    /// it is empty, which is what "nothing is known yet" means to a picker.
+    /// `cache_only` is the other half of that: the same answer, from the catalog the
+    /// last live read kept (`catalog_cache`), without starting anything. Every agent
+    /// has one — a Pi probe is a process too — so a picker opens with rows whichever
+    /// agent it is about, and an empty cache is what "nothing is known yet" means. An
+    /// agent added later needs only its live read here; the file, the cache-only
+    /// answer and the picker are already the same for all of them.
     fn catalog_without_thread(
         &self,
         agent: AgentKind,
@@ -1719,51 +1721,65 @@ impl Service {
             Ok(launch) => launch,
             Err(error) => return json!({ "models": Vec::<Value>::new(), "problem": error.to_string() }),
         };
+        let kept_at = self.catalog_cache_path(agent);
+        if cache_only {
+            return match nexo_core::catalog_cache::read(&kept_at, &launch.program) {
+                Some(kept) => catalog_answer(&kept),
+                None => json!({ "models": Vec::<Value>::new() }),
+            };
+        }
         let cwd = workspace
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("/"));
-        if agent == AgentKind::Pi {
-            if cache_only {
-                return json!({ "models": Vec::<Value>::new() });
-            }
-            return match nexo_core::catalog::pi_models(&launch.program, &launch.path, &cwd) {
-                Ok(models) => json!({ "models": models }),
-                Err(problem) => json!({ "models": Vec::<Value>::new(), "problem": problem }),
-            };
-        }
-        let config = nexo_core::dshweb::host::HostConfig {
-            program: launch.program,
-            path: launch.path,
+        let live = match agent {
+            AgentKind::Pi => nexo_core::catalog::pi_models(&launch.program, &launch.path, &cwd).map(
+                |models| nexo_core::catalog_cache::Catalog {
+                    models,
+                    presets: None,
+                },
+            ),
+            AgentKind::Dsh => nexo_core::dshweb::offer(&nexo_core::dshweb::host::HostConfig {
+                program: launch.program.clone(),
+                path: launch.path.clone(),
+            })
+            .map(|offer| nexo_core::catalog_cache::Catalog {
+                models: offer.models,
+                presets: Some(offer.presets),
+            }),
         };
-        let kept = self.harness_offer_path();
-        if cache_only {
-            return match nexo_core::dshweb::cache::read(&kept, &config.program) {
-                Some(offer) => json!({ "models": offer.models, "presets": offer.presets }),
-                None => json!({ "models": Vec::<Value>::new() }),
-            };
-        }
-        match nexo_core::dshweb::offer(&config) {
-            Ok(offer) => {
-                // The next picker may open when this host is gone: what it said is
+        match live {
+            Ok(catalog) => {
+                // The next picker may open when the agent is gone: what it said is
                 // worth keeping, and a read that answered nothing is not.
-                nexo_core::dshweb::cache::keep(&kept, &config.program, &offer);
-                json!({ "models": offer.models, "presets": offer.presets })
+                nexo_core::catalog_cache::keep(&kept_at, &launch.program, &catalog);
+                catalog_answer(&catalog)
             }
             Err(problem) => json!({ "models": Vec::<Value>::new(), "problem": problem }),
         }
     }
 
-    /// Where this daemon keeps what the harness last offered. Beside the store, so a
+    /// Where this daemon keeps what an agent last offered. Beside the store, so a
     /// state directory is the unit that owns it: switching environments switches the
     /// cache with the threads it describes.
-    fn harness_offer_path(&self) -> PathBuf {
-        self.store.path().with_file_name("harness-offer.json")
+    fn catalog_cache_path(&self, agent: AgentKind) -> PathBuf {
+        self.store
+            .path()
+            .with_file_name(format!("agent-catalog-{}.json", agent.as_str()))
     }
 }
 
 /* ------------------------------------------------------------------ helpers ---- */
+
+/// A draft's catalog answer: the rows, and the compositions when the agent has any.
+fn catalog_answer(catalog: &nexo_core::catalog_cache::Catalog) -> Value {
+    let mut answer = json!({ "models": catalog.models });
+    if let Some(presets) = catalog.presets.clone() {
+        answer["presets"] = presets;
+    }
+    answer
+}
 
 /// What a fork is called: the conversation it branched from, and that it is one.
 fn fork_title(source: &str) -> String {

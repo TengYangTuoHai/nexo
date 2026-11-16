@@ -13,7 +13,7 @@
  * a person picks is what decides which agent the thread is created with. A thread
  * that exists asks only its own agent.
  *
- * A harness also answers twice — what the daemon kept from its last read, then the
+ * An agent also answers twice — what the daemon kept from its last read, then the
  * live one — and only the second is the agent speaking. The kept rows fill the list
  * early and nothing else: they settle no read and never empty one.
  */

@@ -37,6 +37,10 @@ pub mod bridge;
 // window that has not sent its first prompt yet.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod catalog;
+// What that catalog answered last, kept beside the daemon's store so a picker opens
+// with rows rather than waiting for the agent to come up.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod catalog_cache;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dshweb;
 #[cfg(not(target_arch = "wasm32"))]
@@ -65,6 +69,9 @@ mod remote_release;
 pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod testkit;
+// How a child process is stopped: the rule both agents' teardowns follow.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod process;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod projection;
 #[cfg(not(target_arch = "wasm32"))]

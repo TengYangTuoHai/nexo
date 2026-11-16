@@ -2637,7 +2637,7 @@ fn the_model_catalog_brings_an_idle_thread_up_because_nothing_else_can_answer() 
 /// A cache-only catalog starts nothing.
 ///
 /// A picker opens with what the daemon kept from the last live read, so a machine
-/// whose harness host is down still lists routes at once. The flag is the whole
+/// whose agent is slow to come up still lists routes at once. The flag is the whole
 /// contract: no process, no session, and an empty list when nothing was kept — which
 /// a picker reads as "still loading" rather than as "this agent has no models".
 #[test]
@@ -2659,6 +2659,43 @@ fn a_cache_only_catalog_starts_nothing() {
         harness.asked().is_empty(),
         "a cache-only read started the agent: {:?}",
         harness.asked()
+    );
+}
+
+/// What one agent answered is what its next picker opens with.
+///
+/// Every agent's catalog costs a process — a Pi takes half a second to open — so the
+/// daemon keeps the live answer and serves it without asking again. The cache is not a
+/// fallback for a failed read: it is what a draft shows until the live answer lands.
+#[test]
+fn a_live_catalog_is_what_the_next_picker_opens_with() {
+    let harness = Harness::new("keptcatalog");
+    let live = harness.request(
+        "cmd-live",
+        Method::PiAvailableModels,
+        json!({ "agent": "pi", "workspace": harness.workspace }),
+    );
+    assert!(live.ok, "{live:?}");
+    let rows = live.data.as_ref().expect("data")["data"]["models"].clone();
+    assert_eq!(rows.as_array().map(Vec::len), Some(1), "{rows}");
+    let asked = harness.asked();
+    assert_eq!(asked, vec!["get_available_models".to_owned()], "{asked:?}");
+
+    let kept = harness.request(
+        "cmd-kept",
+        Method::PiAvailableModels,
+        json!({ "agent": "pi", "cacheOnly": true }),
+    );
+    assert!(kept.ok, "{kept:?}");
+    assert_eq!(
+        kept.data.as_ref().expect("data")["data"]["models"],
+        rows,
+        "the kept rows are not the ones the agent answered"
+    );
+    assert_eq!(
+        harness.asked(),
+        asked,
+        "a cache-only read asked the agent again"
     );
 }
 

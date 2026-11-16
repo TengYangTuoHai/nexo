@@ -43,11 +43,6 @@ const READ_TICK: Duration = Duration::from_secs(2);
 const READY_TIMEOUT: Duration = Duration::from_secs(90);
 /// How much of the host's stderr is kept for diagnostics.
 const STDERR_TAIL_BYTES: usize = 16 * 1024;
-/// How long the guardian gets to stop the host after its pipe closes. Measured at
-/// ~0.2s on a warm machine; the margin is a bound, not a wait.
-const STOP_GRACE: Duration = Duration::from_secs(2);
-/// How long a host that ignored both the pipe and `SIGTERM` gets before `SIGKILL`.
-const KILL_GRACE: Duration = Duration::from_secs(2);
 /// The name the guardian reports as `$0`, so a stray one names its own purpose.
 #[cfg(unix)]
 const GUARDIAN_NAME: &str = "nexo-dsh-guardian";
@@ -175,7 +170,10 @@ impl Host {
         let ready = match read_ready(&mut child, stdout) {
             Ok(ready) => ready,
             Err(error) => {
-                stop_child(&mut child);
+                // The guardian stops the host when this end of its pipe closes; the
+                // stop is the fallback for a guardian that never read it.
+                drop(stdin);
+                crate::process::stop(&mut child);
                 let _ = std::fs::remove_dir_all(&temp_dir);
                 let tail = String::from_utf8_lossy(&stderr_tail.lock().expect("stderr").clone()).into_owned();
                 return Err(match tail.trim() {
@@ -472,7 +470,7 @@ impl Host {
             drop(stdin);
         }
         if let Some(mut child) = self.child.lock().expect("child lock").take() {
-            stop_child(&mut child);
+            crate::process::stop(&mut child);
         }
         let _ = std::fs::remove_dir_all(&self.temp_dir);
     }
@@ -490,44 +488,6 @@ fn command_for(program: &std::path::Path) -> Command {
     #[cfg(not(unix))]
     {
         Command::new(program)
-    }
-}
-
-/// Stops the host and reaps it.
-///
-/// The caller has already closed the pipe, which is the sequence the guardian
-/// answers; the signals are for a guardian or a host that did not. Measured on a
-/// warm machine: ~0.2s when the pipe is taken, and the escalation costs nothing
-/// when it is not reached.
-fn stop_child(child: &mut Child) {
-    if wait_for_exit(child, STOP_GRACE) {
-        return;
-    }
-    #[cfg(unix)]
-    signal_group(child.id(), Signal::Term);
-    #[cfg(not(unix))]
-    let _ = child.kill();
-    if wait_for_exit(child, KILL_GRACE) {
-        return;
-    }
-    #[cfg(unix)]
-    signal_group(child.id(), Signal::Kill);
-    #[cfg(not(unix))]
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// Polls for the child's exit until `grace` runs out. `true` when it is gone.
-fn wait_for_exit(child: &mut Child, grace: Duration) -> bool {
-    let deadline = Instant::now() + grace;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => return true,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => return false,
-        }
     }
 }
 
@@ -784,27 +744,6 @@ fn drain_stderr(mut stderr: std::process::ChildStderr, tail: Arc<Mutex<Vec<u8>>>
             tail.drain(0..excess);
         }
     }
-}
-
-#[cfg(unix)]
-fn signal_group(pid: u32, signal: Signal) {
-    let signal = match signal {
-        Signal::Term => libc::SIGTERM,
-        Signal::Kill => libc::SIGKILL,
-    };
-    unsafe {
-        libc::kill(-(pid as i32), signal);
-    }
-}
-
-/// The two signals a stop escalates through, to the guardian's whole process
-/// group. The group is signalled with `Term` and only then with `Kill`, so a host
-/// that closes its own files leaves cleanly.
-#[cfg(unix)]
-#[derive(Clone, Copy)]
-enum Signal {
-    Term,
-    Kill,
 }
 
 #[cfg(test)]

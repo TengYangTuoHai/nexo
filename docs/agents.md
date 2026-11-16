@@ -38,13 +38,16 @@ start and a stop are ordered against each other, and a caller that arrives while
 boot is in flight waits for that boot instead of starting a second host — two over
 one Harness session store is the race the slot prevents.
 
-Booting costs seconds, so a picker that opens while no host is up does not wait for
-one. The daemon keeps what the host last offered (`dshweb::cache`, one
-`harness-offer.json` beside the store) and answers a `cacheOnly` read from it
-without starting anything; the live read on the same open replaces those rows, and
-is the only thing that writes them. A read that failed or answered nothing leaves
-the file alone, so a broken profile cannot shrink a picker, and the record names the
-program that wrote it — a daemon pointed at another harness reads no cache at all.
+Asking an agent what it can run costs a process for every agent this build has, so a
+picker that opens while nothing is up does not wait for one. The daemon keeps what
+the agent last offered (`catalog_cache`, one `agent-catalog-<agent>.json` beside the
+store) and answers a `cacheOnly` read from it without starting anything; the live read
+on the same open replaces those rows, and is the only thing that writes them. A read
+that failed or answered nothing leaves the file alone, so a broken install cannot
+shrink a picker, and the record names the program that wrote it — a daemon pointed at
+another binary reads no cache at all. An agent added later answers one live read in
+`catalog_without_thread` and inherits the rest: the file, the cache-only answer and
+the picker are the same for all of them.
 
 The two clients underneath are hand-written for the same reason the daemon's
 WebSocket server is: no runtime crate is pulled in. `crates/nexo-core/src/wsclient.rs`
