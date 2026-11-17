@@ -1,7 +1,10 @@
 /**
- * The access permission control: T3 Code's `ComposerPermissionsSection` in a
- * popover, opened from the composer's permission chip or the model picker's
- * footer.
+ * The access permission control: the thread's work modes in a menu, opened from
+ * the composer's permission chip or the model picker's footer.
+ *
+ * The menu draws the agent's catalog as rows — the mode's mark, its name and
+ * what choosing it does — the way the composition menu draws its own list, and
+ * the check marks the mode the thread runs.
  *
  * The *modes* belong to the thread's agent, and the daemon reports them: Pi's are
  * T3 Code's own three (minus `auto`, a provider's review neither agent has), and a
@@ -21,10 +24,11 @@
 
 import { Image, Overlay, Text, View, computed, effect, keymap, signal } from "nsh";
 import type { ImageAsset, ViewRef } from "nsh";
-import { palette, withAlpha } from "./theme";
+import { palette } from "./theme";
 import { t } from "nsh/i18n";
 import type { WorkMode } from "./protocol";
 
+import checkIcon from "../assets/icons/check.svg";
 import lockIcon from "../assets/icons/lock.svg";
 import penLineIcon from "../assets/icons/pen-line.svg";
 import shieldOffIcon from "../assets/icons/shield-off.svg";
@@ -154,14 +158,9 @@ export function closePermissionsMenu(): void {
   permissionsMenu.set(null);
 }
 
-/** The selector's sheet, at T3 Code's `w-72` and on the picker's own border and
- * sheet colours. */
+/** The selector's sheet, the width the app's other menus use. */
 const WIDTH = 288;
 const RADIUS = 10;
-/** T3 Code's segmented control: `bg-input/40` behind the segments, `bg-input/72`
- * on the checked one. */
-const TRACK = () => withAlpha(palette.input, 0.4);
-const CHECKED = () => withAlpha(palette.input, 0.72);
 
 /** The selector, placed against the control that opened it. `onClose` is the
  * caller's way back to its closed state; the pick closes first, then writes. */
@@ -207,115 +206,111 @@ export function PermissionsPopover(props: {
   );
 }
 
-/** T3 Code's section: a row of mode icons with the shown mode's name and
- * description under it. Hover or the arrow keys preview a mode before a pick;
- * the pick itself is a press or Return. */
+/** The modes as the app's other menus draw their rows: the mode's mark, its name
+ * and what choosing it means, and a check on the one the thread runs. The keys
+ * walk the rows and Return takes the highlighted one; a press takes its own row. */
 function PermissionsSection(props: {
   mode: () => PermissionMode;
   options: PermissionOption[];
   onPick: (mode: PermissionMode) => void;
 }) {
-  const preview = signal<PermissionMode | null>(null);
-  const modes = computed(() => props.options.map((option) => option.mode));
-  const shown = computed(() => {
-    const current = preview() ?? props.mode();
-    return (
-      props.options.find((option) => option.mode === current) ?? {
-        mode: current,
-        label: current,
-        description: "",
-        icon: lockIcon,
-      }
-    );
+  /* The row the keys are on. A fresh open starts on the mode the thread runs, so
+   * the arrows move from there; a catalog that arrives after the open leaves the
+   * cursor at the top until it has rows to point at. */
+  const highlighted = signal<number | null>(null);
+  const at = computed(() => {
+    const options = props.options;
+    const index = highlighted();
+    if (index !== null) return Math.min(index, Math.max(options.length - 1, 0));
+    const current = options.findIndex((option) => option.mode === props.mode());
+    return current >= 0 ? current : 0;
   });
 
-  /* The same keys the model picker takes while it is open: Left and Right walk
-   * the row without wrapping, as T3 Code's menu does at its ends. The handlers
-   * read the signals when they run, so the bindings are made once rather than
-   * remade on every preview. */
-  const move = (step: number) => {
-    const at = modes().indexOf(preview() ?? props.mode());
-    const next = modes()[Math.min(Math.max(at + step, 0), modes().length - 1)];
-    preview.set(next);
-  };
+  /* The same keys the picker and the composition menu take: Up and Down walk the
+   * rows without wrapping, Return picks the highlighted one. The handlers read
+   * the computed row when they run, so pressing after the catalog fills still
+   * aims at the row on screen. */
   effect(() => {
-    const offLeft = keymap.bind("left", () => move(-1), { when: "always" });
-    const offRight = keymap.bind("right", () => move(1), { when: "always" });
-    const offPick = keymap.bind("enter", () => props.onPick(preview() ?? props.mode()), { when: "always" });
+    const shown = props.options;
+    if (shown.length === 0) return;
+    const offUp = keymap.bind("up", () => highlighted.set(Math.max(at() - 1, 0)), { when: "always" });
+    const offDown = keymap.bind("down", () => highlighted.set(Math.min(at() + 1, shown.length - 1)), {
+      when: "always",
+    });
+    const offPick = keymap.bind("enter", () => props.onPick(shown[at()].mode), { when: "always" });
     return () => {
-      offLeft();
-      offRight();
+      offUp();
+      offDown();
       offPick();
     };
   });
 
   return (
-    <View style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 6 }}>
-      <Text style={{ color: palette.mutedForeground, fontSize: 12, fontWeight: "500" }}>{t("permissions.title")}</Text>
-      <View
+    <View style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 2 }}>
+      <Text
         style={{
-          height: 28,
-          flexDirection: "row",
-          alignItems: "stretch",
-          padding: 2,
-          borderRadius: 8,
-          backgroundColor: TRACK(),
+          color: palette.mutedForeground,
+          fontSize: 12,
+          fontWeight: "500",
+          paddingHorizontal: 8,
+          paddingBottom: 4,
         }}
       >
-        <Each of={modes()} key={(mode) => mode}>
-          {(entry) => {
-            const option = props.options.find((option) => option.mode === entry());
-            if (option === undefined) return null;
-            const checked = () => props.mode() === option.mode;
-            const hot = () => preview() === option.mode;
-            return (
-              <View
-                testID={`permission-option-${option.mode}`}
-                accessibilityLabel={modeLabel(option)}
-                onPress={() => props.onPick(option.mode)}
-                onMouseEnter={() => preview.set(option.mode)}
-                onMouseLeave={() => preview.set(null)}
+        {t("permissions.title")}
+      </Text>
+      <Each of={props.options} key={(option) => option.mode}>
+        {(entry, index) => {
+          const option = entry();
+          const checked = () => option.mode === props.mode();
+          const hot = () => at() === index();
+          return (
+            <View
+              testID={`permission-option-${option.mode}`}
+              accessibilityLabel={modeLabel(option)}
+              onPress={() => props.onPick(option.mode)}
+              onMouseEnter={() => highlighted.set(index())}
+              hoverStyle={{ backgroundColor: palette.accent }}
+              style={{
+                minHeight: 34,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                paddingHorizontal: 8,
+                paddingVertical: 5,
+                borderRadius: 6,
+                backgroundColor: hot() ? palette.accent : "transparent",
+              }}
+            >
+              <Image
+                src={option.icon}
                 style={{
-                  flex: 1,
-                  height: 24,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  borderRadius: 6,
-                  backgroundColor: checked() ? CHECKED() : hot() ? palette.accent : "transparent",
+                  width: 14,
+                  height: 14,
+                  flexShrink: 0,
+                  tintColor: checked() || hot() ? palette.foreground : palette.mutedForeground,
                 }}
-              >
-                <Image
-                  src={option.icon}
-                  style={{
-                    width: 14,
-                    height: 14,
-                    tintColor: checked() || hot() ? palette.foreground : palette.mutedForeground,
-                  }}
-                />
+              />
+              <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                <Text style={{ color: palette.foreground, fontSize: 14, numberOfLines: 1 }}>
+                  {modeLabel(option)}
+                </Text>
+                <If when={modeDescription(option) !== ""}>
+                  <Text style={{ color: palette.mutedForeground, fontSize: 12, numberOfLines: 2 }}>
+                    {modeDescription(option)}
+                  </Text>
+                </If>
               </View>
-            );
-          }}
-        </Each>
-      </View>
-      {/* Two lines are reserved for the description, so previewing a longer mode
-       * does not move the row or the sheet. */}
-      <View style={{ gap: 2 }}>
-        <Text
-          testID="permission-shown-label"
-          style={{
-            color: preview() === null || preview() === props.mode() ? palette.foreground : palette.mutedForeground,
-            fontSize: 14,
-          }}
-        >
-          {modeLabel(shown())}
-        </Text>
-        <Text
-          testID="permission-shown-description"
-          style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 16, minHeight: 32 }}
-        >
-          {modeDescription(shown())}
-        </Text>
-      </View>
+              <If when={checked()}>
+                <Image
+                  accessibilityLabel={t("presets.current")}
+                  src={checkIcon}
+                  style={{ width: 14, height: 14, flexShrink: 0, tintColor: palette.foreground }}
+                />
+              </If>
+            </View>
+          );
+        }}
+      </Each>
     </View>
   );
 }

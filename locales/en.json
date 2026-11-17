@@ -451,7 +451,6 @@
   },
   "presets": {
     "title": "Work mode",
-    "label": "Mode",
     "choose": "Choose a work mode",
     "current": "Current work mode",
     "empty": "This host named no work modes",

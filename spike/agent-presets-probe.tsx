@@ -17,6 +17,7 @@ const OPTIONS = [
   { id: "standard", name: "standard", description: null, isDefault: true, broken: null },
   { id: "ptc", name: "ptc", description: "Tools as run_code programs", isDefault: false, broken: null },
   { id: "minimal", name: "minimal", description: null, isDefault: false, broken: null },
+  { id: "broken-one", name: "Broken", description: "A composition the host cannot build", isDefault: false, broken: "no runtime" },
 ];
 
 function Probe() {

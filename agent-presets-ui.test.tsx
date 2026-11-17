@@ -49,6 +49,12 @@ test("the footer control opens the roster and reports the pick", async () => {
   await app.waitFor("id:agent-presets-menu");
   expect(app.texts()).toContain("PTC");
   expect(app.texts()).toContain("Tools as run_code programs");
+  /* A composition the host marked broken shows its reason on the row and is not
+   * a pick: pressing it leaves the roster open. */
+  expect(app.texts()).toContain("no runtime");
+  await app.press("id:agent-preset-option-broken-one");
+  await app.wait(250);
+  expect(app.shows("id:agent-presets-menu")).toBe(true);
   await app.screenshot("shots/presets-sheet.png");
 
   await app.press("id:agent-preset-option-ptc");

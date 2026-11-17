@@ -451,7 +451,6 @@
   },
   "presets": {
     "title": "工作模式",
-    "label": "模式",
     "choose": "选择工作模式",
     "current": "当前工作模式",
     "empty": "这台 host 没有提供工作模式",

@@ -19,6 +19,7 @@ import { palette } from "./theme";
 import { t } from "nsh/i18n";
 
 import checkIcon from "../assets/icons/check.svg";
+import chevronDownIcon from "../assets/icons/chevron-down.svg";
 
 /** One composition the host can build, as its roster describes it. */
 export type AgentPreset = {
@@ -181,7 +182,6 @@ export function AgentPresetControl(props: {
         borderRadius: 6,
       }}
     >
-      <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{t("presets.label")}</Text>
       <Text
         testID="agent-preset-label"
         style={{
@@ -193,8 +193,20 @@ export function AgentPresetControl(props: {
           numberOfLines: 1,
         }}
       >
-        {presetLabel(props.choice()?.current ?? null)}
+        {presetLabel(props.choice()?.current ?? null) || t("presets.title")}
       </Text>
+      <If when={props.choice()?.editable}>
+        <Image
+          src={chevronDownIcon}
+          style={{
+            width: 12,
+            height: 12,
+            flexShrink: 0,
+            tintColor: palette.mutedForeground,
+            transform: "rotate(180deg)",
+          }}
+        />
+      </If>
     </View>
   );
 }
@@ -244,20 +256,35 @@ export function AgentPresetsPopover(props: {
 function PresetRows(props: { choice: () => AgentPresetChoice | null; onPick: (preset: string) => void }) {
   const options = computed(() => props.choice()?.options ?? []);
   const current = computed(() => props.choice()?.current ?? null);
-  /** The row the keys are on, kept inside the rows that are there. */
-  const highlighted = signal(0);
-  const at = computed(() => Math.min(highlighted(), Math.max(options().length - 1, 0)));
+  /** The row the keys are on. A fresh open starts on the composition the session
+   * runs, as the model picker starts on the thread's model; a roster that arrives
+   * after the open leaves the cursor at the top until it has rows. */
+  const highlighted = signal<number | null>(null);
+  const at = computed(() => {
+    const shown = options();
+    const fallback = shown.findIndex((preset) => preset.id === current());
+    const row = highlighted() ?? (fallback >= 0 ? fallback : 0);
+    return Math.min(row, Math.max(shown.length - 1, 0));
+  });
 
-  /* The same keys the picker takes while it is open: the arrows move, Return picks. */
+  /* The same keys the picker takes while it is open: the arrows move, Return
+   * picks. A composition the host marked broken is shown with its reason but is
+   * not a pick; the handlers read the row when they run. */
   effect(() => {
     const shown = options();
     if (shown.length === 0) return;
-    const now = at();
-    const offUp = keymap.bind("up", () => highlighted.set(Math.max(now - 1, 0)), { when: "always" });
-    const offDown = keymap.bind("down", () => highlighted.set(Math.min(now + 1, shown.length - 1)), {
+    const offUp = keymap.bind("up", () => highlighted.set(Math.max(at() - 1, 0)), { when: "always" });
+    const offDown = keymap.bind("down", () => highlighted.set(Math.min(at() + 1, shown.length - 1)), {
       when: "always",
     });
-    const offPick = keymap.bind("enter", () => props.onPick(shown[now].id), { when: "always" });
+    const offPick = keymap.bind(
+      "enter",
+      () => {
+        const preset = shown[at()];
+        if (preset.broken === null) props.onPick(preset.id);
+      },
+      { when: "always" },
+    );
     return () => {
       offUp();
       offDown();
@@ -279,13 +306,19 @@ function PresetRows(props: { choice: () => AgentPresetChoice | null; onPick: (pr
         {(entry, index) => {
           const preset = entry();
           const chosen = () => preset.id === current();
+          const broken = preset.broken !== null;
+          /** The host's reason owns the second line: it is why the row cannot be
+           * picked, which the description would otherwise hide. */
+          const note = preset.broken ?? preset.description;
           return (
             <View
               testID={`agent-preset-option-${preset.id}`}
               accessibilityLabel={presetLabel(preset.id)}
-              onPress={() => props.onPick(preset.id)}
+              onPress={() => {
+                if (!broken) props.onPick(preset.id);
+              }}
               onMouseEnter={() => highlighted.set(index())}
-              hoverStyle={{ backgroundColor: palette.accent }}
+              hoverStyle={{ backgroundColor: broken ? "transparent" : palette.accent }}
               style={{
                 minHeight: 34,
                 flexDirection: "row",
@@ -298,12 +331,18 @@ function PresetRows(props: { choice: () => AgentPresetChoice | null; onPick: (pr
               }}
             >
               <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                <Text style={{ color: chosen() ? palette.foreground : palette.foreground, fontSize: 14, numberOfLines: 1 }}>
+                <Text
+                  style={{
+                    color: broken ? palette.mutedForeground : palette.foreground,
+                    fontSize: 14,
+                    numberOfLines: 1,
+                  }}
+                >
                   {presetLabel(preset.id)}
                 </Text>
-                <If when={preset.description !== null}>
+                <If when={note !== null}>
                   <Text style={{ color: palette.mutedForeground, fontSize: 12, numberOfLines: 2 }}>
-                    {preset.description ?? ""}
+                    {note ?? ""}
                   </Text>
                 </If>
               </View>

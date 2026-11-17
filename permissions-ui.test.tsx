@@ -1,9 +1,10 @@
 import { expect, open, test } from "nsh/test";
 import { startLocalTestThread } from "./spike/test-new-thread";
 
-/** The access permission control on the macOS host: T3 Code's
- * `ComposerPermissionsSection` in the model picker's footer and on the
- * composer's chip, opened by the `composer.mode` shortcut.
+/** The access permission control on the macOS host: the modes menu opened from
+ * the model picker's footer and the composer's chip, and by the `composer.mode`
+ * shortcut. Each row carries the mode's mark, its name and what choosing it does,
+ * as the app's other menus do.
  *
  * The mode is the thread's: the daemon answers an agent's permission asks
  * according to the row, and `spike/workmode-ui.test.tsx` covers what that means
@@ -54,16 +55,18 @@ test("the picker's footer opens the permission selector", async () => {
   await app.wait(250);
   expect(optionCount(app)).toBe(3);
   expect(app.shows("text:Permissions")).toBe(true);
+  /* Every row carries its name and what choosing it does, as the app's other
+   * menus do; the check marks the mode the thread runs. */
+  expect(app.shows("text:Supervised")).toBe(true);
+  expect(app.shows("text:Ask before commands and file changes.")).toBe(true);
+  expect(app.shows("text:Auto-accept edits")).toBe(true);
   expect(app.shows("text:Full access")).toBe(true);
   expect(app.shows("text:Allow commands and edits without prompts.")).toBe(true);
   await app.screenshot("shots/perm-2-selector.png");
 
-  /* Hovering previews a mode in the two lines under the row without picking it;
-   * the reserved height keeps the sheet still while the preview changes. */
+  /* Hovering moves the row highlight without picking it. */
   await app.hover("id:permission-option-supervised");
   await app.wait(250);
-  expect(app.shows("text:Supervised")).toBe(true);
-  expect(app.shows("text:Ask before commands and file changes.")).toBe(true);
   await app.screenshot("shots/perm-3-preview.png");
 
   /* A pick closes the selector and leaves the picker open, its footer naming the
@@ -104,12 +107,11 @@ test("the shortcut opens the selector against the composer", async () => {
   expect(app.shows("text:Allow commands and edits without prompts.")).toBe(true);
   await app.screenshot("shots/perm-5-shortcut.png");
 
-  /* Left walks the row from the default and stops at the first mode; Return picks
-   * what the preview names. */
-  await app.keyboard.press("left");
-  await app.keyboard.press("left");
+  /* Up walks the rows from the mode the thread runs and stops at the first one;
+   * Return takes the highlighted row. */
+  await app.keyboard.press("up");
+  await app.keyboard.press("up");
   await app.wait(200);
-  expect(app.shows("text:Supervised")).toBe(true);
   await app.keyboard.press("enter");
   await app.wait(250);
   expect(app.shows("id:permissions-menu")).toBe(false);
@@ -152,12 +154,11 @@ test("the keys of the picker's selector pick a mode, not a model", async () => {
   await app.press("id:picker-permissions");
   await app.waitFor("id:picker-permissions-menu");
 
-  /* Left previews the mode beside the default; Return takes it and leaves the
+  /* Up moves to the mode beside the default; Return takes it and leaves the
    * picker open. Without the picker yielding its own Return, this would have
    * picked the model row under the cursor and closed the popover. */
-  await app.keyboard.press("left");
+  await app.keyboard.press("up");
   await app.wait(200);
-  expect(app.shows("text:Auto-accept edits")).toBe(true);
   await app.keyboard.press("enter");
   await app.wait(250);
   expect(app.shows("id:picker-permissions-menu")).toBe(false);
