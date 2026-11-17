@@ -60,6 +60,18 @@ test("a Codex model can be picked from the same rail as Pi and Harness", async (
   expect(app.shows("text:Codex One")).toBe(true);
   expect(app.shows("text:Scripted reply")).toBe(true);
 
+  /* A second turn proves that each reasoning item keeps its own Think row: the
+   * reply after the call is its own group, and the thought before the call is
+   * still inside that call's step. */
+  await app.type("id:composer-input", "reasoning please");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:Then reply.", { timeout: 60000 });
+  await app.waitUntil(() => !app.shows("id:composer-stop"), { timeout: 60000 });
+  await app.press("text:Ran commands >> nth=0");
+  await app.waitFor("text:First look.", { timeout: 10000 });
+  await app.screenshot("shots/codex-3-reasoning.png");
+  await app.wait(2600);
+
   /* Take the thread back: the daemon outlives this window, and the tests that
    * share this state directory count their rows. The sidebar's own menu is the
    * one that offers deletion. */

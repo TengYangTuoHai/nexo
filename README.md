@@ -1147,9 +1147,10 @@ thread's messages make, how they group, what folds, how a turn stamps itself —
   what a turn remembers — hover, fold, copy — lives in signals keyed by id, never in the
   cell.
 - **Thinking and tool calls join a step-process group** — DeepSeek Harness's
-  `ChatGroupSeat`. A turn's thinking blocks and calls, in the order they came, make one
-  group; a non-empty assistant reply closes the run and stands outside it, and calls after
-  that open a new group in the same turn. The group's header is one 24pt line: the
+  `ChatGroupSeat`. Each reasoning step's thinking and the calls it asked for, in the
+  order they came, make one group; a non-empty assistant reply closes the run and
+  stands outside it, and calls after that open a new group in the same turn. The
+  group's header is one 24pt line: the
   activity glyph at 14pt in a 16pt box — thinking, a tool's glyph and the chevron it
   trades places with under the pointer or once open (over 100ms) are one size, so their
   text starts in one column — and a title. While the turn runs the title says the live

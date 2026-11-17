@@ -614,9 +614,17 @@ export function timelineRows(
       return;
     }
     /* An assistant message: its thinking blocks join the run, its prose closes
-     * the run and stands outside it, and its calls open a new one — DSH's
-     * `assistant-step`: "its reasoning row joins the step run and its reply row
-     * stands outside it". */
+     * the run and stands outside it, and its calls join the run that asked for
+     * them — DSH's `assistant-step`: "its reasoning row joins the step run and
+     * its reply row stands outside it".
+     *
+     * A new reasoning item starts a new step. Agents that keep one item per
+     * message (Harness, Pi) already arrive that way; Codex batches several items
+     * into one message unless its translator closes each one, and a run that
+     * swallowed them all would show only the last thought in its title. */
+    if ((message.thoughts ?? []).length > 0 && run.some((item) => item.kind === "thought")) {
+      flushRun(false);
+    }
     run.push(...thoughtItems(message.id, message.thoughts ?? [], message.at));
     stamp(message.at);
     if (message.text !== "") {
@@ -645,6 +653,9 @@ export function timelineRows(
   for (const message of messages) pushMessage(message);
 
   if (live !== null) {
+    if (live.thoughts.length > 0 && run.some((item) => item.kind === "thought")) {
+      flushRun(false);
+    }
     run.push(...thoughtItems(live.id, live.thoughts, null));
     if (live.text !== "") {
       flushRun(turnOpen);

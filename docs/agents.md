@@ -112,9 +112,11 @@ Translation lives in `codex/translate.rs` and speaks the same record vocabulary 
 the other agents. Two details are Codex's:
 
 - **Tool calls are items, not message content.** The fold's assistant `message_end`
-  takes its content from the record, so the translator accumulates a turn's
-  thinking and tool-call blocks and attaches them to the next assistant message; a
-  turn that only called a tool flushes those blocks when it ends.
+  takes its content from the record, so the translator accumulates a reasoning
+  item and the calls it asked for as one step. A new reasoning item or the reply
+  closes that step, which keeps each Think row attached to its own calls instead
+  of collapsing a turn's chains into one block. The reply is its own row after
+  the step it followed.
 - **The queue is the session's.** App-server 0.169 has no client-facing queue
   methods, so a prompt sent while a turn runs is held by `CodexSession` and started
   when the turn completes. `queue_update` is the same event the composer already

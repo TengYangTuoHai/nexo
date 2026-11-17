@@ -11,8 +11,9 @@
 //!
 //! * **Tool calls are items, not message content.** The fold's assistant
 //!   `message_end` takes its content from the record, so this module accumulates a
-//!   turn's thinking and tool-call blocks and attaches them to the next assistant
-//!   message — otherwise a call would vanish from the row that asked for it.
+//!   reasoning item and the calls it asked for as one step, then closes that step
+//!   when the next item or the reply begins. Each step keeps its own Think row
+//!   instead of every reasoning chain of a turn collapsing into one.
 //! * **A turn can end without a message.** A step that only called a tool, or only
 //!   reasoned, still leaves a draft open; the close of the turn flushes those
 //!   blocks as one assistant message so the transcript does not lose them at the
@@ -87,16 +88,37 @@ pub struct Session {
     /// Which reasoning item already streamed, and whether it was the summary or
     /// the raw text. The first kind an item sends wins, so the two do not double.
     reasoning: HashMap<String, &'static str>,
-    /// The reasoning text of the current message, as it streams.
-    thinking: String,
-    /// Tool-call blocks the next assistant message carries.
-    blocks: Vec<Value>,
+    /// The reasoning item whose deltas are being written into the last thinking
+    /// block of `blocks`.
+    reasoning_item: Option<String>,
+    /// The assistant step being accumulated, in the order Codex produced it: a
+    /// reasoning item, then the calls it asked for. A new reasoning item or the
+    /// reply closes the step, so each Think row keeps the calls that followed it.
+    blocks: Vec<StepBlock>,
     /// Output of the tools that are running, by item id, for the end record.
     tools: HashMap<String, ToolItem>,
     /// Decisions the server is waiting on, by the dialog id a client was shown.
     questions: HashMap<String, Question>,
     next_question: u64,
     pub meter: Meter,
+}
+
+/// One block of the assistant step Codex is streaming.
+#[derive(Debug, Clone)]
+enum StepBlock {
+    Thinking(String),
+    ToolCall(Value),
+}
+
+impl StepBlock {
+    fn into_value(self) -> Value {
+        match self {
+            StepBlock::Thinking(thinking) => {
+                json!({ "type": "thinking", "thinking": thinking })
+            }
+            StepBlock::ToolCall(call) => call,
+        }
+    }
 }
 
 /// One turn in flight.
@@ -884,17 +906,23 @@ fn item_started(state: &mut Session, params: &Value, records: &mut Vec<Value>) {
                 "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
             }));
         }
+        "agentMessage" => {
+            // The reply stands outside the step that produced it. Closing the
+            // step before the first text delta is what keeps the prose after the
+            // thinking and calls it followed, instead of inside their group.
+            flush_blocks(state, records);
+        }
         "commandExecution" => {
             let command = item["command"].as_str().unwrap_or("");
             let cwd = item["cwd"].as_str().unwrap_or("");
             let args = json!({ "command": command, "cwd": cwd });
             start_tool(records, id, "bash", args.clone());
-            state.blocks.push(json!({
+            state.blocks.push(StepBlock::ToolCall(json!({
                 "type": "toolCall",
                 "id": id,
                 "name": "bash",
                 "arguments": args,
-            }));
+            })));
             state.tools.insert(
                 id.to_owned(),
                 ToolItem {
@@ -906,12 +934,12 @@ fn item_started(state: &mut Session, params: &Value, records: &mut Vec<Value>) {
             let changes = item["changes"].clone();
             let args = json!({ "changes": changes });
             start_tool(records, id, "edit", args.clone());
-            state.blocks.push(json!({
+            state.blocks.push(StepBlock::ToolCall(json!({
                 "type": "toolCall",
                 "id": id,
                 "name": "edit",
                 "arguments": args,
-            }));
+            })));
             state.tools.insert(
                 id.to_owned(),
                 ToolItem {
@@ -927,12 +955,12 @@ fn item_started(state: &mut Session, params: &Value, records: &mut Vec<Value>) {
             );
             let args = item["arguments"].clone();
             start_tool(records, id, &name, args.clone());
-            state.blocks.push(json!({
+            state.blocks.push(StepBlock::ToolCall(json!({
                 "type": "toolCall",
                 "id": id,
                 "name": name,
                 "arguments": args,
-            }));
+            })));
             state.tools.insert(
                 id.to_owned(),
                 ToolItem {
@@ -952,25 +980,19 @@ fn item_completed(state: &mut Session, params: &Value, records: &mut Vec<Value>)
     match item["type"].as_str().unwrap_or("") {
         "agentMessage" => {
             let text = item["text"].as_str().unwrap_or("");
-            let had_blocks = !state.blocks.is_empty() || !state.thinking.is_empty();
-            if text.trim().is_empty() && !had_blocks {
+            // Deltas can arrive without an `item/started` frame on older hosts;
+            // close any step still open so the reply is never mixed with it.
+            flush_blocks(state, records);
+            if text.trim().is_empty() {
                 return;
-            }
-            let mut content = std::mem::take(&mut state.blocks);
-            if !state.thinking.is_empty() {
-                content.insert(
-                    0,
-                    json!({ "type": "thinking", "thinking": std::mem::take(&mut state.thinking) }),
-                );
-            }
-            if !text.is_empty() {
-                content.push(json!({ "type": "text", "text": text }));
             }
             records.push(json!({
                 "type": "message_end",
-                "message": { "role": "assistant", "content": content },
+                "message": {
+                    "role": "assistant",
+                    "content": [{ "type": "text", "text": text }],
+                },
             }));
-            state.thinking.clear();
         }
         "commandExecution" | "fileChange" | "mcpToolCall" => {
             let Some(tool) = state.tools.remove(id) else {
@@ -1044,7 +1066,19 @@ fn reasoning_delta(state: &mut Session, params: &Value, records: &mut Vec<Value>
     let Some(delta) = params["delta"].as_str().filter(|text| !text.is_empty()) else {
         return;
     };
-    state.thinking.push_str(delta);
+    /* A reasoning item is its own step. Closing the previous one here is what
+     * keeps a turn's chains apart: the next item's deltas open a new Think row
+     * instead of rewriting the row that already holds this item's calls. */
+    let continues = state.reasoning_item.as_deref() == Some(item_id)
+        && matches!(state.blocks.last(), Some(StepBlock::Thinking(_)));
+    if !continues {
+        flush_blocks(state, records);
+        state.blocks.push(StepBlock::Thinking(String::new()));
+        state.reasoning_item = Some(item_id.to_owned());
+    }
+    if let Some(StepBlock::Thinking(thinking)) = state.blocks.last_mut() {
+        thinking.push_str(delta);
+    }
     records.push(json!({
         "type": "message_update",
         "assistantMessageEvent": { "type": "thinking_delta", "delta": delta },
@@ -1060,16 +1094,11 @@ fn text_delta(delta: &str) -> Value {
 
 /// Closes an open draft with the blocks a turn accumulated but no message carried.
 fn flush_blocks(state: &mut Session, records: &mut Vec<Value>) {
-    if state.blocks.is_empty() && state.thinking.is_empty() {
+    state.reasoning_item = None;
+    if state.blocks.is_empty() {
         return;
     }
-    let mut content = std::mem::take(&mut state.blocks);
-    if !state.thinking.is_empty() {
-        content.insert(
-            0,
-            json!({ "type": "thinking", "thinking": std::mem::take(&mut state.thinking) }),
-        );
-    }
+    let content: Vec<Value> = state.blocks.drain(..).map(StepBlock::into_value).collect();
     records.push(json!({
         "type": "message_end",
         "message": { "role": "assistant", "content": content },
@@ -1345,7 +1374,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_calls_ride_the_next_assistant_message() {
+    fn a_reply_closes_the_call_step_that_preceded_it() {
         let mut state = session();
         notification(
             &mut state,
@@ -1371,10 +1400,14 @@ mod tests {
                 }
             }),
         );
+        assert_eq!(completed.records.len(), 2);
         let content = &completed.records[0]["message"]["content"];
         assert_eq!(content[0]["type"], json!("toolCall"));
         assert_eq!(content[0]["id"], json!("call-1"));
-        assert_eq!(content[1], json!({ "type": "text", "text": "done" }));
+        assert_eq!(
+            completed.records[1]["message"]["content"],
+            json!([{ "type": "text", "text": "done" }])
+        );
     }
 
     #[test]
@@ -1419,7 +1452,80 @@ mod tests {
             "item/reasoning/textDelta",
             &json!({ "itemId": "r1", "delta": "raw" }),
         );
-        assert_eq!(state.thinking, "thinking");
+        let completed = notification(
+            &mut state,
+            "turn/completed",
+            &json!({ "turn": { "status": "completed" } }),
+        );
+        assert_eq!(
+            completed.records[0]["message"]["content"][0],
+            json!({ "type": "thinking", "thinking": "thinking" })
+        );
+    }
+
+    #[test]
+    fn each_reasoning_item_keeps_its_step_and_the_reply_is_its_own() {
+        let mut state = session();
+        let first = notification(
+            &mut state,
+            "item/reasoning/summaryTextDelta",
+            &json!({ "itemId": "r1", "delta": "look" }),
+        );
+        assert_eq!(first.records[0]["type"], json!("message_update"));
+
+        for (id, command) in [("call-1", "ls"), ("call-2", "pwd")] {
+            notification(
+                &mut state,
+                "item/started",
+                &json!({
+                    "item": {
+                        "type": "commandExecution",
+                        "id": id,
+                        "command": command,
+                        "cwd": "/tmp",
+                    }
+                }),
+            );
+        }
+
+        let second = notification(
+            &mut state,
+            "item/reasoning/summaryTextDelta",
+            &json!({ "itemId": "r2", "delta": "look again" }),
+        );
+        assert_eq!(second.records.len(), 2);
+        assert_eq!(second.records[0]["type"], json!("message_end"));
+        assert_eq!(
+            second.records[0]["message"]["content"],
+            json!([
+                { "type": "thinking", "thinking": "look" },
+                { "type": "toolCall", "id": "call-1", "name": "bash",
+                    "arguments": { "command": "ls", "cwd": "/tmp" } },
+                { "type": "toolCall", "id": "call-2", "name": "bash",
+                    "arguments": { "command": "pwd", "cwd": "/tmp" } }
+            ])
+        );
+        assert_eq!(second.records[1]["type"], json!("message_update"));
+
+        let reply_started = notification(
+            &mut state,
+            "item/started",
+            &json!({ "item": { "type": "agentMessage", "id": "msg-1", "text": "" } }),
+        );
+        assert_eq!(
+            reply_started.records[0]["message"]["content"],
+            json!([{ "type": "thinking", "thinking": "look again" }])
+        );
+
+        let reply = notification(
+            &mut state,
+            "item/completed",
+            &json!({ "item": { "type": "agentMessage", "id": "msg-1", "text": "done" } }),
+        );
+        assert_eq!(
+            reply.records[0]["message"]["content"],
+            json!([{ "type": "text", "text": "done" }])
+        );
     }
 
     #[test]
