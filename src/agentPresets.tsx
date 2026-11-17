@@ -94,6 +94,22 @@ export function presetLabel(id: string | null): string {
   return KNOWN_IDS[id] ?? id;
 }
 
+/** The shipped compositions publish a name, not a description: the host's own
+ * clients localize their copy, and so does this one. A composition a person
+ * authored owns its description, and that wins. */
+const KNOWN_DESCRIPTION_KEYS: Record<string, string> = {
+  standard: "presets.standardDescription",
+  ptc: "presets.ptcDescription",
+  minimal: "presets.minimalDescription",
+  cordis: "presets.cordisDescription",
+};
+
+function presetDescription(preset: AgentPreset): string | null {
+  if (preset.description !== null) return preset.description;
+  const key = KNOWN_DESCRIPTION_KEYS[preset.id];
+  return key === undefined ? null : t(key);
+}
+
 /** Folds a `pi.availableAgentPresets` answer: `{ presets, selected, problem }`. */
 export function noteAgentPresets(raw: unknown): void {
   fetching.set(false);
@@ -309,7 +325,7 @@ function PresetRows(props: { choice: () => AgentPresetChoice | null; onPick: (pr
           const broken = preset.broken !== null;
           /** The host's reason owns the second line: it is why the row cannot be
            * picked, which the description would otherwise hide. */
-          const note = preset.broken ?? preset.description;
+          const note = () => preset.broken ?? presetDescription(preset);
           return (
             <View
               testID={`agent-preset-option-${preset.id}`}
@@ -340,9 +356,12 @@ function PresetRows(props: { choice: () => AgentPresetChoice | null; onPick: (pr
                 >
                   {presetLabel(preset.id)}
                 </Text>
-                <If when={note !== null}>
-                  <Text style={{ color: palette.mutedForeground, fontSize: 12, numberOfLines: 2 }}>
-                    {note ?? ""}
+                <If when={note() !== null}>
+                  <Text
+                    testID={`agent-preset-description-${preset.id}`}
+                    style={{ color: palette.mutedForeground, fontSize: 12, numberOfLines: 2 }}
+                  >
+                    {note() ?? ""}
                   </Text>
                 </If>
               </View>

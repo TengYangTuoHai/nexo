@@ -453,6 +453,10 @@
     "title": "工作模式",
     "choose": "选择工作模式",
     "current": "当前工作模式",
+    "standardDescription": "处理代码、文件和资料，按需使用检索、编辑和终端工具。",
+    "ptcDescription": "标准模式的能力，适合批量调用工具并筛选、整理、汇总结果。",
+    "minimalDescription": "使用终端和图片读取，支持上下文压缩，适合基础测试。",
+    "cordisDescription": "用对话定制 DSH：编写插件，或组合工具与提示词创建模式。",
     "empty": "这台 host 没有提供工作模式",
     "loading": "正在读取模式…"
   }

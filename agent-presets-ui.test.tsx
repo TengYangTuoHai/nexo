@@ -49,6 +49,11 @@ test("the footer control opens the roster and reports the pick", async () => {
   await app.waitFor("id:agent-presets-menu");
   expect(app.texts()).toContain("PTC");
   expect(app.texts()).toContain("Tools as run_code programs");
+  /* The shipped compositions publish no description, so the window's own copy
+   * fills the second line; every row explains itself. */
+  for (const id of ["standard", "ptc", "minimal", "broken-one"]) {
+    expect(app.shows(`id:agent-preset-description-${id}`)).toBe(true);
+  }
   /* A composition the host marked broken shows its reason on the row and is not
    * a pick: pressing it leaves the roster open. */
   expect(app.texts()).toContain("no runtime");

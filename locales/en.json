@@ -453,6 +453,10 @@
     "title": "Work mode",
     "choose": "Choose a work mode",
     "current": "Current work mode",
+    "standardDescription": "Code, files and information; tools as the task needs them.",
+    "ptcDescription": "Standard's tools in batches: call, filter, organize, summarize.",
+    "minimalDescription": "Terminal and image reading with context compaction.",
+    "cordisDescription": "Customize DSH through conversation: plugins, tools and prompts.",
     "empty": "This host named no work modes",
     "loading": "Loading modes…"
   }
