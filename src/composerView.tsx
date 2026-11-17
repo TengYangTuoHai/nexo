@@ -1001,20 +1001,24 @@ export function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
     return Number.isFinite(expires) ? expires - now() : Number.NaN;
   };
   const needsText = () => question().kind === "input" || question().kind === "editor";
+  /* The last option is the one answering the question as asked — an approval's
+   * `Allow once` — and the filled button, so the actions read right to left: the
+   * answer, the alternatives, then the way out. */
+  const answers = () => [...question().options].reverse();
   return (
     <View
       testID="runtime-dialog"
-      class="w-full flex-col rounded-2xl border"
+      class="w-full flex-col"
       style={{
         width: "100%",
         marginBottom: 10,
         borderRadius: 16,
         borderWidth: 1,
-        borderColor: withAlpha(palette.primary, 0.35),
+        borderColor: palette.border,
         backgroundColor: palette.card,
         paddingHorizontal: 14,
-        paddingTop: 10,
-        paddingBottom: 10,
+        paddingTop: 12,
+        paddingBottom: 12,
       }}
     >
       <View class="flex-row items-center justify-between" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
@@ -1029,43 +1033,54 @@ export function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
         <Text style={{ color: palette.mutedForeground, fontSize: 13, lineHeight: 19, paddingTop: 4 }}>{question().message}</Text>
       </If>
       <If when={needsText()}>
-        <Input
-          testID="runtime-dialog-answer"
-          value={typed()}
-          onChange={(event) => setTyped(event.value)}
-          onSubmit={() => answerDialog({ value: typed() })}
-          placeholder={question().placeholder ?? ""}
-          multiline={question().kind === "editor"}
-          submitBehavior="submit"
+        <View
           style={{
-            width: "100%",
-            minHeight: question().kind === "editor" ? 72 : 30,
+            minHeight: 34,
+            flexDirection: "row",
+            alignItems: "center",
             marginTop: 8,
-            marginBottom: 4,
-            color: palette.foreground,
-            caretColor: palette.primary,
-            fontSize: 14,
-            lineHeight: 20,
-            backgroundColor: "transparent",
-            borderWidth: 0,
-            padding: 0,
+            paddingHorizontal: 10,
+            borderRadius: 8,
+            borderWidth: 1,
+            borderColor: palette.border,
+            backgroundColor: palette.muted,
           }}
-        />
+        >
+          <Input
+            testID="runtime-dialog-answer"
+            value={typed()}
+            onChange={(event) => setTyped(event.value)}
+            onSubmit={() => answerDialog({ value: typed() })}
+            placeholder={question().placeholder ?? ""}
+            multiline={question().kind === "editor"}
+            submitBehavior="submit"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              minHeight: question().kind === "editor" ? 72 : 30,
+              color: palette.foreground,
+              caretColor: palette.primary,
+              fontSize: 13,
+              lineHeight: 19,
+              backgroundColor: "transparent",
+              borderWidth: 0,
+              padding: 0,
+            }}
+          />
+        </View>
       </If>
-      <View class="flex-col" style={{ paddingTop: 6, gap: 4 }}>
-        <Each of={question().options} key={(option) => option}>
-          {(option) => (
+      <View class="flex-row items-center justify-end" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "flex-end", gap: 8, paddingTop: 10 }}>
+        <DialogAction label={t("common.cancel")} disabled={() => dialogBusy()} onPress={() => answerDialog({ cancelled: true })} />
+        <Each of={answers()} key={(option) => option}>
+          {(option, index) => (
             <DialogAction
               label={option()}
-              primary
+              primary={index() === answers().length - 1}
               disabled={() => dialogBusy()}
               onPress={() => answerDialog({ value: option() })}
             />
           )}
         </Each>
-      </View>
-      <View class="flex-row items-center justify-end" style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6, paddingTop: 8 }}>
-        <DialogAction label={t("common.cancel")} disabled={() => dialogBusy()} onPress={() => answerDialog({ cancelled: true })} />
         <If when={question().kind === "confirm"}>
           <DialogAction label={t("common.confirm")} primary disabled={() => dialogBusy()} onPress={() => answerDialog({ confirmed: true })} />
         </If>
@@ -1079,9 +1094,11 @@ export function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
 
 
 /** One answer to a question: a ghost, or the filled one for the answer the
- * question is really asking for. `destructive` fills it in the colour this app
- * already uses for something that went wrong, so an ending reads as the damage it
- * does rather than as a routine confirmation. */
+ * question is really asking for. The same 28pt button the settings and
+ * add-project dialogs draw, so a decision looks the same wherever it is asked.
+ * `destructive` fills it in the colour this app already uses for something that
+ * went wrong, so an ending reads as the damage it does rather than as a routine
+ * confirmation. */
 export function DialogAction(props: {
   label: string;
   primary?: boolean;
@@ -1096,24 +1113,26 @@ export function DialogAction(props: {
   return (
     <View
       testID={props.testID ?? `runtime-dialog-${props.label.toLowerCase()}`}
-      onPress={props.onPress}
+      onPress={off() ? undefined : props.onPress}
+      disabled={off()}
       accessibilityLabel={props.label}
-      class="flex-row items-center"
-      hoverStyle={{ backgroundColor: props.primary ? (props.destructive ? withAlpha(palette.destructive, 0.9) : withAlpha(palette.primary, 0.9)) : palette.accent }}
+      class="flex-row items-center justify-center"
+      hoverStyle={off() ? undefined : { backgroundColor: props.primary ? withAlpha(fill(), 0.9) : palette.accent }}
       style={{
         height: 28,
         flexShrink: 0,
         flexDirection: "row",
         alignItems: "center",
-        gap: 4,
-        paddingHorizontal: 10,
+        justifyContent: "center",
+        paddingHorizontal: 12,
         borderRadius: 8,
-        backgroundColor: props.primary && !off() ? fill() : "transparent",
-        borderWidth: props.primary ? 0 : 1,
-        borderColor: palette.border,
+        borderWidth: 1,
+        borderColor: props.primary ? fill() : palette.border,
+        backgroundColor: props.primary ? fill() : "transparent",
+        opacity: off() ? 0.45 : 1,
       }}
     >
-      <Text style={{ color: off() ? palette.secondaryLabel : props.primary ? palette.primaryForeground : palette.mutedForeground, fontSize: 13 }}>
+      <Text style={{ color: props.primary ? palette.primaryForeground : palette.foreground, fontSize: 13 }}>
         {props.label}
       </Text>
     </View>
