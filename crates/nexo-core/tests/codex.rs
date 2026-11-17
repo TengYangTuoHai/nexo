@@ -140,6 +140,48 @@ fn a_turn_streams_and_settles() {
 }
 
 #[test]
+fn reasoning_items_become_separate_assistant_rows() {
+    let (session, records) = open();
+    let answer = ask(
+        &session,
+        json!({ "type": "prompt", "message": "reasoning please" }),
+    );
+    assert_eq!(answer["success"], json!(true), "{answer}");
+
+    let seen = wait_for(&records, Duration::from_secs(20), |record| {
+        record["type"] == json!("agent_settled")
+    });
+    let rows: Vec<&Value> = seen
+        .iter()
+        .filter(|record| {
+            record["type"] == json!("message_end")
+                && record["message"]["role"] == json!("assistant")
+        })
+        .collect();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+
+    let first = rows[0]["message"]["content"].as_array().expect("blocks");
+    assert_eq!(
+        first[0],
+        json!({ "type": "thinking", "thinking": "First look." })
+    );
+    assert_eq!(first[1]["type"], json!("toolCall"));
+    assert!(
+        first[1]["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("call-") && id.ends_with("-reason"))
+    );
+    assert_eq!(
+        rows[1]["message"]["content"],
+        json!([{ "type": "thinking", "thinking": "Then reply." }])
+    );
+    assert_eq!(
+        rows[2]["message"]["content"],
+        json!([{ "type": "text", "text": "Scripted reply" }])
+    );
+}
+
+#[test]
 fn an_approval_becomes_a_dialog_and_the_answer_reaches_the_host() {
     let (session, records) = open();
     ask(

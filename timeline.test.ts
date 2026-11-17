@@ -282,6 +282,26 @@ describe("the step-process group", () => {
     expect(rows.map((row) => row.kind)).toEqual(["message", "turnFold", "process"]);
   });
 
+  test("a new reasoning item starts a new group, and calls after it stay there", () => {
+    const rows = timelineRows(
+      [
+        user("u1", "go", 1),
+        { ...assistant("a1", "", 2), thoughts: ["First."], calls: [call("bash", { command: "ls" })] },
+        { ...assistant("a2", "", 3), calls: [call("read", { path: "a" })] },
+        { ...assistant("a3", "", 4), thoughts: ["Second."] },
+        { ...assistant("a4", "Done.", 5) },
+      ],
+      null,
+      false,
+    );
+    const found = groups(rows);
+    expect(found.map((group) => group.items.map((item) => item.kind))).toEqual([
+      ["thought", "call", "call"],
+      ["thought"],
+    ]);
+    expect(processGroupTitle(found[1]!)).toBe("Second.");
+  });
+
   test("a closed turn's groups sit behind one fold row, stamped with its duration", () => {
     const rows = timelineRows(
       [
@@ -376,6 +396,20 @@ describe("the step-process group", () => {
     const group = groups(rows)[0]!;
     expect(group.items.map((item) => item.id)).toEqual(["thought:live:0", "c1"]);
     expect(group.running).toBe(true);
+  });
+
+  test("a live reasoning item starts its own group after a settled one", () => {
+    const rows = timelineRows(
+      [user("u1", "go", 1), { ...assistant("a1", "", 2), thoughts: ["First."], calls: [call("bash", { command: "ls" })] }],
+      { id: "live", text: "", thoughts: ["Second."], calls: [] },
+      true,
+    );
+    const found = groups(rows);
+    expect(found.map((group) => group.items.map((item) => item.kind))).toEqual([
+      ["thought", "call"],
+      ["thought"],
+    ]);
+    expect(found[1]!.running).toBe(true);
   });
 
   test("the closed title says the top three kinds, and counts the rest as etc.", () => {

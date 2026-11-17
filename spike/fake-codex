@@ -10,8 +10,9 @@
 # `thread/start`, `thread/resume`, `turn/start`, `turn/steer`, `turn/interrupt`,
 # `thread/name/set`, `thread/unsubscribe`, `model/list`, `modelProvider/list`, and
 # the notifications a turn produces. A prompt that mentions `approval` asks for one;
-# one that mentions `sleep` keeps its turn open for a few seconds; one that mentions
-# `fail` ends the turn failed. Everything else completes with "Scripted reply".
+# one that mentions `reasoning` streams two reasoning items around a call; one that
+# mentions `sleep` keeps its turn open for a few seconds; one that mentions `fail`
+# ends the turn failed. Everything else completes with "Scripted reply".
 
 import json
 import sys
@@ -162,6 +163,63 @@ def start_turn(thread_id, params):
                     },
                 },
             )
+        if "reasoning" in text.lower():
+            for item_id, thought in (("reason-1", "First look."), ("reason-2", "Then reply.")):
+                notify(
+                    "item/started",
+                    {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "item": {
+                            "type": "reasoning",
+                            "id": item_id,
+                            "summary": [],
+                        },
+                        "startedAtMs": int(time.time() * 1000),
+                    },
+                )
+                notify(
+                    "item/reasoning/summaryTextDelta",
+                    {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "itemId": item_id,
+                        "delta": thought,
+                    },
+                )
+                if item_id == "reason-1":
+                    notify(
+                        "item/started",
+                        {
+                            "threadId": thread_id,
+                            "turnId": turn_id,
+                            "item": {
+                                "type": "commandExecution",
+                                "id": f"call-{turn_id}-reason",
+                                "command": "printf reasoned",
+                                "cwd": threads.get(thread_id, {}).get("cwd", "/tmp"),
+                                "status": "inProgress",
+                                "commandActions": [],
+                            },
+                        },
+                    )
+                    notify(
+                        "item/completed",
+                        {
+                            "threadId": thread_id,
+                            "turnId": turn_id,
+                            "item": {
+                                "type": "commandExecution",
+                                "id": f"call-{turn_id}-reason",
+                                "command": "printf reasoned",
+                                "cwd": threads.get(thread_id, {}).get("cwd", "/tmp"),
+                                "status": "completed",
+                                "commandActions": [],
+                                "aggregatedOutput": "reasoned",
+                                "exitCode": 0,
+                            },
+                        },
+                    )
         if "fail" in text.lower():
             notify(
                 "turn/completed",
