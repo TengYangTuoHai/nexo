@@ -712,7 +712,9 @@ impl Service {
     /// that kept its own list would refuse the ones it has not heard of. The
     /// process is told first and the row second: a row that says one thing while
     /// the running agent does another would be a claim about work that is not going
-    /// to happen that way.
+    /// to happen that way. A mode chosen while a turn is running is the next turn's:
+    /// Codex sends its sandbox/approval pair with every `turn/start`, so the turn
+    /// already in flight keeps the pair it was sent.
     fn threads_set_work_mode(&self, request: &Request) -> Result<Value, ServiceError> {
         let thread_id = thread_of(&request.payload)?;
         let mode = str_field(&request.payload, "workMode")?;

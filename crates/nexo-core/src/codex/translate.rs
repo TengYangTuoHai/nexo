@@ -335,22 +335,15 @@ impl Session {
         WorkModeOption::codex_catalog()
     }
 
-    /// Changes permissions only between turns, under the same lock that starts
-    /// one. A running or starting turn still uses the policy it was sent with.
+    /// Takes the mode the next turn starts with. A running or starting turn was
+    /// sent its sandbox/approval pair already, so it keeps that pair; the value
+    /// read by the next `turn/start` is this one. A change made mid-turn is
+    /// therefore recorded rather than refused.
     pub fn set_work_mode(&mut self, mode: &str) -> Value {
         if !self.work_modes().iter().any(|option| option.id == mode) {
             return json!({
                 "success": false,
                 "error": format!("Codex has no work mode called {mode}"),
-            });
-        }
-        if self.work_mode == mode {
-            return json!({ "success": true });
-        }
-        if self.turn.is_some() || self.starting_turn {
-            return json!({
-                "success": false,
-                "error": "wait for the current Codex turn to finish before changing its work mode",
             });
         }
         self.work_mode = mode.to_owned();
@@ -1256,33 +1249,25 @@ mod tests {
     }
 
     #[test]
-    fn a_starting_turn_refuses_permission_changes_without_changing_its_mode() {
+    fn a_starting_turn_records_the_next_mode_without_losing_its_start() {
         let mut state = session();
         state.begin_turn_start();
-        let refused = state.set_work_mode("read-only");
-        assert_eq!(refused["success"], false);
-        assert!(
-            refused["error"]
-                .as_str()
-                .unwrap()
-                .contains("current Codex turn to finish")
-        );
-        assert_eq!(state.work_mode, CODEX_WORKSPACE_WRITE);
-        assert_eq!(state.set_work_mode(CODEX_WORKSPACE_WRITE)["success"], true);
+        assert_eq!(state.set_work_mode("read-only")["success"], true);
+        assert_eq!(state.work_mode, "read-only");
         assert!(state.starting_turn);
+        assert_eq!(state.set_work_mode(CODEX_WORKSPACE_WRITE)["success"], true);
     }
 
     #[test]
-    fn an_active_turn_keeps_its_permissions_until_it_completes() {
+    fn an_active_turn_records_the_next_mode() {
         let mut state = session();
         notification(
             &mut state,
             "turn/started",
             &json!({ "turn": { "id": "active" } }),
         );
-        assert_eq!(state.set_work_mode("danger-full-access")["success"], false);
-        assert_eq!(state.work_mode, CODEX_WORKSPACE_WRITE);
-        assert_eq!(state.set_work_mode(CODEX_WORKSPACE_WRITE)["success"], true);
+        assert_eq!(state.set_work_mode("danger-full-access")["success"], true);
+        assert_eq!(state.work_mode, "danger-full-access");
         notification(
             &mut state,
             "turn/completed",

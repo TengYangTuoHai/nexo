@@ -816,6 +816,22 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_chosen_during_a_turn_is_what_the_next_turn_names() {
+        let mut state = Session::new("workspace-write".to_owned());
+        state.thread_id = "t1".to_owned();
+        state.turn = Some(translate::Turn {
+            id: "active".to_owned(),
+        });
+        assert_eq!(state.set_work_mode("danger-full-access")["success"], true);
+        let params = turn_params(&state, "next", &[], "t1");
+        assert_eq!(params["approvalPolicy"], json!("never"));
+        assert_eq!(
+            params["sandboxPolicy"],
+            json!({ "type": "dangerFullAccess" })
+        );
+    }
+
+    #[test]
     fn the_turn_names_the_thread_the_route_and_the_mode() {
         let mut state = Session::new("workspace-write".to_owned());
         state.thread_id = "t1".to_owned();

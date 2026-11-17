@@ -305,26 +305,8 @@ fn the_work_modes_are_codexs_three_sandbox_pairs() {
 }
 
 #[test]
-fn work_mode_changes_are_refused_until_the_active_turn_finishes() {
+fn a_work_mode_change_during_a_turn_is_recorded_for_the_next_one() {
     let (session, records) = open();
-    assert_eq!(
-        ask(
-            &session,
-            json!({
-                "type": "set_work_mode", "mode": "read-only",
-            })
-        )["success"],
-        true
-    );
-    assert_eq!(
-        ask(
-            &session,
-            json!({
-                "type": "set_work_mode", "mode": "workspace-write",
-            })
-        )["success"],
-        true
-    );
     ask(
         &session,
         json!({ "type": "prompt", "message": "approval please" }),
@@ -333,28 +315,18 @@ fn work_mode_changes_are_refused_until_the_active_turn_finishes() {
         record["type"] == "extension_ui_request"
     });
     let dialog_id = seen.last().unwrap()["id"].clone();
-    let refused = ask(
-        &session,
-        json!({
-            "type": "set_work_mode", "mode": "danger-full-access",
-        }),
-    );
-    assert_eq!(refused["success"], false);
-    assert!(
-        refused["error"]
-            .as_str()
-            .unwrap()
-            .contains("current Codex turn to finish")
-    );
+    /* The running turn was sent its sandbox pair already and keeps it; the
+     * change is recorded for the next turn rather than refused. */
     assert_eq!(
         ask(
             &session,
             json!({
-                "type": "set_work_mode", "mode": "workspace-write",
+                "type": "set_work_mode", "mode": "danger-full-access",
             })
         )["success"],
         true
     );
+    /* Switching does not disturb the decision the running turn is waiting on. */
     ask(
         &session,
         json!({
@@ -368,7 +340,7 @@ fn work_mode_changes_are_refused_until_the_active_turn_finishes() {
         ask(
             &session,
             json!({
-                "type": "set_work_mode", "mode": "danger-full-access",
+                "type": "set_work_mode", "mode": "read-only",
             })
         )["success"],
         true
