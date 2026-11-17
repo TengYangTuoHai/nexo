@@ -9,8 +9,10 @@
       "type": "toolResult"
     }
   ],
+  "durationMs": null,
   "id": "m-3",
   "intent": null,
+  "outputTokens": null,
   "role": "assistant",
   "runId": "run-1",
   "stopReason": "toolUse",

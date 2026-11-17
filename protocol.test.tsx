@@ -208,6 +208,19 @@ describe("what the decoded values have to be", () => {
     expect(finished.streaming).toBe(false);
   });
 
+  test("a finished reply's rate may be present, and an older row's may be absent", () => {
+    const finished = checkMessage(PROTOCOL_FIXTURES["message-array-content"]);
+    expect([finished.outputTokens, finished.durationMs]).toEqual([154, 5_588]);
+
+    /* An event written before the fields existed still has to decode: the Rust
+     * side defaults both to null, and so does the client. */
+    const legacy: Record<string, unknown> = { ...PROTOCOL_FIXTURES["message-array-content"] };
+    delete legacy.outputTokens;
+    delete legacy.durationMs;
+    const decoded = checkMessage(legacy);
+    expect([decoded.outputTokens, decoded.durationMs]).toEqual([null, null]);
+  });
+
   test("an empty queue is an answer, not an absence", () => {
     const queue = checkQueue(PROTOCOL_FIXTURES["queue-empty"]);
     expect(queue.steering).toEqual([]);

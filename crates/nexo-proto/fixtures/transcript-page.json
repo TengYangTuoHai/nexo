@@ -19,8 +19,10 @@
     {
       "atMs": 1700000000000,
       "content": "List the files in this folder, then stop.",
+      "durationMs": null,
       "id": "m-1",
       "intent": "turnStart",
+      "outputTokens": null,
       "role": "user",
       "runId": "run-1",
       "stopReason": null,
@@ -49,8 +51,10 @@
           "type": "toolCall"
         }
       ],
+      "durationMs": 5588,
       "id": "m-2",
       "intent": null,
+      "outputTokens": 154,
       "role": "assistant",
       "runId": "run-1",
       "stopReason": "toolUse",

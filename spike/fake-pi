@@ -93,7 +93,7 @@ while IFS= read -r line; do
                 *) sleep 1 ;;
             esac
             printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Scripted reply"}}\n'
-            printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Scripted reply"}]}}\n'
+            printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Scripted reply"}],"usage":{"input":10,"output":100,"cacheRead":0,"cacheWrite":0,"totalTokens":110},"durationMs":10000}}\n'
             printf '{"type":"agent_settled"}\n'
             ;;
         steer)

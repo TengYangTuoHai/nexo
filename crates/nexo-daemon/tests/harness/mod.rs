@@ -195,6 +195,8 @@ pub fn message(thread_id: &str, id: &str, index: usize) -> nexo_proto::entities:
         at_ms: Some(START + index as i64),
         intent: None,
         stop_reason: None,
+        output_tokens: None,
+        duration_ms: None,
         streaming: false,
         through_seq: Seq::ZERO,
     }

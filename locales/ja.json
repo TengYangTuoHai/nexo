@@ -154,6 +154,7 @@
   "transcript": {
     "copyMessage": "メッセージをコピー",
     "copied": "コピーしました",
+    "tokenRateTooltip": "%{seconds} 秒で %{tokens} 出力トークン",
     "showFull": "メッセージ全体を表示",
     "showLess": "折りたたむ",
     "steered": "実行中のターンに挿入しました",

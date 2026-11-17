@@ -237,6 +237,13 @@ function optionalNumber(object: Record<string, unknown>, key: string, path: stri
   return value;
 }
 
+/** A number whose key may be absent, which means the null the Rust side defaults
+ * to: a row written before the field existed still has to parse. */
+function defaultedNumber(object: Record<string, unknown>, key: string, path: string): number | null {
+  if (!(key in object)) return null;
+  return optionalNumber(object, key, path);
+}
+
 /** A sequence number: a whole, non-negative integer JavaScript holds exactly. */
 export function sequence(value: unknown, path: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value)) {
@@ -555,6 +562,8 @@ export function checkMessage(value: unknown, path = "value"): Message {
     intent:
       intent === null ? null : enumValue(intent, PROMPT_INTENTS, `${path}.intent`),
     stopReason: optionalString(object, "stopReason", path),
+    outputTokens: defaultedNumber(object, "outputTokens", path),
+    durationMs: defaultedNumber(object, "durationMs", path),
     streaming: optionalBoolean(object, "streaming", path, false),
     throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
   };

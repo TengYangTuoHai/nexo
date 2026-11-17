@@ -134,6 +134,28 @@ pub fn model_from_pi(raw: Option<&Value>) -> Option<Model> {
     })
 }
 
+/// What a finished response generated and how long Pi measured it taking.
+///
+/// Pi stamps `durationMs` on the final message of a response it watched start,
+/// and reports the response's own `usage.output`; together they are the rate the
+/// row states. A zero on either side is not a rate — cached or legacy rows have
+/// no clock — so it reads as unknown rather than as an infinite or zero speed.
+pub fn response_timing(message: Option<&Value>) -> (Option<u64>, Option<u64>) {
+    let message = message.unwrap_or(&Value::Null);
+    let output = message
+        .get("usage")
+        .and_then(|usage| usage.get("output"))
+        .and_then(Value::as_u64)
+        .filter(|tokens| *tokens > 0);
+    let duration = message
+        .get("durationMs")
+        .and_then(Value::as_f64)
+        .filter(|ms| ms.is_finite() && *ms > 0.0)
+        .map(|ms| ms.round() as u64)
+        .filter(|ms| *ms > 0);
+    (output, duration)
+}
+
 /// Keeps the start of a long text. Both a tool's output and a thought are only
 /// ever read one at a time, and Pi hands the whole thing back when the thread is
 /// read again, so a row holds the beginning rather than the bulk.
@@ -248,6 +270,30 @@ mod tests {
         );
         assert_eq!(model_from_pi(Some(&json!({"id": "gpt"}))), None);
         assert_eq!(model_from_pi(None), None);
+    }
+
+    #[test]
+    fn a_response_rate_needs_both_a_count_and_a_clock() {
+        assert_eq!(
+            response_timing(Some(&json!({
+                "usage": {"output": 154, "input": 13686},
+                "durationMs": 5588,
+            }))),
+            (Some(154), Some(5588))
+        );
+        // Fractional clocks are rounded to the millisecond Pi displays.
+        assert_eq!(
+            response_timing(Some(&json!({"usage": {"output": 12}, "durationMs": 1000.6}))),
+            (Some(12), Some(1001))
+        );
+        // A missing half, or a zero, is not a rate.
+        assert_eq!(response_timing(Some(&json!({"usage": {"output": 12}}))), (Some(12), None));
+        assert_eq!(response_timing(Some(&json!({"durationMs": 5588}))), (None, Some(5588)));
+        assert_eq!(
+            response_timing(Some(&json!({"usage": {"output": 0}, "durationMs": 0}))),
+            (None, None)
+        );
+        assert_eq!(response_timing(None), (None, None));
     }
 
     #[test]

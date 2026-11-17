@@ -117,6 +117,8 @@ fn message(id: &str, text: &str, at_ms: i64) -> Message {
         at_ms: Some(at_ms),
         intent: None,
         stop_reason: None,
+        output_tokens: None,
+        duration_ms: None,
         streaming: false,
         through_seq: Seq::ZERO,
     }
@@ -709,6 +711,35 @@ fn a_batch_is_all_visible_or_none_of_it() {
 
 /* ------------------------------------------------------------ reopening the
 store ---- */
+
+#[test]
+fn a_finished_reply_keeps_the_rate_pi_measured() {
+    let dir = TempDir::new("message-rate");
+    let store = dir.open();
+    open_thread(&store, START);
+    store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![EventBody::MessageUpsert {
+                message: Message {
+                    output_tokens: Some(154),
+                    duration_ms: Some(5_588),
+                    ..message("m-1", "Listing them now.", START + 1)
+                },
+            }],
+        ))
+        .expect("append a measured reply");
+
+    drop(store);
+    let row = dir
+        .open()
+        .message("m-1")
+        .expect("read")
+        .expect("the row");
+    assert_eq!(row.output_tokens, Some(154));
+    assert_eq!(row.duration_ms, Some(5_588));
+}
 
 #[test]
 fn a_row_still_being_written_survives_a_reopen_that_way() {

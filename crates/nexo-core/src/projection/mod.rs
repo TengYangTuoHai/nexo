@@ -938,6 +938,8 @@ fn push_message(
         at_ms: Some(at_ms),
         intent,
         stop_reason,
+        output_tokens: None,
+        duration_ms: None,
         streaming: false,
         through_seq: Seq::ZERO,
     };
@@ -966,6 +968,8 @@ fn draft(state: &mut ThreadState, at_ms: i64) -> &mut Message {
             at_ms: Some(at_ms),
             intent: None,
             stop_reason: None,
+            output_tokens: None,
+            duration_ms: None,
             // The row a client has to draw as still being written: more text,
             // thoughts and calls can still land on it, and it has no ending of its
             // own until Pi or the daemon gives it one.
@@ -1236,6 +1240,8 @@ fn apply_get_messages(state: &mut ThreadState, data: Option<&Value>, at_ms: i64)
         let at = message.get("timestamp").and_then(Value::as_i64);
         let calls = raw::content_calls(content);
         let thoughts = raw::content_thoughts(content);
+        let (output_tokens, duration_ms) =
+            raw::response_timing((role == MessageRole::Assistant).then_some(message));
 
         let mut row = push_message(
             state,
@@ -1296,8 +1302,12 @@ fn apply_get_messages(state: &mut ThreadState, data: Option<&Value>, at_ms: i64)
             .find(|stored| stored.id == row.id)
         {
             stored.thinking = thinking.clone();
+            stored.output_tokens = output_tokens;
+            stored.duration_ms = duration_ms;
         }
         row.thinking = thinking;
+        row.output_tokens = output_tokens;
+        row.duration_ms = duration_ms;
         events.push(EventBody::MessageUpsert { message: row });
     }
 
@@ -1555,6 +1565,7 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
                 Some(draft) => draft.id,
                 None => next_message_id(state, &state.shell.id.clone()),
             };
+            let (output_tokens, duration_ms) = raw::response_timing(message);
             let row = Message {
                 id: id.clone(),
                 thread_id: state.shell.id.clone(),
@@ -1568,6 +1579,8 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
                 at_ms: Some(at.unwrap_or(at_ms)),
                 intent: None,
                 stop_reason,
+                output_tokens,
+                duration_ms,
                 streaming: false,
                 through_seq: Seq::ZERO,
             };

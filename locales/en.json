@@ -154,6 +154,7 @@
   "transcript": {
     "copyMessage": "Copy message",
     "copied": "Copied",
+    "tokenRateTooltip": "%{tokens} output tokens in %{seconds}s",
     "showFull": "Show full message",
     "showLess": "Show less",
     "steered": "Steered the active turn",

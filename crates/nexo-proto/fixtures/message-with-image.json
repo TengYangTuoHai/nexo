@@ -11,8 +11,10 @@
       "type": "image"
     }
   ],
+  "durationMs": null,
   "id": "m-4",
   "intent": "turnStart",
+  "outputTokens": null,
   "role": "user",
   "runId": "run-1",
   "stopReason": null,

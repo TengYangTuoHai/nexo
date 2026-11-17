@@ -62,6 +62,12 @@ export type ChatMessage = {
   /** What the model thought before it said this, clipped to `THOUGHT_CHARS`.
    * Pi keeps it in the message, so it survives a reload. */
   thoughts?: string[];
+  /** What this response generated, as Pi counted it. Null when the agent did not
+   * report a count; a reply without one shows no rate. */
+  outputTokens?: number | null;
+  /** How long Pi measured the response taking, from request start to its end.
+   * Null for legacy rows and agents that report no clock. */
+  durationMs?: number | null;
 };
 
 /** One tool call, as the transcript shows it. `name` and `args` come from the

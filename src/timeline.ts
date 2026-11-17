@@ -42,6 +42,11 @@ export type TimelineRow = {
    * turn whose answer came in several messages does not repeat the line under each
    * one, and a response still under way carries none. */
   showsMeta: boolean;
+  /** What this finished response generated, as Pi counted it. Only the assistant
+   * reply that ended a response can state a rate; live and user rows carry none. */
+  outputTokens?: number | null;
+  /** Pi's own clock for that response, from request start to its end. */
+  durationMs?: number | null;
 };
 
 function isSteer(intent: PromptIntent | undefined): boolean {
@@ -634,6 +639,8 @@ export function timelineRows(
         collapsible: false,
         live: false,
         showsMeta: false,
+        outputTokens: message.outputTokens ?? null,
+        durationMs: message.durationMs ?? null,
       });
     }
     for (const call of message.calls ?? []) {
@@ -812,6 +819,19 @@ export function formatRunDuration(elapsedMs: number): string {
   if (total >= 60) parts.push(t("time.minutes", { count: minutes }));
   parts.push(t("time.seconds", { count: seconds }));
   return parts.join(" ");
+}
+
+/** How fast a finished response generated: T3 Code's end-of-turn readout, one
+ * decimal below ten per second and whole numbers above — "2.5 tok/s", "123 tok/s".
+ * Either half being unknown or zero means there is no rate to state. */
+export function tokenRateLabel(
+  outputTokens: number | null | undefined,
+  durationMs: number | null | undefined,
+): string | null {
+  if (outputTokens == null || durationMs == null || outputTokens <= 0 || durationMs <= 0) return null;
+  const perSecond = outputTokens / (durationMs / 1000);
+  const rounded = perSecond < 10 ? Math.round(perSecond * 10) / 10 : Math.round(perSecond);
+  return `${rounded} tok/s`;
 }
 
 /** The closed group's title, DeepSeek Harness's `processTitle`: the top three

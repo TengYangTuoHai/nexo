@@ -882,7 +882,7 @@ something behind them.
 | Branch picker (chevron) | a checkout / switch operation | `workspace.branches` already lists names; switching needs a new daemon command and the same progress events as worktree setup |
 | Git actions (commit, push, publish) | write git operations and their progress | new daemon commands; they must report progress as events rather than block, like `workspace.createWorktree` does |
 | Changes `+N −M` | diff counts against the branch's base | a `workspace.changes` command (`git diff --numstat <base>`); it needs a cache with explicit invalidation (turn end, window focus), not a call in the render path |
-| Usage limits, Context window | token usage per turn | Pi's RPC exposes none to nexo today (`get_state` carries the model only); the session file each thread already names (`sessionFile`) carries usage per assistant message, so a lazy read of it would do |
+| Usage limits, Context window | token usage per turn | Pi's RPC reports only each response's own usage (`message_end.usage`), which the transcript now uses for the reply's rate; the session file each thread already names (`sessionFile`) carries the same per-message counts, so a lazy read of it would do for the totals |
 | Servers, Automations, Lineage, Side chats | no Nexo subsystem at all | out of scope until those features exist |
 
 ## Composer

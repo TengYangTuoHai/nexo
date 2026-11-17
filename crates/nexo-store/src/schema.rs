@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -191,6 +191,16 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
         // row can say what it is doing without the whole log crossing the wire.
         13 => connection
             .execute_batch("ALTER TABLE jobs ADD COLUMN output TEXT")
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // A finished reply's own rate: Pi reports how many tokens it generated
+        // and how long the response took, and the transcript states the quotient
+        // under the reply. Both are nullable, because rows Pi wrote before it
+        // measured this, and rows from agents that do not report it, have no rate.
+        14 => connection
+            .execute_batch(
+                "ALTER TABLE messages ADD COLUMN output_tokens INTEGER;
+                 ALTER TABLE messages ADD COLUMN duration_ms INTEGER",
+            )
             .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(
             "no migration is defined for schema {other}"

@@ -383,6 +383,8 @@ export function messageFromProtocol(message: Message, carried: ToolCallRow[] = [
     intent: intentFromProtocol(message.intent),
     calls: carried,
     thoughts: message.thinking,
+    outputTokens: message.outputTokens,
+    durationMs: message.durationMs,
   };
 }
 

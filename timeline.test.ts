@@ -15,6 +15,7 @@ import {
   showsSteerMarker,
   thoughtPreview,
   timelineRows,
+  tokenRateLabel,
   toolVariant,
 } from "./src/timeline";
 import type { CallRow, ProcessRow, TimelineRow, TranscriptRow } from "./src/timeline";
@@ -89,6 +90,42 @@ describe("rows", () => {
     const settled = turns(timelineRows([user("u1", "one"), assistant("a1", "still writ")], null, false));
     expect(streaming.map((row) => row.id)).toEqual(settled.map((row) => row.id));
     expect([streaming[1].live, settled[1].live]).toEqual([true, false]);
+  });
+
+  test("a finished reply carries the rate Pi measured", () => {
+    /* Pi counts each response's output and times it; the row carries both, and
+     * the meta line states their quotient only once the response is over. */
+    const rows = turns(
+      timelineRows(
+        [
+          user("u1", "go", 1),
+          { ...assistant("a1", "Done.", 2), outputTokens: 154, durationMs: 5_588 },
+        ],
+        null,
+        false,
+      ),
+    );
+    expect(rows.find((row) => row.role === "assistant")).toMatchObject({
+      outputTokens: 154,
+      durationMs: 5_588,
+    });
+
+    /* A reply Pi is still writing has no clock of its own yet. */
+    const running = turns(
+      timelineRows([user("u1", "go", 1)], { id: "live", text: "still writ", thoughts: [], calls: [] }, true),
+    );
+    expect(running[running.length - 1]?.outputTokens).toBeUndefined();
+  });
+
+  test("the rate reads one decimal below ten per second, whole numbers above", () => {
+    expect(tokenRateLabel(100, 10_000)).toBe("10 tok/s");
+    expect(tokenRateLabel(25, 10_000)).toBe("2.5 tok/s");
+    expect(tokenRateLabel(1_234, 10_000)).toBe("123 tok/s");
+    /* No count, no clock, or a zero on either side is not a rate. */
+    expect(tokenRateLabel(0, 10_000)).toBeNull();
+    expect(tokenRateLabel(100, 0)).toBeNull();
+    expect(tokenRateLabel(null, 10_000)).toBeNull();
+    expect(tokenRateLabel(100, null)).toBeNull();
   });
 
   test("only the reply that ended a response carries its actions", () => {

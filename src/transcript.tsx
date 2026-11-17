@@ -165,6 +165,7 @@ import {
   reasoningText,
   showsSteerMarker,
   timelineRows,
+  tokenRateLabel,
 } from "./timeline";
 import type {
   CallRow,
@@ -1943,6 +1944,20 @@ export function AssistantMeta(props: { row: () => TimelineRow }) {
       }}
     >
       <CopyPromptButton row={props.row} />
+      <If when={tokenRateLabel(props.row().outputTokens, props.row().durationMs)}>
+        {(rate) => (
+          <Text
+            testID={`turn-rate-${props.row().id}`}
+            tooltip={t("transcript.tokenRateTooltip", {
+              tokens: props.row().outputTokens ?? 0,
+              seconds: ((props.row().durationMs ?? 0) / 1000).toFixed(1),
+            })}
+            style={{ color: palette.mutedForeground, fontSize: 12, fontVariant: ["tabular-nums"] }}
+          >
+            {rate()}
+          </Text>
+        )}
+      </If>
       <If when={props.row().at}>{(at) => (
         <Text
           testID={`turn-time-${props.row().id}`}

@@ -780,6 +780,20 @@ pub struct Message {
     /// Only a user prompt has one; history read back from Pi carries none.
     pub intent: Option<PromptIntent>,
     pub stop_reason: Option<String>,
+    /// What this response generated, as Pi counted it (`usage.output`). Absent
+    /// when the agent did not report a count, so a client shows no rate rather
+    /// than a fabricated one.
+    ///
+    /// `serde(default)` because the event log keeps whole payloads: an event
+    /// written before this field existed still has to be replayable.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub output_tokens: Option<u64>,
+    /// How long Pi measured this response taking, from request start to its end.
+    /// Absent for legacy rows and deferred results, where no clock was running.
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub duration_ms: Option<u64>,
     /// Pi has not ended this row: it is the reply being written, and more text,
     /// thoughts or calls can still land on it. A client draws it without a
     /// timestamp, without the actions under a finished turn, and with the shimmer

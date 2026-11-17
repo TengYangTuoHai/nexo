@@ -35,8 +35,10 @@
                 "type": "text"
               }
             ],
+            "durationMs": null,
             "id": "m-2",
             "intent": null,
+            "outputTokens": null,
             "role": "assistant",
             "runId": "run-1",
             "stopReason": null,
@@ -78,8 +80,10 @@
                 "type": "toolCall"
               }
             ],
+            "durationMs": 5588,
             "id": "m-2",
             "intent": null,
+            "outputTokens": 154,
             "role": "assistant",
             "runId": "run-1",
             "stopReason": "toolUse",

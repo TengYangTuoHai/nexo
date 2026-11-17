@@ -154,6 +154,7 @@
   "transcript": {
     "copyMessage": "复制消息",
     "copied": "已复制",
+    "tokenRateTooltip": "%{seconds} 秒内输出 %{tokens} 个 token",
     "showFull": "显示完整消息",
     "showLess": "收起",
     "steered": "已插入当前回合",

@@ -333,8 +333,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
           {
             "atMs": 1700000000000,
             "content": "List the files in this folder, then stop.",
+            "durationMs": null,
             "id": "m-1",
             "intent": "turnStart",
+            "outputTokens": null,
             "role": "user",
             "runId": "run-1",
             "stopReason": null,
@@ -363,8 +365,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
                 "type": "toolCall"
               }
             ],
+            "durationMs": 5588,
             "id": "m-2",
             "intent": null,
+            "outputTokens": 154,
             "role": "assistant",
             "runId": "run-1",
             "stopReason": "toolUse",
@@ -532,8 +536,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
                   "type": "text"
                 }
               ],
+              "durationMs": null,
               "id": "m-2",
               "intent": null,
+              "outputTokens": null,
               "role": "assistant",
               "runId": "run-1",
               "stopReason": null,
@@ -575,8 +581,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
                   "type": "toolCall"
                 }
               ],
+              "durationMs": 5588,
               "id": "m-2",
               "intent": null,
+              "outputTokens": 154,
               "role": "assistant",
               "runId": "run-1",
               "stopReason": "toolUse",
@@ -663,8 +671,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
                   "type": "toolCall"
                 }
               ],
+              "durationMs": 5588,
               "id": "m-2",
               "intent": null,
+              "outputTokens": 154,
               "role": "assistant",
               "runId": "run-1",
               "stopReason": "toolUse",
@@ -858,8 +868,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
   "message-string-content": {
     "atMs": 1700000000000,
     "content": "List the files in this folder, then stop.",
+    "durationMs": null,
     "id": "m-1",
     "intent": "turnStart",
+    "outputTokens": null,
     "role": "user",
     "runId": "run-1",
     "stopReason": null,
@@ -888,8 +900,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "type": "toolCall"
       }
     ],
+    "durationMs": 5588,
     "id": "m-2",
     "intent": null,
+    "outputTokens": 154,
     "role": "assistant",
     "runId": "run-1",
     "stopReason": "toolUse",
@@ -911,8 +925,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "type": "toolResult"
       }
     ],
+    "durationMs": null,
     "id": "m-3",
     "intent": null,
+    "outputTokens": null,
     "role": "assistant",
     "runId": "run-1",
     "stopReason": "toolUse",
@@ -934,8 +950,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "type": "image"
       }
     ],
+    "durationMs": null,
     "id": "m-4",
     "intent": "turnStart",
+    "outputTokens": null,
     "role": "user",
     "runId": "run-1",
     "stopReason": null,
@@ -1152,8 +1170,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
       {
         "atMs": 1700000000000,
         "content": "List the files in this folder, then stop.",
+        "durationMs": null,
         "id": "m-1",
         "intent": "turnStart",
+        "outputTokens": null,
         "role": "user",
         "runId": "run-1",
         "stopReason": null,
@@ -1182,8 +1202,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
             "type": "toolCall"
           }
         ],
+        "durationMs": 5588,
         "id": "m-2",
         "intent": null,
+        "outputTokens": 154,
         "role": "assistant",
         "runId": "run-1",
         "stopReason": "toolUse",
@@ -1216,8 +1238,10 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
       {
         "atMs": 1700000000000,
         "content": "List the files in this folder, then stop.",
+        "durationMs": null,
         "id": "m-1",
         "intent": "turnStart",
+        "outputTokens": null,
         "role": "user",
         "runId": "run-1",
         "stopReason": null,

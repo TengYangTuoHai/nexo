@@ -96,6 +96,8 @@ test("the reply: prose on the canvas, and a working row while it runs", async ()
   /* The composer is back to its send button once the run settles. */
   await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 60000 });
   await app.wait(300);
+  /* Pi's clock and count put the response's rate in the same hover meta line. */
+  expect(app.shows("text:10 tok/s")).toBe(true);
   expect(app.shows("id:working-row")).toBe(false);
   expect(app.shows("id:assistant-text-streaming")).toBe(false);
 

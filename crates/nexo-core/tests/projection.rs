@@ -932,6 +932,78 @@ fn a_turn_that_ended_in_an_error_is_a_failed_run() {
 }
 
 #[test]
+fn a_finished_reply_carries_the_rate_pi_measured() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Done."}],
+                "usage": {"input": 13686, "output": 154},
+                "durationMs": 5588,
+            },
+        }),
+    );
+
+    let message = events
+        .iter()
+        .find_map(|event| match event {
+            EventBody::MessageUpsert { message }
+                if message.role == nexo_proto::entities::MessageRole::Assistant =>
+            {
+                Some(message)
+            }
+            _ => None,
+        })
+        .expect("the finished reply");
+    assert_eq!(message.output_tokens, Some(154));
+    assert_eq!(message.duration_ms, Some(5588));
+
+    // A response that reported no count, or no clock, has no rate to state.
+    let bare = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "Bare."}]}}),
+    );
+    let bare = bare
+        .iter()
+        .find_map(|event| match event {
+            EventBody::MessageUpsert { message }
+                if message.role == nexo_proto::entities::MessageRole::Assistant =>
+            {
+                Some(message)
+            }
+            _ => None,
+        })
+        .expect("the second reply");
+    assert_eq!((bare.output_tokens, bare.duration_ms), (None, None));
+}
+
+#[test]
+fn a_history_read_brings_each_responses_rate_back() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "response", "command": "get_messages", "success": true, "data": {"messages": [
+            {"role": "user", "content": "List the files", "timestamp": 1_700_000_000_000i64},
+            {"role": "assistant", "content": [{"type": "text", "text": "Listing"}], "timestamp": 1_700_000_000_100i64, "usage": {"output": 42}, "durationMs": 1_200},
+        ]}}),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    let row = state.messages.last().expect("the reply");
+    assert_eq!(row.output_tokens, Some(42));
+    assert_eq!(row.duration_ms, Some(1_200));
+}
+
+#[test]
 fn a_row_being_written_says_so_and_a_finished_row_does_not() {
     // A client cannot guess this from `stop_reason`: a row Pi ended after a tool
     // call carries one, and a row the daemon closed because the run was settled

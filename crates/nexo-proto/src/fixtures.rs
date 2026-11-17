@@ -192,6 +192,8 @@ pub fn message_user_plain() -> Message {
         at_ms: Some(AT),
         intent: Some(PromptIntent::TurnStart),
         stop_reason: None,
+        output_tokens: None,
+        duration_ms: None,
         streaming: false,
         through_seq: seq(10),
     }
@@ -221,6 +223,8 @@ pub fn message_assistant_blocks() -> Message {
         at_ms: Some(AT + 1_200),
         intent: None,
         stop_reason: Some("toolUse".to_owned()),
+        output_tokens: Some(154),
+        duration_ms: Some(5_588),
         streaming: false,
         through_seq: seq(12),
     }
@@ -237,6 +241,8 @@ pub fn message_assistant_streaming() -> Message {
         text: "Listing".to_owned(),
     }]);
     message.stop_reason = None;
+    message.output_tokens = None;
+    message.duration_ms = None;
     message.streaming = true;
     message.through_seq = seq(11);
     message
@@ -256,6 +262,8 @@ pub fn message_tool_result() -> Message {
         thinking: vec![],
         at_ms: Some(AT + 2_600),
         stop_reason: Some("toolUse".to_owned()),
+        output_tokens: None,
+        duration_ms: None,
         streaming: false,
         through_seq: seq(13),
         ..message_assistant_blocks()
