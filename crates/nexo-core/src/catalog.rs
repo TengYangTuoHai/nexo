@@ -4,11 +4,12 @@
 //! its agent and checkout; reading its models never starts that thread's runtime
 //! or takes its dispatch lock. These probes leave no conversation behind:
 //!
-//! * **Pi** — one short-lived `pi --mode rpc --no-session` process, asked
-//!   `get_available_models` and stopped. The daemon's per-thread runtimes stay the
-//!   one place a session lives; this process opens none, so a catalog read cannot
-//!   appear in Pi's own session list. Its records are drained and dropped: nothing
-//!   here belongs to a thread, a fold or the store.
+//! * **Pi and omp** — one short-lived `<program> --mode rpc --no-session` process,
+//!   asked `get_available_models` and stopped. omp speaks Pi's line protocol, so
+//!   the same probe serves both; only the program differs. The daemon's per-thread
+//!   runtimes stay the one place a session lives; this process opens none, so a
+//!   catalog read cannot appear in the agent's own session list. Its records are
+//!   drained and dropped: nothing here belongs to a thread, a fold or the store.
 //! * **DeepSeek Harness** — the host is a resident server, so its catalog is a
 //!   host-wide call, the same one opening a session makes (`session/modelCatalog`),
 //!   asked together with the compositions a session can be built from
@@ -35,24 +36,27 @@ use std::time::Duration;
 /// *bound* rather than a wait a person is expected to sit through.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The arguments a catalog probe passes Pi.
+/// The arguments a catalog probe passes Pi, and omp.
 ///
 /// `--no-session` is the whole point: a probe must not leave a session file in the
-/// person's Pi store for a thread that was never created.
+/// person's store for a thread that was never created.
 const PROBE_ARGS: [&str; 3] = ["--mode", "rpc", "--no-session"];
 
-/// Pi's configured models, asked of a process that serves no thread.
+/// The models an RPC agent is configured with, asked of a process that serves no
+/// thread.
 ///
-/// The rows are the picker's shape — provider, id, name — with the name falling
-/// back to the id, because Pi's `name` is what a person reads and not every
-/// configured model has one.
-pub fn pi_models(program: &Path, path: &str, workspace: &Path) -> Result<Vec<Value>, String> {
+/// Pi and omp answer the same `get_available_models`, so this is one probe for
+/// both. The rows are the picker's shape — provider, id, name — with the name
+/// falling back to the id, because the agent's `name` is what a person reads and
+/// not every configured model has one.
+pub fn rpc_models(program: &Path, path: &str, workspace: &Path) -> Result<Vec<Value>, String> {
     let config = BridgeConfig {
         program: program.to_path_buf(),
         path: path.to_owned(),
         cwd: workspace.to_path_buf(),
         args: PROBE_ARGS.iter().map(|arg| (*arg).to_owned()).collect(),
         extra_env: Vec::new(),
+        translate: crate::bridge::passthrough,
     };
     let (bridge, records) = Bridge::start(&config, 0).map_err(|error| error.to_string())?;
     /* The bridge's record channel is bounded and the reader refuses to drop what it
@@ -127,9 +131,11 @@ pub fn model_row(row: &Value) -> Option<Value> {
 /// Pi writes a reasoning model's `thinkingLevelMap` as the levels it knows, each
 /// mapped to the provider's word for it, with `null` where the model has no such
 /// level. That is the route's own declaration, and reading it here is what lets a
-/// picker offer a Pi model's levels before any session runs it. A row that says it
-/// does not reason declares no levels; a row that says nothing leaves the field
-/// out, which reads as "only a session could tell".
+/// picker offer a Pi model's levels before any session runs it. omp declares the
+/// same thing as `thinking.efforts`, with `off` in every model's list; both are
+/// flattened here. A row that says it does not reason declares no levels; a row
+/// that says nothing leaves the field out, which reads as "only a session could
+/// tell".
 fn row_levels(row: &Value) -> Option<Vec<String>> {
     if let Some(levels) = row.get("levels").and_then(Value::as_array) {
         return Some(
@@ -142,6 +148,19 @@ fn row_levels(row: &Value) -> Option<Vec<String>> {
     }
     if row.get("reasoning").and_then(Value::as_bool) == Some(false) {
         return Some(Vec::new());
+    }
+    if let Some(efforts) = row
+        .get("thinking")
+        .and_then(|thinking| thinking.get("efforts"))
+        .and_then(Value::as_array)
+    {
+        let mut levels = vec!["off".to_owned()];
+        for effort in efforts.iter().filter_map(Value::as_str) {
+            if !levels.iter().any(|level| level == effort) {
+                levels.push(effort.to_owned());
+            }
+        }
+        return Some(levels);
     }
     let map = row.get("thinkingLevelMap")?.as_object()?;
     Some(
@@ -222,6 +241,21 @@ mod tests {
         assert_eq!(
             model_row(&row).and_then(|wire| wire.get("levels").cloned()),
             Some(json!(["low", "high"]))
+        );
+    }
+
+    #[test]
+    fn an_omp_row_names_its_efforts_with_off_first() {
+        let row = json!({
+            "provider": "magpie",
+            "id": "flash",
+            "name": "Flash",
+            "reasoning": true,
+            "thinking": { "mode": "effort", "efforts": ["low", "high", "max"] },
+        });
+        assert_eq!(
+            model_row(&row).and_then(|wire| wire.get("levels").cloned()),
+            Some(json!(["off", "low", "high", "max"]))
         );
     }
 

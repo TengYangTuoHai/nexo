@@ -54,7 +54,7 @@ impl Projector {
             return Vec::new();
         };
         match state.shell.agent {
-            AgentKind::Pi => state.shell.session_file = Some(resume.to_owned()),
+            AgentKind::Pi | AgentKind::Omp => state.shell.session_file = Some(resume.to_owned()),
             AgentKind::Dsh | AgentKind::Codex | AgentKind::Claude => state.shell.session_id = Some(resume.to_owned()),
         }
         touch(state, at_ms);

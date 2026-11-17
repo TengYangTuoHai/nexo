@@ -708,15 +708,16 @@ impl State {
 fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
     let spec = &ticket.spec;
     let generation = ticket.generation;
-    let config = BridgeConfig {
+    // Pi's line protocol, and omp's, which is the same one. The other agents bring
+    // their own config: Harness is a resident host rather than a per-thread child,
+    // Claude Code's launch carries a permission mode, Codex joins its app server.
+    let pi_config = || BridgeConfig {
         program: ticket.launch.program.clone(),
         path: ticket.launch.path.clone(),
         cwd: spec.workspace.clone(),
-        // Pi's own line protocol. The other two bring their own config: Harness is
-        // a resident host rather than a per-thread child, and Claude Code's launch
-        // carries a permission mode and a session id its transport owns.
         args: vec!["--mode".to_owned(), "rpc".to_owned()],
         extra_env: Vec::new(),
+        translate: crate::bridge::passthrough,
     };
 
     // Starting the transport is where an agent's own handshake happens: Pi's
@@ -725,13 +726,31 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
     // running rather than a half-open process.
     let started: Result<(Arc<dyn Transport>, Receiver<Record>, Option<String>), RuntimeError> =
         match spec.agent {
-            AgentKind::Pi => Bridge::start(&config, generation)
+            AgentKind::Pi => Bridge::start(&pi_config(), generation)
                 .map_err(|error| RuntimeError::Startup(error.to_string()))
                 .and_then(|(bridge, records)| {
                     let transport: Arc<dyn Transport> = Arc::new(bridge);
                     let session = open_pi(&*transport, spec.resume_session.as_deref())?;
                     Ok((transport, records, session))
                 }),
+            AgentKind::Omp => {
+                // omp is a Pi fork with a session file of its own, so the same
+                // startup order applies. Its approval mode is a launch option: omp
+                // reads it once, when the process starts.
+                let omp_config = crate::omp::OmpConfig {
+                    program: ticket.launch.program.clone(),
+                    path: ticket.launch.path.clone(),
+                    cwd: spec.workspace.clone(),
+                    work_mode: spec.work_mode.clone(),
+                };
+                crate::omp::OmpSession::start(&omp_config, generation)
+                    .map_err(|error| RuntimeError::Startup(error.to_string()))
+                    .and_then(|(session, records)| {
+                        let transport: Arc<dyn Transport> = Arc::new(session);
+                        let session = open_pi(&*transport, spec.resume_session.as_deref())?;
+                        Ok((transport, records, session))
+                    })
+            }
             AgentKind::Dsh => {
                 // The web host has its own idea of a program and a PATH: a session
                 // names its own directory, and the host serves every thread at once.

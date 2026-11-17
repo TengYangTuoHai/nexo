@@ -7,9 +7,9 @@
  * T3 Code's own three (minus `auto`, a provider's review neither agent has), and a
  * DeepSeek Harness host names its permission presets — `read-only`,
  * `workspace-write`, `danger-full-access` — which bundle a sandbox mode with an
- * approval policy. The *value* is the thread's and lives on its row, because it
- * decides what the daemon allows without asking: a window that kept its own copy
- * would be a second answer to the same question.
+ * approval policy; omp names its four approval tiers. The *value* is the thread's
+ * and lives on its row, because it decides what the daemon allows without asking: a
+ * window that kept its own copy would be a second answer to the same question.
  *
  * This module draws the control and reports what was picked; the caller owns where
  * that is written and which modes the thread's agent offers.

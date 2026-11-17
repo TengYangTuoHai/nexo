@@ -1418,12 +1418,15 @@ export function refreshWorkModes(): void {
  *
  * T3 Code shows it only while the thread is off the default, and for Pi that is
  * the whole story. DeepSeek Harness and Codex keep their controls visible before
- * a tool asks. Claude Code shows its chip once it moves off its own default. */
+ * a tool asks. Claude Code shows its chip once it moves off its own default.
+ * omp keeps its control visible: an approval mode decides what reaches a dialog,
+ * so it is worth seeing before one is asked. */
 export function showsWorkMode(): boolean {
   const shell = currentShell();
   if (shell === null) return false;
   const defaultMode = shell.agent === "claude" ? "default" : defaultPermissionMode;
-  return shell.agent === "dsh" || shell.agent === "codex" || shell.workMode !== defaultMode;
+  return shell.agent === "dsh" || shell.agent === "codex" || shell.agent === "omp"
+    || shell.workMode !== defaultMode;
 }
 
 /** Writes the mode where both the row and the running agent follow it. */

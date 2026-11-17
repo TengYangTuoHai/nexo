@@ -219,9 +219,9 @@ impl Environment {
     ///
     /// Pi follows the user's setting, then an inherited `PI_BINARY`, then `pi` on
     /// the PATH. DeepSeek Harness has no setting yet, so it follows `DSH_BINARY`
-    /// and then `dsh`; Codex follows `CODEX_BINARY`/`codex`, and Claude
-    /// Code follows `CLAUDE_BINARY`/`claude`. Each resolves against the
-    /// child PATH and checks the interpreter named by its shebang.
+    /// and then `dsh`; Codex follows `CODEX_BINARY`/`codex`, Claude Code follows
+    /// `CLAUDE_BINARY`/`claude`, and omp follows `OMP_BINARY`/`omp`. Each resolves
+    /// against the child PATH and checks the interpreter named by its shebang.
     pub fn resolve_agent(
         &self,
         agent: nexo_proto::entities::AgentKind,
@@ -231,6 +231,7 @@ impl Environment {
             nexo_proto::entities::AgentKind::Dsh => self.resolve_dsh(),
             nexo_proto::entities::AgentKind::Codex => self.resolve_codex(),
             nexo_proto::entities::AgentKind::Claude => self.resolve_claude(),
+            nexo_proto::entities::AgentKind::Omp => self.resolve_omp(),
         }
     }
 
@@ -351,6 +352,34 @@ impl Environment {
             Some(found) => self.with_interpreter(found, path),
             None => Err(LaunchError::NotFound {
                 program: "claude".to_owned(),
+                path,
+            }),
+        }
+    }
+
+    /// Finds the omp program to exec: an inherited `OMP_BINARY`, then `omp` on the
+    /// PATH. Like Pi, omp is a program of its own, so there is no setting for it
+    /// yet.
+    pub fn resolve_omp(&self) -> Result<AgentLaunch, LaunchError> {
+        let path = self.path.path.clone();
+        if let Some(inherited) = std::env::var_os("OMP_BINARY") {
+            let inherited = inherited.to_string_lossy().into_owned();
+            if !inherited.trim().is_empty() {
+                let candidate = Path::new(inherited.trim());
+                if !is_executable(candidate) {
+                    // Inherited from whoever started the daemon: a bad value there
+                    // is still a bad value.
+                    return Err(LaunchError::ConfiguredPathUnusable(
+                        inherited.trim().to_owned(),
+                    ));
+                }
+                return self.with_interpreter(candidate.to_path_buf(), path);
+            }
+        }
+        match find_in_path("omp", &path) {
+            Some(found) => self.with_interpreter(found, path),
+            None => Err(LaunchError::NotFound {
+                program: "omp".to_owned(),
                 path,
             }),
         }

@@ -1,13 +1,13 @@
 # Nexo
 
-A T3 Code-inspired coding-agent UI in light and dark appearances and three languages, built with NSH TSX and Tailwind classes. Each thread runs an agent — Pi as a per-thread subprocess in RPC mode (`pi --mode rpc`), DeepSeek Harness as a session on its resident web host (`dsh web`), OpenAI Codex as a thread on its resident app server (`codex app-server`), or Claude Code as a per-thread stream-json process (`claude -p`) — but the window never talks to any of them: a per-machine **daemon** owns the agent processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
+A T3 Code-inspired coding-agent UI in light and dark appearances and three languages, built with NSH TSX and Tailwind classes. Each thread runs an agent — Pi as a per-thread subprocess in RPC mode (`pi --mode rpc`), DeepSeek Harness as a session on its resident web host (`dsh web`), OpenAI Codex as a thread on its resident app server (`codex app-server`), Claude Code as a per-thread stream-json process (`claude -p`), or omp as another per-thread RPC process (`omp --mode rpc`) — but the window never talks to any of them: a per-machine **daemon** owns the agent processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
 
 ## Requirements
 
 - NSH CLI 0.5 or newer
 - Node.js 22.19 or newer for the Pi CLI
 - Pi coding agent installed and authenticated on this machine
-- Optionally, DeepSeek Harness (`dsh`), Codex (`codex`) and Claude Code (`claude`) — each is needed only for threads that run it
+- Optionally, DeepSeek Harness (`dsh`), Codex (`codex`), Claude Code (`claude`) and omp (`omp`) — each is needed only for threads that run it
 
 Install Pi and sign in once:
 
@@ -130,6 +130,33 @@ clear its queue or replay a session, does not offer forks or a stored-conversati
 list, and lists no background jobs — the same rule as the harness: what the route
 does not expose is refused rather than faked.
 
+### omp
+
+A thread can also run omp, chosen the same way — by picking one of its models in
+the composer. omp is a Pi fork, so the daemon starts `omp --mode rpc` in the
+thread's checkout and reads Pi's line protocol: the same transcript rows, the same
+per-thread session file (a restart resumes it), and the same model,
+thinking-level and prompt records. The one word omp says differently is the end of
+a turn, `session_settled`; the transport translates it, so the thread settles
+exactly as a Pi one does. It needs the `omp` CLI on the daemon's `PATH` (or
+`OMP_BINARY` pointing at it) with a working profile.
+
+The model catalog, the slash commands and the approval prompts are omp's own. Its
+work modes are omp's `tools.approvalMode` values — `always-ask`,
+`always-ask-cached`, `write` (the default; reads and writes run, commands ask) and
+`yolo` — and a tool that needs approval becomes the composer's Allow / Deny
+dialog. omp reads the mode when its process starts and has no call that changes it
+afterwards, so changing the mode on an idle thread restarts its process and resumes
+the session; a thread in the middle of a turn is refused until it settles. Queue
+editing works the same way as for a Pi thread: the daemon clears omp's queue one
+queued prompt at a time (`remove_queued_message`), because omp has no wholesale
+clear, then re-sends what the edit kept.
+
+What omp's route does not expose here: continuing or forking one of its stored
+conversations from the new-thread picker, and background jobs. Its own
+`new_session` RPC does not answer in 18.22.0, so the daemon's `pi.newSession`
+command — which the window does not use — reaches that limit rather than a reply.
+
 ## Tests
 
 Run the tests through `scripts/test.sh` (or `make test`). It gives the run a state directory of its own — a temporary folder with its own daemon, stopped and removed when the run ends — and builds the daemon that the isolated app has to start:
@@ -139,7 +166,7 @@ scripts/test.sh                                   # every test file
 scripts/test.sh topbar-ui.test.tsx --target macos --display 2
 ```
 
-Arguments reach `nsh test` unchanged. Screenshot tests need a real platform (`--target macos --display 2`). The wrapper defaults all four agents to local protocol fixtures, so remembered model choices stay local. Explicit `PI_BINARY`, `DSH_BINARY`, `CODEX_BINARY` and `CLAUDE_BINARY` values override their respective fixtures.
+Arguments reach `nsh test` unchanged. Screenshot tests need a real platform (`--target macos --display 2`). The wrapper defaults all five agents to local protocol fixtures, so remembered model choices stay local. Explicit `PI_BINARY`, `DSH_BINARY`, `CODEX_BINARY`, `CLAUDE_BINARY` and `OMP_BINARY` values override their respective fixtures.
 
 `nsh test` on its own connects to the daemon at `~/.nexo`, where the person's real sessions live. A UI test that presses **New thread** or sends a prompt then writes rows beside them, and those rows outlive the test window: the daemon owns them, so only its `threads.delete` takes them away. `spike/daemon-cleanup.test.tsx` is the manual cleanup for a run that started before this wrapper.
 
@@ -958,9 +985,9 @@ The composer's model control opens T3 Code's `ProviderModelPicker` (`src/modelPi
 A draft — a composer whose thread does not exist yet — opens the same picker, and there the
 rail offers every agent: the row a person picks is what decides which agent the
 thread is created with, which is why the catalog is asked for without a thread
-(`pi.availableModels` with `{agent, workspace}`, a one-shot Pi probe or the harness host's
-catalog). That catalog lives in a process — a harness host that may not be up, a Pi that
-takes half a second to open — so the daemon keeps what the agent last answered
+(`pi.availableModels` with `{agent, workspace}`, a one-shot Pi or omp probe or the harness
+host's catalog). That catalog lives in a process — a harness host that may not be up, a Pi
+that takes half a second to open — so the daemon keeps what the agent last answered
 (`agent-catalog-<agent>.json` beside the store) and the picker opens with those rows: a
 `cacheOnly` read of the same command starts nothing, and the live answer replaces the rows
 when it lands. The picker is T3 Code's in every other respect:
@@ -996,7 +1023,8 @@ mirrors those answers and owns the rules the picker applies — the search (ever
 to match somewhere in the model's name, id or provider), the rail's agents, and Pi's
 level ids in T3 Code's words (`xhigh` is "Extra High"). A catalog row names the levels
 its route declares — the harness as `reasoning.efforts`, Pi as a reasoning model's
-`thinkingLevelMap` — and the daemon flattens either into the row's `levels`. That is how a
+`thinkingLevelMap`, omp as `thinking.efforts` — and the daemon flattens either into the
+row's `levels`. That is how a
 draft offers them with no session to ask: the row is the route's own answer, and the pick
 is what the first prompt puts on the session it creates. The column's note is for a route
 its agent said nothing about, not for a draft as such.

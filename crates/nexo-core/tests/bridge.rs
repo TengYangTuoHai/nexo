@@ -17,6 +17,7 @@ fn config(scratch: &Scratch, program: PathBuf) -> BridgeConfig {
         cwd: scratch.path().to_path_buf(),
         args: Vec::new(),
         extra_env: Vec::new(),
+        translate: |record| Some(record),
     }
 }
 

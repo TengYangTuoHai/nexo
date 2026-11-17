@@ -65,6 +65,8 @@ pub enum AgentKind {
     Codex,
     /// Claude Code, over its stream-json control channel.
     Claude,
+    /// omp, over the RPC mode it shares with Pi.
+    Omp,
 }
 
 impl AgentKind {
@@ -76,6 +78,7 @@ impl AgentKind {
             AgentKind::Dsh => "dsh",
             AgentKind::Codex => "codex",
             AgentKind::Claude => "claude",
+            AgentKind::Omp => "omp",
         }
     }
 
@@ -87,6 +90,7 @@ impl AgentKind {
             "dsh" => Some(AgentKind::Dsh),
             "codex" => Some(AgentKind::Codex),
             "claude" => Some(AgentKind::Claude),
+            "omp" => Some(AgentKind::Omp),
             _ => None,
         }
     }
@@ -121,6 +125,9 @@ pub const CODEX_WORKSPACE_WRITE: &str = "workspace-write";
 /// The permission mode a Claude Code thread starts on: tools that would change
 /// something ask before they run.
 pub const CLAUDE_ASK: &str = "default";
+/// What an omp thread starts on: reads and writes run, commands ask. omp owns the
+/// id (`tools.approvalMode`) and enforces it when its process starts.
+pub const OMP_APPROVAL_WRITE: &str = "write";
 
 /// What a freshly created thread of this agent runs with: T3 Code's default for an
 /// agent that cannot ask, the host's own default preset for one that can, and
@@ -132,6 +139,7 @@ pub fn work_mode_for_agent(agent: AgentKind) -> WorkMode {
         AgentKind::Dsh => DSH_WORKSPACE_WRITE.to_owned(),
         AgentKind::Codex => CODEX_WORKSPACE_WRITE.to_owned(),
         AgentKind::Claude => CLAUDE_ASK.to_owned(),
+        AgentKind::Omp => OMP_APPROVAL_WRITE.to_owned(),
     }
 }
 
@@ -274,6 +282,38 @@ impl WorkModeOption {
                 id: "bypassPermissions".to_owned(),
                 name: "Bypass".to_owned(),
                 description: Some("Run commands and edits without asking.".to_owned()),
+            },
+        ]
+    }
+
+    /// The approval modes an omp thread offers.
+    ///
+    /// The ids are omp's own `tools.approvalMode` values and the names are the
+    /// names its settings page shows. omp enforces each by tool tier — read, write,
+    /// exec — and reads the mode when its process starts, which is why the daemon
+    /// restarts an idle process to apply a change rather than sending a record.
+    #[must_use]
+    pub fn omp_catalog() -> Vec<WorkModeOption> {
+        vec![
+            WorkModeOption {
+                id: "always-ask".to_owned(),
+                name: "Always ask".to_owned(),
+                description: Some("Auto-approve read-only tools; ask before writes and commands.".to_owned()),
+            },
+            WorkModeOption {
+                id: "always-ask-cached".to_owned(),
+                name: "Ask and remember".to_owned(),
+                description: Some("Ask before reading or writing a file; remember the answer per file or folder.".to_owned()),
+            },
+            WorkModeOption {
+                id: OMP_APPROVAL_WRITE.to_owned(),
+                name: "Write".to_owned(),
+                description: Some("Auto-approve reads and writes; ask before commands.".to_owned()),
+            },
+            WorkModeOption {
+                id: "yolo".to_owned(),
+                name: "Yolo".to_owned(),
+                description: Some("Auto-approve reads, writes and commands.".to_owned()),
             },
         ]
     }
