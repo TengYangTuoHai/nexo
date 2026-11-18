@@ -1518,6 +1518,211 @@ fn git_repo(scratch: &Path) -> PathBuf {
     repo
 }
 
+#[test]
+fn workspace_delivery_commits_selected_paths_and_pushes_only_the_reviewed_branch() {
+    let harness = Harness::new("workspace-delivery");
+    let repo = git_repo(harness.scratch.path());
+    let remote = harness.scratch.path().join("remote.git");
+    let git = |root: &Path, args: &[&str]| {
+        let output = std::process::Command::new("git").args(args).current_dir(root).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim_end().to_owned()
+    };
+    git(harness.scratch.path(), &["init", "--bare", "-q", remote.to_str().unwrap()]);
+    git(&repo, &["config", "user.email", "test@example.test"]);
+    git(&repo, &["config", "user.name", "Nexo Test"]);
+    git(&repo, &["config", "commit.gpgsign", "false"]);
+    git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&repo, &["branch", "local-only"]);
+    git(&repo, &["tag", "local-only"]);
+    git(&repo, &["config", "remote.origin.mirror", "true"]);
+    let project = harness.request("register", Method::ProjectsRegister, json!({ "path": repo })).data.unwrap();
+    let created = harness.request("create", Method::ThreadsCreate, json!({
+        "projectId": project["id"], "workspace": repo, "title": "Deliver this checkout"
+    }));
+    assert!(created.ok, "{created:?}");
+    let created = created.data.unwrap();
+    let thread = &created["threadId"];
+    let status = || harness.request("status", Method::WorkspaceDeliveryStatus, json!({ "threadId": thread })).data.unwrap();
+    let before = status();
+    assert_eq!(before["branch"], "main");
+    assert_eq!(before["remote"], "origin");
+    assert_eq!(before["upstream"], Value::Null);
+
+    let path = " [literal]\tname.md ";
+    std::fs::write(repo.join(path), "selected\n").unwrap();
+    std::fs::write(repo.join("other-staged.md"), "staged on purpose\n").unwrap();
+    git(&repo, &["add", "--", "other-staged.md"]);
+    std::fs::write(repo.join("other-staged.md"), "unstaged too\n").unwrap();
+    std::fs::write(repo.join("other.md"), "untouched\n").unwrap();
+    std::fs::remove_file(repo.join("README.md")).unwrap();
+
+    let commit = |command, files: &[&str], branch: &Value| harness.request(command, Method::WorkspaceCommit, json!({
+        "threadId": thread, "files": files, "message": "Selected changes", "head": before["head"], "branch": branch,
+    }));
+    assert!(!commit("mixed", &["other-staged.md"], &before["branch"]).ok);
+    assert!(!commit("changed-branch", &[path], &json!("local-only")).ok);
+    let response = commit("commit", &[path, "README.md"], &before["branch"]);
+    assert!(response.ok, "{response:?}");
+    let committed = response.data.unwrap();
+    assert_ne!(committed["head"], before["head"]);
+    let names = git(&repo, &["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "HEAD"]);
+    assert!(names.contains(&format!("{path}\0")) && names.contains("README.md\0"), "{names:?}");
+    assert_eq!(names.matches('\0').count(), 2);
+    assert_eq!(git(&repo, &["show", ":other-staged.md"]), "staged on purpose");
+    assert_eq!(std::fs::read_to_string(repo.join("other-staged.md")).unwrap(), "unstaged too\n");
+    assert!(!commit("outdated", &["other.md"], &before["branch"]).ok);
+
+    let push = |command, head: &Value| harness.request(command, Method::WorkspacePush, json!({
+        "threadId": thread, "head": head, "branch": before["branch"], "remote": before["remote"],
+    }));
+    assert!(!push("stale-push", &before["head"]).ok);
+    let response = push("push", &committed["head"]);
+    assert!(response.ok, "{response:?}");
+    assert_eq!(git(&remote, &["for-each-ref", "--format=%(refname)"]), "refs/heads/main");
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/main"]), committed["head"].as_str().unwrap());
+    assert_eq!(status()["upstream"], "origin/main");
+
+    git(&repo, &["remote", "set-url", "--push", "origin", "git@github.com:example/fixture.git"]);
+    let gh = harness.scratch.path().join("gh");
+    std::fs::write(&gh, r#"#!/bin/sh
+test "$1:$2:$3:$4" = "api:graphql:--hostname:github.com" || exit 2
+test "$8:${10}:${12}" = "owner=example:name=fixture:head=main" || exit 2
+printf '%s\n' '{"data":{"repository":{"pullRequests":{"nodes":[
+  {"number":9,"state":"OPEN","headRepository":{"nameWithOwner":"different/fixture"}},
+  {"number":8,"state":"CLOSED","headRepository":{"nameWithOwner":"example/fixture"}},
+  {"number":7,"state":"OPEN","headRepository":{"nameWithOwner":"example/fixture"}}
+]}}}}'
+"#).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let answer = nexo_core::workspace_delivery::GitDelivery::default()
+            .pull_request(&repo, "main", harness.scratch.path().to_str().unwrap()).unwrap();
+        assert_eq!(answer["number"], 7);
+    }
+}
+
+#[test]
+fn workspace_changes_follow_the_thread_checkout_and_read_each_git_layer() {
+    let harness = Harness::new("workspace-changes");
+    let repo = git_repo(harness.scratch.path());
+    let worktree = harness.scratch.path().join("other checkout");
+    let git = |root: &Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        output.stdout
+    };
+    git(&repo, &["worktree", "add", "--detach", worktree.to_str().unwrap()]);
+    std::fs::write(repo.join("project-only"), "outside this checkout\n").unwrap();
+    std::fs::write(worktree.join("README.md"), "staged version\n").unwrap();
+    git(&worktree, &["add", "--", "README.md"]);
+    std::fs::write(worktree.join("README.md"), "working version\n").unwrap();
+    let new_file = "new [literal]\tname.md";
+    std::fs::write(worktree.join(new_file), "new contents\n").unwrap();
+    std::fs::write(worktree.join(".gitignore"), "local-secret\n").unwrap();
+    std::fs::write(worktree.join("local-secret"), "ignored\n").unwrap();
+    let project = harness.request("register", Method::ProjectsRegister, json!({ "path": repo }));
+    let project = project.data.unwrap();
+    let created = harness.request("create", Method::ThreadsCreate, json!({
+        "projectId": project["id"], "workspace": repo, "title": "Inspect this checkout"
+    }));
+    let created = created.data.unwrap();
+    let thread = &created["threadId"];
+    let changes = || harness.request("changes", Method::WorkspaceChanges, json!({
+        "threadId": thread,
+    })).data.unwrap();
+    assert!(changes()["files"].as_array().unwrap().iter().any(|file| file["path"] == "project-only"));
+    assert!(!worktree.join(".requests.log").exists());
+    let attached = harness.request("attach", Method::WorkspaceAttachWorktree, json!({
+        "threadId": thread, "workspace": repo, "path": worktree
+    }));
+    assert!(attached.ok, "{attached:?}");
+    let before = git(&worktree, &["ls-files", "--stage", "-z"]);
+    let answer = changes();
+    assert_eq!(answer["isGitRepo"], true);
+    let files = answer["files"].as_array().unwrap();
+    assert_eq!(files[0], json!({"kind": "staged", "path": "README.md", "added": 1, "removed": 1}));
+    assert_eq!(files[1], json!({"kind": "unstaged", "path": "README.md", "added": 1, "removed": 1}));
+    assert!(files.contains(&json!({"kind": "untracked", "path": new_file, "added": null, "removed": null})));
+    assert!(!files.iter().any(|file| file["path"] == "project-only" || file["path"] == "local-secret"));
+
+    let patch = |kind, path| harness.request("patch", Method::WorkspaceChangePatch, json!({
+        "threadId": thread, "kind": kind, "path": path,
+    }));
+    for (kind, path, expected) in [
+        ("staged", "README.md", "+staged version"),
+        ("unstaged", "README.md", "+working version"),
+        ("untracked", new_file, "+new contents"),
+    ] {
+        let response = patch(kind, path);
+        assert!(response.ok, "{response:?}");
+        assert!(response.data.unwrap()["text"].as_str().unwrap().contains(expected));
+    }
+    assert!(!patch("untracked", "../project-only").ok);
+    assert!(!patch("untracked", "local-secret").ok);
+    assert_eq!(git(&worktree, &["ls-files", "--stage", "-z"]), before);
+
+    let ordinary = harness.request("plain-project", Method::ProjectsRegister, json!({ "path": harness.workspace }));
+    let ordinary = harness.request("plain-thread", Method::ThreadsCreate, json!({
+        "projectId": ordinary.data.unwrap()["id"], "workspace": harness.workspace, "title": "Plain directory",
+    }));
+    let answer = harness.request("plain-changes", Method::WorkspaceChanges, json!({
+        "threadId": ordinary.data.unwrap()["threadId"],
+    }));
+    assert_eq!(answer.data.unwrap(), json!({ "isGitRepo": false, "files": [], "truncated": false }));
+}
+
+#[test]
+fn project_scripts_run_in_the_thread_checkout_and_keep_a_failed_setup_attached() {
+    let harness = Harness::new("project-scripts");
+    let repo = git_repo(harness.scratch.path());
+    let registered = harness.request("register", Method::ProjectsRegister, json!({ "path": repo }));
+    let thread = harness.request("create", Method::ThreadsCreate, json!({
+        "projectId": registered.data.unwrap()["id"], "title": "Script worktree"
+    })).data.unwrap()["threadId"].clone();
+    let config = |revision, command, setup| json!({
+        "threadId": thread,
+        "config": { "revision": revision, "scripts": [{ "name": "Prepare", "command": command }], "setup": setup }
+    });
+    let failed_setup = "printf 'init marker\\n' > initialized.txt; printf 'dependency error\\n' >&2; exit 7";
+    let saved = harness.request("save", Method::ProjectsSaveScripts, config(0, failed_setup, Some("Prepare")));
+    assert_eq!(saved.data.unwrap()["revision"], 1);
+    let stale = harness.request("stale", Method::ProjectsSaveScripts, config(0, "exit 0", None));
+    assert!(!stale.ok);
+    let setup = harness.request("worktree", Method::WorkspaceCreateWorktree, json!({
+        "threadId": thread, "workspace": repo, "branch": "test/project-scripts", "baseRef": "main",
+        "startFromOrigin": false
+    }));
+    assert!(!setup.ok, "{setup:?}");
+    assert!(setup.error.unwrap().message.contains("dependency error"));
+    let shell = harness.store.thread(thread.as_str().unwrap()).unwrap().unwrap();
+    let checkout = PathBuf::from(shell.worktree_path.unwrap());
+    assert_eq!(std::fs::read_to_string(checkout.join("initialized.txt")).unwrap(), "init marker\n");
+    assert!(!repo.join("initialized.txt").exists());
+    assert!(!checkout.join(".requests.log").exists());
+
+    let saved = harness.request("save-retry", Method::ProjectsSaveScripts, config(1, "cat initialized.txt; pwd -P; exit 3", None));
+    assert_eq!(saved.data.unwrap()["revision"], 2);
+    let run = harness.request("run", Method::WorkspaceRunScript, json!({
+        "threadId": thread, "name": "Prepare", "revision": 2,
+    }));
+    let result = run.data.unwrap();
+    assert_eq!(result["exitCode"], 3);
+    let output = result["output"].as_str().unwrap();
+    assert!(output.contains("init marker"));
+    assert!(output.contains(checkout.canonicalize().unwrap().to_str().unwrap()));
+    let removed = harness.request("remove", Method::WorkspaceRemoveWorktree, json!({
+        "threadId": thread, "workspace": repo, "path": checkout,
+    }));
+    assert!(removed.ok, "{removed:?}");
+}
+
 /// Creates a thread and gives it a managed worktree, returning both.
 fn thread_with_worktree(harness: &mut Harness, tag: &str, repo: &Path) -> (String, String) {
     let created = harness.request(
@@ -1562,6 +1767,19 @@ fn a_worktree_is_prepared_recorded_and_only_then_sent_to() {
         .expect("a thread id")
         .to_owned();
 
+    let scripts = harness.request(
+        "save-setup",
+        Method::ProjectsSaveScripts,
+        json!({
+            "threadId": thread_id,
+            "config": {
+                "revision": 0,
+                "scripts": [{ "name": "Init", "command": "test ! -e .requests.log && printf ready > initialized.txt" }],
+                "setup": "Init"
+            }
+        }),
+    );
+    assert!(scripts.ok, "{scripts:?}");
     let answer = harness.request(
         "cmd-worktree",
         Method::WorkspaceCreateWorktree,
@@ -1579,6 +1797,7 @@ fn a_worktree_is_prepared_recorded_and_only_then_sent_to() {
         .expect("a path")
         .to_owned();
     assert!(Path::new(&worktree).is_dir(), "the checkout was not made");
+    assert_eq!(std::fs::read_to_string(Path::new(&worktree).join("initialized.txt")).unwrap(), "ready");
 
     // The prompt ran in the new checkout, not the original one.
     let asked = asked_in(Path::new(&worktree));

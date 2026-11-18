@@ -199,6 +199,22 @@ export type ReplaceQueueAnswer = {
   resent: number;
 };
 export type WorktreeAnswer = { threadId: string; worktreePath: string };
+export type WorkspaceChangeKind = "staged" | "unstaged" | "untracked";
+export type WorkspaceChange = {
+  path: string;
+  kind: WorkspaceChangeKind;
+  added: number | null;
+  removed: number | null;
+};
+export type WorkspaceChanges = { isGitRepo: boolean; files: WorkspaceChange[]; truncated: boolean };
+export type WorkspaceChangePatch = { text: string; truncated: boolean };
+export type ProjectScript = { name: string; command: string };
+export type ProjectScripts = { revision: number; scripts: ProjectScript[]; setup: string | null };
+export type ProjectScriptResult = { exitCode: number | null; output: string; truncated: boolean };
+export type MessageSearchHit = { threadId: string; messageId: string; title: string; project: string; atMs: number | null; snippet: string };
+export type SearchMessage = { role: "user" | "assistant"; body: string; atMs: number | null; truncated: boolean };
+export type GitDeliveryStatus = { head: string; branch: string | null; remote: string | null; upstream: string | null };
+export type GitPullRequest = { number: number; title: string; state: string; isDraft: boolean; url: string; mergeStateStatus: string | null };
 export type RemoveWorktreeAnswer = { threadId: string; removedPath: string };
 /** A thread pointed at a checkout that already exists. `branch` is Git's answer
  * for that checkout, and null when it is detached. */
@@ -593,6 +609,101 @@ export class DaemonCommands {
     return this.call("workspace.branches", { workspace }, readBranches);
   }
 
+  workspaceChanges(threadId: string): Promise<WorkspaceChanges> {
+    return this.call("workspace.changes", { threadId }, readWorkspaceChanges, { timeoutMs: WORKSPACE_CHANGES_ANSWER_MS });
+  }
+
+  workspaceChangePatch(threadId: string, file: WorkspaceChange): Promise<WorkspaceChangePatch> {
+    return this.call("workspace.changePatch", { threadId, kind: file.kind, path: file.path }, (value) => {
+      const answer = object(value, "a workspace change patch");
+      return { text: text(answer, "text"), truncated: flag(answer, "truncated") };
+    }, { timeoutMs: WORKSPACE_CHANGES_ANSWER_MS });
+  }
+
+  gitDeliveryStatus(threadId: string): Promise<GitDeliveryStatus> {
+    return this.call("workspace.deliveryStatus", { threadId }, (value) => {
+      const answer = object(value, "Git delivery status");
+      return {
+        head: text(answer, "head"), branch: optionalText(answer, "branch"), remote: optionalText(answer, "remote"),
+        upstream: optionalText(answer, "upstream"),
+      };
+    });
+  }
+
+  commitWorkspace(threadId: string, files: string[], message: string, status: GitDeliveryStatus): Promise<{ head: string; output: string }> {
+    return this.call("workspace.commit", { threadId, files, message, head: status.head, branch: status.branch }, (value) => {
+      const answer = object(value, "a Git commit result");
+      return { head: text(answer, "head"), output: text(answer, "output") };
+    }, { timeoutMs: 70_000 });
+  }
+
+  pushWorkspace(threadId: string, status: GitDeliveryStatus): Promise<string> {
+    return this.call("workspace.push", { threadId, head: status.head, branch: status.branch, remote: status.remote }, (value) => {
+      return text(object(value, "a Git push result"), "output");
+    }, { timeoutMs: 85_000 });
+  }
+
+  workspacePullRequest(threadId: string, branch: string): Promise<GitPullRequest | null> {
+    return this.call("workspace.pullRequest", { threadId, branch }, (value) => {
+      const raw = object(value, "GitHub pull request status").pullRequest;
+      if (raw === null) return null;
+      const answer = object(raw, "a GitHub pull request");
+      const number = unsignedIntegerOrNull(answer.number);
+      const url = text(answer, "url");
+      if (number === null || !/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*$/.test(url)) {
+        throw new Error("invalid pull request identity");
+      }
+      return {
+        number, url, title: text(answer, "title"), state: text(answer, "state"),
+        isDraft: flag(answer, "isDraft"), mergeStateStatus: optionalText(answer, "mergeStateStatus"),
+      };
+    }, { timeoutMs: 22_000 });
+  }
+
+  projectScripts(threadId: string): Promise<ProjectScripts> {
+    return this.call("projects.scripts", { threadId }, readProjectScripts);
+  }
+
+  searchMessages(query: string): Promise<MessageSearchHit[]> {
+    return this.call("threads.searchMessages", { query }, (value) => {
+      const answer = object(value, "message search results");
+      if (!Array.isArray(answer.hits)) throw new Error("hits to be an array");
+      return answer.hits.map((entry) => {
+        const hit = object(entry, "a message search result");
+        return {
+          threadId: text(hit, "threadId"), messageId: text(hit, "messageId"), title: text(hit, "title"),
+          project: text(hit, "project"), atMs: unsignedIntegerOrNull(hit.atMs), snippet: text(hit, "snippet"),
+        };
+      });
+    }, { timeoutMs: 8_000 });
+  }
+
+  searchMessage(threadId: string, messageId: string): Promise<SearchMessage> {
+    return this.call("threads.searchMessage", { threadId, messageId }, (value) => {
+      const answer = object(value, "a searched message");
+      const role = answer.role;
+      if (role !== "user" && role !== "assistant") throw new Error("invalid message role");
+      return {
+        role, body: text(answer, "body"), atMs: unsignedIntegerOrNull(answer.atMs), truncated: flag(answer, "truncated"),
+      };
+    }, { timeoutMs: 8_000 });
+  }
+
+  saveProjectScripts(threadId: string, config: ProjectScripts): Promise<ProjectScripts> {
+    return this.call("projects.saveScripts", { threadId, config }, readProjectScripts);
+  }
+
+  runProjectScript(threadId: string, name: string, revision: number): Promise<ProjectScriptResult> {
+    return this.call("workspace.runScript", { threadId, name, revision }, (value) => {
+      const answer = object(value, "a project script result");
+      return {
+        exitCode: unsignedIntegerOrNull(answer.exitCode),
+        output: text(answer, "output"),
+        truncated: flag(answer, "truncated"),
+      };
+    }, { timeoutMs: 105_000 });
+  }
+
   /** Makes a managed checkout for a thread and starts its process there.
    *
    * The daemon waits for the checkout — its own bound is two minutes — so this
@@ -619,7 +730,7 @@ export class DaemonCommands {
       "workspace.createWorktree",
       input,
       readWorktree,
-      { timeoutMs: SLOW_WORK_ANSWER_MS },
+      { timeoutMs: 225_000 },
     );
   }
 
@@ -697,6 +808,7 @@ export class DaemonCommands {
 const SLOW_WORK_ANSWER_MS = 150_000;
 /** One submission can prepare a checkout, boot an agent and configure it in order. */
 const SUBMISSION_ANSWER_MS = 360_000;
+const WORKSPACE_CHANGES_ANSWER_MS = 12_000;
 
 /** The payload of a `pi.send`, `pi.steer` or `pi.followUp`.
  *
@@ -954,6 +1066,42 @@ function readCatalog(value: unknown): CatalogAnswer {
 
 function readBranches(value: unknown): BranchesAnswer {
   return { branches: texts(object(value, "a branch list"), "branches") };
+}
+
+function readWorkspaceChanges(value: unknown): WorkspaceChanges {
+  const answer = object(value, "workspace changes");
+  if (!Array.isArray(answer.files)) throw new Error("files to be an array");
+  return {
+    isGitRepo: flag(answer, "isGitRepo"),
+    truncated: flag(answer, "truncated"),
+    files: answer.files.map((entry) => {
+      const file = object(entry, "a changed file");
+      const kind = file.kind;
+      if (kind !== "staged" && kind !== "unstaged" && kind !== "untracked") {
+        throw new Error("invalid workspace change kind");
+      }
+      return { path: text(file, "path"), kind, added: unsignedIntegerOrNull(file.added), removed: unsignedIntegerOrNull(file.removed) };
+    }),
+  };
+}
+
+function unsignedIntegerOrNull(value: unknown): number | null {
+  if (value === null) return null;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
+  throw new Error("expected a non-negative integer or null");
+}
+
+function readProjectScripts(value: unknown): ProjectScripts {
+  const answer = object(value, "project scripts");
+  const revision = unsignedIntegerOrNull(answer.revision);
+  if (revision === null || !Array.isArray(answer.scripts)) throw new Error("invalid project script configuration");
+  return {
+    revision, setup: optionalText(answer, "setup"),
+    scripts: answer.scripts.map((value) => {
+      const script = object(value, "a project script");
+      return { name: text(script, "name"), command: text(script, "command") };
+    }),
+  };
 }
 
 function readProjects(value: unknown): ProjectsAnswer {

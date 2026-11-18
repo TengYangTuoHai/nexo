@@ -101,6 +101,8 @@ pub enum Method {
     /// it, which is why the value is the row's and not a window's.
     ThreadsSetWorkMode,
     ThreadsMessages,
+    ThreadsSearchMessages,
+    ThreadsSearchMessage,
     /// Names the checkout a project is, so the daemon can start a thread's Pi
     /// process there. A thread row says which project it belongs to and which
     /// worktree of it it runs in; only the project says where the rest live.
@@ -108,8 +110,17 @@ pub enum Method {
     ProjectsList,
     ProjectsBrowse,
     ProjectsRepository,
+    ProjectsScripts,
+    ProjectsSaveScripts,
     WorkspaceProbe,
     WorkspaceBranches,
+    WorkspaceChanges,
+    WorkspaceChangePatch,
+    WorkspaceRunScript,
+    WorkspaceDeliveryStatus,
+    WorkspaceCommit,
+    WorkspacePush,
+    WorkspacePullRequest,
     WorkspaceCreateWorktree,
     WorkspaceRemoveWorktree,
     /// Points a thread at a checkout that already exists — one another thread
@@ -132,7 +143,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 57] = [
+pub const METHODS: [Method; 68] = [
     Method::CommandsGet,
     Method::ThreadsSubmit,
     Method::PiSend,
@@ -174,12 +185,23 @@ pub const METHODS: [Method; 57] = [
     Method::ThreadsPin,
     Method::ThreadsSetWorkMode,
     Method::ThreadsMessages,
+    Method::ThreadsSearchMessages,
+    Method::ThreadsSearchMessage,
     Method::ProjectsRegister,
     Method::ProjectsList,
     Method::ProjectsBrowse,
     Method::ProjectsRepository,
+    Method::ProjectsScripts,
+    Method::ProjectsSaveScripts,
     Method::WorkspaceProbe,
     Method::WorkspaceBranches,
+    Method::WorkspaceChanges,
+    Method::WorkspaceChangePatch,
+    Method::WorkspaceRunScript,
+    Method::WorkspaceDeliveryStatus,
+    Method::WorkspaceCommit,
+    Method::WorkspacePush,
+    Method::WorkspacePullRequest,
     Method::WorkspaceCreateWorktree,
     Method::WorkspaceRemoveWorktree,
     Method::WorkspaceAttachWorktree,
@@ -237,12 +259,23 @@ impl Method {
             Method::ThreadsPin => "threads.pin",
             Method::ThreadsSetWorkMode => "threads.setWorkMode",
             Method::ThreadsMessages => "threads.messages",
+            Method::ThreadsSearchMessages => "threads.searchMessages",
+            Method::ThreadsSearchMessage => "threads.searchMessage",
             Method::ProjectsRegister => "projects.register",
             Method::ProjectsList => "projects.list",
             Method::ProjectsBrowse => "projects.browse",
             Method::ProjectsRepository => "projects.repository",
+            Method::ProjectsScripts => "projects.scripts",
+            Method::ProjectsSaveScripts => "projects.saveScripts",
             Method::WorkspaceProbe => "workspace.probe",
             Method::WorkspaceBranches => "workspace.branches",
+            Method::WorkspaceChanges => "workspace.changes",
+            Method::WorkspaceChangePatch => "workspace.changePatch",
+            Method::WorkspaceRunScript => "workspace.runScript",
+            Method::WorkspaceDeliveryStatus => "workspace.deliveryStatus",
+            Method::WorkspaceCommit => "workspace.commit",
+            Method::WorkspacePush => "workspace.push",
+            Method::WorkspacePullRequest => "workspace.pullRequest",
             Method::WorkspaceCreateWorktree => "workspace.createWorktree",
             Method::WorkspaceRemoveWorktree => "workspace.removeWorktree",
             Method::WorkspaceAttachWorktree => "workspace.attachWorktree",
@@ -264,6 +297,8 @@ impl Method {
             Method::CommandsGet
                 | Method::ThreadsList
                 | Method::ThreadsMessages
+                | Method::ThreadsSearchMessages
+                | Method::ThreadsSearchMessage
                 | Method::PiAvailableModels
                 | Method::PiAvailableThinkingLevels
                 | Method::PiAvailableWorkModes
@@ -276,8 +311,13 @@ impl Method {
                 | Method::ProjectsList
                 | Method::ProjectsBrowse
                 | Method::ProjectsRepository
+                | Method::ProjectsScripts
                 | Method::WorkspaceProbe
                 | Method::WorkspaceBranches
+                | Method::WorkspaceChanges
+                | Method::WorkspaceChangePatch
+                | Method::WorkspaceDeliveryStatus
+                | Method::WorkspacePullRequest
                 | Method::EnvironmentInfo
                 | Method::EnvironmentPing
                 | Method::EnvironmentPiProgram

@@ -104,6 +104,41 @@ test("repository identity reads the registered project's canonical key", async (
   expect((await failureOf(() => new DaemonCommands(invalid).projectRepository("p-1"))).code).toBe("BAD_ANSWER");
 });
 
+test("workspace changes use the daemon's thread id and read one selected patch", async () => {
+  const summary = new FakeTransport();
+  const file = { path: "src/a.ts", kind: "unstaged", added: 3, removed: 1 } as const;
+  summary.replies({ isGitRepo: true, files: [file], truncated: false });
+  const answer = await new DaemonCommands(summary).workspaceChanges("t-1");
+  expect(answer.files).toEqual([file]);
+  expect(summary.only().payload).toEqual({ threadId: "t-1" });
+
+  const patch = new FakeTransport();
+  patch.replies({ text: "+code", truncated: false });
+  expect(await new DaemonCommands(patch).workspaceChangePatch("t-1", answer.files[0])).toEqual({ text: "+code", truncated: false });
+  expect(patch.only().payload).toEqual({ threadId: "t-1", path: "src/a.ts", kind: "unstaged" });
+
+  const invalid = new FakeTransport();
+  invalid.replies({ isGitRepo: true, files: [{ ...file, added: -1 }], truncated: false });
+  expect((await failureOf(() => new DaemonCommands(invalid).workspaceChanges("t-1"))).code).toBe("BAD_ANSWER");
+});
+
+test("delivery carries reviewed refs and exact selected file names", async () => {
+  const transport = new FakeTransport();
+  const status = { head: "reviewed", branch: "feature/test", remote: "origin", upstream: null };
+  const files = [" [path with spaces]\t.md "];
+  transport.repliesMethod((method) => method === "workspace.commit" ? ok({ head: "committed", output: "committed files" }) : ok({ output: "pushed" }));
+  const commands = new DaemonCommands(transport);
+  const commit = await commands.commitWorkspace("t-1", files, "Save change", status);
+  await commands.pushWorkspace("t-1", { ...status, head: commit.head });
+  expect(transport.sent.map(({ method, payload }) => ({ method, payload }))).toEqual([
+    { method: "workspace.commit", payload: { threadId: "t-1", files, message: "Save change", head: "reviewed", branch: "feature/test" } },
+    { method: "workspace.push", payload: { threadId: "t-1", head: "committed", branch: "feature/test", remote: "origin" } },
+  ]);
+
+  transport.replies({ pullRequest: { number: 27, title: "Review patch", state: "OPEN", isDraft: false, url: "https://github.com.example.test/team/repo/pull/27" } });
+  expect((await failureOf(() => commands.workspacePullRequest("t-1", "feature/test"))).code).toBe("BAD_ANSWER");
+});
+
 test("a command that may start an agent gets the daemon's own bound", async () => {
   /* A thread with no live process is started before it can answer, and a harness
    * host composes its plugin tree before it listens: 90 s in the daemon against the

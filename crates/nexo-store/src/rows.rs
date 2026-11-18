@@ -472,7 +472,7 @@ pub fn read_runtime(row: &Row) -> Result<Runtime, StoreError> {
 /* ---------------------------------------------------------------- messages ---- */
 
 pub fn write_message(connection: &Connection, message: &Message) -> Result<(), StoreError> {
-    connection.execute(
+    let rowid: i64 = connection.query_row(
         "INSERT INTO messages(id, thread_id, run_id, role, content_json, thinking_json, at_ms, \
              intent, stop_reason, output_tokens, duration_ms, streaming, through_seq) \
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) \
@@ -481,7 +481,8 @@ pub fn write_message(connection: &Connection, message: &Message) -> Result<(), S
              thinking_json=excluded.thinking_json, at_ms=excluded.at_ms, intent=excluded.intent, \
              stop_reason=excluded.stop_reason, output_tokens=excluded.output_tokens, \
              duration_ms=excluded.duration_ms, streaming=excluded.streaming, \
-             through_seq=excluded.through_seq",
+             through_seq=excluded.through_seq
+         RETURNING rowid",
         params![
             message.id,
             message.thread_id,
@@ -501,7 +502,11 @@ pub fn write_message(connection: &Connection, message: &Message) -> Result<(), S
             i64::from(message.streaming),
             seq_to_i64(message.through_seq),
         ],
+        |row| row.get(0),
     )?;
+    if !message.streaming {
+        crate::message_search::update(connection, rowid, &message.content)?;
+    }
     Ok(())
 }
 

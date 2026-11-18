@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 nexo-proto = { path = "../nexo-proto" }
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled", "hooks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }

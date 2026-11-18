@@ -418,6 +418,10 @@ import {
   Composer,
   DialogAction,
 } from "./src/composerView";
+import { WorkspaceChangesPanel } from "./src/workspaceChangesPanel";
+import { ProjectScriptsPanel } from "./src/projectScriptsPanel";
+import { MessageSearchPanel } from "./src/messageSearchPanel";
+import terminalIcon from "./assets/icons/terminal.svg";
 /* One window model, two presenters: the desktop's sidebar and panels, or the
  * phone's navigation stack. */
 function App() {
@@ -426,6 +430,14 @@ function App() {
 }
 
 function DesktopShell() {
+  const workspacePanel = signal<"changes" | "scripts" | null>(null);
+  const messageSearchOpen = signal(false);
+  const closeWorkspacePanel = () => workspacePanel.set(null);
+  const openProjectScripts = () => {
+    detailsOpen.set(false);
+    workspacePanel.set("scripts");
+  };
+  const changesWidth = () => Math.max(248, Math.min(540, (windowSize().width - (sidebarOpen() ? sidebarWidth() : 0)) * 0.47));
   /* NSH 0.5's window model: the main window's ref, taken while the app renders, and
    * the bar asked of it from an effect — the window exists by then, and the request
    * is one the platform may answer with its own height (`barHeight()` reads back). */
@@ -513,6 +525,7 @@ function DesktopShell() {
   keymap.bind("mod+b", toggleSidebar);
   keymap.bind("mod+n", () => newThreadFromSidebar(), { when: "always" });
   keymap.bind("mod+shift+n", () => newThreadFromSidebar(true), { when: "always" });
+  keymap.bind("mod+shift+f", () => messageSearchOpen.set(true), { when: "always" });
 
   /* A bound keystroke is taken from the input, so ArrowUp/ArrowDown are bound
    * only while a recall can actually happen: an empty draft, or one still
@@ -619,13 +632,14 @@ function DesktopShell() {
             storeSidebarWidth(event.size);
           }}
         >
-          <Sidebar />
+          <Sidebar openMessageSearch={() => messageSearchOpen.set(true)} />
         </ResizablePanel>
         <ResizablePanel class="flex-col" style={{ backgroundColor: palette.background }}>
-        <TopBar />
+        <TopBar changesOpen={workspacePanel() === "changes"} toggleChanges={() => workspacePanel.set(workspacePanel() === "changes" ? null : "changes")} />
+        <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
         <View
           class="flex-1 min-h-0"
-          style={{ flex: 1, minHeight: 0, position: "relative" }}
+          style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}
           onLayout={(event) => laneHeight.set(event.bounds.size.height)}
         >
           <If when={transcript().length === 0}>
@@ -700,9 +714,20 @@ function DesktopShell() {
                 zIndex: 10,
               }}
             >
-              <ThreadDetailsCard />
+              <ThreadDetailsCard openScripts={openProjectScripts} />
             </View>
           </If>
+        </View>
+        <If when={workspacePanel() !== null && currentShell() !== null}>
+          <View style={{ width: changesWidth(), flexShrink: 0, borderLeftWidth: 1, borderLeftColor: palette.border }}>
+            <If when={workspacePanel() === "changes"}>
+              <WorkspaceChangesPanel threadId={activeThreadId()} close={closeWorkspacePanel} />
+            </If>
+            <If when={workspacePanel() === "scripts"}>
+              <ProjectScriptsPanel threadId={activeThreadId()} close={closeWorkspacePanel} />
+            </If>
+          </View>
+        </If>
         </View>
         <If when={startupFailure() !== null}>
           <View testID="startup-failure" style={{ marginHorizontal: 24, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: withAlpha(palette.error, 0.5), backgroundColor: palette.errorSurface, padding: 16, gap: 8 }}>
@@ -721,6 +746,13 @@ function DesktopShell() {
         </If>
         </ResizablePanel>
       </ResizablePanelGroup>
+      <If when={messageSearchOpen()}>
+        <Dialog testID="message-search-dialog" animation="none" onOpenChange={(event) => { if (!event.open) messageSearchOpen.set(false); }}
+          backdropStyle={{ backgroundColor: palette.scrim }}
+          style={{ position: "absolute", top: 52, alignSelf: "center", width: 650, maxWidth: "94%", height: 590, maxHeight: "85%", overflow: "hidden", borderRadius: 12, borderWidth: 1, borderColor: palette.border }}>
+          <MessageSearchPanel close={() => messageSearchOpen.set(false)} autofocus />
+        </Dialog>
+      </If>
       <If when={sidebarPanel() === "add"}>
         <AddProjectDialog
           environments={() =>
@@ -858,7 +890,7 @@ function SidebarBrand() {
   );
 }
 
-function Sidebar() {
+function Sidebar(props: { openMessageSearch: () => void }) {
   const shells = computed(allShells);
   const view = computed(() => sidebarThreads(shells(), projects(), expandedProjectScope(), search(), now(), sidebarEnvironmentLabels(), projectGroupLabels()));
   const pinned = () => view().pinned;
@@ -895,7 +927,7 @@ function Sidebar() {
         <SidebarBrand />
       </View>
       <View class="flex-row items-center gap-2 px-5 pb-4" style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 20, paddingBottom: 16 }}>
-        <Image src={searchIcon} style={{ width: 16, height: 16, tintColor: palette.iconMuted, flexShrink: 0 }} />
+        <IconButton src={searchIcon} label={t("messageSearch.title")} testID="open-message-search" onPress={props.openMessageSearch} />
         <Input
           testID="thread-search"
           value={search()}
@@ -1048,10 +1080,9 @@ function Sidebar() {
  * and nothing else. The project item starts a thread in that project, the title
  * opens the thread's menu, a double click renames it in place, and a right click
  * anywhere on the breadcrumb opens the menu at the pointer. T3 Code's panel controls
- * sit at the right edge: thread details, terminal drawer and right panel, the two
- * panels Nexo has no equivalent of shown disabled.
+ * sit at the right edge: thread details, terminal drawer and workspace changes.
  * Every signal is read where it is used, never held in a local. */
-function TopBar() {
+function TopBar(props: { changesOpen: boolean; toggleChanges: () => void }) {
   const editing = () => renamingTitle();
   return (
     <View
@@ -1164,10 +1195,7 @@ function TopBar() {
           </If>
         </View>
       </View>
-      {/* T3 Code's `PanelLayoutControls`, at the header's right end: ghost toggles,
-       * 28pt square, 16pt icon, 4pt apart. The thread details panel is the one
-       * Nexo has; the terminal drawer and the right panel are shown disabled, the
-       * way T3 Code shows a panel that is unavailable, rather than left out. */}
+      {/* T3 Code's `PanelLayoutControls`, at the header's right end. */}
       <View
         class="flex-row items-center"
         style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}
@@ -1190,10 +1218,10 @@ function TopBar() {
         <HeaderToggle
           id="right-panel"
           src={panelRightIcon}
-          label={t("header.rightPanel")}
-          disabled
-          unavailable={t("header.rightPanelUnavailable")}
-          onPress={() => {}}
+          label={t("changes.title")}
+          disabled={currentShell() === null}
+          pressed={props.changesOpen && currentShell() !== null}
+          onPress={props.toggleChanges}
         />
       </View>
     </View>
@@ -1214,7 +1242,7 @@ function formatTokens(tokens: number): string {
   return `${tokens}`;
 }
 
-function ThreadDetailsCard() {
+function ThreadDetailsCard(props: { openScripts: () => void }) {
   const shell = () => currentShell();
   /* What this thread has spent, once its agent has said. Pi reports nothing, so
    * the rows simply are not there. */
@@ -1296,16 +1324,12 @@ function ThreadDetailsCard() {
             </Text>
           </If>
           <If when={shell() !== null}>
-            {/* T3 Code's Workspace group: the environment, the editor and project
-             * scripts there, the checkout and its mode here. */}
             <DetailsGroup separated={false}>
               <DetailsRow icon={nexoIcon} iconSize={14} label={projectTitle(shell()!.project)} />
               <DetailsRow testID="details-checkout" icon={folderIcon} label={checkout()} />
               <DetailsRow icon={folderGit2Icon} label={workspaceMode()} />
+              <DetailsRow testID="details-project-scripts" icon={terminalIcon} label={t("scripts.title")} onPress={props.openScripts} />
             </DetailsGroup>
-            {/* T3 Code's Version Control group adds its git actions and the change
-             * counts; Nexo reads the branch and stops there rather than showing a
-             * row it cannot fill. */}
             <DetailsGroup separated={true}>
               <DetailsRow testID="details-branch" icon={gitBranchIcon} label={branch()} />
             </DetailsGroup>
@@ -1376,11 +1400,16 @@ function DetailsRow(props: {
   iconSize?: number;
   label: string;
   trailing?: string;
+  onPress?: () => void;
 }) {
   const size = props.iconSize ?? 16;
   return (
     <View
       testID={props.testID}
+      onPress={props.onPress}
+      focusable={props.onPress !== undefined}
+      role={props.onPress === undefined ? undefined : "button"}
+      hoverStyle={props.onPress === undefined ? undefined : { backgroundColor: palette.accent }}
       class="flex-row items-center"
       style={{
         flexDirection: "row",
@@ -1434,15 +1463,15 @@ function HeaderToggle(props: {
   unavailable?: string;
   onPress: () => void;
 }) {
-  const off = props.disabled === true;
+  const off = () => props.disabled === true;
   return (
     <View
       testID={`header-toggle-${props.id}`}
       onPress={props.onPress}
       accessibilityLabel={props.label}
-      accessibilityState={{ pressed: props.pressed === true, disabled: off }}
-      disabled={off}
-      tooltip={off ? (props.unavailable ?? t("header.unavailable", { label: props.label })) : props.label}
+      accessibilityState={{ pressed: props.pressed === true, disabled: off() }}
+      disabled={off()}
+      tooltip={off() ? (props.unavailable ?? t("header.unavailable", { label: props.label })) : props.label}
       hoverStyle={{ backgroundColor: palette.accent }}
       style={{
         width: 28,
@@ -1454,7 +1483,7 @@ function HeaderToggle(props: {
         backgroundColor: props.pressed === true ? palette.accent : "transparent",
       }}
     >
-      <Image src={props.src} style={{ width: 16, height: 16, tintColor: off ? palette.secondaryLabel : palette.foreground }} />
+      <Image src={props.src} style={{ width: 16, height: 16, tintColor: off() ? palette.secondaryLabel : palette.foreground }} />
     </View>
   );
 }

@@ -83,8 +83,14 @@ pub mod testkit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod process;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod project_scripts;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod projection;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod wsclient;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod workspace;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod workspace_changes;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod workspace_delivery;

@@ -118,8 +118,6 @@ test("the panel controls at the header's right end", async () => {
   expect(app.shows("id:header-toggle-terminal-drawer")).toBe(true);
   expect(app.shows("id:header-toggle-right-panel")).toBe(true);
 
-  /* The panels Nexo has no equivalent of are shown disabled, as T3 Code shows an
-   * unavailable panel, rather than left out or wired to something else. */
   await expect(app.press("id:header-toggle-terminal-drawer")).rejects.toMatchObject({
     code: "ERR_NSH_TEST_DISABLED",
   });
@@ -143,4 +141,12 @@ test("the panel controls at the header's right end", async () => {
   await app.press("id:header-toggle-thread-details");
   await app.wait(600);
   expect(app.shows("id:thread-details-card")).toBe(false);
+
+  await app.press("id:header-toggle-right-panel");
+  await app.waitFor("id:workspace-changes-panel");
+  await app.waitUntil(() => app.shows("id:workspace-changes-files")
+    || app.texts().includes("No workspace changes.")
+    || app.texts().includes("This workspace is outside a Git repository."));
+  await app.press("id:header-toggle-right-panel");
+  await app.waitFor("id:workspace-changes-panel", { state: "gone" });
 });

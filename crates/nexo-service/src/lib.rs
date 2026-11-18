@@ -22,6 +22,8 @@ pub mod error;
 mod mutation;
 mod project_browser;
 mod project_repository;
+mod project_scripts;
+mod workspace_delivery;
 
 use nexo_core::bridge::{REQUEST_TIMEOUT, Record};
 use nexo_core::projection::{Projector, ThreadState};
@@ -92,6 +94,9 @@ pub struct Service {
     /// The manager owns that lock itself, so a start it performs never holds it.
     runtimes: RuntimeManager,
     workspace: Mutex<nexo_core::workspace::WorkspaceService>,
+    workspace_changes: nexo_core::workspace_changes::WorkspaceChanges,
+    script_runner: nexo_core::project_scripts::ScriptRunner,
+    git_delivery: nexo_core::workspace_delivery::GitDelivery,
     clock: Clock,
     /// How long a command waits for Pi before the outcome is called unknown.
     request_timeout: Duration,
@@ -130,6 +135,9 @@ impl Service {
             projector: Mutex::new(Projector::new()),
             runtimes,
             workspace: Mutex::new(workspace),
+            workspace_changes: nexo_core::workspace_changes::WorkspaceChanges::default(),
+            script_runner: nexo_core::project_scripts::ScriptRunner::default(),
+            git_delivery: nexo_core::workspace_delivery::GitDelivery::default(),
             clock,
             request_timeout: REQUEST_TIMEOUT,
         }

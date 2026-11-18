@@ -49,6 +49,7 @@ use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
 use nexo_proto::seq::Seq;
 use nexo_proto::subscribe::{Scope, Snapshot};
 use std::path::{Path, PathBuf};
+mod message_search;
 use std::sync::{Arc, Mutex};
 use worker::DbWorker;
 
@@ -73,6 +74,7 @@ pub struct Store {
     store_id: StoreId,
     daemon_version: String,
     listener: Arc<Mutex<Option<CommitListener>>>,
+    message_search: Mutex<()>,
 }
 
 impl Store {
@@ -95,6 +97,7 @@ impl Store {
             store_id,
             daemon_version: options.daemon_version.to_owned(),
             listener: Arc::new(Mutex::new(None)),
+            message_search: Mutex::new(()),
         })
     }
 
@@ -324,6 +327,28 @@ impl Store {
         let project_id = project_id.to_owned();
         self.worker
             .call(move |conn| read::read_project(conn, &project_id))
+    }
+
+    pub fn project_scripts(&self, project_id: &str) -> Result<nexo_proto::project_scripts::ProjectScripts, StoreError> {
+        let key = format!("project_scripts/{project_id}");
+        self.worker.call(move |conn| read::project_scripts(conn, &key))
+    }
+
+    pub fn save_project_scripts(
+        &self,
+        project_id: &str,
+        mut scripts: nexo_proto::project_scripts::ProjectScripts,
+    ) -> Result<nexo_proto::project_scripts::ProjectScripts, StoreError> {
+        let key = format!("project_scripts/{project_id}");
+        self.worker.call(move |conn| {
+            if read::project_scripts(conn, &key)?.revision != scripts.revision {
+                return Err(StoreError::Conflict("Project scripts have changed. Reload them before saving.".into()));
+            }
+            scripts.revision = scripts.revision.checked_add(1)
+                .ok_or_else(|| StoreError::Conflict("project script revision overflow".into()))?;
+            rows::write_setting(conn, &key, Some(&serde_json::to_string(&scripts)?))?;
+            Ok(scripts)
+        })
     }
 
     /// Names (or clears) the Pi program the daemon starts.

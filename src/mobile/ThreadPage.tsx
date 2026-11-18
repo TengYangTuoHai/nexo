@@ -7,8 +7,9 @@
  * the bottom above the keyboard, where the system puts it.
  */
 
-import { View, Text, List, safeAreaInsets, keyboardFrame } from "nsh";
+import { View, Text, List, safeAreaInsets, keyboardFrame, signal } from "nsh";
 import { Button } from "nsh/base";
+import { t } from "nsh/i18n";
 import { activeThreadId, setActiveThread } from "../threads";
 import { projectedMessagePaging, projectedShell } from "../daemonProjection";
 import {
@@ -26,6 +27,8 @@ import {
 } from "../appModel";
 import { Composer } from "../composerView";
 import { TimelineCell, WorkingRow } from "../transcript";
+import { WorkspaceChangesPanel } from "../workspaceChangesPanel";
+import { ProjectScriptsPanel } from "../projectScriptsPanel";
 import { Page } from "./components";
 import { c } from "./components";
 
@@ -83,6 +86,7 @@ export function ThreadPage(props: { id: string; onDetails: () => void }) {
 
 /** The thread menu the desktop shows on a row's right-click, as a sheet on a phone. */
 export function ThreadDetailsSheet(props: { id: string; close: () => void }) {
+  const panel = signal<"changes" | "scripts" | null>(null);
   const shell = () => projectedShell(props.id);
   const lines = () => {
     const value = shell();
@@ -97,20 +101,36 @@ export function ThreadDetailsSheet(props: { id: string; close: () => void }) {
   };
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
-      <View style={{ padding: 16, gap: 12 }}>
-        <Each of={lines()} key={(row) => row[0]}>
-          {(row) => (
-            <View style={{ gap: 2 }}>
-              <Text style={{ color: c().muted, fontSize: 12 }}>{row()[0]}</Text>
-              <Text style={{ color: c().text, fontSize: 15, fontFamily: row()[0] === "Session" || row()[0] === "Worktree" ? "ui-monospace" : "system-ui" }}>{row()[1]}</Text>
-            </View>
-          )}
-        </Each>
-      </View>
-      <Button accessibilityLabel="Close" onPress={props.close} style={{ marginHorizontal: 16, minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: c().border, justifyContent: "center", alignItems: "center" }}>
-        <Text style={{ color: c().accent, fontSize: 16 }}>Done</Text>
-      </Button>
+      <If when={panel() === "changes"}>
+        <WorkspaceChangesPanel threadId={props.id} close={props.close} />
+      </If>
+      <If when={panel() === "scripts"}>
+        <ProjectScriptsPanel threadId={props.id} close={props.close} />
+      </If>
+      <If when={panel() === null}>
+        <View style={{ padding: 16, gap: 12 }}>
+          <Each of={lines()} key={(row) => row[0]}>
+            {(row) => (
+              <View style={{ gap: 2 }}>
+                <Text style={{ color: c().muted, fontSize: 12 }}>{row()[0]}</Text>
+                <Text style={{ color: c().text, fontSize: 15, fontFamily: row()[0] === "Session" || row()[0] === "Worktree" ? "ui-monospace" : "system-ui" }}>{row()[1]}</Text>
+              </View>
+            )}
+          </Each>
+        </View>
+        <DetailsAction id="mobile-workspace-changes" label={t("changes.title")} onPress={() => panel.set("changes")} />
+        <DetailsAction id="mobile-project-scripts" label={t("scripts.title")} onPress={() => panel.set("scripts")} />
+        <DetailsAction label={t("common.close")} onPress={props.close} />
+      </If>
     </View>
+  );
+}
+
+function DetailsAction(props: { id?: string; label: string; onPress: () => void }) {
+  return (
+    <Button testID={props.id} accessibilityLabel={props.label} onPress={props.onPress} style={{ marginHorizontal: 16, marginBottom: 8, minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: c().border, justifyContent: "center", alignItems: "center" }}>
+      <Text style={{ color: c().accent, fontSize: 16 }}>{props.label}</Text>
+    </Button>
   );
 }
 

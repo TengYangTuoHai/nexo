@@ -869,10 +869,8 @@ use T3 Code's 20pt gutter (`--workspace-gutter` at `sm`).
 
 The header's right end carries T3 Code's `PanelLayoutControls`: ghost toggles, 28pt
 square, 16pt lucide icon, 4pt apart, `--accent` (white at 4%) on hover and while
-pressed. T3 Code's three are thread details, terminal drawer, and right panel; Nexo
-has the first, and shows the other two **disabled** with an "… is unavailable"
-tooltip — the way T3 Code renders a panel it cannot open — rather than leaving them
-out or wiring them to something else.
+pressed. The controls open thread details and the workspace changes panel. The
+terminal drawer control is disabled.
 
 The card is T3 Code's `--thread-details-panel-width` (280pt), in the mode T3 Code's
 canvas picks when the chat lane is too narrow to sit beside one (`DETAILS_CARD_CLEARANCE`
@@ -895,20 +893,15 @@ the card shows the thread on screen, so there is nothing per-thread to remember.
 
 ### Thread details: rows waiting on data
 
-The card shows only rows Nexo can back, and takes no press on them. T3 Code's card
-(`apps/web/src/components/chat/ThreadDetailsPanel.tsx`) has more; each row below is
-blocked on data Nexo does not collect yet, not on layout — `DetailsRow` already takes an
-icon, a label and a trailing value, and would take a chevron and a press once there is
-something behind them.
+The thread details card opens **Project scripts**. The separate **Workspace
+changes** panel holds change counts and Git delivery. The remaining T3 Code
+details rows depend on the following data and operations.
 
 | T3 Code's row | The data Nexo lacks | Where it would come from |
 | --- | --- | --- |
 | Run context: the machine name | the host name | a field on the daemon's `workspace.probe` — the machine is the daemon's, which is also the honest answer for a remote thread |
 | Open in editor | which editors exist, and a way to launch one | a daemon command; the editor list belongs in `src/workspace.ts` decisions, not the card |
-| Project scripts | a script store and a runner | a project-level script list plus a subprocess with output events, the way `workspace.createWorktree` reports its setup stages |
 | Branch picker (chevron) | a checkout / switch operation | `workspace.branches` already lists names; switching needs a new daemon command and the same progress events as worktree setup |
-| Git actions (commit, push, publish) | write git operations and their progress | new daemon commands; they must report progress as events rather than block, like `workspace.createWorktree` does |
-| Changes `+N −M` | diff counts against the branch's base | a `workspace.changes` command (`git diff --numstat <base>`); it needs a cache with explicit invalidation (turn end, window focus), not a call in the render path |
 | Usage limits, Context window | token usage per turn | Pi's RPC reports only each response's own usage (`message_end.usage`), which the transcript now uses for the reply's rate; the session file each thread already names (`sessionFile`) carries the same per-message counts, so a lazy read of it would do for the totals |
 | Servers, Automations, Lineage, Side chats | no Nexo subsystem at all | out of scope until those features exist |
 
@@ -1092,9 +1085,8 @@ stream, reusing a live process before restarting one. The store already stamps e
 with a per-process `epoch`, and `source_records` dedupes by that pair, so a new generation
 lands in the log cleanly.
 
-Creating one mirrors T3 Code's `ThreadLaunchService`, in three stages — `fetch`,
-`checkout`, `agent` (nexo has no project setup scripts yet, and a repository with
-no remote skips the fetch rather than failing it):
+Creating one uses `fetch`, `checkout`, an optional setup script, and `agent`.
+A repository with no remote skips the fetch:
 
 - The branch is named from the first prompt (`nexo/<slug>`, suffixed when taken);
   T3 Code asks a model for this, which nexo does not do yet.
@@ -1109,6 +1101,65 @@ no remote skips the fetch rather than failing it):
 - Removing a checkout follows T3 Code's orphan rule, and the daemon is the only place it
   is applied: `workspace.removeWorktree` refuses — deleting nothing — when another thread
   is still on the path.
+
+### Workspace changes
+
+Open **Workspace changes** from a desktop thread's rightmost header button or
+from **Thread details** on iPhone and iPad. The panel reads the thread's
+current checkout, including changes made by hand or by another thread sharing
+it. Staged changes compare the index to `HEAD`, unstaged changes compare the
+working tree to the index, and untracked files are listed after applying Git's
+ignore rules. A file with both staged and unstaged edits appears in both
+sections. Counts cover tracked text changes. Renames appear as a deletion and
+an addition.
+
+The thread's own daemon runs both read-only queries, without starting an agent.
+`workspace.changes` fetches the summary when the panel opens, when a turn
+settles while it is open, and on manual refresh. `workspace.changePatch`
+loads the selected file's patch on demand. The daemon bounds concurrent reads,
+query time, summary size and patch size. The panel labels truncated results.
+Remote daemons advertise `workspaceChanges` in their greeting.
+
+### Project scripts
+
+Open **Project scripts** from an existing thread's details. **Edit scripts**
+saves named shell commands in that project's daemon settings. **Run** executes
+the saved command in the thread's checkout and reports its output and exit code.
+The daemon allows one script per checkout, with a 90-second time limit and a
+32 KiB output preview.
+
+One named script can run automatically for each newly created worktree. It runs
+after checkout and before the agent starts. A failed initialization keeps the
+new worktree attached to the thread and shows the error in its setup card.
+Run the script again from the thread after addressing the error, then send the
+prompt from that checkout.
+
+### Search conversation messages
+
+Use the search icon beside the sidebar filter or press `Cmd+Shift+F` on desktop.
+On iPhone and iPad, tap the search icon beside the thread filter. Enter a phrase
+of at least three characters. Each connected daemon searches its own stored
+message text and sends back matching excerpts. Open a result to read the matched
+message and switch to its thread.
+
+The index holds the first 65,536 characters of each finished message. Tool
+payloads, reasoning blocks and images are outside the index. Disconnected
+machines are indicated alongside the results from connected machines.
+
+### Commit, push and check a pull request
+
+Open **Git delivery** in a thread's **Workspace changes** panel. Select files
+and enter a commit message. Git includes just those paths, preserving other
+staged and unstaged changes. Resolve a selected file's staging in Git first
+when it contains both staged and unstaged edits. If a Git hook rejects the
+commit, review any selected new files that remain in the index.
+
+**Push branch** asks for confirmation and pushes the reviewed commit to the
+same branch name on the indicated remote. Git rejects non-fast-forward pushes.
+Nexo sets the upstream when it publishes an untracked branch. **Check PR status**
+uses the daemon machine's authenticated `gh` to find open or recent GitHub
+pull requests for that source branch in the same repository. The result
+indicates its lifecycle and GitHub merge state.
 
 ## Message flow
 
@@ -1332,10 +1383,9 @@ the composer's place, and the answer goes back through `pi.answerDialog` — Esc
 "cancelled". Not wired yet: project actions, and a Pinned section (the daemon tracks
 `pinnedAt` and `projectedPinned()` returns it; the list does not render it). For
 workspaces: recreating a checkout that vanished from disk (T3 Code's
-`recreateMissingWorktree`), submodules, project setup scripts, and a model-chosen branch
-name — nexo slugs the prompt instead. Of the header's three panel controls, the
-terminal drawer and the right panel have no Nexo feature behind them yet, so they
-render disabled. The thread details card is the same story in miniature: the rows it
+`recreateMissingWorktree`), submodules, and a model-chosen branch
+name — nexo slugs the prompt instead. The terminal drawer control remains
+disabled. The thread details card shows data the daemon supplies: the rows it
 shows are complete for the data Nexo has, and the ones it leaves out are listed under
 *Thread details: rows waiting on data*. In the transcript, our own turn, the assistant's,
 the working row, the tool calls' work rows (opened to what a call printed), the thinking

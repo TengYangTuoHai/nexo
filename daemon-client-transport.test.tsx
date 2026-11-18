@@ -10,7 +10,7 @@
  */
 import { describe, expect, test } from "nsh/test";
 import { DaemonClient, DaemonOutcomeUnknown } from "./src/daemonClient";
-import type { ClientFrame, ServerFrame, Snapshot } from "./src/protocol";
+import type { ClientFrame, ServerFrame, Snapshot, Welcome } from "./src/protocol";
 import { PROTOCOL_FIXTURES } from "./src/protocolFixtures";
 
 /** One end of a socket the test drives by hand. */
@@ -76,8 +76,8 @@ class FakeSocket {
   }
 }
 
-const baseWelcome = PROTOCOL_FIXTURES["welcome"] as Record<string, unknown>;
-const welcome = { ...baseWelcome, capabilities: [...(baseWelcome.capabilities as string[]), "submissionProgress"] };
+const baseWelcome = PROTOCOL_FIXTURES["welcome"] as Welcome;
+const welcome = { ...baseWelcome, capabilities: [...baseWelcome.capabilities, "submissionProgress"] };
 const shellSnapshot = (PROTOCOL_FIXTURES["frame-snapshot-shell"] as { snapshot: Snapshot }).snapshot;
 const threadSnapshot = (PROTOCOL_FIXTURES["frame-snapshot-thread"] as { snapshot: Snapshot }).snapshot;
 
@@ -320,9 +320,15 @@ describe("durable submission admission", () => {
     const starting = client.start(); await flush();
     socket.give({ kind: "welcome", welcome: { ...baseWelcome, capabilities: [] } });
     await starting;
-    const error = await client.request("threads.submit", { text: "hello" }).catch(error => error);
-    expect(error instanceof Error).toBe(true);
-    expect(error.message).toContain("needs an update");
+    for (const method of [
+      "threads.submit", "workspace.changes", "workspace.changePatch", "projects.scripts", "projects.saveScripts",
+      "workspace.runScript", "threads.searchMessages", "threads.searchMessage", "workspace.deliveryStatus",
+      "workspace.commit", "workspace.push", "workspace.pullRequest",
+    ] as const) {
+      const error = await client.request(method, {}).catch(error => error);
+      expect(error instanceof Error).toBe(true);
+      expect(error.message).toContain("needs an update");
+    }
     expect(socket.sent.filter(frame => frame.kind === "request").length).toBe(0);
     expect(client.connectionState).toBe("live");
     await client.stop();

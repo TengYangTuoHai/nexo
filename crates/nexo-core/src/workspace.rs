@@ -15,6 +15,7 @@
 
 use crate::events::{self, EventQueue};
 use crate::now_ms;
+use crate::project_scripts::WorktreeInit;
 use nexo_proto::entities::{SetupPhase, SetupStage, SetupStageStatus, WorktreeSetup};
 use nexo_proto::seq::Seq;
 use serde_json::{Value, json};
@@ -42,7 +43,13 @@ fn silent_publisher() -> SetupPublisher {
 /// every other subscriber needs, and would hold the workspace lock for the whole
 /// setup.
 pub struct SetupWaiter {
-    outcome: mpsc::Receiver<Result<String, String>>,
+    outcome: mpsc::Receiver<Result<SetupOutcome, String>>,
+}
+
+#[derive(Debug)]
+pub struct SetupOutcome {
+    pub path: String,
+    pub initialization_error: Option<String>,
 }
 
 impl SetupWaiter {
@@ -50,7 +57,7 @@ impl SetupWaiter {
     ///
     /// This blocks, so it belongs off the UI thread and outside any lock another
     /// workspace call needs.
-    pub fn wait(self, timeout: Duration) -> Result<String, String> {
+    pub fn wait(self, timeout: Duration) -> Result<SetupOutcome, String> {
         match self.outcome.recv_timeout(timeout) {
             Ok(outcome) => outcome,
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -176,6 +183,7 @@ impl WorkspaceService {
         branch: &str,
         start_from_origin: bool,
         thread_id: &str,
+        initialization: Option<WorktreeInit>,
     ) -> Result<SetupWaiter, String> {
         let Some(root) = repo_root(repo_dir.trim()) else {
             return Err(
@@ -221,7 +229,7 @@ impl WorkspaceService {
                 started_at,
                 &branch,
                 &base_ref,
-                initial_stages(should_fetch),
+                initial_stages(should_fetch, initialization.is_some()),
                 None,
                 None,
             ),
@@ -230,7 +238,7 @@ impl WorkspaceService {
         let result = thread::Builder::new()
             .name("nexo-worktree-setup".to_owned())
             .spawn(move || {
-                let mut stages = initial_stages(should_fetch);
+                let mut stages = initial_stages(should_fetch, initialization.is_some());
                 // A terminal snapshot is also the answer to whoever started the
                 // setup, so both go out from the same call: nobody is told the
                 // checkout is ready by a route the others did not see.
@@ -256,13 +264,9 @@ impl WorkspaceService {
                     if phase == SetupPhase::Running {
                         return;
                     }
-                    let _ = sender.send(match phase {
-                        SetupPhase::Failed => Err(error
-                            .unwrap_or_else(|| "the worktree could not be created".to_owned())),
-                        _ => match worktree_path {
-                            Some(path) => Ok(path),
-                            None => Err("the worktree finished without a path".to_owned()),
-                        },
+                    let _ = sender.send(match worktree_path {
+                        Some(path) => Ok(SetupOutcome { path, initialization_error: error }),
+                        None => Err(error.unwrap_or_else(|| "the worktree finished without a path".to_owned())),
                     });
                 };
                 // fetch: start from the base branch's remote tip when asked, so a
@@ -307,10 +311,35 @@ impl WorkspaceService {
                 stages[1] = stage("checkout", SetupStageStatus::Done, None);
                 report(SetupPhase::Running, stages.clone(), Some(path.clone()), None);
 
+                if let Some(initialization) = initialization {
+                    stages[2] = stage("setup-script", SetupStageStatus::Running, Some(initialization.script.name.clone()));
+                    report(SetupPhase::Running, stages.clone(), Some(path.clone()), None);
+                    match initialization.runner.run(Path::new(&path), &initialization.script.command, &initialization.path) {
+                        Ok(output) if output.exit_code == Some(0) => {
+                            stages[2] = stage("setup-script", SetupStageStatus::Done, Some(initialization.script.name));
+                        }
+                        outcome => {
+                            let detail = match outcome {
+                                Ok(output) => {
+                                    let tail = output.output.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("");
+                                    let status = output.exit_code.map_or_else(|| "stopped by a signal".to_owned(), |code| format!("exited with code {code}"));
+                                    format!("{} {status}. {}", initialization.script.name, stage_detail(tail))
+                                }
+                                Err(error) => error,
+                            };
+                            stages[2] = stage("setup-script", SetupStageStatus::Failed, Some(detail.clone()));
+                            stages[3] = stage("agent", SetupStageStatus::Skipped, None);
+                            report(SetupPhase::Failed, stages, Some(path), Some(detail));
+                            return;
+                        }
+                    }
+                }
+
                 // agent: the app resumes this thread's session in the new checkout.
-                stages[2] = stage("agent", SetupStageStatus::Running, None);
+                let agent = stages.len() - 1;
+                stages[agent] = stage("agent", SetupStageStatus::Running, None);
                 report(SetupPhase::Running, stages.clone(), Some(path.clone()), None);
-                stages[2] = stage("agent", SetupStageStatus::Done, None);
+                stages[agent] = stage("agent", SetupStageStatus::Done, None);
                 report(SetupPhase::Done, stages, Some(path), None);
             });
         match result {
@@ -508,11 +537,8 @@ fn stage(id: &str, status: SetupStageStatus, detail: Option<String>) -> SetupSta
     }
 }
 
-/// nexo has no project setup scripts yet, so it runs T3 Code's three stages that
-/// mean something here: fetch, checkout, agent. A repository with no remote skips
-/// the fetch rather than failing it, as T3 Code's `shouldFetch` does.
-fn initial_stages(should_fetch: bool) -> Vec<SetupStage> {
-    vec![
+fn initial_stages(should_fetch: bool, initialize: bool) -> Vec<SetupStage> {
+    let mut stages = vec![
         stage(
             "fetch",
             if should_fetch {
@@ -523,8 +549,12 @@ fn initial_stages(should_fetch: bool) -> Vec<SetupStage> {
             None,
         ),
         stage("checkout", SetupStageStatus::Pending, None),
-        stage("agent", SetupStageStatus::Pending, None),
-    ]
+    ];
+    if initialize {
+        stages.push(stage("setup-script", SetupStageStatus::Pending, None));
+    }
+    stages.push(stage("agent", SetupStageStatus::Pending, None));
+    stages
 }
 
 /// Git's stderr in the one line a stage row can show: T3 Code clamps a stage's
@@ -634,12 +664,12 @@ mod tests {
 
     #[test]
     fn a_repository_without_a_remote_skips_the_fetch_rather_than_failing_it() {
-        let stages = initial_stages(false);
+        let stages = initial_stages(false, false);
         assert_eq!(stage_by_id(&stages, "fetch").status, SetupStageStatus::Skipped);
         assert_eq!(stage_by_id(&stages, "checkout").status, SetupStageStatus::Pending);
         assert_eq!(stage_by_id(&stages, "agent").status, SetupStageStatus::Pending);
         assert_eq!(
-            stage_by_id(&initial_stages(true), "fetch").status,
+            stage_by_id(&initial_stages(true, false), "fetch").status,
             SetupStageStatus::Running
         );
     }
@@ -695,7 +725,7 @@ mod tests {
         // Waiting for the outcome must not be how progress is read: the snapshots
         // have to reach both routes while the checkout is being made.
         let waiter = service
-            .create_worktree(repo.to_str().unwrap(), "main", "feature/login", false, "thread-1")
+            .create_worktree(repo.to_str().unwrap(), "main", "feature/login", false, "thread-1", None)
             .expect("the setup started");
 
         let mut polled: Vec<Value> = Vec::new();
@@ -743,7 +773,7 @@ mod tests {
         assert_eq!(stage_by_id(&last.stages, "agent").status, SetupStageStatus::Done);
         assert!(last.ended_at_ms.is_some(), "a finished setup names when it ended");
 
-        let path = path.to_owned();
+        let path = path.path;
         assert!(PathBuf::from(&path).join("file").is_file(), "the checkout holds the tree");
         assert!(path.starts_with(worktrees.join("repo").to_str().unwrap()));
 
@@ -776,7 +806,7 @@ mod tests {
         let missing = std::env::temp_dir().join(format!("nexo-not-a-repo-{}", std::process::id()));
         assert_eq!(
             service
-                .create_worktree(missing.to_str().unwrap(), "main", "x", false, "t")
+                .create_worktree(missing.to_str().unwrap(), "main", "x", false, "t", None)
                 .err(),
             Some(
                 "That workspace is not a Git repository, so a worktree cannot be created."
@@ -787,7 +817,7 @@ mod tests {
 
         let mut service = WorkspaceService::new();
         let error = service
-            .create_worktree(".", "main", "  ", false, "t")
+            .create_worktree(".", "main", "  ", false, "t", None)
             .err()
             .unwrap();
         assert_eq!(error, "A new worktree needs a branch name.");
@@ -836,7 +866,7 @@ mod tests {
         let mut service = WorkspaceService::with_worktrees_dir(scratch.join("worktrees"))
             .with_publisher(Arc::new(move |setup| sink.lock().unwrap().push(setup)));
         let waiter = service
-            .create_worktree(repo.to_str().unwrap(), "main", "feature/broken", false, "thread-9")
+            .create_worktree(repo.to_str().unwrap(), "main", "feature/broken", false, "thread-9", None)
             .expect("the setup started");
 
         let reason = waiter

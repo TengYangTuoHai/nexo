@@ -135,6 +135,22 @@ export class DaemonClient {
     if (method === "projects.repository" && !this.capabilities.includes("projectRepository")) {
       return Promise.reject(new Error("This environment's daemon does not report repository identity."));
     }
+    if ((method === "workspace.changes" || method === "workspace.changePatch")
+        && !this.capabilities.includes("workspaceChanges")) {
+      return Promise.reject(new Error("This environment's daemon needs an update to show workspace changes."));
+    }
+    if ((method === "projects.scripts" || method === "projects.saveScripts" || method === "workspace.runScript")
+        && !this.capabilities.includes("projectScripts")) {
+      return Promise.reject(new Error("This environment's daemon needs an update to run project scripts."));
+    }
+    if ((method === "threads.searchMessages" || method === "threads.searchMessage")
+        && !this.capabilities.includes("messageSearch")) {
+      return Promise.reject(new Error("This environment's daemon needs an update to search messages."));
+    }
+    if ((method === "workspace.deliveryStatus" || method === "workspace.commit" || method === "workspace.push" || method === "workspace.pullRequest")
+        && !this.capabilities.includes("gitDelivery")) {
+      return Promise.reject(new Error("This environment's daemon needs an update for Git delivery."));
+    }
     if (method === "threads.submit" && !this.capabilities.includes("submissionProgress")) {
       return Promise.reject(new Error("This environment's daemon needs an update to submit messages."));
     }

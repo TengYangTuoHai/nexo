@@ -9,6 +9,7 @@
 use crate::{Service, ServiceProgress};
 use crate::error::ServiceError;
 use nexo_core::runtime::RuntimeHandle;
+use nexo_core::workspace_changes::ReadError;
 use nexo_proto::DEFAULT_PROJECT_ID;
 use nexo_proto::entities::{
     AgentKind, DialogKind, PromptImage, PromptIntent, Queue, WorkModeOption, work_mode_for_agent,
@@ -23,7 +24,6 @@ use nexo_proto::{MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES};
 use nexo_store::Claim;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// One prompt a queue rewrite re-sends, with the intent its transcript row should
 /// carry when Pi echoes it back.
@@ -31,11 +31,6 @@ struct Rewritten {
     text: String,
     intent: PromptIntent,
 }
-
-/// How long a worktree checkout is allowed to take before the daemon gives up on
-/// it. The setup keeps running either way; this only bounds how long the command
-/// that started it stays open.
-const SETUP_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How a queue rewrite ended. Returned as details so a client can show what is
 /// actually queued rather than what it asked for.
@@ -290,7 +285,10 @@ impl Service {
             Method::WorkspaceCreateWorktree => self.workspace_create_worktree(request),
             Method::WorkspaceRemoveWorktree => self.workspace_remove_worktree(request),
             Method::WorkspaceAttachWorktree => self.workspace_attach_worktree(request),
+            Method::WorkspaceRunScript => self.run_project_script(request),
+            Method::WorkspaceCommit | Method::WorkspacePush => self.deliver_workspace(request),
             Method::ProjectsRegister => self.projects_register(request),
+            Method::ProjectsSaveScripts => self.save_project_scripts(request),
             Method::EnvironmentSetPiProgram => self.environment_set_pi_program(request),
             Method::SubscribeShell | Method::SubscribeThread | Method::SubscribeCancel => {
                 Err(ServiceError::Unsupported(
@@ -955,36 +953,8 @@ impl Service {
         // wondering whether the network was used.
         let start_from_origin = boolean_field(&request.payload, "startFromOrigin").unwrap_or(true);
 
-        // The setup is started and then waited for on its own handle, not by
-        // reading the progress queue: the snapshots belong to every subscriber,
-        // and holding the workspace lock for the whole checkout would keep
-        // `workspace.probe` from answering for two minutes.
-        let worktree_path = {
-            let mut workspace = self.workspace_lock();
-            workspace
-                .create_worktree(&repo, base_ref, &branch, start_from_origin, &thread_id)
-                .map_err(ServiceError::BadRequest)?
-        }
-        .wait(SETUP_TIMEOUT);
-        let worktree_path = worktree_path.map_err(ServiceError::BadRequest)?;
-
-        // Record the checkout before the runtime starts, so a crash between the
-        // two leaves a thread that points at the worktree rather than one that
-        // silently runs in the original checkout.
-        let at_ms = self.now();
-        self.mutate(
-            &thread_id,
-            at_ms,
-            Some(&request.command_id),
-            None,
-            |projector| {
-                Ok(projector.set_workspace(
-                    &thread_id,
-                    Some(branch.clone()),
-                    Some(worktree_path.clone()),
-                    at_ms,
-                ))
-            },
+        let worktree_path = self.prepare_thread_worktree(
+            request, &thread_id, &repo, base_ref, &branch, start_from_origin,
         )?;
 
         let shell = self
@@ -1418,6 +1388,7 @@ impl Service {
                     json!({ "repositoryKey": crate::project_repository::repository_key(&project.path) }),
                 )
             }
+            Method::ProjectsScripts => self.query_project_scripts(request),
             Method::WorkspaceProbe => {
                 let directory = str_field(&request.payload, "workspace")?;
                 let mut workspace = self.workspace_lock();
@@ -1427,6 +1398,22 @@ impl Service {
                 let directory = str_field(&request.payload, "workspace")?;
                 let mut workspace = self.workspace_lock();
                 Ok(json!({ "branches": workspace.branches(&directory) }))
+            }
+            Method::WorkspaceChanges | Method::WorkspaceChangePatch => self.query_workspace_changes(request),
+            Method::WorkspaceDeliveryStatus | Method::WorkspacePullRequest => self.deliver_workspace(request),
+            Method::ThreadsSearchMessages => {
+                let query = str_field(&request.payload, "query")?;
+                if !(3..=160).contains(&query.chars().count()) {
+                    return Err(ServiceError::BadRequest("Search requires 3 to 160 characters.".into()));
+                }
+                Ok(json!({ "hits": self.store.search_messages(&query)? }))
+            }
+            Method::ThreadsSearchMessage => {
+                let thread = thread_of(&request.payload)?;
+                let message = str_field(&request.payload, "messageId")?;
+                let found = self.store.search_message(&thread, &message)?
+                    .ok_or_else(|| ServiceError::NotFound("That message is no longer available.".into()))?;
+                Ok(json!(found))
             }
             Method::EnvironmentInfo => {
                 let info = self.store.info()?;
@@ -1449,6 +1436,24 @@ impl Service {
     }
 
     /* -------------------------------------------------------------- shared ---- */
+
+    fn query_workspace_changes(&self, request: &Request) -> Result<Value, ServiceError> {
+        let thread_id = thread_of(&request.payload)?;
+        let shell = self.store.thread(&thread_id)?
+            .filter(|shell| !shell.is_deleted())
+            .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+        let checkout = self.workspace_for(&shell)?;
+        let answer = if request.method == Method::WorkspaceChanges {
+            json!(self.workspace_changes.changes(&checkout).map_err(change_read_error)?)
+        } else {
+            let kind = serde_json::from_value(request.payload["kind"].clone())
+                .map_err(|_| ServiceError::BadRequest("expected a workspace change kind".into()))?;
+            let path = request.payload["path"].as_str()
+                .ok_or_else(|| ServiceError::BadRequest("expected a workspace-relative file path".into()))?;
+            json!(self.workspace_changes.patch(&checkout, kind, path).map_err(change_read_error)?)
+        };
+        Ok(answer)
+    }
 
     /// Asks a thread one question and checks the answer, bringing its process up
     /// if the thread has a checkout the daemon can start one in.
@@ -1776,6 +1781,18 @@ fn thread_id_of(payload: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn change_read_error(error: ReadError) -> ServiceError {
+    match error {
+        ReadError::Busy => Error::new(
+            ErrorCode::Capacity,
+            "Git is busy reading workspace changes. Try again shortly.",
+            Retry::NewCommand,
+        ).into(),
+        ReadError::InvalidPath => ServiceError::BadRequest("expected a workspace-relative file path".into()),
+        ReadError::Git(message) => Error::new(ErrorCode::Internal, message, Retry::NewCommand).into(),
+    }
+}
+
 pub(crate) fn thread_of(payload: &Value) -> Result<String, ServiceError> {
     thread_id_of(payload)
         .ok_or_else(|| ServiceError::BadRequest("the request names no thread".to_owned()))
@@ -1931,7 +1948,7 @@ fn payload_string(payload: &Value, key: &str) -> Option<String> {
 
 /// A list of strings a request has to carry. An empty list is a real answer: it
 /// asks for an empty queue.
-fn string_list(payload: &Value, key: &str) -> Result<Vec<String>, ServiceError> {
+pub(crate) fn string_list(payload: &Value, key: &str) -> Result<Vec<String>, ServiceError> {
     payload
         .get(key)
         .and_then(Value::as_array)

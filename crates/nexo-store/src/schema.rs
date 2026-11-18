@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -201,6 +201,8 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
                 "ALTER TABLE messages ADD COLUMN output_tokens INTEGER;
                  ALTER TABLE messages ADD COLUMN duration_ms INTEGER",
             )
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        15 => crate::message_search::migrate(connection)
             .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(
             "no migration is defined for schema {other}"

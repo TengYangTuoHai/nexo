@@ -124,6 +124,51 @@ fn message(id: &str, text: &str, at_ms: i64) -> Message {
     }
 }
 
+#[test]
+fn message_search_indexes_settled_text_and_removes_stale_messages() {
+    let directory = TempDir::new("message-search");
+    let store = directory.open();
+    open_thread(&store, START);
+    let mut row = message("old-search-message", "构建失败：missing \"runtime\" dependency for smoke test", START);
+    row.streaming = true;
+    let write = |store: &Store, message| {
+        store.append(Append::new(THREAD, START, vec![EventBody::MessageUpsert {
+            message,
+        }])).unwrap();
+    };
+    write(&store, row.clone());
+    assert!(store.search_messages("构建失败").unwrap().is_empty());
+    row.streaming = false;
+    write(&store, row.clone());
+
+    for query in ["构建失败", "issing \"runtime\"", "SMOKE TEST"] {
+        let hits = store.search_messages(query).unwrap();
+        assert_eq!(hits.len(), 1, "{query}");
+        assert_eq!(hits[0].message_id, row.id);
+        assert_eq!(hits[0].thread_id, THREAD);
+        assert!(hits[0].snippet.contains("runtime"));
+    }
+    let opened = store.search_message(THREAD, &row.id).unwrap().unwrap();
+    assert!(opened.body.contains("dependency"));
+    assert!(store.search_message("different-thread", &row.id).unwrap().is_none());
+
+    row.content = MessageContent::Text("resolved all dependencies".into());
+    write(&store, row.clone());
+    assert!(store.search_messages("runtime").unwrap().is_empty());
+    assert_eq!(store.search_messages("resolved dependencies").unwrap().len(), 0);
+    assert_eq!(store.search_messages("resolved all").unwrap().len(), 1);
+    store.append(Append::new(THREAD, START, vec![EventBody::MessageRemove { message_id: row.id }])).unwrap();
+    assert!(store.search_messages("resolved all").unwrap().is_empty());
+    let long = format!("{} needle near the end", "Repeated log context. ".repeat(200));
+    store.append(Append::new(THREAD, START, (0..40).map(|index| EventBody::MessageUpsert {
+        message: message(&format!("long-search-{index}"), &long, START + index),
+    }).collect())).unwrap();
+    let hits = store.search_messages("needle near the end").unwrap();
+    assert_eq!(hits.len(), 32);
+    assert!(hits.iter().all(|hit| hit.snippet.contains("needle near the end")));
+    assert_eq!(hits[0].message_id, "long-search-39");
+}
+
 fn call(id: &str, message_id: &str) -> Call {
     Call {
         id: id.to_owned(),

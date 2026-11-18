@@ -18,8 +18,9 @@ import { NewThreadSheet } from "./NewThreadSheet";
 import { ThreadDetailsSheet, ThreadPage } from "./ThreadPage";
 import { ThreadsPage } from "./ThreadsPage";
 import { Sheet, c } from "./components";
+import { MessageSearchPanel } from "../messageSearchPanel";
 
-type DialogName = "machines" | "new" | "details";
+type DialogName = "machines" | "new" | "details" | "search";
 
 /** The thread list's route. Thread ids are routes too, so the stack keeps the
  * list's scroll position underneath an open thread. */
@@ -51,7 +52,7 @@ export function MobileShell() {
       <NavStack state={stack} style={{ flex: 1 }}>
         {(route) =>
           route === ROOT ? (
-            <ThreadsPage onNewThread={() => sheet.set("new")} onEnvironments={() => {
+            <ThreadsPage onNewThread={() => sheet.set("new")} onSearchMessages={() => sheet.set("search")} onEnvironments={() => {
               beginMachines();
               sheet.set("machines");
             }} />
@@ -62,6 +63,12 @@ export function MobileShell() {
       </NavStack>
 
       {sheet() === "machines" ? <MachinesSheet close={() => sheet.set("")} /> : null}
+
+      {sheet() === "search" ? (
+        <Dialog testID="message-search-dialog" presentation="pageSheet" detents={["large"]} grabber onCancel={() => sheet.set("")} style={{ flex: 1, minHeight: 0, paddingTop: 8, backgroundColor: c().card }}>
+          <MessageSearchPanel close={() => sheet.set("")} />
+        </Dialog>
+      ) : null}
 
       {sheet() === "new" ? (
         <Sheet testID="new-thread-sheet" title="New thread" close={() => sheet.set("")} detents={["medium", "large"]}>

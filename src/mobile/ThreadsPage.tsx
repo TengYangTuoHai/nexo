@@ -17,6 +17,7 @@
 import { View, Text, Scroll, safeAreaInsets } from "nsh";
 import type { JSX } from "nsh";
 import { Button, Input } from "nsh/base";
+import { t } from "nsh/i18n";
 import type { ThreadShell } from "../threads";
 import { lastActivityMs, sidebarRunStatus } from "../threads";
 import { sidebarThreads } from "../sidebar";
@@ -135,7 +136,7 @@ function Section(props: { title: string; count: number; children: JSX.Element; f
   );
 }
 
-export function ThreadsPage(props: { onNewThread: () => void; onEnvironments: () => void }) {
+export function ThreadsPage(props: { onNewThread: () => void; onEnvironments: () => void; onSearchMessages: () => void }) {
   const insets = safeAreaInsets();
   const view = () =>
     sidebarThreads(
@@ -190,7 +191,9 @@ export function ThreadsPage(props: { onNewThread: () => void; onEnvironments: ()
                   borderColor: c().border,
                 }}
               >
-                <Text style={{ color: c().dim, fontSize: 15 }}>⌕</Text>
+                <Button testID="open-message-search" accessibilityLabel={t("messageSearch.title")} onPress={props.onSearchMessages} style={{ minWidth: 28, minHeight: 36, alignItems: "center", justifyContent: "center" }}>
+                  <Text style={{ color: c().dim, fontSize: 20 }}>⌕</Text>
+                </Button>
                 <Input
                   testID="thread-search"
                   value={search()}

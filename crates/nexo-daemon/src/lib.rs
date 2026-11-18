@@ -42,4 +42,8 @@ pub const CAPABILITIES: &[&str] = &[
     "pagedTranscript",
     "projectBrowse",
     "projectRepository",
+    "workspaceChanges",
+    "projectScripts",
+    "messageSearch",
+    "gitDelivery",
 ];

@@ -16,7 +16,6 @@ use nexo_proto::DEFAULT_PROJECT_ID;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::time::Duration;
 
 pub(crate) struct ThreadPlan {
     pub id: String,
@@ -247,35 +246,13 @@ impl Service {
         let mut prompt_dispatched = false;
         let outcome = (|| {
             if let Some(plan) = &worktree {
-                let setup = {
-                    let mut workspace = self.workspace_lock();
-                    workspace
-                        .create_worktree(
-                            &plan.workspace,
-                            &plan.base_ref,
-                            &plan.branch,
-                            plan.start_from_origin,
-                            &thread_id,
-                        )
-                        .map_err(ServiceError::BadRequest)?
-                };
-                let path = setup
-                    .wait(Duration::from_secs(120))
-                    .map_err(ServiceError::BadRequest)?;
-                let now = self.now();
-                self.mutate(
+                self.prepare_thread_worktree(
+                    request,
                     &thread_id,
-                    now,
-                    Some(&request.command_id),
-                    None,
-                    |candidate| {
-                        Ok(candidate.set_workspace(
-                            &thread_id,
-                            Some(plan.branch.clone()),
-                            Some(path.clone()),
-                            now,
-                        ))
-                    },
+                    &plan.workspace,
+                    &plan.base_ref,
+                    &plan.branch,
+                    plan.start_from_origin,
                 )?;
             }
             let shell = self

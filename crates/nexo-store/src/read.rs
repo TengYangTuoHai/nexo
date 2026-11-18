@@ -539,6 +539,16 @@ pub fn setting(connection: &Connection, key: &str) -> Result<Option<String>, Sto
         .optional()?)
 }
 
+pub fn project_scripts(
+    connection: &Connection,
+    key: &str,
+) -> Result<nexo_proto::project_scripts::ProjectScripts, StoreError> {
+    match setting(connection, key)? {
+        Some(value) => Ok(serde_json::from_str(&value)?),
+        None => Ok(nexo_proto::project_scripts::ProjectScripts::default()),
+    }
+}
+
 /* ------------------------------------------------------------------ helpers ---- */
 
 fn parse_event(text: &str) -> Result<ThreadEvent, StoreError> {
