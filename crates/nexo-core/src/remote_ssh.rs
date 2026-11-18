@@ -714,17 +714,32 @@ fn environment_state(target: &str) -> (String, String) {
 /// Makes sure the target's daemon answers through a forward, and returns the local
 /// endpoint. A healthy connection is reused; anything else is rebuilt from scratch.
 pub fn ensure(target: &str, release_version: &str) -> Result<SocketAddr, String> {
-    ensure_at(&accounts_path()?, target, release_version)
+    ensure_with_progress(target, release_version, &|_| {})
+}
+
+/// [`ensure`], reporting what the connection is doing before the daemon answers.
+pub fn ensure_with_progress(
+    target: &str,
+    release_version: &str,
+    progress: &dyn Fn(remote::PrepareStage),
+) -> Result<SocketAddr, String> {
+    ensure_at(&accounts_path()?, target, release_version, progress)
 }
 
 /// As [`ensure`], against one accounts file: a test owns its own directory, and the
 /// app owns the one under its state directory.
-fn ensure_at(accounts: &Path, target: &str, release_version: &str) -> Result<SocketAddr, String> {
+fn ensure_at(
+    accounts: &Path,
+    target: &str,
+    release_version: &str,
+    progress: &dyn Fn(remote::PrepareStage),
+) -> Result<SocketAddr, String> {
     let _serial = lock(ensure_lock());
     if let Some(local) = live_session(target) {
         return Ok(local);
     }
-    rebuild(accounts, target, release_version)
+    progress(remote::PrepareStage::Connecting);
+    rebuild(accounts, target, release_version, progress)
 }
 
 fn live_session(target: &str) -> Option<SocketAddr> {
@@ -744,7 +759,12 @@ fn live_session(target: &str) -> Option<SocketAddr> {
 /// Brings one connection up: SSH first — through the jump hosts the machine
 /// names — then the remote daemon, then its token, then the forward, then
 /// readiness through it.
-fn rebuild(accounts: &Path, target: &str, release_version: &str) -> Result<SocketAddr, String> {
+fn rebuild(
+    accounts: &Path,
+    target: &str,
+    release_version: &str,
+    progress: &dyn Fn(remote::PrepareStage),
+) -> Result<SocketAddr, String> {
     close_session(target);
     let path = accounts;
     let saved = read_accounts(path)?;
@@ -763,7 +783,7 @@ fn rebuild(accounts: &Path, target: &str, release_version: &str) -> Result<Socke
     remote::remote_log(&format!("connect {target}"));
     let (handles, pins) = runtime().block_on(connect_chain(&hops))?;
     let handle = handles[0].clone();
-    let outcome = runtime().block_on(prepare(&handle, target, release_version));
+    let outcome = runtime().block_on(prepare(&handle, target, release_version, progress));
     let (descriptor, token, instance) = match outcome {
         Ok(prepared) => prepared,
         Err(message) => {
@@ -781,6 +801,7 @@ fn rebuild(accounts: &Path, target: &str, release_version: &str) -> Result<Socke
     // can demand the same one. A jump host is a saved machine too, and its row
     // learns its key the same way.
     pin_host_keys(path, &pins);
+    progress(remote::PrepareStage::Forwarding);
     let (local, forward) = runtime()
         .block_on(start_forward(handle.clone(), remote_endpoint.port()))
         .map_err(|error| {
@@ -871,7 +892,7 @@ pub fn ticket(target: &str, release_version: &str) -> Result<Value, String> {
 
 /// As [`ticket`], against one accounts file.
 fn ticket_at(accounts: &Path, target: &str, release_version: &str) -> Result<Value, String> {
-    let local = ensure_at(accounts, target, release_version)?;
+    let local = ensure_at(accounts, target, release_version, &|_| {})?;
     let token = {
         let open = lock(sessions());
         open.get(target)
@@ -1210,8 +1231,10 @@ async fn prepare(
     handle: &Handle<Client>,
     target: &str,
     release_version: &str,
+    progress: &dyn Fn(remote::PrepareStage),
 ) -> Result<(Value, String, String), String> {
     let script = remote::remote_ensure_script(release_version)?;
+    progress(remote::PrepareStage::Checking);
     let mut descriptor = answer_from(handle, target, &script).await?;
     if descriptor.get("code").and_then(Value::as_str) == Some("NO_HELPER") {
         let os = descriptor
@@ -1222,10 +1245,13 @@ async fn prepare(
             .get("arch")
             .and_then(Value::as_str)
             .ok_or("REMOTE_FAILED: remote architecture missing")?;
+        progress(remote::PrepareStage::Downloading);
         let daemon = tokio::task::block_in_place(|| {
             crate::remote_release::download(release_version, os, arch, &|| false)
         })?;
+        progress(remote::PrepareStage::Installing);
         install_daemon(handle, release_version, &daemon).await?;
+        progress(remote::PrepareStage::Starting);
         descriptor = answer_from(handle, target, &script).await?;
     }
     if descriptor.get("ok").and_then(Value::as_bool) == Some(false) {

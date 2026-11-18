@@ -32,6 +32,15 @@ export const ACTIVE_ENVIRONMENT_STORAGE_KEY = "active_environment";
 /** How a tunnel is doing, as the native list reports it. */
 export type ForwardState = "idle" | "connected";
 
+/** What a remote connection reports while it prepares its daemon. */
+export type EnvironmentStage =
+  | "connecting"
+  | "checking"
+  | "downloading"
+  | "installing"
+  | "starting"
+  | "forwarding";
+
 /** One saved SSH environment. */
 export type RemoteEnvironment = {
   /** How ssh reaches it: a `Host` from `~/.ssh/config`, or `user@host`. */
@@ -81,6 +90,9 @@ export type EnvironmentSession = {
    * asked. This computer does: it was launched in one. Another machine's daemon
    * reports its home directory, which is not a project the user chose. */
   implicitProject: boolean;
+  /** The daemon preparation step while a remote connection is being made. Empty
+   * whenever the environment is not connecting. */
+  stage: EnvironmentStage | "";
   commands: DaemonCommands | null;
 };
 
@@ -122,6 +134,7 @@ const sessions = signal<Record<EnvironmentId, EnvironmentSession>>(
           error: "",
           workingDirectory: "",
           implicitProject: true,
+          stage: "",
           commands: null,
         },
       }
@@ -203,6 +216,7 @@ function ensureSession(target: string): EnvironmentSession {
     error: "",
     workingDirectory: "",
     implicitProject: false,
+    stage: "",
     commands: null,
   };
   sessions.set({ ...sessions(), [target]: next });
@@ -417,8 +431,21 @@ export function forgetHostKey(target: string): void {
 /* -------------------------------------------------------------- connecting ---- */
 
 function setState(id: EnvironmentId, status: ConnectionState, detail = ""): void {
-  patchSession(id, { status, error: detail });
+  patchSession(id, status === "connecting" ? { status, error: detail } : { status, error: detail, stage: "" });
   hooks.onState?.(id, status, detail);
+}
+
+const ENVIRONMENT_STAGES: ReadonlyArray<EnvironmentStage> = [
+  "connecting",
+  "checking",
+  "downloading",
+  "installing",
+  "starting",
+  "forwarding",
+];
+
+function environmentStage(value: string): EnvironmentStage | null {
+  return (ENVIRONMENT_STAGES as ReadonlyArray<string>).includes(value) ? (value as EnvironmentStage) : null;
 }
 
 function ticketFor(id: EnvironmentId, target: string | null): () => Promise<Ticket> {
@@ -454,10 +481,19 @@ export async function startEnvironment(id: EnvironmentId): Promise<void> {
 
   const existing = sessions()[id];
   if (existing === undefined) return;
-  patchSession(id, { error: "", commands: null });
+  patchSession(id, { error: "", commands: null, stage: target === null ? "" : "connecting" });
   setState(id, "connecting");
 
-  const ensure = target === null ? parse(await bootstrap.ensure()) : parse(await native.ensure(target));
+  const ensure =
+    target === null
+      ? parse(await bootstrap.ensure())
+      : parse(
+          await native.ensure(target, (value) => {
+            if (generation !== generations.get(id)) return;
+            const stage = environmentStage(value);
+            if (stage !== null) patchSession(id, { stage });
+          }),
+        );
   if (generation !== generations.get(id)) return;
   if (!ensure.ok) {
     setState(id, "down", ensure.message ?? t("errors.couldNotReach", { label: existing.label }));

@@ -287,7 +287,13 @@ export function SettingsDialog(props: SettingsDialogProps) {
   const startupText = () => props.startupProblem()?.message ?? "";
   const canCopy = () => props.startupProblem() !== null;
   const statusLabel = (session: EnvironmentSession) =>
-    session.status === "live" ? t("environment.connected") : session.status === "down" ? t("environment.disconnected") : t("environment.connecting");
+    session.status === "live"
+      ? t("environment.connected")
+      : session.status === "down"
+        ? t("environment.disconnected")
+        : session.stage === ""
+          ? t("environment.connecting")
+          : t(`environment.stage.${session.stage}`);
   const environmentName = () => (settingsEnvironment() === LOCAL_ENVIRONMENT ? t("environment.thisComputer") : settingsEnvironment());
   const environmentDetail = () => {
     const session = selectedEnvironment();
@@ -722,7 +728,13 @@ export function SettingsDialog(props: SettingsDialogProps) {
                               ? t("settings.env.liveDescription")
                               : session.error !== ""
                                 ? session.error
-                                : t("settings.env.notConnected")
+                                : session.status === "connecting"
+                                  ? session.stage === "downloading"
+                                    ? t("settings.env.downloadingDaemon", { environment: session.label })
+                                    : session.stage === "installing"
+                                      ? t("settings.env.installingDaemon", { environment: session.label })
+                                      : t("settings.env.preparingDaemon", { environment: session.label })
+                                  : t("settings.env.notConnected")
                         }
                         control={
                           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>

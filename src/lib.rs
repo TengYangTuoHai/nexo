@@ -220,9 +220,34 @@ impl RemoteEnvironments {
     /// `{ ok, endpoint, workingDirectory }` or `{ ok: false, code, message }`. The
     /// working directory is that daemon's own, so a window never substitutes its
     /// computer's checkout for a thread on another machine.
-    pub async fn ensure(this: Instance<Self>, target: String) -> String {
+    pub async fn ensure(
+        this: Instance<Self>,
+        target: String,
+        #[args(stage)] on_stage: Option<Callback<String>>,
+    ) -> String {
         let _ = this;
-        let report = blocking(move || environment_ensure(&target, env!("NEXO_DAEMON_RELEASE_VERSION"))).await;
+        let (stages, mut progress) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
+        let work = blocking(move || {
+            environment_ensure(&target, env!("NEXO_DAEMON_RELEASE_VERSION"), &|stage| {
+                let _ = stages.send(stage.as_str());
+            })
+        });
+        let mut work = std::pin::pin!(work);
+        let report = loop {
+            tokio::select! {
+                result = &mut work => break result,
+                Some(stage) = progress.recv() => {
+                    if let Some(callback) = &on_stage {
+                        callback.post(stage.to_owned());
+                    }
+                }
+            }
+        };
+        while let Ok(stage) = progress.try_recv() {
+            if let Some(callback) = &on_stage {
+                callback.post(stage.to_owned());
+            }
+        }
         match report {
             Ok(Ok((endpoint, working_directory))) => json_of(serde_json::json!({
                 "ok": true,
@@ -449,14 +474,22 @@ fn environment_remove(target: &str) -> serde_json::Value {
 }
 
 #[cfg(not(target_os = "ios"))]
-fn environment_ensure(target: &str, version: &str) -> Result<(String, Option<String>), String> {
-    nexo_core::remote::ensure(target, version)
+fn environment_ensure(
+    target: &str,
+    version: &str,
+    progress: &dyn Fn(nexo_core::remote::PrepareStage),
+) -> Result<(String, Option<String>), String> {
+    nexo_core::remote::ensure_with_progress(target, version, progress)
         .map(|endpoint| (endpoint.to_string(), nexo_core::remote::working_directory(target)))
 }
 
 #[cfg(target_os = "ios")]
-fn environment_ensure(target: &str, version: &str) -> Result<(String, Option<String>), String> {
-    nexo_core::remote_ssh::ensure(target, version)
+fn environment_ensure(
+    target: &str,
+    version: &str,
+    progress: &dyn Fn(nexo_core::remote::PrepareStage),
+) -> Result<(String, Option<String>), String> {
+    nexo_core::remote_ssh::ensure_with_progress(target, version, progress)
         .map(|endpoint| (endpoint.to_string(), nexo_core::remote_ssh::working_directory(target)))
 }
 
@@ -548,7 +581,11 @@ impl RemoteEnvironments {
         self.list()
     }
 
-    pub async fn ensure(this: Instance<Self>, _target: String) -> String {
+    pub async fn ensure(
+        this: Instance<Self>,
+        _target: String,
+        #[args(stage)] _on_stage: Option<Callback<String>>,
+    ) -> String {
         let _ = this;
         "{\"ok\":false,\"code\":\"UNSUPPORTED\",\"message\":\"Remote environments need the desktop host.\"}".to_owned()
     }

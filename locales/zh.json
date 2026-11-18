@@ -38,7 +38,15 @@
     "unavailable": "环境不可用",
     "connectingToNexo": "正在连接 Nexo…",
     "isDisconnected": "此环境未连接。",
-    "chooseAnother": "此环境未连接。请返回选择其他环境。"
+    "chooseAnother": "此环境未连接。请返回选择其他环境。",
+    "stage": {
+      "connecting": "正在连接设备",
+      "checking": "正在检查守护进程",
+      "downloading": "正在下载守护进程",
+      "installing": "正在安装守护进程",
+      "starting": "正在启动守护进程",
+      "forwarding": "正在建立 SSH 转发"
+    }
   },
   "sidebar": {
     "hide": "隐藏侧边栏",
@@ -324,6 +332,9 @@
       "thisComputerDescription": "这台电脑上的项目和线程。",
       "liveDescription": "SSH 转发已打开；该守护进程有自己的存储、项目和 Pi。",
       "notConnected": "未连接。Nexo 会在连接时通过 SSH 启动它的守护进程。",
+      "preparingDaemon": "正在通过 SSH 准备%{environment}上的 Nexo 守护进程。",
+      "downloadingDaemon": "正在为%{environment}下载 Nexo 守护进程。",
+      "installingDaemon": "正在%{environment}上安装 Nexo 守护进程，可能需要一分钟。",
       "addEnvironment": "添加环境",
       "fromSshConfig": "来自 ssh 配置",
       "sshDescription": "~/.ssh/config 中的主机。Nexo 像 ssh 一样访问该机器，并启动或复用它的守护进程。",

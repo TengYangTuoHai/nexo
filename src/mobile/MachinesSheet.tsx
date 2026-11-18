@@ -152,9 +152,29 @@ function back(): void {
 /** What a machine's row says about its link. */
 function statusOf(session: EnvironmentSession): string {
   if (session.status === "live") return "Connected";
-  if (session.status === "connecting") return "Connecting…";
+  if (session.status === "connecting") return session.stage === "" ? "Connecting…" : stageText(session.stage);
   if (session.status === "down") return session.error === "" ? "Not connected" : session.error;
   return "Off";
+}
+
+/** What the connection is doing before the daemon answers. */
+function stageText(stage: EnvironmentSession["stage"]): string {
+  switch (stage) {
+    case "connecting":
+      return "Connecting to machine…";
+    case "checking":
+      return "Checking daemon…";
+    case "downloading":
+      return "Downloading daemon…";
+    case "installing":
+      return "Installing daemon…";
+    case "starting":
+      return "Starting daemon…";
+    case "forwarding":
+      return "Opening SSH forward…";
+    default:
+      return "Connecting…";
+  }
 }
 
 /** What a machine is reached through, when it is not direct. */

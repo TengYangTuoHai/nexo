@@ -49,6 +49,35 @@ pub struct Environment {
     pub added_at_ms: u64,
 }
 
+/// What a connecting environment is doing before its daemon answers.
+///
+/// A first connection may have to download and install the daemon, which takes
+/// long enough that the window must say so. These are progress reports, not
+/// connection state: the GUI keeps them only while it is connecting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrepareStage {
+    Connecting,
+    Checking,
+    Downloading,
+    Installing,
+    Starting,
+    Forwarding,
+}
+
+impl PrepareStage {
+    /// The stable name the script side shows, one word for each stage.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connecting => "connecting",
+            Self::Checking => "checking",
+            Self::Downloading => "downloading",
+            Self::Installing => "installing",
+            Self::Starting => "starting",
+            Self::Forwarding => "forwarding",
+        }
+    }
+}
+
 /// One named host in an ssh config, offered when adding an environment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SshHost {
@@ -373,6 +402,15 @@ pub fn remove_and_list(target: &str) -> Value {
 /// endpoint. A healthy tunnel is reused; anything else is rebuilt from scratch so
 /// a restart of either side is recovered by the next call.
 pub fn ensure(target: &str, release_version: &str) -> Result<SocketAddr, String> {
+    ensure_with_progress(target, release_version, &|_| {})
+}
+
+/// [`ensure`], reporting what it is doing before the daemon answers.
+pub fn ensure_with_progress(
+    target: &str,
+    release_version: &str,
+    progress: &dyn Fn(PrepareStage),
+) -> Result<SocketAddr, String> {
     remote_log(&format!("ensure {target}"));
     validate_target(target)?;
     let (control, generation) = {
@@ -392,7 +430,8 @@ pub fn ensure(target: &str, release_version: &str) -> Result<SocketAddr, String>
         remote_log(&format!("reuse {target} at {local}"));
         return Ok(local);
     }
-    let outcome = rebuild(target, release_version, &control, generation);
+    progress(PrepareStage::Connecting);
+    let outcome = rebuild(target, release_version, &control, generation, progress);
     remote_log(&format!("rebuild {target}: {outcome:?}"));
     outcome
 }
@@ -418,9 +457,15 @@ fn live_session(target: &str) -> Option<SocketAddr> {
 
 /// Brings one forward up: remote daemon first, then the tunnel, then readiness
 /// through it.
-fn rebuild(target: &str, release_version: &str, control: &TargetControl, generation: u64) -> Result<SocketAddr, String> {
+fn rebuild(
+    target: &str,
+    release_version: &str,
+    control: &TargetControl,
+    generation: u64,
+    progress: &dyn Fn(PrepareStage),
+) -> Result<SocketAddr, String> {
     close_session(target);
-    let descriptor = remote_ensure(target, release_version, control, generation)?;
+    let descriptor = remote_ensure(target, release_version, control, generation, progress)?;
     if control.generation.load(Ordering::SeqCst) != generation {
         return Err("CANCELLED: the environment was disconnected".to_owned());
     }
@@ -437,6 +482,7 @@ fn rebuild(target: &str, release_version: &str, control: &TargetControl, generat
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
+    progress(PrepareStage::Forwarding);
     let local = free_loopback_port()?;
     let mut child = spawn_tunnel(target, local.port(), remote.port()).map_err(|error| {
         format!("could not start ssh to {target}: {error}")
@@ -759,20 +805,30 @@ fn remote_answer(target: &str, version: &str, cancelled: &dyn Fn() -> bool) -> R
     Ok(answer)
 }
 
-fn remote_ensure(target: &str, version: &str, control: &TargetControl, generation: u64) -> Result<Value, String> {
+fn remote_ensure(
+    target: &str,
+    version: &str,
+    control: &TargetControl,
+    generation: u64,
+    progress: &dyn Fn(PrepareStage),
+) -> Result<Value, String> {
     let cancelled = || control.generation.load(Ordering::SeqCst) != generation;
+    progress(PrepareStage::Checking);
     let mut answer = remote_answer(target, version, &cancelled)?;
     if answer.get("code").and_then(Value::as_str) == Some("NO_HELPER") {
         let os = answer.get("os").and_then(Value::as_str).ok_or("REMOTE_FAILED: remote OS missing")?;
         let arch = answer.get("arch").and_then(Value::as_str).ok_or("REMOTE_FAILED: remote architecture missing")?;
+        progress(PrepareStage::Downloading);
         let daemon = remote_release::download(version, os, arch, &cancelled)?;
         if control.generation.load(Ordering::SeqCst) != generation {
             return Err("CANCELLED: the environment was disconnected".to_owned());
         }
+        progress(PrepareStage::Installing);
         install_remote_daemon(target, version, &daemon, &cancelled)?;
         if control.generation.load(Ordering::SeqCst) != generation {
             return Err("CANCELLED: the environment was disconnected".to_owned());
         }
+        progress(PrepareStage::Starting);
         answer = remote_answer(target, version, &cancelled)?;
     }
     if answer.get("ok").and_then(Value::as_bool) == Some(false) {

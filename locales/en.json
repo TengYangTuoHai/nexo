@@ -38,7 +38,15 @@
     "unavailable": "Environment unavailable",
     "connectingToNexo": "Connecting to Nexo…",
     "isDisconnected": "This environment is disconnected.",
-    "chooseAnother": "This environment is disconnected. Go back to choose another."
+    "chooseAnother": "This environment is disconnected. Go back to choose another.",
+    "stage": {
+      "connecting": "Connecting to machine",
+      "checking": "Checking daemon",
+      "downloading": "Downloading daemon",
+      "installing": "Installing daemon",
+      "starting": "Starting daemon",
+      "forwarding": "Opening SSH forward"
+    }
   },
   "sidebar": {
     "hide": "Hide sidebar",
@@ -324,6 +332,9 @@
       "thisComputerDescription": "Projects and threads on this computer.",
       "liveDescription": "SSH forward is open; this daemon has its own store, projects and Pi.",
       "notConnected": "Not connected. Nexo starts its daemon over SSH when it connects.",
+      "preparingDaemon": "Preparing Nexo's daemon on %{environment} over SSH.",
+      "downloadingDaemon": "Downloading Nexo's daemon for %{environment}.",
+      "installingDaemon": "Installing Nexo's daemon on %{environment}. This can take a minute.",
       "addEnvironment": "Add environment",
       "fromSshConfig": "From your ssh config",
       "sshDescription": "Hosts in ~/.ssh/config. Nexo reaches the machine the way ssh does, and starts or reuses its daemon.",

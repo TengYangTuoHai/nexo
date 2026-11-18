@@ -38,7 +38,15 @@
     "unavailable": "環境を利用できません",
     "connectingToNexo": "Nexo に接続しています…",
     "isDisconnected": "この環境は接続されていません。",
-    "chooseAnother": "この環境は接続されていません。戻って別の環境を選んでください。"
+    "chooseAnother": "この環境は接続されていません。戻って別の環境を選んでください。",
+    "stage": {
+      "connecting": "マシンに接続中",
+      "checking": "デーモンを確認中",
+      "downloading": "デーモンをダウンロード中",
+      "installing": "デーモンをインストール中",
+      "starting": "デーモンを起動中",
+      "forwarding": "SSH 転送を開始中"
+    }
   },
   "sidebar": {
     "hide": "サイドバーを隠す",
@@ -324,6 +332,9 @@
       "thisComputerDescription": "このコンピュータ上のプロジェクトとスレッド。",
       "liveDescription": "SSH 転送が開いています。このデーモンは独自のストア、プロジェクト、Pi を持ちます。",
       "notConnected": "未接続。Nexo は接続時に SSH 経由でデーモンを起動します。",
+      "preparingDaemon": "SSH 経由で%{environment}の Nexo デーモンを準備しています。",
+      "downloadingDaemon": "%{environment}用の Nexo デーモンをダウンロードしています。",
+      "installingDaemon": "%{environment}に Nexo デーモンをインストールしています。1 分ほどかかる場合があります。",
       "addEnvironment": "環境を追加",
       "fromSshConfig": "ssh 設定から",
       "sshDescription": "~/.ssh/config のホスト。Nexo は ssh と同じ方法でマシンに接続し、そのデーモンを起動または再利用します。",

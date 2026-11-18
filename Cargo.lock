@@ -1889,6 +1889,7 @@ dependencies = [
  "nsh-engine",
  "nsh-testing",
  "serde_json",
+ "tokio",
  "toml",
 ]
 
