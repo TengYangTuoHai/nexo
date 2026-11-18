@@ -2,6 +2,7 @@
   "name": "Nexo",
   "id": "dev.nexo.nsh",
   "version": "1.0.0",
+  "nsh": ">=0.6",
   "locales": [
     "en",
     "zh",
@@ -132,7 +133,7 @@
       ]
     },
     "clipboard": true,
-    "picker": true,
+    "application": true,
     "notifications": true,
     "openUrl": true,
     "statusBar": true

@@ -167,7 +167,7 @@ scripts/package-linux-container.sh arm64
 scripts/package-linux-container.sh x86_64
 ```
 
-The container builds with Ubuntu 24.04, Rust, NSH 0.5.0, GTK 4, GStreamer and
+The container builds with Ubuntu 24.04, Rust, NSH 0.6.0, GTK 4, GStreamer and
 WebKitGTK, checks the ELF architecture, exercises the daemon, and launches the
 extracted app under Xvfb using isolated state. On Apple Silicon, start Colima with
 `colima start --cpu 4 --memory 6 --disk 20 --vm-type vz --vz-rosetta` for the x86_64 build. Emulated builds can

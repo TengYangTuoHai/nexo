@@ -13,11 +13,11 @@ members = ["crates/nexo-core", "crates/nexo-proto", "crates/nexo-store",
 toml = "0.8"
 
 [dependencies]
-nsh-core = "0.5.0"
+nsh-core = "0.6.0"
 
 [dev-dependencies]
-nsh-engine = { version = "0.5.0", default-features = false }
-nsh-testing = { version = "0.5.0", default-features = false }
+nsh-engine = { version = "0.6.0", default-features = false }
+nsh-testing = { version = "0.6.0", default-features = false }
 
 # The web target keeps its placeholder classes, so it never compiles the native
 # crate — and cannot pull in the process, file and JSON APIs it uses.
