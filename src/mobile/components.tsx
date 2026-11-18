@@ -9,7 +9,7 @@
  */
 
 import { Keyboard, View, Text, Scroll, safeAreaInsets, keyboardFrame, platform } from "nsh";
-import type { JSX, TextStyle, ViewStyle } from "nsh";
+import type { JSX, SheetDetent, TextStyle, ViewStyle } from "nsh";
 import { Button, Input, NavPage, Dialog, NavStack, createNavStack } from "nsh/base";
 import type { NavStackState } from "nsh/base";
 import { palette } from "../theme";
@@ -336,11 +336,19 @@ export function SheetScreen(props: {
   close: () => void;
   children?: JSX.Element;
   testID?: string;
+  /* The heights the sheet rests at, the system's detents with its grabber
+   * (iOS; elsewhere ignored, so the sheet keeps its full height). `undefined`
+   * leaves the sheet as it was: the system's full height, no grabber. */
+  detents?: SheetDetent[];
+  defaultDetent?: SheetDetent;
 }) {
   return (
     <Dialog
       testID={props.testID}
       presentation="pageSheet"
+      detents={props.detents}
+      defaultDetent={props.defaultDetent}
+      grabber={props.detents !== undefined}
       onCancel={props.close}
       onOpenChange={(event) => {
         if (!event.open) props.close();
@@ -423,12 +431,18 @@ export function Sheet(props: {
   left?: JSX.Element | null;
   right?: JSX.Element | null;
   testID?: string;
+  /* The heights the sheet rests at, as `SheetScreen` takes them. */
+  detents?: SheetDetent[];
+  defaultDetent?: SheetDetent;
 }) {
   const navigation = createNavStack(["sheet"]);
   return (
     <Dialog
       testID={props.testID}
       presentation="pageSheet"
+      detents={props.detents}
+      defaultDetent={props.defaultDetent}
+      grabber={props.detents !== undefined}
       onCancel={props.close}
       onOpenChange={(event) => {
         if (!event.open) props.close();

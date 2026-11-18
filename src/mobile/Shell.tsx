@@ -64,13 +64,13 @@ export function MobileShell() {
       {sheet() === "machines" ? <MachinesSheet close={() => sheet.set("")} /> : null}
 
       {sheet() === "new" ? (
-        <Sheet testID="new-thread-sheet" title="New thread" close={() => sheet.set("")}>
+        <Sheet testID="new-thread-sheet" title="New thread" close={() => sheet.set("")} detents={["medium", "large"]}>
           <NewThreadSheet close={() => sheet.set("")} />
         </Sheet>
       ) : null}
 
       {sheet() === "details" ? (
-        <Dialog presentation="pageSheet" onCancel={() => sheet.set("")} style={{ flex: 1, minHeight: 0, backgroundColor: c().background }}>
+        <Dialog presentation="pageSheet" detents={["medium", "large"]} grabber onCancel={() => sheet.set("")} style={{ flex: 1, minHeight: 0, backgroundColor: c().background }}>
           <View style={{ flex: 1, minHeight: 0, paddingTop: 8 }}>
             <View style={{ flex: 1, minHeight: 0 }}>
               <ThreadDetailsSheet

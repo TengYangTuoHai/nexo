@@ -23,9 +23,10 @@
 
 import { appInfo, effect, Image, Scroll, signal, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX } from "nsh";
-import { Dialog, Input } from "nsh/base";
+import { Dialog, Input, Switch } from "nsh/base";
 import { THEME_APPEARANCES, setThemeAppearance, palette, themeAppearance, withAlpha } from "./theme";
 import { t } from "nsh/i18n";
+import { Application } from "nsh/desktop";
 import { LANGUAGE_CHOICES, appLanguage, languageName, setAppLanguage } from "./i18n";
 import infoIcon from "../assets/icons/info.svg";
 import lockIcon from "../assets/icons/lock.svg";
@@ -100,6 +101,62 @@ const saving = signal(false);
 /** The daemon's last refusal, kept until the draft changes so it can be read while
  * the path that caused it is being fixed. */
 const refusal = signal<string | null>(null);
+/** The system's launch-at-login state, as `Application` last read it: `null`
+ * while the read is in flight, so the switch shows no guess of its own. */
+const launchAtLogin = signal<boolean | null>(null);
+/** The last failure of a launch-at-login read or write, kept until the next one. */
+const launchProblem = signal<string | null>(null);
+/** This window cannot launch at login (a development build, a phone, a browser):
+ * the setting does not exist here, so the row is not shown at all. A development
+ * build is known at once; other platforms say so when asked. */
+const launchUnsupported = signal(build.development);
+
+/** Reads the system's launch-at-login state again. Asked at every open rather
+ * than once at start, because the user may have changed it in the system's own
+ * settings since the dialog was last open. */
+function readLaunchAtLogin(): void {
+  if (launchUnsupported()) return;
+  launchProblem.set(null);
+  Application.launchAtLogin().then(
+    (enabled) => launchAtLogin.set(enabled),
+    (failure) => {
+      launchAtLogin.set(null);
+      if (errorCode(failure) === "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM") {
+        launchUnsupported.set(true);
+        return;
+      }
+      launchProblem.set(failure instanceof Error ? failure.message : String(failure));
+    },
+  );
+}
+
+/** Turns launching at login on or off. The switch keeps what the user chose
+ * rather than re-reading: on macOS the system reports the item off until the
+ * user approves it in Login Items, and flipping the switch back would look
+ * like the choice was refused. */
+function toggleLaunchAtLogin(enabled: boolean): void {
+  const previous = launchAtLogin();
+  if (previous === null) return;
+  launchProblem.set(null);
+  launchAtLogin.set(enabled);
+  Application.setLaunchAtLogin(enabled).catch((failure) => {
+    launchAtLogin.set(previous);
+    if (errorCode(failure) === "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM") {
+      launchUnsupported.set(true);
+      return;
+    }
+    launchProblem.set(failure instanceof Error ? failure.message : String(failure));
+  });
+}
+
+/** An nsh failure's code ("" without one), for telling a platform without the
+ * feature from a failure the user should read. */
+function errorCode(failure: unknown): string {
+  if (typeof failure !== "object" || failure === null || !("code" in failure)) return "";
+  const code: unknown = failure.code;
+  return typeof code === "string" ? code : "";
+}
+
 
 /** What the field holds, for the caller that is about to send it. */
 export function piDraft(): string {
@@ -117,6 +174,7 @@ export function piSaving(): boolean {
 export function beginSettings(environmentId?: EnvironmentId): void {
   if (environmentId !== undefined) settingsEnvironment.set(environmentId);
   beginPiRead();
+  readLaunchAtLogin();
 }
 
 /** Clears the previous read while the new one is in flight. The environment the
@@ -509,6 +567,33 @@ export function SettingsDialog(props: SettingsDialogProps) {
                   </SettingsRow>
                 </If>
               </SettingsSection>
+
+              <If when={!launchUnsupported()}>
+                <SettingsSection testID="settings-startup" title={t("settings.startup.section")}>
+                  <SettingsRow
+                    first
+                    title={t("settings.startup.row")}
+                    description={t("settings.startup.description")}
+                    control={
+                      <Switch
+                        testID="settings-launch-at-login"
+                        accessibilityLabel={t("settings.startup.row")}
+                        checked={launchAtLogin() ?? false}
+                        disabled={launchAtLogin() === null}
+                        trackClass="flex h-5 w-9 items-center rounded-full border border-border p-0.5 bg-input checked:bg-primary"
+                        thumbClass="h-4 w-4 rounded-full bg-background transition-transform checked:translate-x-4"
+                        onChange={(event) => toggleLaunchAtLogin(event.checked)}
+                      />
+                    }
+                  >
+                    <If when={launchProblem() !== null}>
+                      <Text testID="settings-launch-problem" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 17 }}>
+                        {launchProblem() ?? ""}
+                      </Text>
+                    </If>
+                  </SettingsRow>
+                </SettingsSection>
+              </If>
             </If>
 
             <If when={section() === "harness"}>

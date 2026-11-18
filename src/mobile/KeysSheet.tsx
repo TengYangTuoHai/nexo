@@ -268,6 +268,10 @@ export function AddKeyForm(props: { onSaved: (id: string) => void }) {
       const picked = await Picker.pickFiles({ multiple: false });
       const file = picked[0]?.file;
       if (file === undefined) return;
+      if (file === null) {
+        fileError.set(picked[0].name + " is too large to read");
+        return;
+      }
       const text = await file.text();
       keyText.set(text);
       keyFileName.set(file.name);

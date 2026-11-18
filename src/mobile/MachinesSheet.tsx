@@ -315,6 +315,8 @@ export function MachinesSheet(props: { close: () => void }) {
       right={right()}
       close={props.close}
       testID="machines-sheet"
+      detents={["medium", "large"]}
+      defaultDetent="large"
     >
       {body()}
     </SheetScreen>

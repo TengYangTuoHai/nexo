@@ -272,6 +272,11 @@
       "description": "The language Nexo shows in. Following the system uses the first of its languages the app has, else English.",
       "system": "Follow system"
     },
+    "startup": {
+      "section": "Startup",
+      "row": "Launch at login",
+      "description": "The system opens Nexo when you log in. The system's own settings have the final say; this page reads the state again every time it opens."
+    },
     "theme": {
       "row": "Theme",
       "description": "Follow the system's appearance, or pin one. The choice is kept for the next window.",

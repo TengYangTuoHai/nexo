@@ -1005,6 +1005,7 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
       <If when={open()}>
         <Scroll
           testID={`process-body-${row().id}`}
+          scrollsToTop={false}
           ref={(node) => {
             bodyRef = node;
           }}
@@ -1428,7 +1429,7 @@ export function TerminalCard(props: { call: () => CallRow }) {
           </Text>
         </If>
       </View>
-      <Scroll style={{ maxHeight: TERMINAL_OUTPUT_MAX_HEIGHT, padding: 12, paddingLeft: 30 }}>
+      <Scroll scrollsToTop={false} style={{ maxHeight: TERMINAL_OUTPUT_MAX_HEIGHT, padding: 12, paddingLeft: 30 }}>
         <Text
           style={{
             color: call().output === undefined ? palette.mutedForeground : palette.foreground,
@@ -1762,7 +1763,7 @@ export function IoCard(props: { call: () => CallRow }) {
           >
             IN
           </Text>
-          <Scroll style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
+          <Scroll scrollsToTop={false} style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
             <Text
               style={{
                 color: palette.foreground,
@@ -1789,7 +1790,7 @@ export function IoCard(props: { call: () => CallRow }) {
         >
           OUT
         </Text>
-        <Scroll style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
+        <Scroll scrollsToTop={false} style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
           <Text
             style={{
               color: call().failed ? palette.error : palette.foreground,

@@ -214,7 +214,7 @@ describe("what the decoded values have to be", () => {
 
     /* An event written before the fields existed still has to decode: the Rust
      * side defaults both to null, and so does the client. */
-    const legacy: Record<string, unknown> = { ...PROTOCOL_FIXTURES["message-array-content"] };
+    const legacy: Record<string, unknown> = { ...(PROTOCOL_FIXTURES["message-array-content"] as Record<string, unknown>) };
     delete legacy.outputTokens;
     delete legacy.durationMs;
     const decoded = checkMessage(legacy);

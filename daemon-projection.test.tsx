@@ -154,7 +154,7 @@ function runRow(overrides: Partial<Run> = {}): Run {
 }
 
 function messageRow(overrides: Partial<Message> = {}): Message {
-  return {
+  const row: Message = {
     id: "m-1",
     threadId: "t-1",
     runId: "run-1",
@@ -165,9 +165,11 @@ function messageRow(overrides: Partial<Message> = {}): Message {
     intent: "turnStart",
     stopReason: null,
     streaming: false,
+    outputTokens: null,
+    durationMs: null,
     throughSeq: 2,
-    ...overrides,
   };
+  return Object.assign(row, overrides);
 }
 
 function callRow(overrides: Partial<Call> = {}): Call {

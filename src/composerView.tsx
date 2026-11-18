@@ -483,7 +483,7 @@ export function Composer() {
                       backgroundColor: withAlpha(palette.background, 0.6),
                     }}
                   >
-                    <Scroll style={{ maxHeight: 200, paddingHorizontal: 10, paddingVertical: 8 }}>
+                    <Scroll scrollsToTop={false} style={{ maxHeight: 200, paddingHorizontal: 10, paddingVertical: 8 }}>
                       <Text
                         style={{
                           color: palette.foreground,
@@ -528,7 +528,7 @@ export function Composer() {
             overflow: "hidden",
           }}
         >
-          <Scroll style={{ maxHeight: 220 }}>
+          <Scroll scrollsToTop={false} style={{ maxHeight: 220 }}>
             <Each of={slashRows() ?? []} key={(command) => command.name}>
               {(command) => (
                 <View
