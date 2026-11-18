@@ -16,7 +16,7 @@ fn program(scratch: &Scratch) -> PathBuf {
 #[test]
 fn pi_answers_with_the_rows_a_picker_draws_and_leaves_no_process_behind() {
     let scratch = Scratch::new("catalog-pi");
-    let rows = nexo_core::catalog::pi_models(
+    let rows = nexo_core::catalog::rpc_models(
         &program(&scratch),
         "/bin:/usr/bin",
         scratch.path(),
@@ -31,7 +31,7 @@ fn pi_answers_with_the_rows_a_picker_draws_and_leaves_no_process_behind() {
 #[test]
 fn a_program_that_is_not_there_is_a_problem_string_and_not_a_panic() {
     let scratch = Scratch::new("catalog-missing");
-    let problem = nexo_core::catalog::pi_models(
+    let problem = nexo_core::catalog::rpc_models(
         &scratch.path().join("no-such-pi"),
         "/bin:/usr/bin",
         scratch.path(),

@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""An omp whose answers are scripted, for the tests.
+
+The daemon and the window drive a real subprocess, so the tests need one without a
+profile, a provider or a session of the person's own. `scripts/test.sh` hands this
+program to the daemon as `OMP_BINARY`, the same setting a person would use to point
+Nexo at an omp of their own.
+
+It speaks the slice of omp's RPC mode the transport reads — `get_state`, the
+catalogs, `set_model`, `set_thinking_level`, `prompt`, `steer`, `follow_up`,
+`remove_queued_message`, `abort`, `get_messages`, `switch_session` — and the two
+records that are omp's own: a turn ends with `prompt_result` and `session_settled`,
+never Pi's `agent_settled`. `clear_queue` is answered as omp answers it, with
+"Unknown command", so a `clear_queue` that reaches this process is a transport that
+did not translate it. A prompt that mentions `sleep` keeps its turn open long
+enough for the queue tests to see it running.
+"""
+
+import json
+import os
+import sys
+import time
+
+state = {
+    "model": {
+        "id": "omp-model",
+        "provider": "omp-fake",
+        "name": "OMP Model",
+    },
+    "level": "low",
+    "steering": [],
+    "follow_up": [],
+    "messages": [],
+}
+
+session_file = os.path.join(os.getcwd(), "session-omp.jsonl")
+session_id = "session-omp"
+
+
+def emit(record):
+    sys.stdout.write(json.dumps(record) + "\n")
+    sys.stdout.flush()
+
+
+def answer(request, success=True, data=None, extra=None):
+    response = {
+        "id": request.get("id"),
+        "type": "response",
+        "command": request.get("type"),
+        "success": success,
+    }
+    if data is not None:
+        response["data"] = data
+    if extra:
+        response.update(extra)
+    emit(response)
+
+
+def queued():
+    emit(
+        {
+            "type": "queue_update",
+            "steering": state["steering"],
+            "followUp": state["follow_up"],
+            "liveSteered": 0,
+        }
+    )
+
+
+def state_data():
+    return {
+        "sessionId": session_id,
+        "sessionFile": session_file,
+        "sessionName": "",
+        "model": state["model"],
+        "thinkingLevel": state["level"],
+        "queuedMessages": {
+            "steering": state["steering"],
+            "followUp": state["follow_up"],
+            "liveSteered": 0,
+        },
+    }
+
+
+# omp announces its protocol before anything is asked. The daemon's reader keeps
+# the commands and ignores the rest, as it does for Pi's `ready`.
+emit(
+    {
+        "type": "ready",
+        "protocolVersion": 1,
+        "supportedProtocolVersions": [1],
+        "maxFrameBytes": 1048576,
+        "maxReassembledFrameBytes": 67108864,
+        "supportsBashExcludeFromContext": True,
+    }
+)
+emit(
+    {
+        "type": "available_commands_update",
+        "commands": [
+            {"name": "compact", "description": "Compact the conversation"},
+            {"name": "slow", "description": "Turn slow mode on or off"},
+        ],
+    }
+)
+# omp's bundled extensions draw widgets; a request the window does not know is
+# not a question it has to answer.
+emit(
+    {
+        "type": "extension_ui_request",
+        "id": "widget-1",
+        "method": "setWidget",
+        "widgetKey": "autoresearch",
+    }
+)
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        request = json.loads(line)
+    except json.JSONDecodeError:
+        continue
+    kind = request.get("type")
+    message = request.get("message", "")
+
+    if kind == "get_state":
+        answer(request, data=state_data())
+    elif kind == "get_available_models":
+        # omp names a route's levels as `thinking.efforts`; the daemon flattens
+        # them into the picker's `levels` with `off` first.
+        answer(
+            request,
+            data={
+                "models": [
+                    {
+                        "id": "omp-model",
+                        "provider": "omp-fake",
+                        "name": "OMP Model",
+                        "reasoning": True,
+                        "thinking": {"mode": "effort", "efforts": ["low", "high"]},
+                    },
+                    {
+                        "id": "omp-other",
+                        "provider": "omp-fake",
+                        "name": "OMP Other",
+                        "reasoning": True,
+                        "thinking": {"mode": "effort", "efforts": ["medium"]},
+                    },
+                ]
+            },
+        )
+    elif kind == "get_available_thinking_levels":
+        answer(request, data={"levels": ["off", "low", "high"]})
+    elif kind == "set_thinking_level":
+        state["level"] = request.get("level", state["level"])
+        answer(request)
+    elif kind == "set_model":
+        provider = request.get("provider", state["model"]["provider"])
+        picked = request.get("modelId", state["model"]["id"])
+        name = "OMP Other" if picked == "omp-other" else "OMP Model"
+        state["model"] = {"id": picked, "provider": provider, "name": name}
+        answer(request, data={"model": state["model"]})
+    elif kind == "prompt":
+        # omp acknowledges without naming a disposition; the turn's records are
+        # what say a run started.
+        answer(request)
+        queued()
+        emit({"type": "agent_start"})
+        emit({"type": "message_end", "message": {"role": "user", "content": message}})
+        # A turn lasts long enough to see it running. `sleep` keeps it open far
+        # longer, which is what the queue tests ask for.
+        time.sleep(8 if "sleep" in message else 0.2)
+        emit(
+            {
+                "type": "message_update",
+                "assistantMessageEvent": {"type": "text_delta", "delta": "Scripted omp reply"},
+            }
+        )
+        emit(
+            {
+                "type": "message_end",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Scripted omp reply"}],
+                },
+            }
+        )
+        emit({"type": "turn_end"})
+        emit({"type": "prompt_result", "id": request.get("id"), "status": "completed"})
+        emit({"type": "session_settled"})
+    elif kind == "steer":
+        state["steering"].append(message)
+        answer(request)
+        queued()
+    elif kind == "follow_up":
+        state["follow_up"].append(message)
+        answer(request)
+        queued()
+    elif kind == "remove_queued_message":
+        # omp accepts only these two words, as its own RPC does; anything else is
+        # a transport that spelled the queue differently.
+        queue = request.get("queue")
+        if queue not in ("steering", "followUp"):
+            answer(request, success=False, extra={"error": 'queue must be "steering" or "followUp"'})
+            continue
+        holding = "steering" if queue == "steering" else "follow_up"
+        try:
+            state[holding].remove(message)
+            removed = True
+        except ValueError:
+            removed = False
+        answer(request, data={"removed": removed})
+        queued()
+    elif kind == "abort":
+        emit({"type": "session_settled"})
+        answer(request)
+    elif kind == "switch_session":
+        session_path = request.get("sessionPath")
+        if session_path:
+            session_file = session_path
+            session_id = os.path.basename(session_path).split("_")[-1].removesuffix(".jsonl")
+        answer(request, data={"cancelled": False})
+    elif kind == "new_session":
+        answer(request, data={"cancelled": False})
+    elif kind == "get_messages":
+        answer(request, data={"messages": state["messages"]})
+    elif kind == "clear_queue":
+        # The real omp has no such command. The transport answers this one from
+        # `remove_queued_message`; seeing it here means that translation is gone.
+        answer(request, success=False, extra={"error": "Unknown command: clear_queue"})
+    else:
+        answer(request)

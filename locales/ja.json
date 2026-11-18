@@ -137,7 +137,8 @@
     "piName": "Pi",
     "dshName": "DeepSeek Harness",
     "codexName": "Codex",
-    "claudeName": "Claude Code"
+    "claudeName": "Claude Code",
+  "ompName": "omp"
   },
   "sessions": {
     "group": "会話",

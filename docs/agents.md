@@ -10,9 +10,10 @@ different session identities — there is no conversation to carry across.
 | DeepSeek Harness | `dsh web --host 127.0.0.1 --port 0` | its browser API: unary HTTP calls plus one multiplexed WebSocket | a session id |
 | OpenAI Codex | `codex app-server --listen stdio://` | JSON-RPC over stdio, one resident server | a thread id |
 | Claude Code | `claude -p --input-format stream-json --output-format stream-json` | stream-json messages plus a `control_request`/`control_response` channel on the same stdio | a session id |
+| omp | `omp --mode rpc` | Pi's line protocol, with its own word for the end of a turn | a session file |
 
 `AgentKind` in `crates/nexo-proto/src/entities.rs` is the wire and store word
-(`pi`, `dsh`, `codex`, `claude`); the thread row carries it, and a row written before the
+(`pi`, `dsh`, `codex`, `claude`, `omp`); the thread row carries it, and a row written before the
 field existed reads as Pi because that was the only agent the older build could
 start.
 
@@ -189,13 +190,50 @@ by the CLI for the next turn — it has no mid-turn steer, so `pi.steer` travels
 same way — and its replay is the row it gets. A resumed thread passes the session id
 on its row as `--resume`.
 
+## The omp process
+
+omp is a fork of Pi, and its RPC mode speaks Pi's line protocol: the same
+`get_state`/`switch_session` handshake over a session file, the same
+`get_available_models`, `set_model` and `set_thinking_level`, the same
+`message_update`/`message_end`/`tool_execution_*` records, and the same
+`queue_update` with `steering` and `followUp` lists. The transport is
+`crates/nexo-core/src/omp/`, and it is deliberately thin — it exists for the parts
+that are omp's, not for a second copy of Pi's:
+
+- **A turn ends with `session_settled`.** Pi ends one with `agent_settled`, and the
+  fold settles on that record. The translation is one function, applied by the
+  bridge to every record it reads (`BridgeConfig::translate`), so the vocabulary the
+  fold sees stays one. Without it a thread would sit "running" with nothing left to
+  read.
+- **The queue is removed one prompt at a time.** omp has no `clear_queue`; it
+  answers `remove_queued_message` by queue-chip text and queue name. `clear_queue`
+  is answered from `get_state` plus one removal per entry, which keeps the daemon's
+  clear-and-re-send rewrite the same sequence for every agent.
+- **The approval mode is a launch option.** omp takes `--approval-mode
+  always-ask|always-ask-cached|write|yolo`, reads it once when the process starts,
+  and has no record that changes it. A thread's `work_mode` is one of those ids, and
+  a change on an idle thread retires the process so the next start uses the new mode;
+  a thread with a turn in flight is refused. The mode is also what turns an
+  approval into a dialog: omp asks with `extension_ui_request`/`select` and the
+  daemon's Allow / Deny answer goes back as `extension_ui_response`.
+
+omp's model rows declare thinking as `thinking.efforts`, which
+`crates/nexo-core/src/catalog.rs` flattens into the picker's `levels` with `off`
+first — the same independent-probe path as Pi, with `omp` as the program.
+
+What this integration does not have: continuing or forking a stored omp
+conversation from the new-thread picker, and background jobs. omp 18.22.0 also
+never answers its own `new_session` RPC once a session is persisted, so
+`pi.newSession` reaches that limit; the window does not use that command.
+
 ## One record vocabulary
 
 `crates/nexo-core/src/projection/` folds one dialect of records — `message_update`,
 `message_end`, `tool_execution_start`, `tool_execution_end`, `agent_start`,
 `agent_settled`, `agent_failed`, `extension_ui_request`, `process_exit`,
 `bridge_error`, plus the `response` records a command's answer travels in. Pi's own
-RPC speaks it directly. Harness does not, so
+RPC speaks it directly; omp speaks the same one with `session_settled` where Pi says
+`agent_settled`, and its transport translates that one word. Harness does not, so
 `crates/nexo-core/src/dshweb/translate.rs` translates its journals:
 
 | Harness | The daemon's record |
@@ -254,6 +292,7 @@ answers with the catalog that is real right now, and only those ids are accepted
 | Pi | T3 Code's `supervised`, `autoAcceptEdits`, `fullAccess` | nothing — Pi never asks before a tool |
 | DeepSeek Harness | the host's `permissionPresets/catalog` (`read-only`, `workspace-write`, `danger-full-access` by default) | the host, which bundles a sandbox mode with an approval policy |
 | Claude Code | its own `PermissionMode`: `default`, `acceptEdits`, `plan`, `dontAsk`, `auto`, `bypassPermissions` | the CLI; an ask is a `can_use_tool` control request, shown as the daemon's dialog |
+| omp | its own `tools.approvalMode`: `always-ask`, `always-ask-cached`, `write`, `yolo` | omp, by tool tier; an ask is an `extension_ui_request` select. The mode travels on the launch line, so an idle process restarts when it changes |
 
 A harness work mode is the host's own preset: switching runs `/permission <id>`
 through `commands/execute`, and the current value comes back in the `permissions`
@@ -261,10 +300,11 @@ projection. The daemon stores whatever the host's catalog lists — including pr
 this build has never heard of — because the ids belong to the host.
 
 A thread with no live agent answers the catalog question with what its agent is
-known to ship (Pi's three, or the harness's default presets), so a reclaimed thread
-can still be given a mode before its process exists; a live agent's answer replaces
-it. A harness thread starts `workspace-write` and a Pi thread `fullAccess`, what
-every thread ran with before the field existed.
+known to ship (Pi's three, the harness's default presets, omp's four approval
+modes), so a reclaimed thread can still be given a mode before its process exists; a
+live agent's answer replaces it. A harness thread starts `workspace-write`, a Pi
+thread `fullAccess` and an omp thread `write`, which auto-approves reads and writes
+and asks before commands.
 
 The picker draws the label and the description from the catalog — a profile that
 names its presets gets those names — and only the glyph is this side's.
@@ -413,6 +453,19 @@ its real handshake by an `#[ignore]`d test that starts no model turn:
 cargo test -p nexo-core --test claude
 cargo test -p nexo-core --test claude -- --ignored
 ```
+
+omp's transport is covered the same way, against `spike/fake-omp` and then a real
+installed `omp` that runs one turn:
+
+```sh
+cargo test -p nexo-core --test omp
+cargo test -p nexo-core --test omp -- --ignored --nocapture
+```
+
+The first exercises the settle translation, the launch line, the pushed commands
+and the one-at-a-time queue clear; the real one proves omp's own `session_settled`
+reaches the fold. `omp-ui.test.tsx` drives the window: a thread made from omp's
+rail entry, its turn settling, and an approval-mode change on an idle thread.
 
 It opens a session, reads the profile's own catalog, runs a turn to its end, and
 switches the work mode to `full-access`. The same three things are checked through a

@@ -99,7 +99,8 @@ export type PromptIntent = "turnStart"
 export type AgentKind = "pi"
   | "dsh"
   | "codex"
-  | "claude";
+  | "claude"
+  | "omp";
 
 /** What a thread may do without asking, as its agent's catalog names it. */
 export type WorkMode = string;

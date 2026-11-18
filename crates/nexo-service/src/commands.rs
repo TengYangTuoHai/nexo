@@ -735,14 +735,20 @@ impl Service {
 
         // An agent that cannot ask has nothing to be told. Pi ignores the value, so
         // the runtime is only written to when there is a live process that acts on it.
-        if shell.agent != AgentKind::Pi {
-            if let Some(handle) = self.live_runtime(&thread_id) {
-                let answer = self.ask_handle(
-                    &handle,
-                    json!({ "type": "set_work_mode", "mode": mode.as_str() }),
-                )?;
-                if answer.get("success").and_then(Value::as_bool) != Some(true) {
-                    return Err(ServiceError::Pi(pi_text(&answer)));
+        // omp reads its approval mode when its process starts and has no record that
+        // changes it, so its process is retired instead.
+        match shell.agent {
+            AgentKind::Pi => {}
+            AgentKind::Omp => self.retire_for_approval_mode(&thread_id, &mode)?,
+            AgentKind::Dsh | AgentKind::Codex | AgentKind::Claude => {
+                if let Some(handle) = self.live_runtime(&thread_id) {
+                    let answer = self.ask_handle(
+                        &handle,
+                        json!({ "type": "set_work_mode", "mode": mode.as_str() }),
+                    )?;
+                    if answer.get("success").and_then(Value::as_bool) != Some(true) {
+                        return Err(ServiceError::Pi(pi_text(&answer)));
+                    }
                 }
             }
         }
@@ -771,14 +777,15 @@ impl Service {
         agent: &AgentKind,
         thread_id: &str,
     ) -> Result<Vec<WorkModeOption>, ServiceError> {
-        if *agent == AgentKind::Pi {
-            return Ok(WorkModeOption::pi_catalog());
-        }
+        // Pi and omp define no live catalog to ask: Pi's three are this app's
+        // vocabulary and it enforces none of them, and omp's approval modes are its
+        // own fixed set that the daemon applies at the next start.
         let fallback = match agent {
+            AgentKind::Pi => return Ok(WorkModeOption::pi_catalog()),
+            AgentKind::Omp => return Ok(WorkModeOption::omp_catalog()),
             AgentKind::Dsh => WorkModeOption::dsh_catalog(),
             AgentKind::Codex => WorkModeOption::codex_catalog(),
             AgentKind::Claude => WorkModeOption::claude_catalog(),
-            AgentKind::Pi => WorkModeOption::pi_catalog(),
         };
         match self.live_runtime(thread_id) {
             Some(handle) => {
@@ -789,6 +796,30 @@ impl Service {
             }
             None => Ok(fallback),
         }
+    }
+
+    /// Ends an omp runtime so the mode being written is the mode its next process
+    /// starts with.
+    ///
+    /// omp reads `tools.approvalMode` when its process starts and has no record
+    /// that changes it, so the process cannot be told before the row is written.
+    /// Retiring it while it is doing nothing is a decision the fold already knows
+    /// how to read — the same one the capacity reclaim makes — and the thread
+    /// resumes its session on its next command. A thread with work in flight is
+    /// refused instead: killing a turn to change a mode would lose words the person
+    /// can still see.
+    fn retire_for_approval_mode(&self, thread_id: &str, mode: &str) -> Result<(), ServiceError> {
+        if self.live_runtime(thread_id).is_none() {
+            return Ok(());
+        }
+        if self.has_work_in_flight(thread_id) {
+            return Err(ServiceError::BadRequest(format!(
+                "omp reads its approval mode when its process starts, and this thread is in \
+                 the middle of a turn; wait for it to settle, then choose {mode}"
+            )));
+        }
+        self.close_runtime(thread_id);
+        Ok(())
     }
 
     fn threads_rename(&self, request: &Request) -> Result<Value, ServiceError> {
@@ -1641,12 +1672,14 @@ impl Service {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("/"));
         let live = match agent {
-            AgentKind::Pi => nexo_core::catalog::pi_models(&launch.program, &launch.path, &cwd).map(
-                |models| nexo_core::catalog_cache::Catalog {
-                    models,
-                    presets: None,
-                },
-            ),
+            AgentKind::Pi | AgentKind::Omp => {
+                nexo_core::catalog::rpc_models(&launch.program, &launch.path, &cwd).map(|models| {
+                    nexo_core::catalog_cache::Catalog {
+                        models,
+                        presets: None,
+                    }
+                })
+            }
             AgentKind::Dsh => nexo_core::dshweb::offer(&nexo_core::dshweb::host::HostConfig {
                 program: launch.program.clone(),
                 path: launch.path.clone(),

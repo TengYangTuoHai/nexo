@@ -56,6 +56,8 @@ pub mod events;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod omp;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod pi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod records;

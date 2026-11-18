@@ -1,0 +1,6 @@
+<!-- omp's mark for this window: an orbit with the program it runs, one monochrome
+     shape so the window can tint it where it draws it. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <circle cx="32" cy="34" r="17" stroke="#000" stroke-width="6"/>
+  <circle cx="32" cy="11" r="6" fill="#000"/>
+</svg>

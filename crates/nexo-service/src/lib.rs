@@ -24,7 +24,7 @@ mod project_browser;
 mod project_repository;
 
 use nexo_core::bridge::{REQUEST_TIMEOUT, Record};
-use nexo_core::projection::Projector;
+use nexo_core::projection::{Projector, ThreadState};
 use nexo_core::runtime::{RuntimeError, RuntimeHandle, RuntimeManager, RuntimeSpec};
 use nexo_proto::entities::{AgentKind, PiProgram, ThreadShell, WorkMode};
 use nexo_proto::envelope::{Request, Response};
@@ -55,9 +55,29 @@ pub enum ServiceProgress {
 /// owns the thread, so neither can be mistaken for the other's.
 pub(crate) fn resume_of(shell: &ThreadShell) -> Option<String> {
     match shell.agent {
-        AgentKind::Pi => shell.session_file.clone(),
+        AgentKind::Pi | AgentKind::Omp => shell.session_file.clone(),
         AgentKind::Dsh | AgentKind::Codex | AgentKind::Claude => shell.session_id.clone(),
     }
+}
+
+/// What "idle" means for a runtime: nothing a retired process would interrupt.
+///
+/// The rule is deliberately narrow: no run in progress, nothing queued, and no
+/// question the agent is waiting on. A caller that also counts open commands adds
+/// that to the rule (`make_room`, `has_work_in_flight`); anything more and stopping
+/// the process would interrupt work the user can see.
+fn projected_idle(state: &ThreadState) -> bool {
+    !state
+        .shell
+        .run
+        .as_ref()
+        .is_some_and(|run| run.is_open())
+        // A prompt the agent has not echoed yet is a turn about to start; the run
+        // row will not exist until it says so.
+        && state.pending_prompts.is_empty()
+        && state.queue.steering.is_empty()
+        && state.queue.follow_up.is_empty()
+        && state.runtime.dialog.is_none()
 }
 
 /// How the service tells time. Injectable so a test can make a sequence of
@@ -272,21 +292,7 @@ impl Service {
         let idle: Vec<String> = {
             let projector = self.projector_lock();
             live.iter()
-                .filter(|thread_id| {
-                    projector.thread(thread_id).is_some_and(|state| {
-                        !state
-                            .shell
-                            .run
-                            .as_ref()
-                            .is_some_and(|run| run.is_open())
-                            // A prompt Pi has not echoed yet is a turn about to
-                            // start; the run row will not exist until Pi says so.
-                            && state.pending_prompts.is_empty()
-                            && state.queue.steering.is_empty()
-                            && state.queue.follow_up.is_empty()
-                            && state.runtime.dialog.is_none()
-                    })
-                })
+                .filter(|thread_id| projector.thread(thread_id).is_some_and(projected_idle))
                 .cloned()
                 .collect()
         };
@@ -301,6 +307,22 @@ impl Service {
         };
         self.close_runtime(candidate);
         true
+    }
+
+    /// Whether this thread has work that retiring its process would interrupt.
+    ///
+    /// The caller is a command of this very thread, so one open receipt is its own
+    /// and is not work; a second one is another command building on the process.
+    /// The projection is asked first and the store after it, for the reason
+    /// [`Service::make_room`] gives: the store is the writer thread, and a count of
+    /// open commands must not sit behind a projection another thread is folding
+    /// into.
+    fn has_work_in_flight(&self, thread_id: &str) -> bool {
+        let busy = {
+            let projector = self.projector_lock();
+            projector.thread(thread_id).is_some_and(|state| !projected_idle(state))
+        };
+        busy || self.store.open_commands(thread_id).unwrap_or(usize::MAX) > 1
     }
 
     /// Takes the record stream of a thread's runtime, for a fold loop.

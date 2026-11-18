@@ -91,6 +91,11 @@ impl std::fmt::Display for BridgeError {
 
 impl std::error::Error for BridgeError {}
 
+/// The translation of a program whose records already speak the daemon's words.
+pub fn passthrough(record: Value) -> Option<Value> {
+    Some(record)
+}
+
 /// How to start one agent process.
 #[derive(Debug, Clone)]
 pub struct BridgeConfig {
@@ -105,6 +110,14 @@ pub struct BridgeConfig {
     pub args: Vec<String>,
     /// Anything else the child needs in its environment.
     pub extra_env: Vec<(String, String)>,
+    /// What a program's record means to the fold, applied to every record read.
+    ///
+    /// Pi's own records are already the daemon's vocabulary, so its bridge passes
+    /// them through. A program that says the same thing in another word — omp
+    /// ends a turn with `session_settled` — names the mapping here, at the one
+    /// place records enter the stream, rather than teaching every consumer a
+    /// second dialect. `None` drops the record.
+    pub translate: fn(Value) -> Option<Value>,
 }
 
 /// One slash command an agent advertises, as a composer offers it.
@@ -153,6 +166,8 @@ struct Inner {
     /// The slash commands Pi last pushed. Pi says them once its process is up, so
     /// this is the only place they are kept.
     commands: Mutex<Vec<SlashCommand>>,
+    /// The program's own wording of a record, applied before it reaches the fold.
+    translate: fn(Value) -> Option<Value>,
     next_request: std::sync::atomic::AtomicU64,
     /// The per-process sequence stamped on every record, shared by the reader and
     /// by records the daemon injects. Two counters would mint the same position
@@ -229,6 +244,7 @@ impl Bridge {
                 stderr_tail: Mutex::new(Vec::new()),
                 readers: Mutex::new(Vec::new()),
                 commands: Mutex::new(Vec::new()),
+                translate: config.translate,
                 next_request: std::sync::atomic::AtomicU64::new(1),
                 next_seq: std::sync::atomic::AtomicU64::new(0),
             }),
@@ -538,7 +554,9 @@ fn ingest(inner: &Arc<Inner>, epoch: &str, value: Value) {
     {
         let _ = sender.send(value.clone());
     }
-    deliver(inner, stamp(inner, epoch, value));
+    if let Some(value) = (inner.translate)(value) {
+        deliver(inner, stamp(inner, epoch, value));
+    }
 }
 
 /// Keeps the slash commands Pi pushed.

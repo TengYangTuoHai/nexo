@@ -51,14 +51,14 @@ export type ModelRef = {
 
 /** The order every agent's rows are shown in: the picker's rail, and the drafts
  * that offer every agent at once. */
-const AGENT_ORDER: AgentKind[] = ["pi", "dsh", "codex", "claude"];
+const AGENT_ORDER: AgentKind[] = ["pi", "dsh", "codex", "claude", "omp"];
 
 /** The empty catalog of each agent, so every reader sees the same shape. */
-const NONE: Record<AgentKind, CatalogModel[]> = { pi: [], dsh: [], codex: [], claude: [] };
+const NONE: Record<AgentKind, CatalogModel[]> = { pi: [], dsh: [], codex: [], claude: [], omp: [] };
 const catalogs = signal<Record<AgentKind, CatalogModel[]>>(NONE);
 /** Why an agent could not name its models — not installed, no profile, no
  * credentials. A problem is the agent's own words, shown where the models would be. */
-const problems = signal<Record<AgentKind, string | null>>({ pi: null, dsh: null, codex: null, claude: null });
+const problems = signal<Record<AgentKind, string | null>>({ pi: null, dsh: null, codex: null, claude: null, omp: null });
 /** The agents a catalog request is in flight for, so an empty list means loading,
  * not none. */
 const fetching = signal<AgentKind[]>([]);

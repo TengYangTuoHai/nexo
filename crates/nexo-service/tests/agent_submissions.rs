@@ -48,6 +48,7 @@ fn isolated(agent: AgentKind) {
         .env("DSH_BINARY", root.join("spike/fake-dsh"))
         .env("CODEX_BINARY", root.join("spike/fake-codex"))
         .env("CLAUDE_BINARY", root.join("spike/fake-claude"))
+        .env("OMP_BINARY", root.join("spike/fake-omp"))
         .env_remove("NEXO_TEST_PI_STARTUP_DELAY_SECONDS")
         .env_remove("NEXO_TEST_DSH_FAIL_SELECTION_ONCE")
         .env_remove("NEXO_TEST_DSH_SESSION_DELAY_MS")
@@ -81,6 +82,11 @@ fn codex_resumes_by_id_and_a_rejected_permission_change_preserves_the_store() {
 #[test]
 fn claude_resumes_by_id_and_inherits_durable_submission_and_threadless_catalogs() {
     isolated(AgentKind::Claude);
+}
+
+#[test]
+fn omp_inherits_durable_submission_and_threadless_catalogs() {
+    isolated(AgentKind::Omp);
 }
 
 struct Harness {
@@ -317,6 +323,7 @@ fn agent_submission_fixture_child() {
         "dsh" => AgentKind::Dsh,
         "codex" => AgentKind::Codex,
         "claude" => AgentKind::Claude,
+        "omp" => AgentKind::Omp,
         other => panic!("unknown fixture agent {other}"),
     };
     for (variable, fake) in [
@@ -324,6 +331,7 @@ fn agent_submission_fixture_child() {
         ("DSH_BINARY", "fake-dsh"),
         ("CODEX_BINARY", "fake-codex"),
         ("CLAUDE_BINARY", "fake-claude"),
+        ("OMP_BINARY", "fake-omp"),
     ] {
         assert_eq!(
             PathBuf::from(std::env::var_os(variable).unwrap()),

@@ -84,4 +84,10 @@ if [[ -z "${CLAUDE_BINARY:-}" ]]; then
   export CLAUDE_BINARY="$PWD/spike/fake-claude"
 fi
 
+# And omp: the draft picker offers every agent, and an omp thread's turn must not
+# reach the person's own profile.
+if [[ -z "${OMP_BINARY:-}" ]]; then
+  export OMP_BINARY="$PWD/spike/fake-omp"
+fi
+
 NEXO_STATE_DIR="$STATE" NEXO_HELPER_PATH="$HELPER" nsh test "$@"
