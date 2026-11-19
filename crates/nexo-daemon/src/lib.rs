@@ -46,4 +46,6 @@ pub const CAPABILITIES: &[&str] = &[
     "projectScripts",
     "messageSearch",
     "gitDelivery",
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    "terminal",
 ];

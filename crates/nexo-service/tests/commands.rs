@@ -135,6 +135,75 @@ fn project_browser_lists_directories_and_reports_missing_paths() {
     assert!(!relative.ok);
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn terminals_belong_to_their_thread_and_close_after_it_is_deleted() {
+    let harness = Harness::new("thread-terminals");
+    let registered = harness.request(
+        "project",
+        Method::ProjectsRegister,
+        json!({ "path": harness.workspace }),
+    );
+    assert!(registered.ok, "{registered:?}");
+    let project_id = registered.data.unwrap()["id"].clone();
+    let create = |command_id: &str| {
+        let response = harness.request(
+            command_id,
+            Method::ThreadsCreate,
+            json!({
+                "title": command_id, "projectId": project_id,
+            }),
+        );
+        assert!(response.ok, "{response:?}");
+        response.data.unwrap()["threadId"].clone()
+    };
+    let thread = create("owner");
+    let other = create("other");
+    let id = uuid::Uuid::new_v4().to_string();
+    let target = json!({ "threadId": thread, "terminalId": id });
+    let opened = harness.request("open", Method::TerminalOpen, target.clone());
+    assert!(opened.ok, "{opened:?}");
+    assert_eq!(
+        opened.data.as_ref().unwrap()["cwd"],
+        json!(harness.workspace.canonicalize().unwrap())
+    );
+    assert_eq!(
+        harness
+            .request("open-retry", Method::TerminalOpen, target.clone())
+            .data,
+        opened.data
+    );
+    assert!(
+        !harness
+            .request(
+                "cross-thread",
+                Method::TerminalWrite,
+                json!({
+                    "threadId": other, "terminalId": id, "data": "pwd\r",
+                })
+            )
+            .ok
+    );
+    let deleted = harness.request(
+        "delete",
+        Method::ThreadsDelete,
+        json!({ "threadId": thread }),
+    );
+    assert!(deleted.ok, "{deleted:?}");
+    let listed = harness.request("list", Method::TerminalList, json!({ "threadId": thread }));
+    assert_eq!(listed.data.unwrap()["sessions"], json!([]));
+    assert!(
+        !harness
+            .request("read", Method::TerminalRead, target.clone())
+            .ok
+    );
+    assert!(
+        !harness
+            .request("reopen-deleted", Method::TerminalOpen, target)
+            .ok
+    );
+}
+
 #[test]
 #[ignore = "focused directory browsing workload"]
 fn project_browser_large_directory_workload() {

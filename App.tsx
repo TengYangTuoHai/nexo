@@ -72,6 +72,16 @@ import {
   noteCommands,
 } from "./src/composerCommands";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
+import { TerminalPanel } from "./src/terminalPanel";
+import type { TerminalShortcuts } from "./src/terminalPanel";
+import {
+  keepTerminalPanelWidth,
+  restoreTerminalPanelWidth,
+  TERMINAL_PANEL_MIN_WIDTH,
+  terminalPanelOpen,
+  terminalPanelWidth,
+  toggleTerminalPanel,
+} from "./src/terminalPanelState";
 import { setLocale, t } from "nsh/i18n";
 import { restoreThemeAppearance, palette, withAlpha } from "./src/theme";
 import { mobile } from "./src/platform";
@@ -223,7 +233,6 @@ import gitBranchIcon from "./assets/icons/git-branch.svg";
 import listPlusIcon from "./assets/icons/list-plus.svg";
 import messageSquareIcon from "./assets/icons/message-square.svg";
 import paperclipIcon from "./assets/icons/paperclip.svg";
-import panelBottomIcon from "./assets/icons/panel-bottom.svg";
 import panelRightIcon from "./assets/icons/panel-right.svg";
 import pencilIcon from "./assets/icons/pencil.svg";
 import pinIcon from "./assets/icons/pin.svg";
@@ -253,6 +262,7 @@ import {
   GUTTER,
   DETAILS_WIDTH,
   activeEnvironmentId,
+  addDraftTerminalContext,
   connection,
   connectionError,
   startupFailure,
@@ -429,13 +439,30 @@ function App() {
   return <DesktopShell />;
 }
 
+const terminalThreadKey = computed(() => {
+  const shell = currentShell();
+  return shell === null ? null : JSON.stringify([shell.environmentId, shell.id]);
+});
 function DesktopShell() {
   const workspacePanel = signal<"changes" | "scripts" | null>(null);
   const messageSearchOpen = signal(false);
+  const terminalShortcuts = signal<TerminalShortcuts | null>(null);
+  const terminalOpen = () => workspacePanel() === null && terminalPanelOpen(terminalThreadKey());
+  const toggleTerminal = () => {
+    const key = terminalThreadKey();
+    if (key === null) return;
+    if (workspacePanel() === null || !terminalPanelOpen(key)) toggleTerminalPanel(key);
+    workspacePanel.set(null);
+  };
+  const openWorkspacePanel = (panel: "changes" | "scripts") => {
+    const key = terminalThreadKey();
+    if (key !== null && terminalPanelOpen(key)) toggleTerminalPanel(key);
+    workspacePanel.set(panel);
+  };
   const closeWorkspacePanel = () => workspacePanel.set(null);
   const openProjectScripts = () => {
     detailsOpen.set(false);
-    workspacePanel.set("scripts");
+    openWorkspacePanel("scripts");
   };
   const changesWidth = () => Math.max(248, Math.min(540, (windowSize().width - (sidebarOpen() ? sidebarWidth() : 0)) * 0.47));
   /* NSH 0.5's window model: the main window's ref, taken while the app renders, and
@@ -447,6 +474,7 @@ function DesktopShell() {
   });
 
   startEnvironments();
+  void restoreTerminalPanelWidth();
 
   /* The platform reports the user's languages once the window is up, which
    * replaces whatever language the surface asked for while starting: the window's
@@ -523,15 +551,30 @@ function DesktopShell() {
   });
 
   keymap.bind("mod+b", toggleSidebar);
-  keymap.bind("mod+n", () => newThreadFromSidebar(), { when: "always" });
+  keymap.bind("mod+j", toggleTerminal, { when: "always" });
+  keymap.bind("mod+alt+b", toggleTerminal, { when: "always" });
+  keymap.bind("mod+n", () => {
+    const actions = terminalShortcuts();
+    if (actions === null) newThreadFromSidebar();
+    else actions.newTab();
+  }, { when: "always" });
   keymap.bind("mod+shift+n", () => newThreadFromSidebar(true), { when: "always" });
   keymap.bind("mod+shift+f", () => messageSearchOpen.set(true), { when: "always" });
+  effect(() => {
+    const actions = terminalShortcuts();
+    if (actions === null) return;
+    return keymap.bind({
+      "mod+d": () => actions.split("horizontal"),
+      "mod+shift+d": () => actions.split("vertical"),
+      "mod+w": actions.closePane,
+    }, { when: "always", forFocus: true });
+  });
 
   /* A bound keystroke is taken from the input, so ArrowUp/ArrowDown are bound
    * only while a recall can actually happen: an empty draft, or one still
    * holding a recalled prompt. Otherwise the caret keeps moving normally. */
   effect(() => {
-    if (sidebarPanel() !== null || renaming() !== null) return;
+    if (terminalShortcuts() !== null || sidebarPanel() !== null || renaming() !== null) return;
     const id = activeThreadId();
     const entries = promptHistoryEntries(id === null ? [] : projectedMessages(id));
     if (entries.length === 0) return;
@@ -548,10 +591,12 @@ function DesktopShell() {
 
   /* ⌘/Ctrl+Return is T3 Code's `composer.sendAlternate`: the other dispatch.
    * `when: "always"` because the composer's input takes Return itself. */
-  keymap.bind("mod+enter", () => { if (sidebarPanel() === null && renaming() === null) dispatchPrompt(true); }, { when: "always" });
+  keymap.bind("mod+enter", () => {
+    if (terminalShortcuts() === null && sidebarPanel() === null && renaming() === null) dispatchPrompt(true);
+  }, { when: "always" });
   /* Esc: a rename in the header is what Esc leaves first; then a queued prompt
    * being edited; then Pi's RPC docs: clear the queue, abort, give the text back. */
-  keymap.bind("escape", () => {
+  function escapeComposer() {
     if (composerCommandsHidden() === false && slashRows() !== null) {
       // Leaving the list is what Esc means while it is open; the draft stays, so
       // the user can keep typing the line they were writing.
@@ -590,7 +635,11 @@ function DesktopShell() {
       return;
     }
     if (runInFlight()) stopRun();
-  }, { when: "always" });
+  }
+  effect(() => {
+    if (terminalShortcuts() !== null) return;
+    return keymap.bind("escape", escapeComposer, { when: "always" });
+  });
 
   /* T3 Code's `thread.steerQueuedMessage` and `thread.editQueuedMessage`. */
   /* Both shortcuts address the card's rows. A steering prompt is not one of them:
@@ -634,8 +683,13 @@ function DesktopShell() {
         >
           <Sidebar openMessageSearch={() => messageSearchOpen.set(true)} />
         </ResizablePanel>
-        <ResizablePanel class="flex-col" style={{ backgroundColor: palette.background }}>
-        <TopBar changesOpen={workspacePanel() === "changes"} toggleChanges={() => workspacePanel.set(workspacePanel() === "changes" ? null : "changes")} />
+        <ResizablePanel minSize={terminalOpen() ? 380 : 100} class="flex-col" style={{ backgroundColor: palette.background }}>
+        <TopBar
+          changesOpen={workspacePanel() === "changes"}
+          toggleChanges={() => workspacePanel() === "changes" ? closeWorkspacePanel() : openWorkspacePanel("changes")}
+          terminalOpen={terminalOpen()}
+          toggleTerminal={toggleTerminal}
+        />
         <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
         <View
           class="flex-1 min-h-0"
@@ -744,6 +798,32 @@ function DesktopShell() {
             <Text style={{ color: palette.errorForeground, fontSize: 13 }}>{connectionError()}</Text>
           </View>
         </If>
+        </ResizablePanel>
+        <ResizablePanel
+          testID="right-panel"
+          class="flex-col"
+          size={terminalPanelWidth()}
+          minSize={TERMINAL_PANEL_MIN_WIDTH}
+          maxSize={Math.max(TERMINAL_PANEL_MIN_WIDTH, windowSize().width - (sidebarOpen() ? sidebarWidth() : 0) - 380)}
+          fixed
+          visible={terminalOpen()}
+          onResize={(event) => keepTerminalPanelWidth(event.size)}
+        >
+          <Each of={terminalOpen() && terminalThreadKey() !== null ? [terminalThreadKey()!] : []} key={(key) => key}>
+            {(key) => {
+              const shell = currentShell()!;
+              return <TerminalPanel
+                threadId={shell.id}
+                environmentId={shell.environmentId}
+                threadKey={key()}
+                toolbarHeight={barHeight()}
+                close={toggleTerminal}
+                onKeyboardFocus={(actions) => terminalShortcuts.set(actions)}
+                onAddContext={(session, selected) =>
+                  addDraftTerminalContext(key(), session.id, t("terminal.label", { number: session.number }), selected)}
+              />;
+            }}
+          </Each>
         </ResizablePanel>
       </ResizablePanelGroup>
       <If when={messageSearchOpen()}>
@@ -1080,9 +1160,9 @@ function Sidebar(props: { openMessageSearch: () => void }) {
  * and nothing else. The project item starts a thread in that project, the title
  * opens the thread's menu, a double click renames it in place, and a right click
  * anywhere on the breadcrumb opens the menu at the pointer. T3 Code's panel controls
- * sit at the right edge: thread details, terminal drawer and workspace changes.
+ * sit at the right edge: thread details, terminals and workspace changes.
  * Every signal is read where it is used, never held in a local. */
-function TopBar(props: { changesOpen: boolean; toggleChanges: () => void }) {
+function TopBar(props: { changesOpen: boolean; toggleChanges: () => void; terminalOpen: boolean; toggleTerminal: () => void }) {
   const editing = () => renamingTitle();
   return (
     <View
@@ -1209,11 +1289,12 @@ function TopBar(props: { changesOpen: boolean; toggleChanges: () => void }) {
         />
         <HeaderToggle
           id="terminal-drawer"
-          src={panelBottomIcon}
+          src={terminalIcon}
           label={t("header.terminalDrawer")}
-          disabled
+          disabled={terminalThreadKey() === null}
           unavailable={t("header.terminalUnavailable")}
-          onPress={() => {}}
+          pressed={props.terminalOpen}
+          onPress={props.toggleTerminal}
         />
         <HeaderToggle
           id="right-panel"

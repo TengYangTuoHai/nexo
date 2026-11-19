@@ -118,10 +118,6 @@ test("the panel controls at the header's right end", async () => {
   expect(app.shows("id:header-toggle-terminal-drawer")).toBe(true);
   expect(app.shows("id:header-toggle-right-panel")).toBe(true);
 
-  await expect(app.press("id:header-toggle-terminal-drawer")).rejects.toMatchObject({
-    code: "ERR_NSH_TEST_DISABLED",
-  });
-
   await app.press("id:header-toggle-thread-details");
   await app.wait(600);
   expect(app.shows("id:thread-details-card")).toBe(true);
@@ -149,4 +145,10 @@ test("the panel controls at the header's right end", async () => {
     || app.texts().includes("This workspace is outside a Git repository."));
   await app.press("id:header-toggle-right-panel");
   await app.waitFor("id:workspace-changes-panel", { state: "gone" });
+
+  await app.press("id:header-toggle-terminal-drawer");
+  await app.waitFor("id:terminal-empty-new");
+  await app.press("id:header-toggle-right-panel");
+  await app.waitFor("id:terminal-empty-new", { state: "gone" });
+  await app.waitFor("id:workspace-changes-panel");
 });

@@ -250,6 +250,10 @@ fn reader_loop(
                             }
                         }
                     });
+                    if request.method.is_terminal() {
+                        let _ = send(&outbound, None, ServerFrame::Response { response });
+                        return;
+                    }
                     // A thread the request *created* names itself in the answer,
                     // not in the payload, and its runtime needs a fold thread the
                     // same moment a client could next ask it something.

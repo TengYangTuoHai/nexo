@@ -60,7 +60,26 @@ import type {
 
 /** The part of a connection a command needs. `DaemonClient` satisfies it; a test
  * can answer frames without a socket. */
-export type CommandTransport = Pick<DaemonClient, "request" | "subscribe" | "unsubscribe">;
+export type CommandTransport = Pick<DaemonClient, "request" | "subscribe" | "unsubscribe"> &
+  Partial<Pick<DaemonClient, "supports">>;
+
+export type TerminalAxis = "horizontal" | "vertical";
+export type TerminalSession = {
+  id: string;
+  tabId: string;
+  axis: TerminalAxis;
+  number: number;
+  cwd: string;
+  exitCode: number | null;
+};
+export type TerminalPage = {
+  cursor: number;
+  data: string;
+  size: { cols: number; rows: number } | null;
+  reset: boolean;
+  caughtUp: boolean;
+  exitCode: number | null;
+};
 
 /** A command that did not produce the answer it asked for.
  *
@@ -250,6 +269,38 @@ export type WorkspaceProbe = {
 
 export class DaemonCommands {
   constructor(private readonly transport: CommandTransport) {}
+
+  supportsTerminal(): boolean {
+    return this.transport.supports?.("terminal") === true;
+  }
+
+  listTerminals(threadId: string): Promise<TerminalSession[]> {
+    return this.call("terminal.list", { threadId }, (value) => {
+      const sessions = object(value, "terminal list").sessions;
+      if (!Array.isArray(sessions)) throw new Error("expected terminal sessions");
+      return sessions.map(readTerminal);
+    });
+  }
+
+  openTerminal(threadId: string, terminalId: string, tabId: string | null, axis: TerminalAxis): Promise<TerminalSession> {
+    return this.call("terminal.open", { threadId, terminalId, tabId, axis }, readTerminal);
+  }
+
+  readTerminal(threadId: string, terminalId: string, cursor: number | null): Promise<TerminalPage> {
+    return this.call("terminal.read", { threadId, terminalId, cursor }, readTerminalPage);
+  }
+
+  writeTerminal(threadId: string, terminalId: string, data: string): Promise<void> {
+    return this.call("terminal.write", { threadId, terminalId, data }, () => undefined);
+  }
+
+  resizeTerminal(threadId: string, terminalId: string, cols: number, rows: number): Promise<void> {
+    return this.call("terminal.resize", { threadId, terminalId, cols, rows }, () => undefined);
+  }
+
+  closeTerminal(threadId: string, terminalId: string): Promise<void> {
+    return this.call("terminal.close", { threadId, terminalId }, () => undefined);
+  }
 
   /** Subscribes one scope on this environment's daemon. Subscriptions are frames
    * rather than commands, but a window still needs them per environment: the
@@ -829,6 +880,43 @@ function object(value: unknown, what: string): Record<string, unknown> {
     throw new Error(`expected ${what}`);
   }
   return value as Record<string, unknown>;
+}
+
+function exitCode(value: unknown): number | null {
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error("expected a terminal exit code");
+  }
+  return value;
+}
+
+function readTerminal(value: unknown): TerminalSession {
+  const row = object(value, "terminal session");
+  const { id, tabId, axis, number, cwd } = row;
+  if (typeof id !== "string" || typeof tabId !== "string" ||
+      (axis !== "horizontal" && axis !== "vertical") ||
+      typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 ||
+      typeof cwd !== "string") throw new Error("invalid terminal session");
+  return { id, tabId, axis, number, cwd, exitCode: exitCode(row.exitCode) };
+}
+
+function readTerminalPage(value: unknown): TerminalPage {
+  const row = object(value, "terminal output");
+  const { cursor, data, reset, caughtUp } = row;
+  if (typeof cursor !== "number" || !Number.isSafeInteger(cursor) || cursor < 0 ||
+      typeof data !== "string" || typeof reset !== "boolean" || typeof caughtUp !== "boolean") {
+    throw new Error("invalid terminal output");
+  }
+  let size: TerminalPage["size"] = null;
+  if (row.size !== undefined) {
+    const { cols, rows } = object(row.size, "terminal size");
+    if (typeof cols !== "number" || !Number.isInteger(cols) || cols < 1 || cols > 512 ||
+        typeof rows !== "number" || !Number.isInteger(rows) || rows < 1 || rows > 512) {
+      throw new Error("invalid terminal size");
+    }
+    size = { cols, rows };
+  }
+  return { cursor, data, size, reset, caughtUp, exitCode: exitCode(row.exitCode) };
 }
 
 function text(object: Record<string, unknown>, key: string): string {

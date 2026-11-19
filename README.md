@@ -869,8 +869,42 @@ use T3 Code's 20pt gutter (`--workspace-gutter` at `sm`).
 
 The header's right end carries T3 Code's `PanelLayoutControls`: ghost toggles, 28pt
 square, 16pt lucide icon, 4pt apart, `--accent` (white at 4%) on hover and while
-pressed. The controls open thread details and the workspace changes panel. The
-terminal drawer control is disabled.
+pressed. The controls open thread details, conversation terminals, and
+workspace changes. Terminals and workspace changes use the right sidebar.
+
+### Right-panel terminals
+
+Open an existing conversation, then use the terminal button, `⌘J`, or `⌘⌥B`
+(`Ctrl+J` or `Ctrl+Alt+B` on Linux). **New terminal** starts an interactive shell in the
+conversation's worktree, or its project directory when it uses the main
+checkout. Each tab can hold up to four panes. Split side by side or top and
+bottom from the toolbar, and drag the divider to resize the panel or a pane.
+Closing a pane or tab asks for confirmation before stopping its processes.
+While the terminal has keyboard focus, `⌘N` opens a tab, `⌘D` splits side by
+side, `⌘⇧D` splits top and bottom, and `⌘W` closes the focused pane. Use Ctrl in
+place of Command on Linux. Select output and choose **Add to chat** from the
+selection menu to attach the excerpt to the current conversation's draft.
+
+Switching threads, hiding the panel, or reconnecting the window leaves the
+shells running on the environment's daemon. Reopen the panel to recover the
+retained output. Each PTY keeps up to 5,000 lines and 8 MiB. The daemon
+records output and PTY dimensions in its private state directory. After a
+daemon restart, tabs and panes reopen with the previous output and a stopped
+process status. Open a new terminal to run a shell again. Closing a terminal
+or deleting its conversation clears that history.
+The `terminal` capability is available on macOS and Linux daemons. A remote
+environment must be running a daemon with that capability.
+
+The environment daemon owns PTYs, their workspace, and the tab and pane
+roster. The native NSH terminal renders only the visible panes and pulls
+output in batches using per-terminal cursors. Terminal input and output
+travel outside the conversation log and command receipts.
+
+On macOS, run the native window check with
+`SHELL=/bin/dash scripts/test.sh terminal-panel-ui.test.tsx --target macos --display 2`.
+The test uses a plain shell so the screenshots contain only fixture output.
+
+### Thread details
 
 The card is T3 Code's `--thread-details-panel-width` (280pt), in the mode T3 Code's
 canvas picks when the chat lane is too narrow to sit beside one (`DETAILS_CARD_CLEARANCE`
@@ -1384,9 +1418,8 @@ the composer's place, and the answer goes back through `pi.answerDialog` — Esc
 `pinnedAt` and `projectedPinned()` returns it; the list does not render it). For
 workspaces: recreating a checkout that vanished from disk (T3 Code's
 `recreateMissingWorktree`), submodules, and a model-chosen branch
-name — nexo slugs the prompt instead. The terminal drawer control remains
-disabled. The thread details card shows data the daemon supplies: the rows it
-shows are complete for the data Nexo has, and the ones it leaves out are listed under
+name — nexo slugs the prompt instead. The thread details card renders daemon data.
+Its remaining rows are listed under
 *Thread details: rows waiting on data*. In the transcript, our own turn, the assistant's,
 the working row, the tool calls' work rows (opened to what a call printed), the thinking
 rows and the shimmer over a live row are aligned. What is left is blocked on data, not on

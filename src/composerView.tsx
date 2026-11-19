@@ -12,6 +12,7 @@ import { DaemonCommands, DaemonFailure } from "./daemonCommands";
 import type { HarnessCredential } from "./daemonCommands";
 import { DEFAULT_PROJECT_ID } from "./protocol";
 import type { AgentKind, Project, PromptImage } from "./protocol";
+import { promptWithTerminalContext } from "./terminalContext";
 
 import { startupProblem } from "./startupProblem";
 import type { StartupProblem } from "./startupProblem";
@@ -276,12 +277,15 @@ import {
   draftEnvMode,
   draftImageError,
   draftImages,
+  draftTerminalContexts,
+  draftTerminalContextText,
   draftSessionId,
   writingInComposer,
   hostSessions,
   openDraftSessions,
   expandedJob,
   historyIndex,
+  focusComposerRequest,
   isGitRepo,
   jobLogBusy,
   jobLogs,
@@ -299,6 +303,7 @@ import {
   projectDirectory,
   removeActiveWorktree,
   removeDraftImage,
+  removeDraftTerminalContext,
   runInFlight,
   setup,
   showsWorkMode,
@@ -372,9 +377,17 @@ export function DraftImage(props: { image: () => ComposerImage }) {
 
 
 export function Composer() {
+  let input: ViewRef | null = null;
+  let lastFocusRequest = focusComposerRequest();
+  effect(() => {
+    const request = focusComposerRequest();
+    if (request === lastFocusRequest) return;
+    lastFocusRequest = request;
+    input?.focus();
+  });
   const ready = () => connection() === "ready";
   const running = () => runInFlight();
-  const hasDraft = () => draft().trim() !== "";
+  const hasDraft = () => draft().trim() !== "" || draftTerminalContexts().length > 0;
   /* What the draft says about itself: a paste it refused, or a prompt over Pi's
    * limit. One line, because either one is the reason a send would be lost. */
   const notice = () => draftImageError() ?? tooLong();
@@ -384,7 +397,7 @@ export function Composer() {
   const submissionLabel = () => submissionPreparation() === "preparing" ? t("composer.preparing")
     : submissionPreparation() === "starting" ? t("composer.starting") : t("composer.submitting");
   const mode = () => resolveDispatchMode({ running: running(), alternateModifier: alternateModifier() });
-  const tooLong = () => promptLengthError(draft());
+  const tooLong = () => promptLengthError(promptWithTerminalContext(draft(), draftTerminalContextText()));
 
   return (
     <View class="w-full" style={{ width: "100%" }}>
@@ -587,6 +600,29 @@ export function Composer() {
         }}
       >
         <View class="w-full" style={{ width: "100%", paddingHorizontal: 16, paddingTop: 14, paddingBottom: 8 }}>
+          <If when={draftTerminalContexts().length > 0}>
+            <View testID="composer-terminal-contexts" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingBottom: 8 }}>
+              <Each of={draftTerminalContexts()} key={(context) => context.id}>
+                {(context) => (
+                  <View
+                    tooltip={context().text.slice(0, 600)}
+                    style={{ flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 6,
+                      paddingLeft: 8, paddingRight: 4, backgroundColor: palette.accent }}
+                  >
+                    <Text style={{ fontSize: 12, color: palette.foreground }}>{context().label}</Text>
+                    <View
+                      testID={`terminal-context-remove-${context().id}`}
+                      accessibilityLabel={t("terminal.removeContext")}
+                      onPress={() => removeDraftTerminalContext(context().id)}
+                      style={{ alignItems: "center", justifyContent: "center", width: 25, height: 26 }}
+                    >
+                      <Image src={xIcon} style={{ width: 11, height: 11, tintColor: palette.mutedForeground }} />
+                    </View>
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
           <If when={draftImages().length > 0}>
             <View
               testID="composer-images"
@@ -599,6 +635,7 @@ export function Composer() {
           </If>
           <Input
             testID="composer-input"
+            ref={(node) => { input = node; }}
             readonly={projectActionBusy() || permissionsMenu() === "composer"}
             value={draft()}
             onChange={(event) => {

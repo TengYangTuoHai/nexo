@@ -98,6 +98,7 @@ export class DaemonClient {
 
   constructor(private readonly options: DaemonClientOptions) {}
   get connectionState(): ConnectionState { return this.state; }
+  supports(capability: string): boolean { return this.capabilities.includes(capability); }
 
   async start(): Promise<Welcome> {
     if (this.state !== "idle" && this.state !== "down") throw new Error("the connection is already started");
@@ -153,6 +154,9 @@ export class DaemonClient {
     }
     if (method === "threads.submit" && !this.capabilities.includes("submissionProgress")) {
       return Promise.reject(new Error("This environment's daemon needs an update to submit messages."));
+    }
+    if (method.startsWith("terminal.") && !this.supports("terminal")) {
+      return Promise.reject(new Error("This environment's daemon needs an update to open terminals."));
     }
     if (this.requests.size >= 128) return Promise.reject(new Error("too many pending daemon requests"));
     const commandId = options.commandId ?? randomUUID();

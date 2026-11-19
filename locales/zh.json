@@ -169,7 +169,7 @@
   "header": {
     "threadDetails": "线程详情",
     "terminalDrawer": "终端面板",
-    "terminalUnavailable": "终端面板不可用",
+    "terminalUnavailable": "打开会话后即可使用终端",
     "unavailable": "%{label} 不可用",
     "newThreadIn": "在 %{project} 中新建线程",
     "loadOlder": "加载更早的消息",
@@ -180,6 +180,27 @@
     "created": "创建时间",
     "noBranch": "无分支",
     "noSession": "尚无会话"
+  },
+  "terminal": {
+    "label": "终端 %{number}",
+    "new": "新建终端",
+    "split": "左右分屏",
+    "stack": "上下分屏",
+    "closePane": "关闭终端",
+    "closeTab": "关闭终端标签",
+    "confirmTitle": "关闭所选终端？",
+    "confirmBody": "关闭终端会停止其中正在运行的进程，并清除滚动历史。",
+    "hide": "隐藏右侧面板",
+    "resizePane": "调整终端分屏大小",
+    "loading": "正在加载终端…",
+    "copyOutput": "复制全部输出",
+    "addToChat": "添加到对话",
+    "removeContext": "移除终端上下文",
+    "contextLimit": "最多可添加 %{limit} 段终端输出。",
+    "exited": "进程已退出，退出码 %{code}",
+    "reconnect": "重新连接终端",
+    "inputLimit": "终端输入队列已满",
+    "updateDaemon": "请更新此环境的 daemon 以打开终端。"
   },
   "usage": {
     "context": "上下文",

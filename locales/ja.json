@@ -169,7 +169,7 @@
   "header": {
     "threadDetails": "スレッドの詳細",
     "terminalDrawer": "ターミナルパネル",
-    "terminalUnavailable": "ターミナルパネルは利用できません",
+    "terminalUnavailable": "会話を開くとターミナルを使えます",
     "unavailable": "%{label} は利用できません",
     "newThreadIn": "%{project} で新しいスレッド",
     "loadOlder": "以前のメッセージを読み込む",
@@ -180,6 +180,27 @@
     "created": "作成日時",
     "noBranch": "ブランチなし",
     "noSession": "セッションはまだありません"
+  },
+  "terminal": {
+    "label": "ターミナル %{number}",
+    "new": "新しいターミナル",
+    "split": "左右に分割",
+    "stack": "上下に分割",
+    "closePane": "ターミナルを閉じる",
+    "closeTab": "ターミナルタブを閉じる",
+    "confirmTitle": "選択したターミナルを閉じますか？",
+    "confirmBody": "ターミナルを閉じると、実行中のプロセスが停止し、履歴が消去されます。",
+    "hide": "右パネルを隠す",
+    "resizePane": "ターミナルのサイズを変更",
+    "loading": "ターミナルを読み込み中…",
+    "copyOutput": "出力をすべてコピー",
+    "addToChat": "チャットに追加",
+    "removeContext": "ターミナルのコンテキストを削除",
+    "contextLimit": "ターミナルの抜粋は最大 %{limit} 件まで追加できます。",
+    "exited": "プロセスが終了しました（コード %{code}）",
+    "reconnect": "ターミナルに再接続",
+    "inputLimit": "ターミナルの入力キューがいっぱいです",
+    "updateDaemon": "ターミナルを開くには、この環境のデーモンを更新してください。"
   },
   "usage": {
     "context": "コンテキスト",

@@ -8,10 +8,13 @@
 
 use nsh_core::prelude::*;
 
+mod terminal_screen;
+
 #[native_module("nexo/native")]
 fn native(registry: &mut Registry) {
     registry.class::<Bootstrap>();
     registry.class::<RemoteEnvironments>();
+    registry.register::<terminal_screen::TerminalScreen>();
 }
 
 /// The local daemon's bootstrap: find it, start it if it is not running, and
