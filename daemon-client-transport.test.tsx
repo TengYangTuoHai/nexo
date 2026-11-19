@@ -113,6 +113,15 @@ async function flush(): Promise<void> {
 }
 
 describe("the connection layer over an injected transport", () => {
+  test("an older daemon stays connected when the terminal is unavailable", async () => {
+    const { client, socket } = await connected();
+    expect(client.supports("terminal")).toBe(false);
+    await expect(client.request("terminal.list", { threadId: "t1" })).rejects.toThrow("needs an update");
+    expect(socket.sent.filter((frame) => frame.kind === "request")).toEqual([]);
+    expect(client.connectionState).toBe("live");
+    await client.stop();
+  });
+
   test("an older daemon is not sent a directory browsing method it cannot decode", async () => {
     const { client, socket } = await connected();
     let message = "";

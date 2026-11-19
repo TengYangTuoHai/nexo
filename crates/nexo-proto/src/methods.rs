@@ -117,6 +117,12 @@ pub enum Method {
     /// way to want to work in one, and a client that could only create would have
     /// no way to say "use that one".
     WorkspaceAttachWorktree,
+    TerminalList,
+    TerminalOpen,
+    TerminalRead,
+    TerminalWrite,
+    TerminalResize,
+    TerminalClose,
     SubscribeShell,
     SubscribeThread,
     SubscribeCancel,
@@ -132,7 +138,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 57] = [
+pub const METHODS: [Method; 63] = [
     Method::CommandsGet,
     Method::ThreadsSubmit,
     Method::PiSend,
@@ -183,6 +189,12 @@ pub const METHODS: [Method; 57] = [
     Method::WorkspaceCreateWorktree,
     Method::WorkspaceRemoveWorktree,
     Method::WorkspaceAttachWorktree,
+    Method::TerminalList,
+    Method::TerminalOpen,
+    Method::TerminalRead,
+    Method::TerminalWrite,
+    Method::TerminalResize,
+    Method::TerminalClose,
     Method::SubscribeShell,
     Method::SubscribeThread,
     Method::SubscribeCancel,
@@ -246,6 +258,12 @@ impl Method {
             Method::WorkspaceCreateWorktree => "workspace.createWorktree",
             Method::WorkspaceRemoveWorktree => "workspace.removeWorktree",
             Method::WorkspaceAttachWorktree => "workspace.attachWorktree",
+            Method::TerminalList => "terminal.list",
+            Method::TerminalOpen => "terminal.open",
+            Method::TerminalRead => "terminal.read",
+            Method::TerminalWrite => "terminal.write",
+            Method::TerminalResize => "terminal.resize",
+            Method::TerminalClose => "terminal.close",
             Method::SubscribeShell => "subscribe.shell",
             Method::SubscribeThread => "subscribe.thread",
             Method::SubscribeCancel => "subscribe.cancel",
@@ -256,9 +274,11 @@ impl Method {
         }
     }
 
-    /// Whether the method changes state, and so needs a `commandId` and a receipt.
-    /// A read is replayed freely; a write is not.
+    /// Whether the method is a durable action that needs a command receipt.
     pub fn is_action(self) -> bool {
+        if self.is_terminal() {
+            return false;
+        }
         !matches!(
             self,
             Method::CommandsGet
@@ -284,6 +304,20 @@ impl Method {
                 | Method::SubscribeShell
                 | Method::SubscribeThread
                 | Method::SubscribeCancel
+        )
+    }
+
+    /// Terminal operations are scoped to live PTYs. Input is never persisted as
+    /// a command receipt, and a disconnected client must never replay it.
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::TerminalList
+                | Self::TerminalOpen
+                | Self::TerminalRead
+                | Self::TerminalWrite
+                | Self::TerminalResize
+                | Self::TerminalClose
         )
     }
 }
@@ -382,6 +416,7 @@ mod tests {
                         | "threads"
                         | "projects"
                         | "workspace"
+                        | "terminal"
                         | "subscribe"
                         | "environment"
                 ),

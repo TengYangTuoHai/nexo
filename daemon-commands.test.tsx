@@ -104,6 +104,20 @@ test("repository identity reads the registered project's canonical key", async (
   expect((await failureOf(() => new DaemonCommands(invalid).projectRepository("p-1"))).code).toBe("BAD_ANSWER");
 });
 
+test("terminal reads preserve resize frames and accept older pages with no dimensions", async () => {
+  const transport = new FakeTransport();
+  const commands = new DaemonCommands(transport);
+  const page = { cursor: 41, data: "", reset: false, caughtUp: false, exitCode: null };
+  const size = { cols: 50, rows: 23 };
+  transport.replies({ ...page, size });
+  expect(await commands.readTerminal("t-1", "term-1", 40)).toEqual({ ...page, size });
+  expect(transport.only().payload).toEqual({ threadId: "t-1", terminalId: "term-1", cursor: 40 });
+  transport.replies(page);
+  expect((await commands.readTerminal("t-1", "term-1", null)).size).toBeNull();
+  transport.replies({ ...page, size: { cols: 0, rows: 23 } });
+  expect((await failureOf(() => commands.readTerminal("t-1", "term-1", 40))).code).toBe("BAD_ANSWER");
+});
+
 test("a command that may start an agent gets the daemon's own bound", async () => {
   /* A thread with no live process is started before it can answer, and a harness
    * host composes its plugin tree before it listens: 90 s in the daemon against the

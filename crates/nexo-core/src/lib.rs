@@ -84,6 +84,8 @@ pub mod testkit;
 pub mod process;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod projection;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod terminal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod wsclient;
 #[cfg(not(target_arch = "wasm32"))]

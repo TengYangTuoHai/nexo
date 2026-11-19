@@ -14,6 +14,8 @@ import { localDaemon } from "./platform";
 import { DaemonCommands, DaemonFailure, submissionFailureDetails } from "./daemonCommands";
 import type { HarnessCredential, SubmitInput } from "./daemonCommands";
 import { SubmissionDraft } from "./composerSubmission";
+import { formatTerminalContexts, promptWithTerminalContext, TERMINAL_CONTEXT_LIMIT } from "./terminalContext";
+import type { TerminalContext } from "./terminalContext";
 import { ThreadSubscription } from "./threadSubscription";
 import { DEFAULT_PROJECT_ID } from "./protocol";
 import type { AgentKind, Project, PromptImage, SubmissionAccepted } from "./protocol";
@@ -333,6 +335,49 @@ export const startupFailure = signal<StartupProblem | null>(null);
 /** Ticks so the working-exit grace and the row timestamps stay current. */
 export const now = signal(Date.now());
 export const draft = signal("");
+const terminalDrafts = signal(new Map<string, readonly TerminalContext[]>());
+const emptyTerminalDraft: readonly TerminalContext[] = [];
+const terminalDraftKey = (environment: EnvironmentId, id: string) => JSON.stringify([environment, id]);
+const activeTerminalDraftKey = computed(() => {
+  const shell = currentShell();
+  return shell === null ? null : terminalDraftKey(shell.environmentId, shell.id);
+});
+export const draftTerminalContexts = computed(() => {
+  const key = activeTerminalDraftKey();
+  return key === null ? emptyTerminalDraft : terminalDrafts().get(key) ?? emptyTerminalDraft;
+});
+export const draftTerminalContextText = computed(() => formatTerminalContexts(draftTerminalContexts()));
+export const focusComposerRequest = signal(0);
+let nextTerminalContext = 0;
+
+function setTerminalDraft(key: string, contexts: readonly TerminalContext[]): void {
+  const drafts = new Map(terminalDrafts());
+  if (contexts.length > 0) drafts.set(key, contexts);
+  else drafts.delete(key);
+  terminalDrafts.set(drafts);
+}
+
+export function addDraftTerminalContext(key: string, terminalId: string, label: string, text: string): void {
+  if (key !== activeTerminalDraftKey() || !text) return;
+  const contexts = draftTerminalContexts();
+  if (!contexts.some((context) => context.terminalId === terminalId && context.text === text)) {
+    if (contexts.length >= TERMINAL_CONTEXT_LIMIT) {
+      connectionError.set(t("terminal.contextLimit", { limit: TERMINAL_CONTEXT_LIMIT }));
+      return;
+    }
+    ++composerRevision;
+    setTerminalDraft(key, [...contexts, { id: String(++nextTerminalContext), terminalId, label, text }]);
+  }
+  focusComposerRequest.set(focusComposerRequest() + 1);
+}
+
+export function removeDraftTerminalContext(id: string): void {
+  const key = activeTerminalDraftKey();
+  if (key === null) return;
+  ++composerRevision;
+  setTerminalDraft(key, draftTerminalContexts().filter((context) => context.id !== id));
+}
+
 /** Images pasted or picked into the draft. They travel with its text: a send takes
  * both, and an image that cannot go says why in `draftImageError` instead of
  * disappearing. */
@@ -353,6 +398,7 @@ type ComposerAttempt = {
   accepted: SubmissionIdentity | null;
   token: object;
   project: Promise<string | null>;
+  contexts: readonly TerminalContext[];
 };
 const submissionTransport = signal<{ token: object; view: number; accepted: SubmissionIdentity | null } | null>(null);
 
@@ -1744,8 +1790,10 @@ export function confirmDeleteThread(id: string): void {
     ? nextThreadAfterClose(sidebarThreads(allShells(), projects(), expandedProjectScope(), search(), now(), sidebarEnvironmentLabels(), projectGroupLabels()), id)
     : null;
   const project = projectedShell(id)?.project ?? DEFAULT_PROJECT_ID;
+  const environment = projectedShell(id)?.environmentId;
   runThreadCommand(id, "threads.delete", async (daemon) => {
     await daemon.deleteThread(id);
+    if (environment !== undefined) setTerminalDraft(terminalDraftKey(environment, id), []);
     if (!wasCurrent || commandsForThread(id) !== daemon || activeThreadId() !== id) return;
     if (next !== null) openThread(next);
     else startNewThread(project);
@@ -1954,7 +2002,8 @@ export function dropDraftImages(dropped: readonly ComposerImage[]) {
  * idle, steering into the running one, or a queue for after it (⌘/Ctrl held). */
 export function dispatchPrompt(alternateModifier = false, text = draft()) {
   const prompt = text.trim();
-  if (!prompt || connection() !== "ready" || projectActionBusy() || submissionLocked()) return;
+  const contexts = draftTerminalContexts();
+  if ((!prompt && contexts.length === 0) || connection() !== "ready" || projectActionBusy() || submissionLocked()) return;
 
   /* Return while a command word is still being typed completes the top row instead
    * of sending: `/permission` alone is not a line anyone means to run bare. The
@@ -1969,24 +2018,24 @@ export function dispatchPrompt(alternateModifier = false, text = draft()) {
     }
   }
 
-  const tooLong = promptLengthError(text);
+  const tooLong = promptLengthError(promptWithTerminalContext(text, draftTerminalContextText()));
   if (tooLong !== null) {
     connectionError.set(tooLong);
     return;
   }
 
-  void dispatchPromptWithImages(prompt, alternateModifier);
+  void dispatchPromptWithImages(prompt, alternateModifier, contexts);
 }
 
 /** Reads the draft's images and sends them with its text.
  *
  * The read is the only part that waits: the bytes go out base64, beside the text,
  * in the one command that carries both, so a prompt is never sent in halves. */
-export async function dispatchPromptWithImages(prompt: string, alternateModifier: boolean) {
+async function dispatchPromptWithImages(prompt: string, alternateModifier: boolean, contexts: readonly TerminalContext[]) {
   if (submissionLocked()) return;
   // Resolve the route and options before reading files or awaiting registration.
   const mode = resolveDispatchMode({ running: runInFlight(), alternateModifier });
-  const attempt = beginComposerSubmission(prompt, draftImages());
+  const attempt = beginComposerSubmission(prompt, draftImages(), undefined, contexts);
   if (attempt === null) return;
   try {
     const attached = await promptImages(attempt.input.snapshot.images);
@@ -1996,8 +2045,8 @@ export async function dispatchPromptWithImages(prompt: string, alternateModifier
       const id = attempt.originThread;
       const method = mode === "steer" ? "pi.steer" : "pi.followUp";
       try {
-        if (mode === "steer") await attempt.daemon.steer(id, prompt, attached);
-        else await attempt.daemon.followUp(id, prompt, attached);
+        if (mode === "steer") await attempt.daemon.steer(id, attempt.payload.text, attached);
+        else await attempt.daemon.followUp(id, attempt.payload.text, attached);
         clearAcceptedInput(attempt);
       } catch (error: unknown) { reportFailure(method, error); }
     }
@@ -2013,7 +2062,8 @@ function composerInput() {
 }
 
 /** Only a request attempt is local. Messages, runs and their phase belong to the daemon. */
-function beginComposerSubmission(prompt: string, images: readonly ComposerImage[], existingId?: string): ComposerAttempt | null {
+function beginComposerSubmission(prompt: string, images: readonly ComposerImage[], existingId?: string,
+  contexts: readonly TerminalContext[] = emptyTerminalDraft): ComposerAttempt | null {
   if (submissionLocked()) return null;
   const id = existingId ?? activeThreadId();
   const shell = id === null ? null : projectedShell(id);
@@ -2038,14 +2088,15 @@ function beginComposerSubmission(prompt: string, images: readonly ComposerImage[
     ...(wantsWorktree ? {} : { workspace: projectDirectory() }),
     ...(sessionId === null ? {} : { sessionId }),
     ...(preset === null ? {} : { agentPreset: preset }),
-  } : { threadId: id, text: prompt };
+  } : { threadId: id, text: promptWithTerminalContext(prompt, formatTerminalContexts(contexts)) };
   if (initialSession) payload.initialSession = initialSession;
   if (wantsWorktree) payload.worktree = {
     workspace: repoRoot(), branch: branchNameFromPrompt(prompt, knownBranches()),
     baseRef: repoBranch() ?? "HEAD", startFromOrigin: startFromOrigin(),
   };
   const attempt: ComposerAttempt = { input, environment, originThread: id, daemon, payload,
-    accepted: null, token: {}, project: id === null ? currentProject(daemon, environment) : Promise.resolve(null) };
+    accepted: null, token: {}, contexts,
+    project: id === null ? currentProject(daemon, environment) : Promise.resolve(null) };
   // A file read can fail before the registration promise is awaited.
   void attempt.project.catch(() => undefined);
   submissionTransport.set({ token: attempt.token, view: composerView, accepted: null });
@@ -2058,6 +2109,11 @@ function beginComposerSubmission(prompt: string, images: readonly ComposerImage[
 
 function clearAcceptedInput(attempt: ComposerAttempt): boolean {
   const plan = attempt.input.accept(composerInput());
+  if (attempt.originThread !== null && attempt.contexts.length > 0) {
+    const key = terminalDraftKey(attempt.environment, attempt.originThread);
+    const sent = new Set(attempt.contexts.map(({ id }) => id));
+    setTerminalDraft(key, (terminalDrafts().get(key) ?? []).filter((context) => !sent.has(context.id)));
+  }
   if (plan === null) return false;
   if (plan.clearText) draft.set("");
   const removed = new Set(plan.removeImages.map((image) => image.id));
@@ -2119,6 +2175,9 @@ async function submitComposerAttempt(attempt: ComposerAttempt, images: readonly 
     if (details?.promptDispatched === false && !details.outcomeUnknown && attempt.input.canRestore(composerInput())) {
       draft.set(attempt.input.snapshot.text);
       draftImages.set([...attempt.input.snapshot.images]);
+      if (attempt.originThread !== null && attempt.contexts.length > 0) {
+        setTerminalDraft(terminalDraftKey(attempt.environment, attempt.originThread), attempt.contexts);
+      }
     }
     if (attempt.input.owns(composerView)) reportFailure("threads.submit", error);
   }

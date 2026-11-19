@@ -116,6 +116,27 @@
     "noBranch": "no branch",
     "noSession": "no session yet"
   },
+  "terminal": {
+    "label": "Terminal %{number}",
+    "new": "New terminal",
+    "split": "Split side by side",
+    "stack": "Split top and bottom",
+    "closePane": "Close terminal",
+    "closeTab": "Close terminal tab",
+    "confirmTitle": "Close the selected terminals?",
+    "confirmBody": "Closing a terminal stops its running process and clears its scrollback.",
+    "hide": "Hide right panel",
+    "resizePane": "Resize terminal pane",
+    "loading": "Loading terminals…",
+    "copyOutput": "Copy all output",
+    "addToChat": "Add to chat",
+    "removeContext": "Remove terminal context",
+    "contextLimit": "You can attach up to %{limit} terminal excerpts.",
+    "exited": "Process exited with code %{code}",
+    "reconnect": "Reconnect terminal",
+    "inputLimit": "Terminal input queue is full",
+    "updateDaemon": "Update this environment’s daemon to open terminals."
+  },
   "usage": {
     "context": "Context",
     "tokens": "Tokens",

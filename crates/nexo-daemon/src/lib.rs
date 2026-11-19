@@ -42,4 +42,6 @@ pub const CAPABILITIES: &[&str] = &[
     "pagedTranscript",
     "projectBrowse",
     "projectRepository",
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    "terminal",
 ];

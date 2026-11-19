@@ -762,6 +762,153 @@ fn a_restarted_daemon_answers_readiness_and_keeps_the_store() {
     let _ = std::fs::remove_dir_all(&state_dir);
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn terminal_panes_and_output_survive_daemon_restart_and_are_deleted_with_the_thread() {
+    let harness = Harness::new("terminal-restart");
+    let worktree = harness.workspace.clone();
+    let mut client = harness.client();
+    let project = request(
+        &mut client,
+        "terminal-project",
+        Method::ProjectsRegister,
+        json!({"path": worktree}),
+    );
+    assert!(project.ok, "{project:?}");
+    let project = project.data.unwrap();
+    let thread = request(
+        &mut client,
+        "create-terminal-thread",
+        Method::ThreadsCreate,
+        json!({"title": "Terminal replay", "projectId": project["id"]}),
+    );
+    assert!(thread.ok, "{thread:?}");
+    let thread = thread.data.unwrap()["threadId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let first = "a22647b9-dff8-434d-8a15-9c4ce7bd5d1f";
+    let second = "a22647b9-dff8-434d-8a15-9c4ce7bd5d2f";
+    for (id, tab) in [(first, None), (second, Some(first))] {
+        assert!(
+            request(
+                &mut client,
+                id,
+                Method::TerminalOpen,
+                json!({
+                    "threadId": thread, "terminalId": id, "tabId": tab, "axis": "vertical",
+                })
+            )
+            .ok
+        );
+    }
+    let write = request(
+        &mut client,
+        "write-terminal",
+        Method::TerminalWrite,
+        json!({
+            "threadId": thread, "terminalId": first, "data": "printf 'retained=%s\\n' 42; exit 7\r",
+        }),
+    );
+    assert!(write.ok, "{write:?}");
+    let mut cursor = Value::Null;
+    let mut history = String::new();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let read = request(
+            &mut client,
+            "live-terminal",
+            Method::TerminalRead,
+            json!({
+                "threadId": thread, "terminalId": first, "cursor": cursor,
+            }),
+        );
+        assert!(read.ok, "{read:?}");
+        let page = read.data.unwrap();
+        history.push_str(page["data"].as_str().unwrap());
+        cursor = page["cursor"].clone();
+        if page["exitCode"] == 7 {
+            break;
+        }
+        assert!(
+            page["exitCode"].is_null() && Instant::now() < deadline,
+            "{page:?}"
+        );
+    }
+    assert!(history.contains("retained=42"), "{history:?}");
+    drop(client);
+    let Harness {
+        scratch,
+        daemon,
+        workspace,
+    } = harness;
+    daemon.shutdown();
+    let mut config = Config::new(scratch.path());
+    config.probe_login_shell = false;
+    let daemon = serve::start(config).expect("restart");
+    let restarted = Harness {
+        scratch,
+        daemon,
+        workspace,
+    };
+    let mut client = restarted.client();
+    let list = request(
+        &mut client,
+        "list-after-restart",
+        Method::TerminalList,
+        json!({"threadId": thread}),
+    );
+    let list = list.data.unwrap();
+    let panes = list["sessions"].as_array().unwrap();
+    assert_eq!(panes.len(), 2);
+    assert_eq!(panes[0]["id"], first);
+    assert_eq!(panes[1]["id"], second);
+    assert!(
+        panes
+            .iter()
+            .all(|pane| pane["tabId"] == first && pane["axis"] == "vertical")
+    );
+    let replay = request(
+        &mut client,
+        "replay-after-restart",
+        Method::TerminalRead,
+        json!({
+            "threadId": thread, "terminalId": first, "cursor": null,
+        }),
+    )
+    .data
+    .unwrap();
+    assert_eq!(replay["data"], history);
+    assert_eq!(replay["cursor"], cursor);
+    assert_eq!(replay["exitCode"], 7);
+    let write = request(
+        &mut client,
+        "write-after-restart",
+        Method::TerminalWrite,
+        json!({
+            "threadId": thread, "terminalId": second, "data": "exit\r",
+        }),
+    );
+    assert!(!write.ok);
+    let deletion = request(
+        &mut client,
+        "delete-terminal-thread",
+        Method::ThreadsDelete,
+        json!({"threadId": thread}),
+    );
+    assert!(deletion.ok, "{deletion:?}");
+    let directory = restarted.state_dir().join("terminals");
+    for id in [first, second] {
+        assert!(!directory.join(format!("{id}.log")).exists());
+    }
+    assert_eq!(
+        std::fs::read_to_string(directory.join("sessions.json")).unwrap(),
+        "[]"
+    );
+    drop(client);
+    restarted.shutdown();
+}
+
 /* ------------------------------------------------------------ Pi program ---- */
 
 #[test]
