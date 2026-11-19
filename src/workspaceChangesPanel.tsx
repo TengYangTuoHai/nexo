@@ -18,7 +18,7 @@ const MONO = "monospace";
 
 type Row = { key: string; file: WorkspaceChange; section: boolean };
 
-export function WorkspaceChangesPanel(props: { threadId: string | null; close?: () => void }) {
+export function WorkspaceChangesPanel(props: { threadId: string | null; close?: () => void; headerHeight?: number }) {
   const state = createWorkspaceChanges(() => props.threadId);
   const delivery = signal(false);
   const rows = computed(() => {
@@ -47,7 +47,7 @@ export function WorkspaceChangesPanel(props: { threadId: string | null; close?: 
 
   return (
     <View testID="workspace-changes-panel" style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: palette.card }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 48, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: palette.border }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: props.headerHeight ?? 48, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: palette.border }}>
         <If when={state.selected() !== null}>
           <IconButton src={arrowLeft} label={t("changes.backToFiles")} testID="workspace-changes-back" onPress={state.closeFile} />
         </If>

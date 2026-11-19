@@ -870,7 +870,9 @@ use T3 Code's 20pt gutter (`--workspace-gutter` at `sm`).
 The header's right end carries T3 Code's `PanelLayoutControls`: ghost toggles, 28pt
 square, 16pt lucide icon, 4pt apart, `--accent` (white at 4%) on hover and while
 pressed. The controls open thread details, conversation terminals, and
-workspace changes. Terminals and workspace changes use the right sidebar.
+workspace changes. Terminals and workspace changes use the full-height right
+sidebar. The chat header narrows with the chat column, keeping its three
+controls beside the sidebar.
 
 ### Right-panel terminals
 

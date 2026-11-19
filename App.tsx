@@ -683,14 +683,14 @@ function DesktopShell() {
         >
           <Sidebar openMessageSearch={() => messageSearchOpen.set(true)} />
         </ResizablePanel>
-        <ResizablePanel minSize={terminalOpen() ? 380 : 100} class="flex-col" style={{ backgroundColor: palette.background }}>
+        <ResizablePanel minSize={terminalOpen() ? 380 : 100} style={{ flexDirection: "row", backgroundColor: palette.background }}>
+        <View testID="chat-column" style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
         <TopBar
           changesOpen={workspacePanel() === "changes"}
           toggleChanges={() => workspacePanel() === "changes" ? closeWorkspacePanel() : openWorkspacePanel("changes")}
           terminalOpen={terminalOpen()}
           toggleTerminal={toggleTerminal}
         />
-        <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
         <View
           class="flex-1 min-h-0"
           style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}
@@ -772,17 +772,6 @@ function DesktopShell() {
             </View>
           </If>
         </View>
-        <If when={workspacePanel() !== null && currentShell() !== null}>
-          <View style={{ width: changesWidth(), flexShrink: 0, borderLeftWidth: 1, borderLeftColor: palette.border }}>
-            <If when={workspacePanel() === "changes"}>
-              <WorkspaceChangesPanel threadId={activeThreadId()} close={closeWorkspacePanel} />
-            </If>
-            <If when={workspacePanel() === "scripts"}>
-              <ProjectScriptsPanel threadId={activeThreadId()} close={closeWorkspacePanel} />
-            </If>
-          </View>
-        </If>
-        </View>
         <If when={startupFailure() !== null}>
           <View testID="startup-failure" style={{ marginHorizontal: 24, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: withAlpha(palette.error, 0.5), backgroundColor: palette.errorSurface, padding: 16, gap: 8 }}>
             <Text style={{ color: palette.errorForeground, fontSize: 14, fontWeight: "500" }}>{startupFailure()?.title ?? ""}</Text>
@@ -796,6 +785,17 @@ function DesktopShell() {
         <If when={startupFailure() === null && connectionError().length > 0}>
           <View class="mx-6 mb-3 rounded-xl border border-error bg-error-surface px-4 py-3" style={{ marginLeft: 24, marginRight: 24, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: withAlpha(palette.error, 0.5), backgroundColor: palette.errorSurface, paddingHorizontal: 16, paddingVertical: 12 }}>
             <Text style={{ color: palette.errorForeground, fontSize: 13 }}>{connectionError()}</Text>
+          </View>
+        </If>
+        </View>
+        <If when={workspacePanel() !== null && currentShell() !== null}>
+          <View style={{ width: changesWidth(), flexShrink: 0, borderLeftWidth: 1, borderLeftColor: palette.border }}>
+            <If when={workspacePanel() === "changes"}>
+              <WorkspaceChangesPanel threadId={activeThreadId()} close={closeWorkspacePanel} headerHeight={barHeight()} />
+            </If>
+            <If when={workspacePanel() === "scripts"}>
+              <ProjectScriptsPanel threadId={activeThreadId()} close={closeWorkspacePanel} headerHeight={barHeight()} />
+            </If>
           </View>
         </If>
         </ResizablePanel>

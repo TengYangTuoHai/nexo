@@ -143,8 +143,14 @@ test("the panel controls at the header's right end", async () => {
   await app.waitUntil(() => app.shows("id:workspace-changes-files")
     || app.texts().includes("No workspace changes.")
     || app.texts().includes("This workspace is outside a Git repository."));
+  expect(app.shows("id:chat-column >> id:header-toggle-thread-details")).toBe(true);
+  expect(app.shows("id:chat-column >> id:header-toggle-terminal-drawer")).toBe(true);
+  expect(app.shows("id:chat-column >> id:header-toggle-right-panel")).toBe(true);
+  expect(app.shows("id:chat-column >> id:workspace-changes-panel")).toBe(false);
+  await app.screenshot("shots/workspace-right-sidebar-open.png");
   await app.press("id:header-toggle-right-panel");
   await app.waitFor("id:workspace-changes-panel", { state: "gone" });
+  await app.screenshot("shots/workspace-right-sidebar-closed.png");
 
   await app.press("id:header-toggle-terminal-drawer");
   await app.waitFor("id:terminal-empty-new");
