@@ -26,6 +26,9 @@ impl DbWorker {
     pub fn open(path: &Path) -> Result<DbWorker, StoreError> {
         let connection = Connection::open(path)
             .map_err(|error| StoreError::Io(path.display().to_string(), io_error(&error)))?;
+        if connection.pragma_query_value(None, "page_count", |row| row.get::<_, i64>(0))? == 0 {
+            connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        }
         // WAL so a reader never blocks the writer; NORMAL is durable across a
         // process crash and leaves the fsync to the OS, which is the trade a
         // local daemon makes. busy_timeout covers a second process opening the

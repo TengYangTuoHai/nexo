@@ -8,11 +8,12 @@
 use crate::error::StoreError;
 use crate::rows;
 use crate::rows::StoredReceipt;
+use crate::{read, sources};
 use nexo_proto::entities::{IdCounters, Runtime, ThreadShell, ThreadStatus};
 use nexo_proto::events::{EntityKey, EventBody, ThreadEvent};
 use nexo_proto::receipt::{CommandReceipt, ReceiptState, Replay};
 use nexo_proto::seq::Seq;
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Transaction, params};
 use serde_json::Value;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -41,6 +42,7 @@ pub struct Append {
     /// The user action that caused it, when one did.
     pub command_id: Option<String>,
     pub source: Option<Source>,
+    earlier_sources: Vec<u64>,
     pub bodies: Vec<EventBody>,
     /// The projector's id counters for this thread, carried along so a restarted
     /// daemon mints ids that do not collide with rows already in the store. The
@@ -55,6 +57,7 @@ impl Append {
             at_ms,
             command_id: None,
             source: None,
+            earlier_sources: Vec::new(),
             bodies,
             counters: None,
         }
@@ -74,6 +77,17 @@ impl Append {
             epoch: epoch.into(),
             epoch_seq,
         });
+        self.earlier_sources.clear();
+        self
+    }
+
+    /// Claims the ordered records represented by one draft. Its event carries
+    /// the sequence of the last record included in the draft.
+    pub fn from_stream(mut self, epoch: String, mut sequences: Vec<u64>) -> Self {
+        if let Some(last) = sequences.pop() {
+            self = self.from_pi(epoch, last);
+            self.earlier_sources = sequences;
+        }
         self
     }
 
@@ -477,19 +491,7 @@ fn notify(slot: &std::sync::Mutex<Option<crate::CommitListener>>, events: &[Thre
 
 fn append_batch(transaction: &Transaction, append: &Append) -> Result<Appended, StoreError> {
     if let Some(source) = &append.source {
-        let seen: Option<i64> = transaction
-            .query_row(
-                "SELECT 1 FROM source_records WHERE epoch = ?1 AND epoch_seq = ?2",
-                params![
-                    source.epoch,
-                    i64::try_from(source.epoch_seq).unwrap_or(i64::MAX)
-                ],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if seen.is_some() {
-            // The same Pi record, seen twice. Counting it again would double a
-            // transcript row and move the cursor for no reason.
+        if !sources::claim(transaction, &source.epoch, &append.earlier_sources, source.epoch_seq)? {
             return Ok(Appended {
                 events: Vec::new(),
                 duplicate: true,
@@ -507,10 +509,16 @@ fn append_batch(transaction: &Transaction, append: &Append) -> Result<Appended, 
         )?;
     }
 
-    let mut seq = next_seq(transaction)?;
-    let first_seq = seq;
     let mut events = Vec::with_capacity(append.bodies.len());
+    let mut seq = if append.bodies.is_empty() {
+        Seq::ZERO
+    } else {
+        read::newest_seq(transaction)?
+    };
     for body in &append.bodies {
+        seq = seq
+            .next()
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         let mut body = body.clone();
         // The store, not the projector, is what gives an entity its position.
         body.set_through_seq(seq);
@@ -555,27 +563,6 @@ fn append_batch(transaction: &Transaction, append: &Append) -> Result<Appended, 
         }
         project(transaction, &event.body)?;
         events.push(event);
-        seq = seq
-            .next()
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-    }
-
-    if let Some(source) = &append.source {
-        // One row per Pi record, however many events it produced. This is the
-        // deduplication key, so it is written in the same transaction as the
-        // events it stands for.
-        transaction.execute(
-            "INSERT INTO source_records(epoch, epoch_seq, seq) VALUES(?1,?2,?3)",
-            params![
-                source.epoch,
-                i64::try_from(source.epoch_seq).unwrap_or(i64::MAX),
-                if events.is_empty() {
-                    None
-                } else {
-                    Some(first_seq.get() as i64)
-                },
-            ],
-        )?;
     }
 
     if let Some(counters) = append.counters {
@@ -624,16 +611,6 @@ fn project(transaction: &Transaction, body: &EventBody) -> Result<(), StoreError
         EventBody::Interrupted { .. } | EventBody::BridgeError { .. } => Ok(()),
         EventBody::WorktreeSetup { setup } => rows::write_setup(transaction, setup),
     }
-}
-
-fn next_seq(transaction: &Transaction) -> Result<Seq, StoreError> {
-    let newest: i64 =
-        transaction.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
-            row.get(0)
-        })?;
-    let next = u64::try_from(newest)
-        .map_err(|_| StoreError::Corrupt("a sequence was negative".to_owned()))?;
-    Seq::new(next + 1).map_err(|error| StoreError::Corrupt(error.to_string()))
 }
 
 fn kind_of(body: &EventBody) -> &'static str {

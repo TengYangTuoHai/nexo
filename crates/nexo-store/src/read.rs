@@ -20,18 +20,27 @@ use nexo_proto::seq::Seq;
 use nexo_proto::subscribe::{Scope, Snapshot};
 use rusqlite::{Connection, OptionalExtension, params};
 
-/// The highest sequence in the log. A store that has never written is at zero,
-/// which is an answer rather than an absence.
+/// The highest committed sequence, even when every event has been pruned.
 pub fn newest_seq(connection: &Connection) -> Result<Seq, StoreError> {
-    let newest: i64 =
-        connection.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
-            row.get(0)
-        })?;
-    to_seq(newest)
+    read_log_position(
+        connection,
+        "SELECT MAX(newest_seq, COALESCE((SELECT MAX(seq) FROM events), 0))
+         FROM event_log_position WHERE singleton = 1",
+    )
 }
 
-/// The oldest sequence still held for a scope — what a client that asked for
-/// something older than this is told.
+pub fn pruned_through(connection: &Connection) -> Result<Seq, StoreError> {
+    read_log_position(
+        connection,
+        "SELECT pruned_through FROM event_log_position WHERE singleton = 1",
+    )
+}
+
+fn read_log_position(connection: &Connection, sql: &str) -> Result<Seq, StoreError> {
+    to_seq(connection.prepare_cached(sql)?.query_row([], |row| row.get(0))?)
+}
+
+/// The oldest surviving row in a scope. Replay uses the prune position instead.
 pub fn oldest_seq(connection: &Connection, thread_id: Option<&str>) -> Result<Seq, StoreError> {
     let oldest: i64 = match thread_id {
         Some(thread_id) => connection.query_row(
@@ -252,6 +261,9 @@ pub fn events_after(
     limit: usize,
     max_bytes: usize,
 ) -> Result<(Vec<ThreadEvent>, bool), StoreError> {
+    if after < pruned_through(connection)? {
+        return Ok((Vec::new(), true));
+    }
     let sql = match scope {
         Scope::Thread { .. } => {
             "SELECT payload_json FROM events WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq"
@@ -310,6 +322,15 @@ pub fn delta(
     max_entities: usize,
     max_bytes: usize,
 ) -> Result<Delta, StoreError> {
+    if from < pruned_through(connection)? {
+        return Ok(Delta {
+            from_seq: from,
+            through_seq: through,
+            upserts: Vec::new(),
+            removes: Vec::new(),
+            truncated: true,
+        });
+    }
     let mut upserts = Vec::new();
     let mut removes = Vec::new();
     let mut used_bytes = 0usize;

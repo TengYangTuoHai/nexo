@@ -4,11 +4,42 @@
 
 use crate::{Service, ServiceError};
 use nexo_core::bridge::Record;
-use nexo_core::projection::Projector;
+use nexo_core::projection::{MessageDelta, Projector};
 use nexo_proto::events::EventBody;
 use nexo_store::Append;
 
 impl Service {
+    pub(crate) fn ingest_stream(
+        &self,
+        thread_id: &str,
+        epoch: String,
+        batch: Vec<(u64, MessageDelta)>,
+    ) -> Result<(), ServiceError> {
+        let mut published = self.projector_lock();
+        let sequences = batch.iter().map(|(sequence, _)| *sequence).collect();
+        let unseen = self.store.unseen_sources(epoch.clone(), sequences)?;
+        if unseen.is_empty() {
+            return Ok(());
+        }
+        let mut candidate = published.stage(thread_id);
+        let bodies = if self.admits_record(&candidate, thread_id, &epoch) {
+            candidate.apply_message_deltas(
+                thread_id,
+                batch.into_iter().filter_map(|(sequence, delta)| {
+                    unseen.binary_search(&sequence).is_ok().then_some(delta)
+                }),
+            )
+        } else {
+            Vec::new()
+        };
+        let mut append = Append::new(thread_id, self.now(), bodies).from_stream(epoch, unseen);
+        append.counters = candidate.counters(thread_id);
+        if !self.store.append(append)?.duplicate {
+            published.commit(candidate);
+        }
+        Ok(())
+    }
+
     pub(crate) fn mutate(
         &self,
         thread_id: &str,

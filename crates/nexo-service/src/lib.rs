@@ -28,7 +28,7 @@ mod terminal;
 mod workspace_delivery;
 
 use nexo_core::bridge::{REQUEST_TIMEOUT, Record};
-use nexo_core::projection::{Projector, ThreadState};
+use nexo_core::projection::{MessageDelta, Projector, ThreadState};
 use nexo_core::runtime::{RuntimeError, RuntimeHandle, RuntimeManager, RuntimeSpec};
 use nexo_proto::entities::{AgentKind, PiProgram, ThreadShell, WorkMode};
 use nexo_proto::envelope::{Request, Response};
@@ -37,7 +37,7 @@ use nexo_store::{Store, StoreError, StoreOptions};
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use commands::QueueRewrite;
@@ -87,6 +87,10 @@ fn projected_idle(state: &ThreadState) -> bool {
 /// How the service tells time. Injectable so a test can make a sequence of
 /// actions happen at known instants rather than racing a clock.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+const STREAM_COMMIT_WINDOW: Duration = Duration::from_millis(50);
+const STREAM_BATCH_RECORDS: usize = 512;
+const STREAM_BATCH_BYTES: usize = 64 * 1024;
 
 /// The daemon's use cases.
 pub struct Service {
@@ -494,28 +498,7 @@ impl Service {
     pub fn ingest(&self, thread_id: &str, record: &Record) -> Result<(), ServiceError> {
         let at_ms = self.now();
         self.mutate(thread_id, at_ms, None, Some(record), |candidate| {
-            // Agent records can update only an existing business thread. Late
-            // records after deletion must not publish rows a client could recreate.
-            let Some(state) = candidate.thread(thread_id).filter(|state| !state.shell.is_deleted()) else {
-                return Ok(Vec::new());
-            };
-            // Admission and runtime binding use this same projection boundary.
-            // Checking here prevents an old record from passing a check before a
-            // new run is admitted and only being applied after that admission.
-            let registered = self.current_epoch(thread_id);
-            if registered.as_ref().is_some_and(|epoch| epoch != &record.epoch) {
-                return Ok(Vec::new());
-            }
-            let preparing = state.shell.run.as_ref().is_some_and(|run| {
-                run.status == nexo_proto::entities::RunStatus::Preparing
-            });
-            let bound = state.runtime.epoch.as_deref();
-            if preparing && bound != Some(record.epoch.as_str()) {
-                return Ok(Vec::new());
-            }
-            // Outside preparation a registered runtime can replace one opened
-            // by a legacy command. Its current epoch wins over the old row.
-            if registered.is_none() && bound.is_some_and(|epoch| epoch != record.epoch) {
+            if !self.admits_record(candidate, thread_id, &record.epoch) {
                 return Ok(Vec::new());
             }
             Ok(candidate.apply(thread_id, &record.value, at_ms))
@@ -523,13 +506,56 @@ impl Service {
         Ok(())
     }
 
+    fn admits_record(&self, candidate: &Projector, thread_id: &str, epoch: &str) -> bool {
+        let Some(state) = candidate.thread(thread_id).filter(|state| !state.shell.is_deleted()) else {
+            return false;
+        };
+        let registered = self.current_epoch(thread_id);
+        let preparing = state.shell.run.as_ref().is_some_and(|run| {
+            run.status == nexo_proto::entities::RunStatus::Preparing
+        });
+        let bound = state.runtime.epoch.as_deref();
+        registered.as_deref().is_none_or(|current| current == epoch)
+            && (!preparing || bound == Some(epoch))
+            && (registered.is_some() || bound.is_none_or(|current| current == epoch))
+    }
+
     /// Reads records until the runtime's stream ends, folding each one. Runs on a
     /// thread the caller owns: one per live runtime.
     pub fn fold(&self, thread_id: &str, records: &Receiver<Record>) {
-        while let Ok(record) = records.recv() {
-            if let Err(error) = self.ingest(thread_id, &record) {
-                // A record that cannot be committed is a store problem, not a
-                // reason to stop following a thread: say so and keep going.
+        let mut pending = None;
+        while let Some(record) = pending.take().or_else(|| records.recv().ok()) {
+            let Some(delta) = MessageDelta::from_record(&record.value) else {
+                if let Err(error) = self.ingest(thread_id, &record) {
+                    eprintln!("folding {thread_id}: {error}");
+                }
+                continue;
+            };
+            let deadline = Instant::now() + STREAM_COMMIT_WINDOW;
+            let mut bytes = delta.text().len();
+            let epoch = record.epoch;
+            let mut last_seq = record.epoch_seq;
+            let mut batch = vec![(last_seq, delta)];
+            drop(record.value);
+            while batch.len() < STREAM_BATCH_RECORDS && bytes < STREAM_BATCH_BYTES {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let Ok(next) = records.recv_timeout(remaining) else { break };
+                let delta = MessageDelta::from_record(&next.value);
+                let Some(delta) = delta.filter(|delta| {
+                    next.epoch == epoch
+                        && next.epoch_seq > last_seq
+                        && bytes + delta.text().len() <= STREAM_BATCH_BYTES
+                }) else {
+                    pending = Some(next);
+                    break;
+                };
+                last_seq = next.epoch_seq;
+                bytes += delta.text().len();
+                batch.push((last_seq, delta));
+            }
+            if let Err(error) = self.ingest_stream(thread_id, epoch, batch) {
                 eprintln!("folding {thread_id}: {error}");
             }
         }

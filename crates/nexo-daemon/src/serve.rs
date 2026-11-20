@@ -307,8 +307,37 @@ fn spawn_idle_sweep(service: Arc<Service>, stop: std::sync::mpsc::Receiver<()>) 
                 // again; nothing about a sweep is worth stopping a daemon for.
                 log(&format!("auto-settle: {error}"));
             }
+            let now_ms = instance::now_ms() as i64;
+            for _ in 0..32 {
+                if !matches!(stop.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                    return;
+                }
+                match service.store().prune_replay_page(now_ms) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(error) => {
+                        log(&format!("pruning replay: {error}"));
+                        break;
+                    }
+                }
+            }
+            if let Err(error) = service.store().reclaim_replay_pages() {
+                log(&format!("reclaiming replay pages: {error}"));
+            }
         }
     })
+}
+
+pub fn compact_store(state_dir: &Path) -> Result<usize, StartError> {
+    if !state_dir.join("store.db").is_file() {
+        return Err(StartError::Store("store.db does not exist".to_owned()));
+    }
+    let _lock = instance::acquire_lock(state_dir)
+        .map_err(StartError::Io)?
+        .ok_or(StartError::AlreadyRunning)?;
+    let store = Store::open(&Service::store_options(state_dir))
+        .map_err(|error| StartError::Store(error.to_string()))?;
+    store.compact_replay().map_err(|error| StartError::Store(error.to_string()))
 }
 
 fn spawn_lock_guard(

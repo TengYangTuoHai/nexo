@@ -4,6 +4,7 @@
 //! nexo-daemon run   --state-dir DIR [--pi-binary PATH]   start; exits 2 if one runs already
 //! nexo-daemon stop  --state-dir DIR                      SIGTERM the running instance
 //! nexo-daemon probe --state-dir DIR                      print the live instance as JSON
+//! nexo-daemon compact --state-dir DIR                    compact an offline store
 //! ```
 
 use nexo_daemon::serve::{self, Config};
@@ -43,6 +44,10 @@ fn main() {
                 3,
             ),
             None => fail("NOT_RUNNING", "no daemon is running", 3),
+        },
+        "compact" => match serve::compact_store(&state_dir) {
+            Ok(deleted) => out(json!({ "ok": true, "deletedDraftEvents": deleted })),
+            Err(error) => fail("COMPACT", &error.to_string(), 1),
         },
         other => fail("BAD_ARGS", &format!("unknown action '{other}'"), 64),
     }

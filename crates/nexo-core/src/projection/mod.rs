@@ -347,6 +347,16 @@ impl Projector {
         }
     }
 
+    pub fn apply_message_deltas(
+        &mut self,
+        thread_id: &str,
+        deltas: impl IntoIterator<Item = MessageDelta>,
+    ) -> Vec<EventBody> {
+        self.threads.get_mut(thread_id).map_or_else(Vec::new, |state| {
+            apply_message_deltas(state, deltas)
+        })
+    }
+
     /// Records a prompt this client is sending, before Pi has seen it. The user
     /// should see their own words immediately; Pi's echo of them is suppressed.
     pub fn record_prompt(
@@ -982,10 +992,10 @@ fn draft(state: &mut ThreadState, at_ms: i64) -> &mut Message {
 
 /// Appends streamed text to the draft's last text block, opening a new one when
 /// the previous block was something else (a tool call, a thought).
-fn append_block(state: &mut ThreadState, block: ContentBlock, at_ms: i64) {
+fn append_block(state: &mut ThreadState, block: ContentBlock, at_ms: i64) -> bool {
     let draft = draft(state, at_ms);
     let MessageContent::Blocks(blocks) = &mut draft.content else {
-        return;
+        return false;
     };
     let mergeable = matches!(
         (&block, blocks.last()),
@@ -1004,14 +1014,25 @@ fn append_block(state: &mut ThreadState, block: ContentBlock, at_ms: i64) {
                 ContentBlock::Thinking { thinking },
                 ContentBlock::Thinking { thinking: existing },
             ) => {
+                if existing.ends_with("\n…") && existing.chars().count() > THOUGHT_CHARS {
+                    return false;
+                }
                 existing.push_str(&thinking);
-                *existing = raw::clip(existing, THOUGHT_CHARS);
+                if existing.chars().count() > THOUGHT_CHARS {
+                    *existing = raw::clip(existing, THOUGHT_CHARS);
+                }
             }
             _ => {}
         }
     } else {
-        blocks.push(block);
+        blocks.push(match block {
+            ContentBlock::Thinking { thinking } if thinking.chars().count() > THOUGHT_CHARS => {
+                ContentBlock::Thinking { thinking: raw::clip(&thinking, THOUGHT_CHARS) }
+            }
+            block => block,
+        });
     }
+    true
 }
 
 fn upsert_call(state: &mut ThreadState, call: &Call) {
@@ -1461,43 +1482,63 @@ fn read_queue(record: &Value, key: &str, kind: &str, thread_id: &str) -> Vec<Que
         .unwrap_or_default()
 }
 
+pub enum MessageDelta {
+    Text(String),
+    Thinking(String),
+}
+
+impl MessageDelta {
+    pub fn from_record(record: &Value) -> Option<Self> {
+        if record.get("type")?.as_str()? != "message_update" {
+            return None;
+        }
+        let update = record.get("assistantMessageEvent")?;
+        let delta = update.get("delta")?.as_str()?;
+        match update.get("type")?.as_str()? {
+            "text_delta" => Some(Self::Text(delta.to_owned())),
+            "thinking_delta" => Some(Self::Thinking(delta.to_owned())),
+            _ => None,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Text(text) | Self::Thinking(text) => text,
+        }
+    }
+}
+
 fn apply_message_update(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
-    let update = record.get("assistantMessageEvent");
-    let kind = update.and_then(|u| u.get("type")).and_then(Value::as_str);
-    let delta = update.and_then(|u| u.get("delta")).and_then(Value::as_str);
-    let (Some(kind), Some(delta)) = (kind, delta) else {
-        return Vec::new();
-    };
+    apply_message_deltas(state, MessageDelta::from_record(record))
+}
+
+fn apply_message_deltas(
+    state: &mut ThreadState,
+    deltas: impl IntoIterator<Item = MessageDelta>,
+) -> Vec<EventBody> {
     let at_ms = state
         .live
         .draft
         .as_ref()
         .and_then(|draft| draft.at_ms)
         .unwrap_or(state.shell.updated_at_ms);
-    match kind {
-        "text_delta" => {
-            append_block(
-                state,
-                ContentBlock::Text {
-                    text: delta.to_owned(),
-                },
-                at_ms,
-            );
+    let mut changed = false;
+    for delta in deltas {
+        if delta.text().is_empty() {
+            continue;
         }
-        "thinking_delta" => {
-            append_block(
-                state,
-                ContentBlock::Thinking {
-                    thinking: delta.to_owned(),
-                },
-                at_ms,
-            );
-        }
-        _ => return Vec::new(),
+        let block = match delta {
+            MessageDelta::Text(text) => ContentBlock::Text { text },
+            MessageDelta::Thinking(thinking) => ContentBlock::Thinking { thinking },
+        };
+        changed |= append_block(state, block, at_ms);
     }
-    state.live.draft.clone().map_or(Vec::new(), |message| {
+    if changed {
+        let message = state.live.draft.clone().expect("changed draft");
         vec![EventBody::MessageUpsert { message }]
-    })
+    } else {
+        Vec::new()
+    }
 }
 
 fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {

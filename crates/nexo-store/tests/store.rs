@@ -16,8 +16,8 @@ use nexo_proto::events::EventBody;
 use nexo_proto::pages::PageRequest;
 use nexo_proto::receipt::{ReceiptState, Replay};
 use nexo_proto::seq::Seq;
-use nexo_proto::subscribe::Scope;
-use nexo_store::{Append, Claim, Store, StoreOptions};
+use nexo_proto::subscribe::{Scope, Subscribe};
+use nexo_store::{Append, Claim, InitialView, Store, StoreOptions};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -222,6 +222,84 @@ fn an_invisible_source_record_is_still_consumed_exactly_once() {
             .total_messages,
         0
     );
+}
+
+#[test]
+fn pruning_all_events_preserves_positions_transcript_and_source_claims() {
+    let dir = TempDir::new("pruned-replay");
+    let store = dir.open();
+    open_thread(&store, START);
+    store.append(Append::new(THREAD, START, vec![EventBody::MessageUpsert {
+        message: message("saved", "saved transcript", START),
+    }]).from_stream("epoch".into(), vec![1, 2, 4])).unwrap();
+    let newest = store.newest_seq().unwrap();
+    assert!(store.prune_replay_page(START + 86_400_000).unwrap());
+    assert!(!store.prune_replay_page(START + 86_400_000).unwrap());
+    assert_eq!(store.oldest_seq(None).unwrap(), Seq::ZERO);
+    assert_eq!(store.newest_seq().unwrap(), newest);
+    let subscribe = |cursor| Subscribe {
+        subscription_id: "sub".into(),
+        scope: Scope::Thread { thread_id: THREAD.into() },
+        cursor: Some(cursor),
+        store_id: Some(store.store_id()),
+    };
+    let InitialView::Snapshot(snapshot) = store.initialize(subscribe(Seq::ZERO)).unwrap() else {
+        panic!("a stale cursor must take a snapshot");
+    };
+    assert_eq!(snapshot.through_seq, newest);
+    assert_eq!(snapshot.transcript.unwrap().messages[0].id, "saved");
+    let InitialView::Replay(replay) = store.initialize(subscribe(newest)).unwrap() else {
+        panic!("a cursor at the prune position needs no snapshot");
+    };
+    assert!(replay.events.is_empty());
+    for sequence in [1, 2, 4] {
+        assert!(store.append(Append::new(THREAD, START, vec![]).from_pi("epoch", sequence)).unwrap().duplicate);
+    }
+    let later = store.append(Append::new(THREAD, START, vec![EventBody::MessageUpsert {
+        message: message("gap", "previously unseen", START),
+    }]).from_pi("epoch", 3)).unwrap();
+    assert_eq!(later.events[0].seq, newest.next().unwrap());
+}
+
+#[test]
+fn compaction_keeps_active_drafts_and_searchable_final_rows() {
+    let dir = TempDir::new("draft-compaction");
+    let store = dir.open();
+    open_thread(&store, START);
+    let mut abandoned = message("deleted-draft", "removed draft", START);
+    abandoned.streaming = true;
+    let mut old_draft = message("finished", "partial answer", START);
+    old_draft.streaming = true;
+    let mut active = message("active", "current draft", START);
+    active.streaming = true;
+    for body in [
+        EventBody::MessageUpsert { message: abandoned },
+        EventBody::MessageRemove { message_id: "deleted-draft".into() },
+        EventBody::MessageUpsert { message: old_draft },
+        EventBody::MessageUpsert { message: message("finished", "searchable compacted answer", START) },
+        EventBody::MessageUpsert { message: active },
+    ] {
+        store.append(Append::new(THREAD, START, vec![body])).unwrap();
+    }
+    let before = store.transcript_page(THREAD, page(10)).unwrap();
+    assert_eq!(store.compact_replay().unwrap(), 1);
+    let after = store.transcript_page(THREAD, page(10)).unwrap();
+    assert_eq!(before.messages, after.messages);
+    assert_eq!(before.through_seq, after.through_seq);
+    assert_eq!(store.oldest_seq(None).unwrap().get(), 1);
+    let before_compacted_draft = Seq::new(3).unwrap();
+    assert!(matches!(
+        store.initialize(Subscribe {
+            subscription_id: "resume".into(),
+            scope: Scope::Thread { thread_id: THREAD.into() },
+            cursor: Some(before_compacted_draft),
+            store_id: Some(store.store_id()),
+        }).unwrap(),
+        InitialView::Snapshot(_)
+    ));
+    let hits = store.search_messages("searchable compacted").unwrap();
+    assert_eq!(hits[0].message_id, "finished");
+    assert_eq!(store.compact_replay().unwrap(), 0);
 }
 
 #[test]

@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -204,11 +204,39 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
             .map_err(|error| StoreError::Migration(error.to_string())),
         15 => crate::message_search::migrate(connection)
             .map_err(|error| StoreError::Migration(error.to_string())),
+        16 => connection
+            .execute_batch(SCHEMA_V16)
+            .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(
             "no migration is defined for schema {other}"
         ))),
     }
 }
+
+const SCHEMA_V16: &str = r#"
+CREATE TABLE event_log_position (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    newest_seq INTEGER NOT NULL,
+    pruned_through INTEGER NOT NULL
+);
+INSERT INTO event_log_position SELECT 1, COALESCE(MAX(seq), 0), 0 FROM events;
+
+CREATE TABLE source_ranges (
+    epoch TEXT NOT NULL,
+    first_seq INTEGER NOT NULL,
+    last_seq INTEGER NOT NULL CHECK (last_seq >= first_seq),
+    PRIMARY KEY (epoch, first_seq)
+) WITHOUT ROWID;
+INSERT INTO source_ranges(epoch, first_seq, last_seq)
+SELECT epoch, MIN(epoch_seq), MAX(epoch_seq)
+FROM (
+    SELECT epoch, epoch_seq,
+           epoch_seq - ROW_NUMBER() OVER (PARTITION BY epoch ORDER BY epoch_seq) AS island
+    FROM source_records
+)
+GROUP BY epoch, island;
+DROP TABLE source_records;
+"#;
 
 /// The first schema. Every entity the protocol names has a row; the log has an
 /// index by thread and by source, and an index of which entities each event
@@ -440,6 +468,33 @@ mod tests {
             current_version(&connection).expect("version"),
             SCHEMA_VERSION
         );
+    }
+
+    #[test]
+    fn source_migration_preserves_exact_gaps_and_epoch_boundaries() {
+        let connection = memory();
+        for target in 1..=15 {
+            apply(&connection, target).unwrap();
+            set_version(&connection, target).unwrap();
+        }
+        connection.execute_batch(
+            "INSERT INTO source_records(epoch, epoch_seq) VALUES
+             ('alpha', 1), ('alpha', 2), ('alpha', 4), ('alpha', 5), ('beta', 3);",
+        ).unwrap();
+        migrate(&connection).unwrap();
+        for sequence in [1, 2, 4, 5] {
+            assert!(crate::sources::contains(&connection, "alpha", sequence).unwrap());
+        }
+        assert!(!crate::sources::contains(&connection, "alpha", 3).unwrap());
+        assert!(crate::sources::contains(&connection, "beta", 3).unwrap());
+        assert!(!crate::sources::contains(&connection, "beta", 2).unwrap());
+        crate::sources::record(&connection, "alpha", 3, 3).unwrap();
+        let range = connection.query_row(
+            "SELECT first_seq, last_seq FROM source_ranges WHERE epoch = 'alpha'",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        ).unwrap();
+        assert_eq!(range, (1, 5));
     }
 
     #[test]

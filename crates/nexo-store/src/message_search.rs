@@ -19,6 +19,11 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
              DELETE FROM message_search WHERE rowid = OLD.rowid;
          END;",
     )?;
+    rebuild(connection)
+}
+
+pub(crate) fn rebuild(connection: &Connection) -> Result<(), StoreError> {
+    connection.execute("DELETE FROM message_search", [])?;
     let mut read = connection
         .prepare("SELECT rowid, content_json FROM messages WHERE streaming = 0 ORDER BY rowid")?;
     let mut write = connection.prepare("INSERT INTO message_search(rowid, body) VALUES(?1, ?2)")?;

@@ -1077,6 +1077,36 @@ fn a_row_closed_by_the_settle_loses_its_streaming_mark() {
 }
 
 #[test]
+fn thinking_past_the_draft_limit_does_not_publish_an_identical_message() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    let initial = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {
+            "type": "thinking_delta", "delta": "思".repeat(4_001)
+        }}),
+    );
+    assert_eq!(initial.len(), 1);
+    let capped = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {
+            "type": "thinking_delta", "delta": "考"
+        }}),
+    );
+    assert!(capped.is_empty());
+    let new_text = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {
+            "type": "text_delta", "delta": "Answer"
+        }}),
+    );
+    assert_eq!(new_text.len(), 1);
+}
+
+#[test]
 fn thinking_and_a_tool_call_keep_their_own_blocks() {
     let mut projector = Projector::new();
     let mut clock = open_two(&mut projector);

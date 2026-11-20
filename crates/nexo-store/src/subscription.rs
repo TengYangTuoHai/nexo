@@ -35,7 +35,8 @@ impl Store {
             let cursor = subscribe.cursor.filter(|cursor| {
                 subscribe.store_id.as_ref() == Some(&store_id) && *cursor <= through
             });
-            if let Some(cursor) = cursor {
+            let pruned_through = read::pruned_through(&view)?;
+            if let Some(cursor) = cursor.filter(|cursor| *cursor >= pruned_through) {
                 // Global sequences have holes in filtered scopes. Bound the
                 // number of relevant events scanned, never H minus cursor.
                 // A deleted thread's events stay in its project's replay: the
@@ -60,9 +61,7 @@ impl Store {
                     ],
                     |row| row.get(0),
                 )?;
-                let oldest = read::oldest_seq(&view, None)?;
-                if count <= RESUME_MAX_GAP as i64 && cursor.get().saturating_add(1) >= oldest.get()
-                {
+                if count <= RESUME_MAX_GAP as i64 {
                     let mut statement = view.prepare(&format!(
                         "SELECT v.payload_json FROM events v WHERE v.seq IN \
                          (SELECT MAX(e.seq) FROM event_entities e JOIN events v ON v.seq = e.seq \

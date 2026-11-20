@@ -11,16 +11,14 @@
 //!   thread. Writes are therefore serialised by construction, and no synchronous
 //!   SQL can ever run on a UI thread or an async worker by accident. Callers that
 //!   are themselves async must call through a blocking context (T5 does).
-//! * **The log is the truth; the projections are an index into it.** An append
-//!   writes the event and updates the entity rows in one transaction, so the two
-//!   can never disagree. If either fails, neither happened, and nothing was
-//!   published.
+//! * **The projections hold durable state.** An append writes the event and
+//!   updates the entity rows in one transaction. If either fails, neither
+//!   happened, and nothing was published.
 //! * **Nothing is published before it is committed.** [`Store::append`] returns
 //!   the events it committed; a rolled-back append returns nothing, and a
-//!   subscriber never sees an event that is not in the log.
-//! * **History is not truncated.** The old app kept the last 400 records and 200
-//!   messages per thread. Here, the window is a property of a *read*, not of what
-//!   is stored.
+//!   subscriber sees only events that were committed.
+//! * **Replay is bounded.** Older events are pruned without changing the
+//!   transcript. A cursor predating a prune takes a snapshot.
 //!
 //! What is deliberately *not* here: subscriptions, coalescing and network sends
 //! (T5), the Pi runtime (T4), and the daemon's own lifecycle (T4/T5). The store
@@ -28,9 +26,11 @@
 //! notification, not a subscription.
 
 mod error;
+mod maintenance;
 mod read;
 mod rows;
 mod schema;
+mod sources;
 mod subscription;
 mod worker;
 mod write;
@@ -145,8 +145,7 @@ impl Store {
         self.worker.call(read::newest_seq)
     }
 
-    /// The oldest sequence still held, for a scope. A client asking for a cursor
-    /// older than this is told to resync rather than handed a short history.
+    /// The oldest surviving event, for diagnostics.
     pub fn oldest_seq(&self, thread_id: Option<&str>) -> Result<Seq, StoreError> {
         let thread_id = thread_id.map(str::to_owned);
         self.worker

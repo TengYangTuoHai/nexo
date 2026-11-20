@@ -459,13 +459,23 @@ projection under that environment's id; `src/lib.rs` keeps the native `Bootstrap
 forward, and hand back a ticket.
 
 The durable half lives in SQLite (`crates/nexo-store`, `store.db` in the state
-directory — `~/.nexo`, or `NEXO_STATE_DIR`). The log is the truth and the entity
-rows are an index into it: an append writes the event and updates the rows in one
-transaction, and nothing is published before it commits. The same Pi record read
-twice cannot become two events — `source_records` keys it by the process generation
-(`epoch`) and Pi's counter inside it, because a thread's next Pi process restarts
-that counter from one. History is not truncated: the window is a property of a
-*read*, not of what is stored.
+directory, `~/.nexo` or `NEXO_STATE_DIR`). The entity rows hold the durable
+transcript and current state. An append updates those rows and the replay log
+in one transaction and publishes after it commits. The service batches consecutive
+text and thinking deltas for up to 50 ms and commits the current draft. Final,
+tool and lifecycle records flush the preceding batch before they are applied.
+Source deduplication stores exact ranges of consumed sequence numbers per runtime
+generation (`epoch`), preserving gaps and surviving event pruning.
+
+The daemon periodically prunes the replay log to the last 50,000 sequences and
+24 hours. The stored prune position sends older subscription cursors to a fresh
+snapshot. The transcript remains available through its usual pages. The daemon
+incrementally returns free pages on stores that support it.
+
+To reclaim space in a store created before incremental reclamation, stop its
+daemon, back up `store.db`, and run `nexo-daemon compact --state-dir <directory>`
+with this build. This removes superseded draft events, vacuums the database, and
+rebuilds the message search index.
 
 What the sidebar shows is derived, not stored, except for the two fields a person
 sets by hand. `working` is computed — a run is active, or ended less than

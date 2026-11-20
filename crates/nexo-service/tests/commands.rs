@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 const START: i64 = 1_700_000_000_000;
 
@@ -57,6 +58,67 @@ fn concurrent_duplicate_sources_never_change_the_next_committed_draft() {
     let transcript = harness.transcript(&id);
     assert_eq!(transcript.len(), 1);
     assert_eq!(transcript[0]["content"][0]["text"], "AB");
+}
+
+#[test]
+fn the_fold_commits_one_draft_for_a_burst_and_flushes_before_final() {
+    let harness = Harness::new("stream-batch");
+    let id = dormant_thread(&harness);
+    let scope = nexo_proto::subscribe::Scope::Thread { thread_id: id.clone() };
+    let before = harness.store.newest_seq().unwrap();
+    harness.service.ingest(&id, &delta(1, "A")).unwrap();
+    let (sender, records) = std::sync::mpsc::channel();
+    for (sequence, text) in [(1, "duplicate"), (2, "B"), (4, "C")] {
+        sender.send(delta(sequence, text)).unwrap();
+    }
+    sender.send(nexo_core::bridge::Record {
+        epoch: "commit-test".into(),
+        epoch_seq: 5,
+        value: json!({"type": "message_end", "message": {"role": "assistant", "content": "ABC"}}),
+    }).unwrap();
+    drop(sender);
+    harness.service.fold(&id, &records);
+    let (events, _) = harness.store.events_after(&scope, before, 20, 100_000).unwrap();
+    let messages: Vec<_> = events.into_iter().filter_map(|event| match event.body {
+        nexo_proto::events::EventBody::MessageUpsert { message } => Some(message),
+        _ => None,
+    }).collect();
+    assert_eq!(messages.len(), 3);
+    assert!(messages[1].streaming);
+    let draft = serde_json::to_value(&messages[1]).unwrap();
+    assert_eq!(draft["content"][0]["text"], "ABC");
+    assert!(!messages[2].streaming);
+    assert_eq!(messages[1].id, messages[2].id);
+    harness.service.ingest(&id, &delta(2, "duplicate")).unwrap();
+    assert_eq!(harness.transcript(&id).len(), 1);
+}
+
+#[test]
+fn an_open_stream_flushes_a_draft_that_a_new_subscriber_can_read() {
+    let harness = Harness::new("stream-checkpoint");
+    let id = dormant_thread(&harness);
+    let (published, commits) = std::sync::mpsc::channel();
+    harness.store.set_listener(Arc::new(move |events| {
+        let _ = published.send(events.len());
+    }));
+    let (sender, records) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let service = &harness.service;
+        let thread_id = &id;
+        scope.spawn(move || service.fold(thread_id, &records));
+        sender.send(delta(1, "current")).unwrap();
+        let commit = commits.recv_timeout(Duration::from_secs(2));
+        drop(sender);
+        assert_eq!(commit.unwrap(), 1);
+        let snapshot = harness.store.snapshot(
+            "new-window",
+            &nexo_proto::subscribe::Scope::Thread { thread_id: id.clone() },
+        ).unwrap();
+        let transcript = snapshot.transcript.unwrap();
+        let draft = &transcript.messages[0];
+        assert!(draft.streaming);
+        assert_eq!(serde_json::to_value(draft).unwrap()["content"][0]["text"], "current");
+    });
 }
 
 #[test]
