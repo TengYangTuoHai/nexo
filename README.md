@@ -250,6 +250,14 @@ daemon starts in its place, because the version is the protocol a window speaks 
 a newer daemon's capabilities already say what it may rely on. A development
 instance started elsewhere is left alone.
 
+On Linux, `make install` packages the host-architecture release and installs it
+for the current user: the app goes to `~/.local/opt/nexo`, `nexo` is linked into
+`~/.local/bin`, and a desktop entry is written under
+`~/.local/share/applications`. It quits the installed window and stops the daemon
+before replacing the files, so the next launch starts the daemon from the new
+install. `NEXO_INSTALL_DIR`, `NEXO_BIN_DIR` and `XDG_DATA_HOME` override the
+destinations.
+
 Transfer the ZIP for the destination Mac's architecture, extract it, and copy the
 **whole `Nexo.app`** into Applications. Install and authenticate Pi on that Mac as
 described above; its path can be configured in Nexo's settings once the Nexo
