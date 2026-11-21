@@ -37,13 +37,14 @@ export function agentName(agent: AgentKind): string {
 }
 
 /** The mark to draw for a thread of this agent, and the tint a monochrome one
- * needs. Pi's mark carries its own colours; the other marks are solid shapes,
- * so the window decides what colour each takes. */
+ * needs. Pi's and omp's marks carry their own colours — omp's is a gradient, so a
+ * tint would flatten it to one — and the other marks are solid shapes, so the
+ * window decides what colour each takes. */
 export function agentMark(agent: AgentKind): { src: ImageAsset; tint?: string } {
   if (agent === "dsh") return { src: dshMark, tint: "#a1a1a1" };
   if (agent === "codex") return { src: codexMark, tint: "#a1a1a1" };
   if (agent === "claude") return { src: claudeMark, tint: "#d97757" };
-  if (agent === "omp") return { src: ompMark, tint: "#a1a1a1" };
+  if (agent === "omp") return { src: ompMark };
   return { src: piMark };
 }
 

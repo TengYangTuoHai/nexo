@@ -1,6 +1,17 @@
-<!-- omp's mark for this window: an orbit with the program it runs, one monochrome
-     shape so the window can tint it where it draws it. -->
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
-  <circle cx="32" cy="34" r="17" stroke="#000" stroke-width="6"/>
-  <circle cx="32" cy="11" r="6" fill="#000"/>
+<!-- omp's own mark: the gradient Pi omp publishes as its icon (omp.sh `favicon.svg`,
+     the same glyph as the README hero). The artwork is kept as published — same
+     path, same three gradient stops — and only the dark rounded plate the favicon
+     sits on is dropped, because a thread row draws bare marks and a plate would
+     give omp a second frame the other agents do not have. The viewBox is trimmed to
+     the glyph so it fills the row's 64pt square the way the other marks do; omp's
+     mark carries its own colours, so the window does not tint it. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="14 16 36 40" fill="none">
+  <defs>
+    <linearGradient id="omp-mark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ed4abf"/>
+      <stop offset=".5" stop-color="#9b4dff"/>
+      <stop offset="1" stop-color="#5ad8e6"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#omp-mark)" d="M14 16h36v8H40v32h-8V24h-6v22h-8V24h-4z"/>
 </svg>
