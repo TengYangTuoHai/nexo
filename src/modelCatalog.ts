@@ -123,6 +123,13 @@ export function setCatalogFetching(agent: AgentKind, active: boolean): void {
   fetching.set(next.length === 0 ? [] : next);
 }
 
+/** Forgets every request in flight when the composer moves to another catalog
+ * scope. The rows stay: a previous answer is still useful while the new scope is
+ * read, but no old request may keep the new sheet saying it is loading. */
+export function clearCatalogFetching(): void {
+  fetching.set([]);
+}
+
 /** A route's declared levels, as the agent spelled them; null when it named none,
  * which is what an agent that only answers per session means. */
 function readLevels(raw: unknown): string[] | null {

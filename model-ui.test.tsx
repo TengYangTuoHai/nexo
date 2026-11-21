@@ -7,8 +7,8 @@ import { thinkingLevelLabel } from "./src/modelCatalog";
  * model the thread runs with.
  *
  * Run with `nsh test model-ui.test.tsx --target macos --display 2`. */
-async function launch() {
-  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820, network: "live" });
+async function launch(storage: Record<string, string> = {}) {
+  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820, network: "live", storage });
   await app.waitFor("id:composer-input");
   /* Pi names its model in a `get_state` answer, so the trigger needs a moment
    * before it has a model to show. */
@@ -25,6 +25,29 @@ async function launchWithThread() {
   await app.wait(800);
   return app;
 }
+
+test("a draft's catalog is warm before the picker is opened", async () => {
+  const app = await launch({
+    session_preference: JSON.stringify({
+      agent: "pi",
+      model: { agent: "pi", provider: "fake", id: "fake-model", name: "Stored Model" },
+      thinkingLevel: null,
+    }),
+  });
+  await openLocalDraft(app);
+
+  /* The closed control names the catalog's row rather than the remembered copy:
+   * the Pi catalog was read while the draft was on screen, not on the press. */
+  expect(app.shows("id:model-picker")).toBe(false);
+  await app.waitUntil(() => app.shows("text:Fake Model"), { timeout: 30000 });
+  await app.screenshot("shots/model-warm-before-open.png");
+
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  expect(app.shows("text:Loading models…")).toBe(false);
+  expect(app.shows("text:Fake Model")).toBe(true);
+  await app.screenshot("shots/model-warm-picker.png");
+});
 
 /** The models the list shows, in order: each row's name is followed by its
  * provider and its jump key. */

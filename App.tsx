@@ -345,6 +345,7 @@ import {
   visibleRows,
   openThread,
   closeModelPicker,
+  prefetchModelCatalog,
   threadWorkMode,
   refreshWorkModes,
   pickWorkMode,
@@ -483,6 +484,14 @@ function DesktopShell() {
     localeSettings();
     const chosen = appLanguage();
     setLocale(chosen === "system" ? null : chosen);
+  });
+
+  /* The composer's model control should have rows before it is pressed. A
+   * thread's own agent is read as soon as its shell arrives; a draft reads every
+   * agent's cache and the remembered agent's live catalog, because the pick is
+   * what chooses the thread's agent. */
+  effect(() => {
+    void prefetchModelCatalog();
   });
 
   /* The work-mode chip labels itself from the agent's catalog, not from the id on

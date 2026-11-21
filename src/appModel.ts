@@ -123,9 +123,11 @@ import {
   SettingsDialog,
 } from "./settingsDialog";
 import {
+  clearCatalogFetching,
   clearThinkingLevels,
   catalogModels,
   catalogModelName,
+  catalogProblem,
   declaredLevels,
   noteAvailableModels,
   noteCachedModels,
@@ -1291,21 +1293,252 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
     });
 }
 
-/* The model picker. The catalog is Pi's and the choice is the thread's: opening
- * asks the daemon what the thread's process has, and a pick is a command the
- * daemon carries out on that thread's session. */
+/* The model picker. The catalog is the agent's and the choice is the thread's:
+ * the composer warms the catalog as soon as it has a daemon to ask, and a pick is
+ * a command the daemon carries out on that thread's session. */
+
+/** What the composer's model picker would read on this screen. A thread asks its
+ * own agent; a draft asks every agent because its pick is what creates the
+ * thread. */
+type ModelCatalogScope = {
+  key: string;
+  daemon: DaemonCommands;
+  agent: AgentKind | null;
+  threadId: string | null;
+  workspace: string;
+};
+
+const modelCatalogScope = computed<ModelCatalogScope | null>(() => {
+  const id = activeThreadId();
+  if (id !== null) {
+    const shell = currentShell();
+    if (shell === null) return null;
+    const daemon = commandsForEnvironment(shell.environmentId);
+    if (daemon === null) return null;
+    return {
+      key: `thread:${shell.environmentId}:${id}:${shell.agent}`,
+      daemon,
+      agent: shell.agent,
+      threadId: id,
+      workspace: projectDirectory(),
+    };
+  }
+  const environment = draftEnvironment();
+  const daemon = commandsForEnvironment(environment);
+  if (daemon === null) return null;
+  return {
+    key: `draft:${environment}:${projectId() ?? ""}:${projectDirectory()}`,
+    daemon,
+    agent: null,
+    threadId: null,
+    workspace: projectDirectory(),
+  };
+});
+
+/** The catalogs already read for the scope on screen, and the reads still in
+ * flight. Keeping these per agent means a draft can warm its remembered agent
+ * without making the other four contend with the prompt that creates its thread,
+ * while the picker still fills the rest when it is opened. */
+let catalogScopeKey: string | null = null;
+let catalogScopeDaemon: DaemonCommands | null = null;
+let catalogScopeGeneration = 0;
+const catalogLoaded = new Set<AgentKind>();
+const catalogInFlight = new Map<AgentKind, Promise<boolean>>();
+const catalogCachesRead = new Set<AgentKind>();
+let catalogLevelsLoaded = false;
+let catalogLevelsInFlight: Promise<boolean> | null = null;
+
+function catalogScopeIsCurrent(scope: ModelCatalogScope, generation: number): boolean {
+  return generation === catalogScopeGeneration && modelCatalogScope()?.key === scope.key;
+}
+
+function enterCatalogScope(scope: ModelCatalogScope): number {
+  if (catalogScopeKey !== scope.key || catalogScopeDaemon !== scope.daemon) {
+    catalogScopeKey = scope.key;
+    catalogScopeDaemon = scope.daemon;
+    ++catalogScopeGeneration;
+    catalogLoaded.clear();
+    catalogInFlight.clear();
+    catalogCachesRead.clear();
+    catalogLevelsLoaded = false;
+    catalogLevelsInFlight = null;
+    /* The rows stay as a head start; only their loading state belongs to the old
+     * screen. */
+    clearCatalogFetching();
+  }
+  return catalogScopeGeneration;
+}
+
+function leaveCatalogScope(): void {
+  if (catalogScopeKey === null) return;
+  catalogScopeKey = null;
+  catalogScopeDaemon = null;
+  ++catalogScopeGeneration;
+  catalogLoaded.clear();
+  catalogInFlight.clear();
+  catalogCachesRead.clear();
+  catalogLevelsLoaded = false;
+  catalogLevelsInFlight = null;
+  clearCatalogFetching();
+}
+
+/** Reads one agent's live catalog, joining a read already in flight for the same
+ * scope. A catalog answered once per scope is not asked again; a failure leaves it
+ * eligible for the next attempt. */
+function loadCatalogAgent(
+  scope: ModelCatalogScope,
+  generation: number,
+  agent: AgentKind,
+): Promise<boolean> {
+  const pending = catalogInFlight.get(agent);
+  if (pending !== undefined) return pending;
+  if (catalogLoaded.has(agent)) return Promise.resolve(true);
+
+  setCatalogFetching(agent, true);
+  const request = scope.threadId === null
+    ? scope.daemon.catalog(agent, scope.workspace)
+    : scope.daemon.availableModels(scope.threadId);
+  let loading: Promise<boolean>;
+  loading = request
+    .then((answer) => {
+      if (!catalogScopeIsCurrent(scope, generation)) return false;
+      noteAvailableModels(agent, answer.data);
+      if (agent === "dsh") {
+        if (scope.threadId === null) noteDraftCompositions(answer.data);
+      }
+      focusModel(scope.threadId === null ? preferredModel() : currentShell()?.model ?? null);
+      /* An agent that answered with a problem is not cached as read: the next
+       * picker open retries it, while a successful empty list is an answer. */
+      if (catalogProblem(agent) !== null) return false;
+      catalogLoaded.add(agent);
+      return true;
+    })
+    .catch((error: unknown) => {
+      if (catalogScopeIsCurrent(scope, generation)) {
+        setCatalogFetching(agent, false);
+        if (agent === "dsh") {
+          failAgentPresets(error instanceof Error ? error.message : String(error));
+        }
+        reportFailure("pi.availableModels", error);
+      }
+      return false;
+    })
+    .finally(() => {
+      if (catalogInFlight.get(agent) === loading) catalogInFlight.delete(agent);
+    });
+  catalogInFlight.set(agent, loading);
+  return loading;
+}
+
+function loadThreadThinkingLevels(
+  scope: ModelCatalogScope,
+  generation: number,
+): Promise<boolean> {
+  if (catalogLevelsLoaded) return Promise.resolve(true);
+  if (catalogLevelsInFlight !== null) return catalogLevelsInFlight;
+  const threadId = scope.threadId;
+  if (threadId === null) return Promise.resolve(false);
+  let loading: Promise<boolean>;
+  loading = scope.daemon
+    .availableThinkingLevels(threadId)
+    .then((answer) => {
+      if (!catalogScopeIsCurrent(scope, generation)) return false;
+      noteThinkingLevels(answer.data);
+      catalogLevelsLoaded = true;
+      return true;
+    })
+    .catch((error: unknown) => {
+      if (catalogScopeIsCurrent(scope, generation)) {
+        reportFailure("pi.availableThinkingLevels", error);
+      }
+      return false;
+    })
+    .finally(() => {
+      if (catalogLevelsInFlight === loading) catalogLevelsInFlight = null;
+    });
+  catalogLevelsInFlight = loading;
+  return catalogLevelsInFlight;
+}
+
+/** The cache is a head start, not an answer: it fills the rail while the live read
+ * is on its way and never empties rows the daemon already kept. */
+function readDraftCatalogCaches(scope: ModelCatalogScope, generation: number): void {
+  for (const choice of AGENT_CHOICES) {
+    if (catalogCachesRead.has(choice.id)) continue;
+    catalogCachesRead.add(choice.id);
+    void scope.daemon
+      .cachedCatalog(choice.id)
+      .then((answer) => {
+        if (!catalogScopeIsCurrent(scope, generation) || catalogLoaded.has(choice.id)) return;
+        noteCachedModels(choice.id, answer.data);
+        if (choice.id === "dsh") noteCachedCompositions(answer.data);
+        focusModel(preferredModel());
+      })
+      /* A cache that cannot answer is not a failure to report: the live read is
+       * the one whose refusal the picker shows. */
+      .catch(() => {});
+  }
+}
+
+function warmThreadCatalog(scope: ModelCatalogScope, generation: number): Promise<void> {
+  const agent = scope.agent;
+  if (agent === null) return Promise.resolve();
+  return Promise.all([
+    loadCatalogAgent(scope, generation, agent),
+    loadThreadThinkingLevels(scope, generation),
+  ]).then(() => undefined);
+}
+
+function warmDraftAgent(scope: ModelCatalogScope, generation: number): Promise<void> {
+  readDraftCatalogCaches(scope, generation);
+  return loadCatalogAgent(scope, generation, preferredAgent()).then(() => undefined);
+}
+
+function warmDraftAgents(scope: ModelCatalogScope, generation: number): Promise<void> {
+  readDraftCatalogCaches(scope, generation);
+  return Promise.all(
+    AGENT_CHOICES.map((choice) => loadCatalogAgent(scope, generation, choice.id)),
+  ).then(() => undefined);
+}
+
+/** Reads what the composer will need before the picker opens. A thread's own
+ * agent is warmed with its session's levels. A draft reads every agent's cache and
+ * the remembered agent's live catalog: the other live reads wait for the picker,
+ * so choosing a project never competes with the prompt that creates its thread. */
+export function prefetchModelCatalog(): Promise<void> {
+  const scope = modelCatalogScope();
+  if (scope === null) {
+    leaveCatalogScope();
+    return Promise.resolve();
+  }
+  const generation = enterCatalogScope(scope);
+  return scope.threadId === null
+    ? warmDraftAgent(scope, generation)
+    : warmThreadCatalog(scope, generation);
+}
+
+/** Opening the picker asks for every agent's live catalog on a draft. A scope
+ * that was already warmed only fills the agents it had not read yet. */
+export function prefetchModelCatalogForPicker(): Promise<void> {
+  const scope = modelCatalogScope();
+  if (scope === null) {
+    leaveCatalogScope();
+    return Promise.resolve();
+  }
+  const generation = enterCatalogScope(scope);
+  return scope.threadId === null
+    ? warmDraftAgents(scope, generation)
+    : warmThreadCatalog(scope, generation);
+}
 
 /** Opens the picker against the composer's control, or closes it again.
  *
- * A thread's catalog is asked for rather than kept, and the daemon brings the
- * thread's process up to answer: a model list exists nowhere else, so refusing to
- * start a process would leave the picker with nothing to show rather than with an
- * answer. A draft has no process — and must not create a thread just to list
- * models — so it asks every agent what it offers in the checkout the first prompt
- * would run in. The draft's catalog is asked for its preferred agent: that is the
- * agent its first prompt creates, and the picker must offer that agent's models
- * rather than every agent's. The answers arrive as promises, so opening the
- * popover never waits on a subprocess on the thread that draws it. */
+ * The catalog is already being read by `prefetchModelCatalog` from the moment the
+ * composer has a daemon. Opening joins that read rather than starting another, so
+ * the popover has rows to draw or is already waiting on the same answer. A draft
+ * opens on its preferred agent; the other agents are read for the rail's switches.
+ * The answers arrive as promises, so opening never waits on a subprocess on the
+ * thread that draws it. */
 export function openModelPicker() {
   if (submissionLocked()) return;
   if (modelMenuOpen()) {
@@ -1344,60 +1577,8 @@ export function openModelPicker() {
   }
   if (id !== null) {
     refreshWorkModes();
-    setCatalogFetching(threadAgent, true);
-    void daemon
-      .availableModels(id)
-      .then((answer) => {
-        noteAvailableModels(threadAgent, answer.data);
-        /* The catalog may have been empty when the popover opened: put the
-         * highlight on the thread's model once its row exists. */
-        focusModel(currentShell()?.model ?? null);
-      })
-      .then(() => daemon.availableThinkingLevels(id))
-      .then((answer) => noteThinkingLevels(answer.data))
-      .catch((error: unknown) => reportFailure("pi.availableModels", error));
-    return;
   }
-  /* Every agent is asked at once, and each answers on its own: Pi's list is a
-   * short-lived process, a harness host's the catalog of a resident process, so
-   * waiting for one would hold back the rows the others already have. Only the
-   * draft's preferred agent is shown until a model from another rail entry is
-   * picked; caching the other catalogs makes that switch immediate.
-   *
-   * The harness is also asked what it said last time, before the live read is
-   * issued: a picker that opens while no host is up lists its routes at once rather
-   * than after a boot. Those rows are never the answer — the live read replaces them
-   * — so a cached answer that lands afterwards is dropped. */
-  const workspace = projectDirectory();
-  const answered: AgentKind[] = [];
-  for (const choice of AGENT_CHOICES) {
-    setCatalogFetching(choice.id, true);
-    void daemon
-      .cachedCatalog(choice.id)
-      .then((answer) => {
-        if (answered.includes(choice.id)) return;
-        noteCachedModels(choice.id, answer.data);
-        if (choice.id === "dsh") noteCachedCompositions(answer.data);
-      })
-      /* A cache that cannot answer is not a failure to report: the live read is the
-       * one whose refusal the picker shows. */
-      .catch(() => {});
-    void daemon
-      .catalog(choice.id, workspace)
-      .then((answer) => {
-        answered.push(choice.id);
-        noteAvailableModels(choice.id, answer.data);
-        if (choice.id === "dsh") noteDraftCompositions(answer.data);
-        focusModel(preferredModel());
-      })
-      .catch((error: unknown) => {
-        setCatalogFetching(choice.id, false);
-        if (choice.id === "dsh") {
-          failAgentPresets(error instanceof Error ? error.message : String(error));
-        }
-        reportFailure("pi.availableModels", error);
-      });
-  }
+  void prefetchModelCatalogForPicker();
 }
 
 /** Folds a harness draft's compositions out of the catalog answer that carried

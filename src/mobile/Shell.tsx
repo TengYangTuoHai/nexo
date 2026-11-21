@@ -12,7 +12,7 @@ import { effect, signal } from "nsh";
 import { View } from "nsh";
 import { Dialog, NavStack, createNavStack } from "nsh/base";
 import { activeThreadId, setActiveThread } from "../threads";
-import { startEnvironments } from "../appModel";
+import { prefetchModelCatalog, startEnvironments } from "../appModel";
 import { MachinesSheet, beginMachines } from "./MachinesSheet";
 import { NewThreadSheet } from "./NewThreadSheet";
 import { ThreadDetailsSheet, ThreadPage } from "./ThreadPage";
@@ -34,6 +34,11 @@ export function MobileShell() {
    * lists. Without it a phone would connect to a daemon and show rows it cannot
    * name. */
   startEnvironments();
+
+  effect(() => {
+    if (activeThreadId() === null) return;
+    void prefetchModelCatalog();
+  });
 
   effect(() => {
     const open = activeThreadId();

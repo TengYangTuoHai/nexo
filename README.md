@@ -1042,10 +1042,12 @@ The catalog is asked for without a thread
 (`pi.availableModels` with `{agent, workspace}`, a one-shot Pi or omp probe or the harness
 host's catalog). That catalog lives in a process — a harness host that may not be up, a Pi
 that takes half a second to open — so the daemon keeps what the agent last answered
-(`agent-catalog-<agent>.json` beside the store) and the picker opens with those rows: a
-`cacheOnly` read of the same command starts nothing, and the live answer replaces the rows
-when it lands. The rail still lists every agent, but their models appear only when the
-person selects that rail entry. The picker is T3 Code's in every other respect:
+(`agent-catalog-<agent>.json` beside the store). The composer starts that read as soon as it
+has a daemon and a project: every agent's `cacheOnly` read fills the rail without starting
+anything, while the remembered agent's live read is already on its way. Opening the picker
+joins the reads in flight and asks for any agent whose live catalog is still missing. The
+rail still lists every agent, but their models appear only when the person selects that
+rail entry. The picker is T3 Code's in every other respect:
 an `Overlay` anchored to the control itself, `placement="top" align="end"`, so it opens
 above the control right-aligned to it, moves to the other side when the window has no
 room there, and closes on a press outside it, on Esc, and as soon as something is
@@ -1074,10 +1076,12 @@ when Pi accepts another level; a session that has not reported one shows no word
 shows the preference instead — the level its first prompt will run — because that is the
 one the picker is about to set.
 
-The catalog is the agent's, not the app's: opening asks for `get_available_models` (or the
-harness's `session/modelCatalog`, through the same answer) and
-`get_available_thinking_levels`, and the answers arrive on the same event stream as every
-other Pi message, so the popover never waits on the subprocess. `src/modelCatalog.ts`
+The catalog is the agent's, not the app's: the composer asks for
+`get_available_models` (or the harness's `session/modelCatalog`, through the same answer)
+as soon as its thread or draft is on screen, and asks the thread's session for
+`get_available_thinking_levels` at the same time. The answers arrive on the same event
+stream as every other Pi message, so the popover never waits on the subprocess.
+`src/modelCatalog.ts`
 mirrors those answers and owns the rules the picker applies — the search (every token has
 to match somewhere in the model's name, id or provider), the rail's agents, and Pi's
 level ids in T3 Code's words (`xhigh` is "Extra High"). A catalog row names the levels
