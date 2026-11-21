@@ -1239,7 +1239,7 @@ async fn prepare(
     if let Some(build) = remote::release_to_install(&descriptor, release_version)? {
         progress(remote::PrepareStage::Downloading);
         let daemon = tokio::task::block_in_place(|| {
-            crate::remote_release::download(release_version, &build.os, &build.arch, &|| false)
+            crate::remote_release::resolve(release_version, &build.os, &build.arch, &|| false)
         })
         .map_err(|error| match remote::machine_version(&descriptor) {
             Some(found) => format!(

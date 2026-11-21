@@ -297,10 +297,12 @@ change; the window tags the rows it receives with the connection they arrived on
 
 Every connection compares the daemon the machine answers with the release this app
 bundles. A machine whose daemon is older — or that has none — is brought to that
-release: the native connection manager detects the remote OS and CPU, downloads the
-exact version via local `gh`, verifies the archive checksum, and streams the
-executable over SSH. The remote host verifies the transferred bytes and that they
-run before atomically publishing `~/.nexo/runtime/versions/<version>/nexo-daemon`.
+release: the native connection manager detects the remote OS and CPU, then streams
+the matching helper this app carries. When the remote platform differs from this
+computer's, it downloads the exact release via local `gh` instead. Both paths verify
+the bytes and stream the executable over SSH. The remote host verifies the
+transferred bytes and that they run before atomically publishing
+`~/.nexo/runtime/versions/<version>/nexo-daemon`.
 The script then starts that binary, stopping a daemon of another version that is
 still answering, so a machine cannot keep a protocol of a different age. A newer
 daemon is left alone: its capabilities say what this window may rely on. A machine
@@ -308,10 +310,11 @@ that cannot be brought to this version — no `gh`, no matching release, an
 unsupported platform — is refused with both versions named, on its environment row.
 Concurrent connections to different environments proceed independently.
 
-For automatic installation, this computer needs the GitHub CLI (`gh`) installed
-and authenticated with access to the private Nexo repository (`gh auth login`).
-The GitHub credential stays on this computer. The matching `daemon-v<version>`
-Release must contain the remote platform's archive and `.sha256` file.
+For automatic installation of a cross-platform daemon, this computer needs the
+GitHub CLI (`gh`) installed and authenticated with access to the private Nexo
+repository (`gh auth login`). The GitHub credential stays on this computer. The
+matching `daemon-v<version>` Release must contain the remote platform's archive and
+`.sha256` file.
 
 A remote machine needs:
 

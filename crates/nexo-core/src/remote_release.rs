@@ -1,6 +1,12 @@
-//! Resolve and verify a private GitHub release locally, without sending GitHub
-//! credentials to the remote machine.
+//! Resolve and verify a daemon release locally, without sending credentials to the
+//! remote machine.
+//!
+//! A build that carries the daemon for the remote platform uses that binary. This is
+//! the common case for a machine of the same OS and CPU as the app. A different
+//! platform falls back to the matching private GitHub release, fetched with the
+//! local `gh`.
 
+use crate::bootstrap;
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -14,6 +20,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(240);
 const MAX_ARCHIVE: u64 = 64 * 1024 * 1024;
 const MAX_BINARY: u64 = 128 * 1024 * 1024;
 
+#[derive(Debug)]
 pub struct DownloadedDaemon {
     _directory: tempfile::TempDir,
     pub binary: PathBuf,
@@ -47,13 +54,100 @@ pub fn asset_name(version: &str, os: &str, arch: &str) -> Result<String, String>
     Ok(format!("nexo-daemon-{platform}-{arch}.tar.gz"))
 }
 
-pub fn download(
+pub fn resolve(
     version: &str,
     os: &str,
     arch: &str,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<DownloadedDaemon, String> {
     let asset = asset_name(version, os, arch)?;
+    if cancelled() {
+        return Err("CANCELLED: the environment was disconnected".to_owned());
+    }
+    if let Some(daemon) = bundled_daemon(version, &asset)? {
+        return Ok(daemon);
+    }
+    download_release(version, &asset, cancelled)
+}
+
+/// The daemon this build carries, when it was built for the remote platform.
+fn bundled_daemon(version: &str, target_asset: &str) -> Result<Option<DownloadedDaemon>, String> {
+    if !platform_matches(
+        version,
+        target_asset,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    ) {
+        return Ok(None);
+    }
+    let Some(source) = bootstrap::helper_path() else {
+        return Ok(None);
+    };
+    package_bundled(&source).map(Some)
+}
+
+fn platform_matches(version: &str, target_asset: &str, os: &str, arch: &str) -> bool {
+    let os = match os {
+        "macos" => "Darwin",
+        "linux" => "Linux",
+        _ => return false,
+    };
+    let arch = match arch {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        _ => return false,
+    };
+    asset_name(version, os, arch).is_ok_and(|asset| asset == target_asset)
+}
+
+fn package_bundled(source: &Path) -> Result<DownloadedDaemon, String> {
+    let dir = tempfile::Builder::new()
+        .prefix("nexo-daemon-bundled-")
+        .tempdir()
+        .map_err(|error| {
+            format!("RELEASE_BUNDLED: could not create a temporary directory: {error}")
+        })?;
+    let metadata = fs::metadata(source).map_err(|error| format!("RELEASE_BUNDLED: {error}"))?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_BINARY {
+        return Err("RELEASE_BUNDLED: the bundled daemon has an invalid size".to_owned());
+    }
+    let binary = dir.path().join("daemon");
+    let mut input = File::open(source).map_err(|error| format!("RELEASE_BUNDLED: {error}"))?;
+    let mut output = File::create(&binary).map_err(|error| format!("RELEASE_BUNDLED: {error}"))?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = input
+            .read(&mut buffer)
+            .map_err(|error| format!("RELEASE_BUNDLED: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        if total > MAX_BINARY {
+            return Err("RELEASE_BUNDLED: the bundled daemon is too large".to_owned());
+        }
+        output
+            .write_all(&buffer[..read])
+            .map_err(|error| format!("RELEASE_BUNDLED: {error}"))?;
+        digest.update(&buffer[..read]);
+    }
+    output
+        .flush()
+        .map_err(|error| format!("RELEASE_BUNDLED: {error}"))?;
+    Ok(DownloadedDaemon {
+        _directory: dir,
+        binary,
+        sha256: format!("{:x}", digest.finalize()),
+    })
+}
+
+fn download_release(
+    version: &str,
+    asset: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<DownloadedDaemon, String> {
     let dir = tempfile::Builder::new()
         .prefix("nexo-daemon-release-")
         .tempdir()
@@ -73,7 +167,7 @@ pub fn download(
             "--repo",
             REPOSITORY,
             "--pattern",
-            &asset,
+            asset,
             "--pattern",
             &format!("{asset}.sha256"),
             "--dir",
@@ -135,7 +229,7 @@ pub fn download(
         ));
     }
     let binary = dir.path().join("daemon");
-    let sha256 = verify_and_extract(dir.path(), &asset, &binary)?;
+    let sha256 = verify_and_extract(dir.path(), asset, &binary)?;
     Ok(DownloadedDaemon {
         _directory: dir,
         binary,
@@ -277,6 +371,60 @@ mod tests {
         let hash = verify_and_extract(directory.path(), name, &binary).unwrap();
         assert_eq!(fs::read(binary).unwrap(), b"daemon bytes");
         assert_eq!(hash, format!("{:x}", Sha256::digest(b"daemon bytes")));
+    }
+
+    #[test]
+    fn a_bundled_daemon_is_copied_and_hashed() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("nexo-daemon");
+        fs::write(&source, b"bundled daemon bytes").unwrap();
+
+        let daemon = package_bundled(&source).unwrap();
+        assert_eq!(fs::read(&daemon.binary).unwrap(), b"bundled daemon bytes");
+        assert_eq!(
+            daemon.sha256,
+            format!("{:x}", Sha256::digest(b"bundled daemon bytes"))
+        );
+    }
+
+    #[test]
+    fn an_empty_bundled_daemon_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("nexo-daemon");
+        fs::write(&source, []).unwrap();
+        assert!(
+            package_bundled(&source)
+                .unwrap_err()
+                .contains("invalid size")
+        );
+    }
+
+    #[test]
+    fn only_the_platform_this_build_targets_uses_the_bundled_daemon() {
+        assert!(platform_matches(
+            "0.1.1",
+            "nexo-daemon-linux-x86_64.tar.gz",
+            "linux",
+            "x86_64"
+        ));
+        assert!(platform_matches(
+            "0.1.1",
+            "nexo-daemon-macos-arm64.tar.gz",
+            "macos",
+            "aarch64"
+        ));
+        assert!(!platform_matches(
+            "0.1.1",
+            "nexo-daemon-linux-x86_64.tar.gz",
+            "macos",
+            "aarch64"
+        ));
+        assert!(!platform_matches(
+            "0.1.1",
+            "nexo-daemon-linux-x86_64.tar.gz",
+            "windows",
+            "x86_64"
+        ));
     }
 
     #[test]

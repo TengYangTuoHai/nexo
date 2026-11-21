@@ -477,7 +477,7 @@ fn state_dir_from(home: Option<&str>, configured: Option<&str>) -> Result<PathBu
 
 /// An explicit `NEXO_HELPER_PATH` is honoured or reported: falling back to a
 /// different binary would run a daemon the user did not ask for.
-fn helper_path() -> Option<PathBuf> {
+pub(crate) fn helper_path() -> Option<PathBuf> {
     find_helper(&helper_candidates()).ok()
 }
 

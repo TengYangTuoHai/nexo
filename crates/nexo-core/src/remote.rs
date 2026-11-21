@@ -944,7 +944,7 @@ fn remote_ensure(
     let mut answer = remote_answer(target, version, &cancelled)?;
     if let Some(build) = release_to_install(&answer, version)? {
         progress(PrepareStage::Downloading);
-        let daemon = remote_release::download(version, &build.os, &build.arch, &cancelled)
+        let daemon = remote_release::resolve(version, &build.os, &build.arch, &cancelled)
             .map_err(|error| match machine_version(&answer) {
                 Some(found) => format!(
                     "OUTDATED_DAEMON: {target} runs daemon {found} and this app needs {version}; fetching that version failed: {error}"
