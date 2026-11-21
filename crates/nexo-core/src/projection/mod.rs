@@ -1579,7 +1579,23 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
             let content = message.and_then(|m| m.get("content"));
             let text = raw::content_text(content);
             let calls = raw::content_calls(content);
-            let thoughts = raw::content_thoughts(content);
+            let content_thoughts = raw::content_thoughts(content);
+            // Some hosts stream reasoning but leave it out of the final message.
+            // The draft is what the client already drew, so its thinking blocks
+            // survive here instead of disappearing at `message_end`.
+            let streamed_thinking: Vec<ContentBlock> = state
+                .live
+                .draft
+                .as_ref()
+                .and_then(|draft| draft.content.blocks())
+                .map(|blocks| {
+                    blocks
+                        .iter()
+                        .filter(|block| matches!(block, ContentBlock::Thinking { .. }))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
             let at = message
                 .and_then(|m| m.get("timestamp"))
                 .and_then(Value::as_i64);
@@ -1592,7 +1608,11 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
             // request can carry nothing to show.
             state.live.stop_reason = stop_reason.clone();
 
-            if text.is_empty() && calls.is_empty() && thoughts.is_empty() {
+            if text.is_empty()
+                && calls.is_empty()
+                && content_thoughts.is_empty()
+                && streamed_thinking.is_empty()
+            {
                 // Nothing to show. A draft that said something is still dropped:
                 // Pi's own final content is the authority on this message.
                 let mut events = Vec::new();
@@ -1607,12 +1627,36 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
                 None => next_message_id(state, &state.shell.id.clone()),
             };
             let (output_tokens, duration_ms) = raw::response_timing(message);
+            let mut content_blocks = blocks_from_content(content);
+            if content_thoughts.is_empty() && !streamed_thinking.is_empty() {
+                let mut blocks = match content_blocks {
+                    MessageContent::Blocks(blocks) => blocks,
+                    MessageContent::Text(text) if text.is_empty() => Vec::new(),
+                    MessageContent::Text(text) => vec![ContentBlock::Text { text }],
+                };
+                for block in streamed_thinking.into_iter().rev() {
+                    blocks.insert(0, block);
+                }
+                content_blocks = MessageContent::Blocks(blocks);
+            }
+            let thoughts: Vec<String> = content_blocks
+                .blocks()
+                .map(|blocks| {
+                    blocks
+                        .iter()
+                        .filter_map(|block| match block {
+                            ContentBlock::Thinking { thinking } => Some(thinking.clone()),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             let row = Message {
                 id: id.clone(),
                 thread_id: state.shell.id.clone(),
                 run_id: state.shell.run.as_ref().map(|run| run.id.clone()),
                 role: MessageRole::Assistant,
-                content: blocks_from_content(content),
+                content: content_blocks,
                 thinking: thoughts
                     .iter()
                     .map(|thought| raw::clip(thought, THOUGHT_CHARS))

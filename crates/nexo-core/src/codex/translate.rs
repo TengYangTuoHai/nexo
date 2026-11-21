@@ -971,6 +971,38 @@ fn item_completed(state: &mut Session, params: &Value, records: &mut Vec<Value>)
         return;
     };
     match item["type"].as_str().unwrap_or("") {
+        "reasoning" => {
+            // Some app-server versions deliver the whole reasoning item only on
+            // completion, without a delta notification. Preserve its summaries
+            // and raw content as one step instead of dropping the item.
+            if state.reasoning.contains_key(id) {
+                return;
+            }
+            let mut thinking = String::new();
+            for part in item["summary"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(item["content"].as_array().into_iter().flatten())
+            {
+                let text = part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .or_else(|| part.as_str())
+                    .unwrap_or("");
+                if !text.is_empty() {
+                    if !thinking.is_empty() {
+                        thinking.push('\n');
+                    }
+                    thinking.push_str(text);
+                }
+            }
+            if !thinking.trim().is_empty() {
+                flush_blocks(state, records);
+                state.blocks.push(StepBlock::Thinking(thinking));
+                state.reasoning.insert(id.to_owned(), "completed");
+            }
+        }
         "agentMessage" => {
             let text = item["text"].as_str().unwrap_or("");
             // Deltas can arrive without an `item/started` frame on older hosts;
@@ -1048,6 +1080,9 @@ fn reasoning_delta(state: &mut Session, params: &Value, records: &mut Vec<Value>
     let Some(item_id) = params["itemId"].as_str() else {
         return;
     };
+    let Some(delta) = params["delta"].as_str().filter(|text| !text.is_empty()) else {
+        return;
+    };
     let source = if summary { "summary" } else { "text" };
     match state.reasoning.get(item_id) {
         Some(seen) if *seen != source => return,
@@ -1056,9 +1091,6 @@ fn reasoning_delta(state: &mut Session, params: &Value, records: &mut Vec<Value>
             state.reasoning.insert(item_id.to_owned(), source);
         }
     }
-    let Some(delta) = params["delta"].as_str().filter(|text| !text.is_empty()) else {
-        return;
-    };
     /* A reasoning item is its own step. Closing the previous one here is what
      * keeps a turn's chains apart: the next item's deltas open a new Think row
      * instead of rewriting the row that already holds this item's calls. */
@@ -1445,6 +1477,53 @@ mod tests {
         assert_eq!(
             completed.records[0]["message"]["content"][0],
             json!({ "type": "thinking", "thinking": "thinking" })
+        );
+    }
+
+    #[test]
+    fn an_empty_delta_does_not_hide_a_later_reasoning_source() {
+        let mut state = session();
+        notification(
+            &mut state,
+            "item/reasoning/textDelta",
+            &json!({ "itemId": "r1", "delta": "" }),
+        );
+        let streamed = notification(
+            &mut state,
+            "item/reasoning/summaryTextDelta",
+            &json!({ "itemId": "r1", "delta": "summary" }),
+        );
+        assert_eq!(
+            streamed.records[0]["assistantMessageEvent"]["delta"],
+            json!("summary")
+        );
+    }
+
+    #[test]
+    fn reasoning_completed_payload_becomes_a_thinking_step() {
+        let mut state = session();
+        let completed = notification(
+            &mut state,
+            "item/completed",
+            &json!({
+                "item": {
+                    "type": "reasoning",
+                    "id": "r1",
+                    "summary": [{"type": "summary_text", "text": "First line."}],
+                    "content": [{"type": "input_text", "text": "Second line."}]
+                }
+            }),
+        );
+        assert_eq!(completed.records, Vec::<Value>::new());
+
+        let settled = notification(
+            &mut state,
+            "turn/completed",
+            &json!({ "turn": { "status": "completed" } }),
+        );
+        assert_eq!(
+            settled.records[0]["message"]["content"],
+            json!([{ "type": "thinking", "thinking": "First line.\nSecond line." }])
         );
     }
 

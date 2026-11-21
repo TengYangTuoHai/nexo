@@ -180,6 +180,7 @@ def start_turn(thread_id, params):
                             "type": "reasoning",
                             "id": item_id,
                             "summary": [],
+                            "content": [],
                         },
                         "startedAtMs": int(time.time() * 1000),
                     },
@@ -191,6 +192,20 @@ def start_turn(thread_id, params):
                         "turnId": turn_id,
                         "itemId": item_id,
                         "delta": thought,
+                    },
+                )
+                notify(
+                    "item/completed",
+                    {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "item": {
+                            "type": "reasoning",
+                            "id": item_id,
+                            "summary": [{"type": "summary_text", "text": thought}],
+                            "content": [],
+                        },
+                        "completedAtMs": int(time.time() * 1000),
                     },
                 )
                 if item_id == "reason-1":
