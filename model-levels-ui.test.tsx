@@ -41,6 +41,8 @@ test("a draft offers the levels its route declares, and says when there are none
   /* Pi declares each reasoning model's levels in its own catalog — the
    * `thinkingLevelMap` the daemon flattens into the row — so a Pi draft offers
    * them too rather than waiting for a session to exist. */
+  await app.press("id:model-source-pi");
+  await app.waitFor("text:Pi Fast");
   await app.press("text:Pi Fast");
   await app.wait(300);
   expect(app.shows("text:Low")).toBe(true);

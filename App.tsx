@@ -912,6 +912,7 @@ function DesktopShell() {
         <ModelPicker
           anchor={modelControlView()}
           agent={currentShell()?.agent ?? preferredAgent()}
+          hasThread={currentShell() !== null}
           current={currentShell()?.model ?? preferredModel()}
           currentLevel={composerThinkingLevel()}
           onPickModel={pickModel}

@@ -147,6 +147,9 @@ export type ModelPickerProps = {
   /** The agent the thread on screen runs, or the agent a draft's first prompt
    * would run. */
   agent: AgentKind | null;
+  /** Whether a thread exists. A draft has a preferred agent but no session, so
+   * its levels come from the catalog rather than from `availableThinkingLevels`. */
+  hasThread: boolean;
   /** This thread's model, mirrored from the agent; null until it has named one. For
    * a draft, the model the first prompt will run. */
   current: ThreadModel | null;
@@ -341,7 +344,7 @@ export function ModelPicker(props: ModelPickerProps) {
           </View>
 
           <ThinkingColumn
-            levels={() => pickerLevels(props.agent !== null, props.current)}
+            levels={() => pickerLevels(props.hasThread, props.current)}
             currentLevel={props.currentLevel}
             modelName={() => catalogModelName(scopeAgent(), props.current) ?? ""}
             onPickLevel={props.onPickLevel}
@@ -353,7 +356,7 @@ export function ModelPicker(props: ModelPickerProps) {
          * right. The permission mode is written on the row, so a draft has none to
          * show; the composition is a creation-time choice, so a draft has one — and
          * that is exactly where a person picks it. */}
-        <If when={props.agent !== null || props.agentPreset() !== null}>
+        <If when={props.hasThread || props.agentPreset() !== null}>
           <PickerFooter
             anchor={(node) => {
               footerTrigger.set(node);
@@ -363,7 +366,7 @@ export function ModelPicker(props: ModelPickerProps) {
             }}
             mode={props.workMode}
             preset={props.agentPreset}
-            canChangeMode={() => props.agent !== null}
+            canChangeMode={() => props.hasThread}
           />
         </If>
         <If when={agentPresetsMenu() === "picker"}>

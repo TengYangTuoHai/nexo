@@ -47,11 +47,13 @@ function Probe() {
       <ModelPicker
         anchor={anchor()}
         agent={chosen().agent}
+        hasThread={false}
         current={chosen()}
         currentLevel={level()}
         onPickModel={(model) => {
           chosen.set(model);
           rememberAgent(model.agent);
+          beginModelPicker(chosen(), chosen().agent);
         }}
         onPickLevel={(picked) => level.set(picked)}
         agentPreset={() => null}
