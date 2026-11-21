@@ -118,6 +118,11 @@ the other agents. Two details are Codex's:
   closes that step, which keeps each Think row attached to its own calls instead
   of collapsing a turn's chains into one block. The reply is its own row after
   the step it followed.
+- **Reasoning may arrive only when an item completes.** The translator reads a
+  completed reasoning item's `summary` and `content` as a thinking step, and the
+  fold carries streamed thinking blocks into a final message that omits them.
+  A host that streams a thought but drops it from its own final message still
+  leaves a Think row behind.
 - **The queue is the session's.** App-server 0.169 has no client-facing queue
   methods, so a prompt sent while a turn runs is held by `CodexSession` and started
   when the turn completes. `queue_update` is the same event the composer already

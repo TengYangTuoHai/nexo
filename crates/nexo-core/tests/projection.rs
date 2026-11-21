@@ -1107,6 +1107,71 @@ fn thinking_past_the_draft_limit_does_not_publish_an_identical_message() {
 }
 
 #[test]
+fn a_final_message_without_thinking_keeps_the_streamed_thinking() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {
+            "type": "thinking_delta", "delta": "First look."
+        }}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {
+            "type": "text_delta", "delta": "Answer"
+        }}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "Answer"}
+        ]}}),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    let row = state.messages.last().expect("final message");
+    assert_eq!(row.thinking, vec!["First look."]);
+    assert_eq!(
+        row.content.blocks().expect("blocks"),
+        &vec![
+            ContentBlock::Thinking { thinking: "First look.".to_owned() },
+            ContentBlock::Text { text: "Answer".to_owned() },
+        ]
+    );
+}
+
+#[test]
+fn a_final_message_with_no_content_still_keeps_its_streamed_thinking() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {
+            "type": "thinking_delta", "delta": "Only a thought."
+        }}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "assistant", "content": ""}}),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    let row = state.messages.last().expect("final message");
+    assert_eq!(row.thinking, vec!["Only a thought."]);
+    assert_eq!(
+        row.content.blocks().expect("blocks"),
+        &vec![ContentBlock::Thinking { thinking: "Only a thought.".to_owned() }]
+    );
+}
+
+#[test]
 fn thinking_and_a_tool_call_keep_their_own_blocks() {
     let mut projector = Projector::new();
     let mut clock = open_two(&mut projector);

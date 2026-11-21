@@ -374,6 +374,7 @@ function callFromProtocol(call: Call): ToolCallRow {
  * for it. */
 export function messageFromProtocol(message: Message, carried: ToolCallRow[] = []): ChatMessage {
   const body = bodyOf(message);
+  const thoughts = thoughtBlocks(message).filter((thought) => thought.trim() !== "");
   return {
     id: message.id,
     role: message.role,
@@ -382,7 +383,7 @@ export function messageFromProtocol(message: Message, carried: ToolCallRow[] = [
     at: message.atMs,
     intent: intentFromProtocol(message.intent),
     calls: carried,
-    thoughts: message.thinking,
+    thoughts: thoughts.length > 0 ? thoughts : message.thinking,
     outputTokens: message.outputTokens,
     durationMs: message.durationMs,
   };

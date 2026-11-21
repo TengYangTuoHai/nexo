@@ -358,6 +358,40 @@ describe("the daemon projection fills the sidebar", () => {
     expect(rows[0].intent).toBe("turn_start");
   });
 
+  test("finalized thoughts come from content blocks, with the legacy field as fallback", () => {
+    clearProjection();
+    applySnapshot(shellSnapshot([threadRow()]));
+    applyEvent(
+      event({
+        kind: "messageUpsert",
+        message: messageRow({
+          id: "m-2",
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "From content." },
+            { type: "text", text: "Reply." },
+          ],
+          thinking: [],
+        }),
+      }),
+    );
+    applyEvent(
+      event({
+        kind: "messageUpsert",
+        message: messageRow({
+          id: "m-3",
+          role: "assistant",
+          content: [{ type: "text", text: "Legacy." }],
+          thinking: ["From top level."],
+        }),
+      }),
+    );
+
+    const rows = projectedMessages("t-1");
+    expect(rows[0].thoughts).toEqual(["From content."]);
+    expect(rows[1].thoughts).toEqual(["From top level."]);
+  });
+
   test("a shell snapshot does not empty the transcript of the thread on screen", () => {
     clearProjection();
     applySnapshot(
