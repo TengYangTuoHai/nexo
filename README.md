@@ -1060,6 +1060,10 @@ the catalog says it declares. The sheet is `--popover` (#111) with a 1pt
 `#29292b` border and a 12pt radius; the rail and the thinking column sit on
 `bg-muted/30`.
 
+A star begins T3 Code's Favorites rail and keeps models across launches in
+`model_favorites`. The rail collects starred models from every agent in star order;
+selecting one of those rows still picks a model the way selecting any other row does.
+
 Closed, the control still names the level the thread runs with — T3 Code's
 `describeComposerEffort` suffix, drawn by `ModelEffort` in the same module: the
 level's word after the model's name, in `text-muted-foreground` at `max-w-24

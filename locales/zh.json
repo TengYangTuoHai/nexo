@@ -215,6 +215,9 @@
     "choose": "选择模型",
     "search": "搜索模型…",
     "current": "当前模型",
+    "favorites": "收藏",
+    "addFavorite": "加入收藏",
+    "removeFavorite": "取消收藏",
     "thinking": "思考",
     "levelsAfterFirstTurn": "发送第一条消息后可选",
     "noLevels": "这个模型没有思考强度可选"

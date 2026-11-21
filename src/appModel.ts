@@ -134,6 +134,7 @@ import {
   thinkingLevelLabel,
   type CatalogModel,
 } from "./modelCatalog";
+import { readStoredFavorites } from "./modelFavorites";
 import {
   forgetModel,
   forgetThinkingLevel,
@@ -593,6 +594,7 @@ void readStoredSidebarWidth().then((stored) => {
 /* The model and level a previous window picked last, read once per launch beside
  * the sidebar's width: a session that starts before it lands uses Pi's defaults. */
 void readStoredPreference();
+void readStoredFavorites();
 /** T3 Code's thread details panel, opened from the header's panel controls. */
 export const detailsOpen = signal(false);
 /** A title edit belongs to one row and surface; sidebar edits never change the route. */

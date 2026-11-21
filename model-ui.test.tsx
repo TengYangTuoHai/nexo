@@ -393,3 +393,58 @@ test("a draft can be pointed at Claude Code from the same rail", async () => {
   await app.press("id:delete-thread-delete");
   await app.waitFor("id:delete-thread-dialog", { state: "gone", timeout: 15000 });
 }, 120_000);
+
+test("a draft can star models and reopen the Favorites rail", async () => {
+  const app = await launch();
+  await openLocalDraft(app);
+
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.waitFor("text:Third Model", { timeout: 30000 });
+  await app.waitFor("id:model-source-favorites");
+  await app.wait(500);
+
+  /* The star is a row control, not the row's pick: starring a model leaves the
+   * composer on its current choice. */
+  await app.press("label:Add to favorites >> nth=2");
+  await app.wait(250);
+  expect(JSON.parse(app.storage().model_favorites ?? "[]")).toEqual([
+    { agent: "pi", provider: "other", id: "third-model", name: "Third Model", levels: [] },
+  ]);
+  await app.screenshot("shots/model-19-starred.png");
+
+  await app.press("id:model-source-favorites");
+  await app.wait(250);
+  expect(app.shows("text:Third Model")).toBe(true);
+  expect(app.shows("text:Fake Model")).toBe(false);
+  await app.screenshot("shots/model-20-favorites-rail.png");
+
+  await app.keyboard.press("escape");
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.waitFor("text:Third Model", { timeout: 30000 });
+  await app.press("id:model-source-favorites");
+  await app.wait(250);
+  expect(app.shows("text:Third Model")).toBe(true);
+  expect(app.shows("text:Fake Model")).toBe(false);
+  await app.screenshot("shots/model-21-favorites-reopened.png");
+
+  await app.keyboard.press("enter");
+  await app.wait(400);
+  await app.keyboard.press("escape");
+  await app.wait(250);
+  expect(app.shows("text:Third Model")).toBe(true);
+  expect(JSON.parse(app.storage().session_preference ?? "{}").model).toMatchObject({
+    agent: "pi", provider: "other", id: "third-model",
+  });
+
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker");
+  await app.press("id:model-source-favorites");
+  await app.waitFor("label:Remove from favorites");
+  await app.press("label:Remove from favorites");
+  await app.wait(250);
+  expect(JSON.parse(app.storage().model_favorites ?? "[]")).toEqual([]);
+  expect(app.shows("text:Fake Model")).toBe(false);
+  await app.keyboard.press("escape");
+}, 120_000);

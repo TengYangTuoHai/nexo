@@ -35,6 +35,7 @@ import {
 } from "./agentPresets";
 import type { AgentKind } from "./protocol";
 import {
+  availableModels,
   availableThinkingLevels,
   catalogFetching,
   catalogModels,
@@ -42,11 +43,13 @@ import {
   catalogProblem,
   declaredLevels,
   filterModels,
+  railModels,
   sourceKey,
   thinkingLevelLabel,
   type CatalogModel,
   type CatalogSource,
 } from "./modelCatalog";
+import { favoriteKey, isFavorite, toggleFavorite } from "./modelFavorites";
 import {
   PermissionsPopover,
   closePermissionsMenu,
@@ -61,6 +64,7 @@ import checkIcon from "../assets/icons/check.svg";
 import chevronDownIcon from "../assets/icons/chevron-down.svg";
 import piMark from "../assets/pi-mark.svg";
 import searchIcon from "../assets/icons/search.svg";
+import starIcon from "../assets/icons/star.svg";
 
 /** T3 Code's `w-[min(560px,…)]` popover: a 44pt rail, a 324pt list, a 192pt
  * thinking column. */
@@ -110,21 +114,24 @@ export function ModelEffort(props: { level: string | null; bright: boolean }) {
   );
 }
 
-/** The picker's own interaction state: what is typed, and which row the keyboard
- * is on. */
+/** The picker's own interaction state: what is typed, which rail is in view, and
+ * which row the keyboard is on. */
 const query = signal("");
-/** The rail entry whose catalog the list shows. Opening sets it to the thread's
- * agent, or the agent a draft's first prompt would run. */
-const railFilter = signal<AgentKind | null>(null);
+/** The rail in view: an agent's id, or the starred models' rail. Opening starts on
+ * the thread's agent, or the agent a draft's first prompt would run. */
+const railFilter = signal<string | null>(null);
 const highlighted = signal(0);
 
 /** The agent a new thread would run. Opening the picker marks this agent; a
  * thread's own agent is passed in and never changes. */
 const scopeAgent = signal<AgentKind>("pi");
 
-/** The models the picker may show: the catalog of the rail entry in view, which
- * starts as the thread's agent or the draft's preferred one. */
-const offered = computed<CatalogModel[]>(() => catalogModels(railFilter() ?? scopeAgent()));
+/** The models the picker may show: the current agent's catalog for its rail, or
+ * the starred rows from every agent's catalog for Favorites. */
+const offered = computed<CatalogModel[]>(() => {
+  const rail = railFilter() ?? scopeAgent();
+  return railModels(rail === "favorites" ? availableModels() : catalogModels(rail), rail);
+});
 
 /** The rows on screen: the offered catalog, then the search. A derived value, so
  * the list, the keyboard and the rail all follow the same rows as the search
@@ -274,9 +281,17 @@ export function ModelPicker(props: ModelPickerProps) {
       <View>
         <View style={{ flexDirection: "row", alignItems: "stretch" }}>
           <Rail
-            sources={() => AGENT_CHOICES.map((choice) => ({ agent: choice.id }))}
+            sources={() => [
+              { agent: "favorites" as AgentKind },
+              ...AGENT_CHOICES.map((choice) => ({ agent: choice.id })),
+            ]}
             marked={() => railFilter() ?? scopeAgent()}
             onPick={(entry) => {
+              if (entry === "favorites") {
+                railFilter.set(railFilter() === "favorites" ? null : "favorites");
+                highlighted.set(0);
+                return;
+              }
               railFilter.set(entry === (railFilter() ?? scopeAgent()) ? null : entry);
               highlighted.set(0);
             }}
@@ -309,6 +324,11 @@ export function ModelPicker(props: ModelPickerProps) {
                       selected={isCurrent(model, props.current)}
                       hot={at() === index()}
                       jump={at() < 9 ? `⌘${at() + 1}` : null}
+                      favorite={isFavorite(model)}
+                      onToggleFavorite={() => {
+                        toggleFavorite(model);
+                        if (railFilter() === "favorites") highlighted.set(0);
+                      }}
                       onPress={() => {
                         highlighted.set(at());
                         props.onPickModel(entry());
@@ -437,7 +457,7 @@ function PickerFooter(props: {
 function Rail(props: {
   sources: () => CatalogSource[];
   marked: () => string | null;
-  onPick: (entry: AgentKind) => void;
+  onPick: (entry: string) => void;
 }) {
   return (
     <View style={{ width: RAIL_WIDTH, backgroundColor: palette.muted, borderRightWidth: 1, borderRightColor: palette.border }}>
@@ -450,8 +470,8 @@ function Rail(props: {
           return (
             <View
               testID={`model-source-${key}`}
-              onPress={() => props.onPick(source.agent)}
-              accessibilityLabel={agentName(source.agent)}
+              onPress={() => props.onPick(key)}
+              accessibilityLabel={key === "favorites" ? t("model.favorites") : agentName(source.agent)}
               hoverStyle={{ backgroundColor: palette.accent }}
               style={{
                 width: RAIL_ENTRY,
@@ -461,10 +481,17 @@ function Rail(props: {
                 backgroundColor: marked() ? palette.accent : "transparent",
               }}
             >
-              <Image
-                src={agentMark(source.agent).src}
-                style={{ width: 20, height: 20, opacity: marked() ? 1 : 0.6, tintColor: agentMark(source.agent).tint }}
-              />
+              {source.agent === "favorites" ? (
+                <Image
+                  src={starIcon}
+                  style={{ width: 20, height: 20, opacity: marked() ? 1 : 0.6, tintColor: palette.foreground }}
+                />
+              ) : (
+                <Image
+                  src={agentMark(source.agent).src}
+                  style={{ width: 20, height: 20, opacity: marked() ? 1 : 0.6, tintColor: agentMark(source.agent).tint }}
+                />
+              )}
               <If when={marked()}>
                 <View
                   style={{
@@ -526,6 +553,8 @@ function ModelRow(props: {
   selected: boolean;
   hot: boolean;
   jump: string | null;
+  favorite: boolean;
+  onToggleFavorite: () => void;
   onPress: () => void;
 }) {
   return (
@@ -565,6 +594,24 @@ function ModelRow(props: {
           style={{ width: 14, height: 14, tintColor: palette.foreground, flexShrink: 0 }}
         />
       </If>
+      <Text
+        testID={`model-favorite-${props.model.agent}-${props.model.provider}-${props.model.id}`}
+        onPress={props.onToggleFavorite}
+        focusable={true}
+        accessibilityLabel={props.favorite ? t("model.removeFavorite") : t("model.addFavorite")}
+        hoverStyle={{ backgroundColor: palette.accent }}
+        style={{ width: 18, height: 24, alignItems: "center", justifyContent: "center", borderRadius: 4 }}
+      >
+        <Image
+          src={starIcon}
+          style={{
+            width: 14,
+            height: 14,
+            tintColor: props.favorite ? palette.warning : palette.mutedForeground,
+            opacity: props.favorite ? 1 : 0.55,
+          }}
+        />
+      </Text>
       <Text
         style={{
           color: palette.mutedForeground,

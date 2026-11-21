@@ -215,6 +215,9 @@
     "choose": "Choose model",
     "search": "Search models…",
     "current": "Current model",
+    "favorites": "Favorites",
+    "addFavorite": "Add to favorites",
+    "removeFavorite": "Remove from favorites",
     "thinking": "Thinking",
     "levelsAfterFirstTurn": "Available after the first message",
     "noLevels": "This model offers no thinking levels"

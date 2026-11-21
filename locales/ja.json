@@ -215,6 +215,9 @@
     "choose": "モデルを選択",
     "search": "モデルを検索…",
     "current": "現在のモデル",
+    "favorites": "お気に入り",
+    "addFavorite": "お気に入りに追加",
+    "removeFavorite": "お気に入りから削除",
     "thinking": "思考",
     "levelsAfterFirstTurn": "最初のメッセージの後に選択できます",
     "noLevels": "このモデルには思考レベルがありません"

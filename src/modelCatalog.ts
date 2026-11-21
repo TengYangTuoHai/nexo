@@ -19,6 +19,7 @@
  */
 
 import { signal } from "nsh";
+import { favoriteKey, modelFavorites } from "./modelFavorites";
 import type { AgentKind } from "./protocol";
 
 /** One model of one agent's catalog. Pi's `get_available_models` reports a name
@@ -233,6 +234,16 @@ export function filterModels(models: CatalogModel[], query: string): CatalogMode
     const exact = Number(b.name.toLowerCase() === trimmed) - Number(a.name.toLowerCase() === trimmed);
     return exact;
   });
+}
+
+/** The rows a rail shows. Favorites lead on their own rail, keeping star order;
+ * every other rail keeps the order its agent reported. */
+export function railModels(models: CatalogModel[], rail: string | null): CatalogModel[] {
+  if (rail !== "favorites") return models;
+  const ranked = new Map(modelFavorites().map((model, index) => [favoriteKey(model), index]));
+  return models
+    .filter((model) => ranked.has(favoriteKey(model)))
+    .sort((left, right) => (ranked.get(favoriteKey(left)) ?? 0) - (ranked.get(favoriteKey(right)) ?? 0));
 }
 
 /** Pi's level ids as the picker labels them, in T3 Code's words. A harness host
