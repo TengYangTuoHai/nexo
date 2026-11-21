@@ -140,22 +140,36 @@ impl Bootstrap {
     /// second daemon, and a connection must not be attempted before anything is
     /// listening. The caller's only job is to not wait on a UI thread, which is
     /// what the nsh boundary does.
-    pub fn ensure(&mut self) -> Value {
+    ///
+    /// `release_version` is the daemon this app carries. A process left behind by
+    /// another version is not reused: it answers requests of this release with a
+    /// protocol it has never heard of, so it is stopped and the bundle's daemon takes
+    /// its place. A newer daemon is left alone — the capabilities it advertises say
+    /// what a window may rely on, so an older app can share it.
+    pub fn ensure(&mut self, release_version: &str) -> Value {
         let started = Instant::now();
         let state = match state_dir() {
             Ok(state) => state,
             Err(error) => return error_payload("BAD_STATE_DIR", &error),
         };
         if let Some(live) = live_daemon(&state) {
-            let outcome = json!({
-                "ok": true, "launched": false, "daemon": live, "stateDir": state,
-                "elapsedMs": started.elapsed().as_millis(),
-            });
-            log(
-                &state,
-                &format!("reuse {compact}", compact = compact(&outcome)),
-            );
-            return outcome;
+            match outdated_daemon(&live, release_version) {
+                None => {
+                    let outcome = json!({
+                        "ok": true, "launched": false, "daemon": live, "stateDir": state,
+                        "elapsedMs": started.elapsed().as_millis(),
+                    });
+                    log(
+                        &state,
+                        &format!("reuse {compact}", compact = compact(&outcome)),
+                    );
+                    return outcome;
+                }
+                Some(found) => {
+                    log(&state, &format!("replace local daemon {found} with {release_version}"));
+                    stop_local(&state);
+                }
+            }
         }
 
         // Serialize starts across GUIs, then look again: another window may have
@@ -168,15 +182,23 @@ impl Bootstrap {
             );
         };
         if let Some(live) = live_daemon(&state) {
-            let outcome = json!({
-                "ok": true, "launched": false, "waitedForOther": true, "daemon": live, "stateDir": state,
-                "elapsedMs": started.elapsed().as_millis(),
-            });
-            log(
-                &state,
-                &format!("reuse {compact}", compact = compact(&outcome)),
-            );
-            return outcome;
+            // Another window may have started a daemon while this one waited. The
+            // same rule applies to it: only a daemon this release can speak to is
+            // reused.
+            if let Some(found) = outdated_daemon(&live, release_version) {
+                log(&state, &format!("replace local daemon {found} with {release_version}"));
+                stop_local(&state);
+            } else {
+                let outcome = json!({
+                    "ok": true, "launched": false, "waitedForOther": true, "daemon": live, "stateDir": state,
+                    "elapsedMs": started.elapsed().as_millis(),
+                });
+                log(
+                    &state,
+                    &format!("reuse {compact}", compact = compact(&outcome)),
+                );
+                return outcome;
+            }
         }
 
         let helper = match find_helper(&helper_candidates()) {
@@ -248,6 +270,35 @@ impl Bootstrap {
         log(&state, &format!("stop {}", compact(&outcome)));
         outcome
     }
+}
+
+/// The version of the daemon that answered, when it is older than the one this app
+/// carries.
+fn outdated_daemon(live: &Value, release_version: &str) -> Option<String> {
+    let found = live.get("daemonVersion").and_then(Value::as_str).unwrap_or("");
+    crate::daemon_version::is_older(found, release_version).then(|| found.to_owned())
+}
+
+/// Stops the daemon a descriptor names and waits for it to be gone: it holds the
+/// state directory's lock until it exits, and a start before that is refused.
+fn stop_local(state: &Path) {
+    let Some(pid) = read_descriptor(state).and_then(|descriptor| {
+        descriptor.get("pid").and_then(Value::as_u64)
+    }) else {
+        return;
+    };
+    if unsafe { libc::kill(pid as i32, libc::SIGTERM) } != 0 {
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        // A signal asks; a process that still exists has not let the lock go.
+        if unsafe { libc::kill(pid as i32, 0) } != 0 {
+            return;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    log(state, &format!("daemon {pid} still answers after signalled"));
 }
 
 /// The daemon never dies with the GUI, so nothing here keeps a handle to it. The

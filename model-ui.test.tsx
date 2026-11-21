@@ -355,9 +355,14 @@ test("a draft can be pointed at Claude Code from the same rail", async () => {
 
   await app.press("id:model-control");
   await app.waitFor("id:model-picker");
-  /* Every agent with a catalog is a rail entry, in the order its first row
-   * appeared. The scripted Claude Code answers the same handshake the real one
-   * does, so selecting it is the same act as selecting Pi or the harness. */
+  /* A draft opens on its preferred agent. Storage starts empty, so only Pi's
+   * models are offered even though the other agents have answered their probes. */
+  await app.waitFor("text:Fake Model", { timeout: 30000 });
+  expect(app.shows("text:Claude Sonnet")).toBe(false);
+  await app.screenshot("shots/model-16a-draft-default-agent.png");
+
+  /* The other agents are cached for a switch, so the same picker can move to
+   * Claude Code when the person asks for it. */
   await app.waitFor("id:model-source-claude", { timeout: 30000 });
   await app.press("id:model-source-claude");
   await app.waitFor("text:Claude Sonnet");

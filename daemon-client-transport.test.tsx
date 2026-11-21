@@ -122,6 +122,25 @@ describe("the connection layer over an injected transport", () => {
     await client.stop();
   });
 
+  test("an older daemon is not asked for an agent's catalog without a thread", async () => {
+    const { client, socket } = await connected();
+    expect(client.supports("agentCatalog")).toBe(false);
+    for (const payload of [{ agent: "pi", workspace: "/work/app" }, { agent: "dsh", cacheOnly: true }]) {
+      const error = await client.request("pi.availableModels", payload).catch((error: unknown) => error as Error);
+      expect(error.message).toContain("needs an update to list an agent's models");
+    }
+    expect(socket.sent.filter((frame) => frame.kind === "request")).toEqual([]);
+    expect(client.connectionState).toBe("live");
+    /* A thread's own catalog is the shape this daemon does answer. */
+    const answer = client.request("pi.availableModels", { threadId: "t1" });
+    await flush();
+    const action = lastRequest(socket, "pi.availableModels");
+    socket.give({ kind: "response", response: { requestId: action.requestId, commandId: action.commandId,
+      ok: true, data: { threadId: "t1", data: { models: [] } }, error: null } });
+    expect((await answer).ok).toBe(true);
+    await client.stop();
+  });
+
   test("an older daemon is not sent a directory browsing method it cannot decode", async () => {
     const { client, socket } = await connected();
     let message = "";

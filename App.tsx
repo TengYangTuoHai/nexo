@@ -911,7 +911,7 @@ function DesktopShell() {
       <If when={modelMenuOpen()}>
         <ModelPicker
           anchor={modelControlView()}
-          agent={currentShell()?.agent ?? null}
+          agent={currentShell()?.agent ?? preferredAgent()}
           current={currentShell()?.model ?? preferredModel()}
           currentLevel={composerThinkingLevel()}
           onPickModel={pickModel}

@@ -1224,7 +1224,7 @@ async fn authenticate(
 
 /// Runs the daemon's ensure script over an exec channel, then reads its token.
 ///
-/// A machine that has no daemon gets the release this app ships with, installed
+/// A machine whose daemon is not the one this app ships with is given that release
 /// over the same connection — the desktop's `remote_ensure` with an exec channel
 /// where `ssh_with_input` was.
 async fn prepare(
@@ -1236,18 +1236,16 @@ async fn prepare(
     let script = remote::remote_ensure_script(release_version)?;
     progress(remote::PrepareStage::Checking);
     let mut descriptor = answer_from(handle, target, &script).await?;
-    if descriptor.get("code").and_then(Value::as_str) == Some("NO_HELPER") {
-        let os = descriptor
-            .get("os")
-            .and_then(Value::as_str)
-            .ok_or("REMOTE_FAILED: remote OS missing")?;
-        let arch = descriptor
-            .get("arch")
-            .and_then(Value::as_str)
-            .ok_or("REMOTE_FAILED: remote architecture missing")?;
+    if let Some(build) = remote::release_to_install(&descriptor, release_version)? {
         progress(remote::PrepareStage::Downloading);
         let daemon = tokio::task::block_in_place(|| {
-            crate::remote_release::download(release_version, os, arch, &|| false)
+            crate::remote_release::download(release_version, &build.os, &build.arch, &|| false)
+        })
+        .map_err(|error| match remote::machine_version(&descriptor) {
+            Some(found) => format!(
+                "OUTDATED_DAEMON: {target} runs daemon {found} and this app needs {release_version}; fetching that version failed: {error}"
+            ),
+            None => error,
         })?;
         progress(remote::PrepareStage::Installing);
         install_daemon(handle, release_version, &daemon).await?;
@@ -1268,6 +1266,7 @@ async fn prepare(
     if descriptor.get("endpoint").and_then(Value::as_str).is_none() {
         return Err(format!("the descriptor from {target} has no endpoint"));
     }
+    remote::require_answering_version(target, &descriptor, release_version)?;
     let instance = descriptor
         .get("daemonInstanceId")
         .and_then(Value::as_str)

@@ -38,12 +38,11 @@ fn main() {
         },
         "probe" => match serve::probe(&state_dir) {
             Some(live) => out(json!({ "ok": true, "live": true, "readiness": live })),
-            None if nexo_daemon::instance::read_descriptor(&state_dir).is_some() => fail(
+            None if nexo_daemon::instance::read_descriptor(&state_dir).is_some() => fail_probe(
                 "STALE_DESCRIPTOR",
                 "a descriptor exists but its endpoint does not answer",
-                3,
             ),
-            None => fail("NOT_RUNNING", "no daemon is running", 3),
+            None => fail_probe("NOT_RUNNING", "no daemon is running"),
         },
         "compact" => match serve::compact_store(&state_dir) {
             Ok(deleted) => out(json!({ "ok": true, "deletedDraftEvents": deleted })),
@@ -115,4 +114,22 @@ fn fail(code: &str, message: &str, exit_code: i32) -> ! {
             .unwrap_or_default()
     );
     process::exit(exit_code)
+}
+
+/// A probe that finds nothing still names the binary that answered it. The remote
+/// ensure script learns which daemon it is about to start this way, and stops a
+/// different one that is already running before the two can disagree about the
+/// protocol they speak.
+fn fail_probe(code: &str, message: &str) -> ! {
+    println!(
+        "{}",
+        serde_json::to_string(&json!({
+            "ok": false,
+            "code": code,
+            "message": message,
+            "daemonVersion": env!("CARGO_PKG_VERSION"),
+        }))
+        .unwrap_or_default()
+    );
+    process::exit(3)
 }

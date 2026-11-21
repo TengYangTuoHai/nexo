@@ -106,7 +106,9 @@ impl Bootstrap {
         }
         #[cfg(not(target_os = "ios"))]
         {
-            let report = blocking(|| nexo_core::bootstrap::Bootstrap::new().ensure()).await;
+            let report = blocking(|| {
+                nexo_core::bootstrap::Bootstrap::new().ensure(env!("NEXO_DAEMON_RELEASE_VERSION"))
+            }).await;
             json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the bootstrap task was cancelled")))
         }
     }

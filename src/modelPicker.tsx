@@ -25,7 +25,7 @@ import { Input } from "nsh/base";
 import { palette, withAlpha } from "./theme";
 import { t } from "nsh/i18n";
 import type { ThreadModel } from "./threads";
-import { agentMark, agentName } from "./agents";
+import { AGENT_CHOICES, agentMark, agentName } from "./agents";
 import {
   AgentPresetControl,
   AgentPresetsPopover,
@@ -40,7 +40,6 @@ import {
   catalogModels,
   catalogModelName,
   catalogProblem,
-  catalogSources,
   declaredLevels,
   filterModels,
   sourceKey,
@@ -111,31 +110,26 @@ export function ModelEffort(props: { level: string | null; bright: boolean }) {
   );
 }
 
-/** The picker's own interaction state: what is typed, which agent the rail has
- * filtered to, and which row the keyboard is on. */
+/** The picker's own interaction state: what is typed, and which row the keyboard
+ * is on. */
 const query = signal("");
-/** The rail entry in view: the agent's own name, as `sourceKey` spells it. */
-const railFilter = signal<string | null>(null);
+/** The rail entry whose catalog the list shows. Opening sets it to the thread's
+ * agent, or the agent a draft's first prompt would run. */
+const railFilter = signal<AgentKind | null>(null);
 const highlighted = signal(0);
 
-/** The agent whose models this open offers, or null for a draft that offers every
- * agent's. Opening the picker fixes it: a thread's agent never changes, and a
- * draft's pick is what chooses one for the thread it creates. */
-const scopeAgent = signal<AgentKind | null>(null);
+/** The agent a new thread would run. Opening the picker marks this agent; a
+ * thread's own agent is passed in and never changes. */
+const scopeAgent = signal<AgentKind>("pi");
 
-/** The models the picker may show: a thread's own agent's, or, while its thread
- * does not exist yet, every agent's — the pick is what decides which agent the
- * thread is created with. */
-const offered = computed<CatalogModel[]>(() => catalogModels(scopeAgent()));
+/** The models the picker may show: the catalog of the rail entry in view, which
+ * starts as the thread's agent or the draft's preferred one. */
+const offered = computed<CatalogModel[]>(() => catalogModels(railFilter() ?? scopeAgent()));
 
-/** The rows on screen: the rail's agent, then the search. A derived value, so
+/** The rows on screen: the offered catalog, then the search. A derived value, so
  * the list, the keyboard and the rail all follow the same rows as the search
  * changes — a press cannot aim at a row that is gone. */
-const rows = computed(() => {
-  const filter = railFilter();
-  const models = offered().filter((model) => filter === null || model.agent === filter);
-  return filterModels(models, query());
-});
+const rows = computed(() => filterModels(offered(), query()));
 /** The row the keyboard is on, kept inside the rows that are actually there. */
 const index = computed(() => Math.min(highlighted(), Math.max(rows().length - 1, 0)));
 
@@ -143,9 +137,8 @@ const index = computed(() => Math.min(highlighted(), Math.max(rows().length - 1,
 export type ModelPickerProps = {
   /** The composer's model control, which the popover is placed against. */
   anchor: ViewRef | null;
-  /** The agent the thread on screen runs, or null while the thread does not exist
-   * yet — a draft composer offers every agent's rows, and the pick is what fixes
-   * one. */
+  /** The agent the thread on screen runs, or the agent a draft's first prompt
+   * would run. */
   agent: AgentKind | null;
   /** This thread's model, mirrored from the agent; null until it has named one. For
    * a draft, the model the first prompt will run. */
@@ -183,10 +176,10 @@ type ColumnLevels = {
  * levels there, the harness as `reasoning.efforts` and Pi as the model's
  * `thinkingLevelMap`, so a draft offers the same levels a session would. */
 function pickerLevels(
-  agent: AgentKind | null,
+  isThread: boolean,
   current: ThreadModel | CatalogModel | null,
 ): ColumnLevels {
-  if (agent !== null) return { levels: availableThinkingLevels(), note: null };
+  if (isThread) return { levels: availableThinkingLevels(), note: null };
   const declared = declaredLevels(current);
   if (declared === null) return { levels: [], note: "afterFirstTurn" };
   return { levels: declared, note: declared.length === 0 ? "none" : null };
@@ -195,8 +188,8 @@ function pickerLevels(
 /** A fresh open starts with an empty search and no rail filter, so every model the
  * agent has is reachable, and puts the cursor on the thread's own model — the one
  * the user last picked for it — rather than at the top of the list. `agent` is the
- * thread's, or null for a draft that offers every agent's models. */
-export function beginModelPicker(current: ThreadModel | null, agent: AgentKind | null): void {
+ * thread's, or the draft's preferred one. */
+export function beginModelPicker(current: ThreadModel | null, agent: AgentKind): void {
   scopeAgent.set(agent);
   query.set("");
   railFilter.set(null);
@@ -281,15 +274,10 @@ export function ModelPicker(props: ModelPickerProps) {
       <View>
         <View style={{ flexDirection: "row", alignItems: "stretch" }}>
           <Rail
-            sources={() => catalogSources(offered())}
-            /* T3 Code marks the rail entry of the highlighted model, falling back
-             * to the model the thread is on: the bar follows the cursor rather
-             * than a filter the user has to remember to clear. */
-            marked={() => railFilter() ?? sourceOf(rows()[index()]) ?? sourceOf(props.current) ?? null}
+            sources={() => AGENT_CHOICES.map((choice) => ({ agent: choice.id }))}
+            marked={() => railFilter() ?? scopeAgent()}
             onPick={(entry) => {
-              /* A rail entry filters the list to that agent; pressing the one
-               * already marked lifts the filter again. */
-              railFilter.set(railFilter() === entry ? null : entry);
+              railFilter.set(entry === (railFilter() ?? scopeAgent()) ? null : entry);
               highlighted.set(0);
             }}
           />
@@ -333,9 +321,9 @@ export function ModelPicker(props: ModelPickerProps) {
           </View>
 
           <ThinkingColumn
-            levels={() => pickerLevels(scopeAgent(), props.current)}
+            levels={() => pickerLevels(props.agent !== null, props.current)}
             currentLevel={props.currentLevel}
-            modelName={() => catalogModelName(props.agent ?? scopeAgent(), props.current) ?? ""}
+            modelName={() => catalogModelName(scopeAgent(), props.current) ?? ""}
             onPickLevel={props.onPickLevel}
           />
         </View>
@@ -345,7 +333,7 @@ export function ModelPicker(props: ModelPickerProps) {
          * right. The permission mode is written on the row, so a draft has none to
          * show; the composition is a creation-time choice, so a draft has one — and
          * that is exactly where a person picks it. */}
-        <If when={scopeAgent() !== null || props.agentPreset() !== null}>
+        <If when={props.agent !== null || props.agentPreset() !== null}>
           <PickerFooter
             anchor={(node) => {
               footerTrigger.set(node);
@@ -355,7 +343,7 @@ export function ModelPicker(props: ModelPickerProps) {
             }}
             mode={props.workMode}
             preset={props.agentPreset}
-            canChangeMode={() => scopeAgent() !== null}
+            canChangeMode={() => props.agent !== null}
           />
         </If>
         <If when={agentPresetsMenu() === "picker"}>
@@ -443,25 +431,26 @@ function PickerFooter(props: {
 }
 
 /** T3 Code's provider rail, regrouped by agent: `w-11 bg-muted/30`, 44pt
- * entries, a 3×20pt bar of `--primary` marking the one in view. An entry is one
- * agent, because that is what a pick decides for a draft — which agent runs the
- * thread — while a provider is a row's own label: a harness host's catalog is one
- * agent however many provider groups it serves. */
-function Rail(props: { sources: () => CatalogSource[]; marked: () => string | null; onPick: (entry: string) => void }) {
+ * entries, a 3×20pt bar of `--primary` marking the catalog in view. An entry is
+ * one agent, while a provider is a row's own label: a harness host's catalog is
+ * one agent however many provider groups it serves. */
+function Rail(props: {
+  sources: () => CatalogSource[];
+  marked: () => string | null;
+  onPick: (entry: AgentKind) => void;
+}) {
   return (
     <View style={{ width: RAIL_WIDTH, backgroundColor: palette.muted, borderRightWidth: 1, borderRightColor: palette.border }}>
       <Each of={props.sources()} key={(source) => sourceKey(source)}>
         {(entry) => {
           const source = entry();
           const key = sourceKey(source);
-          /* The mark follows the cursor and the thread's model, which change
-           * while the rail's rows stay keyed by source: the comparison is read
-           * where it is drawn, not captured here. */
+          /* The mark names the agent whose catalog the list shows. */
           const marked = () => key === props.marked();
           return (
             <View
               testID={`model-source-${key}`}
-              onPress={() => props.onPick(key)}
+              onPress={() => props.onPick(source.agent)}
               accessibilityLabel={agentName(source.agent)}
               hoverStyle={{ backgroundColor: palette.accent }}
               style={{
@@ -690,23 +679,10 @@ function isCurrent(model: CatalogModel, current: ThreadModel | CatalogModel | nu
   return !("agent" in current) || current.agent === model.agent;
 }
 
-/** A model's rail entry: the agent that runs it. A row that is not there (an
- * empty list) names no source. */
-function sourceOf(model: ThreadModel | CatalogModel | null | undefined): string | null {
-  if (model === null || model === undefined) return null;
-  const agent = "agent" in model ? model.agent : scopeAgent() ?? "pi";
-  return sourceKey({ agent });
-}
-
-/** What an empty list means. An agent that could not answer says why; otherwise
- * there is simply no row matching the search or the rail. */
+/** What an empty list means. The agent that could not answer says why; otherwise
+ * there is simply no row matching the search. */
 function emptyReason(): string {
-  const filtered = railFilter();
-  const agent = filtered === null ? scopeAgent() : (filtered as AgentKind);
-  const candidates = agent === null ? ["pi", "dsh", "codex", "claude", "omp"] as AgentKind[] : [agent];
-  for (const candidate of candidates) {
-    const problem = catalogProblem(candidate);
-    if (problem !== null) return problem;
-  }
+  const problem = catalogProblem(railFilter() ?? scopeAgent());
+  if (problem !== null) return problem;
   return "No models found";
 }

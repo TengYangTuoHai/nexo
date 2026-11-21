@@ -76,6 +76,9 @@ pub mod ssh_keys;
 pub mod private_file;
 #[cfg(not(target_arch = "wasm32"))]
 mod remote_release;
+// Whether the daemon that answers is older than the one this app carries: the rule
+// both the local daemon and the machines reached over SSH follow.
+mod daemon_version;
 pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod testkit;

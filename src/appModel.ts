@@ -1300,8 +1300,10 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
  * start a process would leave the picker with nothing to show rather than with an
  * answer. A draft has no process — and must not create a thread just to list
  * models — so it asks every agent what it offers in the checkout the first prompt
- * would run in. The answers arrive as promises, so opening the popover never waits
- * on a subprocess on the thread that draws it. */
+ * would run in. The draft's catalog is asked for its preferred agent: that is the
+ * agent its first prompt creates, and the picker must offer that agent's models
+ * rather than every agent's. The answers arrive as promises, so opening the
+ * popover never waits on a subprocess on the thread that draws it. */
 export function openModelPicker() {
   if (submissionLocked()) return;
   if (modelMenuOpen()) {
@@ -1315,11 +1317,9 @@ export function openModelPicker() {
     return;
   }
   closePermissionsMenu();
-  /* A thread's agent is the thread's; a draft has none yet, and the agent it would
-   * run is the one the last pick left. That is the difference between what the
-   * picker may offer (every agent, for a draft) and what the session will actually
-   * be composed of (the remembered one) — the harness's modes hang off the latter. */
-  const threadAgent = id === null ? null : (currentShell()?.agent ?? "pi");
+  /* A thread's agent is the thread's. A draft's is the one its first prompt would
+   * run, so the picker's rows and its footer agree with what submission sends. */
+  const threadAgent = id === null ? preferredAgent() : (currentShell()?.agent ?? "pi");
   const draftAgent = id === null ? preferredAgent() : threadAgent;
   const current = id === null ? preferredModel() : (currentShell()?.model ?? null);
   beginModelPicker(current, threadAgent);
@@ -1342,11 +1342,11 @@ export function openModelPicker() {
   }
   if (id !== null) {
     refreshWorkModes();
-    setCatalogFetching(threadAgent!, true);
+    setCatalogFetching(threadAgent, true);
     void daemon
       .availableModels(id)
       .then((answer) => {
-        noteAvailableModels(threadAgent!, answer.data);
+        noteAvailableModels(threadAgent, answer.data);
         /* The catalog may have been empty when the popover opened: put the
          * highlight on the thread's model once its row exists. */
         focusModel(currentShell()?.model ?? null);
@@ -1356,9 +1356,11 @@ export function openModelPicker() {
       .catch((error: unknown) => reportFailure("pi.availableModels", error));
     return;
   }
-  /* Both agents are asked at once, and each answers on its own: Pi's list is a
-   * short-lived process, the harness's the catalog of its resident host, so waiting
-   * for the slower one would hold back the rows the other already has.
+  /* Every agent is asked at once, and each answers on its own: Pi's list is a
+   * short-lived process, a harness host's the catalog of a resident process, so
+   * waiting for one would hold back the rows the others already have. Only the
+   * draft's preferred agent is shown until a model from another rail entry is
+   * picked; caching the other catalogs makes that switch immediate.
    *
    * The harness is also asked what it said last time, before the live read is
    * issued: a picker that opens while no host is up lists its routes at once rather
@@ -1516,6 +1518,7 @@ export function pickModel(model: CatalogModel) {
   if (id === null) {
     /* No thread yet: this pick is what the first prompt creates it with, so it is
      * remembered rather than written anywhere — there is nowhere yet to write. */
+    rememberAgent(model.agent);
     rememberModel(model);
     clearThinkingLevels();
     dropLevelThisRouteLacks(model);

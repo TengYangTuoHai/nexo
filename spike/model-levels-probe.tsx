@@ -4,6 +4,7 @@ import { mount, signal, Text, View } from "nsh";
 import type { ViewRef } from "nsh";
 import { ModelPicker, beginModelPicker } from "../src/modelPicker";
 import { noteAvailableModels, type CatalogModel } from "../src/modelCatalog";
+import { rememberAgent } from "../src/sessionPreference";
 
 const ROUTES: CatalogModel[] = [
   { agent: "dsh", provider: "magpie", id: "flash", name: "DeepSeek Flash", levels: ["low", "high", "max"] },
@@ -26,8 +27,10 @@ noteAvailableModels("pi", { models: ROUTES.filter((route) => route.agent === "pi
 const chosen = signal<CatalogModel>(ROUTES[0]);
 const level = signal<string | null>(null);
 const anchor = signal<ViewRef | null>(null);
-/* A draft: no agent is fixed yet, so the picker offers every agent's models. */
-beginModelPicker(chosen(), null);
+/* A draft starts on its preferred agent: the probe fixes it to the model's agent
+ * so both catalog halves are reachable from the rail. */
+rememberAgent(chosen().agent);
+beginModelPicker(chosen(), chosen().agent);
 
 function Probe() {
   return (
@@ -43,10 +46,13 @@ function Probe() {
       </View>
       <ModelPicker
         anchor={anchor()}
-        agent={null}
+        agent={chosen().agent}
         current={chosen()}
         currentLevel={level()}
-        onPickModel={(model) => chosen.set(model)}
+        onPickModel={(model) => {
+          chosen.set(model);
+          rememberAgent(model.agent);
+        }}
         onPickLevel={(picked) => level.set(picked)}
         agentPreset={() => null}
         onPickAgentPreset={() => {}}

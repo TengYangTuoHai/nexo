@@ -82,6 +82,14 @@ type Subscription = {
 };
 const asError = (error: unknown): Error => error instanceof Error ? error : new Error(String(error));
 
+/** Whether a payload names a thread. The agent catalog is the one method whose
+ * payload either names one or asks about an agent that has none. */
+function namesThread(payload: JsonValue): boolean {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return false;
+  const threadId = (payload as Record<string, unknown>).threadId;
+  return typeof threadId === "string" && threadId !== "";
+}
+
 export class DaemonClient {
   private connection: WebSocketConnection | null = null;
   private readonly requests = new Map<string, Pending>();
@@ -154,6 +162,11 @@ export class DaemonClient {
     }
     if (method === "threads.submit" && !this.capabilities.includes("submissionProgress")) {
       return Promise.reject(new Error("This environment's daemon needs an update to submit messages."));
+    }
+    /* A threadless catalog read is a later shape of the same method: a daemon
+     * that predates it answers as if no thread had been named. */
+    if (method === "pi.availableModels" && !namesThread(payload) && !this.capabilities.includes("agentCatalog")) {
+      return Promise.reject(new Error("This environment's daemon needs an update to list an agent's models."));
     }
     if (method.startsWith("terminal.") && !this.supports("terminal")) {
       return Promise.reject(new Error("This environment's daemon needs an update to open terminals."));

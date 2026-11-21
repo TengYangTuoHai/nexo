@@ -82,7 +82,10 @@ never automatically resent; late output stays attached to the original run. The
 agent must settle that run before another submission can be admitted.
 
 Model and thinking-level reads use the agent's independent catalog, including when
-a thread is named. They neither start that thread's runtime nor take its command
+a thread is named. A composer whose thread does not exist yet asks the same method
+without a thread, which is the `agentCatalog` capability; a daemon that predates it
+is reported as needing an update rather than answering as if no thread were named.
+The reads neither start that thread's runtime nor take its command
 lock. The selected provider/model determines its levels; an older Pi without level
 metadata retains only its known current level. Catalog errors belong to the picker
 and can be retried. Opening or resuming DSH sessions does not fetch every provider's
@@ -241,7 +244,10 @@ when a readable helper has lost its execute permission during transfer.
 `make install` is the same release for this machine: it packages, quits the
 installed app, stops the daemon, and replaces `/Applications/Nexo.app` with the new
 bundle. Stopping the daemon is what makes the next launch run the daemon from the
-new bundle, so a turn that is running ends with the install. A development
+new bundle, so a turn that is running ends with the install. A launch reaches that
+state by itself too: a local daemon of another version is stopped and the bundle's
+daemon starts in its place, because the version is the protocol a window speaks and
+a newer daemon's capabilities already say what it may rely on. A development
 instance started elsewhere is left alone.
 
 Transfer the ZIP for the destination Mac's architecture, extract it, and copy the
@@ -281,13 +287,18 @@ environment id for every later command and subscription. The daemon keeps one
 stable `environmentId` across restarts, so the identity survives an endpoint
 change; the window tags the rows it receives with the connection they arrived on.
 
-When no daemon is installed, the native connection manager detects the remote
-OS and CPU, downloads the exact daemon release version bundled with this app via
-local `gh`, verifies the archive checksum, and streams the executable over SSH.
-The remote host verifies the transferred bytes and that they run before atomically
-publishing `~/.nexo/runtime/versions/<version>/nexo-daemon`. The installer reuses
-an existing binary and does not replace one installed by the user. Concurrent
-connections to different environments proceed independently.
+Every connection compares the daemon the machine answers with the release this app
+bundles. A machine whose daemon is older — or that has none — is brought to that
+release: the native connection manager detects the remote OS and CPU, downloads the
+exact version via local `gh`, verifies the archive checksum, and streams the
+executable over SSH. The remote host verifies the transferred bytes and that they
+run before atomically publishing `~/.nexo/runtime/versions/<version>/nexo-daemon`.
+The script then starts that binary, stopping a daemon of another version that is
+still answering, so a machine cannot keep a protocol of a different age. A newer
+daemon is left alone: its capabilities say what this window may rely on. A machine
+that cannot be brought to this version — no `gh`, no matching release, an
+unsupported platform — is refused with both versions named, on its environment row.
+Concurrent connections to different environments proceed independently.
 
 For automatic installation, this computer needs the GitHub CLI (`gh`) installed
 and authenticated with access to the private Nexo repository (`gh auth login`).
@@ -303,10 +314,13 @@ A remote machine needs:
 - Pi on the non-interactive login shell's `PATH`, and the provider sign-in that Pi
   needs on that machine.
 
-Before downloading, Nexo also checks for `nexo-daemon` on the remote `PATH` and
-at `~/.nexo/bin/nexo-daemon`; those existing installations remain usable without
-`gh`. Unsupported platforms, missing release access, checksum failures, and
-incompatible executables are reported on the environment row for retry.
+The daemon this app installed for its own version is used first. Without it, Nexo
+falls back to `nexo-daemon` on the remote `PATH` and `~/.nexo/bin/nexo-daemon`, so a
+machine that has no release access still works when a matching build was installed
+there by hand. The installer never replaces a binary the person installed; it
+publishes its own under `~/.nexo/runtime/versions/<version>/`. Missing release
+access, checksum failures, and incompatible executables are reported on the
+environment row for retry.
 
 The remote daemon has its own store, projects and Pi sessions; nothing is copied
 from this computer. An unreachable environment stays in the list with its error,
@@ -1022,15 +1036,16 @@ changed it in the meantime is refused with the queue that won, rather than appli
 ### Model picker
 
 The composer's model control opens T3 Code's `ProviderModelPicker` (`src/modelPicker.tsx`).
-A draft — a composer whose thread does not exist yet — opens the same picker, and there the
-rail offers every agent: the row a person picks is what decides which agent the
-thread is created with, which is why the catalog is asked for without a thread
+A draft — a composer whose thread does not exist yet — opens the same picker on
+the preferred agent's catalog: the agent whose model the first prompt will run.
+The catalog is asked for without a thread
 (`pi.availableModels` with `{agent, workspace}`, a one-shot Pi or omp probe or the harness
 host's catalog). That catalog lives in a process — a harness host that may not be up, a Pi
 that takes half a second to open — so the daemon keeps what the agent last answered
 (`agent-catalog-<agent>.json` beside the store) and the picker opens with those rows: a
 `cacheOnly` read of the same command starts nothing, and the live answer replaces the rows
-when it lands. The picker is T3 Code's in every other respect:
+when it lands. The rail still lists every agent, but their models appear only when the
+person selects that rail entry. The picker is T3 Code's in every other respect:
 an `Overlay` anchored to the control itself, `placement="top" align="end"`, so it opens
 above the control right-aligned to it, moves to the other side when the window has no
 room there, and closes on a press outside it, on Esc, and as soon as something is

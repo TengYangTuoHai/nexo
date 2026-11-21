@@ -17,6 +17,7 @@
 //! owner, and the GUI's cleanup calls [`disconnect_all`] so the children do not
 //! outlive the app.
 
+use crate::daemon_version::is_older;
 use crate::{bootstrap, now_ms, remote_release};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -748,6 +749,11 @@ fn ssh_with_input(target: &str, command: &str, mut input: Box<dyn Read + Send>, 
 ///
 /// It is idempotent and quiet: the last line is the descriptor JSON, and every
 /// path that cannot produce one prints a JSON failure instead of exiting silently.
+///
+/// The daemon this app installed for its own version comes first, so an aligned
+/// machine stays aligned. A binary the person installed themselves is the fallback:
+/// it is what makes a machine without release access work, and the caller compares
+/// what it answers with the version this app speaks.
 pub(crate) fn remote_ensure_script(version: &str) -> Result<String, String> {
     // Validation also makes the value safe as one quoted shell argument.
     remote_release::validate_version(version)?;
@@ -755,20 +761,49 @@ pub(crate) fn remote_ensure_script(version: &str) -> Result<String, String> {
 PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 export PATH
 state="$HOME/.nexo"
-helper=$(command -v nexo-daemon 2>/dev/null || true)
-if [ -z "$helper" ] && [ -x "$HOME/.nexo/bin/nexo-daemon" ]; then
-  helper="$HOME/.nexo/bin/nexo-daemon"
-fi
-if [ -z "$helper" ] && [ -x "$HOME/.nexo/runtime/versions/$NEXO_RELEASE_VERSION/nexo-daemon" ]; then
-  helper="$HOME/.nexo/runtime/versions/$NEXO_RELEASE_VERSION/nexo-daemon"
+versioned="$HOME/.nexo/runtime/versions/$NEXO_RELEASE_VERSION/nexo-daemon"
+helper=''
+if [ -x "$versioned" ]; then
+  helper="$versioned"
+else
+  helper=$(command -v nexo-daemon 2>/dev/null || true)
+  if [ -z "$helper" ] && [ -x "$HOME/.nexo/bin/nexo-daemon" ]; then
+    helper="$HOME/.nexo/bin/nexo-daemon"
+  fi
 fi
 if [ -z "$helper" ]; then
-  printf '{"ok":false,"code":"NO_HELPER","os":"%s","arch":"%s"}' "$(uname -s)" "$(uname -m)"
+  # Nothing to start, but the machine may still hold a daemon of another version.
+  # Naming it lets the failure say which version replaced which.
+  printf '{"ok":false,"code":"NO_HELPER","os":"%s","arch":"%s","running":"%s","installed":"%s"}' \
+    "$(uname -s)" "$(uname -m)" \
+    "$(sed -n 's/.*"daemonVersion":"\([^"]*\)".*/\1/p' "$state/daemon.json" 2>/dev/null)" \
+    "$(ls "$state/runtime/versions" 2>/dev/null | tail -n 1)"
   exit 0
 fi
 mkdir -p "$state" 2>/dev/null || true
 chmod 700 "$state" 2>/dev/null || true
 mkdir -p "$state/logs" 2>/dev/null || true
+# Which daemon is this, and which one is answering? A process is reused only when it
+# is the same build as the helper this script chose: an older one holds the state
+# directory and would answer the requests of this release with a protocol it has
+# never heard of. Both answers name the daemon that gave them, and a daemon too old
+# to name itself is left exactly as it was.
+helper_version=$("$helper" probe --state-dir "$state/probe" 2>/dev/null | sed -n 's/.*"daemonVersion":"\([^"]*\)".*/\1/p')
+running=$("$helper" probe --state-dir "$state" 2>/dev/null) || running=''
+if [ -n "$running" ] && [ -n "$helper_version" ]; then
+  running_version=$(printf '%s' "$running" | sed -n 's/.*"daemonVersion":"\([^"]*\)".*/\1/p')
+  if [ -n "$running_version" ] && [ "$running_version" != "$helper_version" ]; then
+    "$helper" stop --state-dir "$state" >/dev/null 2>&1 || true
+    # The old process removes its own descriptor as it goes and keeps the lock
+    # until it is gone. Starting before that fails with ALREADY_RUNNING, and the
+    # machine is left with no daemon at all.
+    i=0
+    while [ -e "$state/daemon.json" ] && [ "$i" -lt 100 ]; do
+      i=$((i + 1))
+      sleep 0.1
+    done
+  fi
+fi
 if ! "$helper" probe --state-dir "$state" >/dev/null 2>&1; then
   if command -v setsid >/dev/null 2>&1; then
     ( setsid "$helper" run --state-dir "$state" >>"$state/logs/daemon.log" 2>&1 </dev/null & )
@@ -805,6 +840,98 @@ fn remote_answer(target: &str, version: &str, cancelled: &dyn Fn() -> bool) -> R
     Ok(answer)
 }
 
+/// The release build a machine has to be given, when the daemon answering it is not
+/// the one this app bundles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DaemonBuild {
+    /// As the release archive names the platform: `Darwin` or `Linux`.
+    pub os: String,
+    /// As the release archive names the architecture.
+    pub arch: String,
+}
+
+/// What a machine's answer says it is running, if it named a daemon at all.
+pub(crate) fn answering_version(answer: &Value) -> Option<&str> {
+    answer
+        .get("daemonVersion")
+        .and_then(Value::as_str)
+        .filter(|version| !version.is_empty())
+}
+
+/// What a machine is running, for a message. The daemon that answered is the truth;
+/// when none of this version is installed, the state directory still describes the one
+/// that runs and the versions it has.
+pub(crate) fn machine_version(answer: &Value) -> Option<&str> {
+    let named = |key: &str| {
+        answer
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|version| !version.is_empty())
+    };
+    answering_version(answer).or_else(|| named("running")).or_else(|| named("installed"))
+}
+
+/// Whether a machine has to be brought to the daemon this app bundles, and which
+/// build it needs. `None` means what answered is the same version or a newer one.
+///
+/// The version is the daemon's whole identity. A machine that answers with an older
+/// daemon answers requests it has never heard of, and those refusals surface far from
+/// their cause, so the connection installs the matching build instead of speaking a
+/// protocol of a different age. A newer daemon is left alone: its capabilities tell
+/// this window what it may rely on.
+pub(crate) fn release_to_install(
+    answer: &Value,
+    release_version: &str,
+) -> Result<Option<DaemonBuild>, String> {
+    if answer.get("code").and_then(Value::as_str) == Some("NO_HELPER") {
+        // Nothing is installed, so the script names the machine rather than a daemon.
+        let os = answer.get("os").and_then(Value::as_str).ok_or("REMOTE_FAILED: remote OS missing")?;
+        let arch = answer.get("arch").and_then(Value::as_str).ok_or("REMOTE_FAILED: remote architecture missing")?;
+        return Ok(Some(DaemonBuild { os: os.to_owned(), arch: arch.to_owned() }));
+    }
+    match answering_version(answer) {
+        Some(found) if !is_older(found, release_version) => Ok(None),
+        // An older daemon, or a descriptor that names no version at all.
+        _ => Ok(descriptor_build(answer)),
+    }
+}
+
+/// The build to fetch for the machine a descriptor describes. A platform the release
+/// has no archive for is named as it is, so the download reports it by name.
+fn descriptor_build(answer: &Value) -> Option<DaemonBuild> {
+    let platform = answer.get("platform").and_then(Value::as_str)?;
+    let arch = answer.get("arch").and_then(Value::as_str)?;
+    let os = match platform {
+        "macos" | "darwin" | "Darwin" => "Darwin",
+        "linux" | "Linux" => "Linux",
+        other => other,
+    };
+    let arch = match arch {
+        "arm64" | "aarch64" => "arm64",
+        "x86_64" | "amd64" => "x86_64",
+        other => other,
+    };
+    Some(DaemonBuild { os: os.to_owned(), arch: arch.to_owned() })
+}
+
+/// Refuses a machine whose daemon still is not one this app can speak to, naming both
+/// versions. Reached after the machine was given the release it needs, so a failure
+/// here means the machine kept its own daemon: no release access, an install the
+/// person refused, or a platform no build shipped for.
+pub(crate) fn require_answering_version(
+    target: &str,
+    answer: &Value,
+    release_version: &str,
+) -> Result<(), String> {
+    let found = answering_version(answer).unwrap_or("of an unknown version");
+    if found == release_version || !is_older(found, release_version) {
+        return Ok(());
+    }
+    Err(format!(
+        "OUTDATED_DAEMON: {target} answers with daemon {found} and this app needs {release_version}; install that version on the machine or update Nexo"
+    ))
+}
+
 fn remote_ensure(
     target: &str,
     version: &str,
@@ -815,11 +942,15 @@ fn remote_ensure(
     let cancelled = || control.generation.load(Ordering::SeqCst) != generation;
     progress(PrepareStage::Checking);
     let mut answer = remote_answer(target, version, &cancelled)?;
-    if answer.get("code").and_then(Value::as_str) == Some("NO_HELPER") {
-        let os = answer.get("os").and_then(Value::as_str).ok_or("REMOTE_FAILED: remote OS missing")?;
-        let arch = answer.get("arch").and_then(Value::as_str).ok_or("REMOTE_FAILED: remote architecture missing")?;
+    if let Some(build) = release_to_install(&answer, version)? {
         progress(PrepareStage::Downloading);
-        let daemon = remote_release::download(version, os, arch, &cancelled)?;
+        let daemon = remote_release::download(version, &build.os, &build.arch, &cancelled)
+            .map_err(|error| match machine_version(&answer) {
+                Some(found) => format!(
+                    "OUTDATED_DAEMON: {target} runs daemon {found} and this app needs {version}; fetching that version failed: {error}"
+                ),
+                None => error,
+            })?;
         if control.generation.load(Ordering::SeqCst) != generation {
             return Err("CANCELLED: the environment was disconnected".to_owned());
         }
@@ -839,6 +970,7 @@ fn remote_ensure(
     if answer.get("endpoint").and_then(Value::as_str).is_none() {
         return Err(format!("the descriptor from {target} has no endpoint"));
     }
+    require_answering_version(target, &answer, version)?;
     Ok(answer)
 }
 
@@ -1118,5 +1250,219 @@ mod tests {
         assert!(script.contains("NO_HELPER"));
         assert!(script.contains("NOT_READY"));
         assert!(!script.contains("echo "), "only the answer may reach stdout");
+    }
+
+    /// A stand-in for the daemon binary: it logs how the ensure script used it, and
+    /// plays the process a state directory describes. A probe names this copy's own
+    /// version when nothing answers, which is how the script recognizes a daemon that
+    /// is not the build it chose.
+    const FAKE_DAEMON: &str = r#"#!/bin/sh
+printf '%s %s\n' "$0" "$1" >> "$HOME/calls"
+action=$1
+shift
+state=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --state-dir) state=$2; shift ;;
+  esac
+  shift
+done
+case "$action" in
+  probe)
+    if [ -r "$state/daemon.json" ]; then
+      printf '{"ok":true,"live":true,"readiness":%s}' "$(cat "$state/daemon.json")"
+      exit 0
+    fi
+    printf '{"ok":false,"code":"NOT_RUNNING","daemonVersion":"@VERSION@"}'
+    exit 3
+    ;;
+  stop)
+    rm -f "$state/daemon.json"
+    printf '{"ok":true,"stopped":true}'
+    ;;
+  run)
+    printf '{"ok":true,"endpoint":"127.0.0.1:1","daemonVersion":"@VERSION@"}' > "$state/daemon.json"
+    ;;
+esac
+"#;
+
+    fn fake_daemon(home: &Path, relative: &str, version: &str) {
+        let path = home.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, FAKE_DAEMON.replace("@VERSION@", version)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Runs the ensure script against a fake home, with a daemon that is either down
+    /// or answering as `running` says it is.
+    fn run_ensure(home: &Path, version: &str, running: Option<&str>) -> String {
+        let state = home.join(".nexo");
+        fs::create_dir_all(&state).unwrap();
+        match running {
+            Some(described) => fs::write(state.join("daemon.json"), described).unwrap(),
+            None => { let _ = fs::remove_file(state.join("daemon.json")); }
+        }
+        fs::write(home.join("calls"), "").unwrap();
+        let output = Command::new("sh")
+            .arg("-c")
+            .arg(remote_ensure_script(version).unwrap())
+            .env("HOME", home)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    fn calls(home: &Path) -> Vec<String> {
+        fs::read_to_string(home.join("calls"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn the_daemon_this_app_installed_is_the_one_that_answers() {
+        let home = tempfile::tempdir().unwrap();
+        fake_daemon(home.path(), ".nexo/bin/nexo-daemon", "0.1.1");
+        fake_daemon(home.path(), ".nexo/runtime/versions/0.1.1/nexo-daemon", "0.1.1");
+        let answer = run_ensure(home.path(), "0.1.1", None);
+        assert!(answer.contains("\"daemonVersion\":\"0.1.1\""), "{answer}");
+        let used = calls(home.path());
+        assert!(used.iter().any(|call| call.contains("versions/")), "{used:?}");
+        assert!(used.iter().all(|call| !call.contains("bin/nexo-daemon")), "{used:?}");
+    }
+
+    #[test]
+    fn a_machine_with_only_its_own_daemon_still_uses_it() {
+        let home = tempfile::tempdir().unwrap();
+        fake_daemon(home.path(), ".nexo/bin/nexo-daemon", "0.1.1");
+        let answer = run_ensure(home.path(), "0.1.1", None);
+        assert!(answer.contains("\"daemonVersion\":\"0.1.1\""), "{answer}");
+        let used = calls(home.path());
+        assert!(used.iter().any(|call| call.contains("bin/nexo-daemon")), "{used:?}");
+    }
+
+    #[test]
+    fn a_daemon_of_another_version_is_stopped_before_the_one_this_app_has_starts() {
+        let home = tempfile::tempdir().unwrap();
+        fake_daemon(home.path(), ".nexo/runtime/versions/0.1.0/nexo-daemon", "0.1.0");
+        let answer = run_ensure(home.path(), "0.1.0", Some("{\"ok\":true,\"daemonVersion\":\"0.0.9\"}"));
+        assert!(answer.contains("\"daemonVersion\":\"0.1.0\""), "{answer}");
+        let used = calls(home.path());
+        assert!(used.iter().any(|call| call.ends_with(" stop")), "{used:?}");
+        assert!(used.iter().any(|call| call.ends_with(" run")), "{used:?}");
+    }
+
+    #[test]
+    fn a_daemon_of_this_version_keeps_running() {
+        let home = tempfile::tempdir().unwrap();
+        fake_daemon(home.path(), ".nexo/runtime/versions/0.1.0/nexo-daemon", "0.1.0");
+        let answer = run_ensure(home.path(), "0.1.0", Some("{\"ok\":true,\"daemonVersion\":\"0.1.0\"}"));
+        assert!(answer.contains("\"daemonVersion\":\"0.1.0\""), "{answer}");
+        let used = calls(home.path());
+        assert!(!used.iter().any(|call| call.ends_with(" stop")), "{used:?}");
+        assert!(!used.iter().any(|call| call.ends_with(" run")), "{used:?}");
+    }
+
+    #[test]
+    fn a_daemon_too_old_to_name_itself_keeps_running() {
+        let home = tempfile::tempdir().unwrap();
+        fake_daemon(home.path(), ".nexo/runtime/versions/0.1.0/nexo-daemon", "0.1.0");
+        let answer = run_ensure(home.path(), "0.1.0", Some("{\"ok\":true}"));
+        assert!(answer.contains("\"ok\":true"), "{answer}");
+        let used = calls(home.path());
+        assert!(!used.iter().any(|call| call.ends_with(" stop")), "{used:?}");
+    }
+
+    fn descriptor(version: Option<&str>, platform: &str, arch: &str) -> Value {
+        let mut descriptor = json!({
+            "ok": true,
+            "endpoint": "127.0.0.1:1",
+            "platform": platform,
+            "arch": arch,
+        });
+        if let Some(version) = version {
+            descriptor["daemonVersion"] = json!(version);
+        }
+        descriptor
+    }
+
+    #[test]
+    fn a_machine_with_nothing_to_start_still_names_the_daemon_it_holds() {
+        let home = tempfile::tempdir().unwrap();
+        fake_daemon(home.path(), ".nexo/runtime/versions/0.1.0/nexo-daemon", "0.1.0");
+        let answer = run_ensure(home.path(), "0.1.1", None);
+        let answer: Value = serde_json::from_str(&answer).expect("one JSON answer");
+        assert_eq!(answer["code"], json!("NO_HELPER"), "{answer}");
+        assert_eq!(machine_version(&answer), Some("0.1.0"), "{answer}");
+    }
+
+    #[test]
+    fn the_daemon_that_answered_is_what_a_message_names() {
+        let live = descriptor(Some("0.1.0"), "linux", "x86_64");
+        assert_eq!(machine_version(&live), Some("0.1.0"));
+        let nothing = json!({
+            "ok": false, "code": "NO_HELPER", "os": "Linux", "arch": "x86_64", "running": "", "installed": ""
+        });
+        assert_eq!(machine_version(&nothing), None);
+        let silent = json!({ "ok": true, "endpoint": "127.0.0.1:1" });
+        assert_eq!(machine_version(&silent), None);
+    }
+
+    #[test]
+    fn a_machine_without_a_daemon_gets_the_release_for_its_platform() {
+        let answer = json!({ "ok": false, "code": "NO_HELPER", "os": "Linux", "arch": "x86_64" });
+        let build = release_to_install(&answer, "0.1.1").unwrap().expect("a build to install");
+        assert_eq!(build, DaemonBuild { os: "Linux".to_owned(), arch: "x86_64".to_owned() });
+    }
+
+    #[test]
+    fn an_older_daemon_is_replaced_by_the_release_this_app_bundles() {
+        for (platform, arch, os, archive_arch) in [
+            ("linux", "x86_64", "Linux", "x86_64"),
+            ("macos", "arm64", "Darwin", "arm64"),
+            ("linux", "aarch64", "Linux", "arm64"),
+            ("macos", "amd64", "Darwin", "x86_64"),
+        ] {
+            let answer = descriptor(Some("0.1.0"), platform, arch);
+            let build = release_to_install(&answer, "0.1.1").unwrap().expect("a build to install");
+            assert_eq!(build, DaemonBuild { os: os.to_owned(), arch: archive_arch.to_owned() });
+        }
+    }
+
+    #[test]
+    fn this_version_and_newer_ones_are_left_alone() {
+        for version in ["0.1.1", "0.1.2", "0.2.0", "1.0.0"] {
+            let answer = descriptor(Some(version), "linux", "x86_64");
+            assert_eq!(release_to_install(&answer, "0.1.1").unwrap(), None, "{version}");
+            require_answering_version("work", &answer, "0.1.1").expect("a newer daemon still speaks");
+        }
+    }
+
+    #[test]
+    fn a_daemon_that_never_names_a_version_is_aligned_and_then_refused() {
+        let answer = descriptor(None, "linux", "x86_64");
+        assert!(release_to_install(&answer, "0.1.1").unwrap().is_some());
+        let error = require_answering_version("work", &answer, "0.1.1").unwrap_err();
+        assert!(error.contains("of an unknown version"), "{error}");
+        assert!(error.contains("needs 0.1.1"), "{error}");
+    }
+
+    #[test]
+    fn a_machine_that_keeps_an_older_daemon_says_which_version_it_runs() {
+        let answer = descriptor(Some("0.1.0"), "linux", "x86_64");
+        let error = require_answering_version("wsl", &answer, "0.1.1").unwrap_err();
+        assert!(error.starts_with("OUTDATED_DAEMON:"), "{error}");
+        assert!(error.contains("wsl answers with daemon 0.1.0"), "{error}");
+        assert!(error.contains("needs 0.1.1"), "{error}");
+    }
+
+    #[test]
+    fn a_platform_the_release_never_shipped_is_named_as_it_is() {
+        let answer = descriptor(Some("0.1.0"), "windows", "x86_64");
+        let build = release_to_install(&answer, "0.1.1").unwrap().expect("a build to install");
+        assert_eq!(build.os, "windows");
+        assert!(remote_release::asset_name("0.1.1", &build.os, &build.arch).is_err());
     }
 }
