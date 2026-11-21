@@ -577,6 +577,33 @@ fn startup_refusal_keeps_the_admitted_prompt_and_fails_without_dispatching_it() 
 }
 
 #[test]
+fn a_new_thread_starts_on_the_work_mode_in_its_first_submission() {
+    let harness = Harness::new("submit-work-mode");
+    let mut submission = harness.new_request("submit", "Start in supervised mode");
+    submission.payload["initialWorkMode"] = json!("supervised");
+    let mut accepted = None;
+    let response = harness.execute(&submission, |progress| {
+        if let ServiceProgress::Accepted(value) = progress {
+            accepted = Some(value.clone());
+        }
+    });
+    assert!(response.ok, "{response:?}");
+    let accepted = accepted.expect("an admitted submission");
+    assert_eq!(harness.shell(&accepted.thread_id).work_mode, "supervised");
+}
+
+#[test]
+fn a_work_mode_the_agent_does_not_offer_is_refused_before_the_thread_exists() {
+    let harness = Harness::new("submit-work-mode-refused");
+    let mut submission = harness.new_request("submit", "Do not start");
+    submission.payload["initialWorkMode"] = json!("not-a-mode");
+    let response = harness.execute(&submission, |_| {});
+    assert!(!response.ok, "{response:?}");
+    assert_eq!(response.error.expect("an error").code, ErrorCode::BadRequest);
+    assert!(prompts_in(&harness.workspace).is_empty());
+}
+
+#[test]
 fn initial_selection_refusal_stops_before_thinking_configuration_or_first_prompt() {
     let harness = Harness::new("submit-config-refused");
     let mut submission = harness.new_request("submit", "Survive configuration failure");

@@ -651,6 +651,27 @@ fn a_harness_thread_starts_on_the_hosts_default_preset_and_keeps_what_it_is_give
 }
 
 #[test]
+fn a_draft_can_read_its_agents_work_modes_without_a_thread() {
+    let harness = Harness::new("draft-workmodes");
+    let answer = harness.request(
+        "cmd-draft-workmodes",
+        Method::PiAvailableWorkModes,
+        json!({ "agent": "codex" }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let ids: Vec<&str> = answer
+        .data
+        .as_ref()
+        .expect("data")["data"]["modes"]
+        .as_array()
+        .expect("modes")
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["read-only", "workspace-write", "danger-full-access"]);
+}
+
+#[test]
 fn accepting_edits_alone_is_refused_for_a_harness_thread_and_allowed_for_pi() {
     let harness = Harness::new("workmode-edits");
     let harness_thread = harness.request(

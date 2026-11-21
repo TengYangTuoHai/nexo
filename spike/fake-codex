@@ -117,6 +117,12 @@ def start_turn(thread_id, params):
             request_id = 9000 + turn_number
             event = threading.Event()
             approvals[request_id] = event
+            command = "touch /tmp/nexo-fake-codex-approval"
+            if "approval long" in text.lower():
+                command = " && ".join(
+                    f"printf 'approval step {step:02d}: copy, review and verify this command block'"
+                    for step in range(1, 31)
+                )
             ask_client(
                 request_id,
                 "item/commandExecution/requestApproval",
@@ -124,7 +130,7 @@ def start_turn(thread_id, params):
                     "threadId": thread_id,
                     "turnId": turn_id,
                     "itemId": f"call-{turn_id}",
-                    "command": "touch /tmp/nexo-fake-codex-approval",
+                    "command": command,
                     "cwd": threads.get(thread_id, {}).get("cwd", "/tmp"),
                 },
             )

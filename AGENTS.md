@@ -10,6 +10,15 @@ High performance is a foundational requirement of this project. Design for a res
 
 If there is no straightforward, clean way to implement a feature within the current structure, and a refactor is needed to keep the overall design sound, stop before implementing it. Explain the limitation, recommend a refactor, and wait for the user to agree on the direction. Do not implement a temporary patch first and suggest refactoring later.
 
+## Test Scope
+
+**A UI-only change does not justify a full UI regression.** This rule is binding.
+
+- Run the smallest test set that proves the changed behavior. Prefer one test filtered with `--filter`; run a whole test file only when several of its cases exercise the change.
+- Never rerun an entire test file merely to chase a flaky result. Reproduce that case alone; keep the isolated run's state with `NEXO_STATE_DIR` when inspection is useful.
+- For a UI change, validation is one focused automated check plus actual screenshots of the affected states. Screenshots do not expand the required test scope.
+- Run `scripts/test.sh` with no arguments only when the change crosses modules (wire protocol, store, daemon transport, shared state) or before a release.
+
 ## Before Implementation
 
 - Read the relevant code and project documentation to understand data flow, state ownership, module boundaries, and existing conventions.
@@ -64,8 +73,7 @@ Explain the specific structural limitation, the problems a direct implementation
 
 - Fully implement the agreed requirements, including relevant error handling and necessary resource cleanup.
 - Keep changes focused. Small, well-scoped structural improvements are allowed; unrelated changes are not.
-- Run the tests that cover the change: the test files exercising the code you touched and the affected crate's own tests. A task does not re-run the whole suite. New tests should verify observable behavior or meaningful boundaries rather than restating the implementation.
-- Run every test file — `scripts/test.sh` with no arguments — only when the change crosses modules (the wire protocol, the store, the daemon transport, shared state) or before a release.
+- Follow **Test Scope**: run the affected tests, not the whole suite. New tests should verify observable behavior or meaningful boundaries rather than restating the implementation.
 - Run the tests through `scripts/test.sh` (or `make test`), which gives the run a temporary state directory and daemon of its own. A bare `nsh test` connects to the daemon at `~/.nexo`, so every thread a UI test creates lands beside the person's real sessions.
 - Validate the performance impact of changes to critical paths and report the evidence and any remaining uncertainty.
 - Update affected callers, tests, and documentation when changing interfaces, state models, or usage.

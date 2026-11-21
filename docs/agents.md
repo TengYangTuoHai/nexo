@@ -286,6 +286,10 @@ is skipped rather than rejected.
 `ThreadShell.work_mode` is the thread's, written by `threads.setWorkMode` and stored
 on its row. It is an **id the agent owns**, not a closed enum: `pi.availableWorkModes`
 answers with the catalog that is real right now, and only those ids are accepted.
+A new thread may also carry `initialWorkMode` on its first `threads.submit`; the daemon
+checks it against that catalog and writes the row before opening the runtime, so the
+first turn already runs under the chosen mode. An existing thread changes it only
+through `threads.setWorkMode`.
 
 | Agent | Catalog | Enforced by |
 |---|---|---|

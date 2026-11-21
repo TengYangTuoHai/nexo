@@ -175,6 +175,11 @@ test("a command that may start an agent gets the daemon's own bound", async () =
   modes.replies({ threadId: "t-1", data: { modes: [] } });
   await new DaemonCommands(modes).availableWorkModes("t-1");
   expect(modes.only().options.timeoutMs).toBeUndefined();
+
+  const draftModes = new FakeTransport();
+  draftModes.replies({ data: { modes: [] } });
+  await new DaemonCommands(draftModes).availableWorkModes(null, "codex");
+  expect(draftModes.only().payload).toEqual({ agent: "codex" });
 });
 
 test("pin actions send explicit intent while existing toggle callers keep their payload", async () => {
@@ -541,6 +546,7 @@ describe("one submission for every agent", () => {
         title: "new task", projectId: "p", agent, workspace: "/repo", text: "hello",
         images: [{ data: "AA==", mimeType: "image/png" }],
         initialSession: { model: { provider: "provider", id: "model", name: "Friendly model" }, thinkingLevel: "high" },
+        initialWorkMode: "workspace-write",
         worktree: { workspace: "/repo", branch: "task", baseRef: "HEAD", startFromOrigin: false },
       };
       expect(await commands.submit(input, onAccepted)).toEqual({ threadId: "t", runId: "run", messageId: "m", disposition: "queued" });

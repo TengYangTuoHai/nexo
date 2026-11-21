@@ -68,8 +68,9 @@ All agents submit through `threads.submit`. The daemon first commits the thread,
 user message and a `preparing` run, then sends an `accepted` progress frame. The
 window clears the submitted input and shows that durable message while the same
 request worker prepares the checkout, starts or resumes the agent, applies the
-initial model and thinking level, and sends the prompt. DSH applies both choices
-in one selection request; Pi applies its required commands and confirms state once.
+initial model, thinking level and work mode, and sends the prompt. DSH applies the
+model and thinking level in one selection request; Pi applies its required commands
+and confirms state once.
 The final response and command receipt still describe the send outcome: acceptance
 alone does not mean the prompt has reached the provider. New clients require the
 `submissionProgress` capability and report an older daemon without disconnecting it.
@@ -1090,10 +1091,14 @@ picker shows the choice the thread already made; the arrows keep the row they mo
 view, and the column's check and the rail's bar follow what Pi answers while the popover is
 open — a level that was just picked shows as picked. The footer under the columns is T3
 Code's `ComposerPickerFooter`, and it carries the two things that are not models. On the
-right, the thread's permission mode, opening `src/permissions.tsx`'s selector; the composer
-shows that chip only while the mode differs from the default, as T3 Code does, and
-`mod+shift+a` opens the same selector. On the left, for a harness thread — or a draft that a
-harness model has made a harness one — the **work mode** (`src/agentPresets.tsx`): the
+right, the thread's permission mode, opening `src/permissions.tsx`'s selector. The
+composer's standing control for the same selector is in the context strip under its
+card, at the right edge, as T3 Code does; `mod+shift+a` opens either one. A picked
+mode is kept per agent in the same `session_preference`, and a new thread submits it
+as `initialWorkMode`, so its first turn already runs under the choice instead of
+reverting to the agent's default.
+On the left, for a harness thread — or a draft that a harness model has made a
+harness one — the **work mode** (`src/agentPresets.tsx`): the
 composition the session is built from, `standard` / `ptc` / `minimal` / `cordis`, from the
 host's own `agentPresets/list` roster. It is not a permission: `ptc` runs tools through
 `run_code` programs rather than calling them one by one, so the same prompt can produce a
@@ -1102,11 +1107,12 @@ a session that has started its first turn keeps its composition, so the control 
 reports it. While either selector is open it owns the keys, so a Return there picks that row
 rather than the model row behind it.
 
-A pick — the model or the thinking level — is also kept as the app's preference
-(`session_preference` in its storage), because both belong to a session in Pi: a new
-thread would otherwise start on whatever `pi` is configured with. A new thread's
-session is put on the preference as the thread opens, so the control names the model
-and level the first prompt will run instead of Pi's default; before the first prompt
+A pick — the model, the thinking level or the permission mode — is also kept as the
+app's preference (`session_preference` in its storage), because each belongs to a
+new session: a new thread would otherwise start on the agent's defaults. A new
+thread's session is put on the model and level preference as the thread opens, and
+its first submission carries the agent's remembered work mode, so the control names
+what the first prompt will run instead of Pi's default; before the first prompt
 the row is compared with the preference (`sessionNeedsPreference`) and only a session
 that disagrees is written to, which covers a thread that predates the preference and
 keeps a thread the sidebar just made from paying three round trips for nothing. A model
@@ -1426,7 +1432,9 @@ Pi's answers and changed from the model picker (`set_model`, `set_thinking_level
 Pi's extension dialogs (`confirm` / `select` / `input` / `editor`) are answered: the
 daemon keeps the question on the thread's runtime row, the window draws it as a card in
 the composer's place, and the answer goes back through `pi.answerDialog` — Esc is Pi's own
-"cancelled". Not wired yet: project actions, and a Pinned section (the daemon tracks
+"cancelled". A long question body scrolls inside T3 Code's 160pt `max-h-40` detail
+ceiling, so its answers stay visible. Not wired yet: project actions, and a Pinned
+section (the daemon tracks
 `pinnedAt` and `projectedPinned()` returns it; the list does not render it). For
 workspaces: recreating a checkout that vanished from disk (T3 Code's
 `recreateMissingWorktree`), submodules, and a model-chosen branch

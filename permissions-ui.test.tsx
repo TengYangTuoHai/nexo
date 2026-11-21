@@ -12,8 +12,14 @@ import { startLocalTestThread } from "./spike/test-new-thread";
  * control a Pi thread offers. It opens the real app and creates a thread for the
  * picker, so run it against a state directory of its own and remove it afterwards:
  * `NEXO_STATE_DIR=$(mktemp -d) nsh test permissions-ui.test.tsx --target macos --display 2`. */
-async function launch() {
-  const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 820, network: "live" });
+async function launch(storage?: Record<string, string>) {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    network: "live",
+    storage,
+  });
   await app.waitFor("id:composer-input");
   await app.waitFor("id:model-control", { timeout: 15000 });
   await app.wait(1000);
@@ -77,8 +83,7 @@ test("the picker's footer opens the permission selector", async () => {
   expect(app.shows("id:model-picker")).toBe(true);
   expect(app.shows("label:Permissions: Supervised")).toBe(true);
 
-  /* The composer shows the mode's chip only while it differs from the default,
-   * T3 Code's mark for a thread that is not on Full access. */
+  /* The context strip carries the composer's standing mode control. */
   await app.keyboard.press("escape");
   await app.wait(250);
   expect(app.shows("id:model-picker")).toBe(false);
@@ -86,19 +91,19 @@ test("the picker's footer opens the permission selector", async () => {
   expect(app.shows("label:Permissions: Supervised")).toBe(true);
   await app.screenshot("shots/perm-4-composer-chip.png");
 
-  /* The chip opens the same selector; picking the default takes it away again. */
+  /* The context strip keeps the current mode visible, including the default. */
   await app.press("id:permissions-control");
   await app.waitFor("id:permissions-menu");
   await app.press("id:permission-option-fullAccess");
   await app.wait(250);
-  expect(app.shows("id:permissions-control")).toBe(false);
+  expect(app.shows("label:Permissions: Full access")).toBe(true);
 });
 
 test("the shortcut opens the selector against the composer", async () => {
   const app = await launch();
-  /* Nothing to open against until a mode differs from the default: the model
-   * control is the anchor, and the selector still opens. */
-  expect(app.shows("id:permissions-control")).toBe(false);
+  /* The context strip names the mode even before the first thread exists. */
+  expect(app.shows("id:permissions-control")).toBe(true);
+  expect(app.shows("label:Permissions: Full access")).toBe(true);
 
   await app.keyboard.press("mod+shift+a");
   await app.waitFor("id:permissions-menu");
@@ -164,4 +169,34 @@ test("the keys of the picker's selector pick a mode, not a model", async () => {
   expect(app.shows("id:picker-permissions-menu")).toBe(false);
   expect(app.shows("id:model-picker")).toBe(true);
   expect(app.shows("label:Permissions: Auto-accept edits")).toBe(true);
+});
+
+test("a picked work mode starts the next thread", async () => {
+  const app = await launch();
+  await startLocalTestThread(app);
+
+  await app.keyboard.press("mod+shift+a");
+  await app.waitFor("id:permissions-menu");
+  await app.press("id:permission-option-supervised");
+  await app.waitFor("id:permissions-control");
+  await app.waitFor("label:Permissions: Supervised");
+
+  const stored = JSON.parse(app.storage()["session_preference"] ?? "{}") as {
+    workModes?: Record<string, string>;
+  };
+  expect(stored.workModes?.pi).toBe("supervised");
+
+  await startLocalTestThread(app);
+  await app.waitFor("id:permissions-control", { timeout: 15000 });
+  expect(app.shows("label:Permissions: Supervised")).toBe(true);
+  await app.screenshot("shots/perm-7-next-thread.png");
+}, 120_000);
+
+test("a stored work mode survives a relaunch", async () => {
+  const app = await launch({
+    session_preference: JSON.stringify({ workModes: { pi: "supervised" } }),
+  });
+  await startLocalTestThread(app);
+  await app.waitFor("id:permissions-control", { timeout: 15000 });
+  expect(app.shows("label:Permissions: Supervised")).toBe(true);
 });

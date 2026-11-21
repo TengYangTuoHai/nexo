@@ -782,7 +782,7 @@ impl Service {
     /// build. A thread with no live process answers with the agent's shipped list
     /// until the agent starts, which is what the picker shows before anything has
     /// run.
-    fn work_modes_for(
+    pub(crate) fn work_modes_for(
         &self,
         agent: &AgentKind,
         thread_id: &str,
@@ -1376,16 +1376,21 @@ impl Service {
                 Ok(json!({ "threadId": thread_id, "data": { "commands": commands } }))
             }
             Method::PiAvailableWorkModes => {
-                let thread_id = thread_of(&request.payload)?;
-                let shell = self
-                    .store
-                    .thread(&thread_id)?
-                    .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
-                let modes = self.work_modes_for(&shell.agent, &thread_id)?;
-                Ok(json!({
-                    "threadId": thread_id,
-                    "data": { "modes": modes, "current": shell.work_mode },
-                }))
+                if let Some(thread_id) = request.payload.get("threadId").and_then(Value::as_str) {
+                    let shell = self
+                        .store
+                        .thread(thread_id)?
+                        .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+                    let modes = self.work_modes_for(&shell.agent, thread_id)?;
+                    Ok(json!({
+                        "threadId": thread_id,
+                        "data": { "modes": modes, "current": shell.work_mode },
+                    }))
+                } else {
+                    let agent = agent_field(&request.payload)?;
+                    let modes = self.work_modes_for(&agent, "")?;
+                    Ok(json!({ "data": { "modes": modes } }))
+                }
             }
             Method::PiAvailableThinkingLevels => self.query_available_thinking_levels(request),
             Method::ProjectsBrowse => {

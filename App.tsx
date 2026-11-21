@@ -347,7 +347,6 @@ import {
   closeModelPicker,
   threadWorkMode,
   refreshWorkModes,
-  showsWorkMode,
   pickWorkMode,
   openPermissionSelector,
   pickModel,
@@ -487,11 +486,10 @@ function DesktopShell() {
   });
 
   /* The work-mode chip labels itself from the agent's catalog, not from the id on
-   * the row, so the catalog is read as soon as a thread is on screen. It costs one
-   * command and starts nothing: a thread with no live agent answers with the
-   * presets its agent is known to ship. */
+   * the row, so the catalog is read as soon as the composer names an agent. It
+   * costs one command and starts nothing: without a live agent the daemon answers
+   * with the presets that agent is known to ship. */
   effect(() => {
-    if (activeThreadId() === null) return;
     refreshWorkModes();
   });
 
@@ -928,7 +926,7 @@ function DesktopShell() {
       </If>
       <If when={permissionsMenu() === "composer"}>
         <PermissionsPopover
-          anchor={showsWorkMode() ? permissionControl : modelControl}
+          anchor={permissionControl ?? modelControl}
           mode={threadWorkMode}
           options={availableWorkModes()}
           onPick={pickWorkMode}

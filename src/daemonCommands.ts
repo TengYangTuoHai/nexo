@@ -199,6 +199,9 @@ export type SubmitInput = {
   text: string;
   images?: readonly PromptImage[];
   initialSession?: { model?: Model | null; thinkingLevel?: string | null };
+  /** The mode a new thread starts on. An existing thread changes it with
+   * `threads.setWorkMode`, so this field is refused there. */
+  initialWorkMode?: WorkMode;
   worktree?: { workspace: string; branch: string; baseRef: string; startFromOrigin: boolean };
 };
 export type ThreadAnswer = { threadId: string };
@@ -430,8 +433,12 @@ export class DaemonCommands {
 
   /** The work modes this thread's agent offers, and the one the thread runs. The
    * ids belong to the agent: a harness host names its own permission presets. */
-  availableWorkModes(threadId: string): Promise<PiDataAnswer> {
-    return this.call("pi.availableWorkModes", { threadId }, readPiData);
+  availableWorkModes(threadId: string | null, agent?: AgentKind): Promise<CatalogAnswer> {
+    return this.call(
+      "pi.availableWorkModes",
+      threadId === null ? { agent: agent ?? "pi" } : { threadId },
+      readCatalog,
+    );
   }
 
   /** The compositions a harness session can be built from, and the one this thread

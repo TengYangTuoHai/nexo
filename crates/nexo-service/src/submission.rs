@@ -131,6 +131,15 @@ impl Service {
     ) -> Result<Value, ServiceError> {
         let text = prompt_of(&request.payload)?;
         let images = images_of(&request.payload)?;
+        let initial_work_mode = match request.payload.get("initialWorkMode") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(mode)) if !mode.trim().is_empty() => Some(mode.as_str()),
+            Some(_) => {
+                return Err(ServiceError::BadRequest(
+                    "initialWorkMode must be a nonempty mode id".into(),
+                ));
+            }
+        };
         let options: InitialSessionOptions = request
             .payload
             .get("initialSession")
@@ -181,6 +190,21 @@ impl Service {
         } else {
             None
         };
+        if let Some(mode) = initial_work_mode {
+            let Some(plan) = &creation else {
+                return Err(ServiceError::BadRequest(
+                    "a submission can choose a work mode only for a new thread; change an existing one with threads.setWorkMode".into(),
+                ));
+            };
+            let offered = self.work_modes_for(&plan.agent, &plan.id)?;
+            if !offered.iter().any(|option| option.id == mode) {
+                let names: Vec<&str> = offered.iter().map(|option| option.id.as_str()).collect();
+                return Err(ServiceError::BadRequest(format!(
+                    "this agent has no work mode called {mode}; it offers {}",
+                    names.join(", ")
+                )));
+            }
+        }
         let thread_id = match &creation {
             Some(plan) => plan.id.clone(),
             None => thread_of(&request.payload)?,
@@ -198,6 +222,9 @@ impl Service {
             if let Some(plan) = &creation {
                 events.push(candidate.open(&thread_id, &plan.project_id, &plan.title, plan.agent, at_ms)
                     .ok_or_else(|| ServiceError::BadRequest("a thread needs a title".into()))?);
+                if let Some(mode) = initial_work_mode {
+                    events.extend(candidate.set_work_mode(&thread_id, mode, at_ms));
+                }
                 if let Some(resume) = &plan.resume {
                     events.extend(candidate.set_resume_cursor(&thread_id, resume, at_ms));
                 }

@@ -101,11 +101,12 @@ import {
   PermissionsPopover,
   availableWorkModes,
   closePermissionsMenu,
-  defaultPermissionMode,
+  defaultWorkModeFor,
   modeLabel,
   noteWorkModes,
   permissionsMenu,
   workModeOption,
+  workModeCatalogAgent,
   type PermissionMode,
 } from "./permissions";
 import { MarkdownBody, promptHasList } from "./markdownView";
@@ -139,10 +140,12 @@ import {
   preferredAgent,
   preferredModel,
   preferredThinkingLevel,
+  preferredWorkMode,
   readStoredPreference,
   rememberAgent,
   rememberModel,
   rememberThinkingLevel,
+  rememberWorkMode,
 } from "./sessionPreference";
 import { activeThreadId, hasRunInFlight, liveBackgroundJobs, setActiveThread, sidebarRunStatus } from "./threads";
 import {
@@ -1441,10 +1444,11 @@ export function writingInComposer(): void {
   workspaceMenuOpen.set(false);
 }
 
-/** What this thread may do without asking, as its row says. No thread means no
- * claim: nothing is running that a mode could apply to. */
+/** What this thread may do without asking, as its row says. A draft has no live
+ * answer, so it shows the mode its first submission would carry. */
 export function threadWorkMode(): PermissionMode {
-  return currentShell()?.workMode ?? defaultPermissionMode;
+  const agent = currentShell()?.agent ?? preferredAgent();
+  return currentShell()?.workMode ?? preferredWorkMode(agent) ?? defaultWorkModeFor(agent);
 }
 
 /** Asks the thread's agent which modes it offers, and keeps the answer for the
@@ -1452,46 +1456,43 @@ export function threadWorkMode(): PermissionMode {
  * harness host with its own presets. */
 export function refreshWorkModes(): void {
   const id = activeThreadId();
-  const daemon = commandsForThread(id);
-  if (id === null || daemon === null) return;
-  void daemon
-    .availableWorkModes(id)
-    .then((answer) => noteWorkModes(answer.data))
-    .catch((error: unknown) => reportFailure("pi.availableWorkModes", error));
-}
-
-/** Whether the composer shows the mode under the input.
- *
- * T3 Code shows it only while the thread is off the default, and for Pi that is
- * the whole story. DeepSeek Harness and Codex keep their controls visible before
- * a tool asks. Claude Code shows its chip once it moves off its own default.
- * omp keeps its control visible: an approval mode decides what reaches a dialog,
- * so it is worth seeing before one is asked. */
-export function showsWorkMode(): boolean {
   const shell = currentShell();
-  if (shell === null) return false;
-  const defaultMode = shell.agent === "claude" ? "default" : defaultPermissionMode;
-  return shell.agent === "dsh" || shell.agent === "codex" || shell.agent === "omp"
-    || shell.workMode !== defaultMode;
+  const agent = shell?.agent ?? preferredAgent();
+  if (id === null && workModeCatalogAgent() === agent && availableWorkModes().length > 0) return;
+  const environment = shell?.environmentId ?? draftEnvironment();
+  const daemon = id === null ? commandsForEnvironment(environment) : commandsForThread(id);
+  if (daemon === null) return;
+  void daemon
+    .availableWorkModes(id, id === null ? agent : undefined)
+    .then((answer) => noteWorkModes(answer.data, agent))
+    .catch((error: unknown) => reportFailure("pi.availableWorkModes", error));
 }
 
 /** Writes the mode where both the row and the running agent follow it. */
 export function pickWorkMode(mode: PermissionMode): void {
   if (submissionLocked()) return;
   const id = activeThreadId();
+  if (id === null) {
+    /* A draft has no row to write; its first prompt carries this preference. */
+    rememberWorkMode(preferredAgent(), mode);
+    return;
+  }
   const daemon = commandsForThread(id);
-  if (id === null || daemon === null) return;
+  if (daemon === null) return;
+  const agent = currentShell()?.agent;
   void daemon
     .setWorkMode(id, mode)
-    .then(() => refreshWorkModes())
+    .then(() => {
+      if (agent !== undefined) rememberWorkMode(agent, mode);
+      refreshWorkModes();
+    })
     .catch((error: unknown) => reportFailure("threads.setWorkMode", error));
 }
 
 /** T3 Code's `composer.mode`: opens the permission selector, or closes it again.
  * While the picker is open its footer owns the trigger, so the key opens that
- * selector rather than a second one against the composer. With the chip gone —
- * the mode is the default — the selector opens against the model control, which
- * is what the chip would sit beside. */
+ * selector rather than a second one against the composer. Otherwise it opens
+ * against the control at the right edge of the context strip under the composer. */
 export function openPermissionSelector(): void {
   if (submissionLocked()) return;
   if (permissionsMenu() !== null) {
@@ -2074,6 +2075,7 @@ function beginComposerSubmission(prompt: string, images: readonly ComposerImage[
   const snapshot = composerInput();
   const wantsWorktree = id === null && draftEnvMode() === "worktree" && isGitRepo();
   const selectedModel = preferredModel();
+  const selectedWorkMode = id === null ? preferredWorkMode(preferredAgent()) : null;
   const retryInitialSelection = composerNeedsInitialSelection && id === activeThreadId() && shell?.agent === preferredAgent();
   const initialSession = id === null || sessionNeedsPreference(id) || retryInitialSelection ? {
     model: selectedModel === null ? null : { provider: selectedModel.provider, id: selectedModel.id, name: selectedModel.name },
@@ -2088,6 +2090,7 @@ function beginComposerSubmission(prompt: string, images: readonly ComposerImage[
     ...(wantsWorktree ? {} : { workspace: projectDirectory() }),
     ...(sessionId === null ? {} : { sessionId }),
     ...(preset === null ? {} : { agentPreset: preset }),
+    ...(selectedWorkMode === null ? {} : { initialWorkMode: selectedWorkMode }),
   } : { threadId: id, text: promptWithTerminalContext(prompt, formatTerminalContexts(contexts)) };
   if (initialSession) payload.initialSession = initialSession;
   if (wantsWorktree) payload.worktree = {

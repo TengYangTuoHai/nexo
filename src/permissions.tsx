@@ -11,8 +11,9 @@
  * DeepSeek Harness host names its permission presets — `read-only`,
  * `workspace-write`, `danger-full-access` — which bundle a sandbox mode with an
  * approval policy; omp names its four approval tiers. The *value* is the thread's
- * and lives on its row, because it decides what the daemon allows without asking: a
- * window that kept its own copy would be a second answer to the same question.
+ * and lives on its row, because it decides what the daemon allows without asking:
+ * `sessionPreference` only carries the last pick into a new thread's first
+ * submission, rather than keeping a second copy of a live thread's answer.
  *
  * This module draws the control and reports what was picked; the caller owns where
  * that is written and which modes the thread's agent offers.
@@ -26,7 +27,7 @@ import { Image, Overlay, Text, View, computed, effect, keymap, signal } from "ns
 import type { ImageAsset, ViewRef } from "nsh";
 import { palette } from "./theme";
 import { t } from "nsh/i18n";
-import type { WorkMode } from "./protocol";
+import type { AgentKind, WorkMode } from "./protocol";
 
 import checkIcon from "../assets/icons/check.svg";
 import lockIcon from "../assets/icons/lock.svg";
@@ -47,6 +48,15 @@ export type PermissionOption = {
 /** What a thread runs with when nothing else is known: T3 Code's
  * `defaultRuntimeMode`, and the mode the composer does not show a chip for. */
 export const defaultPermissionMode: PermissionMode = "fullAccess";
+
+/** What a fresh thread of this agent starts with, matching the daemon's shipped
+ * catalog. A draft has no row to ask, so its control still needs a true label. */
+export function defaultWorkModeFor(agent: AgentKind): PermissionMode {
+  if (agent === "dsh" || agent === "codex") return "workspace-write";
+  if (agent === "claude") return "default";
+  if (agent === "omp") return "write";
+  return defaultPermissionMode;
+}
 
 /** The marks a mode is drawn with.
  *
@@ -110,14 +120,22 @@ export function modeDescription(option: PermissionOption): string {
 
 /** The catalog the daemon last reported for the thread on screen. */
 const catalog = signal<PermissionOption[]>([]);
+/** The agent that catalog belongs to. A draft reusing the same agent's answer
+ * avoids a second request whose late re-render can interrupt typing. */
+const catalogAgent = signal<AgentKind | null>(null);
 
 /** The modes the current thread's agent offers, as it named them. */
 export function availableWorkModes(): PermissionOption[] {
   return catalog();
 }
 
+/** Which agent the loaded catalog belongs to. */
+export function workModeCatalogAgent(): AgentKind | null {
+  return catalogAgent();
+}
+
 /** Folds a `pi.availableWorkModes` answer: `{ modes: [{id, name, description}] }`. */
-export function noteWorkModes(raw: unknown): void {
+export function noteWorkModes(raw: unknown, agent: AgentKind): void {
   if (typeof raw !== "object" || raw === null) return;
   const rows = (raw as { modes?: unknown }).modes;
   if (!Array.isArray(rows)) return;
@@ -133,6 +151,7 @@ export function noteWorkModes(raw: unknown): void {
     });
   }
   catalog.set(permissionOptionsFrom(parsed));
+  catalogAgent.set(agent);
 }
 
 /** One mode as the control draws it, falling back to its id before the catalog

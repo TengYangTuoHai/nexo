@@ -306,7 +306,6 @@ import {
   removeDraftTerminalContext,
   runInFlight,
   setup,
-  showsWorkMode,
   slashRows,
   startFromOrigin,
   stopRun,
@@ -331,6 +330,10 @@ const EMPTY_SETUP: SetupSnapshot = {
   error: null,
   sequence: 0,
 };
+
+/** T3 Code caps an approval's detail at `max-h-40` and scrolls the rest, so the
+ * question can never push its answers out of the composer. */
+const RUNTIME_DIALOG_MESSAGE_MAX_HEIGHT = 160;
 
 /** One image the draft holds: its preview, and the button that takes it out. T3
  * Code's attachment chip, at the 56pt a thumbnail needs to be worth looking at. */
@@ -709,29 +712,6 @@ export function Composer() {
               icon={<PiMark size={16} {...agentMark(currentShell()?.agent ?? preferredAgent())} />}
               maxWidth={224}
             />
-            {/* T3 Code shows this chip only while the thread's mode differs from
-             * the default: the presence of the chip is the signal that this thread
-             * is not running Full access. It opens the same selector the picker's
-             * footer does. */}
-            <If when={showsWorkMode()}>
-              <ComposerControl
-                testID="permissions-control"
-                disabled={submissionLocked()}
-                ref={(node) => {
-                  setPermissionControl(node);
-                }}
-                accessibilityLabel={t("permissions.prefix", { label: modeLabel(workModeOption(threadWorkMode())) })}
-                onPress={openPermissionSelector}
-                label={modeLabel(workModeOption(threadWorkMode()))}
-                icon={
-                  <Image
-                    src={workModeOption(threadWorkMode()).icon}
-                    style={{ width: 12, height: 12, tintColor: palette.mutedForeground }}
-                  />
-                }
-                small
-              />
-            </If>
           </View>
 
           <If when={submissionLocked()}>
@@ -805,22 +785,40 @@ export function Composer() {
         </View>
       </View>
 
-      {/* T3 Code's context strip: the workspace the next turn runs in, then the
-          project and the branch it is on. */}
+      {/* T3 Code's context strip: the workspace the next turn runs in, the
+          project and branch, then permissions at the right edge. */}
       <View
         class="flex-row items-center w-full"
         style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: 8, paddingTop: 8, gap: 8 }}
       >
         <WorkspaceControl />
         <SessionControl />
-        <Text style={{ color: palette.secondaryLabel, fontSize: 12 }}>
+        <Text style={{ color: palette.secondaryLabel, fontSize: 12, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
           {projectDirectory().split(/[\\/]/).pop() || t("workspace.title")}
         </Text>
         <If when={currentShell() !== null && (currentShell()!.branch !== null || currentShell()!.worktreePath !== null)}>
-          <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>
+          <Text style={{ color: palette.mutedForeground, fontSize: 12, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
             {`· ${currentShell()!.branch ?? formatWorktreePathForDisplay(currentShell()!.worktreePath!)}`}
           </Text>
         </If>
+        <View style={{ flex: 1, minWidth: 0 }} />
+        <ComposerControl
+          testID="permissions-control"
+          disabled={submissionLocked()}
+          ref={(node) => {
+            setPermissionControl(node);
+          }}
+          accessibilityLabel={t("permissions.prefix", { label: modeLabel(workModeOption(threadWorkMode())) })}
+          onPress={openPermissionSelector}
+          label={modeLabel(workModeOption(threadWorkMode()))}
+          icon={
+            <Image
+              src={workModeOption(threadWorkMode()).icon}
+              style={{ width: 12, height: 12, tintColor: palette.mutedForeground }}
+            />
+          }
+          small
+        />
       </View>
       <If when={workspaceMenuOpen()}>
         <WorkspaceMenu />
@@ -1067,7 +1065,19 @@ export function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
         </If>
       </View>
       <If when={question().message !== null}>
-        <Text style={{ color: palette.mutedForeground, fontSize: 13, lineHeight: 19, paddingTop: 4 }}>{question().message}</Text>
+        <Scroll
+          testID="runtime-dialog-message"
+          scrollsToTop={false}
+          style={{
+            width: "100%",
+            maxHeight: RUNTIME_DIALOG_MESSAGE_MAX_HEIGHT,
+            marginTop: 4,
+          }}
+        >
+          <Text style={{ color: palette.mutedForeground, fontSize: 13, lineHeight: 19 }}>
+            {question().message}
+          </Text>
+        </Scroll>
       </If>
       <If when={needsText()}>
         <View
