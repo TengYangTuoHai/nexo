@@ -511,7 +511,39 @@
     "edit": "ファイルを編集",
     "commands": "コマンドを実行",
     "tools": "ツールを呼び出し",
+    "thoughts": "思考 ×%{count}",
+    "counts": {
+      "read": {
+        "one": "%{count} 個のファイルを読み取りました",
+        "many": "%{count} 個のファイルを読み取りました"
+      },
+      "search": {
+        "one": "%{count} 回コードを検索しました",
+        "many": "%{count} 回コードを検索しました"
+      },
+      "write": {
+        "one": "%{count} 個のファイルを書き込みました",
+        "many": "%{count} 個のファイルを書き込みました"
+      },
+      "edit": {
+        "one": "%{count} 個のファイルを編集しました",
+        "many": "%{count} 個のファイルを編集しました"
+      },
+      "commands": {
+        "one": "%{count} 個のコマンドを実行しました",
+        "many": "%{count} 個のコマンドを実行しました"
+      },
+      "tools": {
+        "one": "%{count} 回ツールを呼び出しました",
+        "many": "%{count} 回ツールを呼び出しました"
+      }
+    },
+    "remaining": {
+      "one": "ほかに %{count} 件の操作を行いました",
+      "many": "ほかに %{count} 件の操作を行いました"
+    },
     "pair": "%{first}、%{second}",
+    "triple": "%{first}、%{second}、%{third}",
     "etc": "%{title} など",
     "separator": "、"
   },

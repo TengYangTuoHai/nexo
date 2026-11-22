@@ -154,7 +154,7 @@ test(
    * Like T3 Code, that fold starts closed, so the group headers and their rows
    * stay hidden until the reader opens it. */
   expect(app.shows("text:Completed in")).toBe(true);
-  expect(app.shows("text:Ran commands")).toBe(false);
+  expect(app.shows("text:Ran 2 commands")).toBe(false);
   /* The call's summary line is gone with the rows; what a tool printed is not
    * a row of the transcript either. */
   expect(app.count("text:sleep 6 && ls")).toBe(0);
@@ -163,10 +163,10 @@ test(
 
   await app.press("text:Completed in");
   await app.wait(300);
-  expect(app.shows("text:Ran commands")).toBe(true);
+  expect(app.shows("text:Ran 2 commands")).toBe(true);
   await app.screenshot("shots/msg-11b-fold-open.png");
 
-  await app.press("text:Ran commands");
+  await app.press("text:Ran 2 commands");
   await app.wait(300);
   expect(app.count("text:sleep 6 && ls")).toBe(1);
   expect(app.count("text:pwd")).toBe(1);
@@ -186,7 +186,7 @@ test(
     await app.press("id:composer-send");
     await app.waitFor("id:composer-stop", { timeout: 15000 });
     await app.waitFor("text:Checking the files.", { timeout: 15000 });
-    await app.waitFor("text:Ran commands", { timeout: 15000 });
+    await app.waitFor("text:Ran 1 command", { timeout: 15000 });
     expect(app.shows("id:composer-stop")).toBe(true);
     await app.screenshot("shots/msg-17-mid-run-parts.png");
 
@@ -219,18 +219,13 @@ test(
     await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 300000 });
     await app.wait(400);
     /* Afterwards the turn is folded, as every closed turn is. Opening it shows
-     * the group; a group that only thought is titled by its thought, and is
-     * named "Think" as a whole, so its header is what opens it. */
+     * the lone thought as its own row; pressing that row opens the full text. */
     await app.press("text:Completed in");
     await app.wait(400);
-    await app.press("label:Think");
-    await app.wait(400);
-    expect(app.shows("text:Think")).toBe(true);
+    expect(app.shows("label:Think")).toBe(true);
     await app.screenshot("shots/msg-15b-thinking-fold.png");
-    /* The row inside shows the word the header does not: pressing it opens the
-     * whole thought under it. */
     const before = new Set(app.texts());
-    await app.press("text:Think");
+    await app.press("label:Think");
     await app.wait(400);
     expect(app.texts().some((text) => !before.has(text))).toBe(true);
     await app.screenshot("shots/msg-16-thinking-open.png");
@@ -251,15 +246,13 @@ test(
     expect(app.texts().some((text) => text.includes("AGENTS.md"))).toBe(false);
     await app.press("text:Completed in");
     await app.wait(300);
-    await app.press("text:Ran commands");
-    await app.wait(300);
     /* The row opens to the terminal card: the command over a `$`, and what it
      * printed under it. */
-    await app.press("text:Bash >> nth=0");
+    await app.press("label:Bash");
     await app.wait(400);
     expect(app.texts().some((text) => text.includes("AGENTS.md"))).toBe(true);
     await app.screenshot("shots/msg-14-call-output.png");
-    await app.press("text:Bash >> nth=0");
+    await app.press("label:Bash");
     await app.wait(400);
     expect(app.texts().some((text) => text.includes("AGENTS.md"))).toBe(false);
   },
@@ -281,28 +274,28 @@ test(
     /* One turn, two calls: one closed fold row over the turn, and one group that
      * appears when the fold is opened. */
     expect(app.count("text:Completed in")).toBe(1);
-    expect(app.shows("text:Ran commands")).toBe(false);
+    expect(app.shows("text:Ran 2 commands")).toBe(false);
     await app.screenshot("shots/msg-12-work-group.png");
 
     /* Opening the fold puts the group in the list; closing it takes the group
      * back out. */
     await app.press("text:Completed in");
     await app.wait(300);
-    expect(app.shows("text:Ran commands")).toBe(true);
+    expect(app.shows("text:Ran 2 commands")).toBe(true);
     await app.press("text:Completed in");
     await app.wait(300);
-    expect(app.shows("text:Ran commands")).toBe(false);
+    expect(app.shows("text:Ran 2 commands")).toBe(false);
     await app.press("text:Completed in");
     await app.wait(300);
-    expect(app.shows("text:Ran commands")).toBe(true);
+    expect(app.shows("text:Ran 2 commands")).toBe(true);
 
-    await app.press("text:Ran commands");
+    await app.press("text:Ran 2 commands");
     await app.wait(300);
     /* Each call is a row of its own, with the tool's title at its head. */
     expect(app.count("text:Bash")).toBe(2);
     await app.screenshot("shots/msg-13-work-open.png");
 
-    await app.press("text:Ran commands");
+    await app.press("text:Ran 2 commands");
     await app.wait(300);
     expect(app.count("text:Bash")).toBe(0);
   },

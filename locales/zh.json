@@ -511,7 +511,39 @@
     "edit": "编辑了文件",
     "commands": "执行了命令",
     "tools": "调用了工具",
+    "thoughts": "思考 ×%{count}",
+    "counts": {
+      "read": {
+        "one": "读取了 %{count} 个文件",
+        "many": "读取了 %{count} 个文件"
+      },
+      "search": {
+        "one": "搜索了 %{count} 次代码",
+        "many": "搜索了 %{count} 次代码"
+      },
+      "write": {
+        "one": "写入了 %{count} 个文件",
+        "many": "写入了 %{count} 个文件"
+      },
+      "edit": {
+        "one": "编辑了 %{count} 个文件",
+        "many": "编辑了 %{count} 个文件"
+      },
+      "commands": {
+        "one": "执行了 %{count} 个命令",
+        "many": "执行了 %{count} 个命令"
+      },
+      "tools": {
+        "one": "调用了 %{count} 次工具",
+        "many": "调用了 %{count} 次工具"
+      }
+    },
+    "remaining": {
+      "one": "还执行了 %{count} 个其他操作",
+      "many": "还执行了 %{count} 个其他操作"
+    },
     "pair": "%{first}，%{second}",
+    "triple": "%{first}，%{second}，以及%{third}",
     "etc": "%{title} 等",
     "separator": "、"
   },

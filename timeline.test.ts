@@ -497,11 +497,11 @@ describe("the step-process group", () => {
     expect(found[1]!.running).toBe(true);
   });
 
-  test("the closed title says the top three kinds, and counts the rest as etc.", () => {
+  test("the closed title says the top two kinds, then counts the rest", () => {
     /* The counts arrive ranked; the title says them in that order. */
-    expect(processTitle([{ kind: "commands", count: 2 }])).toBe("Ran commands");
+    expect(processTitle([{ kind: "commands", count: 2 }])).toBe("Ran 2 commands");
     expect(processTitle([{ kind: "commands", count: 2 }, { kind: "read", count: 1 }])).toBe(
-      "Ran commands and read files",
+      "Ran 2 commands and read 1 file",
     );
     expect(
       processTitle([
@@ -509,7 +509,7 @@ describe("the step-process group", () => {
         { kind: "read", count: 2 },
         { kind: "search", count: 1 },
       ]),
-    ).toBe("Ran commands, read files, searched code");
+    ).toBe("Ran 3 commands, read 2 files, and performed 1 other action");
     expect(
       processTitle([
         { kind: "commands", count: 3 },
@@ -517,7 +517,7 @@ describe("the step-process group", () => {
         { kind: "search", count: 1 },
         { kind: "edit", count: 1 },
       ]),
-    ).toBe("Ran commands, read files, searched code, etc.");
+    ).toBe("Ran 3 commands, read 2 files, and performed 2 other actions");
     expect(processTitle([])).toBe("Analysis completed");
   });
 
@@ -540,7 +540,7 @@ describe("the step-process group", () => {
         false,
       ),
     )[0]!;
-    expect(processGroupTitle(mixed)).toBe("Read files");
+    expect(processGroupTitle(mixed)).toBe("Read 1 file");
 
     /* A block that was only a signature envelope has nothing to say. */
     const envelope = groups(
@@ -552,7 +552,7 @@ describe("the step-process group", () => {
     )[0]!;
     expect(processGroupTitle(envelope)).toBe("Analysis completed");
 
-    /* The newest thought titles the group, as the Think row's settled preview does. */
+    /* One thought is drawn by its own row; several are counted like T3 Code. */
     expect(thoughtPreview("**Plan:** read first\nmore")).toBe("Plan: read first");
     const several = groups(
       timelineRows(
@@ -561,7 +561,7 @@ describe("the step-process group", () => {
         false,
       ),
     )[0]!;
-    expect(processGroupTitle(several)).toBe("Second.");
+    expect(processGroupTitle(several)).toBe("Thoughts ×2");
   });
   test("a group sits under the fold when it opens its turn, under the reply it followed", () => {
     const opening = timelineRows(

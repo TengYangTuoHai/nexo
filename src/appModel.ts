@@ -1080,6 +1080,8 @@ export const THINK_FONT_SIZE = 13;
 export const THINK_SUMMARY_LINE_HEIGHT = 20;
 export const THINK_BODY_FONT_SIZE = 13;
 export const THINK_BODY_LINE_HEIGHT = 20;
+/** T3 Code's reasoning trace cap: `max-h-96`. */
+export const THINK_BODY_MAX_HEIGHT = 384;
 export const THINK_DOT_SIZE = 2;
 export const THINK_DOT_MARGIN = 8;
 export const THINK_FADE_WIDTH = 48;

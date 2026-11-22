@@ -511,7 +511,39 @@
     "edit": "Edited files",
     "commands": "Ran commands",
     "tools": "Called tools",
+    "thoughts": "Thoughts ×%{count}",
+    "counts": {
+      "read": {
+        "one": "Read %{count} file",
+        "many": "Read %{count} files"
+      },
+      "search": {
+        "one": "Searched code %{count} time",
+        "many": "Searched code %{count} times"
+      },
+      "write": {
+        "one": "Wrote %{count} file",
+        "many": "Wrote %{count} files"
+      },
+      "edit": {
+        "one": "Edited %{count} file",
+        "many": "Edited %{count} files"
+      },
+      "commands": {
+        "one": "Ran %{count} command",
+        "many": "Ran %{count} commands"
+      },
+      "tools": {
+        "one": "Used %{count} tool",
+        "many": "Used %{count} tools"
+      }
+    },
+    "remaining": {
+      "one": "Performed %{count} other action",
+      "many": "Performed %{count} other actions"
+    },
     "pair": "%{first} and %{second}",
+    "triple": "%{first}, %{second}, and %{third}",
     "etc": "%{title}, etc.",
     "separator": ", "
   },

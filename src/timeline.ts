@@ -474,6 +474,14 @@ function textRowId(messageId: string, textIndex: number): string {
 /** The closed group's title ingredients: distinct calls per kind, most first,
  * ties in the order they happened (DSH's `ProcessActivitySummary.counts`). */
 function activityCounts(items: readonly (ThoughtRow | CallRow)[]): { kind: ProcessActivity; count: number }[] {
+  const priority: Record<ProcessActivity, number> = {
+    commands: 0,
+    edit: 0,
+    write: 0,
+    read: 1,
+    search: 1,
+    tools: 2,
+  };
   const counts = new Map<ProcessActivity, { count: number; first: number }>();
   for (const [index, item] of items.entries()) {
     if (item.kind !== "call") continue;
@@ -483,7 +491,7 @@ function activityCounts(items: readonly (ThoughtRow | CallRow)[]): { kind: Proce
     else counts.set(kind, { count: 1, first: index });
   }
   return [...counts.entries()]
-    .sort((a, b) => b[1].count - a[1].count || a[1].first - b[1].first)
+    .sort((a, b) => priority[a[0]] - priority[b[0]] || a[1].first - b[1].first)
     .map(([kind, { count }]) => ({ kind, count }));
 }
 
@@ -917,10 +925,14 @@ export function tokenRateLabel(
   return `${rounded} tok/s`;
 }
 
-/** The closed group's title, DeepSeek Harness's `processTitle`: the top three
- * kinds, said once each, the rest counted as "etc.". */
+/** The closed group's title, T3 Code's `summarizeToolGroup`: the top kinds with
+ * how many of each, not a bare kind name. */
 export function processTitle(counts: readonly { kind: ProcessActivity; count: number }[]): string {
-  const labels = counts.slice(0, 3).map(({ kind }) => processKindLabel(kind));
+  const selected = counts.slice(0, 2).map(({ kind, count }) => processCountLabel(kind, count));
+  const remaining = counts.slice(2).reduce((total, { count }) => total + count, 0);
+  const labels = remaining > 0
+    ? [...selected, t(`process.remaining.${remaining === 1 ? "one" : "many"}`, { count: remaining })]
+    : selected;
   const first = labels[0];
   if (first === undefined) return processKindLabel("thinking");
   const second = labels[1];
@@ -928,14 +940,17 @@ export function processTitle(counts: readonly { kind: ProcessActivity; count: nu
   /* The kinds after the first are written as a continuation of the sentence:
    * English lowercases them, a language without case leaves them as they are. */
   if (labels.length === 2) return t("process.pair", { first, second: lower(second) });
-  const title = [first, ...labels.slice(1).map(lower)].join(t("process.separator"));
-  return counts.length > 3 ? t("process.etc", { title }) : title;
+  return t("process.triple", { first, second: lower(second), third: lower(labels[2]!) });
 }
 
 /** What a settled group did, one kind at a time: DSH's counts, in the language
  * the app shows. Read while drawing, never held in a table. */
 export function processKindLabel(kind: ProcessActivity | "thinking"): string {
   return t(`process.${kind}`);
+}
+
+function processCountLabel(kind: ProcessActivity, count: number): string {
+  return t(`process.counts.${kind}.${count === 1 ? "one" : "many"}`, { count });
 }
 
 /** One thought's line the way a header shows it: the block's first line, without
@@ -953,6 +968,7 @@ export function thoughtPreview(text: string): string {
  * a signature envelope falls back to that settled label. */
 export function processGroupTitle(row: ProcessRow): string {
   if (row.counts.length > 0) return processTitle(row.counts);
+  if (row.items.length > 1) return t("process.thoughts", { count: row.items.length });
   for (let index = row.items.length - 1; index >= 0; index -= 1) {
     const item = row.items[index]!;
     if (item.kind !== "thought") continue;

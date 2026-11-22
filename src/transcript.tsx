@@ -294,6 +294,7 @@ import {
   THINK_BODY_FONT_SIZE,
   THINK_BODY_INDENT,
   THINK_BODY_LINE_HEIGHT,
+  THINK_BODY_MAX_HEIGHT,
   THINK_DOT_MARGIN,
   THINK_DOT_SIZE,
   THINK_FADE_WIDTH,
@@ -658,6 +659,7 @@ export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
   const preview = computed(() => !open() && summary() !== "");
   const hover = signal(false);
   const label = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
+  let bodyRef: ScrollRef | null = null;
 
   /* One collapsed line. The bright copy the sweep carries gets the same shape,
    * so its glyphs land exactly over the muted ones. */
@@ -765,16 +767,47 @@ export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
           </If>
         </View>
         {/* DSH's expanded body: the whole thought in the secondary tier,
-         * indented under the title, flowing with the conversation. */}
+         * indented under the title, capped at T3 Code's reasoning height and
+         * scrolled inside itself. */}
         <If when={open()}>
-          <View style={{ paddingLeft: THINK_BODY_INDENT, paddingTop: 4, paddingBottom: 4, minWidth: 0 }}>
+          <Scroll
+            testID={`think-scroll-${row().id}`}
+            scrollsToTop={false}
+            ref={(node) => {
+              bodyRef = node;
+            }}
+            style={{
+              maxHeight: THINK_BODY_MAX_HEIGHT,
+              paddingLeft: THINK_BODY_INDENT,
+              paddingTop: 4,
+              paddingBottom: 4,
+              minWidth: 0,
+            }}
+          >
             <Text
               testID={`think-details-${row().id}`}
               style={{ color: messageForeground(), fontSize: THINK_BODY_FONT_SIZE, lineHeight: THINK_BODY_LINE_HEIGHT }}
+              onLayout={() => {
+                if (running()) bodyRef?.scrollToEnd();
+              }}
             >
               {text()}
             </Text>
-          </View>
+          </Scroll>
+        </If>
+        <If when={open()}>
+          <Text
+            testID={`think-collapse-${row().id}`}
+            style={{
+              marginLeft: THINK_BODY_INDENT,
+              marginTop: 2,
+              color: palette.mutedForeground,
+              fontSize: 12,
+              lineHeight: 18,
+            }}
+          >
+            {t("transcript.showLess")}
+          </Text>
         </If>
       </View>
     </If>
@@ -900,6 +933,18 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
   /* The group grows while its turn runs — members land, the title follows — so
    * everything is read from `row()` where it is drawn. */
   const row = () => props.row();
+  /* T3 Code renders one work entry directly and only summarizes a group of two
+   * or more. A lone command then reads as the command it was, not "Ran command". */
+  const single = computed(() => (row().items.length === 1 ? row().items[0]! : null));
+  const flow = () => ({
+    width: "100%" as const,
+    flexDirection: "column" as const,
+    /* DSH's flow gaps: a running group sits 4pt under the prompt, a closed
+     * one 16pt under its turn's fold row — and 4pt under the reply it
+     * followed, where the reply is the row above it. */
+    marginTop: row().running || row().seat === "reply" ? PROCESS_FLOW_GAP : TURN_FOLD_GAP,
+    marginBottom: GROUP_BODY_GAP,
+  });
   let bodyRef: ScrollRef | null = null;
   const open = () => expandedProcessGroups().includes(row().id);
   const hover = signal(false);
@@ -954,95 +999,96 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
   );
 
   return (
-    <View
-      style={{
-        width: "100%",
-        flexDirection: "column",
-        /* DSH's flow gaps: a running group sits 4pt under the prompt, a closed
-         * one 16pt under its turn's fold row — and 4pt under the reply it
-         * followed, where the reply is the row above it. */
-        marginTop: row().running || row().seat === "reply" ? PROCESS_FLOW_GAP : TURN_FOLD_GAP,
-        marginBottom: GROUP_BODY_GAP,
-      }}
-      onMouseEnter={() => hover.set(true)}
-      onMouseLeave={() => {
-        if (hover()) hover.set(false);
-      }}
-    >
-      <View
-        testID={`process-group-${row().id}`}
-        accessibilityLabel={thinkingOnly() ? t("transcript.think") : title()}
-        onPress={() => {
-          /* The fold list keeps the id across the turn's end: a group opened while
-           * it ran stays open once it closes. */
-          toggleOpen(expandedProcessGroups, (ids) => expandedProcessGroups.set(ids), row().id);
-        }}
-        style={{
-          width: "100%",
-          flexDirection: "row",
-          alignItems: "center",
-          gap: WORK_GAP,
-          paddingBottom: open() ? GROUP_HEADER_OPEN_PADDING : 0,
-          cursor: "pointer",
-        }}
-      >
-        <DisclosureLeading
-          icon={ACTIVITY_ICONS[activity()]}
-          glyph={DISCLOSURE_GLYPH}
-          open={open}
-          hover={hover}
-          color={color()}
-        />
-        <If when={row().running}>
-          <ThinkSweep
-            base={() => titleLine(color(), `process-title-${row().id}`)}
-            copy={() => titleLine(palette.foreground, undefined)}
-          />
-        </If>
-        <If when={!row().running}>{titleLine(color(), `process-title-${row().id}`)}</If>
-      </View>
-      <If when={open()}>
-        <Scroll
-          testID={`process-body-${row().id}`}
-          scrollsToTop={false}
-          ref={(node) => {
-            bodyRef = node;
-          }}
-          style={{
-            marginTop: 4,
-            maxHeight: GROUP_BODY_MAX_HEIGHT,
-            gap: GROUP_BODY_GAP,
-            maskImage: mask(),
-          }}
-          onLayout={(event) => bodyHeight.set(event.bounds.size.height)}
-          onScroll={(event) => {
-            canUp.set(event.offset.y > 1);
-            canDown.set(event.offset.y < event.contentSize.height - event.size.height - 1);
+    <>
+      <If when={single() !== null}>
+        <View style={flow()}>
+            <GroupItem item={() => single()!} labelOnly />
+        </View>
+      </If>
+      <If when={single() === null}>
+        <View
+          style={flow()}
+          onMouseEnter={() => hover.set(true)}
+          onMouseLeave={() => {
+            if (hover()) hover.set(false);
           }}
         >
-          <Each of={row().items} key={(item) => item.id}>
-            {(item) => (
-              /* A running body rides to its end as members land, the way DSH's
-               * `useProcessScroll` keeps the live tail in sight. */
-              <View
-                onLayout={() => {
-                  if (row().running) bodyRef?.scrollToEnd();
-                }}
-              >
-                <GroupItem item={item} />
-              </View>
-            )}
-          </Each>
-        </Scroll>
+          <View
+            testID={`process-group-${row().id}`}
+            accessibilityLabel={thinkingOnly() ? t("transcript.think") : title()}
+            onPress={() => {
+              /* The fold list keeps the id across the turn's end: a group opened while
+               * it ran stays open once it closes. */
+              toggleOpen(expandedProcessGroups, (ids) => expandedProcessGroups.set(ids), row().id);
+            }}
+            style={{
+              width: "100%",
+              flexDirection: "row",
+              alignItems: "center",
+              gap: WORK_GAP,
+              paddingBottom: open() ? GROUP_HEADER_OPEN_PADDING : 0,
+              cursor: "pointer",
+            }}
+          >
+            <DisclosureLeading
+              icon={ACTIVITY_ICONS[activity()]}
+              glyph={DISCLOSURE_GLYPH}
+              open={open}
+              hover={hover}
+              color={color()}
+            />
+            <If when={row().running}>
+              <ThinkSweep
+                base={() => titleLine(color(), `process-title-${row().id}`)}
+                copy={() => titleLine(palette.foreground, undefined)}
+              />
+            </If>
+            <If when={!row().running}>{titleLine(color(), `process-title-${row().id}`)}</If>
+          </View>
+          <If when={open()}>
+            <Scroll
+              testID={`process-body-${row().id}`}
+              scrollsToTop={false}
+              ref={(node) => {
+                bodyRef = node;
+              }}
+              style={{
+                marginTop: 4,
+                maxHeight: GROUP_BODY_MAX_HEIGHT,
+                gap: GROUP_BODY_GAP,
+                maskImage: mask(),
+              }}
+              onLayout={(event) => bodyHeight.set(event.bounds.size.height)}
+              onScroll={(event) => {
+                canUp.set(event.offset.y > 1);
+                canDown.set(event.offset.y < event.contentSize.height - event.size.height - 1);
+              }}
+            >
+              <Each of={row().items} key={(item) => item.id}>
+                {(item) => (
+                  /* A running body rides to its end as members land, the way DSH's
+                   * `useProcessScroll` keeps the live tail in sight. */
+                  <View
+                    onLayout={() => {
+                      if (row().running) bodyRef?.scrollToEnd();
+                    }}
+                  >
+                    <GroupItem item={item} />
+                  </View>
+                )}
+              </Each>
+            </Scroll>
+          </If>
+        </View>
       </If>
-    </View>
+    </>
   );
 }
 
 
 /** One member of a group body: a thought or a call, each its own disclosure.
  * The list hands over one accessor for both kinds; which it is decides the row. */
-export function GroupItem(props: { item: () => ThoughtRow | CallRow }) {
+export function GroupItem(props: { item: () => ThoughtRow | CallRow; labelOnly?: boolean }) {
   const isThought = computed(() => props.item().kind === "thought");
   return (
     <>
@@ -1053,7 +1099,7 @@ export function GroupItem(props: { item: () => ThoughtRow | CallRow }) {
         />
       </If>
       <If when={!isThought()}>
-        <ToolRowView call={() => props.item() as CallRow} />
+        <ToolRowView call={() => props.item() as CallRow} labelOnly={props.labelOnly} />
       </If>
     </>
   );
@@ -1159,7 +1205,7 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
  * the tool printed takes the summary slot. The `+N -M` of an edit waits at the
  * line's end, coloured only once the row is open or under the pointer. A click
  * opens the call's card. */
-export function ToolRowView(props: { call: () => CallRow }) {
+export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean }) {
   const call = () => props.call();
   const open = () => expandedCalls().includes(call().id);
   const hover = signal(false);
@@ -1170,6 +1216,7 @@ export function ToolRowView(props: { call: () => CallRow }) {
   });
   const diff = call().diff;
   const statColor = () => (open() || hover() ? undefined : color());
+  const labelOnly = () => props.labelOnly === true;
 
   /* DSH's `DisclosureRow` shimmers the whole header — title, dot, and summary
    * together — while the call runs, and the summary alone turns red when it
@@ -1257,6 +1304,24 @@ export function ToolRowView(props: { call: () => CallRow }) {
       </If>
     </View>
   );
+  const singleHeader = (testId: string | undefined, headerColor: string) => (
+    <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center" }}>
+      <Text
+        testID={testId}
+        style={{
+          color: call().failed ? palette.error : headerColor,
+          fontSize: THINK_FONT_SIZE,
+          lineHeight: WORK_LINE_HEIGHT,
+          flex: 1,
+          minWidth: 0,
+          numberOfLines: 1,
+          textOverflow: "ellipsis",
+        }}
+      >
+        {summary()}
+      </Text>
+    </View>
+  );
 
   return (
     <View
@@ -1285,9 +1350,22 @@ export function ToolRowView(props: { call: () => CallRow }) {
           color={color()}
         />
         <If when={call().running}>
-          <ThinkSweep base={() => headerGroup(`tool-summary-${call().id}`)} copy={headerCopy} />
+          <ThinkSweep
+            base={() =>
+              labelOnly()
+                ? singleHeader(`tool-summary-${call().id}`, color())
+                : headerGroup(`tool-summary-${call().id}`)
+            }
+            copy={() =>
+              labelOnly() ? singleHeader(undefined, palette.foreground) : headerCopy()
+            }
+          />
         </If>
-        <If when={!call().running}>{headerGroup(`tool-summary-${call().id}`)}</If>
+        <If when={!call().running}>
+          {labelOnly()
+            ? singleHeader(`tool-summary-${call().id}`, color())
+            : headerGroup(`tool-summary-${call().id}`)}
+        </If>
         <If when={diff !== undefined && diff.added + diff.removed > 0}>
           <View style={{ flexDirection: "row", marginLeft: 10, flexShrink: 0 }}>
             <Text
