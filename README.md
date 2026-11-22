@@ -262,9 +262,10 @@ destinations.
 
 `make install-2060` builds that same Linux release on the `2060` host with
 `make install`, fetches `dist/Nexo-linux-<arch>.tar.gz` back here, verifies its
-SHA-256, and installs it with `scripts/install-linux.sh`. Both checkouts must be
-clean and on the same pushed commit. The remote install quits the app and stops
-the daemon there; the local install does the same here. `NEXO_BUILD_TARGET` and
+SHA-256, and installs it with `scripts/install-linux.sh`. It builds the checkout
+on `2060` as it stands, including uncommitted changes, so a test there does not
+need to be committed first. The remote install quits the app and stops the daemon
+there; the local install does the same here. `NEXO_BUILD_TARGET` and
 `NEXO_BUILD_REPO` name a different host or checkout, and `NEXO_FETCH_ONLY=1`
 fetches the archive without installing it.
 

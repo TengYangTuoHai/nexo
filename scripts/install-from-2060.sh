@@ -19,7 +19,7 @@ verifies its SHA-256, and installs it with scripts/install-linux.sh.
 NEXO_BUILD_TARGET  SSH host to build on (default: 2060)
 NEXO_BUILD_REPO    checkout on that host (default: Projects/nexo-nsh under $HOME)
 NEXO_FETCH_ONLY=1  fetch and verify the archive without installing it here
-NEXO_CHECK_ONLY=1  check both checkouts and architectures, then stop
+NEXO_CHECK_ONLY=1  check the host, checkout and architectures, then stop
 TEXT
 }
 
@@ -52,23 +52,8 @@ remote() { ssh "$target" "$repo_cd && $1"; }
 remote_login() { ssh "$target" "$repo_cd && bash -lc $(printf '%q' "$1")"; }
 remote_bash() { ssh "$target" "$repo_cd && bash -s"; }
 
-step "Checking the local checkout"
-[[ -z "$(git status --porcelain)" ]] || fail "the local checkout has uncommitted changes; commit or stash them first"
-git fetch origin
-branch=$(git rev-parse --abbrev-ref HEAD)
-[[ "$branch" != "HEAD" ]] || fail "the local checkout is on a detached HEAD"
-local_head=$(git rev-parse HEAD)
-origin_head=$(git rev-parse "origin/$branch") || fail "origin/$branch does not exist; push the branch first"
-[[ "$local_head" == "$origin_head" ]] || fail "local $branch is not pushed; push it before building on $target"
-echo "  $branch at ${local_head:0:12}"
-
 step "Checking $target"
-[[ -z "$(remote 'git status --porcelain')" ]] || fail "$target has uncommitted changes; commit or stash them first"
-remote 'git pull --ff-only' >/dev/null || fail "$target could not fast-forward from origin"
-remote_branch=$(remote 'git rev-parse --abbrev-ref HEAD')
-[[ "$remote_branch" == "$branch" ]] || fail "$target is on $remote_branch, this checkout is on $branch"
-remote_head=$(remote 'git rev-parse HEAD')
-[[ "$remote_head" == "$local_head" ]] || fail "$target is at ${remote_head:0:12}, not ${local_head:0:12}; sync the repositories first"
+remote 'test -f Makefile' || fail "$target has no Makefile at $remote_repo"
 remote_arch=$(remote 'uname -m')
 case "$remote_arch" in
   aarch64|arm64) remote_arch=arm64 ;;
@@ -76,7 +61,13 @@ case "$remote_arch" in
   *) fail "$target has an unsupported architecture: $remote_arch" ;;
 esac
 [[ "$remote_arch" == "$arch" ]] || fail "$target builds $remote_arch but this machine is $arch"
-echo "  $branch at ${remote_head:0:12}"
+remote_head=$(remote 'git rev-parse --short HEAD 2>/dev/null || echo unknown')
+remote_dirty=$(remote 'git status --porcelain 2>/dev/null | wc -l' | tr -d '[:space:]')
+if [[ -n "$remote_dirty" && "$remote_dirty" != "0" ]]; then
+  echo "  $remote_head, $remote_dirty uncommitted path(s)"
+else
+  echo "  $remote_head"
+fi
 
 if [[ "${NEXO_CHECK_ONLY:-0}" == "1" ]]; then
   step "Checks passed"
@@ -125,5 +116,5 @@ echo "  this quits the local Nexo window and stops its daemon"
 NEXO_ARCHIVE="$PWD/dist/$archive" ./scripts/install-linux.sh
 
 step "Updated"
-echo "  $branch at ${local_head:0:12}"
+echo "  $target at $remote_head"
 echo "  launch from the app menu or $HOME/.local/bin/nexo"
