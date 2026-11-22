@@ -249,6 +249,7 @@
   },
   "transcript": {
     "copyMessage": "メッセージをコピー",
+    "copyReply": "返信をコピー",
     "copied": "コピーしました",
     "tokenRateTooltip": "%{seconds} 秒で %{tokens} 出力トークン",
     "showFull": "メッセージ全体を表示",

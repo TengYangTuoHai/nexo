@@ -249,6 +249,7 @@
   },
   "transcript": {
     "copyMessage": "Copy message",
+    "copyReply": "Copy reply",
     "copied": "Copied",
     "tokenRateTooltip": "%{tokens} output tokens in %{seconds}s",
     "showFull": "Show full message",

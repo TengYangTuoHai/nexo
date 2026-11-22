@@ -1,23 +1,44 @@
-/** The message flow. User turns are right-aligned bubbles; the row owns its
- * actions, while `src/timeline.ts` owns what a row is. */
+/** The message flow. User turns are right-aligned bubbles, assistant replies
+ * are Markdown on the canvas, and thinking/tool calls fold into process rows.
+ * `src/timeline.ts` owns what a row is; this module only draws it. */
 
-import { cleanup, Clipboard, computed, effect, Image, List, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, Image, List, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import checkIcon from "../assets/icons/check.svg";
-import copyIcon from "../assets/icons/copy.svg";
 import redo2Icon from "../assets/icons/redo-2.svg";
 import {
   clearSettledSubmissionEcho,
   CONTENT_MAX_WIDTH,
+  currentShell,
+  liveRow,
   pendingSteers,
   pendingSubmissionEcho,
   transcript,
 } from "./appModel";
 import { palette } from "./theme";
-import { formatMessageClock, showsSteerMarker, userMessageRows } from "./timeline";
-import type { UserMessageRow } from "./timeline";
+import {
+  formatMessageClock,
+  showsSteerMarker,
+  transcriptRows,
+  visibleTranscriptRows,
+} from "./timeline";
+import type {
+  AssistantMessageRow,
+  ProcessRow,
+  TranscriptRow,
+  TurnFoldRow,
+  UserMessageRow,
+} from "./timeline";
+import { CopyButton } from "./transcriptActions";
+import { AssistantTurn } from "./transcriptAssistant";
 import { TranscriptImageLightbox, UserImageGallery } from "./transcriptImages";
 import { UserFileGallery } from "./transcriptFiles";
+import { StepProcessGroup, TurnFoldRowView, WorkingRow } from "./transcriptProcess";
+import {
+  clearTranscriptTimers,
+  expandedTurnFolds,
+  hoveredRow,
+  copiedRow,
+} from "./transcriptState";
 
 const USER_STACK_MAX_WIDTH = "82%";
 const BUBBLE_RADIUS = 16;
@@ -26,72 +47,44 @@ const BUBBLE_PADDING_X = 16;
 const BUBBLE_PADDING_Y = 10;
 const ROW_GAP = 16;
 const ROW_JOINT_GAP = 4;
-const COPY_FEEDBACK_MS = 1000;
-
-const hoveredMessage = signal<string | null>(null);
-const copiedMessage = signal<string | null>(null);
-const copyTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
 const rows = computed(() => {
   const echo = pendingSubmissionEcho();
-  return userMessageRows(
-    transcript(),
-    pendingSteers(),
-    echo === null ? null : {
-      id: echo.id,
-      text: echo.text,
-      images: echo.images,
-      files: echo.files,
-      at: echo.at,
-      ...(echo.placement === "steering" ? { intent: "steer" as const } : {}),
-    },
+  const local = echo === null ? null : {
+    id: echo.id,
+    text: echo.text,
+    images: echo.images,
+    files: echo.files,
+    at: echo.at,
+    ...(echo.placement === "steering" ? { intent: "steer" as const } : {}),
+  };
+  return visibleTranscriptRows(
+    transcriptRows(
+      transcript(),
+      liveRow(),
+      (currentShell()?.activityRunStatus ?? null) !== null,
+      pendingSteers(),
+      local,
+    ),
+    expandedTurnFolds(),
   );
 });
 
-function copyMessage(id: string, text: string): void {
-  const previous = copyTimers.get(id);
-  if (previous !== undefined) {
-    clearTimeout(previous);
-    copyTimers.delete(id);
-  }
-  void Clipboard.writeText(text).then(() => {
-    copiedMessage.set(id);
-    const timer = setTimeout(() => {
-      copyTimers.delete(id);
-      if (copiedMessage() === id) copiedMessage.set(null);
-    }, COPY_FEEDBACK_MS);
-    copyTimers.set(id, timer);
-  }).catch(() => {});
-}
-
-function CopyButton(props: { id: string; text: string; testID?: string }) {
-  const copied = () => copiedMessage() === props.id;
+/*
+ * The list owns one cell per row id. The cell reads the row's kind once: a row
+ * never changes kind under the same id, while its text and status keep arriving
+ * through the accessor it hands to the child.
+ */
+function TranscriptCell(props: { row: () => TranscriptRow }) {
   return (
-    <View
-      testID={props.testID ?? `turn-copy-${props.id}`}
-      accessibilityLabel={copied() ? t("transcript.copied") : t("transcript.copyMessage")}
-      tooltip={copied() ? t("transcript.copied") : t("transcript.copyMessage")}
-      onPress={() => copyMessage(props.id, props.text)}
-      hoverStyle={{ backgroundColor: palette.accent }}
-      style={{
-        width: 28,
-        height: 28,
-        flexShrink: 0,
-        alignItems: "center",
-        justifyContent: "center",
-        borderRadius: 6,
-        cursor: "pointer",
+    <Each of={[props.row()]} key={(row) => row.id}>
+      {(row) => {
+        const item = row();
+        if (item.kind === "user") return <UserMessage row={() => row() as UserMessageRow} />;
+        if (item.kind === "assistant") return <AssistantTurn row={() => row() as AssistantMessageRow} />;
+        if (item.kind === "process") return <StepProcessGroup row={() => row() as ProcessRow} />;
+        return <TurnFoldRowView row={() => row() as TurnFoldRow} />;
       }}
-    >
-      <Image
-        src={copied() ? checkIcon : copyIcon}
-        style={{
-          width: 15,
-          height: 15,
-          tintColor: copied() ? palette.foreground : palette.mutedForeground,
-        }}
-      />
-    </View>
+    </Each>
   );
 }
 
@@ -149,14 +142,14 @@ function MessageActions(props: {
 
 function UserMessage(props: { row: () => UserMessageRow }) {
   const row = () => props.row();
-  const hovered = () => hoveredMessage() === row().id;
-  const revealed = () => !row().groupedWithNext || hovered() || copiedMessage() === row().id;
+  const hovered = () => hoveredRow() === row().id;
+  const revealed = () => !row().groupedWithNext || hovered() || copiedRow() === row().id;
   return (
     <View
       style={{ width: "100%", alignItems: "center" }}
-      onMouseEnter={() => hoveredMessage.set(row().id)}
+      onMouseEnter={() => hoveredRow.set(row().id)}
       onMouseLeave={() => {
-        if (hoveredMessage() === row().id) hoveredMessage.set(null);
+        if (hoveredRow() === row().id) hoveredRow.set(null);
       }}
     >
       <View
@@ -223,8 +216,7 @@ export function Transcript() {
     clearSettledSubmissionEcho();
   });
   cleanup(() => {
-    for (const timer of copyTimers.values()) clearTimeout(timer);
-    copyTimers.clear();
+    clearTranscriptTimers();
   });
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
@@ -238,8 +230,9 @@ export function Transcript() {
         alignment="bottom"
         style={{ flex: 1, minHeight: 0 }}
         contentStyle={{ paddingHorizontal: 24, paddingVertical: 16 }}
+        footer={() => <WorkingRow />}
       >
-        {(row) => <UserMessage row={() => row()} />}
+        {(row) => <TranscriptCell row={() => row()} />}
       </List>
       <TranscriptImageLightbox />
     </View>

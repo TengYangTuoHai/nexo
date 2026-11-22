@@ -1,0 +1,1249 @@
+/** Assistant process rows, following dsh's step-process language: one 24pt
+ * disclosure for thinking or a tool call, a group header for several of them,
+ * and a fold over a completed turn. The row model lives in `timeline.ts`; this
+ * module only draws it. */
+
+import {
+  computed,
+  createAnimatedValue,
+  Easing,
+  effect,
+  Image,
+  Scroll,
+  signal,
+  Text,
+  View,
+} from "nsh";
+import type { ImageAsset, JSX, ScrollRef } from "nsh";
+import { t } from "nsh/i18n";
+import dshApiIcon from "../assets/icons/dsh-api.svg";
+import dshBrowseIcon from "../assets/icons/dsh-browse.svg";
+import dshChevronIcon from "../assets/icons/dsh-chevron-down.svg";
+import dshEditIcon from "../assets/icons/dsh-edit.svg";
+import dshSearchIcon from "../assets/icons/dsh-search.svg";
+import dshSparkleIcon from "../assets/icons/dsh-sparkle.svg";
+import dshThinkIcon from "../assets/icons/dsh-think.svg";
+import { busy, now, runningThoughtId, runStartedAt } from "./appModel";
+import { palette, withAlpha } from "./theme";
+import {
+  firstLine,
+  formatRunDuration,
+  formatWorkingDuration,
+  latestCompletedParagraphFirstLine,
+  processGroupTitle,
+  reasoningText,
+} from "./timeline";
+import type {
+  CallRow,
+  ProcessActivity,
+  ProcessRow,
+  ThoughtRow,
+  ToolVariant,
+  TurnFoldRow,
+} from "./timeline";
+import {
+  expandedCalls,
+  expandedProcessGroups,
+  expandedThoughts,
+  expandedTurnFolds,
+  toggleOpen,
+} from "./transcriptState";
+
+const WORKING_LINE_HEIGHT = 24;
+const WORKING_PADDING_TOP = 4;
+const WORKING_PADDING_BOTTOM = 8;
+const WORK_LINE_HEIGHT = 24;
+const WORK_GAP = 6;
+const DISCLOSURE_GLYPH = 14;
+const THINK_FONT_SIZE = 13;
+const THINK_SUMMARY_LINE_HEIGHT = 20;
+const THINK_BODY_FONT_SIZE = 13;
+const THINK_BODY_LINE_HEIGHT = 20;
+const THINK_BODY_MAX_HEIGHT = 384;
+const THINK_DOT_SIZE = 2;
+const THINK_DOT_MARGIN = 8;
+const THINK_FADE_WIDTH = 48;
+const THINK_BODY_INDENT = 24;
+const THINK_SWEEP_MS = 1500;
+const THINK_SWEEP_MASK =
+  "linear-gradient(105deg, rgba(0,0,0,0) 0%, rgba(0,0,0,1) 40%, rgba(0,0,0,1) 60%, rgba(0,0,0,0) 100%)";
+const SHIMMER_BAND = 72;
+const SHIMMER_MS = 2200;
+const SHIMMER_MASK =
+  "linear-gradient(to right," +
+  " rgba(0,0,0,0) 0," +
+  " rgba(0,0,0,0.12) 10.8," +
+  " rgba(0,0,0,0.55) 25.2," +
+  " rgba(0,0,0,1) 36," +
+  " rgba(0,0,0,0.55) 46.8," +
+  " rgba(0,0,0,0.12) 61.2," +
+  " rgba(0,0,0,0) 72," +
+  " rgba(0,0,0,0) 100%)";
+const ROW_COLOR_MS = 100;
+const GROUP_TITLE_FONT_SIZE = 14;
+const GROUP_LEADING_BOX = 16;
+const GROUP_BODY_MAX_HEIGHT = 400;
+const GROUP_BODY_FADE = 24;
+const GROUP_BODY_GAP = 4;
+const GROUP_HEADER_OPEN_PADDING = 8;
+const PROCESS_FLOW_GAP = 4;
+const TURN_FOLD_HEIGHT = 33;
+const TURN_FOLD_GAP = 16;
+const CARD_INDENT = 4;
+const CARD_FONT_SIZE = 11;
+const CARD_LINE_HEIGHT = 19;
+const TERMINAL_LINE_HEIGHT = 18;
+const TERMINAL_OUTPUT_MAX_HEIGHT = 224;
+const DIFF_LINE_HEIGHT = 19;
+const IO_LINE_HEIGHT = 16;
+const SEARCH_LINE_HEIGHT = 22;
+const DIFF_MAX_LINES = 9;
+const READ_MAX_LINES = 8;
+const SEARCH_MAX_LINES = 8;
+const PROMPT_FONT_SIZE = 14;
+const PROMPT_LINE_HEIGHT = 22.75;
+
+const messageForeground = () => withAlpha(palette.foreground, 0.9);
+const thinkFade = () => `linear-gradient(to right, ${withAlpha(palette.background, 0)}, ${palette.background})`;
+
+const ACTIVITY_ICONS: Record<ProcessActivity | "thinking", ImageAsset> = {
+  thinking: dshThinkIcon,
+  read: dshBrowseIcon,
+  search: dshSearchIcon,
+  write: dshEditIcon,
+  edit: dshEditIcon,
+  commands: dshApiIcon,
+  tools: dshSparkleIcon,
+};
+
+const TOOL_ICONS: Record<ToolVariant, ImageAsset> = {
+  read: dshBrowseIcon,
+  search: dshSearchIcon,
+  bash: dshApiIcon,
+  write: dshEditIcon,
+  edit: dshEditIcon,
+  others: dshSparkleIcon,
+};
+
+const liveTitle = (activity: ProcessActivity | "thinking") => t(`transcript.live.${activity}`);
+const toolTitle = (variant: ToolVariant) => t(`transcript.tool.${variant}`);
+
+function workingLabel(): string {
+  const started = runStartedAt();
+  return started === null
+    ? t("transcript.working")
+    : t("transcript.workingFor", { duration: formatWorkingDuration(now() - started) });
+}
+
+/** dsh's running status: one line after the transcript, with a divider only when
+ * output precedes it. */
+export function WorkingRow() {
+  return (
+    <If when={busy()}>
+      <View
+        style={{
+          width: "100%",
+          borderBottomWidth: 1,
+          borderBottomColor: palette.border,
+          paddingTop: WORKING_PADDING_TOP,
+          paddingBottom: WORKING_PADDING_BOTTOM,
+        }}
+      >
+        <View
+          style={{
+            height: WORKING_LINE_HEIGHT,
+            flexDirection: "row",
+            alignItems: "baseline",
+            gap: 8,
+            paddingHorizontal: 4,
+            overflow: "hidden",
+          }}
+        >
+          <LiveLabel label={workingLabel()} testId="working-row" />
+        </View>
+      </View>
+    </If>
+  );
+}
+
+/** One collapsed reasoning line, opened to the whole thought. */
+export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
+  const row = () => props.row();
+  const running = () => props.running;
+  const open = () => expandedThoughts().includes(row().id);
+  const text = computed(() => reasoningText(row().text));
+  const hidden = computed(() => text() !== row().text && text().trim() === "");
+  const summary = computed(() => {
+    const line = running() ? latestCompletedParagraphFirstLine(text()) : firstLine(text());
+    return line.replaceAll("**", "");
+  });
+  const preview = computed(() => !open() && summary() !== "");
+  const hover = signal(false);
+  const label = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
+  let bodyRef: ScrollRef | null = null;
+
+  const line = (color: string, dotColor: string, testId: string | undefined) => (
+    <View style={{ flexDirection: "row", alignItems: "center", width: "100%", minWidth: 0 }}>
+      <Text
+        style={{
+          color,
+          fontSize: THINK_FONT_SIZE,
+          lineHeight: WORK_LINE_HEIGHT,
+          fontWeight: "400",
+          flexShrink: 0,
+          transitionProperty: "colors",
+          transitionDuration: ROW_COLOR_MS,
+        }}
+      >
+        {t("transcript.think")}
+      </Text>
+      <If when={preview()}>
+        <View
+          style={{
+            width: THINK_DOT_SIZE,
+            height: THINK_DOT_SIZE,
+            borderRadius: 1,
+            marginLeft: THINK_DOT_MARGIN,
+            marginRight: THINK_DOT_MARGIN,
+            flexShrink: 0,
+            backgroundColor: dotColor,
+          }}
+        />
+        <View style={{ flex: 1, minWidth: 0, position: "relative" }}>
+          <Text
+            testID={testId}
+            style={{
+              color,
+              fontSize: THINK_FONT_SIZE,
+              lineHeight: THINK_SUMMARY_LINE_HEIGHT,
+              numberOfLines: 1,
+              textOverflow: running() ? "clip" : "ellipsis",
+              transitionProperty: "colors",
+              transitionDuration: ROW_COLOR_MS,
+            }}
+          >
+            {summary()}
+          </Text>
+          <If when={running()}>
+            <View
+              style={{
+                position: "absolute",
+                right: 0,
+                top: 0,
+                bottom: 0,
+                width: THINK_FADE_WIDTH,
+                backgroundImage: thinkFade(),
+              }}
+            />
+          </If>
+        </View>
+      </If>
+    </View>
+  );
+
+  return (
+    <If when={!hidden()}>
+      <View
+        testID={running() ? "thinking-row" : `think-row-${row().id}`}
+        accessibilityLabel={t("transcript.think")}
+        onPress={() => toggleOpen(expandedThoughts, (ids) => expandedThoughts.set(ids), row().id)}
+        onMouseEnter={() => hover.set(true)}
+        onMouseLeave={() => {
+          if (hover()) hover.set(false);
+        }}
+        style={{ width: "100%", flexDirection: "column", cursor: "pointer" }}
+      >
+        <View
+          style={{
+            height: WORK_LINE_HEIGHT,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: WORK_GAP,
+            overflow: "hidden",
+          }}
+        >
+          <DisclosureLeading
+            icon={dshThinkIcon}
+            glyph={DISCLOSURE_GLYPH}
+            open={open}
+            hover={hover}
+            color={label()}
+          />
+          <If when={running()}>
+            <ThinkSweep
+              base={() => line(label(), palette.secondaryLabel, `think-summary-${row().id}`)}
+              copy={() => line(palette.foreground, palette.foreground, undefined)}
+            />
+          </If>
+          <If when={!running()}>
+            <View style={{ flex: 1, minWidth: 0 }}>{line(label(), palette.secondaryLabel, `think-summary-${row().id}`)}</View>
+          </If>
+        </View>
+        <If when={open()}>
+          <Scroll
+            testID={`think-scroll-${row().id}`}
+            scrollsToTop={false}
+            ref={(node) => {
+              bodyRef = node;
+            }}
+            style={{
+              maxHeight: THINK_BODY_MAX_HEIGHT,
+              paddingLeft: THINK_BODY_INDENT,
+              paddingTop: 4,
+              paddingBottom: 4,
+              minWidth: 0,
+            }}
+          >
+            <Text
+              testID={`think-details-${row().id}`}
+              style={{ color: messageForeground(), fontSize: THINK_BODY_FONT_SIZE, lineHeight: THINK_BODY_LINE_HEIGHT }}
+              onLayout={() => {
+                if (running()) bodyRef?.scrollToEnd();
+              }}
+            >
+              {text()}
+            </Text>
+          </Scroll>
+        </If>
+        <If when={open()}>
+          <Text
+            testID={`think-collapse-${row().id}`}
+            onPress={() => toggleOpen(expandedThoughts, (ids) => expandedThoughts.set(ids), row().id)}
+            style={{
+              marginLeft: THINK_BODY_INDENT,
+              marginTop: 2,
+              color: palette.mutedForeground,
+              fontSize: 12,
+              lineHeight: 18,
+              cursor: "pointer",
+            }}
+          >
+            {t("transcript.showLess")}
+          </Text>
+        </If>
+      </View>
+    </If>
+  );
+}
+
+/** A bright copy of one line swept across its muted original. */
+function ThinkSweep(props: { base: () => JSX.Element; copy: () => JSX.Element }) {
+  const slide = createAnimatedValue(0);
+  let sweeping = false;
+  const sweep = (width: number) => {
+    if (sweeping || width <= 0) return;
+    sweeping = true;
+    void slide.keyframes([-width, width], {
+      duration: THINK_SWEEP_MS,
+      easing: Easing.linear,
+      iterations: "infinite",
+    });
+  };
+  effect(() => () => void slide.stop());
+  return (
+    <View style={{ flex: 1, minWidth: 0 }}>
+      <View
+        style={{ position: "relative", width: "100%", overflow: "hidden" }}
+        onLayout={(event) => {
+          const width = event.bounds.size.width;
+          if (width > 0) sweep(width);
+        }}
+      >
+        {props.base()}
+        <View
+          style={{
+            position: "absolute",
+            top: 0,
+            bottom: 0,
+            left: 0,
+            right: 0,
+            overflow: "hidden",
+            maskImage: THINK_SWEEP_MASK,
+            transform: [{ translateX: slide }],
+          }}
+        >
+          <View style={{ width: "100%", transform: [{ translateX: slide.mul(-1) }] }}>{props.copy()}</View>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function DisclosureLeading(props: {
+  icon: ImageAsset;
+  glyph: number;
+  open: () => boolean;
+  hover: () => boolean;
+  color: string;
+}) {
+  const shown = () => props.open() || props.hover();
+  return (
+    <View
+      style={{
+        width: GROUP_LEADING_BOX,
+        height: GROUP_LEADING_BOX,
+        flexShrink: 0,
+        position: "relative",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      <Image
+        src={props.icon}
+        style={{
+          position: "absolute",
+          width: props.glyph,
+          height: props.glyph,
+          tintColor: props.color,
+          opacity: shown() ? 0 : 1,
+          transitionProperty: "opacity, colors",
+          transitionDuration: ROW_COLOR_MS,
+        }}
+      />
+      <Image
+        src={dshChevronIcon}
+        style={{
+          position: "absolute",
+          width: 14,
+          height: 14,
+          tintColor: props.color,
+          opacity: shown() ? 1 : 0,
+          rotate: props.open() ? 180 : 0,
+          transitionProperty: "opacity, colors",
+          transitionDuration: ROW_COLOR_MS,
+        }}
+      />
+    </View>
+  );
+}
+
+/** A dsh step-process group. A single member draws directly; several sit under
+ * one collapsing header whose title is live while the turn runs. */
+export function StepProcessGroup(props: { row: () => ProcessRow }) {
+  const row = () => props.row();
+  const single = computed(() => (row().items.length === 1 ? row().items[0]! : null));
+  const flow = () => ({
+    width: "100%" as const,
+    flexDirection: "column" as const,
+    marginTop: row().running || row().seat === "reply" ? PROCESS_FLOW_GAP : TURN_FOLD_GAP,
+    marginBottom: GROUP_BODY_GAP,
+  });
+  let bodyRef: ScrollRef | null = null;
+  const open = () => expandedProcessGroups().includes(row().id);
+  const hover = signal(false);
+  const color = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
+  const activity = computed<ProcessActivity | "thinking">(
+    () => (row().running ? row().activity : row().counts[0]?.kind ?? "thinking"),
+  );
+  const title = computed(() => {
+    if (!row().running) return processGroupTitle(row());
+    const label = liveTitle(row().activity);
+    return row().detail === "" ? label : `${label} · ${row().detail}`;
+  });
+  const thinkingOnly = computed(() => !row().running && row().counts.length === 0);
+  const bodyHeight = signal(0);
+  const canUp = signal(false);
+  const canDown = signal(false);
+  const mask = computed(() => {
+    if (!canUp() && !canDown()) return undefined;
+    const height = bodyHeight();
+    const clear = "rgba(0,0,0,0)";
+    const solid = "rgb(0,0,0)";
+    const top = canUp() ? `${clear} 0, ${solid} ${GROUP_BODY_FADE}` : `${solid} 0`;
+    const bottom = canDown()
+      ? `${solid} ${Math.max(GROUP_BODY_FADE, height - GROUP_BODY_FADE)}, ${clear} ${height}`
+      : `${solid} ${height}`;
+    return `linear-gradient(to bottom, ${top}, ${bottom})`;
+  });
+
+  const titleLine = (tint: string, testId: string | undefined) => (
+    <View style={{ flex: 1, minWidth: 0 }}>
+      <Text
+        testID={testId}
+        style={{
+          color: tint,
+          fontSize: GROUP_TITLE_FONT_SIZE,
+          lineHeight: WORK_LINE_HEIGHT,
+          numberOfLines: 1,
+          textOverflow: "ellipsis",
+        }}
+      >
+        {title()}
+      </Text>
+    </View>
+  );
+
+  return (
+    <>
+      <If when={single() !== null}>
+        <View style={flow()}>
+          <GroupItem item={() => single()!} labelOnly />
+        </View>
+      </If>
+      <If when={single() === null}>
+        <View
+          style={flow()}
+          onMouseEnter={() => hover.set(true)}
+          onMouseLeave={() => {
+            if (hover()) hover.set(false);
+          }}
+        >
+          <View
+            testID={`process-group-${row().id}`}
+            accessibilityLabel={thinkingOnly() ? t("transcript.think") : title()}
+            onPress={() => toggleOpen(expandedProcessGroups, (ids) => expandedProcessGroups.set(ids), row().id)}
+            style={{
+              width: "100%",
+              flexDirection: "row",
+              alignItems: "center",
+              gap: WORK_GAP,
+              paddingBottom: open() ? GROUP_HEADER_OPEN_PADDING : 0,
+              cursor: "pointer",
+            }}
+          >
+            <DisclosureLeading
+              icon={ACTIVITY_ICONS[activity()]}
+              glyph={DISCLOSURE_GLYPH}
+              open={open}
+              hover={hover}
+              color={color()}
+            />
+            <If when={row().running}>
+              <ThinkSweep
+                base={() => titleLine(color(), `process-title-${row().id}`)}
+                copy={() => titleLine(palette.foreground, undefined)}
+              />
+            </If>
+            <If when={!row().running}>{titleLine(color(), `process-title-${row().id}`)}</If>
+          </View>
+          <If when={open()}>
+            <Scroll
+              testID={`process-body-${row().id}`}
+              scrollsToTop={false}
+              ref={(node) => {
+                bodyRef = node;
+              }}
+              style={{
+                marginTop: 4,
+                maxHeight: GROUP_BODY_MAX_HEIGHT,
+                gap: GROUP_BODY_GAP,
+                maskImage: mask(),
+              }}
+              onLayout={(event) => bodyHeight.set(event.bounds.size.height)}
+              onScroll={(event) => {
+                canUp.set(event.offset.y > 1);
+                canDown.set(event.offset.y < event.contentSize.height - event.size.height - 1);
+              }}
+            >
+              <Each of={row().items} key={(item) => item.id}>
+                {(item) => (
+                  <View
+                    onLayout={() => {
+                      if (row().running) bodyRef?.scrollToEnd();
+                    }}
+                  >
+                    <GroupItem item={item} />
+                  </View>
+                )}
+              </Each>
+            </Scroll>
+          </If>
+        </View>
+      </If>
+    </>
+  );
+}
+
+function GroupItem(props: { item: () => ThoughtRow | CallRow; labelOnly?: boolean }) {
+  const isThought = computed(() => props.item().kind === "thought");
+  return (
+    <>
+      <If when={isThought()}>
+        <ThinkRow
+          row={() => props.item() as ThoughtRow}
+          running={runningThoughtId() === props.item().id}
+        />
+      </If>
+      <If when={!isThought()}>
+        <ToolRowView call={() => props.item() as CallRow} labelOnly={props.labelOnly} />
+      </If>
+    </>
+  );
+}
+
+/** The fold a closed turn puts above its process rows. */
+export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
+  const row = () => props.row();
+  const open = () => expandedTurnFolds().includes(row().id);
+  const hover = signal(false);
+  const color = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
+  const completed = () => row().durationMs === null
+    ? t("transcript.completed")
+    : [t("transcript.completedInPrefix"), formatRunDuration(row().durationMs!), t("transcript.completedInSuffix")]
+      .filter((part) => part !== "")
+      .join(" ");
+  return (
+    <View
+      testID={`turn-fold-${row().turnId}`}
+      accessibilityLabel={completed()}
+      onPress={() => toggleOpen(expandedTurnFolds, (ids) => expandedTurnFolds.set(ids), row().id)}
+      onMouseEnter={() => hover.set(true)}
+      onMouseLeave={() => {
+        if (hover()) hover.set(false);
+      }}
+      style={{
+        width: "100%",
+        flexDirection: "row",
+        alignItems: "center",
+        height: TURN_FOLD_HEIGHT,
+        gap: 4,
+        borderBottomWidth: 0.5,
+        borderBottomColor: palette.border,
+        marginTop: TURN_FOLD_GAP,
+        cursor: "pointer",
+      }}
+    >
+      <Text
+        style={{
+          color: color(),
+          fontSize: GROUP_TITLE_FONT_SIZE,
+          lineHeight: WORK_LINE_HEIGHT,
+          flexShrink: 0,
+          transitionProperty: "colors",
+          transitionDuration: ROW_COLOR_MS,
+        }}
+      >
+        {row().durationMs === null ? t("transcript.completed") : t("transcript.completedInPrefix")}
+      </Text>
+      <If when={row().durationMs}>{(duration) => (
+        <Text
+          style={{
+            color: color(),
+            fontFamily: "monospace",
+            fontVariant: ["tabular-nums"],
+            fontSize: GROUP_TITLE_FONT_SIZE,
+            lineHeight: WORK_LINE_HEIGHT,
+            flexShrink: 0,
+          }}
+        >
+          {formatRunDuration(duration())}
+        </Text>
+      )}</If>
+      <If when={row().durationMs}>{() => (
+        <Text
+          style={{
+            color: color(),
+            fontSize: GROUP_TITLE_FONT_SIZE,
+            lineHeight: WORK_LINE_HEIGHT,
+            flexShrink: 0,
+          }}
+        >
+          {t("transcript.completedInSuffix")}
+        </Text>
+      )}</If>
+      <Image
+        src={dshChevronIcon}
+        style={{
+          width: 14,
+          height: 14,
+          flexShrink: 0,
+          tintColor: color(),
+          rotate: open() ? 180 : 0,
+          transitionProperty: "colors",
+          transitionDuration: ROW_COLOR_MS,
+        }}
+      />
+    </View>
+  );
+}
+
+/** A tool call as a dsh tool row, opened to the card for its kind. */
+export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean }) {
+  const call = () => props.call();
+  const open = () => expandedCalls().includes(call().id);
+  const hover = signal(false);
+  const color = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
+  const summary = computed(() => {
+    const output = call().output;
+    return call().failed && output !== undefined ? firstLine(output) : call().label;
+  });
+  const diff = call().diff;
+  const statColor = () => (open() || hover() ? undefined : color());
+  const labelOnly = () => props.labelOnly === true;
+
+  const headerGroup = (testId: string | undefined, copy: boolean) => (
+    <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center" }}>
+      <Text
+        style={{
+          color: copy ? palette.foreground : color(),
+          fontSize: THINK_FONT_SIZE,
+          lineHeight: WORK_LINE_HEIGHT,
+          flexShrink: 0,
+          transitionProperty: "colors",
+          transitionDuration: ROW_COLOR_MS,
+        }}
+      >
+        {toolTitle(call().variant)}
+      </Text>
+      <If when={summary() !== ""}>
+        <View
+          style={{
+            width: THINK_DOT_SIZE,
+            height: THINK_DOT_SIZE,
+            borderRadius: 1,
+            marginLeft: THINK_DOT_MARGIN,
+            marginRight: THINK_DOT_MARGIN,
+            flexShrink: 0,
+            backgroundColor: palette.mutedForeground,
+          }}
+        />
+        <Text
+          testID={testId}
+          style={{
+            color: call().failed ? palette.error : copy ? palette.foreground : color(),
+            fontSize: THINK_FONT_SIZE,
+            lineHeight: WORK_LINE_HEIGHT,
+            flex: 1,
+            minWidth: 0,
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+          }}
+        >
+          {summary()}
+        </Text>
+      </If>
+    </View>
+  );
+  const singleHeader = (testId: string | undefined, copy: boolean) => (
+    <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center" }}>
+      <Text
+        testID={testId}
+        style={{
+          color: call().failed ? palette.error : copy ? palette.foreground : color(),
+          fontSize: THINK_FONT_SIZE,
+          lineHeight: WORK_LINE_HEIGHT,
+          flex: 1,
+          minWidth: 0,
+          numberOfLines: 1,
+          textOverflow: "ellipsis",
+        }}
+      >
+        {summary()}
+      </Text>
+    </View>
+  );
+
+  return (
+    <View
+      testID={`tool-row-${call().id}`}
+      accessibilityLabel={toolTitle(call().variant)}
+      onPress={() => toggleOpen(expandedCalls, (ids) => expandedCalls.set(ids), call().id)}
+      onMouseEnter={() => hover.set(true)}
+      onMouseLeave={() => {
+        if (hover()) hover.set(false);
+      }}
+      style={{ width: "100%", flexDirection: "column", cursor: "pointer" }}
+    >
+      <View style={{ height: WORK_LINE_HEIGHT, flexDirection: "row", alignItems: "center", overflow: "hidden" }}>
+        <DisclosureLeading
+          icon={TOOL_ICONS[call().variant]}
+          glyph={14}
+          open={open}
+          hover={hover}
+          color={color()}
+        />
+        <If when={call().running}>
+          <ThinkSweep
+            base={() => labelOnly()
+              ? singleHeader(`tool-summary-${call().id}`, false)
+              : headerGroup(`tool-summary-${call().id}`, false)}
+            copy={() => labelOnly()
+              ? singleHeader(undefined, true)
+              : headerGroup(undefined, true)}
+          />
+        </If>
+        <If when={!call().running}>
+          {labelOnly()
+            ? singleHeader(`tool-summary-${call().id}`, false)
+            : headerGroup(`tool-summary-${call().id}`, false)}
+        </If>
+        <If when={diff !== undefined && diff.added + diff.removed > 0}>
+          <View style={{ flexDirection: "row", marginLeft: 10, flexShrink: 0 }}>
+            <Text
+              testID={`tool-diffstat-${call().id}`}
+              style={{
+                color: statColor() ?? palette.success,
+                fontFamily: "monospace",
+                fontSize: 11,
+                lineHeight: WORK_LINE_HEIGHT,
+              }}
+            >
+              +{diff!.added}
+            </Text>
+            <Text
+              style={{
+                color: statColor() ?? palette.error,
+                fontFamily: "monospace",
+                fontSize: 11,
+                lineHeight: WORK_LINE_HEIGHT,
+                marginLeft: 4,
+              }}
+            >
+              -{diff!.removed}
+            </Text>
+          </View>
+        </If>
+      </View>
+      <If when={open()}>
+        <ToolCard call={call} />
+      </If>
+    </View>
+  );
+}
+
+function ToolCard(props: { call: () => CallRow }) {
+  const call = () => props.call();
+  if (call().variant === "bash" && call().command !== undefined) return <TerminalCard call={call} />;
+  if ((call().variant === "edit" || call().variant === "write") && call().diff !== undefined) {
+    return <DiffCard call={call} />;
+  }
+  if (call().variant === "read" && call().path !== undefined) return <ReadCard call={call} />;
+  if (call().variant === "search" && call().pattern !== undefined) return <SearchCard call={call} />;
+  return <IoCard call={call} />;
+}
+
+function cardSurface() {
+  return {
+    marginLeft: CARD_INDENT,
+    marginRight: 0,
+    marginTop: 4,
+    marginBottom: 4,
+    backgroundColor: palette.codeBackground,
+    borderRadius: 16,
+    overflow: "hidden" as const,
+  };
+}
+
+function TerminalCard(props: { call: () => CallRow }) {
+  const call = () => props.call();
+  return (
+    <View testID={`tool-card-${call().id}`} style={{ ...cardSurface(), borderWidth: 0.5, borderColor: palette.border }}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "flex-start",
+          gap: 12,
+          paddingTop: 9,
+          paddingBottom: 9,
+          paddingLeft: 30,
+          paddingRight: 14,
+          borderBottomWidth: 0.5,
+          borderBottomColor: palette.border,
+        }}
+      >
+        <Text
+          style={{
+            position: "absolute",
+            left: 12,
+            top: 9,
+            color: palette.mutedForeground,
+            fontFamily: "monospace",
+            fontSize: CARD_FONT_SIZE,
+            lineHeight: TERMINAL_LINE_HEIGHT,
+          }}
+        >
+          $
+        </Text>
+        <Text
+          style={{
+            color: palette.foreground,
+            fontFamily: "monospace",
+            fontSize: CARD_FONT_SIZE,
+            lineHeight: TERMINAL_LINE_HEIGHT,
+            flex: 1,
+            minWidth: 0,
+          }}
+        >
+          {call().command}
+        </Text>
+        <If when={call().failed}>
+          <Text
+            style={{
+              color: palette.error,
+              backgroundColor: palette.codeHeader,
+              borderRadius: 999,
+              paddingHorizontal: 8,
+              fontSize: 12,
+              lineHeight: TERMINAL_LINE_HEIGHT,
+              flexShrink: 0,
+            }}
+          >
+            {t("transcript.failed")}
+          </Text>
+        </If>
+      </View>
+      <Scroll scrollsToTop={false} style={{ maxHeight: TERMINAL_OUTPUT_MAX_HEIGHT, padding: 12, paddingLeft: 30 }}>
+        <Text
+          style={{
+            color: call().output === undefined ? palette.mutedForeground : palette.foreground,
+            fontFamily: "monospace",
+            fontSize: CARD_FONT_SIZE,
+            lineHeight: TERMINAL_LINE_HEIGHT,
+          }}
+        >
+          {call().output ?? t("transcript.noOutput")}
+        </Text>
+      </Scroll>
+    </View>
+  );
+}
+
+function DiffCard(props: { call: () => CallRow }) {
+  const call = () => props.call();
+  const expanded = signal(false);
+  const shown = computed(() => {
+    const lines = call().diff!.lines;
+    if (expanded() || lines.length <= DIFF_MAX_LINES) return { lines, hidden: 0 };
+    const head = Math.ceil(DIFF_MAX_LINES / 2);
+    const tail = DIFF_MAX_LINES - head;
+    return {
+      lines: [
+        ...lines.slice(0, head),
+        { kind: "gap" as const, text: "" },
+        ...lines.slice(lines.length - tail),
+      ],
+      hidden: lines.length - DIFF_MAX_LINES,
+    };
+  });
+  return (
+    <View testID={`tool-card-${call().id}`} style={cardSurface()}>
+      <If when={call().path !== undefined}>
+        <Text
+          style={{
+            color: palette.mutedForeground,
+            fontFamily: "monospace",
+            fontSize: CARD_FONT_SIZE,
+            lineHeight: 18,
+            paddingVertical: 8,
+            paddingLeft: 22,
+            paddingRight: 18,
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+          }}
+        >
+          {call().path}
+        </Text>
+      </If>
+      <Each of={shown().lines}>
+        {(line) => {
+          const kind = line().kind;
+          const tint = kind === "add" ? palette.success : kind === "remove" ? palette.error : undefined;
+          return (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "flex-start",
+                minHeight: DIFF_LINE_HEIGHT,
+                paddingLeft: kind === "context" || kind === "gap" ? 22 : 19,
+                paddingRight: 22,
+                borderLeftWidth: tint === undefined ? 0 : 3,
+                borderLeftColor: tint ?? "rgba(0,0,0,0)",
+                backgroundColor:
+                  kind === "add" ? palette.diffAdditionSurface : kind === "remove" ? palette.diffDeletionSurface : "rgba(0,0,0,0)",
+              }}
+            >
+              <Text
+                style={{
+                  color:
+                    kind === "add"
+                      ? palette.success
+                      : kind === "remove"
+                        ? palette.error
+                        : kind === "gap"
+                          ? palette.mutedForeground
+                          : palette.foreground,
+                  fontFamily: "monospace",
+                  fontSize: CARD_FONT_SIZE,
+                  lineHeight: DIFF_LINE_HEIGHT,
+                }}
+              >
+                {kind === "add" ? "+ " : kind === "remove" ? "- " : kind === "gap" ? "⋯" : "  "}
+                {line().text}
+              </Text>
+            </View>
+          );
+        }}
+      </Each>
+      <If when={shown().hidden > 0}>
+        <View onPress={() => expanded.set(true)} style={{ paddingVertical: 2, paddingLeft: 22, cursor: "pointer" }}>
+          <Text style={{ color: palette.mutedForeground, fontFamily: "monospace", fontSize: CARD_FONT_SIZE, lineHeight: DIFF_LINE_HEIGHT }}>
+            {shown().hidden === 1
+              ? t("transcript.moreLines.one", { count: shown().hidden })
+              : t("transcript.moreLines.many", { count: shown().hidden })}
+          </Text>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+function ReadCard(props: { call: () => CallRow }) {
+  const call = () => props.call();
+  const offset = call().offset ?? 1;
+  const expanded = signal(false);
+  const lines = computed(() => (call().output ?? "").split("\n"));
+  const shown = computed(() => {
+    const all = lines();
+    if (expanded() || all.length <= READ_MAX_LINES) return { lines: all, hidden: 0, gapAt: -1 };
+    const head = Math.ceil(READ_MAX_LINES / 2);
+    const tail = READ_MAX_LINES - head;
+    return {
+      lines: [...all.slice(0, head), "", ...all.slice(all.length - tail)],
+      hidden: all.length - READ_MAX_LINES,
+      gapAt: head,
+    };
+  });
+  const lastNumber = () => offset + lines().length - 1;
+  const gutterWidth = () => Math.max(3, String(lastNumber()).length) * 7;
+  return (
+    <View testID={`tool-card-${call().id}`} style={cardSurface()}>
+      <View style={{ flexDirection: "row", gap: 12, paddingVertical: 8, paddingLeft: 22, paddingRight: 18 }}>
+        <Text
+          style={{
+            color: palette.mutedForeground,
+            fontFamily: "monospace",
+            fontSize: CARD_FONT_SIZE,
+            lineHeight: 18,
+            flex: 1,
+            minWidth: 0,
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+          }}
+        >
+          {call().path}
+        </Text>
+        <If when={shown().hidden > 0}>
+          <Text style={{ color: palette.mutedForeground, fontFamily: "monospace", fontSize: CARD_FONT_SIZE, lineHeight: 18, flexShrink: 0 }}>
+            Showing {READ_MAX_LINES} of {lines().length} lines
+          </Text>
+        </If>
+      </View>
+      <Each of={shown().lines}>
+        {(line, index) => (
+          <View style={{ flexDirection: "row", minHeight: CARD_LINE_HEIGHT, paddingLeft: 22, paddingRight: 22 }}>
+            <Text
+              style={{
+                color: palette.mutedForeground,
+                fontFamily: "monospace",
+                fontSize: CARD_FONT_SIZE,
+                lineHeight: CARD_LINE_HEIGHT,
+                width: gutterWidth(),
+                marginRight: 12,
+                textAlign: "right",
+                flexShrink: 0,
+              }}
+            >
+              {shown().gapAt === index() ? "⋯" : String(offset + index())}
+            </Text>
+            <Text
+              style={{
+                color: palette.foreground,
+                fontFamily: "monospace",
+                fontSize: CARD_FONT_SIZE,
+                lineHeight: CARD_LINE_HEIGHT,
+                flex: 1,
+                minWidth: 0,
+              }}
+            >
+              {line()}
+            </Text>
+          </View>
+        )}
+      </Each>
+      <If when={shown().hidden > 0}>
+        <View
+          onPress={() => expanded.set(true)}
+          style={{ paddingVertical: 2, paddingLeft: 22 + gutterWidth() + 12, cursor: "pointer" }}
+        >
+          <Text style={{ color: palette.mutedForeground, fontFamily: "monospace", fontSize: CARD_FONT_SIZE, lineHeight: CARD_LINE_HEIGHT }}>
+            {shown().hidden === 1
+              ? t("transcript.moreLines.one", { count: shown().hidden })
+              : t("transcript.moreLines.many", { count: shown().hidden })}
+          </Text>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+function SearchCard(props: { call: () => CallRow }) {
+  const call = () => props.call();
+  const expanded = signal(false);
+  const lines = computed(() => {
+    const output = call().output;
+    return output === undefined || output === "" ? [] : output.split("\n");
+  });
+  const shown = computed(() => {
+    const all = lines();
+    if (expanded() || all.length <= SEARCH_MAX_LINES) return { lines: all, hidden: 0 };
+    const head = Math.ceil(SEARCH_MAX_LINES / 2);
+    const tail = SEARCH_MAX_LINES - head;
+    return {
+      lines: [...all.slice(0, head), "⋯", ...all.slice(all.length - tail)],
+      hidden: all.length - SEARCH_MAX_LINES,
+    };
+  });
+  return (
+    <View testID={`tool-card-${call().id}`} style={cardSurface()}>
+      <View style={{ flexDirection: "row", gap: 12, paddingVertical: 9, paddingHorizontal: 14, backgroundColor: palette.codeHeader }}>
+        <Text
+          style={{
+            color: palette.foreground,
+            fontSize: THINK_FONT_SIZE,
+            lineHeight: THINK_SUMMARY_LINE_HEIGHT,
+            flex: 1,
+            minWidth: 0,
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+          }}
+        >
+          {call().pattern} · {lines().length} {lines().length === 1 ? "line" : "lines"}
+        </Text>
+      </View>
+      <Each of={shown().lines}>
+        {(line) => (
+          <Text
+            style={{
+              color: palette.foreground,
+              fontFamily: "monospace",
+              fontSize: CARD_FONT_SIZE,
+              lineHeight: SEARCH_LINE_HEIGHT,
+              paddingLeft: 14,
+              paddingRight: 14,
+            }}
+          >
+            {line()}
+          </Text>
+        )}
+      </Each>
+      <If when={shown().hidden > 0}>
+        <View onPress={() => expanded.set(true)} style={{ paddingVertical: 2, paddingLeft: 14, cursor: "pointer" }}>
+          <Text style={{ color: palette.mutedForeground, fontFamily: "monospace", fontSize: CARD_FONT_SIZE, lineHeight: SEARCH_LINE_HEIGHT }}>
+            {shown().hidden === 1
+              ? t("transcript.moreLines.one", { count: shown().hidden })
+              : t("transcript.moreLines.many", { count: shown().hidden })}
+          </Text>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+function IoCard(props: { call: () => CallRow }) {
+  const call = () => props.call();
+  return (
+    <View
+      testID={`tool-card-${call().id}`}
+      style={{ ...cardSurface(), borderWidth: 0.5, borderColor: palette.border, flexDirection: "column" }}
+    >
+      <If when={call().input !== ""}>
+        <View style={{ flexDirection: "row", gap: 14, padding: 12, alignItems: "flex-start" }}>
+          <Text style={{ color: palette.mutedForeground, fontFamily: "monospace", fontSize: CARD_FONT_SIZE, lineHeight: IO_LINE_HEIGHT, flexShrink: 0 }}>
+            IN
+          </Text>
+          <Scroll scrollsToTop={false} style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
+            <Text style={{ color: palette.foreground, fontFamily: "monospace", fontSize: CARD_FONT_SIZE, lineHeight: IO_LINE_HEIGHT }}>
+              {call().input}
+            </Text>
+          </Scroll>
+        </View>
+        <View style={{ height: 0.5, backgroundColor: palette.border }} />
+      </If>
+      <View style={{ flexDirection: "row", gap: 14, padding: 12, alignItems: "flex-start" }}>
+        <Text style={{ color: palette.mutedForeground, fontFamily: "monospace", fontSize: CARD_FONT_SIZE, lineHeight: IO_LINE_HEIGHT, flexShrink: 0 }}>
+          OUT
+        </Text>
+        <Scroll scrollsToTop={false} style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
+          <Text
+            style={{
+              color: call().failed ? palette.error : palette.foreground,
+              fontFamily: "monospace",
+              fontSize: CARD_FONT_SIZE,
+              lineHeight: IO_LINE_HEIGHT,
+            }}
+          >
+            {call().output ?? (call().running ? t("transcript.running") : t("transcript.noOutput"))}
+          </Text>
+        </Scroll>
+      </View>
+    </View>
+  );
+}
+
+function LiveLabel(props: { label: string; testId: string }) {
+  const slide = createAnimatedValue(0);
+  let sweeping = false;
+  const sweep = (width: number) => {
+    if (sweeping || width <= 0) return;
+    sweeping = true;
+    void slide.keyframes([0, width + SHIMMER_BAND], {
+      duration: SHIMMER_MS,
+      easing: Easing.linear,
+      iterations: "infinite",
+    });
+  };
+  effect(() => () => void slide.stop());
+  return (
+    <View
+      style={{ position: "relative", flexShrink: 1, minWidth: 0, overflow: "hidden" }}
+      onLayout={(event) => {
+        const width = event.bounds.size.width;
+        if (width > 0) sweep(width);
+      }}
+    >
+      <Text
+        testID={props.testId}
+        style={{
+          color: palette.secondaryLabel,
+          fontSize: PROMPT_FONT_SIZE,
+          lineHeight: PROMPT_LINE_HEIGHT,
+          numberOfLines: 1,
+          textOverflow: "ellipsis",
+        }}
+      >
+        {props.label}
+      </Text>
+      <View
+        style={{
+          position: "absolute",
+          top: 0,
+          bottom: 0,
+          left: -SHIMMER_BAND,
+          right: -SHIMMER_BAND,
+          maskImage: SHIMMER_MASK,
+          transform: [{ translateX: slide }],
+        }}
+      >
+        <View
+          style={{
+            marginLeft: SHIMMER_BAND,
+            transform: [{ translateX: slide.mul(-1) }],
+          }}
+        >
+          <Text
+            style={{
+              color: messageForeground(),
+              fontSize: PROMPT_FONT_SIZE,
+              lineHeight: PROMPT_LINE_HEIGHT,
+              numberOfLines: 1,
+              textOverflow: "ellipsis",
+            }}
+          >
+            {props.label}
+          </Text>
+        </View>
+      </View>
+    </View>
+  );
+}
+

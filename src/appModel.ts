@@ -942,6 +942,33 @@ export function transcript(): ChatMessage[] {
   return id === null ? [] : projectedMessages(id);
 }
 
+/** The reply still being written, kept apart from the stored rows until it
+ * settles under the same id. */
+export const liveRow = computed(() => {
+  const id = activeThreadId();
+  return id === null ? null : projectedStreaming(id);
+});
+
+/** The one Think row still moving: the last thinking block of the live row,
+ * and only while the stream is inside thinking. */
+export const runningThoughtId = computed(() => {
+  const live = liveRow();
+  if (live === null || live.thought === null) return null;
+  for (let index = live.parts.length - 1; index >= 0; index -= 1) {
+    const part = live.parts[index]!;
+    if (part.kind !== "thinking") continue;
+    return part.text.trim() === "" ? null : `thought:${live.id}:${index}`;
+  }
+  return null;
+});
+
+/** When the run the working row reports on started. */
+export const runStartedAt = computed(() => {
+  const shell = currentShell();
+  const at = shell === null ? null : shell.activityRunStartedAt;
+  return at === null ? null : Date.parse(at);
+});
+
 /* One thread on screen. The daemon owns the process and the transcript, so
  * opening a thread is a subscription: the snapshot it answers with is the
  * transcript, and the process is started where the thread's row says it runs.

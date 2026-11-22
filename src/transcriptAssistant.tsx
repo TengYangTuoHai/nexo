@@ -1,0 +1,100 @@
+/** Assistant prose: dsh's Markdown on the canvas, with the closing response's
+ * actions below it. The row model lives in `timeline.ts`. */
+
+import { Text, View } from "nsh";
+import { t } from "nsh/i18n";
+import { CONTENT_MAX_WIDTH } from "./appModel";
+import { MarkdownBody } from "./markdownView";
+import { palette } from "./theme";
+import { formatMessageClock, LIVE_ROW_ID, tokenRateLabel } from "./timeline";
+import type { AssistantMessageRow } from "./timeline";
+import { CopyButton, TokenRate } from "./transcriptActions";
+import { hoveredRow } from "./transcriptState";
+
+const ROW_GAP = 16;
+const ROW_GAP_NO_META = 8;
+const ROW_PADDING_X = 4;
+const ROW_PADDING_Y = 2;
+const META_MARGIN_TOP = 6;
+const ACTIONS_REVEAL_MS = 200;
+
+export function AssistantTurn(props: { row: () => AssistantMessageRow }) {
+  const row = () => props.row();
+  return (
+    <View
+      style={{ width: "100%", alignItems: "center" }}
+      onMouseEnter={() => hoveredRow.set(row().id)}
+      onMouseLeave={() => {
+        if (hoveredRow() === row().id) hoveredRow.set(null);
+      }}
+    >
+      <View
+        style={{
+          width: "100%",
+          maxWidth: CONTENT_MAX_WIDTH,
+          paddingBottom: row().showsMeta ? ROW_GAP : ROW_GAP_NO_META,
+        }}
+      >
+        <View style={{ paddingHorizontal: ROW_PADDING_X, paddingVertical: ROW_PADDING_Y }}>
+          <If when={row().text !== "" || row().live} else={
+            <Text
+              testID={`assistant-text-${row().id}`}
+              style={{ color: palette.foreground, fontSize: 14, lineHeight: 22.75 }}
+            >
+              {t("transcript.emptyResponse")}
+            </Text>
+          }>
+            <MarkdownBody
+              text={row().text}
+              testID={`assistant-text-${row().live ? LIVE_ROW_ID : row().id}`}
+              streaming={row().live}
+            />
+          </If>
+          <If when={row().showsMeta}>
+            <AssistantMeta row={row} />
+          </If>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function AssistantMeta(props: { row: () => AssistantMessageRow }) {
+  const rate = () => tokenRateLabel(props.row().outputTokens, props.row().durationMs);
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        marginTop: META_MARGIN_TOP,
+        opacity: hoveredRow() === props.row().id ? 1 : 0,
+        transitionProperty: "opacity",
+        transitionDuration: ACTIONS_REVEAL_MS,
+      }}
+    >
+      <CopyButton id={props.row().id} text={props.row().text} label={t("transcript.copyReply")} />
+      <If when={rate()}>{(label) => (
+        <TokenRate
+          id={props.row().id}
+          outputTokens={props.row().outputTokens}
+          durationMs={props.row().durationMs}
+          label={label()}
+        />
+      )}</If>
+      <If when={props.row().at}>{(at) => (
+        <Text
+          testID={`turn-time-${props.row().id}`}
+          tooltip={new Date(at()).toLocaleString()}
+          style={{
+            color: palette.mutedForeground,
+            fontSize: 12,
+            fontVariant: ["tabular-nums"],
+          }}
+        >
+          {formatMessageClock(at())}
+        </Text>
+      )}</If>
+    </View>
+  );
+}
