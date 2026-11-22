@@ -19,6 +19,12 @@ async function launchWithThread() {
   return app;
 }
 
+test("the project mark belongs to the project", async () => {
+  const app = await launch();
+  expect(app.shows("id:header-project-mark >> text:NN")).toBe(true);
+  expect(app.shows("id:header-project >> text:nexo-nsh")).toBe(true);
+});
+
 test("the breadcrumb and its chevron", async () => {
   /* A thread of its own: one daemon serves every window, and a window opens on the
    * thread the daemon lists first, so the header has to be read over a thread this
@@ -28,6 +34,7 @@ test("the breadcrumb and its chevron", async () => {
 
   /* T3 Code's header is the thread's breadcrumb: the project, then the thread. */
   expect(app.shows("id:header-project")).toBe(true);
+  expect(app.shows("id:header-project-mark")).toBe(true);
   expect(app.shows("id:thread-title")).toBe(true);
   await app.screenshot("shots/tb-1-header.png");
 

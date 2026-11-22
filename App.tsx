@@ -1170,6 +1170,10 @@ function Sidebar(props: { openMessageSearch: () => void }) {
  * Every signal is read where it is used, never held in a local. */
 function TopBar(props: { changesOpen: boolean; toggleChanges: () => void }) {
   const editing = () => renamingTitle();
+  const project = () => {
+    const shell = currentShell();
+    return shell === null ? draftProjectLabel() : projectName(shell.project);
+  };
   return (
     <View
       desktop={{ windowDrag: true }}
@@ -1198,15 +1202,19 @@ function TopBar(props: { changesOpen: boolean; toggleChanges: () => void }) {
         <View
           testID="header-project"
           onPress={() => startNewThread()}
-          tooltip={t("header.newThreadIn", { project: currentShell() ? projectTitle(currentShell()!.project) : draftProjectLabel() })}
+          tooltip={t("header.newThreadIn", { project: project() })}
           class="flex-row items-center"
           style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}
         >
-          <Image src={nexoIcon} style={{ width: 14, height: 14, flexShrink: 0 }} />
+          <ProjectMark
+            testID="header-project-mark"
+            name={project()}
+            size={14}
+          />
           <Text
             style={{ color: palette.mutedForeground, fontSize: 14, fontWeight: "500", maxWidth: 160, numberOfLines: 1 }}
           >
-            {(currentShell() ? projectTitle(currentShell()!.project) : draftProjectLabel())}
+            {project()}
           </Text>
         </View>
         <Text style={{ color: palette.mutedForeground, fontSize: 14, flexShrink: 0 }}>/</Text>
