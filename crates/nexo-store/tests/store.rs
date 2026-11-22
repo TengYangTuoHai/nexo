@@ -1805,7 +1805,10 @@ fn a_run_that_outlived_its_daemon_comes_back_interrupted() {
     assert_eq!(row.status, ThreadStatus::Interrupted);
     let run = row.run.expect("a run");
     assert_eq!(run.status, RunStatus::Interrupted);
-    assert!(run.outcome_unknown, "the daemon cannot say how it ended");
+    assert!(
+        !run.outcome_unknown,
+        "the process died with the daemon, so the interruption is known"
+    );
     assert_eq!(run.completed_at_ms, Some(START + 100));
     let runtime = store.runtime(THREAD).expect("read").expect("runtime");
     assert_eq!(runtime.state, RuntimeState::Gone);
@@ -1824,6 +1827,52 @@ fn a_run_that_outlived_its_daemon_comes_back_interrupted() {
         events
             .iter()
             .any(|event| matches!(event.body, EventBody::Interrupted { .. }))
+    );
+}
+
+#[test]
+fn a_run_left_unknown_by_an_older_build_is_cleared_at_recovery() {
+    let dir = TempDir::new("recover-stale-unknown");
+    let store = dir.open();
+    open_thread(&store, START);
+    let run = Run {
+        id: "t-1-r1".to_owned(),
+        thread_id: THREAD.to_owned(),
+        status: RunStatus::Interrupted,
+        requested_at_ms: Some(START),
+        started_at_ms: Some(START),
+        completed_at_ms: Some(START + 1),
+        outcome_unknown: true,
+    };
+    store
+        .append(Append::new(
+            THREAD,
+            START + 2,
+            vec![
+                EventBody::RunUpsert { run: run.clone() },
+                EventBody::ThreadUpsert {
+                    thread: Box::new(ThreadShell {
+                        status: ThreadStatus::Interrupted,
+                        run: Some(run),
+                        ..shell(START)
+                    }),
+                },
+            ],
+        ))
+        .expect("seed the unknown run");
+    drop(store);
+
+    // The process that could settle it belonged to a daemon that is gone. A new
+    // daemon must not inherit a thread that no prompt can ever enter.
+    let store = dir.open();
+    store.recover(START + 100).expect("recover");
+    let row = store.thread(THREAD).expect("read").expect("row");
+    assert_eq!(row.status, ThreadStatus::Interrupted);
+    let run = row.run.expect("a run");
+    assert_eq!(run.status, RunStatus::Interrupted);
+    assert!(
+        !run.outcome_unknown,
+        "a daemon that owns no process cannot keep the thread closed"
     );
 }
 

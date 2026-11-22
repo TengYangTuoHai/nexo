@@ -129,8 +129,9 @@ export type Run = {
   startedAtMs: number | null,
   completedAtMs: number | null,
   /**
-   * Set when the run ended because the runtime went away rather than because
-   * the agent finished, and the daemon could not tell which.
+   * Set while a dispatched prompt's outcome is unknown and the runtime may
+   * still report the turn. A run whose process is gone is interrupted, not
+   * unknown: there is nothing left that could settle it.
    */
   outcomeUnknown: boolean,
 };

@@ -1403,14 +1403,20 @@ fn a_process_that_went_away_interrupts_the_run_and_says_so() {
         json!({"type": "process_exit", "epoch": "4211-1700000000000"}),
     );
 
-    let state = projector.thread(T1).expect("thread");
-    assert!(state.live.draft.is_none());
-    assert_eq!(state.shell.status, ThreadStatus::Interrupted);
-    let run = state.shell.run.as_ref().expect("a run");
-    assert_eq!(run.status, nexo_proto::entities::RunStatus::Interrupted);
-    assert!(run.outcome_unknown, "the daemon cannot say how it ended");
-    assert_eq!(state.runtime.state, RuntimeState::Gone);
-    assert!(state.runtime.last_error.is_some());
+    let ended_run = {
+        let state = projector.thread(T1).expect("thread");
+        assert!(state.live.draft.is_none());
+        assert_eq!(state.shell.status, ThreadStatus::Interrupted);
+        let run = state.shell.run.as_ref().expect("a run");
+        assert_eq!(run.status, nexo_proto::entities::RunStatus::Interrupted);
+        assert!(
+            !run.outcome_unknown,
+            "the process that could answer went away, so the interruption is known"
+        );
+        assert_eq!(state.runtime.state, RuntimeState::Gone);
+        assert!(state.runtime.last_error.is_some());
+        run.id.clone()
+    };
 
     let interrupted = events
         .iter()
@@ -1419,7 +1425,18 @@ fn a_process_that_went_away_interrupts_the_run_and_says_so() {
             _ => None,
         })
         .expect("an interrupted event");
-    assert_eq!(interrupted.1, Some(run.id.clone()));
+    assert_eq!(interrupted.1, Some(ended_run.clone()));
+
+    // The thread is not closed to another submission: the run is history, not a
+    // turn that can still settle.
+    assert!(!projector.prepare_prompt(T1, "continue", &[], clock.at(100)).is_empty());
+    let next = projector.thread(T1).expect("thread");
+    assert_eq!(next.shell.status, ThreadStatus::Preparing);
+    assert_ne!(
+        next.shell.run.as_ref().expect("a run").id,
+        ended_run,
+        "the next prompt belongs to a new run"
+    );
 }
 
 #[test]

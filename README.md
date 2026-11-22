@@ -78,8 +78,10 @@ alone does not mean the prompt has reached the provider. New clients require the
 Preparing and starting runs temporarily disable sending, Stop and operations that
 replace their session or checkout. A known preparation failure settles the run and
 restores unchanged input. A lost prompt acknowledgement remains unknown and is
-never automatically resent; late output stays attached to the original run. The
-agent must settle that run before another submission can be admitted.
+never automatically resent; late output stays attached to the original run. While
+that agent process is alive, another submission waits for it to settle. Once the
+process is gone — it exited, was retired, or the daemon restarted — the run is an
+interruption rather than a pending unknown, and the thread accepts a new prompt.
 
 Model and thinking-level reads use the agent's independent catalog, including when
 a thread is named. A composer whose thread does not exist yet asks the same method

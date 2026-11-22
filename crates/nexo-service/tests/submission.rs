@@ -716,6 +716,68 @@ fn a_prompt_timeout_is_unknown_and_the_same_command_cannot_send_another_prompt()
 }
 
 #[test]
+fn a_thread_continues_once_the_unknown_run_process_is_gone() {
+    let harness = Harness::with_timeout("submit-unknown-after-exit", Duration::from_millis(100));
+    harness.marker(".slow_prompt");
+    let first = harness.new_request("submit-first", "One possibly delivered prompt");
+    let mut accepted = None;
+    let response = harness.execute(&first, |progress| {
+        if let ServiceProgress::Accepted(value) = progress {
+            accepted = Some(value.clone());
+        }
+    });
+    let accepted = accepted.unwrap();
+    assert!(!response.ok, "{response:?}");
+    assert!(harness.shell(&accepted.thread_id).run.unwrap().outcome_unknown);
+
+    // The process that could still report the turn goes away. That resolves the
+    // run as an interruption; it must not leave the thread closed for good.
+    harness.service.close_runtime(&accepted.thread_id);
+    assert!(
+        wait_until(
+            || harness
+                .shell(&accepted.thread_id)
+                .run
+                .as_ref()
+                .is_some_and(|run| run.status == RunStatus::Interrupted && !run.outcome_unknown),
+            Duration::from_secs(5),
+        ),
+        "the exit did not resolve the unknown run: {:?}",
+        harness.shell(&accepted.thread_id)
+    );
+
+    std::fs::remove_file(harness.workspace.join(".slow_prompt")).unwrap();
+    let second = harness.execute(
+        &request(
+            "submit-second",
+            Method::ThreadsSubmit,
+            json!({ "threadId": accepted.thread_id, "text": "Continue after the process died" }),
+        ),
+        |_| {},
+    );
+    assert!(second.ok, "{second:?}");
+    assert!(
+        wait_until(
+            || harness
+                .shell(&accepted.thread_id)
+                .run
+                .as_ref()
+                .is_some_and(|run| run.status == RunStatus::Completed),
+            Duration::from_secs(5),
+        ),
+        "the replacement run did not finish: {:?}",
+        harness.shell(&accepted.thread_id)
+    );
+    let run = harness.shell(&accepted.thread_id).run.unwrap();
+    assert_ne!(run.id, accepted.run_id, "the new prompt did not start its own run");
+    assert!(harness
+        .messages(&accepted.thread_id)
+        .iter()
+        .any(|message| message.role == MessageRole::User
+            && message.plain_text().contains("Continue after the process died")));
+}
+
+#[test]
 fn failure_projection_write_error_preserves_the_unknown_prompt_outcome_and_receipt() {
     let harness = Harness::with_timeout(
         "submit-failure-projection-fault",

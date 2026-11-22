@@ -655,7 +655,10 @@ impl Projector {
             if let Some(run) = state.shell.run.as_mut() {
                 run.status = RunStatus::Interrupted;
                 run.completed_at_ms = Some(at_ms);
-                run.outcome_unknown = true;
+                // The process that could still have answered went with the
+                // daemon. Nothing can settle this run later, so it must not keep
+                // the thread closed to another submission.
+                run.outcome_unknown = false;
             }
             state.shell.status = ThreadStatus::Interrupted;
             state.runtime.state = RuntimeState::Gone;
@@ -1933,6 +1936,13 @@ fn apply_process_exit(state: &mut ThreadState, record: &Value, at_ms: i64) -> Ve
         let mut events = Vec::new();
         drop_draft(state, &mut events);
         state.live = LiveTurn::default();
+        // A retired process cannot settle an unknown turn either. The run stays
+        // interrupted; only the reason another submission waits is gone.
+        let resolved_unknown = state
+            .shell
+            .run
+            .as_mut()
+            .is_some_and(|run| std::mem::take(&mut run.outcome_unknown));
         state.runtime.state = RuntimeState::Absent;
         state.runtime.epoch = None;
         state.runtime.started_at_ms = None;
@@ -1941,6 +1951,10 @@ fn apply_process_exit(state: &mut ThreadState, record: &Value, at_ms: i64) -> Ve
         state.runtime.dialog = None;
         state.runtime.last_error = None;
         touch(state, at_ms);
+        if resolved_unknown {
+            events.extend(run_upsert(state));
+            events.push(thread_upsert(state));
+        }
         events.push(runtime_upsert(state));
         return events;
     }
@@ -1950,15 +1964,28 @@ fn apply_process_exit(state: &mut ThreadState, record: &Value, at_ms: i64) -> Ve
     state.live = LiveTurn::default();
     state.runtime.dialog = None;
     let mut interrupted_run = None;
-    if let Some(run) = state.shell.run.as_mut().filter(|run| run.is_open()) {
-        // No prompt has been dispatched during preparation. A process dying
-        // there is a known failed submission, even if its exit races the worker.
-        let preparing = run.status == RunStatus::Preparing;
-        run.status = if preparing { RunStatus::Failed } else { RunStatus::Interrupted };
-        run.completed_at_ms = Some(at_ms);
-        run.outcome_unknown = !preparing;
+    if let Some(run) = state
+        .shell
+        .run
+        .as_mut()
+        .filter(|run| run.is_open() || run.outcome_unknown)
+    {
+        if run.is_open() {
+            // No prompt has been dispatched during preparation. A process dying
+            // there is a known failed submission, even if its exit races the
+            // worker.
+            let preparing = run.status == RunStatus::Preparing;
+            run.status = if preparing { RunStatus::Failed } else { RunStatus::Interrupted };
+            run.completed_at_ms = Some(at_ms);
+            if !preparing {
+                interrupted_run = Some(run.id.clone());
+            }
+        }
+        // Whether this exit closed the turn or arrived after a dispatch timeout,
+        // the process that could still report the turn is gone. An interrupted
+        // run is history from here on, not a reason to refuse the next prompt.
+        run.outcome_unknown = false;
         state.shell.status = run.status.into();
-        if !preparing { interrupted_run = Some(run.id.clone()); }
     }
     state.runtime.state = RuntimeState::Gone;
     state.runtime.epoch = record

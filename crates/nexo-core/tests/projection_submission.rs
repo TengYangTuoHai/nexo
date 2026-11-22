@@ -139,6 +139,28 @@ fn a_process_exit_cannot_rewrite_an_already_completed_run() {
 }
 
 #[test]
+fn a_process_exit_resolves_a_dispatch_timeout_before_the_next_prompt() {
+    let mut projector = preparing();
+    projector.start_submission("t", "t-r1", 3);
+    projector.fail_submission("t", "t-r1", "acknowledgement timed out", true, 4);
+    assert!(projector
+        .prepare_prompt("t", "must wait for the live process", &[], 5)
+        .is_empty());
+
+    // The process that could still have answered is gone. The run stays
+    // interrupted, but it is no longer a reason to refuse the thread.
+    projector.apply("t", &json!({"type":"process_exit", "epoch":"test"}), 6);
+    let run = projector.thread("t").unwrap().shell.run.as_ref().unwrap().clone();
+    assert_eq!(run.status, RunStatus::Interrupted);
+    assert!(!run.outcome_unknown);
+    assert!(!projector.prepare_prompt("t", "continue", &[], 7).is_empty());
+    assert_eq!(
+        projector.thread("t").unwrap().shell.run.as_ref().unwrap().status,
+        RunStatus::Preparing
+    );
+}
+
+#[test]
 fn a_handled_prompt_finishes_its_admitted_run_without_a_provider_start() {
     let mut projector = preparing();
     projector.start_submission("t", "t-r1", 3);

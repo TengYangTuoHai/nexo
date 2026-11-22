@@ -508,8 +508,9 @@ pub struct Run {
     pub started_at_ms: Option<i64>,
     #[ts(type = "number | null")]
     pub completed_at_ms: Option<i64>,
-    /// Set when the run ended because the runtime went away rather than because
-    /// the agent finished, and the daemon could not tell which.
+    /// Set while a dispatched prompt's outcome is unknown and the runtime may
+    /// still report the turn. A run whose process is gone is interrupted, not
+    /// unknown: there is nothing left that could settle it.
     pub outcome_unknown: bool,
 }
 
@@ -678,13 +679,13 @@ pub struct ModelChoice {
 impl Run {
     /// The run as it must be recorded when the process running it went away: not
     /// failed, because nothing can say how it ended, and not "still going",
-    /// because it is not. The projector (a Pi process died) and the store (a
-    /// daemon restarted) both use this, so the rule is stated once.
+    /// because it is not. The process is gone with it, so the run is a known
+    /// interruption rather than one that may still settle.
     #[must_use]
     pub fn interrupted(mut self, at_ms: i64) -> Run {
         self.status = RunStatus::Interrupted;
         self.completed_at_ms = Some(at_ms);
-        self.outcome_unknown = true;
+        self.outcome_unknown = false;
         self
     }
 

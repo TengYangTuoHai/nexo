@@ -354,10 +354,11 @@ impl crate::Store {
 
     /// Marks everything the previous daemon left mid-flight.
     ///
-    /// A run cannot outlive the process that ran it, and an action cannot be
-    /// claimed to have reached Pi when the daemon that was sending it died. Both
-    /// are recorded as unknown rather than guessed at, in one transaction, so a
-    /// client reading the store afterwards sees a consistent picture.
+    /// A run cannot outlive the process that ran it, so an open one becomes an
+    /// interruption. An action cannot be claimed to have reached Pi when the daemon
+    /// that was sending it died, so its receipt stays unknown rather than guessed
+    /// at. Both land in one transaction, so a client reading the store afterwards
+    /// sees a consistent picture.
     pub fn recover(&self, at_ms: i64) -> Result<Vec<ThreadEvent>, StoreError> {
         let listener = self.listener_slot();
         self.worker.call(move |connection| {
@@ -423,6 +424,39 @@ impl crate::Store {
                 }
                 published.extend(
                     append_batch(&transaction, &Append::new(thread_id, at_ms, bodies))?.events,
+                );
+            }
+
+            // A run marked unknown by a previous build had no process left to
+            // settle it, but the flag still closed its thread. The daemon that
+            // owned that process is gone, so clear it here and let the thread take
+            // another prompt.
+            let mut statement = transaction.prepare(
+                "SELECT r.id FROM runs r JOIN threads t ON t.id = r.thread_id \
+                 WHERE r.outcome_unknown = 1 AND t.deleted_at_ms IS NULL",
+            )?;
+            let unresolved: Vec<String> = statement
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            drop(statement);
+            for run_id in unresolved {
+                let mut run = rows::read_run_by_id(&transaction, &run_id)?;
+                run.outcome_unknown = false;
+                let mut bodies = vec![EventBody::RunUpsert { run: run.clone() }];
+                if let Some(mut shell) = read_shell(&transaction, &run.thread_id)? {
+                    if shell.run.as_ref().is_some_and(|current| current.id == run.id) {
+                        shell.run = Some(run.clone());
+                        bodies.push(EventBody::ThreadUpsert {
+                            thread: Box::new(shell),
+                        });
+                    }
+                }
+                published.extend(
+                    append_batch(
+                        &transaction,
+                        &Append::new(run.thread_id.clone(), at_ms, bodies),
+                    )?
+                    .events,
                 );
             }
 
