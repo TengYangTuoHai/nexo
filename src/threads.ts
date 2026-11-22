@@ -47,6 +47,12 @@ export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
   text: string;
+  /** An assistant message's content in the order it arrived: prose, thinking and
+   * tool calls are one sequence, not three collections. The transcript draws the
+   * rows from this, so prose that followed a call stays after it. `text`,
+   * `thoughts` and `calls` remain views over the same blocks for callers that
+   * only need one kind. */
+  parts?: MessagePart[];
   /** The images the prompt carried, as `data:` URIs an `Image` draws. Only a user
    * prompt has them; the daemon keeps the bytes Pi was given. */
   images?: string[];
@@ -69,6 +75,12 @@ export type ChatMessage = {
    * Null for legacy rows and agents that report no clock. */
   durationMs?: number | null;
 };
+
+/** One ordered piece of an assistant message. */
+export type MessagePart =
+  | { kind: "text"; text: string }
+  | { kind: "thinking"; text: string }
+  | { kind: "call"; call: ToolCallRow };
 
 /** One tool call, as the transcript shows it. `name` and `args` come from the
  * call; `failed` and `running` from whether a result came back and what it said —

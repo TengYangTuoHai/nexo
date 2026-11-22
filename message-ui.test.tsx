@@ -16,9 +16,9 @@ async function launch() {
   return app;
 }
 
-async function launchThread() {
+async function launchThread(submit: "enter" | "button" = "enter") {
   const app = await launch();
-  await startLocalTestThread(app);
+  await startLocalTestThread(app, submit);
   await app.wait(600);
   return app;
 }
@@ -167,6 +167,29 @@ test(
   expect(app.count("text:sleep 6 && ls")).toBe(1);
   expect(app.count("text:pwd")).toBe(1);
   await app.screenshot("shots/msg-11c-rows-open.png");
+  },
+  120_000,
+);
+
+test(
+  "the work between two replies stays on screen while the turn runs",
+  async () => {
+    const app = await launchThread("button");
+    /* The scripted Pi settles one step with prose and a call, waits, then writes
+     * the answer. The settled step has no live row of its own, so its group is on
+     * screen only if the open turn keeps it there. */
+    await app.type("id:composer-input", "interleave this turn");
+    await app.press("id:composer-send");
+    await app.waitFor("id:composer-stop", { timeout: 15000 });
+    await app.waitFor("text:Checking the files.", { timeout: 15000 });
+    await app.waitFor("text:Ran commands", { timeout: 15000 });
+    expect(app.shows("id:composer-stop")).toBe(true);
+    await app.screenshot("shots/msg-17-mid-run-parts.png");
+
+    await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 60000 });
+    await app.wait(400);
+    expect(app.shows("text:Files listed.")).toBe(true);
+    await app.screenshot("shots/msg-18-settled-parts.png");
   },
   120_000,
 );

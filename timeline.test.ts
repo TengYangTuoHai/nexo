@@ -350,10 +350,84 @@ describe("the step-process group", () => {
     expect(group.detail).toBe("ls -la");
   });
 
+  test("a running turn keeps the groups of steps that already settled", () => {
+    /* The first step ended when the reply after it began, but the turn is still
+     * running: there is no fold row to open, so its group has to stay on screen
+     * rather than wait for the turn to close. */
+    const rows = timelineRows(
+      [
+        user("u1", "go", 1),
+        { ...assistant("a1", "", 2), thoughts: ["First."], calls: [call("bash", { command: "ls" })] },
+        assistant("a2", "Working on it.", 3),
+      ],
+      null,
+      true,
+    );
+    const group = groups(rows)[0]!;
+    expect(group.running).toBe(false);
+    expect(group.openTurn).toBe(true);
+  });
+
+  test("prose on either side of a call keeps its place", () => {
+    const message: ChatMessage = {
+      id: "a1",
+      role: "assistant",
+      text: "Before.After.",
+      at: 2,
+      parts: [
+        { kind: "text", text: "Before." },
+        {
+          kind: "call",
+          call: { id: "c1", name: "bash", args: { command: "ls" }, at: 2, failed: false, running: false },
+        },
+        { kind: "text", text: "After." },
+      ],
+    };
+    const rows = timelineRows([user("u1", "go", 1), message], null, false);
+    expect(rows.map((row) => (row.kind === "message" ? row.text : row.kind))).toEqual([
+      "go",
+      "turnFold",
+      "Before.",
+      "process",
+      "After.",
+    ]);
+    expect(groups(rows)[0]!.items.map((item) => item.id)).toEqual(["c1"]);
+  });
+
+  test("the live row keeps its blocks in the order they arrived", () => {
+    const rows = timelineRows(
+      [user("u1", "go", 1)],
+      {
+        id: "live",
+        text: "Before.After.",
+        parts: [
+          { kind: "text", text: "Before." },
+          {
+            kind: "call",
+            call: { id: "c1", name: "bash", args: { command: "ls" }, at: null, failed: false, running: true },
+          },
+          { kind: "text", text: "After." },
+        ],
+        thoughts: [],
+        calls: [{ id: "c1", name: "bash", args: { command: "ls" }, failed: false, running: true }],
+      },
+      true,
+    );
+    expect(rows.map((row) => (row.kind === "message" ? [row.id, row.text] : row.kind))).toEqual([
+      ["u1", "go"],
+      ["live", "Before."],
+      "process",
+      ["live:text:1", "After."],
+    ]);
+    const group = groups(rows)[0]!;
+    expect(group.running).toBe(true);
+    expect(group.openTurn).toBe(true);
+  });
+
   test("the live activity is the running call, else the thought being written", () => {
     const rows = timelineRows(
-      [user("u1", "go", 1), { ...assistant("a1", "", 2), thoughts: ["Plan: read first.\nand then act"] }],
-      null,
+      [user("u1", "go", 1)],
+      { id: "live", text: "", thoughts: ["Plan: read first.\nand then act"], calls: [] },
       true,
     );
     const group = groups(rows)[0]!;
