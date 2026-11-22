@@ -50,6 +50,7 @@ else
 fi
 remote() { ssh "$target" "$repo_cd && $1"; }
 remote_login() { ssh "$target" "$repo_cd && bash -lc $(printf '%q' "$1")"; }
+remote_bash() { ssh "$target" "$repo_cd && bash -s"; }
 
 step "Checking the local checkout"
 [[ -z "$(git status --porcelain)" ]] || fail "the local checkout has uncommitted changes; commit or stash them first"
@@ -85,6 +86,22 @@ fi
 step "Running make install on $target"
 echo "  this quits the app and stops the daemon running there"
 remote_login 'make install'
+
+step "Aligning the remote environment daemon"
+remote_bash <<'REMOTE'
+set -e
+installed="$HOME/.local/opt/nexo/nexo-daemon"
+version=$("$installed" probe --state-dir "$HOME/.nexo/probe" 2>/dev/null \
+  | sed -n 's/.*"daemonVersion":"\([^"]*\)".*/\1/p')
+versioned="$HOME/.nexo/runtime/versions/$version/nexo-daemon"
+if [ -n "$version" ] && [ -d "$(dirname "$versioned")" ]; then
+  install -m 700 "$installed" "$versioned"
+  # A process that restarted during the build still has the old inode; stopping
+  # it makes the next ensure launch the daemon just installed.
+  "$installed" stop --state-dir "$HOME/.nexo" >/dev/null 2>&1 || true
+  echo "  $versioned"
+fi
+REMOTE
 
 step "Fetching the release archive"
 archive="Nexo-linux-$arch.tar.gz"
