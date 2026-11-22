@@ -6,6 +6,8 @@
 
 /** Which of Pi's two queues a prompt sits in: delivered between turns, or after
  * the whole run. T3 Code's steer and its queued turn. */
+import type { StoredFile } from "./protocol";
+
 export type QueueKind = "steering" | "followUp";
 
 /** One queued prompt.
@@ -20,12 +22,20 @@ export type QueuedPrompt = {
   id: string;
   kind: QueueKind;
   text: string;
+  /** What Pi was sent, including any file-path note; empty on a legacy row. */
+  promptText: string;
+  files: StoredFile[];
   /** Position within its own queue, which is what a change addresses. */
   index: number;
 };
 
 /** One queued prompt as the daemon's queue row carries it. */
-export type QueuedItem = { id: string; text: string };
+export type QueuedItem = {
+  id: string;
+  text: string;
+  promptText?: string;
+  files?: readonly StoredFile[];
+};
 
 /** Pi reports both queues in full, so a snapshot replaces what is on screen
  * instead of needing an add/remove event per prompt. */
@@ -35,7 +45,14 @@ export function queueSnapshot(
 ): QueuedPrompt[] {
   const rows: QueuedPrompt[] = [];
   const add = (kind: QueueKind, entries: readonly QueuedItem[] | undefined) => {
-    (entries ?? []).forEach((entry, index) => rows.push({ ...entry, kind, index }));
+    (entries ?? []).forEach((entry, index) => rows.push({
+      id: entry.id,
+      kind,
+      text: entry.text,
+      promptText: entry.promptText ?? entry.text,
+      files: [...(entry.files ?? [])],
+      index,
+    }));
   };
   add("steering", steering);
   add("followUp", followUp);
@@ -45,7 +62,12 @@ export function queueSnapshot(
 /** The two lists a queue change asks for. The daemon does the clear-and-re-send in
  * order and answers with the queue it ended up holding, so a client never waits for
  * a snapshot to agree with it. */
-export type QueueRewrite = { steering: string[]; followUp: string[] };
+export type QueueRewriteItem = {
+  text: string;
+  promptText: string;
+  files: StoredFile[];
+};
+export type QueueRewrite = { steering: QueueRewriteItem[]; followUp: QueueRewriteItem[] };
 
 /** Remove one row, keeping the order of everything else. */
 export function withoutQueued(rows: readonly QueuedPrompt[], target: QueuedPrompt): QueueRewrite {
@@ -81,16 +103,29 @@ export function requeueAfterEdit(
 ): QueueRewrite {
   const kept = rows.filter((row) => !(row.kind === target.kind && row.index === target.index));
   const next = rewriteOf(kept);
-  if (target.kind === "steering") next.steering.push(text);
-  else next.followUp.push(text);
+  const item = {
+    text,
+    promptText: text === target.text ? target.promptText : "",
+    files: target.files,
+  };
+  if (target.kind === "steering") next.steering.push(item);
+  else next.followUp.push(item);
   return next;
 }
 
 /** The two queues a set of rows would re-send, in Pi's own order. */
 export function rewriteOf(rows: readonly QueuedPrompt[]): QueueRewrite {
   return {
-    steering: rows.filter((row) => row.kind === "steering").map((row) => row.text),
-    followUp: rows.filter((row) => row.kind === "followUp").map((row) => row.text),
+    steering: rows.filter((row) => row.kind === "steering").map((row) => ({
+      text: row.text,
+      promptText: row.promptText,
+      files: row.files,
+    })),
+    followUp: rows.filter((row) => row.kind === "followUp").map((row) => ({
+      text: row.text,
+      promptText: row.promptText,
+      files: row.files,
+    })),
   };
 }
 
@@ -103,8 +138,14 @@ export const QUEUE_VISIBLE_ROWS = 3;
  * where they were said, not in a card that waits for a turn. Keeping them here, over
  * Pi's own queue, is what makes the row appear the moment the daemon has them and
  * disappear again if the turn never takes them (Esc clears the queue first). */
-export function pendingSteerRows(rows: readonly QueuedPrompt[]): { id: string; text: string }[] {
-  return rows.filter((row) => row.kind === "steering").map((row) => ({ id: row.id, text: row.text }));
+export function pendingSteerRows(rows: readonly QueuedPrompt[]): {
+  id: string;
+  text: string;
+  files: StoredFile[];
+}[] {
+  return rows
+    .filter((row) => row.kind === "steering")
+    .map((row) => ({ id: row.id, text: row.text, files: row.files }));
 }
 
 /** The queue card's rows: the prompts that wait for the whole turn.

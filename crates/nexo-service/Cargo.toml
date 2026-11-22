@@ -8,6 +8,7 @@ description = "The daemon's use cases: commands, receipts, runtimes and the fold
 nexo-core = { path = "../nexo-core" }
 nexo-proto = { path = "../nexo-proto" }
 nexo-store = { path = "../nexo-store" }
+base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4", "serde"] }

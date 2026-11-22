@@ -8,11 +8,13 @@
 
 use crate::{Service, ServiceProgress};
 use crate::error::ServiceError;
+use base64::Engine as _;
 use nexo_core::runtime::RuntimeHandle;
 use nexo_core::workspace_changes::ReadError;
 use nexo_proto::DEFAULT_PROJECT_ID;
 use nexo_proto::entities::{
-    AgentKind, DialogKind, PromptImage, PromptIntent, Queue, WorkModeOption, work_mode_for_agent,
+    AgentKind, DialogKind, PromptFile, PromptImage, PromptIntent, Queue, QueuedPrompt, StoredFile,
+    WorkModeOption, work_mode_for_agent,
 };
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::error::{Error, ErrorCode, Retry};
@@ -20,16 +22,31 @@ use nexo_proto::methods::Method;
 use nexo_proto::pages::PageRequest;
 use nexo_proto::receipt::Replay;
 use nexo_proto::seq::Seq;
-use nexo_proto::{MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES};
+use nexo_proto::{
+    MAX_PROMPT_ATTACHMENT_BYTES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_FILES, MAX_PROMPT_IMAGE_BYTES,
+    MAX_PROMPT_IMAGES,
+};
 use nexo_store::Claim;
 use serde_json::{Value, json};
+use std::fs;
 use std::path::{Path, PathBuf};
+use uuid::Uuid;
 
 /// One prompt a queue rewrite re-sends, with the intent its transcript row should
 /// carry when Pi echoes it back.
 struct Rewritten {
     text: String,
+    prompt_text: String,
+    files: Vec<StoredFile>,
     intent: PromptIntent,
+}
+
+/// One prompt a client asks the queue to hold. Strings stay accepted for older
+/// clients; an object carries the files whose cards the queue row must keep.
+struct QueueInput {
+    text: String,
+    prompt_text: String,
+    files: Vec<StoredFile>,
 }
 
 /// How a queue rewrite ended. Returned as details so a client can show what is
@@ -329,7 +346,9 @@ impl Service {
         let thread_id = thread_of(&request.payload)?;
         let text = prompt_of(&request.payload)?;
         let images = images_of(&request.payload)?;
-        let answer = self.send_turn_prompt(&thread_id, &text, &images, &request.command_id)?;
+        let files = files_of(&request.payload)?;
+        check_attachment_budget(&images, &files)?;
+        let answer = self.send_turn_prompt(&thread_id, &text, &images, &files, &request.command_id)?;
         Ok(json!({ "threadId": thread_id, "disposition": disposition_of(&answer) }))
     }
 
@@ -343,6 +362,8 @@ impl Service {
         let thread_id = thread_of(&request.payload)?;
         let text = prompt_of(&request.payload)?;
         let images = images_of(&request.payload)?;
+        let files = files_of(&request.payload)?;
+        check_attachment_budget(&images, &files)?;
 
         // Steering needs a turn to steer into. Pi holds a steer until the run it was
         // aimed at reaches its next step, and with no run in flight there is no next
@@ -352,7 +373,7 @@ impl Service {
         // daemon does, and what the user asked for becomes the turn it was meant for.
         if intent == PromptIntent::Steer && !self.run_in_flight(&thread_id) {
             return self
-                .send_turn_prompt(&thread_id, &text, &images, &request.command_id)
+                .send_turn_prompt(&thread_id, &text, &images, &files, &request.command_id)
                 .map(|answer| {
                     json!({ "threadId": thread_id, "disposition": disposition_of(&answer) })
                 });
@@ -363,15 +384,18 @@ impl Service {
         // does; expecting it afterwards would let the echo through as a row with no
         // intent of its own.
         let handle = self.runtime(&thread_id)?;
+        let stored = self.save_prompt_files(&thread_id, files)?;
+        let agent_text = prompt_text_with_files(&text, &stored);
         self.projector_lock()
-            .expect_prompt(&thread_id, &text, intent);
-        let answer = self.ask_handle(&handle, prompt_record(kind, &text, &images))?;
+            .expect_prompt_attached(&thread_id, &agent_text, &text, &images, &stored, intent);
+        let answer = self.ask_handle(&handle, prompt_record(kind, &agent_text, &images))?;
         if answer.get("success").and_then(Value::as_bool) != Some(true) {
             // Pi never took the prompt, so its echo is never coming.
-            self.forget_echo(&thread_id, &text);
+            self.forget_echo(&thread_id, &agent_text);
+            self.remove_stored_files(&stored);
             return Err(ServiceError::Pi(pi_text(&answer)));
         }
-        self.forget_handled_echo(&thread_id, &answer, &text);
+        self.forget_handled_echo(&thread_id, &answer, &agent_text);
         Ok(json!({ "threadId": thread_id, "disposition": disposition_of(&answer) }))
     }
 
@@ -396,6 +420,7 @@ impl Service {
         thread_id: &str,
         text: &str,
         images: &[PromptImage],
+        files: &[PromptFile],
         command_id: &str,
     ) -> Result<Value, ServiceError> {
         if !self.run_in_flight(thread_id) {
@@ -404,35 +429,143 @@ impl Service {
             let request = Request {
                 request_id: command_id.to_owned(), command_id: command_id.to_owned(),
                 method: Method::ThreadsSubmit,
-                payload: json!({"threadId": thread_id, "text": text, "images": images}),
+                payload: if files.is_empty() {
+                    json!({"threadId": thread_id, "text": text, "images": images})
+                } else {
+                    json!({"threadId": thread_id, "text": text, "images": images, "files": files})
+                },
             };
             let answer = self.submit_prompt(&request, &mut |_| {})?;
             return Ok(json!({"success": true, "data": {"disposition": answer.get("disposition")}}));
         }
         let handle = self.runtime(thread_id)?;
+        let stored = self.save_prompt_files(thread_id, files.to_vec())?;
+        let agent_text = prompt_text_with_files(text, &stored);
         let mut run_id = None;
         let at_ms = self.now();
         self.mutate(thread_id, at_ms, Some(command_id), None, |projector| {
             let open = projector.thread(thread_id).and_then(|state| state.shell.run.as_ref())
                 .is_some_and(|run| run.is_open());
             let events = if open {
-                projector.record_prompt(thread_id, text, images, Some(PromptIntent::TurnStart), at_ms)
+                projector.record_prompt_attached(
+                    thread_id,
+                    text,
+                    &agent_text,
+                    images,
+                    &stored,
+                    Some(PromptIntent::TurnStart),
+                    at_ms,
+                )
             } else {
-                projector.prepare_prompt(thread_id, text, images, at_ms)
+                projector.prepare_prompt_attached(
+                    thread_id,
+                    text,
+                    &agent_text,
+                    images,
+                    &stored,
+                    at_ms,
+                )
             };
             run_id = projector.thread(thread_id).and_then(|state| state.shell.run.as_ref()).map(|run| run.id.clone());
             Ok(events)
         })?;
 
-        let mut record = prompt_record("prompt", text, images);
+        let mut record = prompt_record("prompt", &agent_text, images);
         if let Some(run_id) = run_id { record["id"] = json!(format!("nexo-submit:{run_id}")); }
         let answer = self.ask_handle(&handle, record)?;
         if answer.get("success").and_then(Value::as_bool) != Some(true) {
-            self.forget_echo(thread_id, text);
+            self.forget_echo(thread_id, &agent_text);
             return Err(ServiceError::Pi(pi_text(&answer)));
         }
-        self.forget_handled_echo(thread_id, &answer, text);
+        self.forget_handled_echo(thread_id, &answer, &agent_text);
         Ok(answer)
+    }
+
+    /// Writes a prompt's files beside the thread and returns what its row keeps.
+    ///
+    /// The bytes stay in the daemon's state directory rather than in the event
+    /// log: a transcript page carries file cards, while the agent reads the file
+    /// through the absolute path named in the prompt.
+    pub(crate) fn save_prompt_files(
+        &self,
+        thread_id: &str,
+        files: Vec<PromptFile>,
+    ) -> Result<Vec<StoredFile>, ServiceError> {
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let directory = self
+            .state_dir
+            .join("attachments")
+            .join(safe_thread_component(thread_id));
+        fs::create_dir_all(&directory).map_err(|error| {
+            ServiceError::BadRequest(format!("could not store attached files: {error}"))
+        })?;
+        let mut stored = Vec::with_capacity(files.len());
+        let mut written = Vec::with_capacity(files.len());
+        for file in files {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&file.data)
+                .map_err(|error| {
+                    ServiceError::BadRequest(format!(
+                        "the attached file {:?} is not valid base64: {error}",
+                        file.name
+                    ))
+                })?;
+            let path = directory.join(format!("{}-{}", Uuid::new_v4(), safe_file_name(&file.name)));
+            if let Err(error) = fs::write(&path, &bytes) {
+                for path in written {
+                    let _ = fs::remove_file(path);
+                }
+                return Err(ServiceError::BadRequest(format!(
+                    "could not store the attached file {:?}: {error}",
+                    file.name
+                )));
+            }
+            written.push(path.clone());
+            stored.push(StoredFile {
+                name: file.name,
+                mime_type: file.mime_type,
+                size: bytes.len() as u64,
+                path: path.to_string_lossy().into_owned(),
+            });
+        }
+        Ok(stored)
+    }
+
+    fn remove_thread_attachments(&self, thread_id: &str) {
+        let directory = self
+            .state_dir
+            .join("attachments")
+            .join(safe_thread_component(thread_id));
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    pub(crate) fn remove_stored_files(&self, files: &[StoredFile]) {
+        for file in files {
+            let _ = fs::remove_file(&file.path);
+        }
+    }
+
+    pub(crate) fn check_stored_files(
+        &self,
+        thread_id: &str,
+        mut stored: Vec<StoredFile>,
+        raw: Vec<PromptFile>,
+    ) -> Result<Vec<StoredFile>, ServiceError> {
+        let root = self.state_dir.join("attachments");
+        if stored
+            .iter()
+            .any(|file| !Path::new(&file.path).starts_with(&root))
+        {
+            return Err(ServiceError::BadRequest(
+                "storedFiles has a path outside this daemon's attachments".to_owned(),
+            ));
+        }
+        if !raw.is_empty() {
+            stored.extend(self.save_prompt_files(thread_id, raw)?);
+        }
+        Ok(stored)
     }
 
     /// Asks a process this command already has a handle for.
@@ -496,11 +629,11 @@ impl Service {
                         "{item_id} is no longer in that thread's queue; it may have already run"
                     ))
                 })?;
-            let rest: Vec<String> = steering
+            let rest: Vec<QueuedPrompt> = steering
                 .iter()
                 .chain(follow_up.iter())
                 .filter(|item| item.id != item_id)
-                .map(|item| item.text.clone())
+                .cloned()
                 .collect();
             (promoted, rest)
         };
@@ -510,12 +643,16 @@ impl Service {
         // the queue it ends up in.
         let promoted = Rewritten {
             text: promoted.text,
+            prompt_text: promoted.prompt_text,
+            files: promoted.files,
             intent: PromptIntent::PromotedQueuedToSteer,
         };
         let rest = rest
             .into_iter()
-            .map(|text| Rewritten {
-                text,
+            .map(|item| Rewritten {
+                text: item.text,
+                prompt_text: item.prompt_text,
+                files: item.files,
                 intent: PromptIntent::QueuedTurn,
             })
             .collect::<Vec<_>>();
@@ -551,16 +688,27 @@ impl Service {
             } else {
                 "steer"
             };
+            let prompt_text = if item.prompt_text.is_empty() {
+                prompt_text_with_files(&item.text, &item.files)
+            } else {
+                item.prompt_text.clone()
+            };
             if let Err(error) =
-                self.ask_live_pi(thread_id, json!({ "type": kind, "message": &item.text }))
+                self.ask_live_pi(thread_id, json!({ "type": kind, "message": &prompt_text }))
             {
                 return Err(self.rewrite_failed(thread_id, resent, Some(item.text.clone()), error));
             }
             // Each accepted prompt has an echo coming, marked with the queue it went
             // into — which is what lets the transcript mark a row "Steer" once the
             // prompt is delivered.
-            self.projector_lock()
-                .expect_prompt(thread_id, &item.text, item.intent);
+            self.projector_lock().expect_prompt_attached(
+                thread_id,
+                &prompt_text,
+                &item.text,
+                &[],
+                &item.files,
+                item.intent,
+            );
             resent += 1;
         }
 
@@ -580,8 +728,8 @@ impl Service {
     /// it is refused with the real queue attached rather than applied on top.
     fn threads_replace_queue(&self, request: &Request) -> Result<Value, ServiceError> {
         let thread_id = thread_of(&request.payload)?;
-        let steering = string_list(&request.payload, "steering")?;
-        let follow_up = string_list(&request.payload, "followUp")?;
+        let steering = queue_inputs(&request.payload, "steering")?;
+        let follow_up = queue_inputs(&request.payload, "followUp")?;
         if self.store.thread(&thread_id)?.is_none() {
             return Err(ServiceError::NotFound(format!("no thread {thread_id}")));
         }
@@ -625,19 +773,38 @@ impl Service {
 
         // A client's desired queue says what each prompt is: the steering list is
         // delivered into the run, the follow-up list after it.
+        let current_rows: Vec<&QueuedPrompt> = current.steering.iter().chain(current.follow_up.iter()).collect();
+        let rewritten = |input: QueueInput, intent: PromptIntent| {
+            let known = current_rows
+                .iter()
+                .copied()
+                .find(|row| row.text == input.text || row.prompt_text == input.text);
+            let files = if input.files.is_empty() {
+                known.map_or_else(Vec::new, |row| row.files.clone())
+            } else {
+                input.files
+            };
+            let prompt_text = if !input.prompt_text.is_empty() {
+                input.prompt_text
+            } else {
+                known
+                    .filter(|row| !row.prompt_text.is_empty())
+                    .map_or_else(|| prompt_text_with_files(&input.text, &files), |row| row.prompt_text.clone())
+            };
+            Rewritten {
+                text: input.text,
+                prompt_text,
+                files,
+                intent,
+            }
+        };
         let steer = steering
             .into_iter()
-            .map(|text| Rewritten {
-                text,
-                intent: PromptIntent::Steer,
-            })
+            .map(|input| rewritten(input, PromptIntent::Steer))
             .collect::<Vec<_>>();
         let later = follow_up
             .into_iter()
-            .map(|text| Rewritten {
-                text,
-                intent: PromptIntent::QueuedTurn,
-            })
+            .map(|input| rewritten(input, PromptIntent::QueuedTurn))
             .collect::<Vec<_>>();
         self.replace_queue(&thread_id, &steer, &later)
     }
@@ -709,7 +876,9 @@ impl Service {
         }
         if let Some(text) = request.payload.get("prompt").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) {
             let images = images_of(&request.payload)?;
-            self.send_turn_prompt(thread_id, text, &images, &request.command_id)?;
+            let files = files_of(&request.payload)?;
+            check_attachment_budget(&images, &files)?;
+            self.send_turn_prompt(thread_id, text, &images, &files, &request.command_id)?;
         }
         let shell = self.store.thread(thread_id)?;
         Ok(json!({ "threadId": thread_id, "thread": shell }))
@@ -947,6 +1116,7 @@ impl Service {
         self.close_runtime(&thread_id);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.close_thread_terminals(&thread_id);
+        self.remove_thread_attachments(&thread_id);
         Ok(json!({ "threadId": thread_id }))
     }
 
@@ -993,7 +1163,9 @@ impl Service {
             .filter(|value| !value.trim().is_empty())
         {
             let images = images_of(&request.payload)?;
-            self.send_turn_prompt(&thread_id, text, &images, &request.command_id)?;
+            let files = files_of(&request.payload)?;
+            check_attachment_budget(&images, &files)?;
+            self.send_turn_prompt(&thread_id, text, &images, &files, &request.command_id)?;
         }
 
         Ok(json!({ "threadId": thread_id, "worktreePath": worktree_path }))
@@ -1939,6 +2111,154 @@ fn base64_bytes(encoded: &str) -> usize {
     encoded.len() * 3 / 4
 }
 
+/// The files a prompt carries, held to their own count and byte budget. The
+/// combined image + file budget is checked separately because the frame they
+/// share is one socket frame.
+pub(crate) fn files_of(payload: &Value) -> Result<Vec<PromptFile>, ServiceError> {
+    let Some(value) = payload.get("files") else {
+        return Ok(Vec::new());
+    };
+    let items = value.as_array().ok_or_else(|| {
+        ServiceError::BadRequest("files has to be a list of { name, mimeType, data }".to_owned())
+    })?;
+    if items.len() > MAX_PROMPT_FILES {
+        return Err(ServiceError::BadRequest(format!(
+            "a prompt carries at most {MAX_PROMPT_FILES} files"
+        )));
+    }
+    let mut files = Vec::with_capacity(items.len());
+    let mut bytes = 0;
+    for item in items {
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| ServiceError::BadRequest("a file carries no name".to_owned()))?;
+        let data = item
+            .get("data")
+            .and_then(Value::as_str)
+            .filter(|data| !data.is_empty())
+            .ok_or_else(|| ServiceError::BadRequest("a file carries no base64 data".to_owned()))?;
+        bytes += base64_bytes(data);
+        files.push(PromptFile {
+            name: name.to_owned(),
+            mime_type: item
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .filter(|mime| !mime.is_empty())
+                .unwrap_or("application/octet-stream")
+                .to_owned(),
+            data: data.to_owned(),
+        });
+    }
+    if bytes > MAX_PROMPT_FILE_BYTES {
+        return Err(ServiceError::BadRequest(format!(
+            "a prompt's files total at most {} MiB",
+            MAX_PROMPT_FILE_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(files)
+}
+
+/// Files a client already had written, as a queue promotion names them. The
+/// service checks that every path belongs to its own attachment directory before
+/// using or cleaning one.
+pub(crate) fn stored_files_of(payload: &Value) -> Result<Vec<StoredFile>, ServiceError> {
+    match payload.get("storedFiles") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(value) => serde_json::from_value::<Vec<StoredFile>>(value.clone())
+            .map_err(|error| ServiceError::BadRequest(format!("storedFiles are not valid: {error}"))),
+    }
+}
+
+/// The frame budget images and files share. `images_of` and `files_of` each
+/// enforce their own ceiling; this stops a prompt from carrying both at once.
+pub(crate) fn check_attachment_budget(
+    images: &[PromptImage],
+    files: &[PromptFile],
+) -> Result<(), ServiceError> {
+    let bytes = images
+        .iter()
+        .map(|image| base64_bytes(&image.data))
+        .sum::<usize>()
+        + files
+            .iter()
+            .map(|file| base64_bytes(&file.data))
+            .sum::<usize>();
+    if bytes > MAX_PROMPT_ATTACHMENT_BYTES {
+        return Err(ServiceError::BadRequest(format!(
+            "a prompt's images and files total at most {} MiB",
+            MAX_PROMPT_ATTACHMENT_BYTES / (1024 * 1024)
+        )));
+    }
+    Ok(())
+}
+
+/// The prompt Pi sees when it carries files: the user's words and the workspace
+/// paths a tool can open. The row keeps the original text and file cards.
+pub(crate) fn prompt_text_with_files(text: &str, files: &[StoredFile]) -> String {
+    if files.is_empty() {
+        return text.to_owned();
+    }
+    let mut prompt = text.trim_end().to_owned();
+    if !prompt.is_empty() {
+        prompt.push_str("\n\n");
+    }
+    prompt.push_str("Attached files:\n");
+    for file in files {
+        prompt.push_str("- ");
+        prompt.push_str(&file.path);
+        prompt.push('\n');
+    }
+    prompt
+}
+
+fn safe_file_name(name: &str) -> String {
+    let base = Path::new(name)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("file");
+    let cleaned: String = base
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric()
+                || character == '.'
+                || character == '-'
+                || character == '_'
+            {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('.').trim();
+    if trimmed.is_empty() {
+        "file".to_owned()
+    } else {
+        trimmed.chars().take(120).collect()
+    }
+}
+
+fn safe_thread_component(thread_id: &str) -> String {
+    let cleaned: String = thread_id
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "thread".to_owned()
+    } else {
+        cleaned
+    }
+}
+
 /// The RPC record that sends a prompt to Pi, with the images it carries.
 pub(crate) fn prompt_record(kind: &str, text: &str, images: &[PromptImage]) -> Value {
     let mut record = json!({ "type": kind, "message": text });
@@ -1978,6 +2298,59 @@ pub(crate) fn string_list(payload: &Value, key: &str) -> Result<Vec<String>, Ser
                     item.as_str().map(str::to_owned).ok_or_else(|| {
                         ServiceError::BadRequest(format!("{key} has to be a list of strings"))
                     })
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            Err(ServiceError::BadRequest(format!(
+                "the request carries no {key} list"
+            )))
+        })
+}
+
+/// The two queue lists a replacement asks for. A string is a text-only prompt;
+/// an object keeps the files its card showed, which a clear-and-re-send must
+/// carry back to Pi.
+fn queue_inputs(payload: &Value, key: &str) -> Result<Vec<QueueInput>, ServiceError> {
+    payload
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| match item {
+                    Value::String(text) => Ok(QueueInput {
+                        text: text.clone(),
+                        prompt_text: String::new(),
+                        files: Vec::new(),
+                    }),
+                    Value::Object(fields) => {
+                        let text = fields
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| {
+                                ServiceError::BadRequest(format!("{key} items need a text"))
+                            })?
+                            .to_owned();
+                        let prompt_text = fields
+                            .get("promptText")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let files = match fields.get("files") {
+                            None | Some(Value::Null) => Vec::new(),
+                            Some(value) => serde_json::from_value::<Vec<StoredFile>>(value.clone())
+                                .map_err(|error| {
+                                    ServiceError::BadRequest(format!(
+                                        "{key} files are not valid: {error}"
+                                    ))
+                                })?,
+                        };
+                        Ok(QueueInput { text, prompt_text, files })
+                    }
+                    _ => Err(ServiceError::BadRequest(format!(
+                        "{key} has to be a list of strings or {{ text, files }}"
+                    ))),
                 })
                 .collect()
         })

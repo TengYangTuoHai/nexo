@@ -203,13 +203,17 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
       "queue": {
         "followUp": [
           {
+            "files": [],
             "id": "q-2",
+            "promptText": "Then write a summary.",
             "text": "Then write a summary."
           }
         ],
         "steering": [
           {
+            "files": [],
             "id": "q-1",
+            "promptText": "Also count them.",
             "text": "Also count them."
           }
         ],
@@ -1007,13 +1011,17 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
   "queue-two-rows": {
     "followUp": [
       {
+        "files": [],
         "id": "q-2",
+        "promptText": "Then write a summary.",
         "text": "Then write a summary."
       }
     ],
     "steering": [
       {
+        "files": [],
         "id": "q-1",
+        "promptText": "Also count them.",
         "text": "Also count them."
       }
     ],

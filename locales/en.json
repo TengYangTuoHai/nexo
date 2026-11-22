@@ -254,6 +254,14 @@
     "showFull": "Show full message",
     "showLess": "Show less",
     "steered": "Steered the active turn",
+    "image": {
+      "open": "Open image",
+      "copy": "Copy image",
+      "loading": "Loading image…",
+      "failed": "Image failed to load",
+      "retry": "Retry",
+      "preview": "Image preview"
+    },
     "workingFor": "Working for %{duration}",
     "working": "Working…",
     "think": "Think",
@@ -320,7 +328,10 @@
     "preparing": "Preparing…",
     "starting": "Starting agent…",
     "attachImages": "Attach images",
+    "attachFiles": "Attach files",
+    "removeFile": "Remove file",
     "tooManyImages": "You can attach up to %{count} images.",
+    "tooManyFiles": "You can attach up to %{count} files.",
     "tooLong": {
       "one": "Prompt is %{excess} character over the %{limit}-character limit. Shorten or split it before sending.",
       "many": "Prompt is %{excess} characters over the %{limit}-character limit. Shorten or split it before sending."
@@ -567,6 +578,7 @@
   "errors": {
     "snapshotRequested": "The daemon asked for a fresh snapshot (%{reason}).",
     "pastedImages": "The pasted images could not be read: %{error}",
+    "pastedAttachments": "The pasted attachments could not be read: %{error}",
     "methodFailed": "%{method} could not be carried out: %{detail}",
     "couldNotAdd": "Could not add %{target}.",
     "couldNotRemove": "Could not remove %{target}.",
@@ -577,7 +589,11 @@
     "startDaemon": "The daemon could not be started.",
     "imageType": "Use a PNG, JPEG, GIF, or WebP image.",
     "imageEmpty": "The pasted image is empty.",
-    "imagesTotal": "Images in one message must total 4 MiB or less."
+    "imagesTotal": "Images in one message must total 4 MiB or less.",
+    "fileEmpty": "An empty file cannot be attached.",
+    "fileTooLarge": "A file over 4 MiB was not attached.",
+    "filesTotal": "Files in one message must total 4 MiB or less.",
+    "attachmentsTotal": "Images and files in one message must total 4 MiB or less."
   },
   "startup": {
     "incompleteTitle": "Nexo installation is incomplete",

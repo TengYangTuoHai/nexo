@@ -366,7 +366,19 @@ and the host's parts say `mediaType`, so the transport rewrites the part rather
 than dropping it: the host reads the raster and its declared type itself, and
 refuses what it cannot take at the prompt, which is a better answer than a turn
 that quietly ran without what was attached to it. A line that starts with `/` is
-only read as a command when it carries no images — a command has no use for them.
+only read as a command when it carries no images or files — a command has no use
+for them.
+
+A prompt's files ride beside its images. The daemon writes each one under its
+state directory, names the absolute path in the prompt text, and keeps a `file`
+block on the user row for the UI card. The agent reads the file with its own
+tools, so every agent gets the same workspace-style attachment without a
+per-agent upload API.
+
+A queued prompt keeps three things: the words its card shows, the prompt text
+the agent was sent, and the file references it carried. A queue rewrite or a
+promotion to steering re-sends the prompt text and keeps the references, so the
+file cards survive the clear-and-re-send instead of degrading to text.
 
 ## Continuing a stored conversation
 

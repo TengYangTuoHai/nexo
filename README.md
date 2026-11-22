@@ -352,9 +352,9 @@ and its Retry button reconnects only that environment.
 
 The phone app is the same window model with a mobile presenter: `App.tsx` picks
 `MobileShell` (`src/mobile/Shell.tsx`) when `platform.desktop` is false, and both
-shells read `src/appModel.ts`. The desktop's transcript (`src/transcript.tsx`) and
-composer (`src/composerView.tsx`) are shared, so a tool call, a diff or a queued
-prompt reads the same on both.
+shells read `src/appModel.ts`. The composer (`src/composerView.tsx`) and the queue
+above it (`src/queuedRuns.tsx`) are shared, so a queued prompt reads the same on
+both.
 
 A phone runs **no daemon**. It has no `ssh` binary to start either, so
 `crates/nexo-core/src/remote_ssh.rs` is both halves of the desktop transport: an
@@ -1265,7 +1265,10 @@ indicates its lifecycle and GitHub merge state.
 
 ## Message flow
 
-The transcript is T3 Code's timeline (`MessagesTimeline.tsx`, `TimelineUserMessageRow.tsx`)
+The previous transcript implementation was removed for a rewrite. The notes below
+describe that design until the replacement lands.
+
+That transcript was T3 Code's timeline (`MessagesTimeline.tsx`, `TimelineUserMessageRow.tsx`)
 row by row, for the rows nexo has. `src/timeline.ts` owns the rules — which rows a
 thread's messages make, how they group, what folds, how a turn stamps itself — so
 `App.tsx` only draws them (`UserTurn`, `AssistantTurn`, the working row):
@@ -1391,8 +1394,8 @@ thread's messages make, how they group, what folds, how a turn stamps itself —
   aside and moved back by the same amount, so the bright text stays exactly over the muted
   one. A row that leaves the screen stops its sweep.
 
-What the rows still cannot show is waiting on data, not layout: attachments and media,
-agent and automation attribution, and the per-message status badge
+What the rows still cannot show is waiting on data, not layout: media beyond images and
+files, agent and automation attribution, and the per-message status badge
 (`projectedItem.item.status`). T3 Code's remaining row kinds are all the same story —
 `turn-fold` and `attempt-fold` group work it deferred to another run, `context-compaction`
 and `worktree-setup` mark things nexo's Pi RPC does not report, and `event`,
@@ -1445,26 +1448,12 @@ Verification:
 
 ```sh
 scripts/test.sh markdown.test.ts
-scripts/test.sh markdown-streaming.test.tsx --target macos --display 2 --trace
-scripts/test.sh markdown-ui.test.tsx --target macos --display 2
 scripts/test.sh spike/markdown-probe.test.tsx --target macos --display 2
 ```
 
-The streaming regression uses the production `List` and `TimelineCell` without a
-thread or model. It opens a disclosure, appends twenty tokens, and settles the
-reply, checking that the disclosure stays open alongside the completed code block
-and table. It also checks code copying, unfinished syntax when streaming ends,
-that replacing the message resets that state, and the empty-reply fallback.
-Native screenshots are
-`shots/markdown-streaming-{dark,light}.png`; `--trace` records native node changes
-so completed blocks can be checked for unnecessary recreation.
-
-The UI test sends prompts through the wrapper's scripted Pi; it checks the
-bubble's heading, inline code, strong text and list markers by their spans, the
-reply's body at 14pt with its syntax gone, and the fold at its eighth line,
-writing `shots/md-*.png`. The probe renders every shape once without a daemon,
-for restyling. The wrapper isolates any test threads from the person's sessions
-and removes its temporary daemon and state when the run ends.
+The streaming regression, transcript Markdown screenshots and fold checks were
+removed with the message list; they return with the rewrite. The probe renders
+every Markdown shape once without a daemon, for restyling.
 
 ## Message content
 
@@ -1493,5 +1482,5 @@ Its remaining rows are listed under
 *Thread details: rows waiting on data*. In the transcript, our own turn, the assistant's,
 the working row, the tool calls' work rows (opened to what a call printed), the thinking
 rows and the shimmer over a live row are aligned. What is left is blocked on data, not on
-layout: attachments and media, attribution, the per-message status badge, and T3 Code's
+layout: media beyond images and files, attribution, the per-message status badge, and T3 Code's
 rows for work it deferred to another run.

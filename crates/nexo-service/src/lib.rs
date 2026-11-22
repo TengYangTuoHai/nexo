@@ -34,7 +34,7 @@ use nexo_proto::entities::{AgentKind, PiProgram, ThreadShell, WorkMode};
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::events::EventBody;
 use nexo_store::{Store, StoreError, StoreOptions};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -95,6 +95,7 @@ const STREAM_BATCH_BYTES: usize = 64 * 1024;
 /// The daemon's use cases.
 pub struct Service {
     store: Arc<Store>,
+    state_dir: PathBuf,
     projector: Mutex<Projector>,
     /// The threads with an agent process, and the lock that orders their starts.
     /// The manager owns that lock itself, so a start it performs never holds it.
@@ -113,6 +114,7 @@ pub struct Service {
 impl Service {
     /// Opens a service over a store and a runtime manager.
     pub fn new(store: Arc<Store>, runtimes: RuntimeManager) -> Service {
+        let state_dir = store.path().parent().unwrap_or(Path::new(".")).to_path_buf();
         let clock: Clock = Arc::new(|| {
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -141,6 +143,7 @@ impl Service {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let terminals = terminal::Terminals::new(store.path().parent().expect("store directory"));
         Service {
+            state_dir,
             store,
             projector: Mutex::new(Projector::new()),
             runtimes,

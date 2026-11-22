@@ -315,13 +315,18 @@ const INTENTS: Record<ProtocolPromptIntent, ChatMessage["intent"]> = {
   promotedQueuedToSteer: "promoted_queued_to_steer",
 };
 
-/** What one row's body says: its prose, and the images a prompt carried as sources
- * an `Image` draws. One pass, because every projection update of a row goes through
- * it and both answers come from the same blocks. */
-function bodyOf(message: Message): { text: string; images: string[] } {
-  if (typeof message.content === "string") return { text: message.content, images: [] };
+/** What one row's body says: its prose, the images a prompt carried, and the
+ * files the daemon wrote beside the thread. One pass, because every projection
+ * update of a row goes through it and the answers come from the same blocks. */
+function bodyOf(message: Message): {
+  text: string;
+  images: string[];
+  files: NonNullable<ChatMessage["files"]>;
+} {
+  if (typeof message.content === "string") return { text: message.content, images: [], files: [] };
   let text = "";
   const images: string[] = [];
+  const files: NonNullable<ChatMessage["files"]> = [];
   for (const block of message.content) {
     // Thinking and tool calls are their own parts of a row; only prose joins.
     if (block.type === "text") text += block.text;
@@ -329,9 +334,16 @@ function bodyOf(message: Message): { text: string; images: string[] } {
     // that string behind its type.
     else if (block.type === "image" && block.data !== "") {
       images.push(imageSource({ data: block.data, mimeType: block.mime_type }));
+    } else if (block.type === "file") {
+      files.push({
+        name: block.name,
+        mimeType: block.mime_type,
+        size: block.size,
+        path: block.path,
+      });
     }
   }
-  return { text, images };
+  return { text, images, files };
 }
 
 /** The thought being written into this row right now, `null` when the last thing
@@ -427,6 +439,7 @@ export function messageFromProtocol(message: Message, carried: ToolCallRow[] = [
     text: body.text,
     ...(parts === undefined ? {} : { parts }),
     ...(body.images.length === 0 ? {} : { images: body.images }),
+    ...(body.files.length === 0 ? {} : { files: body.files }),
     at: message.atMs,
     intent: intentFromProtocol(message.intent),
     calls: carried,

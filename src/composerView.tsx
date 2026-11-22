@@ -150,32 +150,8 @@ import {
   releaseImages,
 } from "./promptImages";
 import type { ComposerImage } from "./promptImages";
-import {
-  COLLAPSED_FADE_HEIGHT,
-  dayStartMs,
-  firstLine,
-  foldedPrompt,
-  formatPromptTime,
-  formatPromptTimestampTooltip,
-  formatRunDuration,
-  formatWorkingDuration,
-  latestCompletedParagraphFirstLine,
-  LIVE_ROW_ID,
-  processGroupTitle,
-  reasoningText,
-  showsSteerMarker,
-  timelineRows,
-} from "./timeline";
-import type {
-  CallRow,
-  ProcessActivity,
-  ProcessRow,
-  ThoughtRow,
-  TimelineRow,
-  ToolVariant,
-  TranscriptRow as TranscriptItem,
-  TurnFoldRow,
-} from "./timeline";
+import type { ComposerFile } from "./promptFiles";
+import { FileCard } from "./fileCard";
 import {
   editQueued,
   followUpRows,
@@ -258,6 +234,7 @@ import {
   MAX_EDITOR_HEIGHT,
   MIN_EDITOR_HEIGHT,
   admitDraftImages,
+  admitDraftFiles,
   allShells,
   alternateModifier,
   answerDialog,
@@ -278,6 +255,8 @@ import {
   draftEnvMode,
   draftImageError,
   draftImages,
+  draftFileError,
+  draftFiles,
   draftTerminalContexts,
   draftTerminalContextText,
   draftSessionId,
@@ -299,11 +278,12 @@ import {
   openModelPicker,
   openPermissionSelector,
   pendingDialog,
-  pickDraftImages,
+  pickDraftAttachments,
   projectActionBusy,
   projectDirectory,
   removeActiveWorktree,
   removeDraftImage,
+  removeDraftFile,
   removeDraftTerminalContext,
   runInFlight,
   setup,
@@ -383,6 +363,16 @@ export function DraftImage(props: { image: () => ComposerImage }) {
   );
 }
 
+export function DraftFile(props: { file: () => ComposerFile }) {
+  return (
+    <FileCard
+      file={{ name: props.file().name, size: props.file().size, mimeType: props.file().type }}
+      testID={`draft-file-${props.file().id}`}
+      onRemove={() => removeDraftFile(props.file().id)}
+    />
+  );
+}
+
 
 export function Composer() {
   let input: ViewRef | null = null;
@@ -398,7 +388,7 @@ export function Composer() {
   const hasDraft = () => draft().trim() !== "" || draftTerminalContexts().length > 0;
   /* What the draft says about itself: a paste it refused, or a prompt over Pi's
    * limit. One line, because either one is the reason a send would be lost. */
-  const notice = () => draftImageError() ?? tooLong();
+  const notice = () => draftImageError() ?? draftFileError() ?? tooLong();
   /* T3 Code: Stop while the composer holds text stays a send button, so a steer
    * is one click away; only an empty composer shows the red stop. */
   const showStop = () => running() && !hasDraft() && !submissionLocked();
@@ -641,6 +631,16 @@ export function Composer() {
               </Each>
             </View>
           </If>
+          <If when={draftFiles().length > 0}>
+            <View
+              testID="composer-files"
+              style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingBottom: 10 }}
+            >
+              <Each of={draftFiles()} key={(file) => file.id}>
+                {(file) => <DraftFile file={file} />}
+              </Each>
+            </View>
+          </If>
           <Input
             testID="composer-input"
             ref={(node) => { input = node; }}
@@ -651,7 +651,10 @@ export function Composer() {
               historyIndex.set(null);
               writingInComposer();
             }}
-            onPaste={(event) => admitDraftImages(event.files)}
+            onPaste={(event) => {
+              admitDraftImages(event.files);
+              admitDraftFiles(event.files);
+            }}
             onSubmit={() => dispatchPrompt(false)}
             /* The text field is a native view that takes its own presses, so a tap
              * on it is the input's focus, never a press a popover over it hears. */
@@ -682,8 +685,8 @@ export function Composer() {
         <View class="flex-row items-center w-full" style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: 8, paddingBottom: 8 }}>
           <View
             testID="composer-attach"
-            onPress={pickDraftImages}
-            accessibilityLabel={t("composer.attachImages")}
+            onPress={pickDraftAttachments}
+            accessibilityLabel={t("composer.attachFiles")}
             class="items-center justify-center"
             hoverStyle={{ backgroundColor: palette.accent }}
             activeStyle={{ backgroundColor: palette.accent }}

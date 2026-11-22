@@ -938,6 +938,70 @@ fn resume_is_confirmed_before_initial_choices_and_the_complete_first_prompt_is_s
 }
 
 #[test]
+fn a_prompt_carries_its_files_to_the_agent_and_the_row() {
+    let harness = Harness::new("submit-files");
+    let mut submission = harness.new_request("submit-files", "Read the attachment");
+    submission.payload["files"] = json!([{
+        "name": "notes.txt", "mimeType": "text/plain", "data": "aGVsbG8=",
+    }]);
+    let mut accepted = None;
+    let response = harness.execute(&submission, |progress| {
+        if let ServiceProgress::Accepted(value) = progress {
+            accepted = Some(value.clone());
+        }
+    });
+    let accepted = accepted.unwrap();
+    ids_match(&response, &accepted);
+
+    let prompts = prompts_in(&harness.workspace);
+    assert_eq!(prompts.len(), 1);
+    let message = prompts[0]["message"].as_str().expect("a prompt message");
+    assert!(message.starts_with("Read the attachment\n\nAttached files:\n- "), "{message}");
+
+    let users: Vec<_> = harness
+        .messages(&accepted.thread_id)
+        .into_iter()
+        .filter(|message| message.role == MessageRole::User)
+        .collect();
+    assert_eq!(users.len(), 1);
+    let blocks = users[0].content.blocks().expect("a block body");
+    let file = blocks
+        .iter()
+        .find_map(|block| match block {
+            ContentBlock::File { name, mime_type, size, path } => Some((name, mime_type, size, path)),
+            _ => None,
+        })
+        .expect("a file block");
+    assert_eq!(file.0, "notes.txt");
+    assert_eq!(file.1, "text/plain");
+    assert_eq!(*file.2, 5);
+    assert_eq!(std::fs::read_to_string(file.3).unwrap(), "hello");
+}
+
+#[test]
+fn a_promoted_file_uses_the_path_the_daemon_already_stored() {
+    let harness = Harness::new("submit-stored-file");
+    let directory = harness.scratch.path().join("attachments").join("stored");
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("notes.txt");
+    std::fs::write(&path, "hello").unwrap();
+    let mut submission = harness.new_request("submit-stored-file", "Read the attachment");
+    submission.payload["storedFiles"] = json!([{
+        "name": "notes.txt",
+        "mimeType": "text/plain",
+        "size": 5,
+        "path": path.to_string_lossy(),
+    }]);
+    let response = harness.execute(&submission, |_| {});
+    assert!(response.ok, "{response:?}");
+
+    let prompts = prompts_in(&harness.workspace);
+    assert!(prompts[0]["message"]
+        .as_str()
+        .is_some_and(|message| message.contains(path.to_string_lossy().as_ref())));
+}
+
+#[test]
 fn submitting_to_an_existing_thread_preserves_its_identity_and_creates_one_new_run() {
     let harness = Harness::new("submit-existing-thread");
     let registered = harness.service.execute(&request(

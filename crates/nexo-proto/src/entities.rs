@@ -883,6 +883,16 @@ pub enum ContentBlock {
         data: String,
         mime_type: String,
     },
+    /// A file a prompt carried. The daemon has already written its bytes beside
+    /// the thread, so the row keeps the metadata and the path an agent can read
+    /// instead of repeating the bytes in every snapshot and transcript page.
+    File {
+        name: String,
+        mime_type: String,
+        #[ts(type = "number")]
+        size: u64,
+        path: String,
+    },
     Thinking {
         thinking: String,
     },
@@ -924,6 +934,29 @@ pub struct PromptImage {
     pub data: String,
     /// What they are: `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
     pub mime_type: String,
+}
+
+/// One file a prompt carries, as a request names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptFile {
+    /// The file's name, without its folders.
+    pub name: String,
+    /// Its media type, `application/octet-stream` when nothing better is known.
+    pub mime_type: String,
+    /// Its bytes, base64-encoded.
+    pub data: String,
+}
+
+/// One file after the daemon has written it beside the thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredFile {
+    pub name: String,
+    pub mime_type: String,
+    #[ts(type = "number")]
+    pub size: u64,
+    pub path: String,
 }
 
 /// One tool call, as an entity in its own right: its result arrives later than
@@ -974,7 +1007,15 @@ pub struct Queue {
 #[serde(rename_all = "camelCase")]
 pub struct QueuedPrompt {
     pub id: QueueItemId,
+    /// What the queue card shows: the user's words without a file-path note.
     pub text: String,
+    /// What the agent was sent, including any file-path note. Empty on an old
+    /// event; clients fall back to `text`.
+    #[serde(default)]
+    pub prompt_text: String,
+    /// Files the prompt carried, already written beside the thread.
+    #[serde(default)]
+    pub files: Vec<StoredFile>,
 }
 
 /// The daemon's own identity, so a client can tell whether the store behind a

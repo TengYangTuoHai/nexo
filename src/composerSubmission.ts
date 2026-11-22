@@ -1,18 +1,20 @@
 /** A transport submission owns a snapshot of one composer's input. It never owns
  * transcript or run state; those arrive from the daemon's projection. */
-export type SubmissionComposer<Image> = {
+export type SubmissionComposer<Image, File> = {
   view: number;
   revision: number;
   text: string;
   images: readonly Image[];
+  /** Files are optional so callers that predate them keep the same shape. */
+  files?: readonly File[];
 };
 
-export class SubmissionDraft<Image extends { id: string }> {
+export class SubmissionDraft<Image extends { id: string }, File extends { id: string }> {
   private view: number;
   private admitted = false;
   private cleared = false;
 
-  constructor(readonly snapshot: SubmissionComposer<Image>, private readonly initialSession = false) {
+  constructor(readonly snapshot: SubmissionComposer<Image, File>, private readonly initialSession = false) {
     this.view = snapshot.view;
   }
 
@@ -21,15 +23,29 @@ export class SubmissionDraft<Image extends { id: string }> {
   /** An accepted draft becomes its newly created thread in the same navigation. */
   moveTo(view: number): void { this.view = view; }
 
-  accept(current: SubmissionComposer<Image>): { clearText: boolean; removeImages: readonly Image[] } | null {
+  accept(current: SubmissionComposer<Image, File>): {
+    clearText: boolean;
+    removeImages: readonly Image[];
+    removeFiles: readonly File[];
+  } | null {
     if (this.admitted) return null;
     this.admitted = true;
     if (!this.owns(current.view)) return null;
     const clearText = current.revision === this.snapshot.revision && current.text === this.snapshot.text;
-    this.cleared = clearText && current.images.length === this.snapshot.images.length
-      && current.images.every((image, index) => image.id === this.snapshot.images[index].id);
+    const snapshotFiles = this.snapshot.files ?? [];
+    const currentFiles = current.files ?? [];
+    this.cleared = clearText
+      && current.images.length === this.snapshot.images.length
+      && current.images.every((image, index) => image.id === this.snapshot.images[index].id)
+      && currentFiles.length === snapshotFiles.length
+      && currentFiles.every((file, index) => file.id === snapshotFiles[index].id);
     const submitted = new Set(this.snapshot.images.map((image) => image.id));
-    return { clearText, removeImages: current.images.filter((image) => submitted.has(image.id)) };
+    const submittedFiles = new Set(snapshotFiles.map((file) => file.id));
+    return {
+      clearText,
+      removeImages: current.images.filter((image) => submitted.has(image.id)),
+      removeFiles: currentFiles.filter((file) => submittedFiles.has(file.id)),
+    };
   }
 
   /** Admission may have persisted a failed message/run before initial options
@@ -40,8 +56,8 @@ export class SubmissionDraft<Image extends { id: string }> {
 
   /** Only a known, undispatched failure may call this. New input and navigation
    * always win, including a new input the person subsequently erased. */
-  canRestore(current: SubmissionComposer<Image>): boolean {
+  canRestore(current: SubmissionComposer<Image, File>): boolean {
     return this.cleared && this.owns(current.view) && current.revision === this.snapshot.revision
-      && current.text === "" && current.images.length === 0;
+      && current.text === "" && current.images.length === 0 && (current.files?.length ?? 0) === 0;
   }
 }

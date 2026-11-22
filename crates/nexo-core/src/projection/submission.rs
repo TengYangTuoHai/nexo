@@ -12,6 +12,19 @@ impl Projector {
         images: &[PromptImage],
         at_ms: i64,
     ) -> Vec<EventBody> {
+        self.prepare_prompt_attached(thread_id, text, text, images, &[], at_ms)
+    }
+
+    /// Opens the run and records a prompt carrying files.
+    pub fn prepare_prompt_attached(
+        &mut self,
+        thread_id: &str,
+        text: &str,
+        agent_text: &str,
+        images: &[PromptImage],
+        files: &[StoredFile],
+        at_ms: i64,
+    ) -> Vec<EventBody> {
         let Some(state) = self.threads.get_mut(thread_id) else {
             return Vec::new();
         };
@@ -33,10 +46,12 @@ impl Projector {
         state.runtime.last_error = None;
         let mut events: Vec<_> = run_upsert(state).into_iter().collect();
         events.push(runtime_upsert(state));
-        events.extend(self.record_prompt(
+        events.extend(self.record_prompt_attached(
             thread_id,
             text,
+            agent_text,
             images,
+            files,
             Some(PromptIntent::TurnStart),
             at_ms,
         ));

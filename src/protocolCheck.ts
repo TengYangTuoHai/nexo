@@ -43,6 +43,7 @@ import type {
   Retry,
   Run,
   RunStatus,
+  StoredFile,
   Runtime,
   ThreadStatus,
   RuntimeState,
@@ -536,6 +537,14 @@ export function checkContentBlock(value: unknown, path = "value"): ContentBlock 
         data: requiredString(object, "data", path),
         mime_type: requiredString(object, "mime_type", path),
       };
+    case "file":
+      return {
+        type: "file",
+        name: requiredString(object, "name", path),
+        mime_type: requiredString(object, "mime_type", path),
+        size: number(object, "size", path),
+        path: requiredString(object, "path", path),
+      };
     case "thinking":
       return { type: "thinking", thinking: requiredString(object, "thinking", path) };
     case "toolCall":
@@ -606,7 +615,22 @@ export function checkCall(value: unknown, path = "value"): Call {
 
 function checkQueuedPrompt(value: unknown, path: string): QueuedPrompt {
   const object = record(value, path);
-  return { id: requiredString(object, "id", path), text: requiredString(object, "text", path) };
+  return {
+    id: requiredString(object, "id", path),
+    text: requiredString(object, "text", path),
+    promptText: optionalString(object, "promptText", path) ?? "",
+    files: optionalList(object, "files", path, checkStoredFile),
+  };
+}
+
+function checkStoredFile(value: unknown, path: string): StoredFile {
+  const object = record(value, path);
+  return {
+    name: requiredString(object, "name", path),
+    mimeType: requiredString(object, "mimeType", path),
+    size: number(object, "size", path),
+    path: requiredString(object, "path", path),
+  };
 }
 
 /** A queue, including the empty one: an absent queue and an empty queue are

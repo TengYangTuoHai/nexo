@@ -50,6 +50,8 @@ import type {
   PiProgram,
   Project,
   PromptImage,
+  PromptFile,
+  StoredFile,
   Response,
   Retry,
   Scope,
@@ -57,6 +59,7 @@ import type {
   ThreadPage,
   TranscriptPage,
 } from "./protocol";
+import type { QueueRewriteItem } from "./composerQueue";
 
 /** The part of a connection a command needs. `DaemonClient` satisfies it; a test
  * can answer frames without a socket. */
@@ -198,6 +201,9 @@ export type SubmitInput = {
   agentPreset?: string;
   text: string;
   images?: readonly PromptImage[];
+  files?: readonly PromptFile[];
+  /** Files the daemon already wrote for a queue item being promoted. */
+  storedFiles?: readonly StoredFile[];
   initialSession?: { model?: Model | null; thinkingLevel?: string | null };
   /** The mode a new thread starts on. An existing thread changes it with
    * `threads.setWorkMode`, so this field is refused there. */
@@ -320,10 +326,18 @@ export class DaemonCommands {
   /** The daemon admits the turn before preparing its checkout, runtime and initial
    * session options. Progress never resolves this promise; receipts stay authoritative. */
   submit(input: SubmitInput, onAccepted?: (accepted: SubmissionAccepted) => void): Promise<SubmitAnswer> {
-    const { images, initialSession, ...fields } = input;
+    const { images, files, storedFiles, initialSession, ...fields } = input;
     const payload: JsonValue = { ...fields };
     if (images && images.length > 0) {
       payload.images = images.map((image) => ({ data: image.data, mimeType: image.mimeType }));
+    }
+    if (files && files.length > 0) {
+      payload.files = files.map((file) => ({ name: file.name, mimeType: file.mimeType, data: file.data }));
+    }
+    if (storedFiles && storedFiles.length > 0) {
+      payload.storedFiles = storedFiles.map((file) => ({
+        name: file.name, mimeType: file.mimeType, size: file.size, path: file.path,
+      }));
     }
     if (initialSession) {
       payload.initialSession = {
@@ -338,18 +352,18 @@ export class DaemonCommands {
 
   /** Sends a prompt as a new turn. The daemon records the user's own copy before
    * it asks Pi, so the transcript does not wait on a subprocess. */
-  send(threadId: string, text: string, images: readonly PromptImage[] = []): Promise<SendAnswer> {
-    return this.agentCall("pi.send", promptPayload(threadId, text, images), readSend);
+  send(threadId: string, text: string, images: readonly PromptImage[] = [], files: readonly PromptFile[] = []): Promise<SendAnswer> {
+    return this.agentCall("pi.send", promptPayload(threadId, text, images, files), readSend);
   }
 
   /** Delivers a prompt into the running turn. */
-  steer(threadId: string, text: string, images: readonly PromptImage[] = []): Promise<SendAnswer> {
-    return this.agentCall("pi.steer", promptPayload(threadId, text, images), readSend);
+  steer(threadId: string, text: string, images: readonly PromptImage[] = [], files: readonly PromptFile[] = []): Promise<SendAnswer> {
+    return this.agentCall("pi.steer", promptPayload(threadId, text, images, files), readSend);
   }
 
   /** Queues a prompt for after the whole run. */
-  followUp(threadId: string, text: string, images: readonly PromptImage[] = []): Promise<SendAnswer> {
-    return this.agentCall("pi.followUp", promptPayload(threadId, text, images), readSend);
+  followUp(threadId: string, text: string, images: readonly PromptImage[] = [], files: readonly PromptFile[] = []): Promise<SendAnswer> {
+    return this.agentCall("pi.followUp", promptPayload(threadId, text, images, files), readSend);
   }
 
   /** Promotes one queued prompt to steering by its daemon-side id.
@@ -574,16 +588,16 @@ export class DaemonCommands {
    * the queue that won. */
   replaceQueue(
     threadId: string,
-    steering: readonly string[],
-    followUp: readonly string[],
+    steering: readonly (string | QueueRewriteItem)[],
+    followUp: readonly (string | QueueRewriteItem)[],
     expectedQueueRevision?: number,
   ): Promise<ReplaceQueueAnswer> {
     return this.call(
       "threads.replaceQueue",
       {
         threadId,
-        steering: [...steering],
-        followUp: [...followUp],
+        steering: queuePayload(steering),
+        followUp: queuePayload(followUp),
         ...(expectedQueueRevision === undefined ? {} : { expectedQueueRevision }),
       },
       readReplaceQueue,
@@ -873,9 +887,42 @@ const WORKSPACE_CHANGES_ANSWER_MS = 12_000;
  * The images are left out when there are none: a prompt with nothing attached is
  * the common case, and a field the daemon reads as "no images" either way has no
  * reason to ride on every frame. */
-function promptPayload(threadId: string, text: string, images: readonly PromptImage[]): JsonValue {
-  if (images.length === 0) return { threadId, text };
-  return { threadId, text, images: images.map((image) => ({ data: image.data, mimeType: image.mimeType })) };
+function promptPayload(
+  threadId: string,
+  text: string,
+  images: readonly PromptImage[],
+  files: readonly PromptFile[] = [],
+): JsonValue {
+  if (images.length === 0 && files.length === 0) return { threadId, text };
+  return {
+    threadId,
+    text,
+    ...(images.length === 0 ? {} : { images: images.map((image) => ({ data: image.data, mimeType: image.mimeType })) }),
+    ...(files.length === 0 ? {} : { files: files.map((file) => ({ name: file.name, mimeType: file.mimeType, data: file.data })) }),
+  };
+}
+
+function queuePayload(
+  items: readonly (string | QueueRewriteItem)[],
+): string[] | Array<{
+  text: string;
+  promptText: string;
+  files: Array<{ name: string; mimeType: string; size: number; path: string }>;
+}> {
+  return items.every((item) => typeof item === "string")
+    ? [...items] as string[]
+    : items.map((item) => typeof item === "string"
+      ? { text: item, promptText: "", files: [] }
+      : {
+        text: item.text,
+        promptText: item.promptText,
+        files: item.files.map((file) => ({
+          name: file.name,
+          mimeType: file.mimeType,
+          size: file.size,
+          path: file.path,
+        })),
+      });
 }
 
 /* ------------------------------------------------------------------ readers ---- */

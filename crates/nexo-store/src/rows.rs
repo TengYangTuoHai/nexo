@@ -8,7 +8,7 @@
 use crate::error::StoreError;
 use nexo_proto::entities::{
     AgentKind, Call, Job, JobStatus, LatestMessage, Message, Model, Project, Queue, QueuedPrompt,
-    Run, RunStatus, Runtime, ThreadShell, Usage, WorktreeSetup,
+    Run, RunStatus, Runtime, StoredFile, ThreadShell, Usage, WorktreeSetup,
 };
 use nexo_proto::seq::Seq;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -595,14 +595,16 @@ pub fn write_queue(connection: &Connection, queue: &Queue) -> Result<(), StoreEr
     for (kind, items) in [("steering", &queue.steering), ("followUp", &queue.follow_up)] {
         for (position, item) in items.iter().enumerate() {
             connection.execute(
-                "INSERT INTO queue_items(thread_id, kind, position, id, text, through_seq) \
-                 VALUES(?1,?2,?3,?4,?5,?6)",
+                "INSERT INTO queue_items(thread_id, kind, position, id, text, prompt_text, files_json, through_seq) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
                 params![
                     queue.thread_id,
                     kind,
                     position as i64,
                     item.id,
                     item.text,
+                    if item.prompt_text.is_empty() { None } else { Some(&item.prompt_text) },
+                    serde_json::to_string(&item.files).expect("queue files are JSON"),
                     seq_to_i64(queue.through_seq),
                 ],
             )?;
@@ -627,14 +629,22 @@ pub fn read_queue(connection: &Connection, thread_id: &str) -> Result<Option<Que
     let mut steering = Vec::new();
     let mut follow_up = Vec::new();
     let mut statement = connection.prepare(
-        "SELECT kind, id, text FROM queue_items WHERE thread_id = ?1 ORDER BY kind, position",
+        "SELECT kind, id, text, prompt_text, files_json FROM queue_items WHERE thread_id = ?1 ORDER BY kind, position",
     )?;
     let mut rows = statement.query([thread_id])?;
     while let Some(row) = rows.next()? {
         let kind: String = row.get(0)?;
+        let text: String = row.get(2)?;
+        let prompt_text: Option<String> = row.get(3)?;
+        let files: Option<String> = row.get(4)?;
         let item = QueuedPrompt {
             id: row.get(1)?,
-            text: row.get(2)?,
+            text,
+            prompt_text: prompt_text.unwrap_or_default(),
+            files: files
+                .as_deref()
+                .and_then(|json| serde_json::from_str::<Vec<StoredFile>>(json).ok())
+                .unwrap_or_default(),
         };
         match kind.as_str() {
             "steering" => steering.push(item),

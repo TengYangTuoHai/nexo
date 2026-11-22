@@ -254,6 +254,14 @@
     "showFull": "メッセージ全体を表示",
     "showLess": "折りたたむ",
     "steered": "実行中のターンに挿入しました",
+    "image": {
+      "open": "画像を開く",
+      "copy": "画像をコピー",
+      "loading": "画像を読み込み中…",
+      "failed": "画像を読み込めませんでした",
+      "retry": "再試行",
+      "preview": "画像プレビュー"
+    },
     "workingFor": "%{duration} 実行中",
     "working": "実行中…",
     "think": "思考",
@@ -320,7 +328,10 @@
     "preparing": "準備中…",
     "starting": "エージェントを起動中…",
     "attachImages": "画像を添付",
+    "attachFiles": "ファイルを添付",
+    "removeFile": "ファイルを削除",
     "tooManyImages": "画像は最大 %{count} 枚まで添付できます。",
+    "tooManyFiles": "ファイルは最大 %{count} 個まで添付できます。",
     "tooLong": {
       "one": "プロンプトが %{limit} 文字の上限を %{excess} 文字超えています。送信する前に短縮するか分割してください。",
       "many": "プロンプトが %{limit} 文字の上限を %{excess} 文字超えています。送信する前に短縮するか分割してください。"
@@ -567,6 +578,7 @@
   "errors": {
     "snapshotRequested": "デーモンがスナップショットの再送を求めました（%{reason}）。",
     "pastedImages": "貼り付けた画像を読み取れませんでした: %{error}",
+    "pastedAttachments": "貼り付けた添付ファイルを読み取れませんでした: %{error}",
     "methodFailed": "%{method} を完了できませんでした: %{detail}",
     "couldNotAdd": "%{target}を追加できませんでした。",
     "couldNotRemove": "%{target}を削除できませんでした。",
@@ -577,7 +589,11 @@
     "startDaemon": "デーモンを起動できませんでした。",
     "imageType": "PNG、JPEG、GIF、WebP のいずれかの画像を使ってください。",
     "imageEmpty": "貼り付けた画像が空です。",
-    "imagesTotal": "1 つのメッセージの画像は合計 4 MiB 以下にしてください。"
+    "imagesTotal": "1 つのメッセージの画像は合計 4 MiB 以下にしてください。",
+    "fileEmpty": "空のファイルは添付できません。",
+    "fileTooLarge": "4 MiB を超えるファイルは添付されませんでした。",
+    "filesTotal": "1 つのメッセージのファイルは合計 4 MiB 以下にしてください。",
+    "attachmentsTotal": "1 つのメッセージの画像とファイルは合計 4 MiB 以下にしてください。"
   },
   "startup": {
     "incompleteTitle": "Nexo のインストールが不完全です",

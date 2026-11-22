@@ -7,7 +7,7 @@
 
 use nexo_core::env::{Environment, EnvironmentConfig};
 use nexo_core::runtime::RuntimeManager;
-use nexo_core::testkit::{Scratch, answers_in, asked_in, fake_pi};
+use nexo_core::testkit::{Scratch, answers_in, asked_in, fake_pi, prompts_in};
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::error::Retry;
 use nexo_proto::methods::Method;
@@ -1150,6 +1150,77 @@ fn a_queue_rewrite_re_sends_everything_in_order() {
     let queue = harness.queue_of(&thread_id);
     assert_eq!(queue["steering"][0]["text"], json!("second queued"));
     assert_eq!(queue["followUp"][0]["text"], json!("first queued"));
+}
+
+#[test]
+fn a_queue_rewrite_keeps_a_prompts_file_cards_and_paths() {
+    let mut harness = Harness::new("queue-files");
+    let thread_id = harness.open_thread("Queue files");
+    harness.request(
+        "cmd-f1",
+        Method::PiFollowUp,
+        json!({
+            "threadId": thread_id,
+            "text": "read it",
+            "files": [{ "name": "notes.txt", "mimeType": "text/plain", "data": "aGVsbG8=" }],
+        }),
+    );
+    assert!(
+        harness.wait_for(|| {
+            harness.queue_of(&thread_id)["followUp"][0]["files"]
+                .as_array()
+                .is_some_and(|files| files.len() == 1)
+        }),
+        "the queued row never kept its file: {:?}",
+        harness.queue_of(&thread_id)
+    );
+
+    let first = harness.queue_of(&thread_id)["followUp"][0].clone();
+    let path = first["files"][0]["path"].as_str().expect("a path").to_owned();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello");
+    assert_eq!(first["text"], json!("read it"));
+    assert!(first["promptText"].as_str().unwrap().contains(&path));
+    // A text-only replacement names the same row, so the daemon keeps its files.
+    let replaced = harness.request(
+        "cmd-replace",
+        Method::ThreadsReplaceQueue,
+        json!({ "threadId": thread_id, "steering": [], "followUp": [{ "text": "read it" }] }),
+    );
+    assert!(replaced.ok, "{replaced:?}");
+    assert!(
+        harness.wait_for(|| {
+            harness.queue_of(&thread_id)["followUp"][0]["files"]
+                .as_array()
+                .is_some_and(|files| files.len() == 1)
+        }),
+        "the rewritten queue lost its file"
+    );
+    let item_id = harness.queue_of(&thread_id)["followUp"][0]["id"]
+        .as_str()
+        .expect("an item id")
+        .to_owned();
+
+    let promoted = harness.request(
+        "cmd-promote",
+        Method::PiQueueSteer,
+        json!({ "threadId": thread_id, "itemId": item_id }),
+    );
+    assert!(promoted.ok, "{promoted:?}");
+    assert!(
+        harness.wait_for(|| {
+            harness.queue_of(&thread_id)["steering"][0]["files"]
+                .as_array()
+                .is_some_and(|files| files.len() == 1)
+        }),
+        "the promoted row lost its file"
+    );
+    let resent = prompts_in(&harness.workspace);
+    assert!(
+        resent.iter().any(|prompt| prompt["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(&path))),
+        "the promoted prompt did not name its file: {resent:?}"
+    );
 }
 
 #[test]

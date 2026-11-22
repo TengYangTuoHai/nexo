@@ -257,8 +257,8 @@ function setupRow(overrides: Partial<WorktreeSetup> = {}): WorktreeSetup {
 function queueRow(overrides: Partial<Queue> = {}): Queue {
   return {
     threadId: "t-1",
-    steering: [{ id: "q-1", text: "Also count them." }],
-    followUp: [{ id: "q-2", text: "Then write a summary." }],
+    steering: [{ id: "q-1", text: "Also count them.", promptText: "", files: [] }],
+    followUp: [{ id: "q-2", text: "Then write a summary.", promptText: "", files: [] }],
     throughSeq: 9,
     ...overrides,
   };
@@ -903,7 +903,7 @@ describe("the projection carries a thread's queue", () => {
           kind: "queueReplace",
           queue: queueRow({
             steering: [],
-            followUp: [{ id: "q-3", text: "Then summarize." }],
+            followUp: [{ id: "q-3", text: "Then summarize.", promptText: "", files: [] }],
             throughSeq: 12,
           }),
         },

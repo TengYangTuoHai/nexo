@@ -50,6 +50,13 @@ pub const MAX_PAGE_BYTES: usize = 6 * 1024 * 1024;
 pub const MAX_PROMPT_IMAGES: usize = 8;
 pub const MAX_PROMPT_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 
+/// How many files one prompt may carry, and the decoded bytes images and files
+/// may add up to together. Files are sent inline beside the prompt, so the two
+/// share the frame budget instead of each owning a full one.
+pub const MAX_PROMPT_FILES: usize = 8;
+pub const MAX_PROMPT_FILE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_PROMPT_ATTACHMENT_BYTES: usize = 4 * 1024 * 1024;
+
 /// How many entities one page carries at most.
 pub const MAX_PAGE_ITEMS: usize = 200;
 

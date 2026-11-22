@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
+import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
@@ -26,9 +26,7 @@ import {
 import {
   applyEvents,
   applyThreadPage,
-  applyTranscriptPage,
   clearProjection,
-  projectedMessagePaging,
   projectedThreadPaging,
   applySnapshot,
   isSettled,
@@ -44,7 +42,7 @@ import {
   projectedStreaming,
   projectedThreadIds,
 } from "./src/daemonProjection";
-import { nextThreadAfterClose, selectProjectScope, sidebarThreads } from "./src/sidebar";
+import { formatWorkingDuration, nextThreadAfterClose, selectProjectScope, sidebarThreads } from "./src/sidebar";
 import { sidebarThreadMenu } from "./src/sidebarThreadMenu";
 import { projectMark } from "./src/projectIdentity";
 import { scopedProjectId } from "./src/environmentIdentity";
@@ -159,32 +157,6 @@ import {
 } from "./src/promptImages";
 import type { ComposerImage } from "./src/promptImages";
 import {
-  COLLAPSED_FADE_HEIGHT,
-  dayStartMs,
-  firstLine,
-  foldedPrompt,
-  formatPromptTime,
-  formatPromptTimestampTooltip,
-  formatRunDuration,
-  formatWorkingDuration,
-  latestCompletedParagraphFirstLine,
-  LIVE_ROW_ID,
-  processGroupTitle,
-  reasoningText,
-  showsSteerMarker,
-  timelineRows,
-} from "./src/timeline";
-import type {
-  CallRow,
-  ProcessActivity,
-  ProcessRow,
-  ThoughtRow,
-  TimelineRow,
-  ToolVariant,
-  TranscriptRow as TranscriptItem,
-  TurnFoldRow,
-} from "./src/timeline";
-import {
   editQueued,
   followUpRows,
   pendingSteerRows,
@@ -288,7 +260,6 @@ import {
   modelControl,
   permissionControl,
   settingsOpen,
-  transcriptList,
   sidebarOpen,
   sidebarWidth,
   sidebarBrandWidth,
@@ -326,23 +297,13 @@ import {
   newThreadFromSidebar,
   registerSidebarProject,
   loadingThreads,
-  loadingMessages,
   loadMoreThreads,
-  loadOlderMessages,
   CONTENT_MAX_WIDTH,
   LANE_MIN_INSET,
-  TIMELINE_INSET,
-  ESTIMATED_ROW_HEIGHT,
-  FOLLOW_END_THRESHOLD,
-  laneWidth,
-  transcriptWidth,
-  laneInset,
-  laneWidthOf,
-  transcriptDay,
   relativeTime,
   currentShell,
   transcript,
-  visibleRows,
+  pendingSubmissionEcho,
   openThread,
   closeModelPicker,
   prefetchModelCatalog,
@@ -402,11 +363,9 @@ import {
   projectFilterControlView,
   modelControlView,
   permissionControlView,
-  transcriptListView,
   setProjectFilterControl,
   setModelControl,
   setPermissionControl,
-  setTranscriptList,
   beginSettingsRead,
   settingsReadIsCurrent,
   invalidateSettingsReads,
@@ -419,11 +378,8 @@ import {
   IconButton,
   SectionHeader,
 } from "./src/ui";
-import {
-  TimelineCell,
-  WorkingRow,
-  QueuedRuns,
-} from "./src/transcript";
+import { QueuedRuns } from "./src/queuedRuns";
+import { Transcript } from "./src/transcript";
 import {
   Composer,
   DialogAction,
@@ -544,8 +500,6 @@ function DesktopShell() {
 
   const ticker = setInterval(() => {
     now.set(Date.now());
-    const day = dayStartMs(Date.now());
-    if (day !== transcriptDay()) transcriptDay.set(day);
   }, 1000);
   cleanup(() => {
     invalidateSettingsReads();
@@ -701,7 +655,7 @@ function DesktopShell() {
           style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}
           onLayout={(event) => laneHeight.set(event.bounds.size.height)}
         >
-          <If when={transcript().length === 0}>
+          <If when={transcript().length === 0 && pendingSubmissionEcho() === null}>
             <View
               class="w-full flex-1 items-center justify-center"
               style={{ flex: 1, minHeight: 0, paddingHorizontal: LANE_MIN_INSET, alignItems: "center", justifyContent: "center" }}
@@ -717,40 +671,12 @@ function DesktopShell() {
               </View>
             </View>
           </If>
-          <If when={transcript().length > 0}>
+          <If when={transcript().length > 0 || pendingSubmissionEcho() !== null}>
             <View
               class="w-full flex-1 min-h-0 justify-end"
               style={{ width: "100%", flex: 1, minHeight: 0 }}
             >
-              {/* T3 Code's timeline: a virtualized list whose rows carry their own
-               * spacing, opening and closing with 16pt of their own. nsh's `List`
-               * recycles the rows near the viewport (its `LegendList`), and
-               * `maintainVisibleContentPosition` is its `maintainScrollAtEnd`. The
-               * list spans the chat area so its scroll bar sits at the area's right
-               * edge; the lane is centred by the content's insets. */}
-              <If when={activeThreadId() !== null && projectedMessagePaging(activeThreadId()!).cursor !== null}>
-                <View testID="load-older-messages" accessibilityLabel={t("header.loadOlder")} onPress={() => { void loadOlderMessages(); }} style={{ paddingVertical: 10, alignItems: "center" }}>
-                  <Text style={{ color: palette.mutedForeground, fontSize: 13 }}>{loadingMessages() ? t("header.loadingEarlier") : t("header.loadOlder")}</Text>
-                </View>
-              </If>
-              <List
-                testID="transcript"
-                ref={(node) => { setTranscriptList(node); }}
-                each={visibleRows()}
-                initialScrollIndex={Math.max(0, visibleRows().length - 1)}
-                keyExtractor={(row) => row.id}
-                estimatedItemSize={ESTIMATED_ROW_HEIGHT}
-                maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW_END_THRESHOLD }}
-                style={{ flex: 1, minHeight: 0 }}
-                onLayout={(event) => {
-                  transcriptWidth.set(event.bounds.size.width);
-                  laneWidth.set(laneWidthOf(event.bounds.size.width));
-                }}
-                contentStyle={{ paddingTop: TIMELINE_INSET, paddingBottom: TIMELINE_INSET, paddingHorizontal: laneInset() }}
-                footer={() => <WorkingRow />}
-              >
-                {(item) => <TimelineCell item={item} />}
-              </List>
+              <Transcript />
               <View style={{ width: "100%", alignItems: "center", paddingHorizontal: LANE_MIN_INSET }}>
                 <View style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH }}>
                   <QueuedRuns />
@@ -1574,11 +1500,6 @@ function HeaderToggle(props: {
   );
 }
 
-/* The message flow: T3 Code's `MessagesTimeline` rows. A turn carries its own
- * spacing, and the rules that decide what it shows live in `src/timeline.ts`. */
-
-
-
 /** The one action in this app that cannot be taken back, asked in words first.
  *
  * The daemon keeps a deleted thread's row so the log that names it stays readable,
@@ -1640,8 +1561,8 @@ const ROW_REVEAL_MS = 120;
 /** T3 Code's `text-foreground/75`: a settled row's title, unlit until the pointer
  * comes to it (`group-hover:` in the row). */
 
-/** A run in flight, in the blue this app already gives it (`WorkingRow`), and the
- * indigo T3 Code gives a thread blocked on the person. */
+/** A run in flight, in the blue this app gives it, and the indigo T3 Code gives
+ * a thread blocked on the person. */
 
 /** T3 Code's card row (`SidebarThreadRow`, variant `card`): the project and the
  * row's state on the top line, the title under it, the branch or the run's status

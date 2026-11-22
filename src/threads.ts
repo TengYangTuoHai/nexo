@@ -43,6 +43,14 @@ export type ThreadStatus = "idle" | RunStatus;
  * one pulled out of the queue to steer it. */
 export type PromptIntent = "turn_start" | "queued_turn" | "steer" | "promoted_queued_to_steer";
 
+export type MessageFile = {
+  name: string;
+  mimeType: string;
+  size: number;
+  /** Present once the daemon has written the bytes; a local echo has none yet. */
+  path?: string;
+};
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
@@ -56,6 +64,8 @@ export type ChatMessage = {
   /** The images the prompt carried, as `data:` URIs an `Image` draws. Only a user
    * prompt has them; the daemon keeps the bytes Pi was given. */
   images?: string[];
+  /** The files the prompt carried, written beside the thread by the daemon. */
+  files?: MessageFile[];
   /** When it was sent, in Unix ms — Pi's own `timestamp` for a message it sent,
    * the local clock for one we recorded. Null for a row stored before this existed. */
   at: number | null;

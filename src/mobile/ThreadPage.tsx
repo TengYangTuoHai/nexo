@@ -1,32 +1,18 @@
 /**
- * The phone's conversation: one thread's transcript with its composer.
+ * The phone's conversation: one thread's message area with its composer.
  *
- * The rows are `src/transcript.tsx`'s, the same cells the desktop draws, so a tool
- * call, a diff or a terminal reads the same on both. What differs is the lane: a
- * phone has no room for the actions column beside a row, and the composer sits at
- * the bottom above the keyboard, where the system puts it.
+ * The composer sits at the bottom above the keyboard, where the system puts it.
  */
 
-import { View, Text, List, safeAreaInsets, keyboardFrame, signal } from "nsh";
+import { View, Text, safeAreaInsets, keyboardFrame, signal } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import { activeThreadId, setActiveThread } from "../threads";
-import { projectedMessagePaging, projectedShell } from "../daemonProjection";
+import { projectedShell } from "../daemonProjection";
 import {
-  ESTIMATED_ROW_HEIGHT,
-  FOLLOW_END_THRESHOLD,
-  TIMELINE_INSET,
-  laneInset,
-  laneWidth,
-  laneWidthOf,
-  loadOlderMessages,
-  loadingMessages,
   openThread,
-  transcriptWidth,
-  visibleRows,
 } from "../appModel";
 import { Composer } from "../composerView";
-import { TimelineCell, WorkingRow } from "../transcript";
 import { WorkspaceChangesPanel } from "../workspaceChangesPanel";
 import { ProjectScriptsPanel } from "../projectScriptsPanel";
 import { Page } from "./components";
@@ -35,7 +21,6 @@ import { c } from "./components";
 export function ThreadPage(props: { id: string; onDetails: () => void }) {
   const insets = safeAreaInsets();
   const shell = () => projectedShell(props.id);
-  const older = () => projectedMessagePaging(props.id).cursor !== null;
 
   return (
     <Page
@@ -48,28 +33,7 @@ export function ThreadPage(props: { id: string; onDetails: () => void }) {
       rightSymbol="info.circle"
     >
       <View style={{ flex: 1, minHeight: 0 }}>
-        {older() ? (
-          <View testID="load-older-messages" accessibilityLabel="Load older messages" onPress={() => void loadOlderMessages()} style={{ paddingVertical: 8, alignItems: "center" }}>
-            <Text style={{ color: c().muted, fontSize: 13 }}>{loadingMessages() ? "Loading earlier messages…" : "Load older messages"}</Text>
-          </View>
-        ) : null}
-        <List
-          testID="transcript"
-          each={visibleRows()}
-          initialScrollIndex={Math.max(0, visibleRows().length - 1)}
-          keyExtractor={(row) => row.id}
-          estimatedItemSize={ESTIMATED_ROW_HEIGHT}
-          maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW_END_THRESHOLD }}
-          style={{ flex: 1, minHeight: 0 }}
-          onLayout={(event) => {
-            transcriptWidth.set(event.bounds.size.width);
-            laneWidth.set(laneWidthOf(event.bounds.size.width));
-          }}
-          contentStyle={{ paddingTop: TIMELINE_INSET, paddingBottom: TIMELINE_INSET, paddingHorizontal: laneInset() }}
-          footer={() => <WorkingRow />}
-        >
-          {(item) => <TimelineCell item={item} />}
-        </List>
+        <View testID="transcript" style={{ flex: 1, minHeight: 0 }} />
         <View
           style={{
             paddingHorizontal: 10,

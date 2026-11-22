@@ -369,6 +369,13 @@ export type ContentBlock = {
   mime_type: string,
 }
   | {
+  "type": "file",
+  name: string,
+  mime_type: string,
+  size: number,
+  path: string,
+}
+  | {
   "type": "thinking",
   thinking: string,
 }
@@ -395,6 +402,28 @@ export type PromptImage = {
    * What they are: `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
    */
   mimeType: string,
+};
+
+export type PromptFile = {
+  /**
+   * The file's name, without its folders.
+   */
+  name: string,
+  /**
+   * Its media type, `application/octet-stream` when nothing better is known.
+   */
+  mimeType: string,
+  /**
+   * Its bytes, base64-encoded.
+   */
+  data: string,
+};
+
+export type StoredFile = {
+  name: string,
+  mimeType: string,
+  size: number,
+  path: string,
 };
 
 export type MessageContent = string
@@ -480,7 +509,19 @@ export type Call = {
 
 export type QueuedPrompt = {
   id: string,
+  /**
+   * What the queue card shows: the user's words without a file-path note.
+   */
   text: string,
+  /**
+   * What the agent was sent, including any file-path note. Empty on an old
+   * event; clients fall back to `text`.
+   */
+  promptText: string,
+  /**
+   * Files the prompt carried, already written beside the thread.
+   */
+  files: Array<StoredFile>,
 };
 
 export type Queue = {

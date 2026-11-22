@@ -6,6 +6,7 @@
  * file holds the same bytes — so a draft is admitted with what the request and the
  * row both take, and nothing is converted twice. */
 import { t } from "nsh/i18n";
+import { base64FromBytes } from "./fileBytes";
 import type { PromptImage } from "./protocol";
 
 /** An image in a composer's draft. The native paste event owns the file's bytes;
@@ -29,16 +30,6 @@ export const MAX_DRAFT_IMAGES = 8;
 /** What Pi can decode. The daemon refuses the rest, and its list is the one that
  * decides; this one names the same four formats in the error the user sees. */
 const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-
-/** `btoa` takes one string, so a file's bytes go through it in slices: building
- * the whole character string first would hold the image three times over.
- *
- * A slice is a whole number of three-byte groups, because `btoa` pads every call
- * to a multiple of four characters. A slice that ended mid-group would leave
- * `=` inside the joined string, and a decoder stops there: Pi decodes a prompt's
- * image as one stream, so a 32 KiB slice boundary would cut it off at 32 KiB.
- * 32766 is 10922 groups, and small enough for `fromCharCode`'s argument list. */
-const BASE64_CHUNK = 0x7ffe;
 
 export type ImageIntake = {
   images: ComposerImage[];
@@ -87,15 +78,7 @@ export async function promptImages(images: readonly ComposerImage[]): Promise<Pr
 /** Reads one image's bytes: base64 and the media type Pi takes with a prompt. */
 export async function readPromptImage(file: File): Promise<PromptImage> {
   const bytes = new Uint8Array(await file.arrayBuffer());
-  return { data: base64(bytes), mimeType: file.type };
-}
-
-function base64(bytes: Uint8Array): string {
-  let encoded = "";
-  for (let start = 0; start < bytes.length; start += BASE64_CHUNK) {
-    encoded += btoa(String.fromCharCode(...bytes.subarray(start, start + BASE64_CHUNK)));
-  }
-  return encoded;
+  return { data: base64FromBytes(bytes), mimeType: file.type };
 }
 
 /** Where an image a prompt carries is drawn from: the bytes behind their media

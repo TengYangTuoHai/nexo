@@ -338,10 +338,14 @@ pub fn queue_two_rows() -> Queue {
         steering: vec![QueuedPrompt {
             id: "q-1".to_owned(),
             text: "Also count them.".to_owned(),
+            prompt_text: "Also count them.".to_owned(),
+            files: Vec::new(),
         }],
         follow_up: vec![QueuedPrompt {
             id: "q-2".to_owned(),
             text: "Then write a summary.".to_owned(),
+            prompt_text: "Then write a summary.".to_owned(),
+            files: Vec::new(),
         }],
         through_seq: seq(9),
     }

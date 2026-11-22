@@ -2,8 +2,9 @@
 //! preparation. The caller keeps its existing request worker and receipt.
 
 use crate::commands::{
-    agent_field, agent_preset_of, disposition_of, images_of, pi_text, prompt_of, prompt_record,
-    str_field, thread_of,
+    agent_field, agent_preset_of, check_attachment_budget, disposition_of, files_of, images_of,
+    pi_text, prompt_of, prompt_record, prompt_text_with_files, stored_files_of, str_field,
+    thread_of,
 };
 use crate::{Service, ServiceError, ServiceProgress};
 use nexo_core::projection::Projector;
@@ -131,6 +132,9 @@ impl Service {
     ) -> Result<Value, ServiceError> {
         let text = prompt_of(&request.payload)?;
         let images = images_of(&request.payload)?;
+        let files = files_of(&request.payload)?;
+        let stored_files = stored_files_of(&request.payload)?;
+        check_attachment_budget(&images, &files)?;
         let initial_work_mode = match request.payload.get("initialWorkMode") {
             None | Some(Value::Null) => None,
             Some(Value::String(mode)) if !mode.trim().is_empty() => Some(mode.as_str()),
@@ -209,6 +213,8 @@ impl Service {
             Some(plan) => plan.id.clone(),
             None => thread_of(&request.payload)?,
         };
+        let stored = self.check_stored_files(&thread_id, stored_files, files)?;
+        let agent_text = prompt_text_with_files(&text, &stored);
         let at_ms = self.now();
         let mut accepted = SubmissionAccepted {
             request_id: request.request_id.clone(),
@@ -217,7 +223,7 @@ impl Service {
             run_id: String::new(),
             message_id: String::new(),
         };
-        self.mutate(&thread_id, at_ms, Some(&request.command_id), None, |candidate| {
+        let admission = self.mutate(&thread_id, at_ms, Some(&request.command_id), None, |candidate| {
             let mut events = Vec::new();
             if let Some(plan) = &creation {
                 events.push(candidate.open(&thread_id, &plan.project_id, &plan.title, plan.agent, at_ms)
@@ -260,12 +266,23 @@ impl Service {
                     _ => return Err(ServiceError::BadRequest("this thread's worktree was not prepared; choose a checkout before sending again".into())),
                 }
             }
-            events.extend(candidate.prepare_prompt(&thread_id, &text, &images, at_ms));
+            events.extend(candidate.prepare_prompt_attached(
+                &thread_id,
+                &text,
+                &agent_text,
+                &images,
+                &stored,
+                at_ms,
+            ));
             let state = candidate.thread(&thread_id).expect("admitted thread");
             accepted.run_id = state.shell.run.as_ref().expect("admitted run").id.clone();
             accepted.message_id = state.messages.last().expect("admitted user message").id.clone();
             Ok(events)
-        })?;
+        });
+        if let Err(error) = admission {
+            self.remove_stored_files(&stored);
+            return Err(error);
+        }
         progress(ServiceProgress::Accepted(accepted.clone()));
 
         // Every failure beyond this point names the durable entities, so a client
@@ -352,7 +369,7 @@ impl Service {
                 },
             )?;
             prompt_dispatched = true;
-            let mut prompt = prompt_record("prompt", &text, &images);
+            let mut prompt = prompt_record("prompt", &agent_text, &images);
             prompt["id"] = json!(format!("nexo-submit:{}", accepted.run_id));
             let answer = handle
                 .request(prompt, self.request_timeout())
@@ -360,7 +377,7 @@ impl Service {
             if answer.get("success").and_then(Value::as_bool) != Some(true) {
                 return Err(ServiceError::Pi(pi_text(&answer)));
             }
-            self.forget_handled_echo(&thread_id, &answer, &text);
+            self.forget_handled_echo(&thread_id, &answer, &agent_text);
             Ok(json!({ "threadId": thread_id, "runId": accepted.run_id,
                 "messageId": accepted.message_id, "disposition": disposition_of(&answer) }))
         })();
@@ -386,7 +403,7 @@ impl Service {
                     "messageId": accepted.message_id, "promptDispatched": prompt_dispatched,
                     "outcomeUnknown": unknown }));
                 if !unknown {
-                    self.forget_echo(&thread_id, &text);
+                    self.forget_echo(&thread_id, &agent_text);
                 }
                 let now = self.now();
                 if let Err(commit_error) = self.mutate(

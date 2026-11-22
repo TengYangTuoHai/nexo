@@ -28,8 +28,8 @@ use nexo_proto::AUTO_SETTLE_AFTER_DAYS;
 use nexo_proto::entities::{
     AgentKind, Call, CallState, ContentBlock, Dialog, DialogKind, IdCounters, Job, JobStatus,
     LatestMessage, Message, MessageContent, MessageRole, Model, PromptImage, PromptIntent, Queue,
-    QueuedPrompt, Run, RunStatus, Runtime, RuntimeState, ThreadShell, ThreadStatus, Usage, WorkMode,
-    work_mode_for_agent,
+    QueuedPrompt, Run, RunStatus, Runtime, RuntimeState, StoredFile, ThreadShell, ThreadStatus,
+    Usage, WorkMode, work_mode_for_agent,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::seq::Seq;
@@ -75,7 +75,12 @@ fn dialog_kind(method: &str) -> Option<DialogKind> {
 /// echo *is* its row, marked with the intent it went out with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingPrompt {
+    /// What the agent was sent, including its file-path note.
     pub text: String,
+    /// The words the row shows when this echo becomes it.
+    pub display_text: String,
+    pub images: Vec<PromptImage>,
+    pub files: Vec<StoredFile>,
     pub intent: Option<PromptIntent>,
 }
 
@@ -367,19 +372,35 @@ impl Projector {
         intent: Option<PromptIntent>,
         at_ms: i64,
     ) -> Vec<EventBody> {
+        self.record_prompt_attached(thread_id, text, text, images, &[], intent, at_ms)
+    }
+
+    /// Records a prompt with files and the text the agent was actually sent.
+    /// The row keeps the user's text and file cards; `agent_text` is only what
+    /// the echo is matched against.
+    pub fn record_prompt_attached(
+        &mut self,
+        thread_id: &str,
+        text: &str,
+        agent_text: &str,
+        images: &[PromptImage],
+        files: &[StoredFile],
+        intent: Option<PromptIntent>,
+        at_ms: i64,
+    ) -> Vec<EventBody> {
         let Some(state) = self.threads.get_mut(thread_id) else {
             return Vec::new();
         };
         let message = push_message(
             state,
             MessageRole::User,
-            prompt_content(text, images),
+            prompt_content(text, images, files),
             at_ms,
             intent,
             None,
         );
         // The row is on screen now, so the echo has nothing left to add.
-        remember(state, text, None);
+        remember(state, agent_text, text, images, files, None);
         // A settled thread a user just wrote into is not settled any more.
         let mut events = vec![EventBody::MessageUpsert { message }];
         if state.shell.settled_at_ms.is_some() {
@@ -395,10 +416,23 @@ impl Projector {
     /// echo is the row: it appears when the prompt is delivered, marked with the
     /// intent it went out with.
     pub fn expect_prompt(&mut self, thread_id: &str, text: &str, intent: PromptIntent) {
+        self.expect_prompt_attached(thread_id, text, text, &[], &[], intent);
+    }
+
+    /// Remembers a queued prompt with the files its eventual echo must show.
+    pub fn expect_prompt_attached(
+        &mut self,
+        thread_id: &str,
+        agent_text: &str,
+        display_text: &str,
+        images: &[PromptImage],
+        files: &[StoredFile],
+        intent: PromptIntent,
+    ) {
         let Some(state) = self.threads.get_mut(thread_id) else {
             return;
         };
-        remember(state, text, Some(intent));
+        remember(state, agent_text, display_text, images, files, Some(intent));
     }
 
     /// Drops the memory of a prompt whose echo will never come, because Pi
@@ -875,9 +909,19 @@ fn next_message_id(state: &mut ThreadState, thread_id: &str) -> String {
 }
 
 /// Remembers a prompt whose echo from Pi has not arrived yet.
-fn remember(state: &mut ThreadState, text: &str, intent: Option<PromptIntent>) {
+fn remember(
+    state: &mut ThreadState,
+    agent_text: &str,
+    display_text: &str,
+    images: &[PromptImage],
+    files: &[StoredFile],
+    intent: Option<PromptIntent>,
+) {
     state.pending_prompts.push(PendingPrompt {
-        text: text.to_owned(),
+        text: agent_text.to_owned(),
+        display_text: display_text.to_owned(),
+        images: images.to_vec(),
+        files: files.to_vec(),
         intent,
     });
     if state.pending_prompts.len() > PENDING_PROMPTS_MAX {
@@ -901,7 +945,7 @@ fn remember(state: &mut ThreadState, text: &str, intent: Option<PromptIntent>) {
 /// A prompt whose text Pi replaced outright — a skill command or template is
 /// expanded before it is sent — is still not recognised, and its row is shown
 /// unmarked rather than given an intent this daemon cannot point at.
-fn take_pending(state: &mut ThreadState, text: &str) -> Option<Option<PromptIntent>> {
+fn take_pending(state: &mut ThreadState, text: &str) -> Option<PendingPrompt> {
     let index = state
         .pending_prompts
         .iter()
@@ -915,7 +959,7 @@ fn take_pending(state: &mut ThreadState, text: &str) -> Option<Option<PromptInte
                 .max_by_key(|(_, pending)| pending.text.len())
                 .map(|(index, _)| index)
         })?;
-    Some(state.pending_prompts.remove(index).intent)
+    Some(state.pending_prompts.remove(index))
 }
 
 /// Whether an echo is the prompt plus a note Pi wrote after a blank line.
@@ -1341,20 +1385,26 @@ fn apply_get_messages(state: &mut ThreadState, data: Option<&Value>, at_ms: i64)
 }
 
 /// The body a prompt's row is written with: the prose alone when nothing is
-/// attached, and Pi's own block list — the text first, then the images — when
-/// something is. The shape is Pi's, so a row restored from a session file and a
-/// row this daemon recorded read the same way to a client.
-fn prompt_content(text: &str, images: &[PromptImage]) -> MessageContent {
-    if images.is_empty() {
+/// attached, and a block list — the text first, then images, then files — when
+/// something is. Pi supplies the image shape; files are this daemon's metadata
+/// for bytes it wrote beside the thread.
+fn prompt_content(text: &str, images: &[PromptImage], files: &[StoredFile]) -> MessageContent {
+    if images.is_empty() && files.is_empty() {
         return MessageContent::Text(text.to_owned());
     }
-    let mut blocks = Vec::with_capacity(images.len() + 1);
+    let mut blocks = Vec::with_capacity(images.len() + files.len() + 1);
     blocks.push(ContentBlock::Text {
         text: text.to_owned(),
     });
     blocks.extend(images.iter().map(|image| ContentBlock::Image {
         data: image.data.clone(),
         mime_type: image.mime_type.clone(),
+    }));
+    blocks.extend(files.iter().map(|file| ContentBlock::File {
+        name: file.name.clone(),
+        mime_type: file.mime_type.clone(),
+        size: file.size,
+        path: file.path.clone(),
     }));
     MessageContent::Blocks(blocks)
 }
@@ -1389,6 +1439,25 @@ fn blocks_from_content(content: Option<&Value>) -> MessageContent {
                     .to_owned(),
                 mime_type: block
                     .get("mimeType")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            }),
+            Some("file") => out.push(ContentBlock::File {
+                name: block
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                mime_type: block
+                    .get("mime_type")
+                    .or_else(|| block.get("mimeType"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                size: block.get("size").and_then(Value::as_u64).unwrap_or(0),
+                path: block
+                    .get("path")
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
@@ -1438,8 +1507,8 @@ fn blocks_from_content(content: Option<&Value>) -> MessageContent {
 
 fn apply_queue_update(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
     // Pi reports its queues in full, so the mirror is a snapshot, not a tally.
-    let steering = read_queue(record, "steering", "s", &state.shell.id);
-    let follow_up = read_queue(record, "followUp", "f", &state.shell.id);
+    let steering = read_queue(record, "steering", "s", &state.shell.id, &state.pending_prompts);
+    let follow_up = read_queue(record, "followUp", "f", &state.shell.id, &state.pending_prompts);
     state.queue.steering = steering;
     state.queue.follow_up = follow_up;
     let queue = state.queue.clone();
@@ -1453,7 +1522,24 @@ fn apply_queue_update(state: &mut ThreadState, record: &Value) -> Vec<EventBody>
 /// client compares them across. An agent that owns the queue's items — DeepSeek
 /// Harness addresses them one at a time — sends `{ id, text }` instead, and its ids
 /// are kept verbatim because they are what an edit or a removal names.
-fn read_queue(record: &Value, key: &str, kind: &str, thread_id: &str) -> Vec<QueuedPrompt> {
+fn read_queue(
+    record: &Value,
+    key: &str,
+    kind: &str,
+    thread_id: &str,
+    pending: &[PendingPrompt],
+) -> Vec<QueuedPrompt> {
+    let queue_item = |id: String, text: String| {
+        let matched = pending
+            .iter()
+            .find(|prompt| prompt.intent.is_some() && prompt.text == text);
+        QueuedPrompt {
+            id,
+            text: matched.map_or_else(|| text.clone(), |prompt| prompt.display_text.clone()),
+            prompt_text: text,
+            files: matched.map_or_else(Vec::new, |prompt| prompt.files.clone()),
+        }
+    };
     record
         .get(key)
         .and_then(Value::as_array)
@@ -1462,22 +1548,22 @@ fn read_queue(record: &Value, key: &str, kind: &str, thread_id: &str) -> Vec<Que
                 .iter()
                 .enumerate()
                 .filter_map(|(index, item)| match item {
-                    Value::String(text) => Some(QueuedPrompt {
-                        id: format!("{thread_id}-q{kind}{index}"),
-                        text: text.clone(),
-                    }),
+                    Value::String(text) => Some(queue_item(
+                        format!("{thread_id}-q{kind}{index}"),
+                        text.clone(),
+                    )),
                     Value::Object(fields) => fields
                         .get("text")
                         .and_then(Value::as_str)
-                        .map(|text| QueuedPrompt {
-                            id: fields
+                        .map(|text| queue_item(
+                            fields
                                 .get("id")
                                 .and_then(Value::as_str)
                                 .filter(|id| !id.is_empty())
                                 .map(str::to_owned)
                                 .unwrap_or_else(|| format!("{thread_id}-q{kind}{index}")),
-                            text: text.to_owned(),
-                        }),
+                            text.to_owned(),
+                        )),
                     _ => None,
                 })
                 .collect()
@@ -1549,8 +1635,8 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
     let role = message.and_then(|m| m.get("role")).and_then(Value::as_str);
     match role.unwrap_or("") {
         "user" => {
-            let content = message.and_then(|m| m.get("content"));
-            let text = raw::content_text(content);
+            let echo_content = message.and_then(|m| m.get("content"));
+            let text = raw::content_text(echo_content);
             if text.is_empty() {
                 return Vec::new();
             }
@@ -1561,15 +1647,26 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
             // with. Counting them rather than matching text keeps a prompt the user
             // genuinely sent twice as two rows.
             let remembered = take_pending(state, &text);
-            if matches!(remembered, Some(None)) {
-                return Vec::new();
-            }
+            let (content, intent) = match remembered {
+                Some(pending) => {
+                    if pending.intent.is_none() {
+                        return Vec::new();
+                    }
+                    let content = if pending.files.is_empty() {
+                        blocks_from_content(echo_content)
+                    } else {
+                        prompt_content(&pending.display_text, &pending.images, &pending.files)
+                    };
+                    (content, pending.intent)
+                }
+                None => (blocks_from_content(echo_content), None),
+            };
             let row = push_message(
                 state,
                 MessageRole::User,
-                blocks_from_content(content),
+                content,
                 at_ms,
-                remembered.flatten(),
+                intent,
                 None,
             );
             touch(state, at_ms);

@@ -5,7 +5,7 @@
  */
 
 import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
-import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
+import type { JSX, PressEvent, ScrollRef, ViewRef } from "nsh";
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
@@ -18,7 +18,7 @@ import { formatTerminalContexts, promptWithTerminalContext, TERMINAL_CONTEXT_LIM
 import type { TerminalContext } from "./terminalContext";
 import { ThreadSubscription } from "./threadSubscription";
 import { DEFAULT_PROJECT_ID } from "./protocol";
-import type { AgentKind, Project, PromptImage, SubmissionAccepted } from "./protocol";
+import type { AgentKind, Project, PromptFile, PromptImage, StoredFile, SubmissionAccepted } from "./protocol";
 
 import { startupProblem } from "./startupProblem";
 import type { StartupProblem } from "./startupProblem";
@@ -37,9 +37,7 @@ import {
 import {
   applyEvents,
   applyThreadPage,
-  applyTranscriptPage,
   clearProjection,
-  projectedMessagePaging,
   projectedThreadPaging,
   applySnapshot,
   isSettled,
@@ -174,38 +172,20 @@ import {
 } from "./composer";
 import {
   addPastedImages,
+  imageSource,
   MAX_DRAFT_IMAGES,
   promptImages,
   releaseImages,
 } from "./promptImages";
 import type { ComposerImage } from "./promptImages";
 import {
-  COLLAPSED_FADE_HEIGHT,
-  dayStartMs,
-  firstLine,
-  foldedPrompt,
-  formatPromptTime,
-  formatPromptTimestampTooltip,
-  formatRunDuration,
-  formatWorkingDuration,
-  latestCompletedParagraphFirstLine,
-  LIVE_ROW_ID,
-  processGroupTitle,
-  reasoningText,
-  showsSteerMarker,
-  timelineRows,
-  visibleTranscriptRows,
-} from "./timeline";
-import type {
-  CallRow,
-  ProcessActivity,
-  ProcessRow,
-  ThoughtRow,
-  TimelineRow,
-  ToolVariant,
-  TranscriptRow as TranscriptItem,
-  TurnFoldRow,
-} from "./timeline";
+  addPastedFiles,
+  MAX_DRAFT_FILES,
+  MAX_DRAFT_FILE_BYTES,
+  MAX_DRAFT_ATTACHMENT_BYTES,
+  promptFiles,
+} from "./promptFiles";
+import type { ComposerFile } from "./promptFiles";
 import {
   editQueued,
   followUpRows,
@@ -216,7 +196,7 @@ import {
   withoutQueued,
   visibleQueueRows,
 } from "./composerQueue";
-import type { QueuedPrompt } from "./composerQueue";
+import type { QueuedPrompt, QueueRewrite } from "./composerQueue";
 import {
   branchNameFromPrompt,
   formatWorktreePathForDisplay,
@@ -262,12 +242,6 @@ import pinIcon from "../assets/icons/pin.svg";
 import pinOffIcon from "../assets/icons/pin-off.svg";
 import undoIcon from "../assets/icons/undo-2.svg";
 import redo2Icon from "../assets/icons/redo-2.svg";
-import dshThinkIcon from "../assets/icons/dsh-think.svg";
-import dshBrowseIcon from "../assets/icons/dsh-browse.svg";
-import dshSearchIcon from "../assets/icons/dsh-search.svg";
-import dshEditIcon from "../assets/icons/dsh-edit.svg";
-import dshApiIcon from "../assets/icons/dsh-api.svg";
-import dshSparkleIcon from "../assets/icons/dsh-sparkle.svg";
 import dshChevronIcon from "../assets/icons/dsh-chevron-down.svg";
 import refreshIcon from "../assets/icons/refresh.svg";
 import searchIcon from "../assets/icons/search.svg";
@@ -390,6 +364,8 @@ export function removeDraftTerminalContext(id: string): void {
  * both, and an image that cannot go says why in `draftImageError` instead of
  * disappearing. */
 export const draftImages = signal<ComposerImage[]>([]);
+/** Files pasted or picked into the draft. They travel with its text and images. */
+export const draftFiles = signal<ComposerFile[]>([]);
 /** Input/navigation revisions protect a submission's snapshot from later editing. */
 let composerView = 0;
 let composerRevision = 0;
@@ -398,7 +374,7 @@ let composerRevision = 0;
 let composerNeedsInitialSelection = false;
 type SubmissionIdentity = Pick<SubmissionAccepted, "threadId" | "runId" | "messageId">;
 type ComposerAttempt = {
-  input: SubmissionDraft<ComposerImage>;
+  input: SubmissionDraft<ComposerImage, ComposerFile>;
   environment: EnvironmentId;
   originThread: string | null;
   daemon: DaemonCommands;
@@ -409,6 +385,45 @@ type ComposerAttempt = {
   contexts: readonly TerminalContext[];
 };
 const submissionTransport = signal<{ token: object; view: number; accepted: SubmissionIdentity | null } | null>(null);
+
+type SubmissionEcho = {
+  id: string;
+  token: object;
+  threadId: string | null;
+  text: string;
+  images: readonly string[];
+  files: readonly { name: string; mimeType: string; size: number }[];
+  at: number;
+  placement: "turn" | "steering";
+  acceptedMessageId: string | null;
+};
+
+const submissionEcho = signal<SubmissionEcho | null>(null);
+
+/** The prompt just sent, before its durable row arrives. Derived away once the
+ * daemon publishes the message the acceptance named. */
+export const pendingSubmissionEcho = computed(() => {
+  const echo = submissionEcho();
+  if (echo === null) return null;
+  if (echo.threadId !== null && echo.threadId !== activeThreadId()) return null;
+  if (
+    echo.threadId !== null
+    && echo.acceptedMessageId !== null
+    && projectedMessages(echo.threadId).some((message) => message.id === echo.acceptedMessageId)
+  ) {
+    return null;
+  }
+  return echo;
+});
+
+/** Drops a settled echo, once its durable message is in the projection. */
+export function clearSettledSubmissionEcho(): void {
+  const echo = submissionEcho();
+  if (echo === null || echo.threadId === null || echo.acceptedMessageId === null) return;
+  if (projectedMessages(echo.threadId).some((message) => message.id === echo.acceptedMessageId)) {
+    submissionEcho.set(null);
+  }
+}
 
 export function changeComposerDraft(value: string): void {
   ++composerRevision;
@@ -441,9 +456,12 @@ export function threadSubmissionPreparing(id: string): boolean {
 }
 /** The last image a paste refused, and why. Cleared by the next paste or removal. */
 export const draftImageError = signal<string | null>(null);
+/** The last file a paste refused, and why. */
+export const draftFileError = signal<string | null>(null);
 /** Names one draft image. The ids only have to tell one from another while the
  * draft holds them; the daemon mints nothing for an attachment. */
 export let nextDraftImageId = 0;
+export let nextDraftFileId = 0;
 /** Whether the thread on screen has a run going. Read from the daemon's row — the
  * run's status is what says so, including the `queued` stretch between a send and
  * Pi's `agent_start` — so there is no second, optimistic copy of it here. */
@@ -559,15 +577,6 @@ export const modelControlHover = signal(false);
  * (`src/settingsDialog.tsx`): a dialog's content is its own reactive root, so a
  * value handed to it as a prop would be the one it opened with. */
 export const settingsOpen = signal(false);
-export let transcriptList: ListRef | null = null;
-export function setTranscriptList(node: ListRef | null): void {
-  transcriptList = node;
-}
-/** The view the shell last drew for it; popovers anchor to it. */
-export function transcriptListView(): ListRef | null {
-  return transcriptList;
-}
-
 export const sidebarOpen = signal(true);
 /** The width the user drags the sidebar to, and the widest this window can give it:
  * T3 Code's `sidebarWidth` and `resolveThreadSidebarMaximumWidth`, read again as the
@@ -616,40 +625,6 @@ export const archivedShelfOpen = signal(false);
  * reads the row from the projection rather than holding a copy of it, so what it
  * names is what the sidebar shows at the moment the question is asked. */
 export const deletingThread = signal<string | null>(null);
-/** The transcript row under the pointer: T3 Code reveals a turn's timestamp and
- * copy button on the row's hover, and hides them again once it has left. */
-export const hoveredRow = signal<string | null>(null);
-/** When the run the working row reports on started, from the thread's row. Null
- * when the row has no run in progress, which is what "Working…" without a duration
- * means. */
-export const runStartedAt = computed(() => {
-  const shell = currentShell();
-  const at = shell === null ? null : shell.activityRunStartedAt;
-  return at === null ? null : Date.parse(at);
-});
-/** The turn whose prompt was just copied; its button keeps the check a moment. */
-export const copiedRow = signal<string | null>(null);
-/** Long prompts fold to T3 Code's `max-h-44`; these ids are the ones opened again. */
-export const expandedPrompts = signal<string[]>([]);
-/** Which closed turns have their step process opened again, keyed by the fold
- * row's id. DeepSeek Harness keeps this per Turn in its UI-state store; a turn
- * that is still running is always open and never listed here. */
-export const expandedTurnFolds = signal<string[]>([]);
-/** Which step-process group shows its rows. DSH keeps this per group in the
- * component; here it is keyed by id, so it survives a cell being reused. */
-export const expandedProcessGroups = signal<string[]>([]);
-/** Which tool call's card is open, and which message's thinking is. T3 Code
- * keeps both per row in its UI-state store; here they are keyed by id. */
-export const expandedCalls = signal<string[]>([]);
-export const expandedThoughts = signal<string[]>([]);
-
-/** Open or fold one of those: the same rule for a group, a call's output and a
- * message's thinking. */
-export function toggleOpen(list: () => string[], write: (ids: string[]) => void, id: string): void {
-  const open = list();
-  write(open.includes(id) ? open.filter((item) => item !== id) : [...open, id]);
-}
-
 /** Slide the sidebar in and out, animating the frames the next commit moves. */
 export function toggleSidebar() {
   LayoutAnimation.configureNext({
@@ -858,6 +833,7 @@ export function startNewThread(targetProjectId?: string): void {
   draftEnvironment.set(target.environmentId);
   draft.set("");
   dropDraftImages(draftImages());
+  dropDraftFiles(draftFiles());
   historyIndex.set(null);
   draftEnvMode.set("local");
   draftSessionId.set(null);
@@ -913,7 +889,6 @@ export async function registerSidebarProject(environmentId: EnvironmentId, path:
 }
 
 export const loadingThreads = signal(false);
-export const loadingMessages = signal(false);
 export async function loadMoreThreads(): Promise<void> {
   if (loadingThreads()) return;
   const work: Array<Promise<void>> = [];
@@ -934,219 +909,16 @@ export async function loadMoreThreads(): Promise<void> {
   try { await Promise.all(work); }
   finally { loadingThreads.set(false); }
 }
-export async function loadOlderMessages(): Promise<void> {
-  const id = activeThreadId();
-  const daemon = commandsForThread(id);
-  if (!daemon || !id || loadingMessages()) return;
-  const page = projectedMessagePaging(id);
-  if (!page.cursor) return;
-  loadingMessages.set(true);
-  try { applyTranscriptPage(await daemon.listMessages(id, { cursor: page.cursor }), page.cursor, page.generation); }
-  catch (error) { reportFailure("threads.messages", error); }
-  finally { loadingMessages.set(false); }
-}
 /* The editor's box, from T3 Code's `max-h-52 min-h-[calc(2lh+8px)] leading-relaxed`
  * at its 14px prompt size: 4px of padding either side, two lines at rest. */
 export const EDITOR_LINE_HEIGHT = 22.75;
 export const MIN_EDITOR_HEIGHT = 2 * EDITOR_LINE_HEIGHT + 8;
 export const MAX_EDITOR_HEIGHT = 208;
-/* T3 Code's `--chat-content-max-width`: 46rem of transcript and composer. */
+/* T3 Code's `--chat-content-max-width`: 46rem of conversation and composer. */
 export const CONTENT_MAX_WIDTH = 736;
-/** How big a prompt's images are drawn in the bubble: big enough to recognise what
- * was sent, small enough that several fit on one line of a 46rem lane. */
-export const TRANSCRIPT_IMAGE_SIZE = 120;
 /** T3 Code's `px-6`: the lane keeps this much off the chat area's edges when it has
- * to narrow. The transcript list spans the whole chat area — so its scroll bar sits
- * at the main area's right edge — and the lane is centred inside it by these insets. */
+ * to narrow. */
 export const LANE_MIN_INSET = 24;
-
-/* T3 Code's user turn (`TimelineUserMessageRow.tsx`): the bubble is
- * `--message-surface` — neutral-950 at 92% with white — with a 16pt radius
- * (`rounded-2xl`), 12pt of padding (`p-3`), and 6pt corners (`rounded-md`) on the
- * sides two of our own turns meet. Its text is `text-sm leading-relaxed` at 90% of
- * the foreground, the colour `--contrast-message-foreground` settles to. */
-export const BUBBLE_RADIUS = 16;
-export const BUBBLE_JOINT_RADIUS = 6;
-export const BUBBLE_PADDING = 12;
-/** The bubble and the actions under it take 80% of the lane (`max-w-[80%]`). */
-export const TURN_MAX_WIDTH = "80%" as const;
-export const PROMPT_FONT_SIZE = 14;
-export const PROMPT_LINE_HEIGHT = 22.75;
-/** A row carries its own spacing: T3 Code's `pb-4`, or `pb-1` between two turns
- * that group; the timeline itself opens and closes with 16pt (`h-4`). */
-export const ROW_GAP = 16;
-export const ROW_JOINT_GAP = 4;
-export const TIMELINE_INSET = 16;
-/** T3 Code puts a grouped turn's actions beside the bubble, not under it, once its
- * `@container` reaches 37rem; they take 20% of it less the 8pt that holds them off
- * the bubble (`me-2`, `max-w-[calc(20cqw-0.5rem)]`). */
-export const ACTIONS_FLOAT_MIN_LANE = 592;
-export const ACTIONS_FLOAT_MARGIN = 8;
-/** T3 Code's `ACTIONS_REVEAL_CLASS_NAME`: the actions fade in over 200ms. */
-export const ACTIONS_REVEAL_MS = 200;
-/** The fold's fade, T3 Code's `COLLAPSED_USER_MESSAGE_FADE_HEIGHT_REM`: its last
- * 1.75rem fades into the bubble's own surface, saying the text goes on. T3 Code
- * masks the text out; nsh paints the surface back over it, which on a flat bubble
- * is the same picture. */
-export const collapsedFade = () =>
-  `linear-gradient(to bottom, ${withAlpha(palette.messageSurface, 0)}, ${palette.messageSurface})`;
-/** How long a copy button keeps its check (T3 Code's `ANCHORED_COPY_TOAST_TIMEOUT_MS`). */
-export const COPY_FEEDBACK_MS = 1000;
-/** T3 Code's assistant row is markdown on the canvas, `px-1 py-0.5`: 4pt of side
- * padding, 2pt above and below, no bubble and no width cap. */
-export const ROW_PADDING_X = 4;
-export const ROW_PADDING_Y = 2;
-/** Its meta line sits 6pt under the prose (`mt-1.5`). */
-export const META_MARGIN_TOP = 6;
-/** A row's own bottom spacing: `pb-4`, or `pb-2` when it carries no meta line. */
-export const ROW_GAP_NO_META = 8;
-/** A turn's own text, `--contrast-message-foreground` at 90% of the foreground. */
-export const messageForeground = () => withAlpha(palette.foreground, 0.9);
-
-/** T3 Code's working row: a 24pt line (`h-6`) over a hairline of `--border`,
- * `pt-1 pb-2`, its label 14pt muted with tabular figures. */
-export const WORKING_LINE_HEIGHT = 24;
-export const WORKING_PADDING_TOP = 4;
-export const WORKING_PADDING_BOTTOM = 8;
-
-/** nsh's `List` recycles rows near the viewport, like T3 Code's `LegendList`;
- * this is the height it assumes for a row it has not measured yet. */
-export const ESTIMATED_ROW_HEIGHT = 140;
-/** T3 Code's `maintainScrollAtEnd`, as nsh's `autoscrollToBottomThreshold`: a
- * transcript at the end of its content — or within this many points of it —
- * stays there as a reply streams in; scrolled up, it holds what is on screen. */
-export const FOLLOW_END_THRESHOLD = 120;
-/** The disclosure row's line box: a 24pt row (`WORK_LINE_HEIGHT`) with a 16pt
- * leading box and 6pt of gap — T3 Code's `WorkLogLine` measure, kept as the
- * DeepSeek Harness row's own line height. */
-export const WORK_LINE_HEIGHT = 24;
-export const WORK_GAP = 6;
-
-/** DeepSeek Harness's label tiers — `--dsw-alias-label-tertiary` for a process
- * row, `--dsw-alias-label-secondary` under the pointer, its shimmer for the sweep
- * — are the palette's muted foreground, foreground and foreground; its
- * `--dsw-alias-border-l2` hairlines are `palette.border`. */
-
-/** The glyph a step-process group leads with, per activity — DSH's
- * `PROCESS_ICONS`. */
-export const ACTIVITY_ICONS: Record<ProcessActivity | "thinking", ImageAsset> = {
-  thinking: dshThinkIcon,
-  read: dshBrowseIcon,
-  search: dshSearchIcon,
-  write: dshEditIcon,
-  edit: dshEditIcon,
-  commands: dshApiIcon,
-  tools: dshSparkleIcon,
-};
-/** The one size every disclosure row draws its glyph at, inside `GROUP_LEADING_BOX`:
- * thinking, a tool and the chevron alike, so the ink of one row stands as far from
- * its text as another's and a stack of rows reads as one column. */
-export const DISCLOSURE_GLYPH = 14;
-/** The live title, DSH's `message.stepProcess.*`, in the language the app shows.
- * Read while drawing, never held: a table made at import keeps the language it was
- * made in. */
-export const liveTitle = (activity: ProcessActivity | "thinking") => t(`transcript.live.${activity}`);
-/** A tool row's title, DSH's `tool.title.*`. */
-export const toolTitle = (variant: ToolVariant) => t(`transcript.tool.${variant}`);
-export const TOOL_ICONS: Record<ToolVariant, ImageAsset> = {
-  read: dshBrowseIcon,
-  search: dshSearchIcon,
-  bash: dshApiIcon,
-  write: dshEditIcon,
-  edit: dshEditIcon,
-  others: dshSparkleIcon,
-};
-/** T3 Code's live shimmer (`live-activity-focus`): a 4.5rem band, the label's own
- * text in the full-strength colour, swept across the muted line in 2.2s. */
-export const SHIMMER_BAND = 72;
-export const SHIMMER_MS = 2200;
-export const SHIMMER_MASK =
-  "linear-gradient(to right," +
-  " rgba(0,0,0,0) 0," +
-  " rgba(0,0,0,0.12) 10.8," +
-  " rgba(0,0,0,0.55) 25.2," +
-  " rgba(0,0,0,1) 36," +
-  " rgba(0,0,0,0.55) 46.8," +
-  " rgba(0,0,0,0.12) 61.2," +
-  " rgba(0,0,0,0) 72," +
-  " rgba(0,0,0,0) 100%)";
-
-/* DeepSeek Harness's ReasoningRow metrics: a 24pt collapsed line (WORK_LINE_HEIGHT)
- * with a 14pt glyph in a 16pt box (`DISCLOSURE_GLYPH` in `GROUP_LEADING_BOX`), 13pt
- * secondary text, a 2pt dot between title and summary, a 48pt fade at a streaming
- * summary's right edge, a 1.5s highlight sweep, and the opened body indented under
- * the title (leading 16 + gap 6 + row padding 2). */
-export const THINK_FONT_SIZE = 13;
-export const THINK_SUMMARY_LINE_HEIGHT = 20;
-export const THINK_BODY_FONT_SIZE = 13;
-export const THINK_BODY_LINE_HEIGHT = 20;
-/** T3 Code's reasoning trace cap: `max-h-96`. */
-export const THINK_BODY_MAX_HEIGHT = 384;
-export const THINK_DOT_SIZE = 2;
-export const THINK_DOT_MARGIN = 8;
-export const THINK_FADE_WIDTH = 48;
-/** The fade a streaming summary ends in: the canvas, transparent to solid. */
-export const thinkFade = () => `linear-gradient(to right, ${withAlpha(palette.background, 0)}, ${palette.background})`;
-export const THINK_BODY_INDENT = 24;
-export const THINK_SWEEP_MS = 1500;
-export const THINK_SWEEP_MASK =
-  "linear-gradient(105deg, rgba(0,0,0,0) 0%, rgba(0,0,0,1) 40%, rgba(0,0,0,1) 60%, rgba(0,0,0,0) 100%)";
-export const ROW_COLOR_MS = 100;
-
-/* DeepSeek Harness's step-process group: a 14pt title over the 24pt row height
- * (`--dsh-content-font-size`), a body capped at 400pt (`min(400px, 50vh)`) with
- * 24pt fades at its scrolled edges and 4pt between member rows, the header 8pt
- * off the body once open, and a closed turn's fold: a 33pt row over a hairline
- * with 16pt of air above it. */
-export const GROUP_TITLE_FONT_SIZE = 14;
-export const GROUP_LEADING_BOX = 16;
-export const GROUP_BODY_MAX_HEIGHT = 400;
-export const GROUP_BODY_FADE = 24;
-export const GROUP_BODY_GAP = 4;
-export const GROUP_HEADER_OPEN_PADDING = 8;
-/** DSH's flow gap: a running group sits this far under the prompt, and a group
- * that follows prose sits this far under the reply. */
-export const PROCESS_FLOW_GAP = 4;
-export const TURN_FOLD_HEIGHT = 33;
-export const TURN_FOLD_GAP = 16;
-/* The cards read the palette: `--dsw-alias-markdown-code-block` and its banner
- * are the code surfaces, its label tiers the foreground and muted foreground, and
- * its diff tints the diff surfaces. */
-
-export const CARD_INDENT = 4;
-export const CARD_FONT_SIZE = 11;
-export const CARD_LINE_HEIGHT = 19;
-export const TERMINAL_LINE_HEIGHT = 18;
-export const TERMINAL_OUTPUT_MAX_HEIGHT = 224;
-export const DIFF_LINE_HEIGHT = 19;
-export const IO_LINE_HEIGHT = 16;
-export const SEARCH_LINE_HEIGHT = 22;
-/* DSH's chat caps: a diff keeps nine lines (5+4), a read and a search eight
- * (4+4); the terminal is capped by its 224pt scroll instead. */
-export const DIFF_MAX_LINES = 9;
-export const READ_MAX_LINES = 8;
-export const SEARCH_MAX_LINES = 8;
-
-/** The transcript lane's width, which decides where a grouped turn's actions sit. */
-export const laneWidth = signal(CONTENT_MAX_WIDTH);
-/** The transcript list's viewport width, which places the lane inside the chat area. */
-export const transcriptWidth = signal(CONTENT_MAX_WIDTH + LANE_MIN_INSET * 2);
-
-/** How far the lane sits from the chat area's edges: `LANE_MIN_INSET`, widening to
- * centre a lane narrower than `CONTENT_MAX_WIDTH`. */
-export function laneInset(): number {
-  return Math.max(LANE_MIN_INSET, (transcriptWidth() - CONTENT_MAX_WIDTH) / 2);
-}
-
-/** The lane's width in a transcript viewport of `width`: the inset leaves it either
- * side of the centre. */
-export function laneWidthOf(width: number): number {
-  return Math.min(CONTENT_MAX_WIDTH, width - LANE_MIN_INSET * 2);
-}
-/** The start of the current day. A turn's stamp is day-aware, so it changes when the
- * day does — not on every tick of the clock that keeps the sidebar's relative times
- * current, which would re-render every row's stamp once a second. */
-export const transcriptDay = signal(dayStartMs(Date.now()));
 
 export function relativeTime(atMs: number): string {
   const minutes = Math.max(0, Math.round((now() - atMs) / 60_000));
@@ -1164,63 +936,11 @@ export function currentShell(): ThreadShell | null {
   return id === null ? null : projectedShell(id);
 }
 
-/** The conversation on screen: the thread's stored messages. The reply still
- * being written is not one of them — the projection keeps it apart, so
- * `transcriptRows` adds it as a row of its own. */
+/** The conversation on screen: the thread's stored messages. */
 export function transcript(): ChatMessage[] {
   const id = activeThreadId();
   return id === null ? [] : projectedMessages(id);
 }
-
-/** The reply still being written, as the daemon's row says it: the text streamed
- * so far, the thought it is inside, and the calls it has asked for. `null` when
- * nothing is being written. This is the only place the live row's parts are read,
- * which is what keeps the app from holding a second copy of a run's progress. */
-export const liveRow = computed(() => {
-  const id = activeThreadId();
-  return id === null ? null : projectedStreaming(id);
-});
-
-/** The one Think row still moving: the last thinking block of the row being
- * written, and only while thinking is what the stream is inside. The projection
- * says so by whether that row ends in a thinking block, so there is no separate
- * "is it thinking" flag to keep in step with the stream. */
-export const runningThoughtId = computed(() => {
-  const live = liveRow();
-  if (live === null || live.thought === null) return null;
-  for (let index = live.parts.length - 1; index >= 0; index -= 1) {
-    const part = live.parts[index]!;
-    if (part.kind !== "thinking") continue;
-    return part.text.trim() === "" ? null : `thought:${live.id}:${index}`;
-  }
-  return null;
-});
-
-/** The transcript as the list shows it: the thread's messages and the live reply,
- * grouped DeepSeek Harness's way — thinking and tool calls join a step-process
- * group, prose stands outside it, and a closed turn's groups sit behind a fold.
- * A turn that is still running titles its groups live and gets no fold; the run
- * state is read from the shell rather than from `busy()`, which follows the clock:
- * a scan of the transcript must not be paid for once a second. */
-export const transcriptRows = computed(() => {
-  const shell = currentShell();
-  const turnOpen = shell !== null && shell.activityRunStatus !== null;
-  const live = liveRow();
-  return timelineRows(
-    transcript(),
-    live === null
-      ? null
-      : { id: live.id, text: live.text, parts: live.parts, thoughts: live.thoughts, calls: live.calls },
-    turnOpen,
-    pendingSteers(),
-  );
-});
-
-/** A closed turn's groups sit behind its fold: they are in the list only while
- * the fold is open. The running turn's groups always show. */
-export const visibleRows = computed(() => {
-  return visibleTranscriptRows(transcriptRows(), expandedTurnFolds());
-});
 
 /* One thread on screen. The daemon owns the process and the transcript, so
  * opening a thread is a subscription: the snapshot it answers with is the
@@ -1273,11 +993,6 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
   if (daemon === null) return;
   void threadSubscription
     .open(daemon, { kind: "thread", threadId: id })
-    .then(() => {
-      if (activeThreadId() === id && commandsForEnvironment(environment!) === daemon) {
-        transcriptList?.scrollToEnd({ animated: false });
-      }
-    })
     .catch((error: unknown) => {
       connectionError.set(error instanceof Error ? error.message : String(error));
     });
@@ -2162,6 +1877,37 @@ export function pickDraftImages() {
     });
 }
 
+/** Takes the files a paste or the picker brought. Images stay with the image
+ * intake, which owns their previews and formats. */
+export function admitDraftFiles(files: readonly File[]) {
+  if (files.length === 0) return;
+  const intake = addPastedFiles(draftFiles(), files, () => `file-${++nextDraftFileId}`);
+  ++composerRevision;
+  draftFiles.set(intake.files);
+  draftFileError.set(intake.error);
+}
+
+/** The paperclip's way in for every file kind: images keep their own intake,
+ * everything else becomes a file card. */
+export function pickDraftAttachments() {
+  void Picker.pickFiles({ multiple: true, limit: MAX_DRAFT_FILES + MAX_DRAFT_IMAGES, maxSize: MAX_DRAFT_FILE_BYTES })
+    .then((picked) => {
+      const files = picked
+        .map((entry) => entry.file)
+        .filter((file): file is File => file !== null);
+      admitDraftImages(files);
+      admitDraftFiles(files);
+      if (picked.some((entry) => entry.status === "tooLarge")) {
+        draftFileError.set(t("errors.fileTooLarge"));
+      }
+    })
+    .catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      draftImageError.set(message);
+      draftFileError.set(message);
+    });
+}
+
 /** Removes one image from the draft, giving back the preview it held. */
 export function removeDraftImage(id: string) {
   const image = draftImages().find((entry) => entry.id === id);
@@ -2170,6 +1916,14 @@ export function removeDraftImage(id: string) {
   releaseImages([image]);
   draftImages.set(draftImages().filter((entry) => entry !== image));
   draftImageError.set(null);
+}
+
+export function removeDraftFile(id: string) {
+  const file = draftFiles().find((entry) => entry.id === id);
+  if (file === undefined) return;
+  ++composerRevision;
+  draftFiles.set(draftFiles().filter((entry) => entry !== file));
+  draftFileError.set(null);
 }
 
 /** Lets the draft go of the images it is done with: they were sent, or the draft
@@ -2182,12 +1936,25 @@ export function dropDraftImages(dropped: readonly ComposerImage[]) {
   draftImageError.set(null);
 }
 
+export function dropDraftFiles(dropped: readonly ComposerFile[]) {
+  if (dropped.length === 0) return;
+  const ids = new Set(dropped.map((file) => file.id));
+  draftFiles.set(draftFiles().filter((file) => !ids.has(file.id)));
+  draftFileError.set(null);
+}
+
 /** Sends the draft, choosing how as T3 Code's composer does: a new turn while
  * idle, steering into the running one, or a queue for after it (⌘/Ctrl held). */
 export function dispatchPrompt(alternateModifier = false, text = draft()) {
   const prompt = text.trim();
   const contexts = draftTerminalContexts();
   if ((!prompt && contexts.length === 0) || connection() !== "ready" || projectActionBusy() || submissionLocked()) return;
+  const attachmentBytes = draftImages().reduce((total, image) => total + image.file.size, 0)
+    + draftFiles().reduce((total, file) => total + file.size, 0);
+  if (attachmentBytes > MAX_DRAFT_ATTACHMENT_BYTES) {
+    connectionError.set(t("errors.attachmentsTotal"));
+    return;
+  }
 
   /* Return while a command word is still being typed completes the top row instead
    * of sending: `/permission` alone is not a line anyone means to run bare. The
@@ -2211,7 +1978,7 @@ export function dispatchPrompt(alternateModifier = false, text = draft()) {
   void dispatchPromptWithImages(prompt, alternateModifier, contexts);
 }
 
-/** Reads the draft's images and sends them with its text.
+/** Reads the draft's images and files and sends them with its text.
  *
  * The read is the only part that waits: the bytes go out base64, beside the text,
  * in the one command that carries both, so a prompt is never sent in halves. */
@@ -2219,34 +1986,60 @@ async function dispatchPromptWithImages(prompt: string, alternateModifier: boole
   if (submissionLocked()) return;
   // Resolve the route and options before reading files or awaiting registration.
   const mode = resolveDispatchMode({ running: runInFlight(), alternateModifier });
-  const attempt = beginComposerSubmission(prompt, draftImages(), undefined, contexts);
+  const attempt = beginComposerSubmission(prompt, draftImages(), draftFiles(), undefined, contexts);
   if (attempt === null) return;
   try {
     const attached = await promptImages(attempt.input.snapshot.images);
+    const snapshotFiles = attempt.input.snapshot.files ?? [];
+    const attachedFiles = await promptFiles(snapshotFiles);
+    if (mode !== "queue") {
+      submissionEcho.set({
+        id: "local-submission",
+        token: attempt.token,
+        threadId: attempt.originThread,
+        text: prompt,
+        images: attached.map(imageSource),
+        files: snapshotFiles.map((file) => ({
+          name: file.name,
+          mimeType: file.type,
+          size: file.size,
+        })),
+        at: Date.now(),
+        placement: mode === "steer" ? "steering" : "turn",
+        acceptedMessageId: null,
+      });
+    }
     if (mode === "send" || attempt.originThread === null) {
-      await submitComposerAttempt(attempt, attached);
+      await submitComposerAttempt(attempt, attached, attachedFiles);
     } else {
       const id = attempt.originThread;
       const method = mode === "steer" ? "pi.steer" : "pi.followUp";
       try {
-        if (mode === "steer") await attempt.daemon.steer(id, attempt.payload.text, attached);
-        else await attempt.daemon.followUp(id, attempt.payload.text, attached);
+        if (mode === "steer") await attempt.daemon.steer(id, attempt.payload.text, attached, attachedFiles);
+        else await attempt.daemon.followUp(id, attempt.payload.text, attached, attachedFiles);
         clearAcceptedInput(attempt);
       } catch (error: unknown) { reportFailure(method, error); }
     }
   } catch (error: unknown) {
     if (attempt.input.owns(composerView)) {
-      connectionError.set(t("errors.pastedImages", { error: error instanceof Error ? error.message : String(error) }));
+      connectionError.set(t("errors.pastedAttachments", { error: error instanceof Error ? error.message : String(error) }));
     }
   } finally { finishComposerAttempt(attempt); }
 }
 
 function composerInput() {
-  return { view: composerView, revision: composerRevision, text: draft(), images: draftImages() };
+  return {
+    view: composerView,
+    revision: composerRevision,
+    text: draft(),
+    images: draftImages(),
+    files: draftFiles(),
+  };
 }
 
 /** Only a request attempt is local. Messages, runs and their phase belong to the daemon. */
-function beginComposerSubmission(prompt: string, images: readonly ComposerImage[], existingId?: string,
+function beginComposerSubmission(prompt: string, images: readonly ComposerImage[], files: readonly ComposerFile[],
+  existingId?: string,
   contexts: readonly TerminalContext[] = emptyTerminalDraft): ComposerAttempt | null {
   if (submissionLocked()) return null;
   const id = existingId ?? activeThreadId();
@@ -2264,7 +2057,7 @@ function beginComposerSubmission(prompt: string, images: readonly ComposerImage[
     model: selectedModel === null ? null : { provider: selectedModel.provider, id: selectedModel.id, name: selectedModel.name },
     thinkingLevel: preferredThinkingLevel(),
   } : undefined;
-  const input = new SubmissionDraft({ ...snapshot, images,
+  const input = new SubmissionDraft({ ...snapshot, images, files,
     revision: snapshot.text.trim() === prompt ? snapshot.revision : -1 }, initialSession !== undefined);
   const sessionId = draftSessionId();
   const preset = draftAgentPreset();
@@ -2303,10 +2096,13 @@ function clearAcceptedInput(attempt: ComposerAttempt): boolean {
   if (plan === null) return false;
   if (plan.clearText) draft.set("");
   const removed = new Set(plan.removeImages.map((image) => image.id));
+  const removedFiles = new Set(plan.removeFiles.map((file) => file.id));
   // The attempt retains the previews until its outcome is known, for failure recovery.
   draftImages.set(draftImages().filter((image) => !removed.has(image.id)));
+  draftFiles.set(draftFiles().filter((file) => !removedFiles.has(file.id)));
   historyIndex.set(null);
   draftImageError.set(null);
+  draftFileError.set(null);
   return true;
 }
 
@@ -2320,9 +2116,22 @@ function acceptedComposerSubmission(attempt: ComposerAttempt, accepted: Submissi
     attempt.input.moveTo(composerView);
   }
   submissionTransport.set({ token: attempt.token, view: composerView, accepted });
+  const echo = submissionEcho();
+  if (echo?.token === attempt.token) {
+    submissionEcho.set({
+      ...echo,
+      threadId: accepted.threadId,
+      acceptedMessageId: accepted.messageId,
+    });
+  }
 }
 
-async function submitComposerAttempt(attempt: ComposerAttempt, images: readonly PromptImage[]): Promise<void> {
+async function submitComposerAttempt(
+  attempt: ComposerAttempt,
+  images: readonly PromptImage[],
+  files: readonly PromptFile[] = [],
+  storedFiles: readonly StoredFile[] = [],
+): Promise<void> {
   try {
     if (attempt.originThread === null) {
       const projectId = await attempt.project;
@@ -2335,7 +2144,7 @@ async function submitComposerAttempt(attempt: ComposerAttempt, images: readonly 
       }
       attempt.payload.projectId = projectId;
     }
-    const answer = await attempt.daemon.submit({ ...attempt.payload, images },
+    const answer = await attempt.daemon.submit({ ...attempt.payload, images, files, storedFiles },
       (accepted) => acceptedComposerSubmission(attempt, accepted));
     // The accepted frame may have been lost. A final/reconciled response is sufficient.
     acceptedComposerSubmission(attempt, answer);
@@ -2343,7 +2152,6 @@ async function submitComposerAttempt(attempt: ComposerAttempt, images: readonly 
       composerNeedsInitialSelection = false;
       if (attempt.payload.worktree) draftEnvMode.set("local");
       if (answer.disposition === "handled") probeWorkspace();
-      transcriptList?.scrollToEnd({ animated: false });
     }
     if (attempt.originThread !== null && projectedShell(answer.threadId)?.title === t("sidebar.newThread")) {
       void attempt.daemon.renameThread(answer.threadId, shorten(attempt.payload.text))
@@ -2361,6 +2169,7 @@ async function submitComposerAttempt(attempt: ComposerAttempt, images: readonly 
     if (details?.promptDispatched === false && !details.outcomeUnknown && attempt.input.canRestore(composerInput())) {
       draft.set(attempt.input.snapshot.text);
       draftImages.set([...attempt.input.snapshot.images]);
+      draftFiles.set([...(attempt.input.snapshot.files ?? [])]);
       if (attempt.originThread !== null && attempt.contexts.length > 0) {
         setTerminalDraft(terminalDraftKey(attempt.environment, attempt.originThread), attempt.contexts);
       }
@@ -2373,12 +2182,20 @@ function finishComposerAttempt(attempt: ComposerAttempt): void {
   const held = new Set(draftImages().map((image) => image.id));
   releaseImages(attempt.input.snapshot.images.filter((image) => !held.has(image.id)));
   if (submissionTransport()?.token === attempt.token && attempt.accepted === null) submissionTransport.set(null);
+  if (submissionEcho()?.token === attempt.token && attempt.accepted === null) submissionEcho.set(null);
 }
 
 /** A new turn, for either agent and either an existing thread or a draft. */
-export function sendMessage(prompt: string, images: readonly PromptImage[] = [], existingId?: string): void {
-  const attempt = beginComposerSubmission(prompt, [], existingId);
-  if (attempt !== null) void submitComposerAttempt(attempt, images).finally(() => finishComposerAttempt(attempt));
+export function sendMessage(
+  prompt: string,
+  images: readonly PromptImage[] = [],
+  existingId?: string,
+  storedFiles: readonly StoredFile[] = [],
+): void {
+  const attempt = beginComposerSubmission(prompt, [], [], existingId);
+  if (attempt !== null) {
+    void submitComposerAttempt(attempt, images, [], storedFiles).finally(() => finishComposerAttempt(attempt));
+  }
 }
 
 /** Whether the user dismissed the `/` list for the draft they are typing. It comes
@@ -2731,7 +2548,7 @@ export function stopRun() {
 
 /** Asks the daemon for a new queue. False when another change is still in flight. */
 export function rewriteQueue(
-  next: { steering: string[]; followUp: string[] },
+  next: QueueRewrite,
   after: (() => void) | null = null,
 ): boolean {
   const id = activeThreadId();
@@ -2765,6 +2582,7 @@ export function beginQueueEdit(row: QueuedPrompt) {
     /* Pi's queue holds text, so the images a draft was holding are not the edited
      * row's: the composer starts this edit with the row alone. */
     dropDraftImages(draftImages());
+    dropDraftFiles(draftFiles());
     changeComposerDraft(removed.text);
     historyIndex.set(null);
   })) {
@@ -2781,6 +2599,7 @@ export function cancelQueueEdit() {
   editingQueueRow.set(null);
   changeComposerDraft("");
   dropDraftImages(draftImages());
+  dropDraftFiles(draftFiles());
 }
 
 /** T3 Code's "Send now": pull the row out of the queue and deliver it into the
@@ -2805,7 +2624,7 @@ export function sendQueuedNow(row: QueuedPrompt) {
   const promoted = promoteQueued(queue(), row);
   /* A queued prompt is text: Pi's queue holds what it will say, and the images it
    * came with went with the turn that queued it. */
-  rewriteQueue(promoted.rewrite, () => sendMessage(promoted.text, [], id));
+  rewriteQueue(promoted.rewrite, () => sendMessage(promoted.text, [], id, row.files));
 }
 
 /** The text typed into Pi's `input` / `editor` question, and the question it was

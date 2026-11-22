@@ -1,4 +1,5 @@
 /** Window-local sidebar decisions. Project and thread entities stay daemon-owned. */
+import { t } from "nsh/i18n";
 import type { Project } from "./protocol";
 import { activeFrom, archivedFrom, isSettled, pinnedFrom, settledFrom, workingFrom } from "./threads";
 import type { ThreadShell } from "./threads";
@@ -8,6 +9,22 @@ export function matchingProjects<T extends Project>(projects: readonly T[], quer
   return projects
     .filter((project) => `${project.label} ${project.path}`.toLowerCase().includes(needle))
     .sort((left, right) => left.label.localeCompare(right.label) || left.path.localeCompare(right.path));
+}
+
+/** How long a run has been going, T3 Code's working timer
+ * (`formatWorkingTimer` + `formatDuration`): whole seconds under a minute, then
+ * only the non-zero h / m / s parts — "45s", "1m", "2m 5s", "1h 4m 9s". */
+export function formatWorkingDuration(elapsedMs: number): string {
+  const seconds = Math.max(0, Math.floor((Number.isFinite(elapsedMs) ? elapsedMs : 0) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const parts: string[] = [];
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const rest = seconds % 60;
+  if (hours > 0) parts.push(t("time.hours", { count: hours }));
+  if (minutes > 0) parts.push(t("time.minutes", { count: minutes }));
+  if (rest > 0) parts.push(t("time.seconds", { count: rest }));
+  return parts.join(" ");
 }
 
 /** Ordinary selection replaces the scope; Shift keeps the menu open and toggles. */

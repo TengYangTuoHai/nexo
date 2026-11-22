@@ -1213,6 +1213,8 @@ fn a_snapshot_names_one_position_for_everything_in_it() {
                         steering: vec![QueuedPrompt {
                             id: "q-1".to_owned(),
                             text: "Also count them".to_owned(),
+                            prompt_text: "Also count them".to_owned(),
+                            files: Vec::new(),
                         }],
                         follow_up: Vec::new(),
                         through_seq: Seq::ZERO,
@@ -1946,15 +1948,21 @@ fn a_queue_round_trips_and_an_empty_one_is_still_an_answer() {
                         QueuedPrompt {
                             id: "q-1".to_owned(),
                             text: "one".to_owned(),
+                            prompt_text: "one".to_owned(),
+                            files: Vec::new(),
                         },
                         QueuedPrompt {
                             id: "q-2".to_owned(),
                             text: "two".to_owned(),
+                            prompt_text: "two".to_owned(),
+                            files: Vec::new(),
                         },
                     ],
                     follow_up: vec![QueuedPrompt {
                         id: "q-3".to_owned(),
                         text: "three".to_owned(),
+                        prompt_text: "three".to_owned(),
+                        files: Vec::new(),
                     }],
                     through_seq: Seq::ZERO,
                 },

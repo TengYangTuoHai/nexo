@@ -10,7 +10,7 @@
 use nexo_core::projection::{MESSAGES_PER_THREAD, Projector, raw};
 use nexo_proto::entities::{
     AgentKind, CallState, ContentBlock, DialogKind, JobStatus, MessageContent, PromptImage,
-    PromptIntent, RunStatus, RuntimeState, ThreadStatus,
+    PromptIntent, RunStatus, RuntimeState, StoredFile, ThreadStatus,
 };
 use nexo_proto::events::EventBody;
 use serde_json::{Value, json};
@@ -1207,6 +1207,7 @@ fn thinking_and_a_tool_call_keep_their_own_blocks() {
         .map(|block| match block {
             nexo_proto::entities::ContentBlock::Text { .. } => "text",
             nexo_proto::entities::ContentBlock::Image { .. } => "image",
+            nexo_proto::entities::ContentBlock::File { .. } => "file",
             nexo_proto::entities::ContentBlock::Thinking { .. } => "thinking",
             nexo_proto::entities::ContentBlock::ToolCall { .. } => "toolCall",
             nexo_proto::entities::ContentBlock::ToolResult { .. } => "toolResult",
@@ -1725,6 +1726,37 @@ fn a_queue_update_replaces_the_whole_queue() {
     assert!(state.queue.follow_up.is_empty());
     // An empty queue is still an answer, not an absence.
     assert_eq!(state.queue.thread_id, T1);
+}
+
+#[test]
+fn a_queued_prompt_keeps_its_file_cards() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    let file = StoredFile {
+        name: "notes.txt".to_owned(),
+        mime_type: "text/plain".to_owned(),
+        size: 5,
+        path: "/tmp/nexo/notes.txt".to_owned(),
+    };
+    let agent_text = "Read it\n\nAttached files:\n- /tmp/nexo/notes.txt";
+    projector.expect_prompt_attached(
+        T1,
+        agent_text,
+        "Read it",
+        &[],
+        std::slice::from_ref(&file),
+        PromptIntent::QueuedTurn,
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"threadId": T1, "type": "queue_update", "steering": [agent_text], "followUp": []}),
+    );
+
+    let row = &projector.thread(T1).expect("thread").queue.steering[0];
+    assert_eq!(row.text, "Read it");
+    assert_eq!(row.prompt_text, agent_text);
+    assert_eq!(row.files, vec![file]);
 }
 
 #[test]

@@ -151,32 +151,6 @@ import {
 } from "./promptImages";
 import type { ComposerImage } from "./promptImages";
 import {
-  COLLAPSED_FADE_HEIGHT,
-  dayStartMs,
-  firstLine,
-  foldedPrompt,
-  formatPromptTime,
-  formatPromptTimestampTooltip,
-  formatRunDuration,
-  formatWorkingDuration,
-  latestCompletedParagraphFirstLine,
-  LIVE_ROW_ID,
-  processGroupTitle,
-  reasoningText,
-  showsSteerMarker,
-  timelineRows,
-} from "./timeline";
-import type {
-  CallRow,
-  ProcessActivity,
-  ProcessRow,
-  ThoughtRow,
-  TimelineRow,
-  ToolVariant,
-  TranscriptRow as TranscriptItem,
-  TurnFoldRow,
-} from "./timeline";
-import {
   editQueued,
   followUpRows,
   pendingSteerRows,
