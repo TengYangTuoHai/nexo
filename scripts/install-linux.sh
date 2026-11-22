@@ -15,6 +15,7 @@
 
 set -euo pipefail
 
+invocation_dir="$PWD"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 usage() {
@@ -27,7 +28,8 @@ written under ~/.local/share/applications. Quits the installed window and stops
 the daemon first, so the next launch starts the daemon from the new install.
 
 NEXO_INSTALL_DIR, NEXO_BIN_DIR, XDG_DATA_HOME and NEXO_STATE_DIR override the
-destinations and the daemon state directory.
+destinations and the daemon state directory. NEXO_ARCHIVE names an already
+packaged Nexo-linux-<arch>.tar.gz to install instead of packaging the checkout.
 TEXT
 }
 
@@ -48,11 +50,20 @@ case "$(uname -m)" in
   *) fail "unsupported Linux architecture: $(uname -m)" ;;
 esac
 
-step "Packaging the release"
-./scripts/package-linux.sh
-
-ARCHIVE="dist/Nexo-linux-$arch.tar.gz"
-[[ -f "$ARCHIVE" ]] || fail "packaging left no $ARCHIVE"
+ARCHIVE="${NEXO_ARCHIVE:-}"
+if [[ -n "$ARCHIVE" ]]; then
+  case "$ARCHIVE" in
+    /*) ;;
+    *) ARCHIVE="$invocation_dir/$ARCHIVE" ;;
+  esac
+  [[ -f "$ARCHIVE" ]] || fail "no archive at $ARCHIVE"
+  step "Installing $ARCHIVE"
+else
+  step "Packaging the release"
+  ./scripts/package-linux.sh
+  ARCHIVE="dist/Nexo-linux-$arch.tar.gz"
+  [[ -f "$ARCHIVE" ]] || fail "packaging left no $ARCHIVE"
+fi
 
 INSTALL_DIR="${NEXO_INSTALL_DIR:-$HOME/.local/opt/nexo}"
 BIN_DIR="${NEXO_BIN_DIR:-$HOME/.local/bin}"
