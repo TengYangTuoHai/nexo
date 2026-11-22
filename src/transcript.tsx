@@ -315,7 +315,6 @@ import {
   busy,
   cancelQueueEdit,
   collapsedFade,
-  collapsedTurnFolds,
   copiedRow,
   editingQueueRow,
   expandedCalls,
@@ -1066,12 +1065,7 @@ export function GroupItem(props: { item: () => ThoughtRow | CallRow }) {
  * the duration in the code face, the chevron turning as it opens. */
 export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
   const row = () => props.row();
-  /* The newest closed turn's fold starts open and a click closes it; the older
-   * ones start closed and a click opens them. */
-  const open = () =>
-    row().openByDefault
-      ? !collapsedTurnFolds().includes(row().id)
-      : expandedTurnFolds().includes(row().id);
+  const open = () => expandedTurnFolds().includes(row().id);
   const hover = signal(false);
   const color = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
   const completed = () => {
@@ -1086,8 +1080,7 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
       testID={`turn-fold-${row().turnId}`}
       accessibilityLabel={completed()}
       onPress={() => {
-        const list = row().openByDefault ? collapsedTurnFolds : expandedTurnFolds;
-        toggleOpen(list, (ids) => list.set(ids), row().id);
+        toggleOpen(expandedTurnFolds, (ids) => expandedTurnFolds.set(ids), row().id);
       }}
       onMouseEnter={() => hover.set(true)}
       onMouseLeave={() => {

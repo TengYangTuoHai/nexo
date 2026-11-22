@@ -194,6 +194,7 @@ import {
   reasoningText,
   showsSteerMarker,
   timelineRows,
+  visibleTranscriptRows,
 } from "./timeline";
 import type {
   CallRow,
@@ -634,10 +635,6 @@ export const expandedPrompts = signal<string[]>([]);
  * row's id. DeepSeek Harness keeps this per Turn in its UI-state store; a turn
  * that is still running is always open and never listed here. */
 export const expandedTurnFolds = signal<string[]>([]);
-/** And the other way: the newest closed turn's fold starts open — DSH's
- * `next-input` timing — until the next prompt closes it, or a click does. These
- * are the ones a person closed by hand before that happened. */
-export const collapsedTurnFolds = signal<string[]>([]);
 /** Which step-process group shows its rows. DSH keeps this per group in the
  * component; here it is keyed by id, so it survives a cell being reused. */
 export const expandedProcessGroups = signal<string[]>([]);
@@ -1213,24 +1210,9 @@ export const transcriptRows = computed(() => {
 });
 
 /** A closed turn's groups sit behind its fold: they are in the list only while
- * the fold is open — by default for the newest closed turn, by click for the
- * older ones. The running turn's groups always show. */
+ * the fold is open. The running turn's groups always show. */
 export const visibleRows = computed(() => {
-  const rows = transcriptRows();
-  const opened = expandedTurnFolds();
-  const closed = collapsedTurnFolds();
-  const openTurns = new Set(
-    rows
-      .filter(
-        (row) =>
-          row.kind === "turnFold" &&
-          (row.openByDefault ? !closed.includes(row.id) : opened.includes(row.id)),
-      )
-      .map((row) => (row.kind === "turnFold" ? row.turnId : "")),
-  );
-  return rows.filter(
-    (row) => row.kind !== "process" || row.running || openTurns.has(row.turnId),
-  );
+  return visibleTranscriptRows(transcriptRows(), expandedTurnFolds());
 });
 
 /* One thread on screen. The daemon owns the process and the transcript, so

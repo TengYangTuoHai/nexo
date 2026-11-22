@@ -211,10 +211,6 @@ export type TurnFoldRow = {
   turnId: string;
   /** How long the turn took, in ms; null when its messages carried no stamps. */
   durationMs: number | null;
-  /** DeepSeek Harness's `next-input` timing: the newest closed turn's fold stays
-   * open until the next prompt arrives to close it; older turns' folds start
-   * closed. */
-  openByDefault: boolean;
 };
 
 /** What the transcript list holds: a turn's prose, a step-process group, or the
@@ -560,7 +556,7 @@ export function timelineRows(
     runEndedAt = null;
   };
 
-  const closeTurn = (open: boolean, latest: boolean) => {
+  const closeTurn = (open: boolean) => {
     flushRun(open);
     if (turnRows.length > 0) {
       if (turnHasGroups && !open) {
@@ -572,9 +568,6 @@ export function timelineRows(
             turnStartedAt !== null && turnEndedAt !== null
               ? Math.max(1000, turnEndedAt - turnStartedAt)
               : null,
-          /* The newest closed turn's fold starts open — DSH's `next-input`
-           * timing — and the next prompt's arrival closes it. */
-          openByDefault: latest,
         });
       }
       /* T3 Code's `showAssistantMeta`: the reply that ended the response carries
@@ -596,7 +589,7 @@ export function timelineRows(
 
   const pushMessage = (message: TranscriptMessage) => {
     if (message.role === "user") {
-      closeTurn(false, false);
+      closeTurn(false);
       turnId = message.id;
       runIndex = 0;
       turnStartedAt = message.at;
@@ -679,7 +672,7 @@ export function timelineRows(
       intent: "steer",
     });
   }
-  closeTurn(turnOpen, true);
+  closeTurn(turnOpen);
 
   /* T3 Code groups only the user's own turns; every user row here is one. A group
    * or fold row between two turns is not a turn, so it is skipped when looking
@@ -702,6 +695,23 @@ export function timelineRows(
       continuesSteer: groupedWithPrevious && isSteer(row.intent) && isSteer(userRowOf(previous)?.intent),
     };
   });
+}
+
+/** The rows the transcript draws: open folds show their turn's groups, a running
+ * turn shows its live groups without a fold, and everything else waits for a
+ * click on the fold. */
+export function visibleTranscriptRows(
+  rows: readonly TranscriptRow[],
+  openedTurnFolds: readonly string[],
+): TranscriptRow[] {
+  const openTurns = new Set(
+    rows.flatMap((row) =>
+      row.kind === "turnFold" && openedTurnFolds.includes(row.id) ? [row.turnId] : [],
+    ),
+  );
+  return rows.filter(
+    (row) => row.kind !== "process" || row.running || openTurns.has(row.turnId),
+  );
 }
 
 /** T3 Code's `MAX_COLLAPSED_USER_MESSAGE_LINES` and `..._LENGTH`: a prompt longer

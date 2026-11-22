@@ -150,17 +150,21 @@ test(
 
   await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 120000 });
   await app.wait(400);
-  /* The turn closed: its groups fold behind a row that says how long it took —
-   * and for the newest turn that fold starts open, closing only when the next
-   * prompt arrives (DeepSeek Harness's `next-input` timing). The group's own
-   * header counts its kinds; its rows stay hidden until it is opened. */
+  /* The turn closed: its groups fold behind a row that says how long it took.
+   * Like T3 Code, that fold starts closed, so the group headers and their rows
+   * stay hidden until the reader opens it. */
   expect(app.shows("text:Completed in")).toBe(true);
-  expect(app.shows("text:Ran commands")).toBe(true);
+  expect(app.shows("text:Ran commands")).toBe(false);
   /* The call's summary line is gone with the rows; what a tool printed is not
    * a row of the transcript either. */
   expect(app.count("text:sleep 6 && ls")).toBe(0);
   expect(app.texts().some((text) => text.includes("AGENTS.md"))).toBe(false);
   await app.screenshot("shots/msg-11-work-rows.png");
+
+  await app.press("text:Completed in");
+  await app.wait(300);
+  expect(app.shows("text:Ran commands")).toBe(true);
+  await app.screenshot("shots/msg-11b-fold-open.png");
 
   await app.press("text:Ran commands");
   await app.wait(300);
@@ -191,9 +195,11 @@ test(
      * model can stay hunting for minutes; the wait covers the whole run. */
     await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 300000 });
     await app.wait(400);
-    /* Afterwards the newest turn's fold is open by default, but its groups start
-     * collapsed: a group that only thought is titled by its thought, and is named
-     * "Think" as a whole, so its header is what opens it. */
+    /* Afterwards the turn is folded, as every closed turn is. Opening it shows
+     * the group; a group that only thought is titled by its thought, and is
+     * named "Think" as a whole, so its header is what opens it. */
+    await app.press("text:Completed in");
+    await app.wait(400);
     await app.press("label:Think");
     await app.wait(400);
     expect(app.shows("text:Think")).toBe(true);
@@ -217,9 +223,11 @@ test(
     await app.keyboard.press("enter");
     await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 120000 });
     await app.wait(400);
-    /* Closed, the transcript is the fold and the group header, not the call's
-     * rows, and not its output. */
+    /* Closed, the transcript is the fold, not the group header, the call's
+     * rows, or its output. */
     expect(app.texts().some((text) => text.includes("AGENTS.md"))).toBe(false);
+    await app.press("text:Completed in");
+    await app.wait(300);
     await app.press("text:Ran commands");
     await app.wait(300);
     /* The row opens to the terminal card: the command over a `$`, and what it
@@ -247,14 +255,17 @@ test(
     await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 120000 });
     await app.wait(400);
 
-    /* One turn, two calls: one fold row over the turn — open by default until
-     * the next prompt — and one group whose header counts the kind once. */
+    /* One turn, two calls: one closed fold row over the turn, and one group that
+     * appears when the fold is opened. */
     expect(app.count("text:Completed in")).toBe(1);
-    expect(app.shows("text:Ran commands")).toBe(true);
+    expect(app.shows("text:Ran commands")).toBe(false);
     await app.screenshot("shots/msg-12-work-group.png");
 
-    /* Closing the fold takes the group out of the list; opening it again puts it
-     * back. */
+    /* Opening the fold puts the group in the list; closing it takes the group
+     * back out. */
+    await app.press("text:Completed in");
+    await app.wait(300);
+    expect(app.shows("text:Ran commands")).toBe(true);
     await app.press("text:Completed in");
     await app.wait(300);
     expect(app.shows("text:Ran commands")).toBe(false);

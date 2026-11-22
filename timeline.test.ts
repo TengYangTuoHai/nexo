@@ -17,6 +17,7 @@ import {
   timelineRows,
   tokenRateLabel,
   toolVariant,
+  visibleTranscriptRows,
 } from "./src/timeline";
 import type { CallRow, ProcessRow, TimelineRow, TranscriptRow } from "./src/timeline";
 import type { ChatMessage } from "./src/threads";
@@ -313,13 +314,12 @@ describe("the step-process group", () => {
       false,
     );
     const fold = rows.find((row) => row.kind === "turnFold");
-    /* The newest closed turn's fold starts open — DSH's `next-input` timing. */
-    expect(fold).toMatchObject({ id: "turn:u1", turnId: "u1", durationMs: 12_000, openByDefault: true });
+    expect(fold).toMatchObject({ id: "turn:u1", turnId: "u1", durationMs: 12_000 });
     expect(groups(rows).map((group) => group.id)).toEqual(["process:u1:0"]);
     expect(groups(rows)[0]!.running).toBe(false);
   });
 
-  test("an older turn's fold starts closed; only the newest starts open", () => {
+  test("every closed turn starts folded", () => {
     const rows = timelineRows(
       [
         user("u1", "go", 1_000),
@@ -331,10 +331,20 @@ describe("the step-process group", () => {
       false,
     );
     const folds = rows.filter((row) => row.kind === "turnFold");
-    expect(folds.map((row) => [row.turnId, row.openByDefault])).toEqual([
-      ["u1", false],
-      ["u2", true],
-    ]);
+    expect(folds.map((row) => row.turnId)).toEqual(["u1", "u2"]);
+  });
+
+  test("a closed turn's groups wait for its fold to open", () => {
+    const rows = timelineRows(
+      [
+        user("u1", "go", 1_000),
+        { ...assistant("a1", "", 2_000), calls: [call("bash", { command: "ls" })] },
+      ],
+      null,
+      false,
+    );
+    expect(visibleTranscriptRows(rows, []).some((row) => row.kind === "process")).toBe(false);
+    expect(visibleTranscriptRows(rows, ["turn:u1"]).some((row) => row.kind === "process")).toBe(true);
   });
 
   test("a running turn gets no fold, and its groups title live", () => {
@@ -344,6 +354,7 @@ describe("the step-process group", () => {
       true,
     );
     expect(rows.some((row) => row.kind === "turnFold")).toBe(false);
+    expect(visibleTranscriptRows(rows, []).some((row) => row.kind === "process")).toBe(true);
     const group = groups(rows)[0]!;
     expect(group.running).toBe(true);
     expect(group.activity).toBe("commands");
