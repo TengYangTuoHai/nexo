@@ -11,22 +11,28 @@ async function launch() {
 
 test("assistant prose streams on the canvas and keeps its closing actions", async () => {
   const app = await launch();
-  const prompt = "Say one short sentence about this folder, then stop.";
+  const prompt = "stream one short sentence about this folder, then stop.";
   await app.type("id:composer-input", prompt);
   await app.press("id:composer-send");
 
   await app.waitFor("id:working-row", { timeout: 15000 });
   await app.waitFor("id:assistant-text-streaming", { timeout: 30000 });
+  await app.waitFor("id:assistant-streaming-caret", { timeout: 15000 });
+  await app.waitFor("id:assistant-streaming-tail-fade", { timeout: 15000 });
   await app.screenshot("shots/assistant-1-streaming.png");
+  await app.wait(300);
+  await app.screenshot("shots/assistant-1b-streaming-pulse.png");
 
   await app.waitUntil(() => app.shows("id:composer-send"), { timeout: 60000 });
   await app.waitFor("id:working-row", { state: "gone", timeout: 15000 });
   expect(app.shows("id:assistant-text-streaming")).toBe(false);
-  expect(app.count("text:Scripted reply")).toBeGreaterThanOrEqual(2);
+  expect(app.shows("id:assistant-streaming-caret")).toBe(false);
+  expect(app.shows("id:assistant-streaming-tail-fade")).toBe(false);
+  expect(app.shows("text:Streamed reply")).toBe(true);
   expect(app.count("text:10 tok/s")).toBeGreaterThanOrEqual(2);
   await app.screenshot("shots/assistant-2-settled.png");
 
-  await app.hover("text:Scripted reply >> nth=1");
+  await app.hover("text:Streamed reply");
   await app.wait(300);
   expect(app.shows("label:Copy reply")).toBe(true);
   await app.screenshot("shots/assistant-3-hover.png");

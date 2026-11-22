@@ -17,7 +17,7 @@
  */
 
 import { t } from "nsh/i18n";
-import { openUrl } from "nsh";
+import { createAnimatedValue, Easing, effect, openUrl, View } from "nsh";
 import { TextView } from "nsh/base";
 import type { TextViewClasses, TextViewStyles } from "nsh/base";
 import { palette, withAlpha } from "./theme";
@@ -259,6 +259,36 @@ function openMarkdownLink(url: string): void {
  * that room back when the heading is the turn's first block. */
 const LEADING_HEADING = /^ {0,3}#{1,6} /;
 
+/** nsh's streaming caret, with the app's own pulse: a quiet block at the end of
+ * the last Markdown block while the reply is still arriving. */
+function StreamingCaret() {
+  const opacity = createAnimatedValue(1);
+  effect(() => {
+    void opacity.keyframes([1, 1, 0.2, 0.2, 1], {
+      duration: 900,
+      easing: Easing.linear,
+      iterations: "infinite",
+      frameRate: 30,
+    });
+    return () => void opacity.stop();
+  });
+  return (
+    <View
+      testID="assistant-streaming-caret"
+      accessibilityElementsHidden
+      style={{
+        width: 7,
+        height: 17,
+        marginLeft: 2,
+        marginRight: 2,
+        borderRadius: 1.5,
+        backgroundColor: withAlpha(palette.foreground, 0.72),
+        opacity,
+      }}
+    />
+  );
+}
+
 /** One turn's Markdown, as T3 Code's `ChatMarkdown` shows it: prose on the
  * canvas, no bubble of its own. `streaming` tells the parser the text is still
  * arriving, so syntax its end leaves open (`**bold`, an open fence, a table
@@ -285,6 +315,7 @@ export function MarkdownBody(props: {
       classes={MARKDOWN_CLASSES}
       selectable
       links="report"
+      streamingCaret={props.streaming ? <StreamingCaret /> : undefined}
       onLinkPress={(event) => openMarkdownLink(event.url)}
       codeBlockActions={[{ id: "copy", label: t("markdown.copyCode") }]}
       style={{

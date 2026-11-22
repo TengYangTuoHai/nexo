@@ -5,7 +5,7 @@ import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { CONTENT_MAX_WIDTH } from "./appModel";
 import { MarkdownBody } from "./markdownView";
-import { palette } from "./theme";
+import { palette, withAlpha } from "./theme";
 import { formatMessageClock, LIVE_ROW_ID, tokenRateLabel } from "./timeline";
 import type { AssistantMessageRow } from "./timeline";
 import { CopyButton, TokenRate } from "./transcriptActions";
@@ -17,6 +17,29 @@ const ROW_PADDING_X = 4;
 const ROW_PADDING_Y = 2;
 const META_MARGIN_TOP = 6;
 const ACTIONS_REVEAL_MS = 200;
+const STREAMING_TAIL_FADE_HEIGHT = 28;
+
+const streamingTailFade = () =>
+  `linear-gradient(to bottom, ${withAlpha(palette.background, 0)}, ${withAlpha(palette.background, 0.92)})`;
+
+/** The last line of a live reply fades into the canvas, so the arriving tail
+ * reads as output still being written. It takes no pointer input. */
+function StreamingTailFade() {
+  return (
+    <View
+      testID="assistant-streaming-tail-fade"
+      style={{
+        position: "absolute",
+        left: 0,
+        right: 0,
+        bottom: 0,
+        height: STREAMING_TAIL_FADE_HEIGHT,
+        backgroundImage: streamingTailFade(),
+        pointerEvents: "none",
+      }}
+    />
+  );
+}
 
 export function AssistantTurn(props: { row: () => AssistantMessageRow }) {
   const row = () => props.row();
@@ -44,11 +67,16 @@ export function AssistantTurn(props: { row: () => AssistantMessageRow }) {
               {t("transcript.emptyResponse")}
             </Text>
           }>
-            <MarkdownBody
-              text={row().text}
-              testID={`assistant-text-${row().live ? LIVE_ROW_ID : row().id}`}
-              streaming={row().live}
-            />
+            <View style={{ position: "relative", width: "100%", minWidth: 0 }}>
+              <MarkdownBody
+                text={row().text}
+                testID={`assistant-text-${row().live ? LIVE_ROW_ID : row().id}`}
+                streaming={row().live}
+              />
+              <If when={row().live}>
+                <StreamingTailFade />
+              </If>
+            </View>
           </If>
           <If when={row().showsMeta}>
             <AssistantMeta row={row} />
