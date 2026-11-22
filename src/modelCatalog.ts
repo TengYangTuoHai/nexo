@@ -88,6 +88,15 @@ export function catalogModelName(agent: AgentKind | null, model: (ModelRef & { n
   return catalogModels(agent).find((row) => row.provider === model.provider && row.id === model.id)?.name ?? model.name;
 }
 
+/** A catalog name without the route suffix an agent appends after ` · `, such as
+ * "SuperGPT · Macmini" or "OpenCode Go". The picker and its rows keep the full
+ * name; the composer's trigger uses this part, because the route belongs to the
+ * model row rather than to the control that names the model. */
+export function modelTriggerName(name: string): string {
+  const separator = name.indexOf(" · ");
+  return separator > 0 ? name.slice(0, separator) : name;
+}
+
 /** What an agent said when it could not name its models, if anything. */
 export function catalogProblem(agent: AgentKind): string | null {
   return problems()[agent];

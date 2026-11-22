@@ -168,8 +168,6 @@
   },
   "header": {
     "threadDetails": "Thread details",
-    "terminalDrawer": "Terminal",
-    "terminalUnavailable": "Open a conversation to use its terminal",
     "unavailable": "%{label} is unavailable",
     "newThreadIn": "New thread in %{project}",
     "loadOlder": "Load older messages",

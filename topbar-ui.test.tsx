@@ -115,8 +115,8 @@ test("the header once the sidebar is away", async () => {
 test("the panel controls at the header's right end", async () => {
   const app = await launchWithThread();
   expect(app.shows("id:header-toggle-thread-details")).toBe(true);
-  expect(app.shows("id:header-toggle-terminal-drawer")).toBe(true);
   expect(app.shows("id:header-toggle-right-panel")).toBe(true);
+  expect(app.shows("id:header-toggle-terminal-drawer")).toBe(false);
 
   await app.press("id:header-toggle-thread-details");
   await app.wait(600);
@@ -144,7 +144,6 @@ test("the panel controls at the header's right end", async () => {
     || app.texts().includes("No workspace changes.")
     || app.texts().includes("This workspace is outside a Git repository."));
   expect(app.shows("id:chat-column >> id:header-toggle-thread-details")).toBe(true);
-  expect(app.shows("id:chat-column >> id:header-toggle-terminal-drawer")).toBe(true);
   expect(app.shows("id:chat-column >> id:header-toggle-right-panel")).toBe(true);
   expect(app.shows("id:chat-column >> id:workspace-changes-panel")).toBe(false);
   await app.screenshot("shots/workspace-right-sidebar-open.png");
@@ -152,7 +151,7 @@ test("the panel controls at the header's right end", async () => {
   await app.waitFor("id:workspace-changes-panel", { state: "gone" });
   await app.screenshot("shots/workspace-right-sidebar-closed.png");
 
-  await app.press("id:header-toggle-terminal-drawer");
+  await app.keyboard.press("mod+j");
   await app.waitFor("id:terminal-empty-new");
   await app.press("id:header-toggle-right-panel");
   await app.waitFor("id:terminal-empty-new", { state: "gone" });

@@ -168,8 +168,6 @@
   },
   "header": {
     "threadDetails": "スレッドの詳細",
-    "terminalDrawer": "ターミナルパネル",
-    "terminalUnavailable": "会話を開くとターミナルを使えます",
     "unavailable": "%{label} は利用できません",
     "newThreadIn": "%{project} で新しいスレッド",
     "loadOlder": "以前のメッセージを読み込む",

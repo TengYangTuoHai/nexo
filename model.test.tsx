@@ -8,6 +8,7 @@ import {
   catalogSources,
   declaredLevels,
   filterModels,
+  modelTriggerName,
   noteAvailableModels,
   noteCachedModels,
   setCatalogFetching,
@@ -64,6 +65,13 @@ describe("The agents' model catalogs", () => {
     expect(availableThinkingLevels()).toEqual(["low", "medium", "high", "xhigh", "max"]);
     expect(thinkingLevelLabel("xhigh")).toBe("Extra High");
     expect(thinkingLevelLabel("off")).toBe("Off");
+  });
+
+  test("the composer's trigger drops the route an agent appends to a model name", () => {
+    expect(modelTriggerName("GPT-6.2-Astra · SuperGPT · Macmini")).toBe("GPT-6.2-Astra");
+    expect(modelTriggerName("DeepSeek V4.1 Flash 1017 · OpenCode Go")).toBe("DeepSeek V4.1 Flash 1017");
+    /* A name the agent did not decorate stays whole. */
+    expect(modelTriggerName("Fake Model")).toBe("Fake Model");
   });
 
   test("a harness host's provider groups are one agent's entry, not one each", () => {

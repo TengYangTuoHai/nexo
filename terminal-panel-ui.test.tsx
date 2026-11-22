@@ -11,7 +11,7 @@ test("the right panel runs and retains interactive terminals per thread", async 
     const second = "id:sidebar-panel >> text:Terminal QA B";
     await app.waitFor(first, wait);
     await app.press(first);
-    await app.press("id:header-toggle-terminal-drawer");
+    await app.keyboard.press("mod+j");
     await app.waitFor("id:terminal-empty-new", wait);
     await screenshot(app, "empty");
 
@@ -52,7 +52,7 @@ test("the right panel runs and retains interactive terminals per thread", async 
     await app.press(second);
     await app.waitFor("id:thread-terminal-panel", { ...wait, state: "gone" });
     expect(app.shows("id:composer-terminal-contexts")).toBe(false);
-    await app.press("id:header-toggle-terminal-drawer");
+    await app.keyboard.press("mod+j");
     await app.waitFor("id:terminal-empty-new", wait);
     await app.press(first);
     await app.waitFor("id:terminal-screen-1", wait);
@@ -60,7 +60,7 @@ test("the right panel runs and retains interactive terminals per thread", async 
     await app.waitUntil(() => app.texts().some((text) => text.trim() === "nexoptyok"), wait);
     await app.keyboard.press("mod+j");
     await app.waitFor("id:thread-terminal-panel", { ...wait, state: "gone" });
-    await app.press("id:header-toggle-terminal-drawer");
+    await app.keyboard.press("mod+j");
     await app.waitFor("id:terminal-close-pane-2", wait);
     await app.press("id:terminal-close-pane-2");
     await app.waitFor("id:terminal-close-confirm", wait);

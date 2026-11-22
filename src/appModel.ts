@@ -129,6 +129,7 @@ import {
   catalogModelName,
   catalogProblem,
   declaredLevels,
+  modelTriggerName,
   noteAvailableModels,
   noteCachedModels,
   noteThinkingLevels,
@@ -1780,6 +1781,13 @@ export function composerModelName(): string {
   if (model === null) return t("model.choose");
   const agent = shell?.agent ?? preferredAgent();
   return catalogModelName(agent, model) ?? t("model.choose");
+}
+
+/** The same name for the closed composer trigger, without the route suffix the
+ * agent appends. A route such as "SuperGPT · Macmini" would widen the trigger's
+ * hover surface without naming another model; the picker still shows it. */
+export function composerModelTriggerName(): string {
+  return modelTriggerName(composerModelName());
 }
 
 /** The thread's own thinking level, or the remembered choice for a draft. */

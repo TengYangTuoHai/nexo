@@ -168,8 +168,6 @@
   },
   "header": {
     "threadDetails": "线程详情",
-    "terminalDrawer": "终端面板",
-    "terminalUnavailable": "打开会话后即可使用终端",
     "unavailable": "%{label} 不可用",
     "newThreadIn": "在 %{project} 中新建线程",
     "loadOlder": "加载更早的消息",

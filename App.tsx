@@ -695,8 +695,6 @@ function DesktopShell() {
         <TopBar
           changesOpen={workspacePanel() === "changes"}
           toggleChanges={() => workspacePanel() === "changes" ? closeWorkspacePanel() : openWorkspacePanel("changes")}
-          terminalOpen={terminalOpen()}
-          toggleTerminal={toggleTerminal}
         />
         <View
           class="flex-1 min-h-0"
@@ -1168,9 +1166,9 @@ function Sidebar(props: { openMessageSearch: () => void }) {
  * and nothing else. The project item starts a thread in that project, the title
  * opens the thread's menu, a double click renames it in place, and a right click
  * anywhere on the breadcrumb opens the menu at the pointer. T3 Code's panel controls
- * sit at the right edge: thread details, terminals and workspace changes.
+ * sit at the right edge: thread details and workspace changes.
  * Every signal is read where it is used, never held in a local. */
-function TopBar(props: { changesOpen: boolean; toggleChanges: () => void; terminalOpen: boolean; toggleTerminal: () => void }) {
+function TopBar(props: { changesOpen: boolean; toggleChanges: () => void }) {
   const editing = () => renamingTitle();
   return (
     <View
@@ -1294,15 +1292,6 @@ function TopBar(props: { changesOpen: boolean; toggleChanges: () => void; termin
           label={t("header.threadDetails")}
           pressed={detailsOpen()}
           onPress={toggleDetails}
-        />
-        <HeaderToggle
-          id="terminal-drawer"
-          src={terminalIcon}
-          label={t("header.terminalDrawer")}
-          disabled={terminalThreadKey() === null}
-          unavailable={t("header.terminalUnavailable")}
-          pressed={props.terminalOpen}
-          onPress={props.toggleTerminal}
         />
         <HeaderToggle
           id="right-panel"

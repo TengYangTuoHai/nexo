@@ -271,6 +271,7 @@ import {
   dispatchPrompt,
   changeComposerDraft,
   composerModelName,
+  composerModelTriggerName,
   submissionLocked,
   submissionPreparation,
   draft,
@@ -334,6 +335,10 @@ const EMPTY_SETUP: SetupSnapshot = {
 /** T3 Code caps an approval's detail at `max-h-40` and scrolls the rest, so the
  * question can never push its answers out of the composer. */
 const RUNTIME_DIALOG_MESSAGE_MAX_HEIGHT = 160;
+/** T3 Code's compact trigger width (`max-w-42`). The composer's model name is a
+ * label, not the picker's route row, so a long display name must not turn the
+ * trigger's hover surface into a band across the footer. */
+const MODEL_TRIGGER_NAME_MAX_WIDTH = 168;
 
 /** One image the draft holds: its preview, and the button that takes it out. T3
  * Code's attachment chip, at the 56pt a thumbnail needs to be worth looking at. */
@@ -701,7 +706,8 @@ export function Composer() {
               }}
               onPress={openModelPicker}
               onHoverChange={(hovered) => modelControlHover.set(hovered)}
-              label={composerModelName()}
+              label={composerModelTriggerName()}
+              accessibilityLabel={composerModelName()}
               disabled={submissionLocked()}
               suffix={
                 <ModelEffort
@@ -710,7 +716,7 @@ export function Composer() {
                 />
               }
               icon={<PiMark size={16} {...agentMark(currentShell()?.agent ?? preferredAgent())} />}
-              maxWidth={224}
+              maxWidth={MODEL_TRIGGER_NAME_MAX_WIDTH}
             />
           </View>
 

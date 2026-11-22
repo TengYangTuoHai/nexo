@@ -907,15 +907,15 @@ use T3 Code's 20pt gutter (`--workspace-gutter` at `sm`).
 
 The header's right end carries T3 Code's `PanelLayoutControls`: ghost toggles, 28pt
 square, 16pt lucide icon, 4pt apart, `--accent` (white at 4%) on hover and while
-pressed. The controls open thread details, conversation terminals, and
-workspace changes. Terminals and workspace changes use the full-height right
-sidebar. The chat header narrows with the chat column, keeping its three
-controls beside the sidebar.
+pressed. The controls open thread details and workspace changes. The terminal
+keeps its keyboard entry (`⌘J` / `⌘⌥B`) until it moves into the same right
+sidebar. The chat header narrows with the chat column, keeping its two controls
+beside the sidebar.
 
 ### Right-panel terminals
 
-Open an existing conversation, then use the terminal button, `⌘J`, or `⌘⌥B`
-(`Ctrl+J` or `Ctrl+Alt+B` on Linux). **New terminal** starts an interactive shell in the
+Open an existing conversation, then press `⌘J` or `⌘⌥B` (`Ctrl+J` or
+`Ctrl+Alt+B` on Linux). **New terminal** starts an interactive shell in the
 conversation's worktree, or its project directory when it uses the main
 checkout. Each tab can hold up to four panes. Split side by side or top and
 bottom from the toolbar, and drag the divider to resize the panel or a pane.
@@ -1088,6 +1088,11 @@ open. It reads the thread's `thinkingLevel`, which the daemon mirrors from Pi's
 when Pi accepts another level; a session that has not reported one shows no word. A draft
 shows the preference instead — the level its first prompt will run — because that is the
 one the picker is about to set.
+
+The trigger names the model without the route suffix an agent may append after ` · `
+(`GPT-6.2-Astra · SuperGPT · Macmini` reads as `GPT-6.2-Astra`), and caps the name at
+T3 Code's compact `max-w-42`. The picker's rows still carry the full name; the
+trigger's accessibility label does too.
 
 The catalog is the agent's, not the app's: the composer asks for
 `get_available_models` (or the harness's `session/modelCatalog`, through the same answer)
