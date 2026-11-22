@@ -85,16 +85,34 @@ while IFS= read -r line; do
             printf '{"type":"queue_update","steering":[],"followUp":[]}\n'
             printf '{"type":"agent_start"}\n'
             printf '{"type":"message_end","message":{"role":"user","content":"%s"}}\n' "$message"
-            # A turn lasts long enough to see it running: the stop control, a steer
-            # into it, or a queue in front of it. `sleep` keeps it open far longer,
-            # which is what the queue tests ask for.
             case "$message" in
-                *sleep*) sleep 8 ;;
-                *) sleep 1 ;;
+                *interleave*)
+                    # One step settles with prose and a call, the turn stays open,
+                    # then a second step writes the answer. This is the shape the
+                    # transcript has to keep in order while the run is still going.
+                    printf '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"First, inspect the tree."}}\n'
+                    printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Checking the files."}}\n'
+                    printf '{"type":"tool_execution_start","toolCallId":"call-1","toolName":"bash","args":{"command":"ls"}}\n'
+                    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"First, inspect the tree."},{"type":"text","text":"Checking the files."},{"type":"toolCall","id":"call-1","name":"bash","arguments":{"command":"ls"}}]}}\n'
+                    printf '{"type":"tool_execution_end","toolCallId":"call-1","isError":false,"result":{"content":[{"type":"text","text":"AGENTS.md\\nsrc"}]}}\n'
+                    sleep 6
+                    printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Files listed."}}\n'
+                    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Files listed."}],"usage":{"input":10,"output":20,"cacheRead":0,"cacheWrite":0,"totalTokens":30},"durationMs":6000}}\n'
+                    printf '{"type":"agent_settled"}\n'
+                    ;;
+                *)
+                    # A turn lasts long enough to see it running: the stop control, a
+                    # steer into it, or a queue in front of it. `sleep` keeps it open
+                    # far longer, which is what the queue tests ask for.
+                    case "$message" in
+                        *sleep*) sleep 8 ;;
+                        *) sleep 1 ;;
+                    esac
+                    printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Scripted reply"}}\n'
+                    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Scripted reply"}],"usage":{"input":10,"output":100,"cacheRead":0,"cacheWrite":0,"totalTokens":110},"durationMs":10000}}\n'
+                    printf '{"type":"agent_settled"}\n'
+                    ;;
             esac
-            printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Scripted reply"}}\n'
-            printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Scripted reply"}],"usage":{"input":10,"output":100,"cacheRead":0,"cacheWrite":0,"totalTokens":110},"durationMs":10000}}\n'
-            printf '{"type":"agent_settled"}\n'
             ;;
         steer)
             printf '{"type":"message_end","message":{"role":"user","content":"%s"}}\n' "$message"

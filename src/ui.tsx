@@ -259,11 +259,12 @@ import {
  * result without a second text engine. */
 export const MONO_FONT = "Menlo";
 
-export function ProjectMark(props: { name: string; size: number }) {
+export function ProjectMark(props: { name: string; size: number; testID?: string }) {
   const mark = () => projectMark(props.name);
   const glyphs = () => Array.from(mark().monogram).length;
   return (
     <View
+      testID={props.testID}
       style={{
         width: props.size,
         height: props.size,

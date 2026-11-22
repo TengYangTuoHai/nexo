@@ -5,7 +5,7 @@
  * (`TurnProcessNodeView`). Presentation reads these and decides nothing itself. */
 
 import { t } from "nsh/i18n";
-import type { ChatMessage, PromptIntent } from "./threads";
+import type { ChatMessage, MessagePart, PromptIntent } from "./threads";
 
 /** What the reply row is called while the model is still writing it. The row itself
  * is keyed by the message's own id — the daemon publishes the same one when the
@@ -67,7 +67,7 @@ export function showsSteerMarker(row: TimelineRow): boolean {
  * Keyed by a constant instead, the row a reader was watching was removed and another
  * put where it had stood the moment the message ended, so everything in it was built
  * again — the markdown body included. */
-export function liveTimelineRow(id: string, text: string): TimelineRow {
+export function liveTimelineRow(id: string, text: string, live = true): TimelineRow {
   return {
     kind: "message",
     id,
@@ -78,7 +78,7 @@ export function liveTimelineRow(id: string, text: string): TimelineRow {
     groupedWithNext: false,
     continuesSteer: false,
     collapsible: false,
-    live: true,
+    live,
     showsMeta: false,
   };
 }
@@ -187,6 +187,10 @@ export type ProcessRow = {
   items: (ThoughtRow | CallRow)[];
   /** The turn is still running: the header shimmers and titles the live activity. */
   running: boolean;
+  /** The turn is still running, so this group stays on screen even after its
+   * step settled: an open turn has no fold to reveal it, and hiding it would
+   * make the work between two replies appear only when the turn ends. */
+  openTurn: boolean;
   /** The live title's activity — the running call's kind, else thinking. */
   activity: ProcessActivity | "thinking";
   /** The live title's detail: the running call's line, or the thought's. */
@@ -430,19 +434,41 @@ export type TranscriptMessage = Omit<ChatMessage, "calls"> & {
 export type LiveMessage = {
   id: string;
   text: string;
+  /** The live row's blocks in the order they arrived, when the projection has
+   * them; the three views below are the fallback for hand-built rows. */
+  parts?: readonly MessagePart[];
   thoughts: readonly string[];
   calls: readonly ToolCallLike[];
 };
 
-/** The thinking blocks of one message, as group items: `thought:<message id>:<block
- * index>`, so an opened thought stays open across the live-to-stored handover. */
-function thoughtItems(messageId: string, thoughts: readonly string[], at: number | null): ThoughtRow[] {
-  const items: ThoughtRow[] = [];
-  for (const [index, text] of thoughts.entries()) {
-    if (text.trim() === "") continue;
-    items.push({ kind: "thought", id: `thought:${messageId}:${index}`, at, text });
-  }
-  return items;
+/** A message's blocks in the order it was written. Rows built by hand carry the
+ * three views instead, in the order the old timeline put them: thinking, prose,
+ * then calls. */
+type Part = { kind: "text"; text: string } | { kind: "thinking"; text: string } | { kind: "call"; call: ToolCallLike };
+
+function orderedParts(message: TranscriptMessage): Part[] {
+  if (message.parts !== undefined) return message.parts;
+  const parts: Part[] = [];
+  for (const text of message.thoughts ?? []) parts.push({ kind: "thinking", text });
+  if (message.text !== "") parts.push({ kind: "text", text: message.text });
+  for (const call of message.calls ?? []) parts.push({ kind: "call", call });
+  return parts;
+}
+
+function liveParts(message: LiveMessage): Part[] {
+  if (message.parts !== undefined) return [...message.parts];
+  const parts: Part[] = [];
+  for (const text of message.thoughts) parts.push({ kind: "thinking", text });
+  if (message.text !== "") parts.push({ kind: "text", text: message.text });
+  for (const call of message.calls) parts.push({ kind: "call", call });
+  return parts;
+}
+
+/** The row id of one prose block. The first block keeps the message's own id, so
+ * the row a reader watches while it streams is the same row once it settles;
+ * later blocks need their own keys because one message can hold several. */
+function textRowId(messageId: string, textIndex: number): string {
+  return textIndex === 0 ? messageId : `${messageId}:text:${textIndex}`;
 }
 
 /** The closed group's title ingredients: distinct calls per kind, most first,
@@ -525,8 +551,9 @@ export function timelineRows(
     if (turnEndedAt === null || at > turnEndedAt) turnEndedAt = at;
   };
 
-  const flushRun = (running: boolean) => {
+  const flushRun = (running: boolean, openTurn = false) => {
     if (run.length === 0) return;
+    const active = running || run.some((item) => item.kind === "call" && item.running);
     const live = liveActivity(run);
     turnRows.push({
       kind: "process",
@@ -534,9 +561,10 @@ export function timelineRows(
       turnId,
       at: runStartedAt,
       items: run,
-      running,
-      activity: running ? live.activity : "thinking",
-      detail: running ? live.detail : "",
+      running: active,
+      openTurn,
+      activity: active ? live.activity : "thinking",
+      detail: active ? live.detail : "",
       counts: activityCounts(run),
       /* The run was opened by prose: the row above it in this turn is the reply
        * it followed. A turn's first group has no row above it here, and sits
@@ -557,7 +585,15 @@ export function timelineRows(
   };
 
   const closeTurn = (open: boolean) => {
-    flushRun(open);
+    flushRun(false);
+    /* The open turn's groups are part of the live transcript even when the step
+     * that made them has already settled: there is no fold row yet to reveal
+     * them, so they must not wait for the turn to end. */
+    if (open) {
+      turnRows = turnRows.map((row) =>
+        row.kind === "process" ? { ...row, openTurn: true } : row,
+      );
+    }
     if (turnRows.length > 0) {
       if (turnHasGroups && !open) {
         rows.push({
@@ -620,18 +656,29 @@ export function timelineRows(
      * message (Harness, Pi) already arrive that way; Codex batches several items
      * into one message unless its translator closes each one, and a run that
      * swallowed them all would show only the last thought in its title. */
-    if ((message.thoughts ?? []).length > 0 && run.some((item) => item.kind === "thought")) {
+    const parts = orderedParts(message);
+    if (parts.some((part) => part.kind === "thinking") && run.some((item) => item.kind === "thought")) {
       flushRun(false);
     }
-    run.push(...thoughtItems(message.id, message.thoughts ?? [], message.at));
     stamp(message.at);
-    if (message.text !== "") {
+    let textIndex = 0;
+    for (const [index, part] of parts.entries()) {
+      if (part.kind === "thinking") {
+        if (part.text.trim() === "") continue;
+        run.push({ kind: "thought", id: `thought:${message.id}:${index}`, at: message.at, text: part.text });
+        continue;
+      }
+      if (part.kind === "call") {
+        run.push(callRow(part.call, message.at));
+        continue;
+      }
+      if (part.text === "") continue;
       flushRun(false);
       turnRows.push({
         kind: "message",
-        id: message.id,
+        id: textRowId(message.id, textIndex),
         role: "assistant",
-        text: message.text,
+        text: part.text,
         at: message.at,
         ...(message.intent === undefined ? {} : { intent: message.intent }),
         groupedWithPrevious: false,
@@ -643,25 +690,40 @@ export function timelineRows(
         outputTokens: message.outputTokens ?? null,
         durationMs: message.durationMs ?? null,
       });
-    }
-    for (const call of message.calls ?? []) {
-      run.push(callRow(call, message.at));
-      stamp(message.at);
+      textIndex += 1;
     }
   };
 
   for (const message of messages) pushMessage(message);
 
   if (live !== null) {
-    if (live.thoughts.length > 0 && run.some((item) => item.kind === "thought")) {
-      flushRun(false);
+    const parts = liveParts(live);
+    if (parts.some((part) => part.kind === "thinking") && run.some((item) => item.kind === "thought")) {
+      flushRun(false, turnOpen);
     }
-    run.push(...thoughtItems(live.id, live.thoughts, null));
-    if (live.text !== "") {
-      flushRun(turnOpen);
-      turnRows.push(liveTimelineRow(live.id, live.text));
+    const textParts = parts.filter((part) => part.kind === "text" && part.text !== "").length;
+    let textIndex = 0;
+    for (const [index, part] of parts.entries()) {
+      if (part.kind === "thinking") {
+        if (part.text.trim() === "") continue;
+        run.push({ kind: "thought", id: `thought:${live.id}:${index}`, at: null, text: part.text });
+        continue;
+      }
+      if (part.kind === "call") {
+        run.push(callRow(part.call, null));
+        continue;
+      }
+      if (part.text === "") continue;
+      /* Prose closes the run before it: whatever thought or call led to this
+       * sentence is no longer the live tail. */
+      flushRun(false, turnOpen);
+      turnRows.push(liveTimelineRow(textRowId(live.id, textIndex), part.text, textIndex === textParts - 1));
+      textIndex += 1;
     }
-    for (const call of live.calls) run.push(callRow(call, null));
+    if (run.length > 0) {
+      const tail = parts[parts.length - 1];
+      flushRun(turnOpen && tail !== undefined && tail.kind !== "text", turnOpen);
+    }
   }
   for (const pending of pendingSteers) {
     pushMessage({
@@ -710,7 +772,7 @@ export function visibleTranscriptRows(
     ),
   );
   return rows.filter(
-    (row) => row.kind !== "process" || row.running || openTurns.has(row.turnId),
+    (row) => row.kind !== "process" || row.openTurn || row.running || openTurns.has(row.turnId),
   );
 }
 

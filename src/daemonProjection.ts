@@ -21,6 +21,7 @@ import { scopedProjectId } from "./environmentIdentity";
 import { DEFAULT_PROJECT_ID } from "./protocol";
 import type {
   Call,
+  ContentBlock,
   Dialog,
   Message,
   PromptIntent as ProtocolPromptIntent,
@@ -38,6 +39,7 @@ import type {
 import type {
   ChatMessage,
   EnvironmentId,
+  MessagePart,
   PendingRuntimeRequest,
   ThreadModel,
   ThreadShell,
@@ -370,15 +372,60 @@ function callFromProtocol(call: Call): ToolCallRow {
   };
 }
 
+/** One assistant message's blocks in the order Pi wrote them, with each call
+ * carrying the state its own entity has learned. A call block that arrived
+ * before its entity still gets a row, so the transcript can place it; calls
+ * without a block (a legacy row, or one still waiting for its message) follow
+ * the blocks rather than disappearing. */
+function partsOf(message: Message, carried: readonly ToolCallRow[]): MessagePart[] | undefined {
+  if (message.role !== "assistant") return undefined;
+  const byId = new Map(carried.map((call) => [call.id, call]));
+  const used = new Set<string>();
+  const parts: MessagePart[] = [];
+  if (typeof message.content === "string") {
+    if (message.content !== "") parts.push({ kind: "text", text: message.content });
+  } else {
+    for (const block of message.content) {
+      if (block.type === "text") {
+        parts.push({ kind: "text", text: block.text });
+      } else if (block.type === "thinking") {
+        parts.push({ kind: "thinking", text: block.thinking });
+      } else if (block.type === "toolCall") {
+        const call = byId.get(block.id) ?? {
+          id: block.id,
+          name: block.name,
+          args:
+            block.arguments === null || typeof block.arguments !== "object"
+              ? null
+              : (block.arguments as Record<string, unknown>),
+          at: message.atMs,
+          failed: false,
+          running: false,
+        };
+        used.add(block.id);
+        parts.push({ kind: "call", call });
+      }
+    }
+  }
+  for (const call of carried) {
+    if (used.has(call.id)) continue;
+    used.add(call.id);
+    parts.push({ kind: "call", call });
+  }
+  return parts;
+}
+
 /** One protocol message into one transcript row, keeping any calls already held
  * for it. */
 export function messageFromProtocol(message: Message, carried: ToolCallRow[] = []): ChatMessage {
   const body = bodyOf(message);
   const thoughts = thoughtBlocks(message).filter((thought) => thought.trim() !== "");
+  const parts = partsOf(message, carried);
   return {
     id: message.id,
     role: message.role,
     text: body.text,
+    ...(parts === undefined ? {} : { parts }),
     ...(body.images.length === 0 ? {} : { images: body.images }),
     at: message.atMs,
     intent: intentFromProtocol(message.intent),
@@ -494,6 +541,11 @@ function upsertCall(row: Row, call: Call): void {
     const calls = message.calls ?? [];
     const index = calls.findIndex(entry => entry.id === call.id);
     message.calls = index < 0 ? [...calls, rendered] : calls.map((entry, position) => position === index ? rendered : entry);
+    if (message.parts !== undefined) {
+      message.parts = message.parts.map((part) =>
+        part.kind === "call" && part.call.id === call.id ? { ...part, call: rendered } : part,
+      );
+    }
     return;
   }
   row.waitingCalls.set(call.id, call);
@@ -825,6 +877,9 @@ export function projectedMessages(id: string): ChatMessage[] {
 export type StreamingRow = {
   id: string;
   text: string;
+  /** The live row's blocks in the order they arrived. This is what the timeline
+   * walks; `text`, `thought` and `calls` are the same content viewed by kind. */
+  parts: MessagePart[];
   /** The thought being written, `null` while prose or a tool call is what is moving. */
   thought: string | null;
   /** Every thinking block of the row, in order — the ones already finished draw
@@ -842,6 +897,7 @@ export function projectedStreaming(id: string): StreamingRow | null {
   return {
     id: live.id,
     text: bodyOf(live).text,
+    parts: partsOf(live, carried?.calls ?? []) ?? [],
     thought: currentThought(live),
     thoughts: thoughtBlocks(live),
     calls: [...(carried?.calls ?? [])],

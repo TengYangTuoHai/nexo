@@ -1069,6 +1069,31 @@ describe("the row still being written is the live row", () => {
     expect(live.thoughts).toEqual(["Checking the layout."]);
   });
 
+  test("the live row keeps prose and calls in the order they arrived", () => {
+    clearProjection();
+    applySnapshot(shellSnapshot([threadRow()]));
+    applyEvent(
+      event({
+        kind: "messageUpsert",
+        message: messageRow({
+          id: "m-2",
+          role: "assistant",
+          content: [
+            { type: "text", text: "Checking." },
+            { type: "toolCall", id: "call-1", name: "bash", arguments: { command: "ls" } },
+            { type: "text", text: "Done." },
+          ],
+          streaming: true,
+        }),
+      }),
+    );
+    applyEvent(event({ kind: "callUpsert", call: callRow({ messageId: "m-2" }) }));
+
+    const live = projectedStreaming("t-1")!;
+    expect(live.parts.map((part) => part.kind)).toEqual(["text", "call", "text"]);
+    expect(live.parts[1]).toMatchObject({ kind: "call", call: { id: "call-1", running: true } });
+  });
+
   test("a reconnect mid-run finds the row still being written, and a drop lets it go", () => {
     clearProjection();
     // A thread snapshot is the whole transcript, so a row the daemon is still

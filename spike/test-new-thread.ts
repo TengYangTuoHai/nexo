@@ -28,10 +28,11 @@ export async function openLocalDraft(app: TestApp): Promise<void> {
  * sends one. The prompt says "New thread" because that is what the header calls a
  * thread with no name yet: the daemon renames it from the first prompt, and a test
  * that looks for the default title must not find the prompt in its place. */
-export async function startLocalTestThread(app: TestApp): Promise<void> {
+export async function startLocalTestThread(app: TestApp, submit: "enter" | "button" = "enter"): Promise<void> {
   await openLocalDraft(app);
   await app.type("id:composer-input", "New thread");
-  await app.keyboard.press("enter");
+  if (submit === "button") await app.press("id:composer-send");
+  else await app.keyboard.press("enter");
   /* The prompt is delivered into a turn when its row reaches the transcript, which
    * is the moment the row this made is a thread with a session. */
   await app.waitFor("id:transcript >> text:New thread", { timeout: 60000 });

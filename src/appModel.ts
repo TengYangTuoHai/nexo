@@ -1185,8 +1185,13 @@ export const liveRow = computed(() => {
  * "is it thinking" flag to keep in step with the stream. */
 export const runningThoughtId = computed(() => {
   const live = liveRow();
-  if (live === null || live.thought === null || live.thoughts.length === 0) return null;
-  return `thought:${live.id}:${live.thoughts.length - 1}`;
+  if (live === null || live.thought === null) return null;
+  for (let index = live.parts.length - 1; index >= 0; index -= 1) {
+    const part = live.parts[index]!;
+    if (part.kind !== "thinking") continue;
+    return part.text.trim() === "" ? null : `thought:${live.id}:${index}`;
+  }
+  return null;
 });
 
 /** The transcript as the list shows it: the thread's messages and the live reply,
@@ -1203,7 +1208,7 @@ export const transcriptRows = computed(() => {
     transcript(),
     live === null
       ? null
-      : { id: live.id, text: live.text, thoughts: live.thoughts, calls: live.calls },
+      : { id: live.id, text: live.text, parts: live.parts, thoughts: live.thoughts, calls: live.calls },
     turnOpen,
     pendingSteers(),
   );
