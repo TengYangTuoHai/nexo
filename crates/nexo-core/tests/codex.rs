@@ -1,7 +1,7 @@
 //! Codex over a scripted app server.
 //!
 //! The real binary is covered by the `#[ignore]`d checks in this file; these tests
-//! use `spike/fake-codex`, which speaks the same JSON-RPC slice without an account
+//! use `tests/support/fake-codex`, which speaks the same JSON-RPC slice without an account
 //! or a provider. They are the ones that run on every change: host sharing,
 //! translation of a turn, the approval round trip, the local queue, and a failure.
 
@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 fn fake() -> HostConfig {
     let program = std::env::var("CODEX_BINARY").unwrap_or_else(|_| {
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../spike/fake-codex")
+            .join("../../tests/support/fake-codex")
             .to_string_lossy()
             .into_owned()
     });
@@ -520,7 +520,7 @@ fn an_explicit_rpc_refusal_is_a_known_prompt_failure() {
 fn a_closed_host_propagates_a_gone_prompt_outcome() {
     // This test kills its host, so give it a program slot no parallel test uses.
     let scratch = Scratch::new("codex-gone");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spike/fake-codex");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/support/fake-codex");
     let program = scratch.write(
         "codex",
         &format!(

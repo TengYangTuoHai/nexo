@@ -13,7 +13,7 @@
 | `spike/nexo-daemon/` | 独立 helper 二进制（自带 `[workspace]`，不参与 app 构建）。`run` / `stop` / `probe` 三个动作：flock 单实例、`127.0.0.1:0`、原子 descriptor、带 token 的 HTTP readiness、SIGTERM 干净退出 |
 | `src/lib.rs` 的 `Bootstrap` | 很薄的 native bootstrap：定位 helper、必要时 stage、`setsid` 分离启动、等 readiness、返回连接描述。不持有 daemon，不实现协议，`Drop` 不 kill，reaper 线程回收 child |
 | `App.tsx` 的 `bootstrap.spikeEnabled()` 分支 | 只有 `NEXO_DAEMON_SPIKE=1` 才执行；默认对现有行为零影响。T7 用真正的 bootstrap 调用点替换它 |
-| `spike/lifecycle-probe.test.tsx` | 显式运行的探针（不带 `.test.` 的目录扫描不会命中它，第一条断言拒绝在真实 `~/.nexo` 上跑） |
+| `tests/lifecycle-probe.test.tsx` | 显式运行的探针（不带 `.test.` 的目录扫描不会命中它，第一条断言拒绝在真实 `~/.nexo` 上跑） |
 
 helper 与 GUI 之间的状态目录只用于本轮：`NEXO_STATE_DIR` 指到 `/tmp/nexo-t0-*`。真实 `~/.nexo` 未被写入（`~/.nexo/worktrees` 的时间戳仍是本轮之前的 08:48）。
 
@@ -64,7 +64,7 @@ helper 与 GUI 之间的状态目录只用于本轮：`NEXO_STATE_DIR` 指到 `/
 - `hosts: ["127.0.0.1"]`：daemon 起在 `127.0.0.1:57633`，`lsof` 看到 `Nexo → nexo-daemon` 的 ESTABLISHED，20 s 后仍在。
 - `hosts: ["127.0.0.2"]`（其余不变，重新打包）：daemon 照样被 native 侧启动（`bootstrap.log` 有 `launch`、`ok=true`、endpoint `127.0.0.1:57249`），但 `lsof` 上那个端口只有 `LISTEN`，没有任何 ESTABLISHED——GUI 连不上。
 
-这条对照同时说明两件事：`hosts` 确实是 GUI 连 daemon 的闸（不是装饰），而 native bootstrap 不受它管（F2 的前半句在打包路径上成立）。**`nsh test` 的 headless runner 不应用 network capabilities**：把 `hosts` 改成 `127.0.0.2` 后 `daemon-client.test.tsx` 仍 7/7 全过，`ws://example.com:1` 在 headless 下得到 `ETIMEDOUT` 而不是 `ERR_ACCESS_DENIED`。所以这条只能在打包 app 上验，`scripts/package-macos.sh` 里有一道对应的检查。
+这条对照同时说明两件事：`hosts` 确实是 GUI 连 daemon 的闸（不是装饰），而 native bootstrap 不受它管（F2 的前半句在打包路径上成立）。**`nsh test` 的 headless runner 不应用 network capabilities**：把 `hosts` 改成 `127.0.0.2` 后 `tests/daemon-client.test.tsx` 仍 7/7 全过，`ws://example.com:1` 在 headless 下得到 `ETIMEDOUT` 而不是 `ERR_ACCESS_DENIED`。所以这条只能在打包 app 上验，`scripts/package-macos.sh` 里有一道对应的检查。
 
 ## 4. 对后续任务的直接影响
 
@@ -88,7 +88,7 @@ S=$(mktemp -d /tmp/nexo-t0-smoke.XXXX)
 "$BIN" stop  --state-dir "$S"
 
 # 探针（headless host，独立 state dir）
-NEXO_STATE_DIR=/tmp/nexo-t0-probe NEXO_HELPER_PATH=$BIN nsh test spike/lifecycle-probe.test.tsx
+NEXO_STATE_DIR=/tmp/nexo-t0-probe NEXO_HELPER_PATH=$BIN nsh test tests/lifecycle-probe.test.tsx
 
 # 真实 GUI：热重载 / 退出 / 重开 / 双实例
 NEXO_STATE_DIR=/tmp/nexo-t0-gui NEXO_HELPER_PATH=$BIN NEXO_DAEMON_SPIKE=1 nsh run --target macos

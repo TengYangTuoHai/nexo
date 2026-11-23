@@ -163,7 +163,7 @@ and background jobs (there is no roster to read).
 
 The protocol translation and the host's framing are covered by unit tests beside
 the code, and the transport end to end by `crates/nexo-core/tests/codex.rs` over
-`spike/fake-codex`. The window is covered by `codex-ui.test.tsx`, run through
+`tests/support/fake-codex`. The window is covered by `tests/codex-ui.test.tsx`, run through
 `scripts/test.sh` with `CODEX_BINARY` pointing at the same fake.
 
 ## The Claude Code process
@@ -478,7 +478,7 @@ cargo test -p nexo-core --test claude
 cargo test -p nexo-core --test claude -- --ignored
 ```
 
-omp's transport is covered the same way, against `spike/fake-omp` and then a real
+omp's transport is covered the same way, against `tests/support/fake-omp` and then a real
 installed `omp` that runs one turn:
 
 ```sh
@@ -488,21 +488,21 @@ cargo test -p nexo-core --test omp -- --ignored --nocapture
 
 The first exercises the settle translation, the launch line, the pushed commands
 and the one-at-a-time queue clear; the real one proves omp's own `session_settled`
-reaches the fold. `omp-ui.test.tsx` drives the window: a thread made from omp's
+reaches the fold. `tests/omp-ui.test.tsx` drives the window: a thread made from omp's
 rail entry, its turn settling, and an approval-mode change on an idle thread.
 
 It opens a session, reads the profile's own catalog, runs a turn to its end, and
 switches the work mode to `full-access`. The same three things are checked through a
-scratch daemon of this build by `spike/dsh-end-to-end.test.tsx`:
+scratch daemon of this build by `tests/dsh-end-to-end.test.tsx`:
 
 ```sh
 cargo build -p nexo-daemon
 cp target/debug/nexo-daemon .nsh/rust/target/debug/nexo-daemon
 codesign -s - --force .nsh/rust/target/debug/nexo-daemon  # a copied binary is killed on launch
-NEXO_STATE_DIR=$(mktemp -d) nsh test spike/dsh-end-to-end.test.tsx
+NEXO_STATE_DIR=$(mktemp -d) nsh test tests/dsh-end-to-end.test.tsx
 ```
 
-`spike/workmode-ui.test.tsx` drives the real app's work-mode control on a harness
+`tests/workmode-ui.test.tsx` drives the real app's work-mode control on a harness
 thread and reads the mode back from the row the daemon broadcasts.
 
 ## Credentials

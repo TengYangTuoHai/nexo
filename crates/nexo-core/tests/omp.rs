@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 /// teardown are what this exercises.
 fn fake(scratch: &Scratch) -> OmpConfig {
     OmpConfig {
-        program: repo().join("spike/fake-omp"),
+        program: repo().join("tests/support/fake-omp"),
         // The fake is a Python script, so the interpreter has to be one the child
         // PATH can reach, exactly as the daemon resolves it.
         path: std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()),

@@ -44,11 +44,11 @@ fn isolated(agent: AgentKind) {
         ])
         .env("NEXO_AGENT_SUBMISSION_FIXTURE", agent.as_str())
         .env("NEXO_STATE_DIR", scratch.path())
-        .env("PI_BINARY", root.join("spike/fake-pi"))
-        .env("DSH_BINARY", root.join("spike/fake-dsh"))
-        .env("CODEX_BINARY", root.join("spike/fake-codex"))
-        .env("CLAUDE_BINARY", root.join("spike/fake-claude"))
-        .env("OMP_BINARY", root.join("spike/fake-omp"))
+        .env("PI_BINARY", root.join("tests/support/fake-pi"))
+        .env("DSH_BINARY", root.join("tests/support/fake-dsh"))
+        .env("CODEX_BINARY", root.join("tests/support/fake-codex"))
+        .env("CLAUDE_BINARY", root.join("tests/support/fake-claude"))
+        .env("OMP_BINARY", root.join("tests/support/fake-omp"))
         .env_remove("NEXO_TEST_PI_STARTUP_DELAY_SECONDS")
         .env_remove("NEXO_TEST_DSH_FAIL_SELECTION_ONCE")
         .env_remove("NEXO_TEST_DSH_SESSION_DELAY_MS")
@@ -335,7 +335,7 @@ fn agent_submission_fixture_child() {
     ] {
         assert_eq!(
             PathBuf::from(std::env::var_os(variable).unwrap()),
-            repo().join("spike").join(fake),
+            repo().join("tests/support").join(fake),
             "the fixture must never resolve an installed agent",
         );
     }
