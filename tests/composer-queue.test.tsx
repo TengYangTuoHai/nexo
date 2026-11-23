@@ -23,14 +23,14 @@ const rows = () =>
 describe("queue mirror", () => {
   test("a snapshot keeps Pi's two queues, steering first", () => {
     expect(rows()).toEqual([
-      { id: "q1", kind: "steering", text: "QUEUE_GAMMA", index: 0 },
-      { id: "q2", kind: "followUp", text: "QUEUE_ALPHA", index: 0 },
-      { id: "q3", kind: "followUp", text: "QUEUE_BETA", index: 1 },
+      { id: "q1", kind: "steering", text: "QUEUE_GAMMA", promptText: "QUEUE_GAMMA", files: [], index: 0 },
+      { id: "q2", kind: "followUp", text: "QUEUE_ALPHA", promptText: "QUEUE_ALPHA", files: [], index: 0 },
+      { id: "q3", kind: "followUp", text: "QUEUE_BETA", promptText: "QUEUE_BETA", files: [], index: 1 },
     ]);
   });
   test("a missing list is an empty queue, not a crash", () => {
     expect(queueSnapshot(undefined, [{ id: "q1", text: "only" }])).toEqual([
-      { id: "q1", kind: "followUp", text: "only", index: 0 },
+      { id: "q1", kind: "followUp", text: "only", promptText: "only", files: [], index: 0 },
     ]);
   });
   test("a row keeps the id its change is addressed by", () => {
@@ -43,25 +43,41 @@ describe("queue mirror", () => {
 describe("queue changes", () => {
   test("removing one row leaves the others in their own queue", () => {
     expect(withoutQueued(rows(), rows()[1])).toEqual({
-      steering: ["QUEUE_GAMMA"],
-      followUp: ["QUEUE_BETA"],
+      steering: [{ text: "QUEUE_GAMMA", promptText: "QUEUE_GAMMA", files: [] }],
+      followUp: [{ text: "QUEUE_BETA", promptText: "QUEUE_BETA", files: [] }],
     });
   });
   test("editing pulls the row out and hands its text to the composer", () => {
     const edit = editQueued(rows(), rows()[0]);
     expect(edit.text).toBe("QUEUE_GAMMA");
-    expect(edit.rewrite).toEqual({ steering: [], followUp: ["QUEUE_ALPHA", "QUEUE_BETA"] });
+    expect(edit.rewrite).toEqual({
+      steering: [],
+      followUp: [
+        { text: "QUEUE_ALPHA", promptText: "QUEUE_ALPHA", files: [] },
+        { text: "QUEUE_BETA", promptText: "QUEUE_BETA", files: [] },
+      ],
+    });
   });
   test("sending now only drops that row, so the rest keeps its order", () => {
     const promoted = promoteQueued(rows(), rows()[0]);
     expect(promoted.text).toBe("QUEUE_GAMMA");
-    expect(promoted.rewrite).toEqual({ steering: [], followUp: ["QUEUE_ALPHA", "QUEUE_BETA"] });
+    expect(promoted.rewrite).toEqual({
+      steering: [],
+      followUp: [
+        { text: "QUEUE_ALPHA", promptText: "QUEUE_ALPHA", files: [] },
+        { text: "QUEUE_BETA", promptText: "QUEUE_BETA", files: [] },
+      ],
+    });
   });
   test("a cancelled edit re-queues its text in the queue it came from", () => {
-    expect(requeueAfterEdit(rows(), rows()[0], "edited").steering).toEqual(["edited"]);
+    // The edited row keeps its promptText and files only when the re-queued text
+    // is the same one Pi already saw.
+    expect(requeueAfterEdit(rows(), rows()[0], "edited").steering).toEqual([
+      { text: "edited", promptText: "", files: [] },
+    ]);
     expect(requeueAfterEdit(rows(), rows()[2], "edited").followUp).toEqual([
-      "QUEUE_ALPHA",
-      "edited",
+      { text: "QUEUE_ALPHA", promptText: "QUEUE_ALPHA", files: [] },
+      { text: "edited", promptText: "", files: [] },
     ]);
   });
 });
@@ -71,7 +87,7 @@ describe("where a queued prompt shows", () => {
     /* Its words are the user's the moment Pi takes them, and Pi holds a steer until
      * the turn reaches its next step: a card would be the only place it showed up
      * until then, which is exactly the wait the transcript does not have. */
-    expect(pendingSteerRows(rows())).toEqual([{ id: "q1", text: "QUEUE_GAMMA" }]);
+    expect(pendingSteerRows(rows())).toEqual([{ id: "q1", text: "QUEUE_GAMMA", files: [] }]);
     expect(followUpRows(rows()).map((row) => row.text)).toEqual(["QUEUE_ALPHA", "QUEUE_BETA"]);
   });
   test("a follow-up waits for the whole turn, so it has no row yet", () => {

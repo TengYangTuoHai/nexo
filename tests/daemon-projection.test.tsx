@@ -882,8 +882,8 @@ describe("the projection carries a thread's queue", () => {
     // position — the id is what "Send now" addresses a row by, the index what a
     // whole-queue replacement is written by.
     expect(projectedQueue("t-1")).toEqual([
-      { id: "q-1", kind: "steering", text: "Also count them.", index: 0 },
-      { id: "q-2", kind: "followUp", text: "Then write a summary.", index: 0 },
+      { id: "q-1", kind: "steering", text: "Also count them.", promptText: "Also count them.", files: [], index: 0 },
+      { id: "q-2", kind: "followUp", text: "Then write a summary.", promptText: "Then write a summary.", files: [], index: 0 },
     ]);
     expect(projectedQueueRevision("t-1")).toBe(9);
   });
@@ -911,7 +911,7 @@ describe("the projection carries a thread's queue", () => {
       ),
     );
     expect(projectedQueue("t-1")).toEqual([
-      { id: "q-3", kind: "followUp", text: "Then summarize.", index: 0 },
+      { id: "q-3", kind: "followUp", text: "Then summarize.", promptText: "", files: [], index: 0 },
     ]);
     expect(projectedQueueRevision("t-1")).toBe(12);
   });

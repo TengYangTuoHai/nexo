@@ -7,7 +7,7 @@ const snapshot = { view: 1, revision: 3, text: "the original prompt", images: [i
 describe("a composer's admitted input", () => {
   test("accepting removes only the submitted input, once", () => {
     const submission = new SubmissionDraft(snapshot);
-    expect(submission.accept(snapshot)).toEqual({ clearText: true, removeImages: [image] });
+    expect(submission.accept(snapshot)).toEqual({ clearText: true, removeImages: [image], removeFiles: [] });
     expect(submission.accept(snapshot)).toBeNull();
     expect(submission.canRestore({ ...snapshot, text: "", images: [] })).toBe(true);
     // The retained draft image still carries its original preview on known failure.
@@ -18,7 +18,7 @@ describe("a composer's admitted input", () => {
     const later = { id: "image-2", preview: "blob:new-image" };
     const submission = new SubmissionDraft(snapshot);
     expect(submission.accept({ ...snapshot, revision: 4, text: "a new prompt", images: [image, later] }))
-      .toEqual({ clearText: false, removeImages: [image] });
+      .toEqual({ clearText: false, removeImages: [image], removeFiles: [] });
     expect(submission.canRestore({ ...snapshot, revision: 4, text: "", images: [] })).toBe(false);
   });
 
