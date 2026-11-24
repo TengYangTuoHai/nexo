@@ -238,14 +238,15 @@ For a desktop release, bump `version` and `build` in `nsh.json`. Bump the
 daemon version in `crates/nexo-daemon/Cargo.toml` when its code or dependencies
 change, and update `Cargo.lock`. A UI-only release can reuse the published daemon.
 Commit and push the exact sources, then run on a Mac with Python 3.11+, the
-two macOS Rust targets, Rosetta, Docker with both Linux architectures, and `gh`
+two macOS Rust targets, Rosetta, GitHub Actions enabled, and `gh`
 authenticated to this repository:
 
 ```sh
 make release SSH_TARGET=wsl
 ```
 
-The command builds and exercises each platform in `dist/releases/<commit>/`,
+The command builds and exercises macOS locally and dispatches the two Linux
+builds to native Ubuntu runners. It collects the results in `dist/releases/<commit>/`,
 checks the embedded app and running daemon versions, then uploads the four
 daemon archives and checksums to `daemon-v<daemon version>`. It downloads the
 draft assets and verifies them before publication. The SSH test uses an empty

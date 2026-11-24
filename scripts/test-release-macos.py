@@ -20,7 +20,14 @@ ROOT = Path(__file__).resolve().parent.parent
 def wait_for(predicate):
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
-        value = predicate()
+        try:
+            value = predicate()
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and not (
+                error.sqlite_errorcode & 0xff == sqlite3.SQLITE_IOERR
+            ):
+                raise
+            value = None
         if value:
             return value
         time.sleep(0.1)
@@ -66,6 +73,7 @@ def main():
             listing = subprocess.check_output(["ps", "-axo", "pid=,comm="], text=True)
             return [int(parts[0]) for line in listing.splitlines()
                     if len(parts := line.strip().split(None, 1)) == 2
+                    and parts[1].endswith("/Moved App/Nexo.app/Contents/MacOS/Nexo")
                     and Path(parts[1]).resolve() == executable.resolve()]
 
         def launch_app(log):
