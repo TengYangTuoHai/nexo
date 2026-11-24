@@ -1916,6 +1916,103 @@ fn every_entity_an_event_names_is_the_one_it_changed() {
     assert!(events.iter().any(|event| event.is_entity_update()));
 }
 
+/* ---------------------------------------------------- thinking boundaries ---- */
+
+#[test]
+fn a_thinking_start_opens_a_new_thinking_block() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_delta", "delta": "First look "
+    }}));
+    fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_start", "contentIndex": 1
+    }}));
+    fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_delta", "delta": "Second look"
+    }}));
+
+    let state = projector.thread(T1).expect("thread");
+    let draft = state.live.draft.as_ref().expect("draft");
+    let blocks = draft.content.blocks().expect("blocks");
+    assert_eq!(
+        blocks,
+        &vec![
+            ContentBlock::Thinking { thinking: "First look ".to_owned() },
+            ContentBlock::Thinking { thinking: "Second look".to_owned() },
+        ],
+        "a block boundary seals the previous block"
+    );
+}
+
+#[test]
+fn a_thinking_start_publishes_no_event() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    let events = fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_start", "contentIndex": 0
+    }}));
+    assert!(events.is_empty());
+}
+
+#[test]
+fn a_thinking_end_replaces_the_accumulated_content() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_delta", "delta": "Second look at "
+    }}));
+    fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_delta", "delta": "the same move."
+    }}));
+    let events = fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_end", "contentIndex": 0, "content": "Full authoritative chain."
+    }}));
+    assert_eq!(events.len(), 1);
+    let state = projector.thread(T1).expect("thread");
+    let draft = state.live.draft.as_ref().expect("draft");
+    let blocks = draft.content.blocks().expect("blocks");
+    assert_eq!(
+        blocks,
+        &vec![ContentBlock::Thinking { thinking: "Full authoritative chain.".to_owned() }]
+    );
+}
+
+#[test]
+fn a_thinking_end_without_a_block_still_publishes_the_content() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    let events = fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_end", "contentIndex": 0, "content": "Only a thought."
+    }}));
+    assert_eq!(events.len(), 1);
+    let state = projector.thread(T1).expect("thread");
+    let draft = state.live.draft.as_ref().expect("draft");
+    let blocks = draft.content.blocks().expect("blocks");
+    assert_eq!(
+        blocks,
+        &vec![ContentBlock::Thinking { thinking: "Only a thought.".to_owned() }]
+    );
+}
+
+#[test]
+fn a_thinking_end_equal_to_the_draft_publishes_nothing() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_delta", "delta": "same text"
+    }}));
+    let events = fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_end", "contentIndex": 0, "content": "same text"
+    }}));
+    assert!(events.is_empty());
+}
+
 /* ---------------------------------------------------------------- fixtures ---- */
 
 fn text_of(live: &nexo_core::projection::LiveTurn) -> String {

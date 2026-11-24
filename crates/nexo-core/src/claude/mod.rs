@@ -151,6 +151,11 @@ pub struct State {
     next_question: u64,
     /// Whether a turn is open, so the many steps of one turn open one run.
     turn_open: bool,
+    /// The thinking block currently open on the wire: its index and the text
+    /// accumulated since `content_block_start`. A block is closed by
+    /// `content_block_stop`, or by the next block starting; a stale block must
+    /// not leak into the next turn, so the durable assistant message drops it.
+    pub thinking_open: Option<(u32, String)>,
     /// Accepted prompts, including one whose first output has not arrived. The
     /// CLI consumes these in order; each result retires one identity.
     pending_turns: VecDeque<u64>,

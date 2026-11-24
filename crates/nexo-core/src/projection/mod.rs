@@ -98,6 +98,10 @@ pub struct LiveTurn {
     /// run ends `failed` rather than `completed`; the message itself may carry no
     /// text at all, so the reason cannot be read back off the transcript.
     pub stop_reason: Option<String>,
+    /// Set when a thinking-block boundary arrives (`thinking_start`): the next
+    /// thinking delta opens a new block instead of merging into the one before it.
+    /// Consumed by the next thinking block write and never persisted.
+    pub fresh_thinking_block: bool,
 }
 
 /// One thread as the projection holds it.
@@ -1040,6 +1044,9 @@ fn draft(state: &mut ThreadState, at_ms: i64) -> &mut Message {
 /// Appends streamed text to the draft's last text block, opening a new one when
 /// the previous block was something else (a tool call, a thought).
 fn append_block(state: &mut ThreadState, block: ContentBlock, at_ms: i64) -> bool {
+    // A block boundary seals the previous block: a fresh block opens rather
+    // than merging into whatever the draft ends with.
+    let fresh = std::mem::take(&mut state.live.fresh_thinking_block);
     let draft = draft(state, at_ms);
     let MessageContent::Blocks(blocks) = &mut draft.content else {
         return false;
@@ -1051,7 +1058,7 @@ fn append_block(state: &mut ThreadState, block: ContentBlock, at_ms: i64) -> boo
                 ContentBlock::Thinking { .. },
                 Some(ContentBlock::Thinking { .. })
             )
-    );
+    ) && !(fresh && matches!(block, ContentBlock::Thinking { .. }));
     if mergeable {
         match (block, blocks.last_mut().expect("non-empty")) {
             (ContentBlock::Text { text }, ContentBlock::Text { text: existing }) => {
@@ -1574,6 +1581,10 @@ fn read_queue(
 pub enum MessageDelta {
     Text(String),
     Thinking(String),
+    /// A thinking block started; the next thinking delta opens a new block.
+    ThinkingStart,
+    /// A thinking block ended, carrying its authoritative content.
+    ThinkingEnd(String),
 }
 
 impl MessageDelta {
@@ -1582,10 +1593,17 @@ impl MessageDelta {
             return None;
         }
         let update = record.get("assistantMessageEvent")?;
-        let delta = update.get("delta")?.as_str()?;
         match update.get("type")?.as_str()? {
-            "text_delta" => Some(Self::Text(delta.to_owned())),
-            "thinking_delta" => Some(Self::Thinking(delta.to_owned())),
+            "text_delta" => Some(Self::Text(update.get("delta")?.as_str()?.to_owned())),
+            "thinking_delta" => Some(Self::Thinking(update.get("delta")?.as_str()?.to_owned())),
+            "thinking_start" => Some(Self::ThinkingStart),
+            "thinking_end" => Some(Self::ThinkingEnd(
+                update
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+            )),
             _ => None,
         }
     }
@@ -1593,6 +1611,8 @@ impl MessageDelta {
     pub fn text(&self) -> &str {
         match self {
             Self::Text(text) | Self::Thinking(text) => text,
+            Self::ThinkingStart => "",
+            Self::ThinkingEnd(content) => content,
         }
     }
 }
@@ -1613,20 +1633,68 @@ fn apply_message_deltas(
         .unwrap_or(state.shell.updated_at_ms);
     let mut changed = false;
     for delta in deltas {
-        if delta.text().is_empty() {
-            continue;
+        match delta {
+            MessageDelta::Text(text) => {
+                if text.is_empty() {
+                    continue;
+                }
+                changed |= append_block(state, ContentBlock::Text { text }, at_ms);
+            }
+            MessageDelta::Thinking(thinking) => {
+                if thinking.is_empty() {
+                    continue;
+                }
+                changed |= append_block(state, ContentBlock::Thinking { thinking }, at_ms);
+            }
+            MessageDelta::ThinkingStart => {
+                state.live.fresh_thinking_block = true;
+            }
+            MessageDelta::ThinkingEnd(content) => {
+                changed |= end_thinking(state, content, at_ms);
+            }
         }
-        let block = match delta {
-            MessageDelta::Text(text) => ContentBlock::Text { text },
-            MessageDelta::Thinking(thinking) => ContentBlock::Thinking { thinking },
-        };
-        changed |= append_block(state, block, at_ms);
     }
     if changed {
         let message = state.live.draft.clone().expect("changed draft");
         vec![EventBody::MessageUpsert { message }]
     } else {
         Vec::new()
+    }
+}
+
+/// Replaces the accumulated content of the thinking block just ended with the
+/// harness's authoritative content.
+fn end_thinking(state: &mut ThreadState, content: String, at_ms: i64) -> bool {
+    let has_blocks = state.live.draft.as_ref().is_some_and(|draft| matches!(
+        &draft.content,
+        MessageContent::Blocks(blocks) if !blocks.is_empty()
+    ));
+    // An end with nothing to say and nothing to close is a no-op rather than a
+    // fresh draft sitting open.
+    if content.trim().is_empty() && !has_blocks {
+        return false;
+    }
+    let draft = draft(state, at_ms);
+    let MessageContent::Blocks(blocks) = &mut draft.content else {
+        return false;
+    };
+    match blocks.last_mut() {
+        Some(ContentBlock::Thinking { thinking }) => {
+            if *thinking == content {
+                return false;
+            }
+            *thinking = content;
+            true
+        }
+        _ => {
+            if content.trim().is_empty() {
+                return false;
+            }
+            blocks.push(ContentBlock::Thinking {
+                thinking: raw::clip(&content, THOUGHT_CHARS),
+            });
+            true
+        }
     }
 }
 

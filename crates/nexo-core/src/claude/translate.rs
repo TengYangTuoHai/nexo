@@ -112,6 +112,9 @@ fn assistant(state: &mut State, message: &Value) -> Vec<Value> {
     {
         return Vec::new();
     }
+    // The durable message is the authority on this step: a block still open on
+    // the wire is superseded by the blocks it carries.
+    state.thinking_open = None;
     let body = message.get("message").unwrap_or(&Value::Null);
     let content = body.get("content").and_then(Value::as_array);
     let mut blocks = Vec::new();
@@ -241,11 +244,50 @@ fn stream_event(state: &mut State, message: &Value) -> Vec<Value> {
     let event = message.get("event").unwrap_or(&Value::Null);
     match event.get("type").and_then(Value::as_str).unwrap_or("") {
         "message_start" => open_turn(state),
+        "content_block_start" => {
+            let block = event.get("block").unwrap_or(&Value::Null);
+            if block.get("type").and_then(Value::as_str) != Some("thinking") {
+                return Vec::new();
+            }
+            // A block opened without a stop — a restart — must not leak into the
+            // next block.
+            state.thinking_open = None;
+            let index = event.get("index").and_then(Value::as_u64).map(|i| i as u32).unwrap_or(0);
+            state.thinking_open = Some((index, String::new()));
+            let mut records = open_turn(state);
+            records.push(json!({
+                "type": "message_update",
+                "assistantMessageEvent": { "type": "thinking_start", "contentIndex": index },
+            }));
+            records
+        }
+        "content_block_stop" => {
+            let Some((_, text)) = state.thinking_open.take() else {
+                return Vec::new();
+            };
+            let index = event.get("index").and_then(Value::as_u64).map(|i| i as u32).unwrap_or(0);
+            let mut records = open_turn(state);
+            records.push(json!({
+                "type": "message_update",
+                "assistantMessageEvent": {
+                    "type": "thinking_end",
+                    "contentIndex": index,
+                    "content": text,
+                },
+            }));
+            records
+        }
         "content_block_delta" => {
             let delta = event.get("delta").unwrap_or(&Value::Null);
             match delta.get("type").and_then(Value::as_str).unwrap_or("") {
                 "text_delta" => delta_record("text_delta", "text", delta, state),
-                "thinking_delta" => delta_record("thinking_delta", "thinking", delta, state),
+                "thinking_delta" => {
+                    let text = delta.get("thinking").and_then(Value::as_str).unwrap_or("");
+                    if let Some((_, accumulated)) = state.thinking_open.as_mut() {
+                        accumulated.push_str(text);
+                    }
+                    delta_record("thinking_delta", "thinking", delta, state)
+                }
                 _ => Vec::new(),
             }
         }
@@ -766,6 +808,66 @@ mod tests {
             }),
         );
         assert!(records.is_empty());
+    }
+
+    #[test]
+    fn a_thinking_block_start_and_stop_become_the_block_boundary_records() {
+        let mut state = state();
+        let start = message(
+            &mut state,
+            &json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_start",
+                    "index": 0,
+                    "block": { "type": "thinking", "thinking": "" },
+                },
+            }),
+        );
+        assert_eq!(start.first().map(|record| record["type"].as_str()), Some(Some("agent_start")));
+        let start = start.iter().find(|record| record["assistantMessageEvent"]["type"] == json!("thinking_start")).expect("thinking_start");
+        assert_eq!(start["assistantMessageEvent"]["contentIndex"], json!(0));
+
+        let delta = message(
+            &mut state,
+            &json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_delta",
+                    "delta": { "type": "thinking_delta", "thinking": "Look first" },
+                },
+            }),
+        );
+        assert!(delta.iter().any(|record| record["assistantMessageEvent"]["type"] == json!("thinking_delta")));
+
+        let stop = message(
+            &mut state,
+            &json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_stop",
+                    "index": 0,
+                },
+            }),
+        );
+        let stop = stop.iter().find(|record| record["assistantMessageEvent"]["type"] == json!("thinking_end")).expect("thinking_end");
+        assert_eq!(stop["assistantMessageEvent"]["content"], json!("Look first"));
+    }
+
+    #[test]
+    fn a_thinking_delta_without_a_block_start_still_streams() {
+        let mut state = state();
+        let records = message(
+            &mut state,
+            &json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_delta",
+                    "delta": { "type": "thinking_delta", "thinking": "loose thought" },
+                },
+            }),
+        );
+        assert!(records.iter().any(|record| record["assistantMessageEvent"]["type"] == json!("thinking_delta")));
     }
 
     #[test]

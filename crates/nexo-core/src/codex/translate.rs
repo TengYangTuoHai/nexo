@@ -886,6 +886,12 @@ fn item_started(state: &mut Session, params: &Value, records: &mut Vec<Value>) {
         return;
     };
     match item["type"].as_str().unwrap_or("") {
+        "reasoning" => {
+            records.push(json!({
+                "type": "message_update",
+                "assistantMessageEvent": { "type": "thinking_start" },
+            }));
+        }
         "userMessage" => {
             if !state.user_items.insert(id.to_owned()) {
                 return;
@@ -972,12 +978,6 @@ fn item_completed(state: &mut Session, params: &Value, records: &mut Vec<Value>)
     };
     match item["type"].as_str().unwrap_or("") {
         "reasoning" => {
-            // Some app-server versions deliver the whole reasoning item only on
-            // completion, without a delta notification. Preserve its summaries
-            // and raw content as one step instead of dropping the item.
-            if state.reasoning.contains_key(id) {
-                return;
-            }
             let mut thinking = String::new();
             for part in item["summary"]
                 .as_array()
@@ -997,6 +997,20 @@ fn item_completed(state: &mut Session, params: &Value, records: &mut Vec<Value>)
                     thinking.push_str(text);
                 }
             }
+            // The item's own text is the authority on the block just ended,
+            // streamed or not: a delta-reconstructed copy is a rough estimate.
+            if !thinking.trim().is_empty() {
+                records.push(json!({
+                    "type": "message_update",
+                    "assistantMessageEvent": { "type": "thinking_end", "content": thinking },
+                }));
+            }
+            if state.reasoning.contains_key(id) {
+                return;
+            }
+            // Some app-server versions deliver the whole reasoning item only on
+            // completion, without a delta notification. Preserve its summaries
+            // and raw content as one step instead of dropping the item.
             if !thinking.trim().is_empty() {
                 flush_blocks(state, records);
                 state.blocks.push(StepBlock::Thinking(thinking));
@@ -1500,6 +1514,38 @@ mod tests {
     }
 
     #[test]
+    fn a_reasoning_block_start_and_completion_are_the_block_boundary() {
+        let mut state = session();
+        let started = notification(
+            &mut state,
+            "item/started",
+            &json!({ "item": { "type": "reasoning", "id": "r1" } }),
+        );
+        assert_eq!(started.records.len(), 1);
+        assert_eq!(started.records[0]["assistantMessageEvent"]["type"], json!("thinking_start"));
+
+        notification(
+            &mut state,
+            "item/reasoning/summaryTextDelta",
+            &json!({ "itemId": "r1", "delta": "looked" }),
+        );
+
+        let completed = notification(
+            &mut state,
+            "item/completed",
+            &json!({
+                "item": {
+                    "type": "reasoning",
+                    "id": "r1",
+                    "summary": [{"type": "summary_text", "text": "looked"}],
+                }
+            }),
+        );
+        let end = completed.records.iter().find(|record| record["assistantMessageEvent"]["type"] == json!("thinking_end")).expect("thinking_end");
+        assert_eq!(end["assistantMessageEvent"]["content"], json!("looked"));
+    }
+
+    #[test]
     fn reasoning_completed_payload_becomes_a_thinking_step() {
         let mut state = session();
         let completed = notification(
@@ -1514,7 +1560,10 @@ mod tests {
                 }
             }),
         );
-        assert_eq!(completed.records, Vec::<Value>::new());
+        assert_eq!(completed.records.len(), 1);
+        assert_eq!(completed.records[0]["type"], json!("message_update"));
+        assert_eq!(completed.records[0]["assistantMessageEvent"]["type"], json!("thinking_end"));
+        assert_eq!(completed.records[0]["assistantMessageEvent"]["content"], json!("First line.\nSecond line."));
 
         let settled = notification(
             &mut state,

@@ -125,7 +125,9 @@ the other agents. Two details are Codex's:
   completed reasoning item's `summary` and `content` as a thinking step, and the
   fold carries streamed thinking blocks into a final message that omits them.
   A host that streams a thought but drops it from its own final message still
-  leaves a Think row behind.
+  leaves a Think row behind. The reasoning item's own start and completion are
+  the block boundaries: they arrive as `thinking_start` / `thinking_end` records,
+  and `thinking_end`'s content replaces the deltas the draft accumulated.
 - **The queue is the session's.** App-server 0.169 has no client-facing queue
   methods, so a prompt sent while a turn runs is held by `CodexSession` and started
   when the turn completes. `queue_update` is the same event the composer already
@@ -239,7 +241,11 @@ never answers its own `new_session` RPC once a session is persisted, so
 `crates/nexo-core/src/projection/` folds one dialect of records — `message_update`,
 `message_end`, `tool_execution_start`, `tool_execution_end`, `agent_start`,
 `agent_settled`, `agent_failed`, `extension_ui_request`, `process_exit`,
-`bridge_error`, plus the `response` records a command's answer travels in. Pi's own
+`bridge_error`, plus the `response` records a command's answer travels in. A
+`message_update` carries a `text_delta` / `thinking_delta` for the stream, and a
+thinking block boundary: `thinking_start` opens the next block and
+`thinking_end` replaces the deltas the draft accumulated with the block's own
+content. Pi's own
 RPC speaks it directly; omp speaks the same one with `session_settled` where Pi says
 `agent_settled`, and its transport translates that one word. Harness does not, so
 `crates/nexo-core/src/dshweb/translate.rs` translates its journals:
@@ -248,6 +254,7 @@ RPC speaks it directly; omp speaks the same one with `session_settled` where Pi 
 |---|---|
 | `turn/start` · `turn/end` (`completed` / `max-tokens` / other) | `agent_start` · `agent_settled` / `agent_failed` |
 | `assistant-stream` chunks (`text-delta`, `reasoning-delta`) | `message_update` with `text_delta` / `thinking_delta` |
+| `assistant-stream` chunks (`block-start` / `block-end`, reasoning) | `message_update` with `thinking_start` / `thinking_end` |
 | `assistant/message` (durable, with text / reasoning / tool-call blocks) | `message_end` |
 | `tool/call` · `tool/result` | `tool_execution_start` · `tool_execution_end` |
 | `session/title` | a `get_state` answer carrying `sessionName` |
@@ -267,6 +274,7 @@ maps them as well:
 |---|---|
 | `system/init` | a `get_state` answer carrying the session id, model and permission mode |
 | `stream_event` `text_delta` / `thinking_delta` | `message_update` with `text_delta` / `thinking_delta` |
+| `stream_event` `content_block_start` / `content_block_stop` (thinking) | `message_update` with `thinking_start` / `thinking_end` |
 | `assistant` (text, thinking, `tool_use` blocks) | `message_end`, with calls as `toolCall` blocks |
 | `user` `tool_result` blocks | `tool_execution_end` |
 | a replayed `user` message (`isReplay`) | `message_end` role `user` — the row for a queued prompt |

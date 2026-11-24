@@ -1003,6 +1003,32 @@ fn chunk(state: &mut Session, frame: &Value) -> Vec<Value> {
             match chunk.get("type").and_then(Value::as_str).unwrap_or("") {
                 "text-delta" => delta("text_delta", chunk),
                 "reasoning-delta" => delta("thinking_delta", chunk),
+                "block-start" => {
+                    if chunk.get("blockType").and_then(Value::as_str) != Some("reasoning") {
+                        return Vec::new();
+                    }
+                    let index = chunk.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    vec![json!({
+                        "type": "message_update",
+                        "assistantMessageEvent": { "type": "thinking_start", "contentIndex": index },
+                    })]
+                }
+                "block-end" => {
+                    let block = chunk.get("block").unwrap_or(&Value::Null);
+                    if block.get("type").and_then(Value::as_str) != Some("reasoning") {
+                        return Vec::new();
+                    }
+                    let index = chunk.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let content = block.get("text").and_then(Value::as_str).unwrap_or("");
+                    vec![json!({
+                        "type": "message_update",
+                        "assistantMessageEvent": {
+                            "type": "thinking_end",
+                            "contentIndex": index,
+                            "content": content,
+                        },
+                    })]
+                }
                 _ => Vec::new(),
             }
         }
@@ -1152,6 +1178,72 @@ mod tests {
             id: "session-1".to_owned(),
             ..Session::default()
         }
+    }
+
+    #[test]
+    fn a_reasoning_block_boundary_becomes_the_boundary_records() {
+        let mut state = session();
+        let started = chunk(
+            &mut state,
+            &json!({
+                "type": "chunk",
+                "chunk": { "type": "block-start", "index": 2, "blockType": "reasoning" },
+            }),
+        );
+        assert_eq!(
+            started,
+            vec![json!({
+                "type": "message_update",
+                "assistantMessageEvent": { "type": "thinking_start", "contentIndex": 2 },
+            })]
+        );
+        let ended = chunk(
+            &mut state,
+            &json!({
+                "type": "chunk",
+                "chunk": {
+                    "type": "block-end",
+                    "index": 2,
+                    "block": { "type": "reasoning", "text": "full final chain" },
+                },
+            }),
+        );
+        assert_eq!(
+            ended,
+            vec![json!({
+                "type": "message_update",
+                "assistantMessageEvent": {
+                    "type": "thinking_end",
+                    "contentIndex": 2,
+                    "content": "full final chain",
+                },
+            })]
+        );
+    }
+
+    #[test]
+    fn a_block_boundary_of_some_other_block_type_is_not_a_thinking_record() {
+        let mut state = session();
+        let started = chunk(
+            &mut state,
+            &json!({
+                "type": "chunk",
+                "chunk": { "type": "block-start", "index": 0, "blockType": "text" },
+            }),
+        );
+        assert!(started.is_empty());
+        let ended = chunk(
+            &mut state,
+            &json!({
+                "type": "chunk",
+                "chunk": {
+                    "type": "block-end",
+                    "index": 0,
+                    "block": { "type": "text", "text": "answer" },
+                },
+            }),
+        );
+        assert!(ended.is_empty());
     }
 
     #[test]
