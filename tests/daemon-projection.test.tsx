@@ -10,6 +10,7 @@
 import { describe, expect, test } from "nsh/test";
 import { PROTOCOL_FIXTURES } from "../src/protocolFixtures";
 import { checkServerFrame, checkThreadShell } from "../src/protocolCheck";
+import { transcriptRows, visibleTranscriptRows } from "../src/timeline";
 import {
   applyEvent,
   applySnapshot,
@@ -19,6 +20,7 @@ import {
   projectedMessagePaging,
   projectedActive,
   projectedMessages,
+  projectedRun,
   projectedPinned,
   projectedSettled,
   projectedShell,
@@ -82,6 +84,44 @@ test("older pages cannot overwrite live rows, resurrect tombstones, or clear the
   expect(projectedMessages("t-1").length).toBe(0);
   applyTranscriptPage(oldPage, "older", projectedMessagePaging("t-1").generation);
   expect(projectedMessages("t-1").map(row => row.text)).toEqual(["History"]);
+});
+
+test("the shell feed retains a finished run after a new run becomes current", () => {
+  clearProjection();
+  const first: Run = {
+    id: "first", threadId: "t-1", status: "running", requestedAtMs: T0,
+    startedAtMs: T0, completedAtMs: null, outcomeUnknown: false,
+  };
+  applySnapshot(threadSnapshot(threadRow({ run: first, throughSeq: 10 }), {
+    ...transcriptPage("t-1", [messageRow({ id: "reply", runId: first.id, throughSeq: 10 })]),
+    throughSeq: 10, runs: [first],
+  }, 10));
+  const finished = { ...first, status: "completed" as const, completedAtMs: T0 + 1_000 };
+  applyEvent(event({ kind: "threadUpsert", thread: threadRow({ run: finished, throughSeq: 12 }) }, 12));
+  applyEvent(event({ kind: "runUpsert", run: finished }, 11));
+  applyEvent(event({
+    kind: "threadUpsert",
+    thread: threadRow({ run: { ...first, id: "second" }, throughSeq: 13 }),
+  }, 13));
+  expect(projectedRun("t-1", "first")).toMatchObject({ status: "completed", completedAtMs: T0 + 1_000 });
+});
+
+test("a completed answer keeps adjacent Markdown blocks together after a tool", () => {
+  clearProjection();
+  const run = runRow({ status: "completed" });
+  const reply = messageRow({ role: "assistant", intent: null, runId: run.id, content: [
+    { type: "text", text: "Checking." },
+    { type: "toolCall", id: "read", name: "Read", arguments: {} },
+    { type: "text", text: "Files **" },
+    { type: "text", text: "listed**." },
+  ] });
+  applySnapshot(threadSnapshot(threadRow({ run }), transcriptPage("t-1", [reply])));
+  const rows = transcriptRows(projectedMessages("t-1"), null, { latestId: run.id, find: () => run });
+  const visible = visibleTranscriptRows(rows, []);
+  expect(visible.map((row) => row.kind)).toEqual(["turnFold", "assistant"]);
+  expect(visible[1]).toMatchObject({ text: "Files **listed**.", showsMeta: true });
+  expect(visibleTranscriptRows(rows, [`turn:${run.id}`]).map((row) => row.kind))
+    .toEqual(["turnFold", "assistant", "process", "assistant"]);
 });
 
 test("a deleted thread leaves the projection, and nothing older puts it back", () => {

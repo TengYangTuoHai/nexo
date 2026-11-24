@@ -742,6 +742,10 @@ export type TranscriptPage = {
    * messages asked for them.
    */
   calls: Array<Call>,
+  /**
+   * Outcomes for the runs referenced by this page's messages.
+   */
+  runs?: Array<Run>,
   nextCursor: string | null,
   throughSeq: Seq,
   truncated: boolean,

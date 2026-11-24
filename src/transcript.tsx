@@ -2,19 +2,26 @@
  * are Markdown on the canvas, and thinking/tool calls fold into process rows.
  * `src/timeline.ts` owns what a row is; this module only draws it. */
 
-import { cleanup, computed, effect, Image, List, Text, View } from "nsh";
+import { cleanup, computed, Image, List, Text, View } from "nsh";
+import type { ListRef } from "nsh";
+import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import redo2Icon from "../assets/icons/redo-2.svg";
 import {
-  clearSettledSubmissionEcho,
+  canLoadOlderMessages,
   CONTENT_MAX_WIDTH,
   currentShell,
   liveRow,
+  loadingOlderMessages,
+  loadOlderMessages,
   pendingSteers,
   pendingSubmissionEcho,
   transcript,
 } from "./appModel";
-import { palette } from "./theme";
+import { activeThreadId } from "./threads";
+import { projectedRun } from "./daemonProjection";
+import { MarkdownBody, promptHasList, shouldCollapsePrompt } from "./markdownView";
+import { palette, withAlpha } from "./theme";
 import {
   formatMessageClock,
   showsSteerMarker,
@@ -30,14 +37,17 @@ import type {
 } from "./timeline";
 import { CopyButton } from "./transcriptActions";
 import { AssistantTurn } from "./transcriptAssistant";
-import { TranscriptImageLightbox, UserImageGallery } from "./transcriptImages";
-import { UserFileGallery } from "./transcriptFiles";
+import { TranscriptImageLightbox, MessageImage } from "./transcriptImages";
+import { FileCard } from "./fileCard";
+import type { MessageAttachment } from "./threads";
 import { StepProcessGroup, TurnFoldRowView, WorkingRow } from "./transcriptProcess";
 import {
   clearTranscriptTimers,
   expandedTurnFolds,
+  expandedUserMessages,
   hoveredRow,
   copiedRow,
+  toggleOpen,
 } from "./transcriptState";
 
 const USER_STACK_MAX_WIDTH = "82%";
@@ -47,7 +57,11 @@ const BUBBLE_PADDING_X = 16;
 const BUBBLE_PADDING_Y = 10;
 const ROW_GAP = 16;
 const ROW_JOINT_GAP = 4;
+const COLLAPSED_PROMPT_HEIGHT = 176;
+const FOLLOW_END_THRESHOLD = 120;
 const rows = computed(() => {
+  const threadId = activeThreadId();
+  const shell = currentShell();
   const echo = pendingSubmissionEcho();
   const local = echo === null ? null : {
     id: echo.id,
@@ -55,13 +69,16 @@ const rows = computed(() => {
     images: echo.images,
     files: echo.files,
     at: echo.at,
-    ...(echo.placement === "steering" ? { intent: "steer" as const } : {}),
+    runId: echo.runId,
   };
   return visibleTranscriptRows(
     transcriptRows(
       transcript(),
       liveRow(),
-      (currentShell()?.activityRunStatus ?? null) !== null,
+      {
+        latestId: shell?.latestRunId ?? null,
+        find: (id) => threadId === null ? undefined : projectedRun(threadId, id),
+      },
       pendingSteers(),
       local,
     ),
@@ -144,6 +161,13 @@ function UserMessage(props: { row: () => UserMessageRow }) {
   const row = () => props.row();
   const hovered = () => hoveredRow() === row().id;
   const revealed = () => !row().groupedWithNext || hovered() || copiedRow() === row().id;
+  const fullWidth = computed(() => promptHasList(row().text));
+  const collapsible = computed(() => shouldCollapsePrompt(row().text));
+  const collapsed = () => collapsible() && !expandedUserMessages().includes(row().id);
+  const attachments = computed<readonly MessageAttachment[]>(() => row().attachments ?? [
+    ...row().images.map((src) => ({ kind: "image" as const, src })),
+    ...row().files.map((file) => ({ kind: "file" as const, file })),
+  ]);
   return (
     <View
       style={{ width: "100%", alignItems: "center" }}
@@ -168,6 +192,7 @@ function UserMessage(props: { row: () => UserMessageRow }) {
         </If>
         <View
           style={{
+            width: fullWidth() ? USER_STACK_MAX_WIDTH : undefined,
             maxWidth: USER_STACK_MAX_WIDTH,
             flexDirection: "column",
             alignItems: "flex-end",
@@ -175,17 +200,29 @@ function UserMessage(props: { row: () => UserMessageRow }) {
             minWidth: 0,
           }}
         >
-          <If when={row().images.length > 0}>
-            <UserImageGallery images={row().images} />
-          </If>
-          <If when={row().files.length > 0}>
-            <UserFileGallery files={row().files} />
+          <If when={attachments().length > 0}>
+            <View
+              testID={row().files.length === 0 ? "turn-images"
+                : row().images.length === 0 ? "turn-files" : "turn-attachments"}
+              style={{ maxWidth: "100%", flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 }}
+            >
+              <Each of={attachments()} key={(attachment, index) => `${attachment.kind}:${index}`}>
+                {(attachment, index) => {
+                  if (attachment().kind === "image") {
+                    const src = () => (attachment() as Extract<MessageAttachment, { kind: "image" }>).src;
+                    return <MessageImage src={src()} index={index()} compact={attachments().length > 1} />;
+                  }
+                  const file = () => (attachment() as Extract<MessageAttachment, { kind: "file" }>).file;
+                  return <FileCard file={file()} testID={`turn-file-${index()}`} tooltip={file().path} />;
+                }}
+              </Each>
+            </View>
           </If>
           <If when={row().text !== ""}>
             <View
               testID={`turn-bubble-${row().id}`}
-              selectable
               style={{
+                width: fullWidth() ? "100%" : undefined,
                 maxWidth: "100%",
                 paddingHorizontal: BUBBLE_PADDING_X,
                 paddingVertical: BUBBLE_PADDING_Y,
@@ -195,12 +232,33 @@ function UserMessage(props: { row: () => UserMessageRow }) {
                 borderBottomRightRadius: row().groupedWithNext ? BUBBLE_JOINT_RADIUS : BUBBLE_RADIUS,
               }}
             >
-              <Text
-                testID="turn-user-text"
-                style={{ color: palette.foreground, fontSize: 14, lineHeight: 22 }}
-              >
-                {row().text}
-              </Text>
+              <View style={{
+                minWidth: 0,
+                position: "relative",
+                maxHeight: collapsed() ? COLLAPSED_PROMPT_HEIGHT : undefined,
+                overflow: collapsed() ? "hidden" : "visible",
+              }}>
+                <MarkdownBody text={row().text} testID="turn-user-text" breaks html={false} />
+                <If when={collapsed()}>
+                  <View
+                    style={{
+                      position: "absolute", left: 0, right: 0, bottom: 0, height: 28, pointerEvents: "none",
+                      backgroundImage: `linear-gradient(to bottom, ${withAlpha(palette.messageSurface, 0)}, ${palette.messageSurface})`,
+                    }}
+                  />
+                </If>
+              </View>
+              <If when={collapsible()}>
+                <Button
+                  testID={`turn-user-disclosure-${row().id}`}
+                  onPress={() => toggleOpen(expandedUserMessages, (ids) => expandedUserMessages.set(ids), row().id)}
+                  style={{ minHeight: 32, alignSelf: "flex-start", justifyContent: "center" }}
+                >
+                  <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>
+                    {collapsed() ? t("transcript.showFull") : t("transcript.showLess")}
+                  </Text>
+                </Button>
+              </If>
             </View>
           </If>
           <MessageActions id={row().id} text={row().text} at={row().at} revealed={revealed} />
@@ -210,30 +268,68 @@ function UserMessage(props: { row: () => UserMessageRow }) {
   );
 }
 
-export function Transcript() {
-  effect(() => {
-    pendingSubmissionEcho();
-    clearSettledSubmissionEcho();
+export function Transcript(props: { compact?: boolean }) {
+  let list: ListRef | null = null;
+  let followingEnd = true;
+  const load = () => void loadOlderMessages(async () => {
+    const node = list;
+    if (node === null || followingEnd) return;
+    const anchor = await node.measureScrollPosition().catch(() => null);
+    if (anchor === null || list !== node || followingEnd) return;
+    const id = rows()[anchor.index]?.id;
+    if (id === undefined) return;
+    return () => {
+      if (list !== node) return;
+      const index = rows().findIndex((row) => row.id === id);
+      if (index >= 0) node.scrollToIndex({ index, viewOffset: -anchor.offset, animated: false });
+    };
   });
   cleanup(() => {
+    list = null;
     clearTranscriptTimers();
   });
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
-      <List
-        testID="transcript"
-        each={rows()}
-        keyExtractor={(row) => row.id}
-        estimatedItemSize={96}
-        initialScrollAtEnd
-        maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 120 }}
-        alignment="bottom"
-        style={{ flex: 1, minHeight: 0 }}
-        contentStyle={{ paddingHorizontal: 24, paddingVertical: 16 }}
-        footer={() => <WorkingRow />}
-      >
-        {(row) => <TranscriptCell row={() => row()} />}
-      </List>
+      <If when={canLoadOlderMessages()}>
+        <Button
+          testID="load-older-messages"
+          accessibilityLabel={t("header.loadOlder")}
+          disabled={loadingOlderMessages()}
+          onPress={load}
+          style={{ minHeight: props.compact ? 44 : 36, alignItems: "center", justifyContent: "center" }}
+        >
+          <Text style={{ color: palette.mutedForeground, fontSize: 13 }}>
+            {loadingOlderMessages() ? t("header.loadingEarlier") : t("header.loadOlder")}
+          </Text>
+        </Button>
+      </If>
+      <Each of={[activeThreadId() ?? "draft"]} key={(id) => id}>
+        {() => (
+          <List
+            testID="transcript"
+            ref={(node) => {
+              list = node;
+              followingEnd = true;
+            }}
+            each={rows()}
+            keyExtractor={(row) => row.id}
+            estimatedItemSize={96}
+            initialScrollAtEnd
+            maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW_END_THRESHOLD }}
+            alignment="bottom"
+            style={{ flex: 1, minHeight: 0 }}
+            contentStyle={{ paddingHorizontal: props.compact ? 12 : 24, paddingVertical: 16 }}
+            onScroll={(event) => {
+              followingEnd = event.contentSize.height - event.size.height - event.offset.y <= FOLLOW_END_THRESHOLD;
+            }}
+            onLoadMoreAtStart={load}
+            loadMoreAtStartThreshold={0.25}
+            footer={() => <WorkingRow />}
+          >
+            {(row) => <TranscriptCell row={() => row()} />}
+          </List>
+        )}
+      </Each>
       <TranscriptImageLightbox />
     </View>
   );

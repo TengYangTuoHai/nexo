@@ -97,7 +97,7 @@ while IFS= read -r line; do
                     printf '{"type":"tool_execution_end","toolCallId":"call-1","isError":false,"result":{"content":[{"type":"text","text":"AGENTS.md\\nsrc"}]}}\n'
                     sleep 6
                     printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Files listed."}}\n'
-                    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Files listed."}],"usage":{"input":10,"output":20,"cacheRead":0,"cacheWrite":0,"totalTokens":30},"durationMs":6000}}\n'
+                    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Files "},{"type":"text","text":"listed."}],"usage":{"input":10,"output":20,"cacheRead":0,"cacheWrite":0,"totalTokens":30},"durationMs":6000}}\n'
                     printf '{"type":"agent_settled"}\n'
                     ;;
                 *stream*)

@@ -374,7 +374,7 @@ export function DraftFile(props: { file: () => ComposerFile }) {
 }
 
 
-export function Composer() {
+export function Composer(props: { autoFocus?: boolean }) {
   let input: ViewRef | null = null;
   let lastFocusRequest = focusComposerRequest();
   effect(() => {
@@ -662,7 +662,7 @@ export function Composer() {
             placeholder={t("composer.askAnything")}
             multiline
             submitBehavior="submit"
-            autoFocus
+            autoFocus={props.autoFocus ?? true}
             style={{
               width: "100%",
               minHeight: MIN_EDITOR_HEIGHT,

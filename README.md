@@ -189,6 +189,8 @@ Arguments reach `nsh test` unchanged. Screenshot tests need a real platform (`--
 
 `nsh test` on its own connects to the daemon at `~/.nexo`, where the person's real sessions live. A UI test that presses **New thread** or sends a prompt then writes rows beside them, and those rows outlive the test window: the daemon owns them, so only its `threads.delete` takes them away. `tests/daemon-cleanup.test.tsx` is the manual cleanup for a run that started before this wrapper.
 
+The native pagination tests use `cargo run -p nexo-daemon --example recovery-fixture -- "$state" --transcript` to seed 450 messages in an isolated `nexo-r3-qa-*` directory. Pass that directory as `NEXO_STATE_DIR` for the macOS test. For iOS, seed the loopback server's `$home/.nexo` and run `tests/support/ssh-server.py` on port 2226 with the checkout's daemon on its `--path-prefix`.
+
 ## Build macOS and Linux releases
 
 On macOS, build and verify each architecture separately:
@@ -1278,143 +1280,38 @@ indicates its lifecycle and GitHub merge state.
 
 ## Message flow
 
-The previous transcript implementation was removed for a rewrite. The notes below
-describe that design until the replacement lands.
+Desktop and phone share the virtualized transcript in `src/transcript.tsx`.
+`src/daemonProjection.ts` maps the daemon's messages, calls, and run outcomes.
+`src/timeline.ts` arranges that data into user bubbles, assistant Markdown,
+process groups, and turn disclosures.
 
-That transcript was T3 Code's timeline (`MessagesTimeline.tsx`, `TimelineUserMessageRow.tsx`)
-row by row, for the rows nexo has. `src/timeline.ts` owns the rules — which rows a
-thread's messages make, how they group, what folds, how a turn stamps itself — so
-`App.tsx` only draws them (`UserTurn`, `AssistantTurn`, the working row):
-
-- **Rows carry their own spacing**: 16pt under a row (`pb-4`), 4pt between two of our
-  turns that group, and 16pt above the first and below the last (`h-4`).
-- **Our turn** sits right-aligned, its bubble at most 80% of the lane (`max-w-[80%]`),
-  on `--message-surface` — neutral-950 at 92% with white, `#1e1e1e` — with a 16pt radius
-  (`rounded-2xl`), 12pt of padding (`p-3`), and 6pt corners (`rounded-md`) where two of
-  our turns meet. Its text is `text-sm leading-relaxed`: 14pt at 22.75pt leading, at 90%
-  of the foreground, the colour `--contrast-message-foreground` settles to.
-- **Its actions** — the day-aware stamp and the copy button — sit right under the bubble
-  (`pe-1`), transparent until the row is under the pointer (200ms, T3 Code's
-  `ACTIONS_REVEAL_CLASS_NAME`), and move to the bubble's left, vertically centred and 8pt
-  off it, when the turn groups with the next one and the lane reaches T3 Code's 37rem
-  container query (they take 20% of it less that 8pt). The stamp is T3 Code's
-  `formatDayAwareTimestamp`: the time alone today, "yesterday at …" for yesterday, a
-  numeric date before that, and the year when the year differs; its tooltip spells the
-  day out ("10:40 AM, 5th November 2025"). T3 Code's `Edit from here` and prompt link are
-  left out — nexo has no checkpoints to rewind to and no host to link a prompt to.
-- **A long prompt folds** at T3 Code's thresholds — over 600 characters or 8 lines of
-  visible text, a markdown link counted as its label — to 176pt (`max-h-44`) with its
-  last 1.75rem fading into the bubble, and a ghost `xs` button opens it again
-  ("Show full message" / "Show less"). T3 Code masks the text out; nsh paints the bubble's
-  own surface back over it, which on a flat bubble is the same picture.
-- **A steer says so.** The intent a prompt went out with rides on the row, in T3 Code's
-  words (`inputIntent`), and a turn that steered the running one carries the marker above
-  its bubble — once per run, since a steer that follows another continues the mark. Pi's
-  echoed user message carries no intent, so the composer remembers the intent of what it
-  sent until the echo takes it back, matched by text: a steer reaches Pi before a
-  follow-up sent earlier, so position would tag the wrong row. **While Pi is still holding
-  it**, the row is drawn from the queue Pi reports (`pendingSteerRows`): the words are the
-  user's already, and waiting for the echo meant waiting for the turn to reach its next
-  step. The echo then takes the row's place, at the same position and with the intent the
-  queue carried.
-
-- **Timestamps** come from Pi's own `message.timestamp` (Unix ms) when a message is read
-  back, and from the local clock when the row is recorded here; a message Pi sends without
-  one shows no stamp rather than a wrong one.
-- **The assistant turn** is markdown prose on the canvas — no bubble and no width cap,
-  `px-1 py-0.5` inside the row, the same 14pt / 22.75pt at 90% of the foreground as our
-  own turn (`text-sm leading-relaxed`). A reply still streaming keeps one row whose text
-  grows and carries no meta line; a finished one that produced nothing reads
-  "(empty response)".
-- **Its meta line** — the copy button, then the day-aware stamp — sits 6pt under the prose
-  (`mt-1.5`), invisible until the pointer is over the row, exactly as the user turn's
-  actions are. T3 Code's fork button and its status badge are left out: forking needs a
-  run to fork from, and the badge reads `projectedItem.item.status`, a status nexo does
-  not keep per message.
-- **While a run is going** the transcript ends with T3 Code's working row: a 24pt line
-  (`h-6`) over a hairline of `--border`, `pt-1 pb-2`, reading "Working for 12s" in the
-  same 14pt muted text with tabular figures — whole seconds under a minute, then only the
-  non-zero `h` / `m` / `s` parts. It says that alone: what Pi is inside has rows of its
-  own now, a step-process group that titles itself live.
-- **The list is virtualised and follows the end.** nsh's `List` recycles the rows near the
-  viewport (T3 Code's `LegendList`) and its `maintainVisibleContentPosition` /
-  `autoscrollToBottomThreshold` is `maintainScrollAtEnd`: a transcript at the end of its
-  content stays there as a reply streams in, and one scrolled up keeps what is on screen.
-  A cell is reused for another row, so it re-keys its turn (`Each` keyed by row id) and
-  what a turn remembers — hover, fold, copy — lives in signals keyed by id, never in the
-  cell.
-- **Thinking and tool calls join a step-process group** — DeepSeek Harness's
-  `ChatGroupSeat`. Each reasoning step's thinking and the calls it asked for, in the
-  order they came, make one group; a non-empty assistant reply closes the run and
-  stands outside it, and calls after that open a new group in the same turn. The
-  group's header is one 24pt line: the
-  activity glyph at 14pt in a 16pt box — thinking, a tool's glyph and the chevron it
-  trades places with under the pointer or once open (over 100ms) are one size, so their
-  text starts in one column — and a title. While the turn runs the title says the live
-  activity ("Running commands · ls -la", the current call's summary after the separator)
-  and shimmers; once closed it counts the kinds, most called first, top three only
-  ("Ran commands, read files, searched code, etc." — `processTitle`). The group starts
-  folded and a click opens it and leaves it as left, as DSH's own rows do: while the
-  turn runs the header alone is the live line, and its rows — the Think rows and the
-  calls — wait behind it. Its body is capped at 400pt (`min(400px, 50vh)`), scrolls
-  inside itself with 24pt fades at the edges content runs past, and rides to its end as
-  calls land while the turn runs.
-- **A closed turn folds behind a duration row** — DeepSeek Harness's
-  `TurnProcessNodeView`: "Completed in 12s" (the duration in the code face, whole seconds
-  always said), a hairline under it, 33pt tall with 16pt of air above, the chevron turning
-  as it opens. A turn that is still running never gets one. The newest closed turn's fold
-  starts open and the next prompt closes it — DSH's `next-input` timing — while older
-  turns' folds start closed; a click opens or closes either, remembered by fold id. The
-  group's own body stays folded — while the turn runs and after it ("Ran commands" —
-  click to see the rows).
-- **Tool calls are DSH tool rows.** A call is one 24pt `ToolRow`: the tool's glyph trading
-  places with a chevron, the tool's title ("Bash", "Read", "Search", "Edit", "Write",
-  "Tool"), a 2pt dot, and the summary — what the call was on, not what it printed: the
-  command's description (or the command), the path, the pattern, `name · arg` for anything
-  else. The whole header shimmers while the call runs; a failed call turns its summary red
-  and says the first line of what the tool printed. An edit or write waits its `+N −M` at
-  the line's end, tinted only once the row is open or under the pointer.
-- **A call opens to its card** — the variant's chat card on the code-block surface
-  (`--code-background`, 16pt radius, 4pt in from the row's left edge): the terminal for a
-  command (the command over a `$` in the gutter, a Failed pill, the output scrolling under
-  a hairline to 224pt), the diff for an edit or write (the path in the toolbar, removals
-  and adds tinted and ruled at the left, three lines of context, nine lines kept past
-  that), the read window under its own numbers, the search results under a banner of
-  pattern and count, and the plain IN/OUT of any other tool (`formatToolBody` of the
-  arguments). Pi reports less than DSH's result metadata does, so the read and search
-  cards show what the tool printed, line for line, rather than a parsed structure.
-- **Thinking is a Think row per block** — DeepSeek Harness's `ReasoningRow`, inside the
-  group. Each thinking block of a message is a collapsed 24pt line of its own, in the
-  order the model wrote them:
-  the think glyph, "Think", a 2pt dot, and a one-line preview. While the block is the
-  streaming tail the preview is the first line of the latest completed paragraph
-  (`latestCompletedParagraphFirstLine`), so it advances a paragraph at a time and is clipped
-  by a 48pt fade at the right edge instead of an ellipsis; once settled it is the block's
-  first line (`firstLine`), with `**` markers dropped. A leading `<signature>` envelope is
-  stripped (`reasoningText`), and a block that strips to nothing draws no row. Clicking
-  anywhere on the row opens it to the whole thought in the secondary tier (13pt / 20pt),
-  indented under the title; the glyph swaps to a chevron under the pointer, and the whole
-  line shimmers while it runs. nexo shows the body as text, as it shows every prose row.
-- **What a tool printed is not a row.** Pi's `toolResult` messages carry the outcome of a
-  call — whether it failed, and what it printed — and nothing else; their text stays out of
-  the transcript until a call is opened. A row keeps the first 2000 characters of a tool's
-  output and the first 4000 of a thought, and the output is not written to disk: it is the
-  bulk of a transcript's bytes, it is only read when a row is opened, and Pi hands it back
-  in the `toolResult` message when the thread is opened again.
-- **A row of a run that is still going shimmers**, as T3 Code's `live-activity-focus`
-  does: the same line again in the full-strength foreground, masked to a band 4.5rem wide,
-  swept across the muted line in 2.2s. The band rides a copy of the line that is moved
-  aside and moved back by the same amount, so the bright text stays exactly over the muted
-  one. A row that leaves the screen stops its sweep.
-
-What the rows still cannot show is waiting on data, not layout: media beyond images and
-files, agent and automation attribution, and the per-message status badge
-(`projectedItem.item.status`). T3 Code's remaining row kinds are all the same story —
-`turn-fold` and `attempt-fold` group work it deferred to another run, `context-compaction`
-and `worktree-setup` mark things nexo's Pi RPC does not report, and `event`,
-`proposed-plan`, `html-render` and `mcp-app` carry payloads nexo does not have. There is
-no divider between runs to copy: the one hairline in T3 Code's timeline is the working
-row's, and nexo draws it.
+- `src/appModel.ts` associates a send preview with the originating thread or draft
+  view. Acceptance binds the preview to the daemon's thread, run, and message IDs.
+  A persisted message can also take over by command ID if its event arrives first.
+  Acceptance and navigation remove the submitted input from its original editor.
+- A thread snapshot supplies the newest page. Scroll toward the beginning or use
+  **Load older messages** to request the next page. The cursor and subscription
+  generation guard each prepend. The list preserves the visible row when reading
+  history and follows the newest content when near the bottom.
+- A user bubble renders Markdown with hard line breaks. Over 600 visible
+  characters or eight lines, **Show full message** expands the body. Copy uses the
+  original text. Images and files share a wrapping row in content-block order,
+  with compact images when there is more than one attachment. Separate legacy
+  lists render images first, then files.
+- Steers join their run in transcript order. A queued steer appears when the
+  daemon publishes it, and an admitted steer arrives as a user message. Thinking and tools group
+  into process rows between prose blocks. The streaming caret and fade follow
+  the text currently being written. A finalized message keeps its row identity.
+- A completed turn's disclosure contains thinking, tool calls, and intermediate
+  prose. User messages and the final answer stay visible. Expanding restores
+  transcript order. Running and waiting turns keep their process visible.
+  Failed and stopped turns show their outcome and retain access to their process.
+  Historical pages carry run outcomes when available, with message stop reasons
+  and prompt boundaries as fallbacks for older data.
+- Tool cards use each agent's arguments. Claude file tools use `file_path`,
+  Codex changes show each file and its diff, and other tools expose their input
+  and output. JSON and diff preparation is lazy and tied to the projected call
+  object, which is replaced when the daemon updates the call.
 
 ## Message markdown
 

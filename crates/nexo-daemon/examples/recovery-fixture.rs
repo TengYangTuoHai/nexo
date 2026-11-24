@@ -3,7 +3,7 @@
 #[path = "../tests/harness/mod.rs"]
 mod harness;
 use nexo_proto::entities::{
-    Dialog, DialogKind, LatestMessage, MessageContent, MessageRole, Run, RunStatus, Runtime, RuntimeState,
+    ContentBlock, Dialog, DialogKind, LatestMessage, MessageContent, MessageRole, Run, RunStatus, Runtime, RuntimeState,
 };
 use nexo_proto::events::EventBody;
 use nexo_store::{Append, Store, StoreOptions};
@@ -61,6 +61,7 @@ fn main() {
     let mode = std::env::args().nth(2).unwrap_or_default();
     let sidebar_context_menu = mode == "--sidebar-context-menu";
     let mobile_states = mode == "--mobile-states";
+    let transcript = mode == "--transcript";
     let now = harness::wall_ms();
     if mode == "--sidebar-row" {
         seed_sidebar_rows(&store, &project, now);
@@ -76,7 +77,8 @@ fn main() {
     if sidebar_context_menu {
         std::fs::create_dir_all(&checkout).unwrap();
     }
-    for index in 0..205 {
+    let thread_count = if transcript { 1 } else { 205 };
+    for index in 0..thread_count {
         let id = if index == 0 {
             "qa-main".to_owned()
         } else {
@@ -143,12 +145,43 @@ fn main() {
         } else {
             format!("History message {index:03}")
         });
+        if transcript && index == 449 {
+            row.role = MessageRole::User;
+            let text = [
+                "**Transcript review**",
+                "",
+                "Check the order of the attachments above this message.",
+                "Review history before the latest answer.",
+                "Verify that the result stays in view when older messages load.",
+                "Expand this message to read the rest of the prompt.",
+                "",
+                "- Check the first file.",
+                "- Check the image.",
+                "- Check the second file.",
+                "",
+                "End of the long prompt.",
+            ]
+            .join("\n");
+            let file = |name: &str| ContentBlock::File {
+                name: name.into(), mime_type: "text/plain".into(), size: 256,
+                path: workspace.join(name).to_string_lossy().into_owned(),
+            };
+            row.content = MessageContent::Blocks(vec![
+                ContentBlock::Text { text },
+                file("notes.txt"),
+                ContentBlock::Image {
+                    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jT1kAAAAASUVORK5CYII=".into(),
+                    mime_type: "image/png".into(),
+                },
+                file("checks.txt"),
+            ]);
+        }
         bodies.push(EventBody::MessageUpsert { message: row });
     }
     store.append(Append::new("qa-main", now, bodies)).unwrap();
     println!(
         "Seeded {} threads and 450 messages in {}",
-        if sidebar_context_menu { 206 } else { 205 },
+        thread_count + usize::from(sidebar_context_menu),
         state.display()
     );
 }

@@ -716,6 +716,7 @@ export function checkTranscriptPage(value: unknown, path = "value"): TranscriptP
     threadId: requiredString(object, "threadId", path),
     messages: optionalList(object, "messages", path, checkMessage),
     calls: optionalList(object, "calls", path, checkCall),
+    ...(object.runs === undefined ? {} : { runs: optionalList(object, "runs", path, checkRun) }),
     nextCursor: optionalString(object, "nextCursor", path),
     throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
     truncated: boolean(object, "truncated", path),

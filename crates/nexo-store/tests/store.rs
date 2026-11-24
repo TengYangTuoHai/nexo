@@ -1104,6 +1104,52 @@ fn pages_continue_from_where_the_last_one_stopped() {
 }
 
 #[test]
+fn transcript_pages_carry_their_historical_run_outcomes() {
+    let dir = TempDir::new("transcript-runs");
+    let store = dir.open();
+    open_thread(&store, START);
+    for (index, (id, status)) in [
+        ("older-run", RunStatus::Interrupted),
+        ("newer-run", RunStatus::Completed),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = START + index as i64 * 10;
+        let run = Run {
+            id: id.to_owned(),
+            thread_id: THREAD.to_owned(),
+            status,
+            requested_at_ms: Some(at),
+            started_at_ms: Some(at),
+            completed_at_ms: Some(at + 1),
+            outcome_unknown: false,
+        };
+        let mut message = message(&format!("message-{index}"), "Answer", at);
+        message.run_id = Some(run.id.clone());
+        store
+            .append(Append::new(
+                THREAD,
+                at,
+                vec![EventBody::RunUpsert { run }, EventBody::MessageUpsert { message }],
+            ))
+            .unwrap();
+    }
+    let recent = store.transcript_page(THREAD, page(1)).unwrap();
+    let older = store
+        .transcript_page(THREAD, PageRequest { cursor: recent.next_cursor, ..page(1) })
+        .unwrap();
+    let recent_runs = recent.runs.unwrap();
+    let older_runs = older.runs.unwrap();
+    assert_eq!(recent_runs.len(), 1);
+    assert_eq!(recent_runs[0].id, "newer-run");
+    assert_eq!(recent_runs[0].status, RunStatus::Completed);
+    assert_eq!(older_runs.len(), 1);
+    assert_eq!(older_runs[0].id, "older-run");
+    assert_eq!(older_runs[0].status, RunStatus::Interrupted);
+}
+
+#[test]
 fn a_byte_bound_stops_a_page_and_says_so() {
     let dir = TempDir::new("bytes");
     let store = dir.open();

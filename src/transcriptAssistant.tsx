@@ -70,7 +70,7 @@ export function AssistantTurn(props: { row: () => AssistantMessageRow }) {
             <View style={{ position: "relative", width: "100%", minWidth: 0 }}>
               <MarkdownBody
                 text={row().text}
-                testID={`assistant-text-${row().live ? LIVE_ROW_ID : row().id}`}
+                testID={`assistant-text-${row().streaming ? LIVE_ROW_ID : row().id}`}
                 streaming={row().live}
               />
               <If when={row().live}>

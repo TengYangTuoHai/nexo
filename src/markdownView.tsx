@@ -215,6 +215,12 @@ export function promptMarkdown(text: string): string {
 
 /** A list marker opening a line: `- x`, `* x`, `+ x`, `1. x`, `1) x`. */
 const LIST_ITEM = /^ {0,3}(?:[-*+]|\d+[.)]) /;
+const MARKDOWN_LINK = /!?\[([^\]\n]*)\]\((?:<[^>\n]*>|[^\s)]*)\)/g;
+
+export function shouldCollapsePrompt(text: string): boolean {
+  const visible = text.replace(MARKDOWN_LINK, "$1");
+  return visible.trim() !== "" && (visible.length > 600 || visible.split("\n").length > 8);
+}
 
 /** Whether a prompt holds a Markdown list.
  *

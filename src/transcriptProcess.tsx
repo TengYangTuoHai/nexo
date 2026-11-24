@@ -23,7 +23,7 @@ import dshEditIcon from "../assets/icons/dsh-edit.svg";
 import dshSearchIcon from "../assets/icons/dsh-search.svg";
 import dshSparkleIcon from "../assets/icons/dsh-sparkle.svg";
 import dshThinkIcon from "../assets/icons/dsh-think.svg";
-import { busy, now, runningThoughtId, runStartedAt } from "./appModel";
+import { busy, CONTENT_MAX_WIDTH, now, runningThoughtId, runStartedAt } from "./appModel";
 import { palette, withAlpha } from "./theme";
 import {
   firstLine,
@@ -34,6 +34,7 @@ import {
   reasoningText,
 } from "./timeline";
 import type {
+  CallDiff,
   CallRow,
   ProcessActivity,
   ProcessRow,
@@ -103,6 +104,13 @@ const SEARCH_MAX_LINES = 8;
 const PROMPT_FONT_SIZE = 14;
 const PROMPT_LINE_HEIGHT = 22.75;
 
+const processRowLayout = {
+  width: "100%",
+  maxWidth: CONTENT_MAX_WIDTH,
+  alignSelf: "center",
+  paddingHorizontal: 4,
+} as const;
+
 const messageForeground = () => withAlpha(palette.foreground, 0.9);
 const thinkFade = () => `linear-gradient(to right, ${withAlpha(palette.background, 0)}, ${palette.background})`;
 
@@ -142,7 +150,7 @@ export function WorkingRow() {
     <If when={busy()}>
       <View
         style={{
-          width: "100%",
+          ...processRowLayout,
           borderBottomWidth: 1,
           borderBottomColor: palette.border,
           paddingTop: WORKING_PADDING_TOP,
@@ -155,7 +163,6 @@ export function WorkingRow() {
             flexDirection: "row",
             alignItems: "baseline",
             gap: 8,
-            paddingHorizontal: 4,
             overflow: "hidden",
           }}
         >
@@ -423,7 +430,7 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
   const row = () => props.row();
   const single = computed(() => (row().items.length === 1 ? row().items[0]! : null));
   const flow = () => ({
-    width: "100%" as const,
+    ...processRowLayout,
     flexDirection: "column" as const,
     marginTop: row().running || row().seat === "reply" ? PROCESS_FLOW_GAP : TURN_FOLD_GAP,
     marginBottom: GROUP_BODY_GAP,
@@ -577,7 +584,9 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
   const open = () => expandedTurnFolds().includes(row().id);
   const hover = signal(false);
   const color = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
-  const completed = () => row().durationMs === null
+  const outcome = () => row().outcome;
+  const title = () => outcome() !== undefined ? t(`transcript.${outcome()}`)
+    : row().durationMs === null
     ? t("transcript.completed")
     : [t("transcript.completedInPrefix"), formatRunDuration(row().durationMs!), t("transcript.completedInSuffix")]
       .filter((part) => part !== "")
@@ -585,14 +594,16 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
   return (
     <View
       testID={`turn-fold-${row().turnId}`}
-      accessibilityLabel={completed()}
-      onPress={() => toggleOpen(expandedTurnFolds, (ids) => expandedTurnFolds.set(ids), row().id)}
+      accessibilityLabel={title()}
+      onPress={() => {
+        if (outcome() === undefined) toggleOpen(expandedTurnFolds, (ids) => expandedTurnFolds.set(ids), row().id);
+      }}
       onMouseEnter={() => hover.set(true)}
       onMouseLeave={() => {
         if (hover()) hover.set(false);
       }}
       style={{
-        width: "100%",
+        ...processRowLayout,
         flexDirection: "row",
         alignItems: "center",
         height: TURN_FOLD_HEIGHT,
@@ -600,7 +611,7 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
         borderBottomWidth: 0.5,
         borderBottomColor: palette.border,
         marginTop: TURN_FOLD_GAP,
-        cursor: "pointer",
+        cursor: outcome() === undefined ? "pointer" : "default",
       }}
     >
       <Text
@@ -613,7 +624,7 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
           transitionDuration: ROW_COLOR_MS,
         }}
       >
-        {row().durationMs === null ? t("transcript.completed") : t("transcript.completedInPrefix")}
+        {row().durationMs === null ? title() : t("transcript.completedInPrefix")}
       </Text>
       <If when={row().durationMs}>{(duration) => (
         <Text
@@ -641,18 +652,20 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
           {t("transcript.completedInSuffix")}
         </Text>
       )}</If>
-      <Image
-        src={dshChevronIcon}
-        style={{
-          width: 14,
-          height: 14,
-          flexShrink: 0,
-          tintColor: color(),
-          rotate: open() ? 180 : 0,
-          transitionProperty: "colors",
-          transitionDuration: ROW_COLOR_MS,
-        }}
-      />
+      <If when={outcome() === undefined}>
+        <Image
+          src={dshChevronIcon}
+          style={{
+            width: 14,
+            height: 14,
+            flexShrink: 0,
+            tintColor: color(),
+            rotate: open() ? 180 : 0,
+            transitionProperty: "colors",
+            transitionDuration: ROW_COLOR_MS,
+          }}
+        />
+      </If>
     </View>
   );
 }
@@ -667,7 +680,7 @@ export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean })
     const output = call().output;
     return call().failed && output !== undefined ? firstLine(output) : call().label;
   });
-  const diff = call().diff;
+  const diff = () => call().diff;
   const statColor = () => (open() || hover() ? undefined : color());
   const labelOnly = () => props.labelOnly === true;
 
@@ -767,7 +780,7 @@ export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean })
             ? singleHeader(`tool-summary-${call().id}`, false)
             : headerGroup(`tool-summary-${call().id}`, false)}
         </If>
-        <If when={diff !== undefined && diff.added + diff.removed > 0}>
+        <If when={(diff()?.added ?? 0) + (diff()?.removed ?? 0) > 0}>
           <View style={{ flexDirection: "row", marginLeft: 10, flexShrink: 0 }}>
             <Text
               testID={`tool-diffstat-${call().id}`}
@@ -778,7 +791,7 @@ export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean })
                 lineHeight: WORK_LINE_HEIGHT,
               }}
             >
-              +{diff!.added}
+              +{diff()?.added ?? 0}
             </Text>
             <Text
               style={{
@@ -789,7 +802,7 @@ export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean })
                 marginLeft: 4,
               }}
             >
-              -{diff!.removed}
+              -{diff()?.removed ?? 0}
             </Text>
           </View>
         </If>
@@ -803,13 +816,27 @@ export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean })
 
 function ToolCard(props: { call: () => CallRow }) {
   const call = () => props.call();
-  if (call().variant === "bash" && call().command !== undefined) return <TerminalCard call={call} />;
-  if ((call().variant === "edit" || call().variant === "write") && call().diff !== undefined) {
-    return <DiffCard call={call} />;
-  }
-  if (call().variant === "read" && call().path !== undefined) return <ReadCard call={call} />;
-  if (call().variant === "search" && call().pattern !== undefined) return <SearchCard call={call} />;
-  return <IoCard call={call} />;
+  const variant = () => {
+    const row = call();
+    if (row.variant === "bash" && row.command !== undefined) return "terminal";
+    if (row.diff !== undefined) return "diff";
+    if (row.variant === "read" && row.path !== undefined) return "read";
+    if (row.variant === "search" && row.pattern !== undefined) return "search";
+    return "io";
+  };
+  return (
+    <Each of={[variant()]} key={(kind) => kind}>
+      {(kind) => {
+        switch (kind()) {
+          case "terminal": return <TerminalCard call={call} />;
+          case "diff": return <DiffCard call={call} />;
+          case "read": return <ReadCard call={call} />;
+          case "search": return <SearchCard call={call} />;
+          default: return <IoCard call={call} />;
+        }
+      }}
+    </Each>
+  );
 }
 
 function cardSurface() {
@@ -900,9 +927,26 @@ function TerminalCard(props: { call: () => CallRow }) {
 
 function DiffCard(props: { call: () => CallRow }) {
   const call = () => props.call();
+  const files = () => {
+    const diff = call().diff;
+    return diff?.files ?? (diff ? [{ path: call().path, lines: diff.lines }] : []);
+  };
+  return (
+    <View testID={`tool-card-${call().id}`} style={cardSurface()}>
+      <Each of={files()} key="index">
+        {(file) => <DiffContents path={file().path} lines={file().lines} />}
+      </Each>
+      <If when={call().failed && call().output}>
+        <Text style={{ color: palette.error, padding: 12 }}>{call().output}</Text>
+      </If>
+    </View>
+  );
+}
+
+function DiffContents(props: { path?: string; lines: CallDiff["lines"] }) {
   const expanded = signal(false);
   const shown = computed(() => {
-    const lines = call().diff!.lines;
+    const lines = props.lines;
     if (expanded() || lines.length <= DIFF_MAX_LINES) return { lines, hidden: 0 };
     const head = Math.ceil(DIFF_MAX_LINES / 2);
     const tail = DIFF_MAX_LINES - head;
@@ -916,8 +960,8 @@ function DiffCard(props: { call: () => CallRow }) {
     };
   });
   return (
-    <View testID={`tool-card-${call().id}`} style={cardSurface()}>
-      <If when={call().path !== undefined}>
+    <View>
+      <If when={props.path !== undefined}>
         <Text
           style={{
             color: palette.mutedForeground,
@@ -931,7 +975,7 @@ function DiffCard(props: { call: () => CallRow }) {
             textOverflow: "ellipsis",
           }}
         >
-          {call().path}
+          {props.path}
         </Text>
       </If>
       <Each of={shown().lines}>
@@ -989,7 +1033,7 @@ function DiffCard(props: { call: () => CallRow }) {
 
 function ReadCard(props: { call: () => CallRow }) {
   const call = () => props.call();
-  const offset = call().offset ?? 1;
+  const offset = () => call().offset ?? 1;
   const expanded = signal(false);
   const lines = computed(() => (call().output ?? "").split("\n"));
   const shown = computed(() => {
@@ -1003,7 +1047,7 @@ function ReadCard(props: { call: () => CallRow }) {
       gapAt: head,
     };
   });
-  const lastNumber = () => offset + lines().length - 1;
+  const lastNumber = () => offset() + lines().length - 1;
   const gutterWidth = () => Math.max(3, String(lastNumber()).length) * 7;
   return (
     <View testID={`tool-card-${call().id}`} style={cardSurface()}>
@@ -1043,7 +1087,7 @@ function ReadCard(props: { call: () => CallRow }) {
                 flexShrink: 0,
               }}
             >
-              {shown().gapAt === index() ? "⋯" : String(offset + index())}
+              {shown().gapAt === index() ? "⋯" : String(offset() + index())}
             </Text>
             <Text
               style={{

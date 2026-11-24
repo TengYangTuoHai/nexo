@@ -111,6 +111,7 @@ type EnvironmentAnswer = {
 /** What the app wants to hear about, without this module knowing the app. */
 export type EnvironmentHooks = {
   onSnapshot?: (id: EnvironmentId, snapshot: Snapshot) => void;
+  onUpdate?: (id: EnvironmentId, events: ThreadEvent[]) => void;
   onState?: (id: EnvironmentId, state: ConnectionState, detail: string) => void;
   onStoreChanged?: (id: EnvironmentId) => void;
   onResync?: (id: EnvironmentId, reason: ResyncReason) => void;
@@ -515,6 +516,7 @@ export async function startEnvironment(id: EnvironmentId): Promise<void> {
     },
     onUpdate: (events: ThreadEvent[]) => {
       applyEvents(events, id);
+      hooks.onUpdate?.(id, events);
     },
     onStoreChanged: () => {
       clearProjection(id);

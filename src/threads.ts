@@ -51,8 +51,13 @@ export type MessageFile = {
   path?: string;
 };
 
+export type MessageAttachment = { kind: "image"; src: string } | { kind: "file"; file: MessageFile };
+
 export type ChatMessage = {
   id: string;
+  runId?: string | null;
+  stopReason?: string | null;
+  attachments?: MessageAttachment[];
   role: "user" | "assistant";
   text: string;
   /** An assistant message's content in the order it arrived: prose, thinking and

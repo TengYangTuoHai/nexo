@@ -5,7 +5,7 @@
 //! client passes it back unchanged and never reads it, which is what lets the
 //! daemon change how it indexes without breaking a client.
 
-use crate::entities::{Call, Message, ThreadShell};
+use crate::entities::{Call, Message, Run, ThreadShell};
 use crate::seq::Seq;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -48,6 +48,10 @@ pub struct TranscriptPage {
     /// The calls belonging to the messages on this page, in the order their
     /// messages asked for them.
     pub calls: Vec<Call>,
+    /// Outcomes for the runs referenced by this page's messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub runs: Option<Vec<Run>>,
     pub next_cursor: Option<String>,
     pub through_seq: Seq,
     pub truncated: bool,

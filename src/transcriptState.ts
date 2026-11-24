@@ -11,6 +11,7 @@ export const hoveredRow = signal<string | null>(null);
 export const copiedRow = signal<string | null>(null);
 
 export const expandedTurnFolds = signal<string[]>([]);
+export const expandedUserMessages = signal<string[]>([]);
 export const expandedProcessGroups = signal<string[]>([]);
 export const expandedCalls = signal<string[]>([]);
 export const expandedThoughts = signal<string[]>([]);

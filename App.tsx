@@ -303,6 +303,8 @@ import {
   relativeTime,
   currentShell,
   transcript,
+  canLoadOlderMessages,
+  liveRow,
   pendingSubmissionEcho,
   openThread,
   closeModelPicker,
@@ -403,6 +405,8 @@ function DesktopShell() {
   const workspacePanel = signal<"changes" | "scripts" | null>(null);
   const messageSearchOpen = signal(false);
   const terminalShortcuts = signal<TerminalShortcuts | null>(null);
+  const showTranscript = computed(() =>
+    pendingSubmissionEcho() !== null || liveRow() !== null || canLoadOlderMessages() || transcript().length > 0);
   const terminalOpen = () => workspacePanel() === null && terminalPanelOpen(terminalThreadKey());
   const toggleTerminal = () => {
     const key = terminalThreadKey();
@@ -655,7 +659,7 @@ function DesktopShell() {
           style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}
           onLayout={(event) => laneHeight.set(event.bounds.size.height)}
         >
-          <If when={transcript().length === 0 && pendingSubmissionEcho() === null}>
+          <If when={!showTranscript()}>
             <View
               class="w-full flex-1 items-center justify-center"
               style={{ flex: 1, minHeight: 0, paddingHorizontal: LANE_MIN_INSET, alignItems: "center", justifyContent: "center" }}
@@ -671,7 +675,7 @@ function DesktopShell() {
               </View>
             </View>
           </If>
-          <If when={transcript().length > 0 || pendingSubmissionEcho() !== null}>
+          <If when={showTranscript()}>
             <View
               class="w-full flex-1 min-h-0 justify-end"
               style={{ width: "100%", flex: 1, minHeight: 0 }}

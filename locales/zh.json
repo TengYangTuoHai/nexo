@@ -268,6 +268,7 @@
     "think": "思考",
     "completed": "已完成",
     "failed": "失败",
+    "stopped": "已停止",
     "noOutput": "无输出",
     "running": "运行中…",
     "moreLines": {

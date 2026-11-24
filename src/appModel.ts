@@ -14,6 +14,7 @@ import { localDaemon } from "./platform";
 import { DaemonCommands, DaemonFailure, submissionFailureDetails } from "./daemonCommands";
 import type { HarnessCredential, SubmitInput } from "./daemonCommands";
 import { SubmissionDraft } from "./composerSubmission";
+import type { SubmissionRemoval } from "./composerSubmission";
 import { formatTerminalContexts, promptWithTerminalContext, TERMINAL_CONTEXT_LIMIT } from "./terminalContext";
 import type { TerminalContext } from "./terminalContext";
 import { ThreadSubscription } from "./threadSubscription";
@@ -36,6 +37,7 @@ import {
 } from "./environments";
 import {
   applyEvents,
+  applyTranscriptPage,
   applyThreadPage,
   clearProjection,
   projectedThreadPaging,
@@ -48,6 +50,8 @@ import {
   projectedJobs,
   projectedUsage,
   projectedMessages,
+  projectedMessagePaging,
+  projectedHasMessage,
   projectedSetup,
   projectedShell,
   projectedStreaming,
@@ -92,6 +96,7 @@ import {
 } from "./composerCommands";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
 import { setLocale, t } from "nsh/i18n";
+import { randomUUID } from "crypto";
 import { restoreThemeAppearance, palette, withAlpha } from "./theme";
 import { appLanguage, restoreAppLanguage } from "./i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./modelPicker";
@@ -367,7 +372,7 @@ export const draftImages = signal<ComposerImage[]>([]);
 /** Files pasted or picked into the draft. They travel with its text and images. */
 export const draftFiles = signal<ComposerFile[]>([]);
 /** Input/navigation revisions protect a submission's snapshot from later editing. */
-let composerView = 0;
+const composerView = signal(0);
 let composerRevision = 0;
 /** The current input still explicitly asks for initial options after a known
  * undispatched failure. The next attempt reads the current selection afresh. */
@@ -380,50 +385,52 @@ type ComposerAttempt = {
   daemon: DaemonCommands;
   payload: SubmitInput;
   accepted: SubmissionIdentity | null;
-  token: object;
+  token: string;
   project: Promise<string | null>;
   contexts: readonly TerminalContext[];
 };
-const submissionTransport = signal<{ token: object; view: number; accepted: SubmissionIdentity | null } | null>(null);
+const submissionTransport = signal<{
+  token: string;
+  view: number;
+  accepted: SubmissionIdentity | null;
+  input?: ComposerAttempt["input"];
+} | null>(null);
 
 type SubmissionEcho = {
   id: string;
-  token: object;
+  token: string;
+  view: number;
+  environment: EnvironmentId;
   threadId: string | null;
+  runId: string | null;
   text: string;
   images: readonly string[];
   files: readonly { name: string; mimeType: string; size: number }[];
   at: number;
-  placement: "turn" | "steering";
   acceptedMessageId: string | null;
 };
 
-const submissionEcho = signal<SubmissionEcho | null>(null);
+const submissionEchoes = signal<SubmissionEcho[]>([]);
 
-/** The prompt just sent, before its durable row arrives. Derived away once the
- * daemon publishes the message the acceptance named. */
-export const pendingSubmissionEcho = computed(() => {
-  const echo = submissionEcho();
-  if (echo === null) return null;
-  if (echo.threadId !== null && echo.threadId !== activeThreadId()) return null;
-  if (
-    echo.threadId !== null
-    && echo.acceptedMessageId !== null
-    && projectedMessages(echo.threadId).some((message) => message.id === echo.acceptedMessageId)
-  ) {
-    return null;
-  }
-  return echo;
-});
-
-/** Drops a settled echo, once its durable message is in the projection. */
-export function clearSettledSubmissionEcho(): void {
-  const echo = submissionEcho();
-  if (echo === null || echo.threadId === null || echo.acceptedMessageId === null) return;
-  if (projectedMessages(echo.threadId).some((message) => message.id === echo.acceptedMessageId)) {
-    submissionEcho.set(null);
-  }
+function echoIsOnScreen(echo: SubmissionEcho): boolean {
+  return echo.environment === activeEnvironmentId()
+    && echo.threadId === activeThreadId()
+    && (echo.threadId !== null || echo.view === composerView());
 }
+
+function echoIsProjected(echo: SubmissionEcho): boolean {
+  return echo.threadId !== null && echo.acceptedMessageId !== null
+    && projectedHasMessage(echo.threadId, echo.acceptedMessageId);
+}
+
+export const pendingSubmissionEcho = computed(() => {
+  const echoes = submissionEchoes();
+  for (let index = echoes.length - 1; index >= 0; index--) {
+    const echo = echoes[index]!;
+    if (echoIsOnScreen(echo) && !echoIsProjected(echo)) return echo;
+  }
+  return null;
+});
 
 export function changeComposerDraft(value: string): void {
   ++composerRevision;
@@ -431,16 +438,22 @@ export function changeComposerDraft(value: string): void {
 }
 
 function leaveSubmissionComposer(): void {
-  ++composerView;
+  const echoes = submissionEchoes();
+  const retained = echoes.filter((echo) => echo.acceptedMessageId === null || !echoIsOnScreen(echo));
+  if (retained.length !== echoes.length) submissionEchoes.set(retained);
+  const removal = submissionTransport()?.input?.removalFor(composerInput());
+  if (removal) removeSubmittedInput(removal);
+  composerView.update((view) => view + 1);
   composerNeedsInitialSelection = false;
   submissionTransport.set(null);
+  messagePageRequest.set(null);
 }
 
 /** Only the transport gap is local. Once the daemon's run arrives it decides
  * whether the composer is preparing, running or ready for another turn. */
 export const submissionTransportPending = computed(() => {
   const guard = submissionTransport();
-  if (guard === null || guard.view !== composerView) return false;
+  if (guard === null || guard.view !== composerView()) return false;
   return guard.accepted === null
     || projectedShell(guard.accepted.threadId)?.latestRunId !== guard.accepted.runId;
 });
@@ -721,11 +734,11 @@ export async function currentProject(daemon: DaemonCommands, environmentId: Envi
    * chose. It is the draft's starting point, not an implicit project. */
   if (session?.implicitProject !== true || session.workingDirectory === "") return null;
   const directory = session.workingDirectory;
-  const view = composerView;
+  const view = composerView();
   const pending = daemon.registerProject({ path: directory }).then(project => {
     if (registrations.get(environmentId) === pending) {
       const scoped = scopeProject(project, environmentId);
-      if (composerView === view) {
+      if (composerView() === view) {
         projectId.set(scoped.id);
         projectLabel.set(project.label);
       }
@@ -909,6 +922,39 @@ export async function loadMoreThreads(): Promise<void> {
   try { await Promise.all(work); }
   finally { loadingThreads.set(false); }
 }
+
+const messagePageRequest = signal<{ threadId: string; generation: number } | null>(null);
+export const canLoadOlderMessages = computed(() => {
+  const id = activeThreadId();
+  return id !== null && projectedMessagePaging(id).cursor !== null;
+});
+export const loadingOlderMessages = computed(() => {
+  const request = messagePageRequest();
+  return request !== null && request.threadId === activeThreadId()
+    && request.generation === projectedMessagePaging(request.threadId).generation;
+});
+
+export async function loadOlderMessages(captureAnchor?: () => Promise<(() => void) | undefined>): Promise<void> {
+  const id = activeThreadId();
+  const daemon = commandsForThread(id);
+  if (id === null || daemon === null || loadingOlderMessages()) return;
+  const { cursor, generation } = projectedMessagePaging(id);
+  if (cursor === null) return;
+  const request = { threadId: id, generation };
+  messagePageRequest.set(request);
+  const isCurrent = () => messagePageRequest() === request && activeThreadId() === id
+    && commandsForThread(id) === daemon && projectedMessagePaging(id).generation === generation;
+  try {
+    const page = await daemon.listMessages(id, { cursor });
+    if (!isCurrent() || page.threadId !== id) return;
+    const restoreAnchor = await captureAnchor?.();
+    if (isCurrent() && applyTranscriptPage(page, cursor, generation)) restoreAnchor?.();
+  } catch (error: unknown) {
+    if (isCurrent()) reportFailure("threads.messages", error);
+  } finally {
+    if (messagePageRequest() === request) messagePageRequest.set(null);
+  }
+}
 /* The editor's box, from T3 Code's `max-h-52 min-h-[calc(2lh+8px)] leading-relaxed`
  * at its 14px prompt size: 4px of padding either side, two lines at rest. */
 export const EDITOR_LINE_HEIGHT = 22.75;
@@ -1023,6 +1069,13 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
     .catch((error: unknown) => {
       connectionError.set(error instanceof Error ? error.message : String(error));
     });
+}
+
+export function dismissThread(id: string): void {
+  if (activeThreadId() !== id) return;
+  leaveSubmissionComposer();
+  threadSubscription.close();
+  setActiveThread(null);
 }
 
 /* The model picker. The catalog is the agent's and the choice is the thread's:
@@ -2019,11 +2072,14 @@ async function dispatchPromptWithImages(prompt: string, alternateModifier: boole
     const attached = await promptImages(attempt.input.snapshot.images);
     const snapshotFiles = attempt.input.snapshot.files ?? [];
     const attachedFiles = await promptFiles(snapshotFiles);
-    if (mode !== "queue") {
-      submissionEcho.set({
-        id: "local-submission",
+    if (mode === "send" && (attempt.originThread !== null || attempt.input.owns(composerView()))) {
+      submissionEchoes.update((echoes) => [...echoes, {
+        id: `local-submission:${attempt.token}`,
         token: attempt.token,
+        view: attempt.input.snapshot.view,
+        environment: attempt.environment,
         threadId: attempt.originThread,
+        runId: null,
         text: prompt,
         images: attached.map(imageSource),
         files: snapshotFiles.map((file) => ({
@@ -2032,9 +2088,8 @@ async function dispatchPromptWithImages(prompt: string, alternateModifier: boole
           size: file.size,
         })),
         at: Date.now(),
-        placement: mode === "steer" ? "steering" : "turn",
         acceptedMessageId: null,
-      });
+      }]);
     }
     if (mode === "send" || attempt.originThread === null) {
       await submitComposerAttempt(attempt, attached, attachedFiles);
@@ -2045,10 +2100,12 @@ async function dispatchPromptWithImages(prompt: string, alternateModifier: boole
         if (mode === "steer") await attempt.daemon.steer(id, attempt.payload.text, attached, attachedFiles);
         else await attempt.daemon.followUp(id, attempt.payload.text, attached, attachedFiles);
         clearAcceptedInput(attempt);
-      } catch (error: unknown) { reportFailure(method, error); }
+      } catch (error: unknown) {
+        if (attempt.input.owns(composerView())) reportFailure(method, error);
+      }
     }
   } catch (error: unknown) {
-    if (attempt.input.owns(composerView)) {
+    if (attempt.input.owns(composerView())) {
       connectionError.set(t("errors.pastedAttachments", { error: error instanceof Error ? error.message : String(error) }));
     }
   } finally { finishComposerAttempt(attempt); }
@@ -2056,7 +2113,7 @@ async function dispatchPromptWithImages(prompt: string, alternateModifier: boole
 
 function composerInput() {
   return {
-    view: composerView,
+    view: composerView(),
     revision: composerRevision,
     text: draft(),
     images: draftImages(),
@@ -2101,16 +2158,28 @@ function beginComposerSubmission(prompt: string, images: readonly ComposerImage[
     baseRef: repoBranch() ?? "HEAD", startFromOrigin: startFromOrigin(),
   };
   const attempt: ComposerAttempt = { input, environment, originThread: id, daemon, payload,
-    accepted: null, token: {}, contexts,
+    accepted: null, token: randomUUID(), contexts,
     project: id === null ? currentProject(daemon, environment) : Promise.resolve(null) };
   // A file read can fail before the registration promise is awaited.
   void attempt.project.catch(() => undefined);
-  submissionTransport.set({ token: attempt.token, view: composerView, accepted: null });
+  submissionTransport.set({ token: attempt.token, view: snapshot.view, accepted: null, input });
   workspaceMenuOpen.set(false);
   closeModelPicker();
   closePermissionsMenu();
   sessionPanel.set(false);
   return attempt;
+}
+
+function removeSubmittedInput(plan: SubmissionRemoval<ComposerImage, ComposerFile>): void {
+  if (plan.clearText) draft.set("");
+  const removed = new Set(plan.removeImages.map((image) => image.id));
+  const removedFiles = new Set(plan.removeFiles.map((file) => file.id));
+  // The attempt retains the previews until its outcome is known, for failure recovery.
+  draftImages.set(draftImages().filter((image) => !removed.has(image.id)));
+  draftFiles.set(draftFiles().filter((file) => !removedFiles.has(file.id)));
+  historyIndex.set(null);
+  draftImageError.set(null);
+  draftFileError.set(null);
 }
 
 function clearAcceptedInput(attempt: ComposerAttempt): boolean {
@@ -2121,36 +2190,23 @@ function clearAcceptedInput(attempt: ComposerAttempt): boolean {
     setTerminalDraft(key, (terminalDrafts().get(key) ?? []).filter((context) => !sent.has(context.id)));
   }
   if (plan === null) return false;
-  if (plan.clearText) draft.set("");
-  const removed = new Set(plan.removeImages.map((image) => image.id));
-  const removedFiles = new Set(plan.removeFiles.map((file) => file.id));
-  // The attempt retains the previews until its outcome is known, for failure recovery.
-  draftImages.set(draftImages().filter((image) => !removed.has(image.id)));
-  draftFiles.set(draftFiles().filter((file) => !removedFiles.has(file.id)));
-  historyIndex.set(null);
-  draftImageError.set(null);
-  draftFileError.set(null);
+  removeSubmittedInput(plan);
   return true;
 }
 
 function acceptedComposerSubmission(attempt: ComposerAttempt, accepted: SubmissionIdentity): void {
   if (attempt.accepted !== null) return;
   attempt.accepted = accepted;
+  submissionEchoes.update((echoes) => echoes.map((echo) => echo.token === attempt.token
+    ? { ...echo, threadId: accepted.threadId, runId: accepted.runId, acceptedMessageId: accepted.messageId }
+    : echo));
   if (!clearAcceptedInput(attempt)) return;
   connectionError.set("");
   if (attempt.originThread === null) {
     openThread(accepted.threadId, attempt.environment);
-    attempt.input.moveTo(composerView);
+    attempt.input.moveTo(composerView());
   }
-  submissionTransport.set({ token: attempt.token, view: composerView, accepted });
-  const echo = submissionEcho();
-  if (echo?.token === attempt.token) {
-    submissionEcho.set({
-      ...echo,
-      threadId: accepted.threadId,
-      acceptedMessageId: accepted.messageId,
-    });
-  }
+  submissionTransport.set({ token: attempt.token, view: composerView(), accepted });
 }
 
 async function submitComposerAttempt(
@@ -2163,7 +2219,7 @@ async function submitComposerAttempt(
     if (attempt.originThread === null) {
       const projectId = await attempt.project;
       if (projectId === null) {
-        if (attempt.input.owns(composerView)) {
+        if (attempt.input.owns(composerView())) {
           addProjectEnvironment.set(attempt.environment);
           openSidebarPanel("add");
         }
@@ -2172,10 +2228,10 @@ async function submitComposerAttempt(
       attempt.payload.projectId = projectId;
     }
     const answer = await attempt.daemon.submit({ ...attempt.payload, images, files, storedFiles },
-      (accepted) => acceptedComposerSubmission(attempt, accepted));
+      (accepted) => acceptedComposerSubmission(attempt, accepted), attempt.token);
     // The accepted frame may have been lost. A final/reconciled response is sufficient.
     acceptedComposerSubmission(attempt, answer);
-    if (attempt.input.owns(composerView)) {
+    if (attempt.input.owns(composerView())) {
       composerNeedsInitialSelection = false;
       if (attempt.payload.worktree) draftEnvMode.set("local");
       if (answer.disposition === "handled") probeWorkspace();
@@ -2187,9 +2243,9 @@ async function submitComposerAttempt(
   } catch (error: unknown) {
     const details = submissionFailureDetails(error);
     if (details) acceptedComposerSubmission(attempt, details);
-    if (details && attempt.input.retryRequiresInitialSession(composerView, details)) {
+    if (details && attempt.input.retryRequiresInitialSession(composerView(), details)) {
       composerNeedsInitialSelection = true;
-    } else if (attempt.input.owns(composerView)
+    } else if (attempt.input.owns(composerView())
         && (details?.promptDispatched === true || details?.outcomeUnknown || (error instanceof DaemonFailure && error.outcomeUnknown))) {
       composerNeedsInitialSelection = false;
     }
@@ -2201,7 +2257,7 @@ async function submitComposerAttempt(
         setTerminalDraft(terminalDraftKey(attempt.environment, attempt.originThread), attempt.contexts);
       }
     }
-    if (attempt.input.owns(composerView)) reportFailure("threads.submit", error);
+    if (attempt.input.owns(composerView())) reportFailure("threads.submit", error);
   }
 }
 
@@ -2209,7 +2265,8 @@ function finishComposerAttempt(attempt: ComposerAttempt): void {
   const held = new Set(draftImages().map((image) => image.id));
   releaseImages(attempt.input.snapshot.images.filter((image) => !held.has(image.id)));
   if (submissionTransport()?.token === attempt.token && attempt.accepted === null) submissionTransport.set(null);
-  if (submissionEcho()?.token === attempt.token && attempt.accepted === null) submissionEcho.set(null);
+  submissionEchoes.update((echoes) => echoes.filter((echo) => echo.token !== attempt.token
+    || (attempt.accepted !== null && echoIsOnScreen(echo) && !echoIsProjected(echo))));
 }
 
 /** A new turn, for either agent and either an existing thread or a draft. */
@@ -2692,6 +2749,7 @@ export function answerDialog(answer: { cancelled?: boolean; confirmed?: boolean;
  * other environments keep their projects and threads: they are different daemons. */
 export function forgetEnvironmentState(environmentId: EnvironmentId): void {
   if (activeEnvironmentId() === environmentId) leaveSubmissionComposer();
+  submissionEchoes.update((echoes) => echoes.filter((echo) => echo.environment !== environmentId));
   ++workspaceProbeGeneration;
   const remainingScope = selectedGroups().flatMap((group) => {
     const survivor = group.members.find((member) => member.environmentId !== environmentId);
@@ -2732,7 +2790,22 @@ export function forgetEnvironmentState(environmentId: EnvironmentId): void {
 export function startEnvironments(): void {
   const paths = JSON.parse(bootstrap.paths()) as { stateDir?: string };
   stateDirectory.set(paths.stateDir ?? "");
+  effect(() => {
+    const echoes = submissionEchoes();
+    const pending = echoes.filter((echo) => !echoIsProjected(echo));
+    if (pending.length !== echoes.length) submissionEchoes.set(pending);
+  });
   setEnvironmentHooks({
+    onUpdate: (environmentId, events) => {
+      const echoes = submissionEchoes();
+      if (echoes.length === 0) return;
+      const published = new Set(events.flatMap((event) =>
+        event.commandId !== null && event.body.kind === "messageUpsert" && event.body.message.role === "user"
+          ? [event.commandId] : []));
+      if (published.size === 0) return;
+      const pending = echoes.filter((echo) => echo.environment !== environmentId || !published.has(echo.token));
+      if (pending.length !== echoes.length) submissionEchoes.set(pending);
+    },
     onSnapshot: (environmentId) => {
       /* A notification pressed before this window connected names the thread to
        * show; once its daemon has answered, the row is there to open. */

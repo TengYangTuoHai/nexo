@@ -9,6 +9,12 @@ export type SubmissionComposer<Image, File> = {
   files?: readonly File[];
 };
 
+export type SubmissionRemoval<Image, File> = {
+  clearText: boolean;
+  removeImages: readonly Image[];
+  removeFiles: readonly File[];
+};
+
 export class SubmissionDraft<Image extends { id: string }, File extends { id: string }> {
   private view: number;
   private admitted = false;
@@ -23,22 +29,11 @@ export class SubmissionDraft<Image extends { id: string }, File extends { id: st
   /** An accepted draft becomes its newly created thread in the same navigation. */
   moveTo(view: number): void { this.view = view; }
 
-  accept(current: SubmissionComposer<Image, File>): {
-    clearText: boolean;
-    removeImages: readonly Image[];
-    removeFiles: readonly File[];
-  } | null {
-    if (this.admitted) return null;
-    this.admitted = true;
+  removalFor(current: SubmissionComposer<Image, File>): SubmissionRemoval<Image, File> | null {
     if (!this.owns(current.view)) return null;
     const clearText = current.revision === this.snapshot.revision && current.text === this.snapshot.text;
     const snapshotFiles = this.snapshot.files ?? [];
     const currentFiles = current.files ?? [];
-    this.cleared = clearText
-      && current.images.length === this.snapshot.images.length
-      && current.images.every((image, index) => image.id === this.snapshot.images[index].id)
-      && currentFiles.length === snapshotFiles.length
-      && currentFiles.every((file, index) => file.id === snapshotFiles[index].id);
     const submitted = new Set(this.snapshot.images.map((image) => image.id));
     const submittedFiles = new Set(snapshotFiles.map((file) => file.id));
     return {
@@ -46,6 +41,18 @@ export class SubmissionDraft<Image extends { id: string }, File extends { id: st
       removeImages: current.images.filter((image) => submitted.has(image.id)),
       removeFiles: currentFiles.filter((file) => submittedFiles.has(file.id)),
     };
+  }
+
+  accept(current: SubmissionComposer<Image, File>): SubmissionRemoval<Image, File> | null {
+    if (this.admitted) return null;
+    this.admitted = true;
+    const removal = this.removalFor(current);
+    this.cleared = removal !== null && removal.clearText
+      && current.images.length === this.snapshot.images.length
+      && current.images.every((image, index) => image.id === this.snapshot.images[index].id)
+      && (current.files ?? []).length === (this.snapshot.files ?? []).length
+      && (current.files ?? []).every((file, index) => file.id === this.snapshot.files?.[index]?.id);
+    return removal;
   }
 
   /** Admission may have persisted a failed message/run before initial options

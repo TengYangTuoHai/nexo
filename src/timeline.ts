@@ -3,8 +3,10 @@
  * decides nothing itself. */
 
 import { t } from "nsh/i18n";
+import type { RunStatus } from "./protocol";
 import type {
   ChatMessage,
+  MessageAttachment,
   MessageFile,
   MessagePart,
   PromptIntent,
@@ -19,6 +21,7 @@ export type UserMessageRow = {
   text: string;
   images: readonly string[];
   files: readonly MessageFile[];
+  attachments?: readonly MessageAttachment[];
   at: number | null;
   intent?: PromptIntent;
   groupedWithPrevious: boolean;
@@ -34,6 +37,7 @@ export type LocalSubmission = {
   text: string;
   images: readonly string[];
   files: readonly MessageFile[];
+  runId?: string | null;
   at: number;
   intent?: PromptIntent;
 };
@@ -44,6 +48,8 @@ export type AssistantMessageRow = {
   text: string;
   at: number | null;
   live: boolean;
+  streaming?: boolean;
+  foldId?: string;
   showsMeta: boolean;
   outputTokens?: number | null;
   durationMs?: number | null;
@@ -54,17 +60,20 @@ export type AssistantMessageRow = {
 export type ToolVariant = "read" | "search" | "bash" | "write" | "edit" | "others";
 
 export function toolVariant(name: string): ToolVariant {
-  switch (name) {
+  switch (name.toLowerCase()) {
     case "read":
       return "read";
     case "grep":
     case "find":
+    case "glob":
       return "search";
     case "bash":
       return "bash";
     case "write":
       return "write";
     case "edit":
+    case "multiedit":
+    case "filechange":
       return "edit";
     default:
       return "others";
@@ -96,7 +105,12 @@ function activityOf(variant: ToolVariant): ProcessActivity {
 export type DiffLine = { kind: "add" | "remove" | "context" | "gap"; text: string };
 
 /** What an edit or write call changed. */
-export type CallDiff = { added: number; removed: number; lines: DiffLine[] };
+export type CallDiff = {
+  added: number;
+  removed: number;
+  lines: DiffLine[];
+  files?: { path: string; lines: DiffLine[] }[];
+};
 
 /** One tool call as the transcript draws it. */
 export type CallRow = {
@@ -139,6 +153,7 @@ export type ProcessRow = {
   seat: "fold" | "reply";
   startedAt: number | null;
   endedAt: number | null;
+  foldId?: string;
 };
 
 export type TurnFoldRow = {
@@ -146,6 +161,7 @@ export type TurnFoldRow = {
   id: string;
   turnId: string;
   durationMs: number | null;
+  outcome?: "failed" | "stopped";
 };
 
 export type TranscriptMessageRow = UserMessageRow | AssistantMessageRow;
@@ -153,10 +169,23 @@ export type TranscriptRow = TranscriptMessageRow | ProcessRow | TurnFoldRow;
 
 export type LiveMessage = {
   id: string;
+  runId?: string | null;
+  index?: number;
   text: string;
   parts?: readonly MessagePart[];
   thoughts: readonly string[];
   calls: readonly ToolCallRow[];
+};
+
+export type TranscriptRun = {
+  status: RunStatus;
+  startedAtMs: number | null;
+  completedAtMs: number | null;
+};
+
+type RunContext = {
+  latestId: string | null;
+  find: (id: string) => TranscriptRun | undefined;
 };
 
 /** DeepSeek Harness's `reasoningText`: a leading `<signature>…</signature>`
@@ -208,20 +237,18 @@ function arg(args: Record<string, unknown> | null, key: string): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function callLabel(name: string, variant: ToolVariant, args: Record<string, unknown> | null): string {
+function callLabel(name: string, variant: ToolVariant, args: Record<string, unknown> | null,
+  command: string, path: string, pattern: string): string {
   if (variant === "bash") {
     const description = arg(args, "description");
     if (description !== "") return firstLine(description);
-    const command = arg(args, "command");
     if (command !== "") return firstLine(command);
     return name;
   }
   if (variant === "read" || variant === "write" || variant === "edit") {
-    const path = arg(args, "path") || arg(args, "file_path");
     return path === "" ? name : firstLine(path);
   }
   if (variant === "search") {
-    const pattern = arg(args, "pattern") || arg(args, "path");
     return pattern === "" ? name : firstLine(pattern);
   }
   for (const value of Object.values(args ?? {})) {
@@ -231,8 +258,8 @@ function callLabel(name: string, variant: ToolVariant, args: Record<string, unkn
 }
 
 function diffPair(oldText: string, newText: string): DiffLine[] {
-  const before = oldText.split("\n");
-  const after = newText.split("\n");
+  const before = contentLines(oldText);
+  const after = contentLines(newText);
   let head = 0;
   while (head < before.length && head < after.length && before[head] === after[head]) head += 1;
   let tail = 0;
@@ -255,31 +282,77 @@ function diffPair(oldText: string, newText: string): DiffLine[] {
   return lines;
 }
 
+function contentLines(text: string): string[] {
+  return text === "" ? [] : text.replace(/\r?\n$/, "").split(/\r?\n/);
+}
+
+function diffEditPair(edit: Record<string, unknown>): DiffLine[] {
+  const before = edit.oldText ?? edit.old_string;
+  const after = edit.newText ?? edit.new_string;
+  if (typeof before !== "string" && typeof after !== "string") return [];
+  return diffPair(typeof before === "string" ? before : "", typeof after === "string" ? after : "");
+}
+
 function editDiff(args: Record<string, unknown> | null): CallDiff | undefined {
-  const pairs: { oldText: string; newText: string }[] = [];
-  const edits = args?.edits;
-  if (Array.isArray(edits)) {
-    for (const edit of edits) {
-      if (typeof edit !== "object" || edit === null) continue;
-      const oldText = (edit as Record<string, unknown>).oldText;
-      const newText = (edit as Record<string, unknown>).newText;
-      if (typeof oldText === "string" && typeof newText === "string") pairs.push({ oldText, newText });
-    }
-  }
-  if (pairs.length === 0) {
-    const oldText = arg(args, "oldText");
-    const newText = arg(args, "newText");
-    if (oldText !== "" || newText !== "") pairs.push({ oldText, newText });
-  }
-  if (pairs.length === 0) return undefined;
-  const lines = pairs.flatMap(({ oldText, newText }) => diffPair(oldText, newText));
-  return summarizeDiff(lines);
+  if (args === null) return undefined;
+  const edits = args.edits;
+  const pairs = Array.isArray(edits)
+    ? edits.flatMap((edit) => typeof edit === "object" && edit !== null ? diffEditPair(edit) : [])
+    : [];
+  const lines = pairs.length > 0 ? pairs : diffEditPair(args);
+  return lines.length === 0 ? undefined : summarizeDiff(lines);
 }
 
 function writeDiff(args: Record<string, unknown> | null): CallDiff | undefined {
   const content = args?.content;
   if (typeof content !== "string" || content === "") return undefined;
-  return summarizeDiff(content.split("\n").map((text) => ({ kind: "add" as const, text })));
+  return summarizeDiff(contentLines(content).map((text) => ({ kind: "add" as const, text })));
+}
+
+function changeRecords(args: Record<string, unknown> | null): Record<string, unknown>[] {
+  const changes = args?.changes;
+  return Array.isArray(changes)
+    ? changes.filter((change) => change !== null && typeof change === "object" && !Array.isArray(change))
+    : [];
+}
+
+function changeLines(diff: string, type: unknown): DiffLine[] {
+  if (type === "add" || type === "delete") {
+    const kind = type === "add" ? "add" : "remove";
+    return contentLines(diff).map((text) => ({ kind, text }));
+  }
+  const lines: DiffLine[] = [];
+  let inHunk = false;
+  for (const line of contentLines(diff)) {
+    if (line.startsWith("@@")) {
+      if (inHunk) lines.push({ kind: "gap", text: "" });
+      inHunk = true;
+    } else if (!inHunk) {
+      if (!/^(?:diff --git |index |--- |\+\+\+ )/.test(line)) lines.push({ kind: "context", text: line });
+    } else if (line.startsWith("+")) lines.push({ kind: "add", text: line.slice(1) });
+    else if (line.startsWith("-")) lines.push({ kind: "remove", text: line.slice(1) });
+    else lines.push({ kind: "context", text: line.startsWith(" ") ? line.slice(1) : line });
+  }
+  return lines;
+}
+
+function fileChangeDiff(changes: readonly Record<string, unknown>[]): CallDiff | undefined {
+  const files: NonNullable<CallDiff["files"]> = [];
+  let totalAdded = 0;
+  let totalRemoved = 0;
+  for (const change of changes) {
+    const path = arg(change, "path");
+    if (path === "") continue;
+    const kind = typeof change.kind === "object" && change.kind !== null
+      ? change.kind as Record<string, unknown> : null;
+    const destination = arg(kind, "move_path");
+    const lines = typeof change.diff === "string" ? changeLines(change.diff, kind?.type ?? change.kind ?? change.type) : [];
+    const { added, removed } = summarizeDiff(lines);
+    totalAdded += added;
+    totalRemoved += removed;
+    files.push({ path: destination === "" ? path : `${path} → ${destination}`, lines });
+  }
+  return files.length > 0 ? { added: totalAdded, removed: totalRemoved, lines: [], files } : undefined;
 }
 
 function summarizeDiff(lines: DiffLine[]): CallDiff {
@@ -301,52 +374,59 @@ function formatToolBody(args: Record<string, unknown> | null): string {
   }
 }
 
-export function callRow(call: Pick<ToolCallRow, "id" | "name" | "args" | "failed" | "running" | "output">, at: number | null = null): CallRow {
+type CallSource = Pick<ToolCallRow, "id" | "name" | "args" | "failed" | "running" | "output">;
+const renderedCalls = new WeakMap<CallSource, CallRow>();
+
+export function callRow(call: CallSource, at: number | null = null): CallRow {
+  const cached = renderedCalls.get(call);
+  if (cached !== undefined && cached.at === at) return cached;
   const variant = toolVariant(call.name);
-  const command = variant === "bash" ? arg(call.args, "command") : "";
+  const args = call.args;
+  const command = variant === "bash" ? arg(args, "command") : "";
+  const changes = variant === "edit" ? changeRecords(args) : [];
   const path = variant === "read" || variant === "write" || variant === "edit"
-    ? arg(call.args, "path") || arg(call.args, "file_path")
+    ? arg(args, "path") || arg(args, "file_path") || arg(changes[0] ?? null, "path")
     : "";
-  const pattern = variant === "search" ? arg(call.args, "pattern") || arg(call.args, "path") : "";
-  const offset = variant === "read" ? call.args?.offset : undefined;
-  return {
+  const pattern = variant === "search" ? arg(args, "pattern") || arg(args, "path") : "";
+  const offset = variant === "read" ? args?.offset : undefined;
+  let input: string | undefined;
+  let diff: CallDiff | null | undefined;
+  const row: CallRow = {
     kind: "call",
     id: call.id,
     at,
     name: call.name,
     variant,
-    label: callLabel(call.name, variant, call.args),
+    label: callLabel(call.name, variant, args, command, path, pattern),
     failed: call.failed,
     running: call.running,
     ...(call.output ? { output: call.output } : {}),
-    input: formatToolBody(call.args),
+    get input() { return input ??= formatToolBody(args); },
+    get diff() {
+      if (diff === undefined) {
+        diff = (changes.length > 0 ? fileChangeDiff(changes)
+          : variant === "edit" ? editDiff(args)
+          : variant === "write" ? writeDiff(args) : undefined) ?? null;
+      }
+      return diff ?? undefined;
+    },
     ...(command !== "" ? { command } : {}),
     ...(path !== "" ? { path } : {}),
     ...(pattern !== "" ? { pattern } : {}),
     ...(typeof offset === "number" && Number.isInteger(offset) && offset >= 1 ? { offset } : {}),
-    ...(variant === "edit" ? { diff: editDiff(call.args) }
-      : variant === "write" ? { diff: writeDiff(call.args) }
-      : {}),
   };
+  renderedCalls.set(call, row);
+  return row;
 }
 
 type Part = { kind: "text"; text: string } | { kind: "thinking"; text: string } | { kind: "call"; call: ToolCallRow };
 
-function orderedParts(message: ChatMessage): Part[] {
-  if (message.parts !== undefined) return [...message.parts];
+function orderedParts(message: ChatMessage | LiveMessage): readonly Part[] {
+  if (message.parts !== undefined) return message.parts;
   const parts: Part[] = [];
   for (const text of message.thoughts ?? []) parts.push({ kind: "thinking", text });
   if (message.text !== "") parts.push({ kind: "text", text: message.text });
   for (const call of message.calls ?? []) parts.push({ kind: "call", call });
-  return parts;
-}
-
-function liveParts(message: LiveMessage): Part[] {
-  if (message.parts !== undefined) return [...message.parts];
-  const parts: Part[] = [];
-  for (const text of message.thoughts) parts.push({ kind: "thinking", text });
-  if (message.text !== "") parts.push({ kind: "text", text: message.text });
-  for (const call of message.calls) parts.push({ kind: "call", call });
   return parts;
 }
 
@@ -418,12 +498,14 @@ export function userMessageRows(
 export function transcriptRows(
   messages: readonly ChatMessage[],
   live: LiveMessage | null,
-  turnOpen: boolean,
+  runs: boolean | RunContext,
   pendingSteers: readonly PendingSteer[] = [],
   localSubmission: LocalSubmission | null = null,
 ): TranscriptRow[] {
   const rows: TranscriptRow[] = [];
   let turnId = "t0";
+  let turnRunId: string | null = null;
+  let stopReason: string | null = null;
   let runIndex = 0;
   let run: (ThoughtRow | CallRow)[] = [];
   let runStartedAt: number | null = null;
@@ -431,7 +513,11 @@ export function transcriptRows(
   let turnStartedAt: number | null = null;
   let turnEndedAt: number | null = null;
   let turnRows: TranscriptRow[] = [];
-  let turnHasGroups = false;
+  let finalReply: string | null = null;
+  let turnHasLive = false;
+  let hasSteered = false;
+  const context = typeof runs === "boolean" ? null : runs;
+  const pendingRunId = context?.latestId ?? null;
 
   const stamp = (at: number | null) => {
     if (at === null) return;
@@ -444,7 +530,7 @@ export function transcriptRows(
   const flushRun = (running: boolean, openTurn = false) => {
     if (run.length === 0) return;
     const active = running || run.some((item) => item.kind === "call" && item.running);
-    const live = liveActivity(run);
+    const live = active ? liveActivity(run) : null;
     turnRows.push({
       kind: "process",
       id: `process:${turnId}:${runIndex}`,
@@ -453,8 +539,8 @@ export function transcriptRows(
       items: run,
       running: active,
       openTurn,
-      activity: active ? live.activity : "thinking",
-      detail: active ? live.detail : "",
+      activity: live?.activity ?? "thinking",
+      detail: live?.detail ?? "",
       counts: activityCounts(run),
       seat:
         turnRows.length > 0 && turnRows[turnRows.length - 1]!.kind === "assistant"
@@ -463,140 +549,168 @@ export function transcriptRows(
       startedAt: runStartedAt,
       endedAt: runEndedAt,
     });
-    turnHasGroups = true;
     runIndex += 1;
     run = [];
     runStartedAt = null;
     runEndedAt = null;
   };
 
-  const closeTurn = (open: boolean) => {
+  const closeTurn = (last = false) => {
     flushRun(false);
-    if (open) {
-      turnRows = turnRows.map((row): TranscriptRow =>
-        row.kind === "process" ? { ...row, openTurn: true } : row
-      );
-    }
-    if (turnRows.length > 0) {
-      if (turnHasGroups && !open) {
+    const first = turnRows[0];
+    const outcome = turnRunId !== null ? context?.find(turnRunId)
+      : last && pendingRunId !== null && !(first?.kind === "user" && first.echo)
+        ? context?.find(pendingRunId) : undefined;
+    const status = outcome?.status;
+    const open = status === "waiting" || status === "running" || status === "starting"
+      || status === "preparing" || status === "queued"
+      || (status === undefined && (turnHasLive || (last && runs === true)));
+    const failure = status === "failed" || (status === undefined && stopReason === "error");
+    const stopped = status === "interrupted" || status === "cancelled" || status === "rolledBack"
+      || (status === undefined && (stopReason === "aborted" || stopReason === "cancelled"));
+    const terminal = open ? undefined : failure ? "failed" : stopped ? "stopped" : undefined;
+    const foldId = `turn:${turnId}`;
+    const hasProcess = turnRows.some((row) => row.kind === "process");
+    let addedHeader = false;
+    for (const row of turnRows) {
+      const final = row.kind === "assistant" && row.id === finalReply;
+      const process = row.kind === "process"
+        || (row.kind === "assistant" && !final && (turnRunId !== null || hasProcess));
+      const hidden = process && !open && terminal === undefined && !(row.kind === "process" && row.running);
+      if (!addedHeader && (hidden || (terminal !== undefined && row.kind !== "user"))) {
+        const started = outcome?.startedAtMs ?? turnStartedAt;
+        const ended = outcome?.completedAtMs ?? turnEndedAt;
         rows.push({
-          kind: "turnFold",
-          id: `turn:${turnId}`,
-          turnId,
-          durationMs:
-            turnStartedAt !== null && turnEndedAt !== null
-              ? Math.max(1000, turnEndedAt - turnStartedAt)
-              : null,
+          kind: "turnFold", id: foldId, turnId,
+          durationMs: terminal === undefined && started !== null && ended !== null
+            ? Math.max(1000, ended - started) : null,
+          outcome: terminal,
         });
+        addedHeader = true;
       }
-      if (!open) {
-        for (let index = turnRows.length - 1; index >= 0; index -= 1) {
-          const row = turnRows[index]!;
-          if (row.kind !== "assistant" || row.live) continue;
-          turnRows[index] = { ...row, showsMeta: true };
-          break;
-        }
-      }
-      rows.push(...turnRows);
+      if (row.kind === "process") rows.push({ ...row, openTurn: open, ...(hidden ? { foldId } : {}) });
+      else if (row.kind === "assistant") rows.push({ ...row, showsMeta: final && !open, ...(hidden ? { foldId } : {}) });
+      else rows.push(row);
+    }
+    if (terminal !== undefined && !addedHeader && turnRows.length > 0) {
+      rows.push({ kind: "turnFold", id: foldId, turnId, durationMs: null, outcome: terminal });
     }
     turnRows = [];
-    turnHasGroups = false;
+    stopReason = null;
+    finalReply = null;
+    turnHasLive = false;
+    hasSteered = false;
+    turnStartedAt = null;
+    turnEndedAt = null;
   };
 
-  const pushUser = (row: Omit<UserMessageRow, "groupedWithPrevious" | "groupedWithNext" | "continuesSteer">) => {
-    closeTurn(false);
-    turnId = row.id;
-    runIndex = 0;
-    turnStartedAt = row.at;
-    turnEndedAt = row.at;
-    rows.push({
+  const enterRun = (id: string | null | undefined, rowId: string, startsTurn: boolean) => {
+    if (turnRows.length === 0 && run.length === 0 || (id && turnRunId && id !== turnRunId)
+        || (startsTurn && (!id || id !== turnRunId))) {
+      closeTurn();
+      turnId = id ?? rowId;
+      turnRunId = id ?? null;
+      runIndex = 0;
+    } else if (turnRunId === null && id) {
+      turnRunId = id;
+    }
+  };
+
+  const pushUser = (row: Omit<UserMessageRow, "groupedWithPrevious" | "groupedWithNext" | "continuesSteer">,
+    runId: string | null | undefined) => {
+    const steered = isSteerIntent(row.intent);
+    enterRun(runId, row.id, !steered);
+    flushRun(false);
+    if (row.at !== null) {
+      turnStartedAt ??= row.at;
+      turnEndedAt = Math.max(turnEndedAt ?? row.at, row.at);
+    }
+    turnRows.push({
       ...row,
       groupedWithPrevious: false,
       groupedWithNext: false,
-      continuesSteer: false,
+      continuesSteer: steered && hasSteered,
     });
+    if (steered) hasSteered = true;
   };
 
-  const pushMessage = (message: ChatMessage) => {
-    if (message.role === "user") {
+  const pushMessage = (message: ChatMessage | LiveMessage, streaming = false) => {
+    const stored = "role" in message ? message : null;
+    if (stored?.role === "user") {
       pushUser({
         kind: "user",
         id: message.id,
         text: message.text,
-        images: message.images ?? [],
-        files: message.files ?? [],
-        at: message.at,
-        ...(message.intent === undefined ? {} : { intent: message.intent }),
-      });
+        images: stored.images ?? [],
+        files: stored.files ?? [],
+        at: stored.at,
+        attachments: stored.attachments,
+        intent: stored.intent,
+      }, message.runId);
       return;
     }
+    enterRun(message.runId, message.id, false);
+    turnHasLive ||= streaming;
+    const runState = turnRunId === null ? undefined : context?.find(turnRunId)?.status;
+    const writing = streaming && (runState === undefined || runState === "running");
+    const at = stored?.at ?? null;
+    if (stored?.stopReason) stopReason = stored.stopReason;
     const parts = orderedParts(message);
     if (parts.some((part) => part.kind === "thinking") && run.some((item) => item.kind === "thought")) {
       flushRun(false);
     }
-    stamp(message.at);
+    let lastTextIndex = -1;
+    for (let index = parts.length - 1; index >= 0; index--) {
+      const part = parts[index]!;
+      if (part.kind === "text" && part.text !== "") {
+        lastTextIndex = index;
+        break;
+      }
+    }
     let textIndex = 0;
     for (const [index, part] of parts.entries()) {
       if (part.kind === "thinking") {
         if (part.text.trim() === "") continue;
-        run.push({ kind: "thought", id: `thought:${message.id}:${index}`, at: message.at, text: part.text });
+        stamp(at);
+        run.push({ kind: "thought", id: `thought:${message.id}:${index}`, at, text: part.text });
+        if (message.parts !== undefined) finalReply = null;
         continue;
       }
       if (part.kind === "call") {
-        run.push(callRow(part.call, message.at));
+        stamp(part.call.at ?? at);
+        run.push(callRow(part.call, at));
+        if (message.parts !== undefined) finalReply = null;
         continue;
       }
       if (part.text === "") continue;
       flushRun(false);
+      if (at !== null) {
+        turnStartedAt ??= at;
+        turnEndedAt = Math.max(turnEndedAt ?? at, at);
+      }
+      const id = textRowId(message.id, textIndex++);
+      finalReply = id;
       turnRows.push({
         kind: "assistant",
-        id: textRowId(message.id, textIndex),
+        id,
         text: part.text,
-        at: message.at,
-        live: false,
+        at,
+        live: writing && index === parts.length - 1,
+        streaming: streaming && index === lastTextIndex,
         showsMeta: false,
-        outputTokens: message.outputTokens ?? null,
-        durationMs: message.durationMs ?? null,
+        outputTokens: stored?.outputTokens ?? null,
+        durationMs: stored?.durationMs ?? null,
       });
-      textIndex += 1;
+    }
+    if (streaming && parts.at(-1)?.kind !== "text") {
+      flushRun(writing);
     }
   };
 
-  for (const message of messages) pushMessage(message);
-
-  if (live !== null) {
-    const parts = liveParts(live);
-    if (parts.some((part) => part.kind === "thinking") && run.some((item) => item.kind === "thought")) {
-      flushRun(false, turnOpen);
-    }
-    const textParts = parts.filter((part) => part.kind === "text" && part.text !== "").length;
-    let textIndex = 0;
-    for (const [index, part] of parts.entries()) {
-      if (part.kind === "thinking") {
-        if (part.text.trim() === "") continue;
-        run.push({ kind: "thought", id: `thought:${live.id}:${index}`, at: null, text: part.text });
-        continue;
-      }
-      if (part.kind === "call") {
-        run.push(callRow(part.call, null));
-        continue;
-      }
-      if (part.text === "") continue;
-      flushRun(false, turnOpen);
-      turnRows.push({
-        kind: "assistant",
-        id: textRowId(live.id, textIndex),
-        text: part.text,
-        at: null,
-        live: textIndex === textParts - 1,
-        showsMeta: false,
-      });
-      textIndex += 1;
-    }
-    if (run.length > 0) {
-      const tail = parts[parts.length - 1];
-      flushRun(turnOpen && tail !== undefined && tail.kind !== "text", turnOpen);
-    }
+  const liveIndex = live?.index ?? messages.length;
+  for (let index = 0; index <= messages.length; index++) {
+    if (live !== null && index === liveIndex) pushMessage(live, true);
+    if (index < messages.length) pushMessage(messages[index]!);
   }
 
   for (const pending of pendingSteers) {
@@ -609,7 +723,7 @@ export function transcriptRows(
       at: null,
       intent: "steer",
       pending: true,
-    });
+    }, pendingRunId);
   }
   if (localSubmission !== null) {
     pushUser({
@@ -622,9 +736,9 @@ export function transcriptRows(
       ...(localSubmission.intent === undefined ? {} : { intent: localSubmission.intent }),
       pending: true,
       echo: true,
-    });
+    }, localSubmission.runId);
   }
-  closeTurn(turnOpen);
+  closeTurn(true);
 
   return rows.map((row, index) => {
     if (row.kind !== "user") return row;
@@ -641,9 +755,6 @@ export function transcriptRows(
       ...row,
       groupedWithPrevious,
       groupedWithNext,
-      continuesSteer: groupedWithPrevious
-        && isSteerIntent(row.intent)
-        && isSteerIntent(previous?.kind === "user" ? previous.intent : undefined),
     };
   });
 }
@@ -654,13 +765,10 @@ export function visibleTranscriptRows(
   rows: readonly TranscriptRow[],
   openedTurnFolds: readonly string[],
 ): TranscriptRow[] {
-  const openTurns = new Set(
-    rows.flatMap((row) =>
-      row.kind === "turnFold" && openedTurnFolds.includes(row.id) ? [row.turnId] : []
-    ),
-  );
+  const openTurns = new Set(openedTurnFolds);
   return rows.filter(
-    (row) => row.kind !== "process" || row.openTurn || row.running || openTurns.has(row.turnId),
+    (row) => (row.kind !== "assistant" && row.kind !== "process")
+      || row.foldId === undefined || openTurns.has(row.foldId),
   );
 }
 

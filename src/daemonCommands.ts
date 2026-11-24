@@ -325,7 +325,7 @@ export class DaemonCommands {
 
   /** The daemon admits the turn before preparing its checkout, runtime and initial
    * session options. Progress never resolves this promise; receipts stay authoritative. */
-  submit(input: SubmitInput, onAccepted?: (accepted: SubmissionAccepted) => void): Promise<SubmitAnswer> {
+  submit(input: SubmitInput, onAccepted?: (accepted: SubmissionAccepted) => void, commandId?: string): Promise<SubmitAnswer> {
     const { images, files, storedFiles, initialSession, ...fields } = input;
     const payload: JsonValue = { ...fields };
     if (images && images.length > 0) {
@@ -345,7 +345,7 @@ export class DaemonCommands {
         ...(initialSession.thinkingLevel === undefined ? {} : { thinkingLevel: initialSession.thinkingLevel }),
       };
     }
-    return this.call("threads.submit", payload, readSubmit, { timeoutMs: SUBMISSION_ANSWER_MS, onAccepted });
+    return this.call("threads.submit", payload, readSubmit, { commandId, timeoutMs: SUBMISSION_ANSWER_MS, onAccepted });
   }
 
   /* ---------------------------------------------------------------- pi ---- */

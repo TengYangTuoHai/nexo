@@ -7,12 +7,13 @@
 import { View, Text, safeAreaInsets, keyboardFrame, signal } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
-import { activeThreadId, setActiveThread } from "../threads";
+import { activeThreadId } from "../threads";
 import { projectedShell } from "../daemonProjection";
 import {
-  openThread,
+  dismissThread, openThread,
 } from "../appModel";
 import { Composer } from "../composerView";
+import { Transcript } from "../transcript";
 import { WorkspaceChangesPanel } from "../workspaceChangesPanel";
 import { ProjectScriptsPanel } from "../projectScriptsPanel";
 import { Page } from "./components";
@@ -26,14 +27,14 @@ export function ThreadPage(props: { id: string; onDetails: () => void }) {
     <Page
       title={shell()?.title ?? "Thread"}
       backTitle="Threads"
-      onDismiss={() => {
-        if (activeThreadId() === props.id) setActiveThread(null);
-      }}
+      onDismiss={() => dismissThread(props.id)}
       right={<View accessibilityLabel="Thread details" role="button" focusable onPress={props.onDetails} activeStyle={{ opacity: 0.4 }} style={{ width: 44, height: 44 }} />}
       rightSymbol="info.circle"
     >
       <View style={{ flex: 1, minHeight: 0 }}>
-        <View testID="transcript" style={{ flex: 1, minHeight: 0 }} />
+        <If when={activeThreadId() === props.id}>
+          <Transcript compact />
+        </If>
         <View
           style={{
             paddingHorizontal: 10,
@@ -41,7 +42,7 @@ export function ThreadPage(props: { id: string; onDetails: () => void }) {
             paddingBottom: Math.max(insets().bottom, keyboardFrame().height > 0 ? keyboardFrame().height + 6 : 10),
           }}
         >
-          <Composer />
+          <Composer autoFocus={false} />
         </View>
       </View>
     </Page>

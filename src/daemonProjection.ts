@@ -27,6 +27,7 @@ import type {
   PromptIntent as ProtocolPromptIntent,
   Queue,
   Runtime,
+  Run,
   Snapshot,
   ThreadEvent,
   ThreadPage,
@@ -39,6 +40,7 @@ import type {
 import type {
   ChatMessage,
   EnvironmentId,
+  MessageAttachment,
   MessagePart,
   PendingRuntimeRequest,
   ThreadModel,
@@ -73,6 +75,7 @@ type Row = {
   runtime: Runtime | null;
   messages: ChatMessage[];
   messageIndex: Map<string, number>;
+  runs: Map<string, { run: Run; seq: number }>;
   nextCursor: string | null;
   snapshotSeq: number;
   generation: number;
@@ -322,28 +325,34 @@ function bodyOf(message: Message): {
   text: string;
   images: string[];
   files: NonNullable<ChatMessage["files"]>;
+  attachments: MessageAttachment[];
 } {
-  if (typeof message.content === "string") return { text: message.content, images: [], files: [] };
+  if (typeof message.content === "string") return { text: message.content, images: [], files: [], attachments: [] };
   let text = "";
   const images: string[] = [];
   const files: NonNullable<ChatMessage["files"]> = [];
+  const attachments: MessageAttachment[] = [];
   for (const block of message.content) {
     // Thinking and tool calls are their own parts of a row; only prose joins.
     if (block.type === "text") text += block.text;
     // The daemon keeps a prompt's images base64, the way Pi does; a `data:` URI is
     // that string behind its type.
     else if (block.type === "image" && block.data !== "") {
-      images.push(imageSource({ data: block.data, mimeType: block.mime_type }));
+      const src = imageSource({ data: block.data, mimeType: block.mime_type });
+      images.push(src);
+      attachments.push({ kind: "image", src });
     } else if (block.type === "file") {
-      files.push({
+      const file = {
         name: block.name,
         mimeType: block.mime_type,
         size: block.size,
         path: block.path,
-      });
+      };
+      files.push(file);
+      attachments.push({ kind: "file", file });
     }
   }
-  return { text, images, files };
+  return { text, images, files, attachments };
 }
 
 /** The thought being written into this row right now, `null` when the last thing
@@ -395,11 +404,17 @@ function partsOf(message: Message, carried: readonly ToolCallRow[]): MessagePart
   const used = new Set<string>();
   const parts: MessagePart[] = [];
   if (typeof message.content === "string") {
+    for (const text of message.thinking) parts.push({ kind: "thinking", text });
     if (message.content !== "") parts.push({ kind: "text", text: message.content });
   } else {
+    if (!message.content.some((block) => block.type === "thinking")) {
+      for (const text of message.thinking) parts.push({ kind: "thinking", text });
+    }
     for (const block of message.content) {
       if (block.type === "text") {
-        parts.push({ kind: "text", text: block.text });
+        const previous = parts.at(-1);
+        if (previous?.kind === "text") previous.text += block.text;
+        else parts.push({ kind: "text", text: block.text });
       } else if (block.type === "thinking") {
         parts.push({ kind: "thinking", text: block.thinking });
       } else if (block.type === "toolCall") {
@@ -435,11 +450,14 @@ export function messageFromProtocol(message: Message, carried: ToolCallRow[] = [
   const parts = partsOf(message, carried);
   return {
     id: message.id,
+    runId: message.runId,
+    stopReason: message.stopReason,
     role: message.role,
     text: body.text,
     ...(parts === undefined ? {} : { parts }),
     ...(body.images.length === 0 ? {} : { images: body.images }),
     ...(body.files.length === 0 ? {} : { files: body.files }),
+    ...(body.attachments.length === 0 ? {} : { attachments: body.attachments }),
     at: message.atMs,
     intent: intentFromProtocol(message.intent),
     calls: carried,
@@ -468,6 +486,7 @@ function rowFor(threadId: string, environmentId: EnvironmentId = "local"): Row {
       runtime: null,
       messages: [],
       messageIndex: new Map(),
+      runs: new Map(),
       nextCursor: null, snapshotSeq: -1, generation: ++nextGeneration,
       streaming: null,
       waitingCalls: new Map(),
@@ -555,13 +574,24 @@ function upsertCall(row: Row, call: Call): void {
     const index = calls.findIndex(entry => entry.id === call.id);
     message.calls = index < 0 ? [...calls, rendered] : calls.map((entry, position) => position === index ? rendered : entry);
     if (message.parts !== undefined) {
-      message.parts = message.parts.map((part) =>
-        part.kind === "call" && part.call.id === call.id ? { ...part, call: rendered } : part,
-      );
+      const position = message.parts.findIndex((part) => part.kind === "call" && part.call.id === call.id);
+      if (position < 0) message.parts = [...message.parts, { kind: "call", call: rendered }];
+      else message.parts = message.parts.map((part, partIndex) =>
+        partIndex === position ? { kind: "call", call: rendered } : part);
     }
     return;
   }
   row.waitingCalls.set(call.id, call);
+}
+
+function rememberRun(row: Row, run: Run, seq: number): void {
+  if (run.threadId !== row.shell.id || (row.runs.get(run.id)?.seq ?? -1) >= seq) return;
+  row.runs.set(run.id, { run, seq });
+}
+
+function replaceShell(row: Row, shell: ProtocolThreadShell, scoped: boolean, seq = shell.throughSeq): void {
+  row.shell = shellFromProtocol(shell, row.environmentId, scoped);
+  if (row.snapshotSeq >= 0 && shell.run) rememberRun(row, shell.run, seq);
 }
 
 /** Replaces what the snapshot's scope answers, at the position the snapshot names.
@@ -594,7 +624,7 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
     row.snapshotSeq = snapshot.throughSeq;
     row.generation = ++nextGeneration;
     row.nextCursor = snapshot.transcript?.nextCursor ?? null;
-    if (accept(id, "shell", snapshot.throughSeq)) row.shell = shellFromProtocol(shell, environmentId, scoped);
+    if (accept(id, "shell", snapshot.throughSeq)) replaceShell(row, shell, scoped, snapshot.throughSeq);
     // The runtime row is part of a thread scope's answer, and so is the question
     // it may be holding: `null` means the process is waiting on nothing.
     forgetVersions(id, true);
@@ -610,6 +640,9 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
     if (snapshot.transcript) {
       row.messages = [];
       row.messageIndex.clear();
+      row.runs.clear();
+      for (const run of snapshot.transcript.runs ?? []) rememberRun(row, run, snapshot.transcript.throughSeq);
+      if (shell.run) rememberRun(row, shell.run, snapshot.throughSeq);
       row.streaming = null;
       row.waitingCalls.clear();
       for (const message of snapshot.transcript.messages) {
@@ -650,7 +683,7 @@ function mergeThreadPage(page: ThreadPage, environmentId: EnvironmentId = "local
   for (const shell of page.items) {
     if (accept(shell.id, "shell", shell.throughSeq)) {
       const row = rowFor(shell.id, environmentId);
-      row.shell = shellFromProtocol(shell, environmentId, scoped);
+      replaceShell(row, shell, scoped);
       publishShellChange(environmentId, row);
     }
   }
@@ -671,10 +704,11 @@ export function applyThreadPage(page: ThreadPage, cursor: string, generation: nu
   mergeThreadPage(page, environmentId, arguments.length > 3); state.cursor = page.nextCursor;
   revision.set(revision() + 1);
 }
-export function applyTranscriptPage(page: TranscriptPage, cursor: string, generation: number): void {
+export function applyTranscriptPage(page: TranscriptPage, cursor: string, generation: number): boolean {
   const row = rows.get(page.threadId);
-  if (!row || row.nextCursor !== cursor || row.generation !== generation || page.throughSeq < row.snapshotSeq) return;
+  if (!row || row.nextCursor !== cursor || row.generation !== generation || page.throughSeq < row.snapshotSeq) return false;
   const newIds: string[] = [];
+  for (const run of page.runs ?? []) rememberRun(row, run, page.throughSeq);
   for (const message of page.messages) {
     if (!accept(page.threadId, `message:${message.id}`, message.throughSeq)) continue;
     if (!row.messageIndex.has(message.id)) newIds.push(message.id);
@@ -691,6 +725,7 @@ export function applyTranscriptPage(page: TranscriptPage, cursor: string, genera
   }
   row.nextCursor = page.nextCursor;
   revision.set(revision() + 1);
+  return true;
 }
 
 /** Applies one entity update. Whole rows, so order between events does not matter
@@ -715,7 +750,7 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
         break;
       }
       const row = rowFor(body.thread.id, environmentId);
-      row.shell = shellFromProtocol(body.thread, environmentId, arguments.length > 2);
+      replaceShell(row, body.thread, arguments.length > 2, event.seq);
       publishShellChange(environmentId, row);
       break;
     }
@@ -742,6 +777,7 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
       // A run is part of its thread's row; the thread row carries it. A run event
       // on its own updates the same fields without touching the rest.
       const row = rowFor(body.run.threadId, environmentId);
+      if (row.snapshotSeq >= 0) rememberRun(row, body.run, event.seq);
       const shell = row.shell;
       const active = ACTIVE_RUN.has(body.run.status);
       const endedAt = ENDED_RUN.has(body.run.status)
@@ -881,6 +917,26 @@ export function projectedMessages(id: string): ChatMessage[] {
     : row.messages.filter((entry) => entry.id !== live);
 }
 
+export function projectedHasMessage(threadId: string, messageId: string): boolean {
+  revision();
+  return rows.get(threadId)?.messageIndex.has(messageId) ?? false;
+}
+
+export function projectedRun(threadId: string, runId: string): Pick<Run, "status" | "startedAtMs" | "completedAtMs"> | undefined {
+  revision();
+  const row = rows.get(threadId);
+  const shell = row?.shell;
+  if (shell?.latestRunId === runId && shell.status !== "idle") {
+    return {
+      status: shell.status === "rolled_back" ? "rolledBack"
+        : row?.runtime?.dialog && shell.status === "running" ? "waiting" : shell.status,
+      startedAtMs: shell.latestRunStartedAt === null ? null : Date.parse(shell.latestRunStartedAt),
+      completedAtMs: shell.latestRunCompletedAt === null ? null : Date.parse(shell.latestRunCompletedAt),
+    };
+  }
+  return row?.runs.get(runId)?.run;
+}
+
 /** The reply Pi is still writing, or `null` when it is not writing one.
  *
  * Everything the live rows of the transcript need, from the one row the daemon is
@@ -889,6 +945,8 @@ export function projectedMessages(id: string): ChatMessage[] {
  * what the live work row shows. */
 export type StreamingRow = {
   id: string;
+  runId: string | null;
+  index: number;
   text: string;
   /** The live row's blocks in the order they arrived. This is what the timeline
    * walks; `text`, `thought` and `calls` are the same content viewed by kind. */
@@ -906,11 +964,14 @@ export function projectedStreaming(id: string): StreamingRow | null {
   const row = rows.get(id);
   const live = row?.streaming;
   if (row === undefined || live === null || live === undefined) return null;
-  const carried = row.messages.find((entry) => entry.id === live.id);
+  const index = row.messageIndex.get(live.id);
+  const carried = index === undefined ? undefined : row.messages[index];
   return {
     id: live.id,
-    text: bodyOf(live).text,
-    parts: partsOf(live, carried?.calls ?? []) ?? [],
+    runId: live.runId,
+    index: index ?? row.messages.length,
+    text: carried?.text ?? "",
+    parts: carried?.parts ?? [],
     thought: currentThought(live),
     thoughts: thoughtBlocks(live),
     calls: [...(carried?.calls ?? [])],

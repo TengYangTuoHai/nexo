@@ -13,7 +13,6 @@ type ImageDimensions = { readonly width: number; readonly height: number };
 
 const TILE_SIZE = 64;
 const SINGLE_LONG_EDGE = 240;
-const IMAGE_GAP = 8;
 const IMAGE_RADIUS = 16;
 
 const imageRevision = signal(0);
@@ -84,7 +83,7 @@ function singleFit(dimensions: ImageDimensions | undefined): {
   };
 }
 
-function MessageImage(props: { src: string; index: number; compact: boolean }) {
+export function MessageImage(props: { src: string; index: number; compact: boolean }) {
   const failed = () => imageFailed(props.src);
   const retry = () => imageRetry(props.src);
   const fit = () => props.compact ? null : singleFit(imageDimensions(props.src));
@@ -158,26 +157,6 @@ function MessageImage(props: { src: string; index: number; compact: boolean }) {
           </Text>
         </If>
       </If>
-    </View>
-  );
-}
-
-export function UserImageGallery(props: { images: readonly string[] }) {
-  const compact = () => props.images.length > 1;
-  return (
-    <View
-      testID="turn-images"
-      style={{
-        maxWidth: "100%",
-        flexDirection: "row",
-        flexWrap: "wrap",
-        justifyContent: "flex-end",
-        gap: IMAGE_GAP,
-      }}
-    >
-      <Each of={props.images} key="index">
-        {(src, index) => <MessageImage src={src()} index={index()} compact={compact()} />}
-      </Each>
     </View>
   );
 }

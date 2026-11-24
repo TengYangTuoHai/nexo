@@ -19,6 +19,7 @@ use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
 use nexo_proto::seq::Seq;
 use nexo_proto::subscribe::{Scope, Snapshot};
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::BTreeSet;
 
 /// The highest committed sequence, even when every event has been pruned.
 pub fn newest_seq(connection: &Connection) -> Result<Seq, StoreError> {
@@ -236,6 +237,22 @@ pub fn transcript_page(
         |row| row.get::<_, i64>(0),
     )?;
 
+    let run_ids: BTreeSet<_> = messages.iter().filter_map(|message| message.run_id.as_deref()).collect();
+    let mut runs = Vec::new();
+    if !run_ids.is_empty() {
+        let placeholders = vec!["?"; run_ids.len()].join(",");
+        let mut statement = connection.prepare(&format!(
+            "SELECT {} FROM runs WHERE thread_id = ? AND id IN ({placeholders}) ORDER BY id",
+            rows::RUN_COLUMNS
+        ))?;
+        let mut rows = statement.query(rusqlite::params_from_iter(
+            std::iter::once(thread_id).chain(run_ids),
+        ))?;
+        while let Some(row) = rows.next()? {
+            runs.push(rows::read_run(row)?);
+        }
+    }
+
     Ok(TranscriptPage {
         thread_id: thread_id.to_owned(),
         through_seq,
@@ -248,6 +265,7 @@ pub fn transcript_page(
         },
         messages,
         calls,
+        runs: (!runs.is_empty()).then_some(runs),
     })
 }
 
