@@ -95,6 +95,7 @@ import {
   noteCommands,
 } from "./composerCommands";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
+import { clearTranscriptDisclosure } from "./transcriptState";
 import { setLocale, t } from "nsh/i18n";
 import { randomUUID } from "crypto";
 import { restoreThemeAppearance, palette, withAlpha } from "./theme";
@@ -837,6 +838,7 @@ export function startNewThread(targetProjectId?: string): void {
   clearThinkingLevels();
   editingQueueRow.set(null);
   queueExpanded.set(false);
+  clearTranscriptDisclosure();
   /* The thread that was on screen stops being read: its rows are the projection's,
    * and a draft subscribes to nothing until its first prompt makes a thread. */
   threadSubscription.close();
@@ -1043,6 +1045,7 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
   setActiveThread(id);
   // The person is looking at the thread, so its banner has nothing left to say.
   if (environment !== null) dismissThreadNotification(environment, id);
+  if (leaving !== id) clearTranscriptDisclosure();
   cancelTitleMenu();
   renaming.set(null);
   connectionError.set("");
@@ -1076,6 +1079,7 @@ export function dismissThread(id: string): void {
   leaveSubmissionComposer();
   threadSubscription.close();
   setActiveThread(null);
+  clearTranscriptDisclosure();
 }
 
 /* The model picker. The catalog is the agent's and the choice is the thread's:

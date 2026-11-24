@@ -16,6 +16,17 @@ export const expandedProcessGroups = signal<string[]>([]);
 export const expandedCalls = signal<string[]>([]);
 export const expandedThoughts = signal<string[]>([]);
 
+/** The ledgers above hold row ids for one conversation; switching conversations
+ * empties them, so a stale id never outlives its rows and the ledgers do not
+ * grow with the session. */
+export function clearTranscriptDisclosure(): void {
+  expandedTurnFolds.set([]);
+  expandedUserMessages.set([]);
+  expandedProcessGroups.set([]);
+  expandedCalls.set([]);
+  expandedThoughts.set([]);
+}
+
 export function toggleOpen(
   read: () => string[],
   write: (ids: string[]) => void,
