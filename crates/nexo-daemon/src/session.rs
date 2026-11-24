@@ -158,7 +158,7 @@ pub fn run(socket: TcpStream, context: Arc<Context>) {
     let writer_closing = Arc::clone(&closing);
     let writer_code = Arc::clone(&close_code);
     let writer = thread::spawn(move || {
-        let outcome = write_loop(ws.writer, queue, &writer_closing, &writer_code);
+        let outcome = write_loop(ws.writer, queue, &writer_closing, &writer_code, KEEPALIVE);
         if outcome.is_err() {
             // A failed write means the socket is unusable. The reader is parked
             // in `read`, so nothing else will wake it.
@@ -508,22 +508,27 @@ fn write_loop(
     queue: Receiver<Outbound>,
     closing: &AtomicBool,
     close_code: &AtomicU16,
+    keepalive: Duration,
 ) -> std::io::Result<()> {
     let _ = writer.set_write_timeout(Some(WRITE_TIMEOUT));
     // Frames taken past the live-stream budget, written next round. Keeping them
     // here rather than in the queue means a chatty subscription cannot make one
     // write pass hold an unbounded batch.
     let mut carry: VecDeque<Outbound> = VecDeque::new();
+    let mut next_ping = Instant::now() + keepalive;
 
     while !closing.load(Ordering::Relaxed) {
+        let remaining = next_ping.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            writer.send_ping(b"nexo")?;
+            next_ping = Instant::now() + keepalive;
+            continue;
+        }
         let first = match carry.pop_front() {
             Some(first) => first,
-            None => match queue.recv_timeout(KEEPALIVE) {
+            None => match queue.recv_timeout(remaining) {
                 Ok(first) => first,
-                Err(RecvTimeoutError::Timeout) => {
-                    writer.send_ping(b"nexo")?;
-                    continue;
-                }
+                Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => {
                     // The conversation is over. Say so on the wire: a reset
                     // leaves a client guessing whether it was refused or cut off.
@@ -740,6 +745,47 @@ mod tests {
             subscription_id: Some(subscription.to_owned()),
             frame,
         }
+    }
+
+    #[test]
+    fn a_busy_subscription_still_receives_transport_pings() {
+        use std::net::TcpListener;
+        use tungstenite::{Message, WebSocket, protocol::Role};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut client = WebSocket::from_raw_socket(peer, Role::Client, None);
+        let writer = Ws::new(listener.accept().unwrap().0).unwrap().writer;
+        let (sender, queue) = sync_channel(8);
+        let keepalive = Duration::from_millis(100);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                write_loop(
+                    writer, queue, &AtomicBool::new(false), &AtomicU16::new(CLOSE_NORMAL), keepalive,
+                ).unwrap();
+            });
+            scope.spawn(move || {
+                for seq in 1..=50 {
+                    sender.send(outbound("s-1", shell_event("t-1", "writing", seq))).unwrap();
+                    thread::sleep(Duration::from_millis(5));
+                }
+            });
+            let mut updates = 0;
+            let mut ping_during_stream = false;
+            loop {
+                match client.read().unwrap() {
+                    Message::Text(_) => updates += 1,
+                    Message::Ping(_) if updates > 0 => {
+                        ping_during_stream = true;
+                        break;
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            assert!(ping_during_stream, "continuous updates displaced the heartbeat");
+        });
     }
 
     fn title_of(frame: &ServerFrame) -> String {

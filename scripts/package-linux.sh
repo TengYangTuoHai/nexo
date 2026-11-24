@@ -52,7 +52,7 @@ for ((attempt=0; attempt<100; attempt++)); do
   fi
   sleep 0.1
 done
-"$helper" probe --state-dir "$state" > /dev/null
+python3 scripts/check-package-versions.py "$app/nsh/app.json" "$helper" "$state"
 "$helper" stop --state-dir "$state"
 wait "$daemon_pid"
 daemon_pid=''

@@ -234,20 +234,26 @@ every application archive. `dist/Nexo.app` is the last macOS bundle built; use
 the architecture-named ZIPs for distribution. The app and standalone daemon
 packages come from the same build; keep matching versions together.
 
-After committing and pushing the sources used for the builds, create separate
-GitHub Release drafts for the application and daemon, using distinct tags:
+For a desktop release, bump `version` and `build` in `nsh.json`. Bump the
+daemon version in `crates/nexo-daemon/Cargo.toml` when its code or dependencies
+change, and update `Cargo.lock`. A UI-only release can reuse the published daemon.
+Commit and push the exact sources, then run on a Mac with Python 3.11+, the
+two macOS Rust targets, Rosetta, Docker with both Linux architectures, and `gh`
+authenticated to this repository:
 
 ```sh
-gh release create v1.0.0 dist/Nexo-macos-* dist/Nexo-linux-* \
-  --target main --title 'Nexo v1.0.0' --notes 'macOS and Linux application packages.' --draft
-gh release create daemon-v0.1.0 dist/nexo-daemon-* \
-  --target main --title 'Nexo daemon v0.1.0' --notes 'Standalone macOS and Linux daemon packages.' --draft
+make release SSH_TARGET=wsl
 ```
 
-Adjust both tags and titles to the versions being released. Verify the target
-commit, release notes, four platform archives and their checksums in each draft
-before publishing. The app version is in `nsh.json`; the daemon version is in
-`crates/nexo-daemon/Cargo.toml`.
+The command builds and exercises each platform in `dist/releases/<commit>/`,
+checks the embedded app and running daemon versions, then uploads the four
+daemon archives and checksums to `daemon-v<daemon version>`. It downloads the
+draft assets and verifies them before publication. The SSH test uses an empty
+local cache, a temporary Linux home on `SSH_TARGET` and a scripted Pi. It installs
+through the native client, sends a prompt, reads the answer and deletes the test
+thread. Only then can the app archives be published under `v<app version>`.
+Retry the same command after a failure. Successful platform builds are reused,
+draft uploads resume, and published assets keep their original contents.
 
 `make package` builds the matching daemon, packages the GUI, installs the daemon at
 `Nexo.app/Contents/Resources/nexo-daemon`, checks CPU architectures, signs both, and
@@ -325,18 +331,23 @@ Every connection compares the daemon the machine answers with the release this a
 bundles. A machine whose daemon is older — or that has none — is brought to that
 release: the native connection manager detects the remote OS and CPU, then streams
 the matching helper this app carries. When the remote platform differs from this
-computer's, it downloads the exact release via local `gh` instead. Both paths verify
+computer's, it checks the local release directory, then downloads a missing archive
+via local `gh`. These paths verify
 the bytes and stream the executable over SSH. The remote host verifies the
 transferred bytes and that they run before atomically publishing
 `~/.nexo/runtime/versions/<version>/nexo-daemon`.
-The script then starts that binary, stopping a daemon of another version that is
-still answering, so a machine cannot keep a protocol of a different age. A newer
-daemon is left alone: its capabilities say what this window may rely on. A machine
+On reconnect the client probes the running instance first. A newer daemon keeps
+its sessions even when the connecting client has an older helper installed.
+For an upgrade, the client identifies the older instance and the remote script
+checks its identity and the replacement helper's version before stopping it. A machine
 that cannot be brought to this version — no `gh`, no matching release, an
 unsupported platform — is refused with both versions named, on its environment row.
 Concurrent connections to different environments proceed independently.
 
-For automatic installation of a cross-platform daemon, this computer needs the
+For an offline or unpublished build, place the target platform's `nexo-daemon-<os>-<arch>.tar.gz`
+and matching `.tar.gz.sha256` in `~/.nexo/runtime/releases/daemon-v<version>/` on the
+connecting computer. The remote installer also checks the binary's reported version.
+For downloading a cross-platform daemon, this computer needs the
 GitHub CLI (`gh`) installed and authenticated with access to the private Nexo
 repository (`gh auth login`). The GitHub credential stays on this computer. The
 matching `daemon-v<version>` Release must contain the remote platform's archive and
@@ -360,7 +371,8 @@ access, checksum failures, and incompatible executables are reported on the
 environment row for retry.
 
 The remote daemon has its own store, projects and Pi sessions; nothing is copied
-from this computer. An unreachable environment stays in the list with its error,
+from this computer. The daemon sends a WebSocket ping every 30 seconds even while
+a thread is streaming output. An unreachable environment stays in the list with its error,
 and its Retry button reconnects only that environment.
 
 ## iPhone and iPad

@@ -532,7 +532,16 @@ pub fn probe(state_dir: &Path) -> Option<Value> {
 
 /// Asks the running daemon to stop, and waits for it to stop answering.
 pub fn stop(state_dir: &Path) -> Result<(), String> {
+    stop_instance(state_dir, None)
+}
+
+pub fn stop_instance(state_dir: &Path, expected: Option<&str>) -> Result<(), String> {
     let descriptor = instance::read_descriptor(state_dir).ok_or("no daemon descriptor to stop")?;
+    if let Some(expected) = expected
+        && descriptor.get("daemonInstanceId").and_then(Value::as_str) != Some(expected)
+    {
+        return Err("the running daemon changed before the upgrade; reconnect to check it again".to_owned());
+    }
     let pid = descriptor
         .get("pid")
         .and_then(Value::as_u64)

@@ -117,10 +117,10 @@ def main():
                     '  finally { await client.stop(); }\n'
                     '});\n'
                 )
-                subprocess.run(["nsh", "test", str(test_file)], cwd=ROOT, check=True,
+                subprocess.run(["scripts/test.sh", str(test_file)], cwd=ROOT, check=True,
                                env=dict(os.environ, NEXO_STATE_DIR=str(state), NEXO_HELPER_PATH=str(helper)),
                                stdout=log, stderr=subprocess.STDOUT)
-                pi_file = state / "workspace/.qa-pi.pid"
+                pi_file = state / "workspace/.qa-turn-pi.pid"
                 wait_for(pi_file.exists)
                 pi_pid = int(pi_file.read_text())
                 close_app()

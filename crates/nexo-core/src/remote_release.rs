@@ -3,8 +3,8 @@
 //!
 //! A build that carries the daemon for the remote platform uses that binary. This is
 //! the common case for a machine of the same OS and CPU as the app. A different
-//! platform falls back to the matching private GitHub release, fetched with the
-//! local `gh`.
+//! platform uses a matching archive staged locally or fetches the private GitHub
+//! release with `gh`.
 
 use crate::bootstrap;
 use flate2::read::GzDecoder;
@@ -67,7 +67,25 @@ pub fn resolve(
     if let Some(daemon) = bundled_daemon(version, &asset)? {
         return Ok(daemon);
     }
+    let releases = bootstrap::state_dir()?.join("runtime/releases");
+    if let Some(daemon) = local_release(&releases, version, &asset)? {
+        return Ok(daemon);
+    }
     download_release(version, &asset, cancelled)
+}
+
+fn local_release(releases: &Path, version: &str, asset: &str) -> Result<Option<DownloadedDaemon>, String> {
+    let directory = releases.join(format!("daemon-v{version}"));
+    match directory.join(asset).try_exists() {
+        Ok(false) => return Ok(None),
+        Ok(true) => {}
+        Err(error) => return Err(format!("RELEASE_INVALID: {error}")),
+    }
+    let staging = tempfile::Builder::new().prefix("nexo-daemon-local-").tempdir()
+        .map_err(|error| format!("RELEASE_INVALID: {error}"))?;
+    let binary = staging.path().join("daemon");
+    let sha256 = verify_and_extract(&directory, asset, &binary)?;
+    Ok(Some(DownloadedDaemon { _directory: staging, binary, sha256 }))
 }
 
 /// The daemon this build carries, when it was built for the remote platform.
@@ -271,8 +289,8 @@ fn verify_and_extract(directory: &Path, name: &str, destination: &Path) -> Resul
     if format!("{:x}", hash.finalize()) != expected.to_ascii_lowercase() {
         return Err(failure("archive checksum does not match".to_owned()));
     }
-    let source = File::open(archive_path).map_err(|error| failure(error.to_string()))?;
-    let mut tar = tar::Archive::new(GzDecoder::new(source));
+    archive.rewind().map_err(|error| failure(error.to_string()))?;
+    let mut tar = tar::Archive::new(GzDecoder::new(archive));
     let mut binary_digest = None;
     let entries = tar.entries().map_err(|error| failure(error.to_string()))?;
     for entry in entries {
@@ -371,6 +389,20 @@ mod tests {
         let hash = verify_and_extract(directory.path(), name, &binary).unwrap();
         assert_eq!(fs::read(binary).unwrap(), b"daemon bytes");
         assert_eq!(hash, format!("{:x}", Sha256::digest(b"daemon bytes")));
+    }
+
+    #[test]
+    fn offline_install_uses_the_exact_release_and_requires_its_checksum() {
+        let releases = tempfile::tempdir().unwrap();
+        let directory = releases.path().join("daemon-v0.1.2");
+        fs::create_dir(&directory).unwrap();
+        let name = "nexo-daemon-linux-x86_64.tar.gz";
+        archive(&directory, name, &[("nexo-daemon", b"linux helper")]);
+        assert!(local_release(releases.path(), "0.1.1", name).unwrap().is_none());
+        let daemon = local_release(releases.path(), "0.1.2", name).unwrap().unwrap();
+        assert_eq!(fs::read(daemon.binary).unwrap(), b"linux helper");
+        fs::remove_file(directory.join(format!("{name}.sha256"))).unwrap();
+        assert!(local_release(releases.path(), "0.1.2", name).is_err());
     }
 
     #[test]

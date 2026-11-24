@@ -167,6 +167,7 @@ echo "  $probe"
 # The endpoint the daemon reports is in its descriptor, not in the readiness
 # answer: the descriptor is what the GUI reads to find the port.
 endpoint=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['endpoint'])" "$state/daemon.json")
+python3 scripts/check-package-versions.py "$BUNDLE/Contents/Resources/nsh/app.json" "$helper" "$state"
 "$helper" stop --state-dir "$state"
 wait "$daemon_pid" 2>/dev/null || true
 daemon_pid=""

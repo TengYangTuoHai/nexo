@@ -26,10 +26,11 @@ git ls-files -z --cached --others --exclude-standard | \
   rsync -a --from0 --files-from=- ./ "$staging/source/"
 docker build --platform "$platform" -t "nexo-linux-build:$arch" \
   -f "$staging/source/scripts/linux-build.Dockerfile" "$staging/source/scripts"
-container="$(docker create --platform "$platform" "nexo-linux-build:$arch" \
+container="$(docker create --platform "$platform" -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" "nexo-linux-build:$arch" \
   bash -lc './scripts/package-linux.sh /out && python3 scripts/test-release-linux.py /out/Nexo-linux-'"$arch"'.tar.gz')"
 docker cp "$staging/source/." "$container:/work"
 docker start -a "$container"
+[[ "$(docker inspect -f '{{.State.ExitCode}}' "$container")" == 0 ]] || exit 1
 docker cp "$container:/out/." "$staging/artifacts/"
 (cd "$staging/artifacts" && shasum -a 256 -c ./*.sha256)
 for artifact in "$staging/artifacts/"*; do mv "$artifact" "$out/"; done

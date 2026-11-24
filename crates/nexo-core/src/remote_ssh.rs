@@ -1235,7 +1235,7 @@ async fn prepare(
 ) -> Result<(Value, String, String), String> {
     let script = remote::remote_ensure_script(release_version)?;
     progress(remote::PrepareStage::Checking);
-    let mut descriptor = answer_from(handle, target, &script).await?;
+    let mut descriptor = answer_from(handle, target, release_version, &script).await?;
     if let Some(build) = remote::release_to_install(&descriptor, release_version)? {
         progress(remote::PrepareStage::Downloading);
         let daemon = tokio::task::block_in_place(|| {
@@ -1250,7 +1250,7 @@ async fn prepare(
         progress(remote::PrepareStage::Installing);
         install_daemon(handle, release_version, &daemon).await?;
         progress(remote::PrepareStage::Starting);
-        descriptor = answer_from(handle, target, &script).await?;
+        descriptor = answer_from(handle, target, release_version, &script).await?;
     }
     if descriptor.get("ok").and_then(Value::as_bool) == Some(false) {
         let code = descriptor
@@ -1288,15 +1288,13 @@ async fn prepare(
 }
 
 /// One run of the ensure script, as the JSON its last line carries.
-async fn answer_from(handle: &Handle<Client>, target: &str, script: &str) -> Result<Value, String> {
+async fn answer_from(handle: &Handle<Client>, target: &str, version: &str, script: &str) -> Result<Value, String> {
     let output = run_script(handle, script).await?;
-    let line = output
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .ok_or_else(|| format!("{target} printed nothing"))?;
-    serde_json::from_str(line)
-        .map_err(|error| format!("the remote answer from {target} is not JSON: {error}"))
+    let answer = remote::parse_remote_answer(target, &output)?;
+    match remote::upgrade_script(&answer, version, script) {
+        Some(upgrade) => remote::parse_remote_answer(target, &run_script(handle, &upgrade).await?),
+        None => Ok(answer),
+    }
 }
 
 /// Sends the downloaded daemon and runs the installer with it on stdin.

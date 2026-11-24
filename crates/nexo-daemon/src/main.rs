@@ -32,7 +32,7 @@ fn main() {
 
     match action {
         "run" => run(&state_dir, flag(&args, "--pi-binary")),
-        "stop" => match serve::stop(&state_dir) {
+        "stop" => match serve::stop_instance(&state_dir, flag(&args, "--if-instance")) {
             Ok(()) => out(json!({ "ok": true, "stopped": true })),
             Err(message) => fail("STOP", &message, 3),
         },

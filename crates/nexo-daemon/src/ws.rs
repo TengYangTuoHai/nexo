@@ -369,16 +369,14 @@ fn decode_text(payload: &[u8]) -> std::io::Result<String> {
 }
 
 fn parse_close(payload: &[u8]) -> (u16, String) {
-    if payload.len() == 1 {
-        return (CLOSE_PROTOCOL_ERROR, String::new());
+    match payload {
+        [] => (CLOSE_NORMAL, String::new()),
+        [_] => (CLOSE_PROTOCOL_ERROR, String::new()),
+        [high, low, reason @ ..] => (
+            u16::from_be_bytes([*high, *low]),
+            String::from_utf8_lossy(reason).into_owned(),
+        ),
     }
-    let code = if payload.len() >= 2 {
-        u16::from_be_bytes([payload[0], payload[1]])
-    } else {
-        CLOSE_NORMAL
-    };
-    let reason = String::from_utf8_lossy(&payload[2..]).into_owned();
-    (code, reason)
 }
 
 fn protocol_error(message: impl Into<String>) -> std::io::Error {
@@ -399,6 +397,11 @@ pub fn handshake_response(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::accept_key;
+
+    #[test]
+    fn a_close_without_a_status_finishes_normally() {
+        assert_eq!(super::parse_close(&[]), (super::CLOSE_NORMAL, String::new()));
+    }
 
     #[test]
     fn the_accept_key_matches_the_rfc_worked_example() {

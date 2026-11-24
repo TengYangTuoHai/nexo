@@ -735,14 +735,24 @@ fn ssh_with_input(target: &str, command: &str, mut input: Box<dyn Read + Send>, 
     let status = status?;
     if !status.success() {
         let stderr = String::from_utf8_lossy(&stderr);
-        let detail = stderr.lines().rev().find(|line| !line.trim().is_empty());
-        return Err(match detail {
-            Some(detail) => format!("ssh to {target} failed: {}", detail.trim()),
+        return Err(match ssh_failure_detail(&stderr) {
+            Some(detail) => format!("ssh to {target} failed: {detail}"),
             None => format!("ssh to {target} failed ({status})"),
         });
     }
     written.map_err(|error| format!("could not send SSH input: {error}"))?;
     Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
+
+fn ssh_failure_detail(stderr: &str) -> Option<String> {
+    let mut lines = stderr.lines().rev().map(str::trim).filter(|line| !line.is_empty());
+    let last = lines.next()?;
+    if last.contains("UNKNOWN port 65535")
+        && let Some(cause) = lines.next()
+    {
+        return Some(format!("{cause} ({last})"));
+    }
+    Some(last.to_owned())
 }
 
 /// The script that finds (or starts) the remote daemon and prints its descriptor.
@@ -772,6 +782,14 @@ else
   fi
 fi
 if [ -z "$helper" ]; then
+  if [ -r "$state/daemon.json" ]; then
+    for probe in "$state"/runtime/versions/*/nexo-daemon; do
+      if [ -x "$probe" ] && "$probe" probe --state-dir "$state" >/dev/null 2>&1; then
+        cat "$state/daemon.json"
+        exit 0
+      fi
+    done
+  fi
   # Nothing to start, but the machine may still hold a daemon of another version.
   # Naming it lets the failure say which version replaced which.
   printf '{"ok":false,"code":"NO_HELPER","os":"%s","arch":"%s","running":"%s","installed":"%s"}' \
@@ -783,26 +801,23 @@ fi
 mkdir -p "$state" 2>/dev/null || true
 chmod 700 "$state" 2>/dev/null || true
 mkdir -p "$state/logs" 2>/dev/null || true
-# Which daemon is this, and which one is answering? A process is reused only when it
-# is the same build as the helper this script chose: an older one holds the state
-# directory and would answer the requests of this release with a protocol it has
-# never heard of. Both answers name the daemon that gave them, and a daemon too old
-# to name itself is left exactly as it was.
-helper_version=$("$helper" probe --state-dir "$state/probe" 2>/dev/null | sed -n 's/.*"daemonVersion":"\([^"]*\)".*/\1/p')
-running=$("$helper" probe --state-dir "$state" 2>/dev/null) || running=''
-if [ -n "$running" ] && [ -n "$helper_version" ]; then
-  running_version=$(printf '%s' "$running" | sed -n 's/.*"daemonVersion":"\([^"]*\)".*/\1/p')
-  if [ -n "$running_version" ] && [ "$running_version" != "$helper_version" ]; then
-    "$helper" stop --state-dir "$state" >/dev/null 2>&1 || true
-    # The old process removes its own descriptor as it goes and keeps the lock
-    # until it is gone. Starting before that fails with ALREADY_RUNNING, and the
-    # machine is left with no daemon at all.
-    i=0
-    while [ -e "$state/daemon.json" ] && [ "$i" -lt 100 ]; do
-      i=$((i + 1))
-      sleep 0.1
-    done
+if running=$("$helper" probe --state-dir "$state" 2>/dev/null); then
+  instance=$(printf '%s' "$running" | sed -n 's/.*"daemonInstanceId":"\([^"]*\)".*/\1/p')
+  if [ -z "${1:-}" ] || [ "$instance" != "$1" ]; then
+    cat "$state/daemon.json"
+    exit 0
   fi
+  helper_version=$("$helper" probe --state-dir "$state/probe" 2>/dev/null | sed -n 's/.*"daemonVersion":"\([^"]*\)".*/\1/p')
+  if [ "$helper_version" != "$NEXO_RELEASE_VERSION" ]; then
+    cat "$state/daemon.json"
+    exit 0
+  fi
+  "$helper" stop --state-dir "$state" --if-instance "$instance" >/dev/null || exit 1
+  i=0
+  while [ -e "$state/daemon.json" ] && [ "$i" -lt 100 ]; do
+    i=$((i + 1))
+    sleep 0.1
+  done
 fi
 if ! "$helper" probe --state-dir "$state" >/dev/null 2>&1; then
   if command -v setsid >/dev/null 2>&1; then
@@ -829,7 +844,23 @@ printf '%s' '{"ok":false,"code":"NOT_READY","message":"the remote daemon did not
 /// Runs the ensure script and parses its answer. The last non-empty line is the
 /// answer, so a login banner or a warning before it cannot be mistaken for one.
 fn remote_answer(target: &str, version: &str, cancelled: &dyn Fn() -> bool) -> Result<Value, String> {
-    let output = ssh_script(target, &remote_ensure_script(version)?, cancelled)?;
+    let script = remote_ensure_script(version)?;
+    let run = |script: &str| parse_remote_answer(target, &ssh_script(target, script, cancelled)?);
+    let answer = run(&script)?;
+    match upgrade_script(&answer, version, &script) {
+        Some(upgrade) => run(&upgrade),
+        None => Ok(answer),
+    }
+}
+
+pub(crate) fn upgrade_script(answer: &Value, version: &str, script: &str) -> Option<String> {
+    let found = answering_version(answer)?;
+    let instance = answer.get("daemonInstanceId")?.as_str()?;
+    (is_older(found, version) && !instance.is_empty())
+        .then(|| format!("set -- {}\n{script}", shell_quote(instance)))
+}
+
+pub(crate) fn parse_remote_answer(target: &str, output: &str) -> Result<Value, String> {
     let line = output
         .lines()
         .rev()
@@ -1005,6 +1036,11 @@ chmod 700 "$staging/nexo-daemon"
 if ! grep -q '"code":"NOT_RUNNING"' "$staging/probe"; then
   printf '%s\n' 'The downloaded daemon cannot run on this host:' >&2
   tail -c 2048 "$staging/probe" >&2
+  exit 1
+fi
+reported=$(sed -n 's/.*"daemonVersion":"\([^"]*\)".*/\1/p' "$staging/probe")
+if [ "$reported" != "$version" ]; then
+  printf 'Expected daemon %s, binary reports %s.\n' "$version" "${reported:-unknown}" >&2
   exit 1
 fi
 directory="$base/$version"
@@ -1191,6 +1227,12 @@ mod tests {
         assert_eq!(forward, "127.0.0.1:1234:127.0.0.1:5678");
     }
 
+    #[test]
+    fn a_failed_jump_keeps_the_underlying_ssh_error() {
+        let error = "channel 0: open failed: connect failed: Connection refused\nConnection closed by UNKNOWN port 65535\n";
+        assert!(ssh_failure_detail(error).unwrap().contains("Connection refused"));
+    }
+
     fn run_install(home: &Path, version: &str, payload: &[u8], checksum: &str) -> std::process::Output {
         let mut child = Command::new("sh")
             .arg("-c").arg(INSTALL_REMOTE_DAEMON).arg("--").arg(version).arg(checksum)
@@ -1205,20 +1247,23 @@ mod tests {
     fn installer_publishes_a_verified_executable_without_replacing_one() {
         use sha2::{Digest, Sha256};
         let home = tempfile::tempdir().unwrap();
-        let binary = b"#!/bin/sh\nprintf '%s' '{\"code\":\"NOT_RUNNING\"}'\nexit 3\n";
+        let binary = b"#!/bin/sh\nprintf '%s' '{\"code\":\"NOT_RUNNING\",\"daemonVersion\":\"0.1.0\"}'\nexit 3\n";
         let checksum = format!("{:x}", Sha256::digest(binary));
         let installed = home.path().join(".nexo/runtime/versions/0.1.0/nexo-daemon");
         let first = run_install(home.path(), "0.1.0", binary, &checksum);
         assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
         assert_eq!(fs::read(&installed).unwrap(), binary);
         assert!(run_install(home.path(), "0.1.0", binary, &checksum).status.success());
-        let other = b"#!/bin/sh\nprintf '%s' '{\"code\":\"NOT_RUNNING\"}'\nexit 3\n# different\n";
+        let other = b"#!/bin/sh\nprintf '%s' '{\"code\":\"NOT_RUNNING\",\"daemonVersion\":\"0.1.0\"}'\nexit 3\n# different\n";
         let other_hash = format!("{:x}", Sha256::digest(other));
         let conflict = run_install(home.path(), "0.1.0", other, &other_hash);
         assert!(!conflict.status.success());
         assert_eq!(fs::read(&installed).unwrap(), binary);
         let corrupted = run_install(home.path(), "0.2.0", binary, &"0".repeat(64));
         assert!(!corrupted.status.success());
+        let mislabeled = run_install(home.path(), "0.2.0", binary, &checksum);
+        assert!(!mislabeled.status.success());
+        assert!(String::from_utf8_lossy(&mislabeled.stderr).contains("binary reports 0.1.0"));
         assert!(!home.path().join(".nexo/runtime/versions/0.2.0/nexo-daemon").exists());
     }
 
@@ -1303,14 +1348,14 @@ esac
             None => { let _ = fs::remove_file(state.join("daemon.json")); }
         }
         fs::write(home.join("calls"), "").unwrap();
-        let output = Command::new("sh")
-            .arg("-c")
-            .arg(remote_ensure_script(version).unwrap())
-            .env("HOME", home)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        let run = |script: &str| {
+            let output = Command::new("sh").arg("-c").arg(script).env("HOME", home).output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            parse_remote_answer("fixture", &String::from_utf8(output.stdout).unwrap()).unwrap()
+        };
+        let script = remote_ensure_script(version).unwrap();
+        let answer = run(&script);
+        upgrade_script(&answer, version, &script).map_or(answer, |upgrade| run(&upgrade)).to_string()
     }
 
     fn calls(home: &Path) -> Vec<String> {
@@ -1347,11 +1392,26 @@ esac
     fn a_daemon_of_another_version_is_stopped_before_the_one_this_app_has_starts() {
         let home = tempfile::tempdir().unwrap();
         fake_daemon(home.path(), ".nexo/runtime/versions/0.1.0/nexo-daemon", "0.1.0");
-        let answer = run_ensure(home.path(), "0.1.0", Some("{\"ok\":true,\"daemonVersion\":\"0.0.9\"}"));
+        let answer = run_ensure(home.path(), "0.1.0", Some(r#"{"ok":true,"daemonVersion":"0.0.9","daemonInstanceId":"older-instance"}"#));
         assert!(answer.contains("\"daemonVersion\":\"0.1.0\""), "{answer}");
         let used = calls(home.path());
         assert!(used.iter().any(|call| call.ends_with(" stop")), "{used:?}");
         assert!(used.iter().any(|call| call.ends_with(" run")), "{used:?}");
+    }
+
+    #[test]
+    fn an_older_client_reconnects_without_restarting_the_newer_daemon() {
+        let home = tempfile::tempdir().unwrap();
+        fake_daemon(home.path(), ".nexo/runtime/versions/0.1.2/nexo-daemon", "0.1.2");
+        let live = r#"{"ok":true,"daemonVersion":"0.1.2","daemonInstanceId":"active"}"#;
+        for older_helper_present in [false, true] {
+            if older_helper_present {
+                fake_daemon(home.path(), ".nexo/runtime/versions/0.1.1/nexo-daemon", "0.1.1");
+            }
+            let answer: Value = serde_json::from_str(&run_ensure(home.path(), "0.1.1", Some(live))).unwrap();
+            assert_eq!(answer["daemonInstanceId"], "active");
+            assert!(calls(home.path()).iter().all(|call| call.ends_with(" probe")));
+        }
     }
 
     #[test]

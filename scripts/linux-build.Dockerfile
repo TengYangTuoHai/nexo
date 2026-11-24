@@ -10,6 +10,6 @@ RUN curl -fsSL https://sh.rustup.rs -o /tmp/rustup.sh \
     && sh /tmp/rustup.sh -y --profile minimal --default-toolchain stable \
     && rm /tmp/rustup.sh
 RUN curl -fsSL https://nsh.dev/install.sh -o /tmp/nsh-install.sh \
-    && NSH_VERSION=v0.5.0 sh /tmp/nsh-install.sh \
+    && NSH_VERSION=v0.6.0 sh /tmp/nsh-install.sh \
     && rm /tmp/nsh-install.sh
 WORKDIR /work

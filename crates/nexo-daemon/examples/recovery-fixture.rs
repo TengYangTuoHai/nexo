@@ -20,7 +20,7 @@ fn main() {
         "#!/bin/sh",
         "#!/bin/sh\necho $$ > .qa-pi.pid",
         1,
-    );
+    ).replacen("        prompt)\n", "        prompt)\n            echo $$ > .qa-turn-pi.pid\n", 1);
     // A run that lasts long enough to read: the fake Pi's turn ends the moment it
     // starts, which is no way to look at a working row. Its last line is where the
     // turn settles, so a slow stream goes in front of it.
