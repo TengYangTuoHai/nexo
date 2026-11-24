@@ -2013,6 +2013,91 @@ fn a_thinking_end_equal_to_the_draft_publishes_nothing() {
     assert!(events.is_empty());
 }
 
+/* -------------------------------------------- thinking index & level ---- */
+
+#[test]
+fn a_delta_for_a_different_block_opens_a_new_block() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_start", "contentIndex": 1
+    }}));
+    fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_delta", "contentIndex": 1, "delta": "a"
+    }}));
+    fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_delta", "contentIndex": 2, "delta": "b"
+    }}));
+    fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_delta", "contentIndex": 2, "delta": "c"
+    }}));
+
+    let state = projector.thread(T1).expect("thread");
+    let blocks = state.live.draft.as_ref().expect("draft").content.blocks().expect("blocks").to_vec();
+    assert_eq!(
+        blocks,
+        vec![
+            ContentBlock::Thinking { thinking: "a".to_owned() },
+            ContentBlock::Thinking { thinking: "bc".to_owned() },
+        ],
+        "a delta for a different block seals the current one and merges within its own"
+    );
+}
+
+#[test]
+fn a_thinking_end_clears_the_open_block_index() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_start", "contentIndex": 0
+    }}));
+    fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_delta", "contentIndex": 0, "delta": "a"
+    }}));
+    fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_end", "contentIndex": 0, "content": "ab"
+    }}));
+
+    assert!(projector.thread(T1).expect("thread").live.thinking_block_index.is_none());
+
+    // A new delta after the end is not tracked to a block, so it does not seal
+    // the authoritative content into a new block: it merges with what the end set.
+    fold(&mut projector, &mut clock, json!({"type": "message_update", "assistantMessageEvent": {
+        "type": "thinking_delta", "contentIndex": 0, "delta": "c"
+    }}));
+    let blocks = projector.thread(T1).expect("thread").live.draft.as_ref().expect("draft").content.blocks().expect("blocks").to_vec();
+    assert_eq!(
+        blocks,
+        vec![ContentBlock::Thinking { thinking: "abc".to_owned() }]
+    );
+}
+
+#[test]
+fn a_thinking_level_changed_updates_the_shell_and_the_row_follows() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    let events = fold(&mut projector, &mut clock, json!({"type": "thinking_level_changed", "level": "high"}));
+    assert_eq!(events.len(), 1);
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.shell.thinking_level.as_deref(), Some("high"));
+
+    // The same level reported twice changes nothing.
+    let events = fold(&mut projector, &mut clock, json!({"type": "thinking_level_changed", "level": "high"}));
+    assert!(events.is_empty());
+
+    // An empty level says nothing.
+    let events = fold(&mut projector, &mut clock, json!({"type": "thinking_level_changed", "level": ""}));
+    assert!(events.is_empty());
+
+    // Another level moves the shell.
+    let events = fold(&mut projector, &mut clock, json!({"type": "thinking_level_changed", "level": "low"}));
+    assert_eq!(events.len(), 1);
+    assert_eq!(projector.thread(T1).expect("thread").shell.thinking_level.as_deref(), Some("low"));
+}
+
 /* ---------------------------------------------------------------- fixtures ---- */
 
 fn text_of(live: &nexo_core::projection::LiveTurn) -> String {

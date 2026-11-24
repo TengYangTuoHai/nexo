@@ -585,7 +585,15 @@ impl DshSession {
                 "error": "the request names no thinking level",
             }));
         }
-        self.set_model(&provider, &model, Some(level))
+        let answer = self.set_model(&provider, &model, Some(level))?;
+        // The host is authoritative on the level it accepted: emit the effective
+        // one, so the row follows the change the same way every session reports
+        // a change it made.
+        let effective = self.state.lock().expect("session state").effort.clone();
+        if let Some(level) = effective.filter(|level| !level.is_empty()) {
+            self.emit(json!({ "type": "thinking_level_changed", "level": level }));
+        }
+        Ok(answer)
     }
 
     /// Composes this session from one of the host's preset ids.

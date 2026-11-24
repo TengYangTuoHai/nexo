@@ -279,14 +279,15 @@ fn stream_event(state: &mut State, message: &Value) -> Vec<Value> {
         }
         "content_block_delta" => {
             let delta = event.get("delta").unwrap_or(&Value::Null);
+            let index = event.get("index").and_then(Value::as_u64).map(|i| i as u32);
             match delta.get("type").and_then(Value::as_str).unwrap_or("") {
-                "text_delta" => delta_record("text_delta", "text", delta, state),
+                "text_delta" => delta_record("text_delta", "text", delta, state, index),
                 "thinking_delta" => {
                     let text = delta.get("thinking").and_then(Value::as_str).unwrap_or("");
                     if let Some((_, accumulated)) = state.thinking_open.as_mut() {
                         accumulated.push_str(text);
                     }
-                    delta_record("thinking_delta", "thinking", delta, state)
+                    delta_record("thinking_delta", "thinking", delta, state, index)
                 }
                 _ => Vec::new(),
             }
@@ -295,15 +296,19 @@ fn stream_event(state: &mut State, message: &Value) -> Vec<Value> {
     }
 }
 
-fn delta_record(kind: &str, field: &str, delta: &Value, state: &mut State) -> Vec<Value> {
+fn delta_record(kind: &str, field: &str, delta: &Value, state: &mut State, index: Option<u32>) -> Vec<Value> {
     let text = delta.get(field).and_then(Value::as_str).unwrap_or("");
     if text.is_empty() {
         return Vec::new();
     }
     let mut records = open_turn(state);
+    let mut event = json!({ "type": kind, "delta": text });
+    if let Some(index) = index {
+        event["contentIndex"] = json!(index);
+    }
     records.push(json!({
         "type": "message_update",
-        "assistantMessageEvent": { "type": kind, "delta": text },
+        "assistantMessageEvent": event,
     }));
     records
 }

@@ -245,7 +245,13 @@ never answers its own `new_session` RPC once a session is persisted, so
 `message_update` carries a `text_delta` / `thinking_delta` for the stream, and a
 thinking block boundary: `thinking_start` opens the next block and
 `thinking_end` replaces the deltas the draft accumulated with the block's own
-content. Pi's own
+content. Each of those carries the host's own `contentIndex` for the block it
+belongs to; a delta for a different block seals the one being written.
+`thinking_level_changed` — the agent choosing a level itself — moves the
+row's level directly, so the composer and the mobile shell follow the agent
+instead of the last `get_state`. On Pi (and omp) the CLI emits it natively;
+the Claude, Codex and harness sessions emit it after their own `set_effort`
+succeeds, the same way they emit the `response` records for a session change. Pi's own
 RPC speaks it directly; omp speaks the same one with `session_settled` where Pi says
 `agent_settled`, and its transport translates that one word. Harness does not, so
 `crates/nexo-core/src/dshweb/translate.rs` translates its journals:

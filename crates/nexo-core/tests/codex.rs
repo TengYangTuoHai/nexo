@@ -78,6 +78,33 @@ fn two_callers_share_one_host() {
 }
 
 #[test]
+fn a_thinking_level_change_is_reported_to_the_fold() {
+    let (session, records) = open();
+    ask(
+        &session,
+        json!({ "type": "set_model", "provider": "fake", "modelId": "codex-one" }),
+    );
+    let answer = ask(
+        &session,
+        json!({ "type": "set_thinking_level", "level": "high" }),
+    );
+    assert_eq!(answer["success"], json!(true));
+
+    let seen = wait_for(&records, Duration::from_secs(5), |value| {
+        value["type"] == json!("thinking_level_changed")
+    });
+    let record = seen
+        .iter()
+        .find(|value| value["type"] == json!("thinking_level_changed"))
+        .expect("a record carrying the level");
+    assert_eq!(record["level"], json!("high"));
+
+    let state = ask(&session, json!({ "type": "get_state" }));
+    assert_eq!(state["data"]["thinkingLevel"], json!("high"));
+    session.close();
+}
+
+#[test]
 fn the_catalog_is_the_hosts_rows_without_hidden_ones() {
     let rows = nexo_core::codex::offer(&fake()).expect("a catalog");
     assert!(

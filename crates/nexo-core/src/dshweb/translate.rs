@@ -1041,9 +1041,13 @@ fn delta(kind: &str, chunk: &Value) -> Vec<Value> {
     if text.is_empty() {
         return Vec::new();
     }
+    let mut event = json!({ "type": kind, "delta": text });
+    if let Some(index) = chunk.get("index").and_then(Value::as_u64) {
+        event["contentIndex"] = json!(index);
+    }
     vec![json!({
         "type": "message_update",
-        "assistantMessageEvent": { "type": kind, "delta": text },
+        "assistantMessageEvent": event,
     })]
 }
 

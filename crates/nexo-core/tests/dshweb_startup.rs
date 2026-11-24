@@ -49,6 +49,44 @@ fn ask(session: &DshSession, request: Value) -> Value {
 }
 
 #[test]
+fn a_thinking_level_change_is_reported_to_the_fold() {
+    let scratch = Scratch::new("dsh-thinking-level");
+    let config = config(&scratch, 0, false);
+    let (session, records) = DshSession::start(
+        &config,
+        1,
+        scratch.path(),
+        None,
+        DSH_WORKSPACE_WRITE.to_owned(),
+        None,
+    )
+    .expect("session opens");
+
+    let answer = ask(&session, json!({ "type": "set_thinking_level", "level": "low" }));
+    assert_eq!(answer["success"], true);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut level = None;
+    while Instant::now() < deadline {
+        match records.recv_timeout(Duration::from_millis(200)) {
+            Ok(record) => {
+                if record.value["type"] == json!("thinking_level_changed") {
+                    level = Some(record.value["level"].as_str().unwrap_or_default().to_owned());
+                    break;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    assert_eq!(level.as_deref(), Some("low"));
+
+    let state = ask(&session, json!({ "type": "get_state" }));
+    assert_eq!(state["data"]["thinkingLevel"], "low");
+    session.close();
+}
+
+#[test]
 fn a_first_prompt_does_not_wait_for_the_model_picker_catalog() {
     let scratch = Scratch::new("dsh-first-prompt");
     let config = config(&scratch, 1_200, false);

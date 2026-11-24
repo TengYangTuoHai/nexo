@@ -102,6 +102,11 @@ pub struct LiveTurn {
     /// thinking delta opens a new block instead of merging into the one before it.
     /// Consumed by the next thinking block write and never persisted.
     pub fresh_thinking_block: bool,
+    /// The content index of the thinking block currently open, when the host
+    /// names one. Tracked only so a later block's events can be told apart from
+    /// the current one; the blocks themselves stay ordered, since the store keeps
+    /// no index.
+    pub thinking_block_index: Option<u32>,
 }
 
 /// One thread as the projection holds it.
@@ -348,6 +353,7 @@ impl Projector {
             "bridge_error" => apply_bridge_error(state, record),
             "usage_update" => apply_usage(state, record),
             "work_mode_update" => apply_work_mode(state, record),
+            "thinking_level_changed" => apply_thinking_level(state, record),
             "job_update" => apply_job(state, record),
             "job_remove" => apply_job_remove(state, record),
             "extension_ui_request" => apply_ui_request(state, record, at_ms),
@@ -1580,11 +1586,20 @@ fn read_queue(
 
 pub enum MessageDelta {
     Text(String),
-    Thinking(String),
+    /// A thinking delta for a named block, when the host says which.
+    Thinking {
+        content_index: Option<u32>,
+        thinking: String,
+    },
     /// A thinking block started; the next thinking delta opens a new block.
-    ThinkingStart,
+    ThinkingStart {
+        content_index: Option<u32>,
+    },
     /// A thinking block ended, carrying its authoritative content.
-    ThinkingEnd(String),
+    ThinkingEnd {
+        content_index: Option<u32>,
+        content: String,
+    },
 }
 
 impl MessageDelta {
@@ -1593,28 +1608,44 @@ impl MessageDelta {
             return None;
         }
         let update = record.get("assistantMessageEvent")?;
+        let index = index_from(update);
         match update.get("type")?.as_str()? {
             "text_delta" => Some(Self::Text(update.get("delta")?.as_str()?.to_owned())),
-            "thinking_delta" => Some(Self::Thinking(update.get("delta")?.as_str()?.to_owned())),
-            "thinking_start" => Some(Self::ThinkingStart),
-            "thinking_end" => Some(Self::ThinkingEnd(
-                update
+            "thinking_delta" => Some(Self::Thinking {
+                content_index: index,
+                thinking: update.get("delta")?.as_str()?.to_owned(),
+            }),
+            "thinking_start" => Some(Self::ThinkingStart {
+                content_index: index,
+            }),
+            "thinking_end" => Some(Self::ThinkingEnd {
+                content_index: index,
+                content: update
                     .get("content")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned(),
-            )),
+            }),
             _ => None,
         }
     }
 
     pub fn text(&self) -> &str {
         match self {
-            Self::Text(text) | Self::Thinking(text) => text,
-            Self::ThinkingStart => "",
-            Self::ThinkingEnd(content) => content,
+            Self::Text(text) => text,
+            Self::Thinking { thinking, .. } => thinking,
+            Self::ThinkingStart { .. } => "",
+            Self::ThinkingEnd { content, .. } => content,
         }
     }
+}
+
+/// The host's own index for the block an update belongs to, when it carries one.
+fn index_from(update: &Value) -> Option<u32> {
+    update
+        .get("contentIndex")
+        .and_then(Value::as_u64)
+        .map(|index| index as u32)
 }
 
 fn apply_message_update(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
@@ -1640,17 +1671,36 @@ fn apply_message_deltas(
                 }
                 changed |= append_block(state, ContentBlock::Text { text }, at_ms);
             }
-            MessageDelta::Thinking(thinking) => {
+            MessageDelta::Thinking {
+                content_index,
+                thinking,
+            } => {
                 if thinking.is_empty() {
                     continue;
                 }
+                // A delta for a block other than the one currently open seals
+                // it: the delta belongs to the block the host names, not to
+                // whatever the draft ends with.
+                if let Some(index) = content_index {
+                    if state.live.thinking_block_index.is_some_and(|open| open != index) {
+                        state.live.fresh_thinking_block = true;
+                    }
+                    state.live.thinking_block_index = Some(index);
+                }
                 changed |= append_block(state, ContentBlock::Thinking { thinking }, at_ms);
             }
-            MessageDelta::ThinkingStart => {
+            MessageDelta::ThinkingStart { content_index } => {
                 state.live.fresh_thinking_block = true;
+                state.live.thinking_block_index = content_index;
             }
-            MessageDelta::ThinkingEnd(content) => {
-                changed |= end_thinking(state, content, at_ms);
+            MessageDelta::ThinkingEnd {
+                content_index: _,
+                content,
+            } => {
+                if end_thinking(state, content, at_ms) {
+                    changed = true;
+                }
+                state.live.thinking_block_index = None;
             }
         }
     }
@@ -2314,6 +2364,20 @@ fn apply_work_mode(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
         return Vec::new();
     }
     state.shell.work_mode = mode.to_owned();
+    vec![thread_upsert(state)]
+}
+
+/// The agent chose a new thinking level on its own — an effort line run from its
+/// own UI, for example, or a switch the host made. The row follows the agent: the
+/// composer and the mobile shell show the level the agent is actually running.
+fn apply_thinking_level(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
+    let Some(level) = record.get("level").and_then(Value::as_str).filter(|level| !level.is_empty()) else {
+        return Vec::new();
+    };
+    if state.shell.thinking_level.as_deref() == Some(level) {
+        return Vec::new();
+    }
+    state.shell.thinking_level = Some(level.to_owned());
     vec![thread_upsert(state)]
 }
 

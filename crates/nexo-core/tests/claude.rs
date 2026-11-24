@@ -274,6 +274,30 @@ fn the_commands_reach_the_control_channel_and_the_state_follows() {
 }
 
 #[test]
+fn a_thinking_level_change_is_reported_to_the_fold() {
+    let scratch = Scratch::new("claude-thinking-level");
+    let (session, records) = ClaudeSession::start(&fake(&scratch), 1).expect("start");
+
+    let answer = session
+        .request(
+            json!({ "type": "set_thinking_level", "level": "high" }),
+            Duration::from_secs(5),
+        )
+        .expect("set effort");
+    assert_eq!(answer["success"], json!(true));
+
+    let seen = until(&records, |record| record["type"] == json!("thinking_level_changed"));
+    let record = seen
+        .iter()
+        .find(|record| record["type"] == json!("thinking_level_changed"))
+        .expect("a record carrying the level");
+    assert_eq!(record["level"], json!("high"));
+
+    session.close();
+    session.join();
+}
+
+#[test]
 fn prompt_responses_keep_the_submission_identity() {
     let scratch = Scratch::new("claude-prompt-id");
     let fake = RunningFake::start(&scratch, &[]);

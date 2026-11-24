@@ -818,8 +818,12 @@ impl ClaudeSession {
             timeout,
         ) {
             Ok(_) => {
+                let level = level.trim().to_owned();
                 self.inner.state.lock().expect("session state").effort =
-                    Some(level.trim().to_owned());
+                    Some(level.clone());
+                // Same change, in the fold's own vocabulary: the row follows the
+                // effort the CLI just accepted.
+                self.inner.emit(json!({ "type": "thinking_level_changed", "level": level }));
                 Ok(json!({ "success": true }))
             }
             Err(failure) => failure.into_answer(),

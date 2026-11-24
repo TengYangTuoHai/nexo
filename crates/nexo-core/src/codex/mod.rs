@@ -515,6 +515,11 @@ impl CodexSession {
             }));
         }
         state.effort = Some(level.to_owned());
+        let level = level.to_owned();
+        drop(state);
+        // The shell follows the effort the session just accepted, the same way
+        // every other subsystem reports a change it made.
+        self.emit(json!({ "type": "thinking_level_changed", "level": level }));
         Ok(json!({ "success": true }))
     }
 
