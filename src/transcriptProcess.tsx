@@ -392,6 +392,8 @@ function DisclosureLeading(props: {
         src={props.icon}
         style={{
           position: "absolute",
+          top: 1,
+          left: 1,
           width: props.glyph,
           height: props.glyph,
           tintColor: props.color,
@@ -404,6 +406,8 @@ function DisclosureLeading(props: {
         src={dshChevronIcon}
         style={{
           position: "absolute",
+          top: 1,
+          left: 1,
           width: 14,
           height: 14,
           tintColor: props.color,
@@ -750,7 +754,7 @@ export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean })
       }}
       style={{ width: "100%", flexDirection: "column", cursor: "pointer" }}
     >
-      <View style={{ height: WORK_LINE_HEIGHT, flexDirection: "row", alignItems: "center", overflow: "hidden" }}>
+      <View style={{ height: WORK_LINE_HEIGHT, flexDirection: "row", alignItems: "center", gap: WORK_GAP, overflow: "hidden" }}>
         <DisclosureLeading
           icon={TOOL_ICONS[call().variant]}
           glyph={14}
