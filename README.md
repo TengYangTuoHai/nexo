@@ -236,9 +236,11 @@ every application archive. `dist/Nexo.app` is the last macOS bundle built; use
 the architecture-named ZIPs for distribution. The app and standalone daemon
 packages come from the same build; keep matching versions together.
 
-For a desktop release, bump `version` and `build` in `nsh.json`. Bump the
-daemon version in `crates/nexo-daemon/Cargo.toml` when its code or dependencies
-change, and update `Cargo.lock`. A UI-only release can reuse the published daemon.
+For a desktop release, bump `version` and `build` in `nsh.json` and bump the daemon
+version in `crates/nexo-daemon/Cargo.toml` when its code or dependencies change,
+and update `Cargo.lock`. A UI-only release can reuse the published daemon.
+Releases ship as patch bumps in both lines (1.0.x app, 0.1.x daemon), and going
+forward they keep that cadence.
 Commit and push the exact sources, then run on a Mac with Python 3.11+, the
 two macOS Rust targets, Rosetta, a running local Docker engine that supports
 both Linux architectures (see the Colima setup above), and `gh`

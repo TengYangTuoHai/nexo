@@ -1,14 +1,14 @@
 {
   "name": "Nexo",
   "id": "dev.nexo.nsh",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "nsh": ">=0.6",
   "locales": [
     "en",
     "zh",
     "ja"
   ],
-  "build": 2,
+  "build": 3,
   "icon": {
     "ios": "assets/nexo-icon-ios.png",
     "macos": "assets/nexo-icon@4x.png",
