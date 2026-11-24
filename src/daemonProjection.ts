@@ -440,6 +440,8 @@ function partsOf(message: Message, carried: readonly ToolCallRow[]): MessagePart
         else parts.push({ kind: "text", text: block.text });
       } else if (block.type === "thinking") {
         parts.push({ kind: "thinking", text: block.thinking });
+      } else if (block.type === "image" && block.data !== "") {
+        parts.push({ kind: "image", src: imageSource({ data: block.data, mimeType: block.mime_type }) });
       } else if (block.type === "toolCall") {
         const call = byId.get(block.id) ?? {
           id: block.id,

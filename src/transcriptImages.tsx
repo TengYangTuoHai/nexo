@@ -83,7 +83,13 @@ function singleFit(dimensions: ImageDimensions | undefined): {
   };
 }
 
-export function MessageImage(props: { src: string; index: number; compact: boolean }) {
+/** Opens the image over the window: the lightbox the user-message images use,
+ * shared with the markdown images of the transcript. */
+export function openImagePreview(src: string): void {
+  previewImage.set(src);
+}
+
+export function MessageImage(props: { src: string; index: number; compact: boolean; prefix?: string }) {
   const failed = () => imageFailed(props.src);
   const retry = () => imageRetry(props.src);
   const fit = () => props.compact ? null : singleFit(imageDimensions(props.src));
@@ -91,18 +97,18 @@ export function MessageImage(props: { src: string; index: number; compact: boole
   const height = () => props.compact ? TILE_SIZE : fit()!.height;
   const open = () => {
     if (failed()) retryImage(props.src);
-    else previewImage.set(props.src);
+    else openImagePreview(props.src);
   };
   const contextMenu = (pagePosition: { x: number; y: number }) => {
     if (failed()) return;
     void Menu.popup([
-      { label: t("transcript.image.open"), onSelect: () => previewImage.set(props.src) },
+      { label: t("transcript.image.open"), onSelect: () => openImagePreview(props.src) },
       { label: t("transcript.image.copy"), onSelect: () => { void Clipboard.writeImage(props.src).catch(() => {}); } },
     ], pagePosition);
   };
   return (
     <View
-      testID={`turn-image-${props.index}`}
+      testID={`${props.prefix ?? "turn"}-image-${props.index}`}
       accessibilityLabel={failed() ? t("transcript.image.failed") : t("transcript.image.open")}
       tooltip={failed() ? t("transcript.image.retry") : t("transcript.image.open")}
       onPress={open}

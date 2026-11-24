@@ -129,6 +129,12 @@ while IFS= read -r line; do
                     printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Streamed reply"}],"usage":{"input":10,"output":30,"cacheRead":0,"cacheWrite":0,"totalTokens":40},"durationMs":3000}}\n'
                     printf '{"type":"agent_settled"}\n'
                     ;;
+                *image*)
+                    # A reply carrying an image block: the transcript draws it as
+                    # its own row, beside the prose that holds a markdown image.
+                    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Look at it."},{"type":"image","data":"iVBORw0KGgoAAAANSUhEUgAAAKAAAABaCAYAAAA/xl1SAAABJ0lEQVR4nO3OoQEAAAyDsP7/9HYGAkR8tt0lHDwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQswdF0xYRcwXOHwAAAABJRU5ErkJggg==","mimeType":"image/png"},{"type":"text","text":"![a picture from the agent](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKAAAABaCAYAAAA/xl1SAAABJ0lEQVR4nO3OoQEAAAyDsP7/9HYGAkR8tt0lHDwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQswdF0xYRcwXOHwAAAABJRU5ErkJggg==)"}]}}\n'
+                    printf '{"type":"agent_settled"}\n'
+                    ;;
                 *)
                     # A turn lasts long enough to see it running: the stop control, a
                     # steer into it, or a queue in front of it. `sleep` keeps it open

@@ -202,3 +202,45 @@ test("tool cards use Claude and Codex arguments and refresh when the projected c
     variant: "others", name: "mcp:custom", input: "{\n  \"label\": \"opaque\"\n}",
   });
 });
+
+test("an image block stands as its own row between the work and the prose", () => {
+  const rows = transcriptRows(
+    [
+      user("u1", "go", 1_000),
+      {
+        ...assistant("a1", "The file is here.", 4_000),
+        parts: [
+          { kind: "thinking" as const, text: "Look at the images." },
+          { kind: "image" as const, src: "data:image/png;base64,AAEC" },
+          { kind: "text" as const, text: "The file is here." },
+        ],
+      },
+    ],
+    null,
+    false,
+  );
+
+  expect(rows.map((row) => row.kind)).toEqual([
+    "user", "turnFold", "process", "assistantImages", "assistant", "assistantActions",
+  ]);
+  const images = rows.find((row) => row.kind === "assistantImages");
+  expect(images).toMatchObject({ id: "image:a1:1", images: ["data:image/png;base64,AAEC"] });
+  const reply = rows.find((row) => row.kind === "assistant");
+  expect(reply).toMatchObject({ id: "a1", text: "The file is here." });
+  expect(visibleTranscriptRows(rows, []).map((row) => row.id))
+    .toContain("image:a1:1");
+});
+
+test("a stored message without parts draws its images last", () => {
+  const rows = transcriptRows(
+    [
+      user("u1", "go", 1_000),
+      { ...assistant("a1", "Here.", 4_000), images: ["data:image/png;base64,AAEC"] },
+    ],
+    null,
+    false,
+  );
+
+  const images = rows.find((row) => row.kind === "assistantImages");
+  expect(images).toMatchObject({ images: ["data:image/png;base64,AAEC"] });
+});

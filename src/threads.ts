@@ -95,7 +95,8 @@ export type ChatMessage = {
 export type MessagePart =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
-  | { kind: "call"; call: ToolCallRow };
+  | { kind: "call"; call: ToolCallRow }
+  | { kind: "image"; src: string };
 
 /** One tool call, as the transcript shows it. `name` and `args` come from the
  * call; `failed` and `running` from whether a result came back and what it said —

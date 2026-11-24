@@ -21,6 +21,7 @@ import { createAnimatedValue, Easing, effect, openUrl, View } from "nsh";
 import { TextView } from "nsh/base";
 import type { TextViewClasses, TextViewStyles } from "nsh/base";
 import { palette, withAlpha } from "./theme";
+import { openImagePreview } from "./transcriptImages";
 
 /** T3 Code's `.chat-markdown` body: `text-sm leading-relaxed`, the foreground at
  * 90% (`text-foreground/[calc(90%+…)]`), which is the colour the transcript's own
@@ -161,6 +162,12 @@ function markdownStyles(): TextViewStyles {
       color: palette.foreground,
     },
     footnotes: { color: palette.mutedForeground, fontSize: 12 },
+    image: {
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: palette.border,
+      cursor: "zoom-in",
+    },
   };
 }
 
@@ -323,6 +330,7 @@ export function MarkdownBody(props: {
       links="report"
       streamingCaret={props.streaming ? <StreamingCaret /> : undefined}
       onLinkPress={(event) => openMarkdownLink(event.url)}
+      onImagePress={(event) => openImagePreview(event.image.src)}
       codeBlockActions={[{ id: "copy", label: t("markdown.copyCode") }]}
       style={{
         width: "100%",

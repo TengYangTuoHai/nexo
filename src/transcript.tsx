@@ -32,6 +32,7 @@ import {
 } from "./timeline";
 import type {
   AssistantActionsRow,
+  AssistantImagesRow,
   AssistantMessageRow,
   PendingSteer,
   ProcessRow,
@@ -40,7 +41,7 @@ import type {
   UserMessageRow,
 } from "./timeline";
 import { CopyButton } from "./transcriptActions";
-import { AssistantActions, AssistantTurn } from "./transcriptAssistant";
+import { AssistantActions, AssistantImages, AssistantTurn } from "./transcriptAssistant";
 import { TranscriptImageLightbox, MessageImage } from "./transcriptImages";
 import { FileCard } from "./fileCard";
 import type { MessageAttachment } from "./threads";
@@ -153,6 +154,7 @@ function TranscriptCell(props: { row: () => TranscriptRow }) {
         const item = row();
         if (item.kind === "user") return <UserMessage row={() => row() as UserMessageRow} />;
         if (item.kind === "assistant") return <AssistantTurn row={() => row() as AssistantMessageRow} />;
+        if (item.kind === "assistantImages") return <AssistantImages row={() => row() as AssistantImagesRow} />;
         if (item.kind === "assistantActions") return <AssistantActions row={() => row() as AssistantActionsRow} />;
         if (item.kind === "process") return <StepProcessGroup row={() => row() as ProcessRow} />;
         if (item.kind === "working") return <WorkingRow />;

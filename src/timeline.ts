@@ -52,6 +52,15 @@ export type AssistantMessageRow = {
   foldId?: string;
 };
 
+/** One image block of an assistant message: a picture the model returned,
+ * drawn as its own row so the turn keeps its order. */
+export type AssistantImagesRow = {
+  kind: "assistantImages";
+  id: string;
+  images: readonly string[];
+  at: number | null;
+};
+
 export type AssistantActionsRow = {
   kind: "assistantActions";
   id: string;
@@ -174,7 +183,7 @@ export type TurnFoldRow = {
   outcome?: "failed" | "stopped";
 };
 
-export type TranscriptMessageRow = UserMessageRow | AssistantMessageRow;
+export type TranscriptMessageRow = UserMessageRow | AssistantMessageRow | AssistantImagesRow;
 export type TranscriptRow = TranscriptMessageRow | AssistantActionsRow | ProcessRow | TurnFoldRow | { kind: "working"; id: string };
 
 export type LiveMessage = {
@@ -430,7 +439,7 @@ export function callRow(call: CallSource, at: number | null = null): CallRow {
   return row;
 }
 
-type Part = { kind: "text"; text: string } | { kind: "thinking"; text: string } | { kind: "call"; call: ToolCallRow };
+type Part = { kind: "text"; text: string } | { kind: "thinking"; text: string } | { kind: "call"; call: ToolCallRow } | { kind: "image"; src: string };
 
 function orderedParts(message: ChatMessage | LiveMessage): readonly Part[] {
   if (message.parts !== undefined) return message.parts;
@@ -438,6 +447,7 @@ function orderedParts(message: ChatMessage | LiveMessage): readonly Part[] {
   for (const text of message.thoughts ?? []) parts.push({ kind: "thinking", text });
   if (message.text !== "") parts.push({ kind: "text", text: message.text });
   for (const call of message.calls ?? []) parts.push({ kind: "call", call });
+  for (const src of ("images" in message ? message.images : undefined) ?? []) parts.push({ kind: "image", src });
   return parts;
 }
 
@@ -513,6 +523,7 @@ type AssistantLeaf = {
   operations: Array<
     { kind: "run"; items: AssistantLeafItem[] }
     | { kind: "text"; row: AssistantMessageRow; actions: { text: string; outputTokens: number | null | undefined; durationMs: number | null | undefined } | null }
+    | { kind: "images"; row: AssistantImagesRow }
   >;
 };
 const assistantLeafCache = new WeakMap<ChatMessage, { parts: readonly MessagePart[]; leaf: AssistantLeaf }>();
@@ -538,6 +549,14 @@ function assistantLeaf(stored: ChatMessage): AssistantLeaf {
     }
     if (part.kind === "call") {
       pushLeafRun(operations, { row: callRow(part.call, at), stampAt: part.call.at ?? at, resetsFinalReply: true });
+      continue;
+    }
+    if (part.kind === "image") {
+      if (part.src.trim() === "") continue;
+      operations.push({
+        kind: "images",
+        row: { kind: "assistantImages", id: `image:${stored.id}:${index}`, at, images: [part.src] },
+      });
       continue;
     }
     if (part.text.trim() === "") continue;
@@ -779,7 +798,7 @@ export function transcriptRows(
           turnEndedAt = Math.max(turnEndedAt ?? at, at);
         }
         turnRows.push(operation.row);
-        if (operation.actions !== null) {
+        if (operation.kind === "text" && operation.actions !== null) {
           finalReplyId = operation.row.id;
           closingActions = {
             kind: "assistantActions", id: `actions:${turnId}`, replyId: operation.row.id, at,
@@ -813,6 +832,21 @@ export function transcriptRows(
         finalReplyId = null;
         stamp(part.call.at ?? at);
         run.push(callRow(part.call, at));
+        continue;
+      }
+      if (part.kind === "image") {
+        if (part.src.trim() === "") continue;
+        flushRun(false);
+        if (at !== null) {
+          turnStartedAt ??= at;
+          turnEndedAt = Math.max(turnEndedAt ?? at, at);
+        }
+        turnRows.push({
+          kind: "assistantImages",
+          id: `image:${message.id}:${index}`,
+          at,
+          images: [part.src],
+        });
         continue;
       }
       if (part.text.trim() === "") continue;

@@ -7,7 +7,8 @@ import { CONTENT_MAX_WIDTH } from "./appModel";
 import { MarkdownBody } from "./markdownView";
 import { palette, withAlpha } from "./theme";
 import { formatMessageClock, LIVE_ROW_ID, tokenRateLabel } from "./timeline";
-import type { AssistantActionsRow, AssistantMessageRow } from "./timeline";
+import type { AssistantActionsRow, AssistantImagesRow, AssistantMessageRow } from "./timeline";
+import { MessageImage } from "./transcriptImages";
 import { CopyButton, TokenRate } from "./transcriptActions";
 import { hoveredRow } from "./transcriptState";
 
@@ -78,6 +79,34 @@ export function AssistantTurn(props: { row: () => AssistantMessageRow }) {
             </View>
           </If>
         </View>
+      </View>
+    </View>
+  );
+}
+
+/** The images an assistant message returned, drawn as their own row: the same
+ * tiles the user attachments use, at the transcript's measure. */
+export function AssistantImages(props: { row: () => AssistantImagesRow }) {
+  const row = () => props.row();
+  const images = () => row().images;
+  return (
+    <View style={{ width: "100%", alignItems: "center" }}>
+      <View
+        style={{
+          width: "100%",
+          maxWidth: CONTENT_MAX_WIDTH,
+          paddingHorizontal: ROW_PADDING_X,
+          paddingBottom: ROW_GAP,
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap: 8,
+        }}
+      >
+        <Each of={images()} key="index">
+          {(src, index) => (
+            <MessageImage src={src()} index={index()} prefix="assistant" compact={images().length > 1} />
+          )}
+        </Each>
       </View>
     </View>
   );
