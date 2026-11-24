@@ -47,7 +47,7 @@ test("assistant prose stands outside a step group, and a closed turn folds it", 
     false,
   );
 
-  expect(rows.map((row) => row.kind)).toEqual(["user", "turnFold", "process", "assistant", "process"]);
+  expect(rows.map((row) => row.kind)).toEqual(["user", "turnFold", "process", "assistant", "process", "assistantActions"]);
   expect(rows.find((row) => row.kind === "turnFold")).toMatchObject({
     id: "turn:u1",
     durationMs: 3_000,
@@ -116,6 +116,7 @@ test("a run keeps steering and process in order through text, tools, approval an
   const live: LiveMessage = { id: "reply", runId, index: 1, text: part.text, parts: [part], thoughts: [], calls: [] };
   const run = (status: TranscriptRun["status"]) => ({
     latestId: runId,
+    inFlight: status === "running" || status === "waiting",
     find: () => ({ status, startedAtMs: 1_000, completedAtMs: 4_000 }),
   });
   const pending = [{ id: "queue", text: "One more", files: [] }];
@@ -125,7 +126,9 @@ test("a run keeps steering and process in order through text, tools, approval an
     .toMatchObject({ live: true, streaming: true });
   const doing = { ...live, parts: [part, { kind: "call" as const, call: command }] };
   const waiting = transcriptRows([initial, steer], doing, run("waiting"), pending, echo);
-  expect(waiting.map((row) => row.id)).toEqual(["prompt", "reply", "process:run-one:0", "admitted", "pending:queue", "local"]);
+  expect(waiting.map((row) => row.id)).toEqual(["prompt", "reply", "process:run-one:0", "admitted", "status:working", "pending:queue", "local"]);
+  const opening = transcriptRows([initial], doing, run("running"), pending, { ...echo, intent: "turn_start" });
+  expect(opening.slice(-3).map((row) => row.id)).toEqual(["pending:queue", "local", "status:working"]);
   expect(waiting.find((row) => row.id === "reply")).toMatchObject({ live: false, streaming: true });
   expect(waiting.find((row) => row.id === "pending:queue")).toMatchObject({ continuesSteer: true });
   expect(visibleTranscriptRows(waiting, [])).toEqual(waiting);
@@ -138,17 +141,38 @@ test("a run keeps steering and process in order through text, tools, approval an
   expect(transcriptRows([initial, steer], writingAgain, run("running")).find((row) => row.id === "reply:text:1"))
     .toMatchObject({ live: true, streaming: true });
   const stored = { ...assistant("reply", "Checking files.All done."), runId, parts: writingAgain.parts as ChatMessage["parts"] };
+  const folded = transcriptRows([initial, stored], null, run("completed"));
+  expect(visibleTranscriptRows(folded, []).map((row) => row.id)).toEqual(["prompt", "turn:run-one", "reply:text:1", "actions:run-one"]);
+  expect(folded.at(-1)).toMatchObject({ kind: "assistantActions", text: finalPart.text, alwaysVisible: true });
+  const toolLast = transcriptRows([initial, { ...stored, text: part.text, parts: doing.parts as ChatMessage["parts"] }], null, run("completed"));
+  expect(visibleTranscriptRows(toolLast, []).map((row) => row.id)).toEqual(["prompt", "turn:run-one"]);
+  expect(visibleTranscriptRows(toolLast, ["turn:run-one"]).map((row) => row.id))
+    .toEqual(["prompt", "turn:run-one", "reply", "process:run-one:0", "actions:run-one"]);
+  const leadingSteer = transcriptRows([initial, steer, stored], null, run("completed"));
+  expect(leadingSteer.find((row) => row.kind === "turnFold")).toMatchObject({ collapsible: true });
   const completed = transcriptRows([initial, stored, steer], null, run("completed"));
   expect(visibleTranscriptRows(completed, []).map((row) => row.id))
-    .toEqual(["prompt", "turn:run-one", "reply:text:1", "admitted"]);
-  expect(visibleTranscriptRows(completed, ["turn:run-one"]).map((row) => row.id))
-    .toEqual(["prompt", "turn:run-one", "reply", "process:run-one:0", "reply:text:1", "admitted"]);
-  expect(completed.find((row) => row.id === "reply:text:1")).toMatchObject({ live: false, showsMeta: true });
+    .toEqual(["prompt", "turn:run-one", "reply", "process:run-one:0", "reply:text:1", "admitted", "actions:run-one"]);
+  expect(completed.find((row) => row.kind === "turnFold")).toMatchObject({ collapsible: false });
+  expect(completed.at(-1)).toMatchObject({ kind: "assistantActions", replyId: "reply:text:1", alwaysVisible: false });
   for (const [status, outcome] of [["failed", "failed"], ["interrupted", "stopped"]] as const) {
     const ended = transcriptRows([initial, stored, steer], null, run(status));
     expect(ended.find((row) => row.kind === "turnFold")).toMatchObject({ outcome });
     expect(visibleTranscriptRows(ended, [])).toEqual(ended);
   }
+});
+
+test("a completed turn folds earlier prose even without tools or a final answer", () => {
+  const prompt = user("prompt", "Review this.");
+  const progress = assistant("progress", "Checking.");
+  const answer = assistant("answer", "Done.");
+  const rows = transcriptRows([prompt, progress, answer], null, false);
+  expect(visibleTranscriptRows(rows, []).map((row) => row.id))
+    .toEqual(["prompt", "turn:prompt", "answer", "actions:prompt"]);
+  expect(visibleTranscriptRows(rows, ["turn:prompt"]).map((row) => row.id))
+    .toEqual(["prompt", "turn:prompt", "progress", "answer", "actions:prompt"]);
+  const noAnswer = transcriptRows([prompt, progress, { ...assistant("last", ""), thoughts: ["Reviewing."] }], null, false);
+  expect(visibleTranscriptRows(noAnswer, []).map((row) => row.id)).toEqual(["prompt", "turn:prompt"]);
 });
 
 test("tool cards use Claude and Codex arguments and refresh when the projected call changes", () => {

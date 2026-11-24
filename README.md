@@ -1298,13 +1298,16 @@ process groups, and turn disclosures.
   original text. Images and files share a wrapping row in content-block order,
   with compact images when there is more than one attachment. Separate legacy
   lists render images first, then files.
-- Steers join their run in transcript order. A queued steer appears when the
-  daemon publishes it, and an admitted steer arrives as a user message. Thinking and tools group
+- Steers join their run in transcript order. Queued steers appear below the running
+  status, and an admitted steer joins the transcript as a user message. Thinking and tools group
   into process rows between prose blocks. The streaming caret and fade follow
   the text currently being written. A finalized message keeps its row identity.
-- A completed turn's disclosure contains thinking, tool calls, and intermediate
-  prose. User messages and the final answer stay visible. Expanding restores
-  transcript order. Running and waiting turns keep their process visible.
+- A completed turn shows its final reply and folds earlier assistant prose,
+  thinking, and tool calls. Expanding restores their transcript order. The copy
+  action copies the displayed reply. If the turn ends with a tool and no final
+  reply, its prose and copy action stay inside the fold. A user message admitted
+  after assistant output keeps that turn's process visible.
+  Running and waiting turns keep their process visible.
   Failed and stopped turns show their outcome and retain access to their process.
   Historical pages carry run outcomes when available, with message stop reasons
   and prompt boundaries as fallbacks for older data.

@@ -1,5 +1,5 @@
 import { expect, open, test } from "nsh/test";
-import { startLocalTestThread } from "./support/test-new-thread";
+import { openLocalDraft, startLocalTestThread } from "./support/test-new-thread";
 
 async function launch() {
   const app = await open("../App.tsx", { platform: "macos", width: 1280, height: 820, network: "live" });
@@ -37,6 +37,53 @@ test("assistant prose streams on the canvas and keeps its closing actions", asyn
   expect(app.shows("label:Copy reply")).toBe(true);
   await app.screenshot("shots/assistant-3-hover.png");
 }, 120_000);
+
+test("completed prose and admitted steering follow the DSH transcript", async () => {
+  const app = await open("../App.tsx", { platform: "macos", width: 1280, height: 900, network: "live" });
+  await app.waitFor("id:composer-input");
+  await app.waitUntil(() => !app.texts().includes("Connecting to Nexo…"), { timeout: 30000 });
+  await openLocalDraft(app);
+  const prompt = "interleave this turn";
+  await app.type("id:composer-input", prompt);
+  await app.press("id:composer-send");
+  await app.waitFor("text:Files listed.", { timeout: 30000 });
+  await app.waitFor("id:working-row", { state: "gone" });
+  expect(app.shows("text:Checking the files.")).toBe(false);
+  expect(app.shows("label:Think")).toBe(false);
+  expect(app.shows("label:Bash")).toBe(false);
+  await app.screenshot("shots/dsh-prose-folded.png");
+  await app.press("text:Completed in");
+  await app.waitFor("text:Checking the files.");
+  expect(app.shows("label:Think")).toBe(true);
+  expect(app.shows("label:Bash")).toBe(true);
+  expect(app.shows("text:Files listed.")).toBe(true);
+  await app.screenshot("shots/dsh-prose-expanded.png");
+  await app.press("text:Completed in");
+  await app.waitFor("text:Checking the files.", { state: "gone" });
+  expect(app.shows("text:Files listed.")).toBe(true);
+
+  await app.type("id:composer-input", "interleave with steering");
+  await app.press("id:composer-send");
+  await app.waitFor("label:Bash", { timeout: 15000 });
+  await app.type("id:composer-input", "Count the entries too.");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:turn-steer-marker");
+  expect(app.shows("id:working-row")).toBe(true);
+  await app.screenshot("shots/dsh-steer-pending.png");
+  await app.waitFor("text:Counting the entries.", { timeout: 15000 });
+  await app.waitFor("id:working-row", { state: "gone" });
+  expect(app.count("label:Bash")).toBe(2);
+  await app.hover("text:Counting the entries.");
+  await app.wait(250);
+  expect(app.shows("label:Copy reply")).toBe(true);
+  await app.screenshot("shots/dsh-steer-completed.png");
+
+  await app.waitFor(`id:thread-sidebar >> text:${prompt}`, { timeout: 15000 });
+  await app.rightClick(`id:thread-sidebar >> text:${prompt}`);
+  await app.chooseMenuItem("Delete");
+  await app.press("id:delete-thread-delete");
+  await app.waitFor(`id:thread-sidebar >> text:${prompt}`, { state: "gone" });
+}, 90_000);
 
 test("thinking and a tool call fold behind the completed turn", async () => {
   const app = await launch();

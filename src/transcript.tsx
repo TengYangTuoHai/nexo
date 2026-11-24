@@ -16,6 +16,7 @@ import {
   loadOlderMessages,
   pendingSteers,
   pendingSubmissionEcho,
+  runInFlight,
   transcript,
 } from "./appModel";
 import { activeThreadId } from "./threads";
@@ -29,6 +30,7 @@ import {
   visibleTranscriptRows,
 } from "./timeline";
 import type {
+  AssistantActionsRow,
   AssistantMessageRow,
   ProcessRow,
   TranscriptRow,
@@ -36,7 +38,7 @@ import type {
   UserMessageRow,
 } from "./timeline";
 import { CopyButton } from "./transcriptActions";
-import { AssistantTurn } from "./transcriptAssistant";
+import { AssistantActions, AssistantTurn } from "./transcriptAssistant";
 import { TranscriptImageLightbox, MessageImage } from "./transcriptImages";
 import { FileCard } from "./fileCard";
 import type { MessageAttachment } from "./threads";
@@ -77,6 +79,7 @@ const rows = computed(() => {
       liveRow(),
       {
         latestId: shell?.latestRunId ?? null,
+        inFlight: runInFlight(),
         find: (id) => threadId === null ? undefined : projectedRun(threadId, id),
       },
       pendingSteers(),
@@ -98,7 +101,9 @@ function TranscriptCell(props: { row: () => TranscriptRow }) {
         const item = row();
         if (item.kind === "user") return <UserMessage row={() => row() as UserMessageRow} />;
         if (item.kind === "assistant") return <AssistantTurn row={() => row() as AssistantMessageRow} />;
+        if (item.kind === "assistantActions") return <AssistantActions row={() => row() as AssistantActionsRow} />;
         if (item.kind === "process") return <StepProcessGroup row={() => row() as ProcessRow} />;
+        if (item.kind === "working") return <WorkingRow />;
         return <TurnFoldRowView row={() => row() as TurnFoldRow} />;
       }}
     </Each>
@@ -324,7 +329,6 @@ export function Transcript(props: { compact?: boolean }) {
             }}
             onLoadMoreAtStart={load}
             loadMoreAtStartThreshold={0.25}
-            footer={() => <WorkingRow />}
           >
             {(row) => <TranscriptCell row={() => row()} />}
           </List>

@@ -116,12 +116,13 @@ test("a completed answer keeps adjacent Markdown blocks together after a tool", 
     { type: "text", text: "listed**." },
   ] });
   applySnapshot(threadSnapshot(threadRow({ run }), transcriptPage("t-1", [reply])));
-  const rows = transcriptRows(projectedMessages("t-1"), null, { latestId: run.id, find: () => run });
+  const rows = transcriptRows(projectedMessages("t-1"), null, { latestId: run.id, inFlight: false, find: () => run });
   const visible = visibleTranscriptRows(rows, []);
-  expect(visible.map((row) => row.kind)).toEqual(["turnFold", "assistant"]);
-  expect(visible[1]).toMatchObject({ text: "Files **listed**.", showsMeta: true });
+  expect(visible.map((row) => row.kind)).toEqual(["turnFold", "assistant", "assistantActions"]);
+  expect(visible[1]).toMatchObject({ text: "Files **listed**." });
+  expect(visible[2]).toMatchObject({ text: "Files **listed**.", alwaysVisible: true });
   expect(visibleTranscriptRows(rows, [`turn:${run.id}`]).map((row) => row.kind))
-    .toEqual(["turnFold", "assistant", "process", "assistant"]);
+    .toEqual(["turnFold", "assistant", "process", "assistant", "assistantActions"]);
 });
 
 test("a deleted thread leaves the projection, and nothing older puts it back", () => {

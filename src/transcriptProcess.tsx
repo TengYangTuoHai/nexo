@@ -23,7 +23,7 @@ import dshEditIcon from "../assets/icons/dsh-edit.svg";
 import dshSearchIcon from "../assets/icons/dsh-search.svg";
 import dshSparkleIcon from "../assets/icons/dsh-sparkle.svg";
 import dshThinkIcon from "../assets/icons/dsh-think.svg";
-import { busy, CONTENT_MAX_WIDTH, now, runningThoughtId, runStartedAt } from "./appModel";
+import { CONTENT_MAX_WIDTH, now, runningThoughtId, runStartedAt } from "./appModel";
 import { palette, withAlpha } from "./theme";
 import {
   firstLine,
@@ -143,33 +143,26 @@ function workingLabel(): string {
     : t("transcript.workingFor", { duration: formatWorkingDuration(now() - started) });
 }
 
-/** dsh's running status: one line after the transcript, with a divider only when
- * output precedes it. */
 export function WorkingRow() {
   return (
-    <If when={busy()}>
-      <View
-        style={{
-          ...processRowLayout,
-          borderBottomWidth: 1,
-          borderBottomColor: palette.border,
-          paddingTop: WORKING_PADDING_TOP,
-          paddingBottom: WORKING_PADDING_BOTTOM,
-        }}
-      >
-        <View
-          style={{
-            height: WORKING_LINE_HEIGHT,
-            flexDirection: "row",
-            alignItems: "baseline",
-            gap: 8,
-            overflow: "hidden",
-          }}
-        >
-          <LiveLabel label={workingLabel()} testId="working-row" />
-        </View>
+    <View style={{
+      ...processRowLayout,
+      borderBottomWidth: 1,
+      borderBottomColor: palette.border,
+      paddingTop: WORKING_PADDING_TOP,
+      paddingBottom: WORKING_PADDING_BOTTOM,
+      marginBottom: 8,
+    }}>
+      <View style={{
+        height: WORKING_LINE_HEIGHT,
+        flexDirection: "row",
+        alignItems: "baseline",
+        gap: 8,
+        overflow: "hidden",
+      }}>
+        <LiveLabel label={workingLabel()} testId="working-row" />
       </View>
-    </If>
+    </View>
   );
 }
 
@@ -596,7 +589,7 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
       testID={`turn-fold-${row().turnId}`}
       accessibilityLabel={title()}
       onPress={() => {
-        if (outcome() === undefined) toggleOpen(expandedTurnFolds, (ids) => expandedTurnFolds.set(ids), row().id);
+        if (row().collapsible) toggleOpen(expandedTurnFolds, (ids) => expandedTurnFolds.set(ids), row().id);
       }}
       onMouseEnter={() => hover.set(true)}
       onMouseLeave={() => {
@@ -611,7 +604,7 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
         borderBottomWidth: 0.5,
         borderBottomColor: palette.border,
         marginTop: TURN_FOLD_GAP,
-        cursor: outcome() === undefined ? "pointer" : "default",
+        cursor: row().collapsible ? "pointer" : "default",
       }}
     >
       <Text
@@ -652,7 +645,7 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
           {t("transcript.completedInSuffix")}
         </Text>
       )}</If>
-      <If when={outcome() === undefined}>
+      <If when={row().collapsible}>
         <Image
           src={dshChevronIcon}
           style={{

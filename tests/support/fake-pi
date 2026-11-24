@@ -22,6 +22,7 @@ model_id=fake-model
 model_name="Fake Model"
 level=low
 state_reads=0
+awaiting_steer=0
 
 answer() {
     # $1: the command, $2: extra fields of the answer object.
@@ -95,6 +96,10 @@ while IFS= read -r line; do
                     printf '{"type":"tool_execution_start","toolCallId":"call-1","toolName":"bash","args":{"command":"ls"}}\n'
                     printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"First, inspect the tree."},{"type":"text","text":"Checking the files."},{"type":"toolCall","id":"call-1","name":"bash","arguments":{"command":"ls"}}]}}\n'
                     printf '{"type":"tool_execution_end","toolCallId":"call-1","isError":false,"result":{"content":[{"type":"text","text":"AGENTS.md\\nsrc"}]}}\n'
+                    if [ "$message" = "interleave with steering" ]; then
+                        awaiting_steer=1
+                        continue
+                    fi
                     sleep 6
                     printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Files listed."}}\n'
                     printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Files "},{"type":"text","text":"listed."}],"usage":{"input":10,"output":20,"cacheRead":0,"cacheWrite":0,"totalTokens":30},"durationMs":6000}}\n'
@@ -123,6 +128,20 @@ while IFS= read -r line; do
             esac
             ;;
         steer)
+            if [ "$awaiting_steer" = 1 ]; then
+                awaiting_steer=0
+                answer steer ',"data":{"disposition":"queued"}'
+                printf '{"type":"queue_update","steering":["%s"],"followUp":[]}\n' "$message"
+                sleep 5
+                printf '{"type":"message_end","message":{"role":"user","content":"%s"}}\n' "$message"
+                printf '{"type":"queue_update","steering":[],"followUp":[]}\n'
+                printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Counting the entries."}}\n'
+                printf '{"type":"tool_execution_start","toolCallId":"count","toolName":"bash","args":{"command":"wc -l"}}\n'
+                printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Counting the entries."},{"type":"toolCall","id":"count","name":"bash","arguments":{"command":"wc -l"}}]}}\n'
+                printf '{"type":"tool_execution_end","toolCallId":"count","isError":false,"result":{"content":[{"type":"text","text":"2"}]}}\n'
+                printf '{"type":"agent_settled"}\n'
+                continue
+            fi
             printf '{"type":"message_end","message":{"role":"user","content":"%s"}}\n' "$message"
             answer steer ',"data":{"disposition":"queued"}'
             ;;

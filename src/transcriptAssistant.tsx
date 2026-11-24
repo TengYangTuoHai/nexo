@@ -7,7 +7,7 @@ import { CONTENT_MAX_WIDTH } from "./appModel";
 import { MarkdownBody } from "./markdownView";
 import { palette, withAlpha } from "./theme";
 import { formatMessageClock, LIVE_ROW_ID, tokenRateLabel } from "./timeline";
-import type { AssistantMessageRow } from "./timeline";
+import type { AssistantActionsRow, AssistantMessageRow } from "./timeline";
 import { CopyButton, TokenRate } from "./transcriptActions";
 import { hoveredRow } from "./transcriptState";
 
@@ -15,7 +15,6 @@ const ROW_GAP = 16;
 const ROW_GAP_NO_META = 8;
 const ROW_PADDING_X = 4;
 const ROW_PADDING_Y = 2;
-const META_MARGIN_TOP = 6;
 const ACTIONS_REVEAL_MS = 200;
 const STREAMING_TAIL_FADE_HEIGHT = 28;
 
@@ -55,7 +54,7 @@ export function AssistantTurn(props: { row: () => AssistantMessageRow }) {
         style={{
           width: "100%",
           maxWidth: CONTENT_MAX_WIDTH,
-          paddingBottom: row().showsMeta ? ROW_GAP : ROW_GAP_NO_META,
+          paddingBottom: ROW_GAP_NO_META,
         }}
       >
         <View style={{ paddingHorizontal: ROW_PADDING_X, paddingVertical: ROW_PADDING_Y }}>
@@ -78,51 +77,49 @@ export function AssistantTurn(props: { row: () => AssistantMessageRow }) {
               </If>
             </View>
           </If>
-          <If when={row().showsMeta}>
-            <AssistantMeta row={row} />
-          </If>
         </View>
       </View>
     </View>
   );
 }
 
-function AssistantMeta(props: { row: () => AssistantMessageRow }) {
-  const rate = () => tokenRateLabel(props.row().outputTokens, props.row().durationMs);
+export function AssistantActions(props: { row: () => AssistantActionsRow }) {
+  const row = props.row;
+  const rate = () => tokenRateLabel(row().outputTokens, row().durationMs);
   return (
     <View
-      style={{
+      style={{ width: "100%", alignItems: "center" }}
+      onMouseEnter={() => hoveredRow.set(row().replyId)}
+      onMouseLeave={() => {
+        if (hoveredRow() === row().replyId) hoveredRow.set(null);
+      }}
+    >
+      <View style={{
+        width: "100%",
+        maxWidth: CONTENT_MAX_WIDTH,
+        paddingHorizontal: ROW_PADDING_X,
+        paddingBottom: ROW_GAP,
         flexDirection: "row",
         alignItems: "center",
         gap: 8,
-        marginTop: META_MARGIN_TOP,
-        opacity: hoveredRow() === props.row().id ? 1 : 0,
+        opacity: row().alwaysVisible || hoveredRow() === row().replyId ? 1 : 0,
         transitionProperty: "opacity",
         transitionDuration: ACTIONS_REVEAL_MS,
-      }}
-    >
-      <CopyButton id={props.row().id} text={props.row().text} label={t("transcript.copyReply")} />
-      <If when={rate()}>{(label) => (
-        <TokenRate
-          id={props.row().id}
-          outputTokens={props.row().outputTokens}
-          durationMs={props.row().durationMs}
-          label={label()}
-        />
-      )}</If>
-      <If when={props.row().at}>{(at) => (
-        <Text
-          testID={`turn-time-${props.row().id}`}
-          tooltip={new Date(at()).toLocaleString()}
-          style={{
-            color: palette.mutedForeground,
-            fontSize: 12,
-            fontVariant: ["tabular-nums"],
-          }}
-        >
-          {formatMessageClock(at())}
-        </Text>
-      )}</If>
+      }}>
+        <CopyButton id={row().replyId} text={row().text} label={t("transcript.copyReply")} />
+        <If when={rate()}>{(label) => (
+          <TokenRate id={row().replyId} outputTokens={row().outputTokens} durationMs={row().durationMs} label={label()} />
+        )}</If>
+        <If when={row().at}>{(at) => (
+          <Text
+            testID={`turn-time-${row().replyId}`}
+            tooltip={new Date(at()).toLocaleString()}
+            style={{ color: palette.mutedForeground, fontSize: 12, fontVariant: ["tabular-nums"] }}
+          >
+            {formatMessageClock(at())}
+          </Text>
+        )}</If>
+      </View>
     </View>
   );
 }

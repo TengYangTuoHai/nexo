@@ -50,7 +50,16 @@ export type AssistantMessageRow = {
   live: boolean;
   streaming?: boolean;
   foldId?: string;
-  showsMeta: boolean;
+};
+
+export type AssistantActionsRow = {
+  kind: "assistantActions";
+  id: string;
+  replyId: string;
+  text: string;
+  at: number | null;
+  alwaysVisible: boolean;
+  foldId?: string;
   outputTokens?: number | null;
   durationMs?: number | null;
 };
@@ -161,11 +170,12 @@ export type TurnFoldRow = {
   id: string;
   turnId: string;
   durationMs: number | null;
+  collapsible: boolean;
   outcome?: "failed" | "stopped";
 };
 
 export type TranscriptMessageRow = UserMessageRow | AssistantMessageRow;
-export type TranscriptRow = TranscriptMessageRow | ProcessRow | TurnFoldRow;
+export type TranscriptRow = TranscriptMessageRow | AssistantActionsRow | ProcessRow | TurnFoldRow | { kind: "working"; id: string };
 
 export type LiveMessage = {
   id: string;
@@ -185,6 +195,7 @@ export type TranscriptRun = {
 
 type RunContext = {
   latestId: string | null;
+  inFlight: boolean;
   find: (id: string) => TranscriptRun | undefined;
 };
 
@@ -494,7 +505,7 @@ export function userMessageRows(
 
 /** The rows on screen: the thread's messages, the live reply, and the prompts
  * the host is holding. Thinking and tool calls join a step-process group, prose
- * stands outside it, and a closed turn's groups sit behind a fold row. */
+ * stands outside it, and a completed turn folds the work before its answer. */
 export function transcriptRows(
   messages: readonly ChatMessage[],
   live: LiveMessage | null,
@@ -513,11 +524,15 @@ export function transcriptRows(
   let turnStartedAt: number | null = null;
   let turnEndedAt: number | null = null;
   let turnRows: TranscriptRow[] = [];
-  let finalReply: string | null = null;
+  let closingActions: AssistantActionsRow | null = null;
+  let finalReplyId: string | null = null;
+  let interleavedInput = false;
   let turnHasLive = false;
   let hasSteered = false;
   const context = typeof runs === "boolean" ? null : runs;
   const pendingRunId = context?.latestId ?? null;
+  const inFlight = typeof runs === "boolean" ? runs : runs.inFlight;
+  const openingPrompt = localSubmission !== null && !isSteerIntent(localSubmission.intent);
 
   const stamp = (at: number | null) => {
     if (at === null) return;
@@ -557,49 +572,55 @@ export function transcriptRows(
 
   const closeTurn = (last = false) => {
     flushRun(false);
-    const first = turnRows[0];
     const outcome = turnRunId !== null ? context?.find(turnRunId)
-      : last && pendingRunId !== null && !(first?.kind === "user" && first.echo)
+      : last && pendingRunId !== null && !openingPrompt
         ? context?.find(pendingRunId) : undefined;
     const status = outcome?.status;
+    const current = last && !openingPrompt && (pendingRunId === null || turnRunId === null || turnRunId === pendingRunId);
     const open = status === "waiting" || status === "running" || status === "starting"
       || status === "preparing" || status === "queued"
-      || (status === undefined && (turnHasLive || (last && runs === true)));
+      || (status === undefined && (turnHasLive || (current && inFlight)));
     const failure = status === "failed" || (status === undefined && stopReason === "error");
     const stopped = status === "interrupted" || status === "cancelled" || status === "rolledBack"
       || (status === undefined && (stopReason === "aborted" || stopReason === "cancelled"));
     const terminal = open ? undefined : failure ? "failed" : stopped ? "stopped" : undefined;
     const foldId = `turn:${turnId}`;
-    const hasProcess = turnRows.some((row) => row.kind === "process");
+    const isProcessContent = (row: TranscriptRow): row is ProcessRow | AssistantMessageRow =>
+      row.kind === "process" || (row.kind === "assistant" && row.id !== finalReplyId);
+    const hasProcess = !open && turnRows.some(isProcessContent);
+    const collapsible = hasProcess && !interleavedInput && terminal === undefined;
+    const tail = turnRows.at(-1);
     let addedHeader = false;
     for (const row of turnRows) {
-      const final = row.kind === "assistant" && row.id === finalReply;
-      const process = row.kind === "process"
-        || (row.kind === "assistant" && !final && (turnRunId !== null || hasProcess));
-      const hidden = process && !open && terminal === undefined && !(row.kind === "process" && row.running);
-      if (!addedHeader && (hidden || (terminal !== undefined && row.kind !== "user"))) {
+      if (!addedHeader && !open && row.kind !== "user" && (hasProcess || terminal !== undefined)) {
         const started = outcome?.startedAtMs ?? turnStartedAt;
         const ended = outcome?.completedAtMs ?? turnEndedAt;
         rows.push({
           kind: "turnFold", id: foldId, turnId,
           durationMs: terminal === undefined && started !== null && ended !== null
             ? Math.max(1000, ended - started) : null,
-          outcome: terminal,
+          outcome: terminal, collapsible,
         });
         addedHeader = true;
       }
-      if (row.kind === "process") rows.push({ ...row, openTurn: open, ...(hidden ? { foldId } : {}) });
-      else if (row.kind === "assistant") rows.push({ ...row, showsMeta: final && !open, ...(hidden ? { foldId } : {}) });
-      else rows.push(row);
+      if (row.kind === "process") row.openTurn = open;
+      if (collapsible && isProcessContent(row)) row.foldId = foldId;
+      rows.push(row);
     }
     if (terminal !== undefined && !addedHeader && turnRows.length > 0) {
-      rows.push({ kind: "turnFold", id: foldId, turnId, durationMs: null, outcome: terminal });
+      rows.push({ kind: "turnFold", id: foldId, turnId, durationMs: null, outcome: terminal, collapsible: false });
+    }
+    if (!open && closingActions !== null) {
+      closingActions.alwaysVisible = current && tail?.id === closingActions.replyId;
+      if (collapsible && closingActions.replyId !== finalReplyId) closingActions.foldId = foldId;
+      rows.push(closingActions);
     }
     turnRows = [];
     stopReason = null;
-    finalReply = null;
+    closingActions = null;
+    finalReplyId = null;
+    interleavedInput = false;
     turnHasLive = false;
-    hasSteered = false;
     turnStartedAt = null;
     turnEndedAt = null;
   };
@@ -611,33 +632,36 @@ export function transcriptRows(
       turnId = id ?? rowId;
       turnRunId = id ?? null;
       runIndex = 0;
+      hasSteered = false;
     } else if (turnRunId === null && id) {
       turnRunId = id;
     }
   };
 
-  const pushUser = (row: Omit<UserMessageRow, "groupedWithPrevious" | "groupedWithNext" | "continuesSteer">,
-    runId: string | null | undefined) => {
+  const userRow = (row: Omit<UserMessageRow, "groupedWithPrevious" | "groupedWithNext" | "continuesSteer">): UserMessageRow => {
     const steered = isSteerIntent(row.intent);
-    enterRun(runId, row.id, !steered);
-    flushRun(false);
-    if (row.at !== null) {
-      turnStartedAt ??= row.at;
-      turnEndedAt = Math.max(turnEndedAt ?? row.at, row.at);
-    }
-    turnRows.push({
+    const continuesSteer = steered && hasSteered;
+    if (steered) hasSteered = true;
+    return {
       ...row,
       groupedWithPrevious: false,
       groupedWithNext: false,
-      continuesSteer: steered && hasSteered,
-    });
-    if (steered) hasSteered = true;
+      continuesSteer,
+    };
   };
 
   const pushMessage = (message: ChatMessage | LiveMessage, streaming = false) => {
     const stored = "role" in message ? message : null;
     if (stored?.role === "user") {
-      pushUser({
+      enterRun(message.runId, message.id, !isSteerIntent(stored.intent));
+      flushRun(false);
+      const previous = turnRows.at(-1);
+      if (previous !== undefined && previous.kind !== "user") interleavedInput = true;
+      if (stored.at !== null) {
+        turnStartedAt ??= stored.at;
+        turnEndedAt = Math.max(turnEndedAt ?? stored.at, stored.at);
+      }
+      turnRows.push(userRow({
         kind: "user",
         id: message.id,
         text: message.text,
@@ -646,10 +670,11 @@ export function transcriptRows(
         at: stored.at,
         attachments: stored.attachments,
         intent: stored.intent,
-      }, message.runId);
+      }));
       return;
     }
     enterRun(message.runId, message.id, false);
+    finalReplyId = null;
     turnHasLive ||= streaming;
     const runState = turnRunId === null ? undefined : context?.find(turnRunId)?.status;
     const writing = streaming && (runState === undefined || runState === "running");
@@ -662,7 +687,7 @@ export function transcriptRows(
     let lastTextIndex = -1;
     for (let index = parts.length - 1; index >= 0; index--) {
       const part = parts[index]!;
-      if (part.kind === "text" && part.text !== "") {
+      if (part.kind === "text" && part.text.trim() !== "") {
         lastTextIndex = index;
         break;
       }
@@ -673,13 +698,12 @@ export function transcriptRows(
         if (part.text.trim() === "") continue;
         stamp(at);
         run.push({ kind: "thought", id: `thought:${message.id}:${index}`, at, text: part.text });
-        if (message.parts !== undefined) finalReply = null;
         continue;
       }
       if (part.kind === "call") {
+        finalReplyId = null;
         stamp(part.call.at ?? at);
         run.push(callRow(part.call, at));
-        if (message.parts !== undefined) finalReply = null;
         continue;
       }
       if (part.text === "") continue;
@@ -689,7 +713,14 @@ export function transcriptRows(
         turnEndedAt = Math.max(turnEndedAt ?? at, at);
       }
       const id = textRowId(message.id, textIndex++);
-      finalReply = id;
+      if (index === lastTextIndex && !streaming) {
+        finalReplyId = id;
+        closingActions = {
+          kind: "assistantActions", id: `actions:${turnId}`, replyId: id, at,
+          text: part.text,
+          alwaysVisible: false, outputTokens: stored?.outputTokens, durationMs: stored?.durationMs,
+        };
+      }
       turnRows.push({
         kind: "assistant",
         id,
@@ -697,9 +728,6 @@ export function transcriptRows(
         at,
         live: writing && index === parts.length - 1,
         streaming: streaming && index === lastTextIndex,
-        showsMeta: false,
-        outputTokens: stored?.outputTokens ?? null,
-        durationMs: stored?.durationMs ?? null,
       });
     }
     if (streaming && parts.at(-1)?.kind !== "text") {
@@ -713,8 +741,12 @@ export function transcriptRows(
     if (index < messages.length) pushMessage(messages[index]!);
   }
 
+  closeTurn(true);
+  const working = { kind: "working" as const, id: "status:working" };
+  if (inFlight && !openingPrompt) rows.push(working);
+  if (pendingRunId !== null && turnRunId !== pendingRunId) hasSteered = false;
   for (const pending of pendingSteers) {
-    pushUser({
+    rows.push(userRow({
       kind: "user",
       id: `pending:${pending.id}`,
       text: pending.text,
@@ -723,10 +755,10 @@ export function transcriptRows(
       at: null,
       intent: "steer",
       pending: true,
-    }, pendingRunId);
+    }));
   }
   if (localSubmission !== null) {
-    pushUser({
+    rows.push(userRow({
       kind: "user",
       id: localSubmission.id,
       text: localSubmission.text,
@@ -736,9 +768,9 @@ export function transcriptRows(
       ...(localSubmission.intent === undefined ? {} : { intent: localSubmission.intent }),
       pending: true,
       echo: true,
-    }, localSubmission.runId);
+    }));
   }
-  closeTurn(true);
+  if (inFlight && openingPrompt) rows.push(working);
 
   return rows.map((row, index) => {
     if (row.kind !== "user") return row;
@@ -759,16 +791,14 @@ export function transcriptRows(
   });
 }
 
-/** A closed turn's groups sit behind its fold: they are in the list only while
- * the fold is open. The running turn's groups always show. */
+/** Expanding a turn restores its process rows and intermediate replies in order. */
 export function visibleTranscriptRows(
   rows: readonly TranscriptRow[],
   openedTurnFolds: readonly string[],
 ): TranscriptRow[] {
   const openTurns = new Set(openedTurnFolds);
   return rows.filter(
-    (row) => (row.kind !== "assistant" && row.kind !== "process")
-      || row.foldId === undefined || openTurns.has(row.foldId),
+    (row) => !("foldId" in row) || row.foldId === undefined || openTurns.has(row.foldId),
   );
 }
 
