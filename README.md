@@ -221,8 +221,10 @@ extracted app under Xvfb using isolated state. On Apple Silicon, start Colima wi
 `colima start --cpu 4 --memory 6 --disk 20 --vm-type vz --vz-rosetta` for the x86_64 build. Emulated builds can
 take considerably longer. Linux packages built by this container need glibc 2.39
 or newer, GTK 4.14 or newer, GStreamer and WebKitGTK 6 on the destination machine.
-Set `DOCKER_CONTEXT=colima` for these commands if Colima is not the active Docker
-context. A Linux machine
+If Colima is not the active Docker context, run
+`git config --local nexo.dockerContext colima` once in this checkout, using
+the name shown by `docker context ls`. An explicit `DOCKER_CONTEXT` or
+`DOCKER_HOST` takes precedence. A Linux machine
 with the same build dependencies can run `scripts/package-linux.sh` directly.
 
 Each build produces a complete application archive, a separate
@@ -238,15 +240,17 @@ For a desktop release, bump `version` and `build` in `nsh.json`. Bump the
 daemon version in `crates/nexo-daemon/Cargo.toml` when its code or dependencies
 change, and update `Cargo.lock`. A UI-only release can reuse the published daemon.
 Commit and push the exact sources, then run on a Mac with Python 3.11+, the
-two macOS Rust targets, Rosetta, GitHub Actions enabled, and `gh`
+two macOS Rust targets, Rosetta, a running local Docker engine that supports
+both Linux architectures (see the Colima setup above), and `gh`
 authenticated to this repository:
 
 ```sh
 make release SSH_TARGET=wsl
 ```
 
-The command builds and exercises macOS locally and dispatches the two Linux
-builds to native Ubuntu runners. It collects the results in `dist/releases/<commit>/`,
+The command builds and tests all four platforms on this Mac, one at a time.
+It packages both macOS architectures directly and builds both Linux packages
+from the release commit in local Ubuntu containers. It collects the results in `dist/releases/<commit>/`,
 checks the embedded app and running daemon versions, then uploads the four
 daemon archives and checksums to `daemon-v<daemon version>`. It downloads the
 draft assets and verifies them before publication. The SSH test uses an empty
@@ -1313,7 +1317,9 @@ process groups, and turn disclosures.
   lists render images first, then files.
 - Steers join their run in transcript order. Queued steers appear below the running
   status, and an admitted steer joins the transcript as a user message. Thinking and tools group
-  into process rows between prose blocks. The streaming caret and fade follow
+  across assistant steps into one collapsed group until a visible reply, a user
+  message, or the end of the turn. Expanding it shows the individual steps in
+  order. The streaming caret and fade follow
   the text currently being written. A finalized message keeps its row identity.
 - A completed turn shows its final reply and folds earlier assistant prose,
   thinking, and tool calls. Expanding restores their transcript order. The copy

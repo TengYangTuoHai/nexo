@@ -1,6 +1,5 @@
 """Build and publish the desktop app and its required SSH daemon from one commit."""
 import argparse
-import concurrent.futures
 import fcntl
 import hashlib
 import json
@@ -10,7 +9,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 import tomllib
 
 
@@ -46,54 +44,21 @@ def verified_pair(directory, name):
     return [archive, checksum]
 
 
-def build_macos(platform, directory):
+def build_platform(platform, directory, head):
     destination = directory / platform
-    _, arch = platform.split("-")
+    system, arch = platform.split("-")
     if not destination.exists():
         with tempfile.TemporaryDirectory(dir=directory, prefix=platform + ".") as scratch:
             artifacts = Path(scratch) / "out"
-            run("scripts/package-macos.sh", "--arch", arch, "-o", artifacts)
-            run(sys.executable, "scripts/test-release-macos.py", artifacts / archive_name(platform, False))
+            if system == "macos":
+                run("scripts/package-macos.sh", "--arch", arch, "-o", artifacts)
+                run(sys.executable, "scripts/test-release-macos.py", artifacts / archive_name(platform, False))
+            else:
+                run("scripts/package-linux-container.sh", arch, artifacts, head)
             for daemon in (True, False):
                 verified_pair(artifacts, archive_name(platform, daemon))
             artifacts.rename(destination)
     return [verified_pair(destination, archive_name(platform, daemon)) for daemon in (True, False)]
-
-
-def build_linux(head, directory):
-    workflow = "release-linux.yml"
-    query = ["gh", "run", "list", "-R", REPO, "--workflow", workflow, "--commit", head,
-             "--event", "workflow_dispatch", "--json", "databaseId,status,conclusion", "--limit", "1"]
-    jobs = json.loads(output(*query))
-    if not jobs or (jobs[0]["status"] == "completed" and jobs[0]["conclusion"] != "success"):
-        branch = output("git", "branch", "--show-current")
-        refs = output("git", "ls-remote", "origin", f"refs/heads/{branch}").split()
-        if not refs or refs[0] != head:
-            raise ValueError("Push this branch at the release commit before dispatching the build")
-        old_id = jobs[0]["databaseId"] if jobs else None
-        run("gh", "workflow", "run", workflow, "-R", REPO, "--ref", branch)
-        for _ in range(30):
-            jobs = json.loads(output(*query))
-            if jobs and jobs[0]["databaseId"] != old_id:
-                break
-            time.sleep(2)
-        else:
-            raise ValueError(f"GitHub did not report a Linux build for {head}")
-    job = str(jobs[0]["databaseId"])
-    if jobs[0]["conclusion"] != "success":
-        run("gh", "run", "watch", job, "-R", REPO, "--exit-status", "--interval", "15")
-    result = []
-    for platform in PLATFORMS[2:]:
-        destination = directory / platform
-        if not destination.exists():
-            with tempfile.TemporaryDirectory(dir=directory) as scratch:
-                artifacts = Path(scratch) / "out"
-                run("gh", "run", "download", job, "-R", REPO, "--name", platform, "--dir", artifacts)
-                for daemon in (True, False):
-                    verified_pair(artifacts, archive_name(platform, daemon))
-                artifacts.rename(destination)
-        result.append([verified_pair(destination, archive_name(platform, daemon)) for daemon in (True, False)])
-    return result
 
 
 def release_info(tag):
@@ -182,10 +147,7 @@ def main():
     directory.mkdir(parents=True, exist_ok=True)
     lock = (directory.parent / "release.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        linux = pool.submit(build_linux, head, directory)
-        built = [build_macos(platform, directory) for platform in PLATFORMS[:2]]
-        built.extend(linux.result())
+    built = [build_platform(platform, directory, head) for platform in PLATFORMS]
     if clean_head() != head:
         raise ValueError("Checkout changed during the build")
     daemon_assets = [path for pair, _ in built for path in pair]

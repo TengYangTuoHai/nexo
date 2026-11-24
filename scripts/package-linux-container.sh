@@ -6,10 +6,15 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 case "${1:-}" in
   arm64) platform=linux/arm64 ;;
   x86_64) platform=linux/amd64 ;;
-  *) echo "Usage: $0 arm64|x86_64 [output-directory]" >&2; exit 64 ;;
+  *) echo "Usage: $0 arm64|x86_64 [output-directory [source-commit]]" >&2; exit 64 ;;
 esac
 arch="$1"
 out="${2:-dist}"
+if [[ -z "${DOCKER_CONTEXT:-}" && -z "${DOCKER_HOST:-}" ]]; then
+  if docker_context="$(git config --get nexo.dockerContext)"; then
+    export DOCKER_CONTEXT="$docker_context"
+  fi
+fi
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 staging="$(mktemp -d "${TMPDIR:-/tmp}/nexo-linux-build.XXXXXX")"
@@ -20,10 +25,12 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir "$staging/source" "$staging/artifacts"
-# Include the current contents of tracked and non-ignored files, without build
-# caches or secrets excluded by .gitignore. The container gets a fixed snapshot.
-git ls-files -z --cached --others --exclude-standard | \
-  rsync -a --from0 --files-from=- ./ "$staging/source/"
+if [[ $# -ge 3 ]]; then
+  git archive "$3" | tar -x -C "$staging/source"
+else
+  git ls-files -z --cached --others --exclude-standard | \
+    rsync -a --from0 --files-from=- ./ "$staging/source/"
+fi
 docker build --platform "$platform" -t "nexo-linux-build:$arch" \
   -f "$staging/source/scripts/linux-build.Dockerfile" "$staging/source/scripts"
 container="$(docker create --platform "$platform" -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" "nexo-linux-build:$arch" \

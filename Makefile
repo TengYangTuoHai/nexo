@@ -7,7 +7,7 @@ help:
 	@printf 'make install         Package, then install for this machine (macOS: /Applications, Linux: ~/.local/opt/nexo)\n'
 	@printf 'make install-2060    Build and install on 2060, then install that release here\n'
 	@printf 'make verify-release  Exercise the release ZIP with isolated state and a fake Pi\n'
-	@printf 'make release SSH_TARGET=host  Publish all desktop packages and verify SSH on a Linux host\n'
+	@printf 'make release SSH_TARGET=host  Build all desktop packages locally, verify SSH and publish\n'
 
 test:
 	./scripts/test.sh
