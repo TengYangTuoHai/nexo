@@ -100,7 +100,26 @@ type Row = {
   usage: Usage | null;
   /** The background jobs the thread's agent still lists, newest first. */
   jobs: Job[];
+  /** Bumped whenever anything the transcript's row model can read changes:
+   * messages, runs, the shell. A cheap signal for the memo keyed on it, and
+   * it costs nothing to bump. */
+  viewVersion: number;
+  /** Bumped when a finished message changes — the live message grows for
+   * free, so it does not count. The cached messages view is keyed on it. */
+  messagesVersion: number;
+  /** One-slot caches of the stable views the transcript reads. A cache is
+   * used exactly while its key is unchanged; a different answer replaces it. */
+  messagesCache: { version: number; liveId: string | null; messages: ChatMessage[] } | null;
+  streamingCache: { live: Message | null; carried: ChatMessage | undefined; result: StreamingRow | null } | null;
+  shellCache: { shell: ThreadShell; dialog: Dialog | null | undefined; result: ThreadShell } | null;
+  queueCache: { queue: Queue; value: QueuedPrompt[] } | null;
 };
+
+/** An absent queue or an empty transcript is an empty answer, and the empty
+ * answer is one reference: a stale-free memo keyed on it must not miss per
+ * revision. */
+const NO_MESSAGES: ChatMessage[] = [];
+const NO_QUEUE: QueuedPrompt[] = [];
 
 const rows = new Map<string, Row>();
 const order: string[] = [];
@@ -178,8 +197,12 @@ function pendingFromDialog(dialog: Dialog | null | undefined): PendingRuntimeReq
  * has one source (the runtime row) rather than a copy that can outlive it. */
 function shellOf(row: Row): ThreadShell {
   const dialog = row.runtime?.dialog;
-  if (dialog === null || dialog === undefined) return row.shell;
-  return { ...row.shell, pendingRuntimeRequest: pendingFromDialog(dialog) };
+  const cache = row.shellCache;
+  if (cache !== null && cache.shell === row.shell && cache.dialog === dialog) return cache.result;
+  const result = dialog === null || dialog === undefined ? row.shell
+    : { ...row.shell, pendingRuntimeRequest: pendingFromDialog(dialog) };
+  row.shellCache = { shell: row.shell, dialog, result };
+  return result;
 }
 
 /** Bumped on every change so `computed` selectors re-run. The map itself is not a
@@ -494,6 +517,12 @@ function rowFor(threadId: string, environmentId: EnvironmentId = "local"): Row {
       queue: null,
       usage: null,
       jobs: [],
+      viewVersion: 0,
+      messagesVersion: 0,
+      messagesCache: null,
+      streamingCache: null,
+      shellCache: null,
+      queueCache: null,
     };
     rows.set(threadId, row);
     order.push(threadId);
@@ -556,6 +585,7 @@ function upsertMessage(row: Row, message: Message): void {
       ? flushWaitingCalls(row, message.id)
       : (row.messages[existing].calls ?? []).concat(flushWaitingCalls(row, message.id));
   const next = messageFromProtocol(message, carried);
+  const wasLive = row.streaming?.id === message.id;
   if (existing === -1) { row.messageIndex.set(message.id, row.messages.length); row.messages.push(next); }
   else row.messages[existing] = next;
   // The flag is the whole story: Pi's row is either still being written or it is
@@ -563,6 +593,8 @@ function upsertMessage(row: Row, message: Message): void {
   // stops being the live one without the client having to guess from a timestamp.
   if (message.streaming) row.streaming = message;
   else if (row.streaming?.id === message.id) row.streaming = null;
+  row.viewVersion += 1;
+  if (!wasLive) row.messagesVersion += 1;
 }
 
 function upsertCall(row: Row, call: Call): void {
@@ -579,6 +611,10 @@ function upsertCall(row: Row, call: Call): void {
       else message.parts = message.parts.map((part, partIndex) =>
         partIndex === position ? { kind: "call", call: rendered } : part);
     }
+    // The message mutates in place, so a cache holding a copy of it goes stale.
+    // The array itself is tied to the version and stays.
+    row.streamingCache = null;
+    row.viewVersion += 1;
     return;
   }
   row.waitingCalls.set(call.id, call);
@@ -587,11 +623,13 @@ function upsertCall(row: Row, call: Call): void {
 function rememberRun(row: Row, run: Run, seq: number): void {
   if (run.threadId !== row.shell.id || (row.runs.get(run.id)?.seq ?? -1) >= seq) return;
   row.runs.set(run.id, { run, seq });
+  row.viewVersion += 1;
 }
 
 function replaceShell(row: Row, shell: ProtocolThreadShell, scoped: boolean, seq = shell.throughSeq): void {
   row.shell = shellFromProtocol(shell, row.environmentId, scoped);
   if (row.snapshotSeq >= 0 && shell.run) rememberRun(row, shell.run, seq);
+  row.viewVersion += 1;
 }
 
 /** Replaces what the snapshot's scope answers, at the position the snapshot names.
@@ -653,6 +691,8 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
         versions.set(versionKey(id, `call:${call.id}`), call.throughSeq);
         upsertCall(row, call);
       }
+      row.viewVersion += 1;
+      row.messagesVersion += 1;
     }
     publishShellChange(environmentId, row);
     revision.set(revision() + 1);
@@ -722,6 +762,8 @@ export function applyTranscriptPage(page: TranscriptPage, cursor: string, genera
     const older = row.messages.filter(message => added.has(message.id));
     row.messages = older.concat(row.messages.filter(message => !added.has(message.id)));
     reindex(row);
+    row.viewVersion += 1;
+    row.messagesVersion += 1;
   }
   row.nextCursor = page.nextCursor;
   revision.set(revision() + 1);
@@ -771,6 +813,8 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
       for (const [id, call] of row.waitingCalls) {
         if (call.messageId === body.messageId) row.waitingCalls.delete(id);
       }
+      row.viewVersion += 1;
+      row.messagesVersion += 1;
       break;
     }
     case "runUpsert": {
@@ -883,6 +927,14 @@ export function projectedThreadIds(): string[] {
   return [...order];
 }
 
+/** The version the transcript's row model is built on: bumps on any change
+ * to the row's own content — messages, runs, the shell — cheap enough to key
+ * a memo on. */
+export function projectedViewVersion(id: string): number {
+  revision();
+  return rows.get(id)?.viewVersion ?? 0;
+}
+
 /** The background jobs one thread's agent still lists, newest first. */
 export function projectedJobs(id: string): Job[] {
   revision();
@@ -910,11 +962,15 @@ export function projectedShell(id: string): ThreadShell | null {
 export function projectedMessages(id: string): ChatMessage[] {
   revision();
   const row = rows.get(id);
-  if (row === undefined) return [];
-  const live = row.streaming?.id;
-  return live === undefined
+  if (row === undefined) return NO_MESSAGES;
+  const liveId = row.streaming?.id ?? null;
+  const cache = row.messagesCache;
+  if (cache !== null && cache.version === row.messagesVersion && cache.liveId === liveId) return cache.messages;
+  const messages = liveId === null
     ? [...row.messages]
-    : row.messages.filter((entry) => entry.id !== live);
+    : row.messages.filter((entry) => entry.id !== liveId);
+  row.messagesCache = { version: row.messagesVersion, liveId, messages };
+  return messages;
 }
 
 export function projectedHasMessage(threadId: string, messageId: string): boolean {
@@ -966,7 +1022,9 @@ export function projectedStreaming(id: string): StreamingRow | null {
   if (row === undefined || live === null || live === undefined) return null;
   const index = row.messageIndex.get(live.id);
   const carried = index === undefined ? undefined : row.messages[index];
-  return {
+  const cache = row.streamingCache;
+  if (cache !== null && cache.live === live && cache.carried === carried) return cache.result;
+  const result: StreamingRow = {
     id: live.id,
     runId: live.runId,
     index: index ?? row.messages.length,
@@ -976,6 +1034,8 @@ export function projectedStreaming(id: string): StreamingRow | null {
     thoughts: thoughtBlocks(live),
     calls: [...(carried?.calls ?? [])],
   };
+  row.streamingCache = { live, carried, result };
+  return result;
 }
 
 /** The setup card's view of a thread's worktree setup: the protocol row the
@@ -994,9 +1054,15 @@ export function projectedSetup(id: string): SetupSnapshot | null {
  * edit still goes by position, which is what `index` is for. */
 export function projectedQueue(id: string): QueuedPrompt[] {
   revision();
-  const queue = rows.get(id)?.queue;
-  if (queue === null || queue === undefined) return [];
-  return queueSnapshot(queue.steering, queue.followUp);
+  const row = rows.get(id);
+  if (row === undefined) return NO_QUEUE;
+  const queue = row.queue;
+  if (queue === null || queue === undefined) return NO_QUEUE;
+  const cache = row.queueCache;
+  if (cache !== null && cache.queue === queue) return cache.value;
+  const value = queueSnapshot(queue.steering, queue.followUp);
+  row.queueCache = { queue, value };
+  return value;
 }
 
 /** The queue's revision, the number a replacement has to match. A client that

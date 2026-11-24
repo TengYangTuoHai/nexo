@@ -17,10 +17,11 @@ import {
   pendingSteers,
   pendingSubmissionEcho,
   runInFlight,
-  transcript,
 } from "./appModel";
 import { activeThreadId } from "./threads";
-import { projectedRun } from "./daemonProjection";
+import type { ThreadShell } from "./threads";
+import { projectedMessages, projectedRun, projectedViewVersion } from "./daemonProjection";
+import type { StreamingRow } from "./daemonProjection";
 import { MarkdownBody, promptHasList, shouldCollapsePrompt } from "./markdownView";
 import { palette, withAlpha } from "./theme";
 import {
@@ -32,6 +33,7 @@ import {
 import type {
   AssistantActionsRow,
   AssistantMessageRow,
+  PendingSteer,
   ProcessRow,
   TranscriptRow,
   TurnFoldRow,
@@ -61,10 +63,48 @@ const ROW_GAP = 16;
 const ROW_JOINT_GAP = 4;
 const COLLAPSED_PROMPT_HEIGHT = 176;
 const FOLLOW_END_THRESHOLD = 120;
+/* Every event in the projection re-runs this computed — the projection is
+ * shared by every thread's sidebar row, not just the one on screen. Without
+ * the memo, an event that touched none of what the transcript reads (a job
+ * finishing, a usage tick) rebuilt the whole row model and handed the list a
+ * fresh array, which reconciled every cell before anything changed. Every
+ * input here is a stable reference — the projections cache their answers — so
+ * the key is cheap. */
+type RowsMemo = {
+  id: string;
+  version: number;
+  live: StreamingRow | null;
+  shell: ThreadShell | null;
+  pending: readonly PendingSteer[];
+  echo: ReturnType<typeof pendingSubmissionEcho>;
+  expanded: readonly string[];
+  inFlight: boolean;
+  rows: TranscriptRow[];
+};
+let lastRowsMemo: RowsMemo | null = null;
+
 const rows = computed(() => {
   const threadId = activeThreadId();
   const shell = currentShell();
+  const inFlight = runInFlight();
+  const pending = pendingSteers();
   const echo = pendingSubmissionEcho();
+  const expanded = expandedTurnFolds();
+  const live = threadId === null ? null : liveRow();
+  const version = threadId === null ? 0 : projectedViewVersion(threadId);
+  const messages = threadId === null ? [] : projectedMessages(threadId);
+  const last = lastRowsMemo;
+  if (last !== null
+    && last.id === (threadId ?? "draft")
+    && last.version === version
+    && last.live === live
+    && last.shell === shell
+    && last.pending === pending
+    && last.echo === echo
+    && last.expanded === expanded
+    && last.inFlight === inFlight) {
+    return last.rows;
+  }
   const local = echo === null ? null : {
     id: echo.id,
     text: echo.text,
@@ -73,20 +113,32 @@ const rows = computed(() => {
     at: echo.at,
     runId: echo.runId,
   };
-  return visibleTranscriptRows(
+  const built = visibleTranscriptRows(
     transcriptRows(
-      transcript(),
-      liveRow(),
+      messages,
+      live,
       {
         latestId: shell?.latestRunId ?? null,
-        inFlight: runInFlight(),
+        inFlight,
         find: (id) => threadId === null ? undefined : projectedRun(threadId, id),
       },
-      pendingSteers(),
+      pending,
       local,
     ),
-    expandedTurnFolds(),
+    expanded,
   );
+  lastRowsMemo = {
+    id: threadId ?? "draft",
+    version,
+    live,
+    shell,
+    pending,
+    echo,
+    expanded,
+    inFlight,
+    rows: built,
+  };
+  return built;
 });
 
 /*

@@ -503,6 +503,68 @@ export function userMessageRows(
     .filter((row): row is UserMessageRow => row.kind === "user");
 }
 
+/* The rows a stored message contributes, cached on the message object so an
+ * unchanged message rebuilds nothing. Replaying a leaf runs the same
+ * operations the loop would — stamps, run pushes, flush — per call, which is
+ * what keeps fold and turn structure live. Cached rows are never mutated;
+ * the fold layer builds fresh copies when it assigns a foldId. */
+type AssistantLeafItem = { row: ThoughtRow | CallRow; stampAt: number | null; resetsFinalReply: boolean };
+type AssistantLeaf = {
+  operations: Array<
+    { kind: "run"; items: AssistantLeafItem[] }
+    | { kind: "text"; row: AssistantMessageRow; actions: { text: string; outputTokens: number | null | undefined; durationMs: number | null | undefined } | null }
+  >;
+};
+const assistantLeafCache = new WeakMap<ChatMessage, { parts: readonly MessagePart[]; leaf: AssistantLeaf }>();
+const userLeafCache = new WeakMap<ChatMessage, { parts: readonly MessagePart[] | undefined; leaf: UserMessageRow }>();
+
+function assistantLeaf(stored: ChatMessage): AssistantLeaf {
+  const parts = orderedParts(stored);
+  const cached = assistantLeafCache.get(stored);
+  if (cached !== undefined && cached.parts === parts) return cached.leaf;
+  let lastTextIndex = -1;
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    const part = parts[index]!;
+    if (part.kind === "text" && part.text.trim() !== "") { lastTextIndex = index; break; }
+  }
+  const at = stored.at;
+  const operations: AssistantLeaf["operations"] = [];
+  let textIndex = 0;
+  for (const [index, part] of parts.entries()) {
+    if (part.kind === "thinking") {
+      if (part.text.trim() === "") continue;
+      pushLeafRun(operations, { row: { kind: "thought", id: `thought:${stored.id}:${index}`, at, text: part.text }, stampAt: at, resetsFinalReply: false });
+      continue;
+    }
+    if (part.kind === "call") {
+      pushLeafRun(operations, { row: callRow(part.call, at), stampAt: part.call.at ?? at, resetsFinalReply: true });
+      continue;
+    }
+    if (part.text.trim() === "") continue;
+    const id = textRowId(stored.id, textIndex++);
+    const isFinalText = index === lastTextIndex;
+    operations.push({
+      kind: "text",
+      row: { kind: "assistant", id, text: part.text, at, live: false },
+      actions: isFinalText
+        ? { text: part.text, outputTokens: stored.outputTokens, durationMs: stored.durationMs }
+        : null,
+    });
+  }
+  const leaf: AssistantLeaf = { operations };
+  assistantLeafCache.set(stored, { parts, leaf });
+  return leaf;
+}
+
+function pushLeafRun(operations: AssistantLeaf["operations"], item: AssistantLeafItem): void {
+  const last = operations[operations.length - 1];
+  if (last !== undefined && last.kind === "run") {
+    last.items.push(item);
+    return;
+  }
+  operations.push({ kind: "run", items: [item] });
+}
+
 /** The rows on screen: the thread's messages, the live reply, and the prompts
  * the host is holding. Thinking and tool calls join a step-process group, prose
  * stands outside it, and a completed turn folds the work before its answer. */
@@ -602,8 +664,19 @@ export function transcriptRows(
         });
         addedHeader = true;
       }
-      if (row.kind === "process") row.openTurn = open;
-      if (collapsible && isProcessContent(row)) row.foldId = foldId;
+      // Process rows are freshly built each call, so they are mutated in
+      // place. Cached leaf rows are never mutated — a foldId is assigned by
+      // copying, keeping the cache clean for the rest of the call.
+      if (row.kind === "process") {
+        row.openTurn = open;
+        if (collapsible && isProcessContent(row)) row.foldId = foldId;
+        rows.push(row);
+        continue;
+      }
+      if (collapsible && isProcessContent(row)) {
+        rows.push({ ...(row as ProcessRow | AssistantMessageRow), foldId });
+        continue;
+      }
       rows.push(row);
     }
     if (terminal !== undefined && !addedHeader && turnRows.length > 0) {
@@ -660,16 +733,25 @@ export function transcriptRows(
         turnStartedAt ??= stored.at;
         turnEndedAt = Math.max(turnEndedAt ?? stored.at, stored.at);
       }
-      turnRows.push(userRow({
-        kind: "user",
-        id: message.id,
-        text: message.text,
-        images: stored.images ?? [],
-        files: stored.files ?? [],
-        at: stored.at,
-        attachments: stored.attachments,
-        intent: stored.intent,
-      }));
+      const storedParts = orderedParts(stored);
+      const cached = userLeafCache.get(stored);
+      let leaf: UserMessageRow;
+      if (cached !== undefined && cached.parts === storedParts) {
+        leaf = cached.leaf;
+      } else {
+        leaf = userRow({
+          kind: "user",
+          id: stored.id,
+          text: stored.text,
+          images: stored.images ?? [],
+          files: stored.files ?? [],
+          at: stored.at,
+          attachments: stored.attachments,
+          intent: stored.intent,
+        });
+        userLeafCache.set(stored, { parts: storedParts, leaf });
+      }
+      turnRows.push(leaf);
       return;
     }
     enterRun(message.runId, message.id, false);
@@ -679,6 +761,37 @@ export function transcriptRows(
     const writing = streaming && (runState === undefined || runState === "running");
     const at = stored?.at ?? null;
     if (stored?.stopReason) stopReason = stored.stopReason;
+    const storedMessage = stored !== null && !streaming ? stored : null;
+    if (storedMessage !== null) {
+      const leaf = assistantLeaf(storedMessage);
+      for (const operation of leaf.operations) {
+        if (operation.kind === "run") {
+          for (const item of operation.items) {
+            stamp(item.stampAt);
+            if (item.resetsFinalReply) finalReplyId = null;
+            run.push(item.row);
+          }
+          continue;
+        }
+        flushRun(false);
+        if (at !== null) {
+          turnStartedAt ??= at;
+          turnEndedAt = Math.max(turnEndedAt ?? at, at);
+        }
+        turnRows.push(operation.row);
+        if (operation.actions !== null) {
+          finalReplyId = operation.row.id;
+          closingActions = {
+            kind: "assistantActions", id: `actions:${turnId}`, replyId: operation.row.id, at,
+            text: operation.actions.text,
+            alwaysVisible: false,
+            outputTokens: operation.actions.outputTokens,
+            durationMs: operation.actions.durationMs,
+          };
+        }
+      }
+      return;
+    }
     const parts = orderedParts(message);
     let lastTextIndex = -1;
     for (let index = parts.length - 1; index >= 0; index--) {

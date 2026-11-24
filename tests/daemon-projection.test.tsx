@@ -86,6 +86,33 @@ test("older pages cannot overwrite live rows, resurrect tombstones, or clear the
   expect(projectedMessages("t-1").map(row => row.text)).toEqual(["History"]);
 });
 
+test("the projections are stable references while the content is unchanged", () => {
+  clearProjection();
+  applySnapshot(threadSnapshot(threadRow({ throughSeq: 10 }), {
+    ...transcriptPage("t-1", [
+      messageRow({ id: "m-1", throughSeq: 10 }),
+      messageRow({ id: "m-2", streaming: true, content: "draft", throughSeq: 11 }),
+    ]), throughSeq: 11,
+  }, 10));
+  const messages = projectedMessages("t-1");
+  const live = projectedStreaming("t-1");
+  const shell = projectedShell("t-1");
+  const queue = projectedQueue("t-1");
+  expect(projectedMessages("t-1")).toBe(messages);
+  expect(projectedStreaming("t-1")).toBe(live);
+  expect(projectedShell("t-1")).toBe(shell);
+  expect(projectedQueue("t-1")).toBe(queue);
+
+  // A token in the live message: the finished view keeps its array, the live view is rebuilt.
+  applyEvent(event({ kind: "messageUpsert", message: messageRow({ id: "m-2", streaming: true, content: "draft token", throughSeq: 12 }) }, 12));
+  expect(projectedMessages("t-1")).toBe(messages);
+  expect(projectedStreaming("t-1")).not.toBe(live);
+
+  // A finished message arriving changes the finished view.
+  applyEvent(event({ kind: "messageUpsert", message: messageRow({ id: "m-1", content: "updated", throughSeq: 13 }) }, 13));
+  expect(projectedMessages("t-1")).not.toBe(messages);
+});
+
 test("the shell feed retains a finished run after a new run becomes current", () => {
   clearProjection();
   const first: Run = {
