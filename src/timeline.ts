@@ -542,18 +542,17 @@ export function transcriptRows(
     if (turnEndedAt === null || at > turnEndedAt) turnEndedAt = at;
   };
 
-  const flushRun = (running: boolean, openTurn = false) => {
+  const flushRun = (running: boolean) => {
     if (run.length === 0) return;
-    const active = running || run.some((item) => item.kind === "call" && item.running);
-    const live = active ? liveActivity(run) : null;
+    const live = running ? liveActivity(run) : null;
     turnRows.push({
       kind: "process",
       id: `process:${turnId}:${runIndex}`,
       turnId,
       at: runStartedAt,
       items: run,
-      running: active,
-      openTurn,
+      running,
+      openTurn: false,
       activity: live?.activity ?? "thinking",
       detail: live?.detail ?? "",
       counts: activityCounts(run),
@@ -571,7 +570,6 @@ export function transcriptRows(
   };
 
   const closeTurn = (last = false) => {
-    flushRun(false);
     const outcome = turnRunId !== null ? context?.find(turnRunId)
       : last && pendingRunId !== null && !openingPrompt
         ? context?.find(pendingRunId) : undefined;
@@ -580,6 +578,7 @@ export function transcriptRows(
     const open = status === "waiting" || status === "running" || status === "starting"
       || status === "preparing" || status === "queued"
       || (status === undefined && (turnHasLive || (current && inFlight)));
+    flushRun(open);
     const failure = status === "failed" || (status === undefined && stopReason === "error");
     const stopped = status === "interrupted" || status === "cancelled" || status === "rolledBack"
       || (status === undefined && (stopReason === "aborted" || stopReason === "cancelled"));
@@ -681,9 +680,6 @@ export function transcriptRows(
     const at = stored?.at ?? null;
     if (stored?.stopReason) stopReason = stored.stopReason;
     const parts = orderedParts(message);
-    if (parts.some((part) => part.kind === "thinking") && run.some((item) => item.kind === "thought")) {
-      flushRun(false);
-    }
     let lastTextIndex = -1;
     for (let index = parts.length - 1; index >= 0; index--) {
       const part = parts[index]!;
@@ -706,7 +702,7 @@ export function transcriptRows(
         run.push(callRow(part.call, at));
         continue;
       }
-      if (part.text === "") continue;
+      if (part.text.trim() === "") continue;
       flushRun(false);
       if (at !== null) {
         turnStartedAt ??= at;
@@ -729,9 +725,6 @@ export function transcriptRows(
         live: writing && index === parts.length - 1,
         streaming: streaming && index === lastTextIndex,
       });
-    }
-    if (streaming && parts.at(-1)?.kind !== "text") {
-      flushRun(writing);
     }
   };
 

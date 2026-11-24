@@ -87,6 +87,22 @@ while IFS= read -r line; do
             printf '{"type":"agent_start"}\n'
             printf '{"type":"message_end","message":{"role":"user","content":"%s"}}\n' "$message"
             case "$message" in
+                "inspect the workspace cache")
+                    for batch in 'pwd ls' 'df du' 'env' 'stat'; do
+                        blocks='{"type":"thinking","thinking":"Inspect the workspace cache."}'
+                        for name in $batch; do
+                            printf '{"type":"tool_execution_start","toolCallId":"%s","toolName":"bash","args":{"command":"%s"}}\n' "$name" "$name"
+                            blocks=$(printf '%s,{"type":"toolCall","id":"%s","name":"bash","arguments":{"command":"%s"}}' "$blocks" "$name" "$name")
+                        done
+                        printf '{"type":"message_end","message":{"role":"assistant","content":[%s]}}\n' "$blocks"
+                        for name in $batch; do
+                            printf '{"type":"tool_execution_end","toolCallId":"%s","isError":false,"result":{"content":[{"type":"text","text":"done"}]}}\n' "$name"
+                        done
+                    done
+                    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Use the workspace cache."},{"type":"text","text":"Using the workspace cache."}]}}\n'
+                    sleep 5
+                    printf '{"type":"agent_settled"}\n'
+                    ;;
                 *interleave*)
                     # One step settles with prose and a call, the turn stays open,
                     # then a second step writes the answer. This is the shape the

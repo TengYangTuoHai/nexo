@@ -85,6 +85,51 @@ test("completed prose and admitted steering follow the DSH transcript", async ()
   await app.waitFor(`id:thread-sidebar >> text:${prompt}`, { state: "gone" });
 }, 90_000);
 
+test("consecutive command steps share one collapsed group", async () => {
+  const app = await open("../App.tsx", {
+    platform: "macos", width: 1280, height: 900, network: "live", storage: { theme_appearance: "dark" },
+  });
+  await app.waitFor("id:composer-input");
+  await app.waitUntil(() => !app.texts().includes("Connecting to Nexo…"), { timeout: 30000 });
+  await openLocalDraft(app);
+  const prompt = "inspect the workspace cache";
+  const summary = "label:Ran 6 commands";
+  const answer = "text:Using the workspace cache.";
+  await app.type("id:composer-input", prompt);
+  await app.press("id:composer-send");
+  try {
+    await app.waitFor(answer, { timeout: 30000 });
+    expect(app.shows("id:working-row")).toBe(true);
+    expect(app.count(summary)).toBe(1);
+    expect(app.count("label:Think")).toBe(0);
+    expect(app.count("label:Bash")).toBe(0);
+    await app.screenshot("shots/command-group-running.png");
+    await app.waitFor("id:working-row", { state: "gone", timeout: 15000 });
+    expect(app.shows(summary)).toBe(false);
+    expect(app.shows(answer)).toBe(true);
+    await app.screenshot("shots/command-group-turn-folded.png");
+
+    await app.press("text:Completed in");
+    await app.waitFor(summary);
+    expect(app.count("label:Bash")).toBe(0);
+    await app.press(summary);
+    expect(app.count("label:Bash")).toBe(6);
+    expect(app.count("label:Think")).toBe(5);
+    await app.screenshot("shots/command-group-expanded.png");
+    await app.press(summary);
+    expect(app.count("label:Bash")).toBe(0);
+    expect(app.shows(answer)).toBe(true);
+  } finally {
+    const thread = `id:thread-sidebar >> text:${prompt}`;
+    await app.waitFor("id:working-row", { state: "gone", timeout: 15000 });
+    await app.waitFor(thread, { timeout: 15000 });
+    await app.rightClick(thread);
+    await app.chooseMenuItem("Delete");
+    await app.press("id:delete-thread-delete");
+    await app.waitFor(thread, { state: "gone" });
+  }
+}, 90_000);
+
 test("thinking and a tool call fold behind the completed turn", async () => {
   const app = await launch();
   await app.type("id:composer-input", "interleave this turn");
