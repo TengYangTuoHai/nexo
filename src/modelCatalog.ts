@@ -22,6 +22,11 @@ import { signal } from "nsh";
 import { favoriteKey, modelFavorites } from "./modelFavorites";
 import type { AgentKind } from "./protocol";
 
+/** What the picker's rail can name: an agent, or the rail that holds the starred
+ * models. A rail is a place to look, not a model source — the favorites rail is
+ * not an agent, so it never reaches the catalog reads. */
+export type RailKind = AgentKind | "favorites";
+
 /** One model of one agent's catalog. Pi's `get_available_models` reports a name
  * and a route; the harness's `session/modelCatalog` also names the efforts that
  * route declares, and the daemon passes them along as they are. */
@@ -213,13 +218,14 @@ export function clearThinkingLevels(): void {
   levels.set([]);
 }
 
-/** One entry of the picker's rail: an agent whose models the catalog holds.
+/** One entry of the picker's rail: an agent whose models the catalog holds, or
+ * the rail that holds the starred models.
  *
  * The rail groups by agent and stops there. A harness host names its own provider
  * groups — a dozen routes over two upstreams are still one agent's catalog — and a
  * provider is a row's own label, so a rail that split on it would draw the same
  * agent mark once per group. */
-export type CatalogSource = { agent: AgentKind };
+export type CatalogSource = { agent: RailKind };
 
 /** The agents the catalog holds models for, in the order its models first name
  * them: the picker's rail. */
@@ -254,7 +260,7 @@ export function filterModels(models: CatalogModel[], query: string): CatalogMode
 
 /** The rows a rail shows. Favorites lead on their own rail, keeping star order;
  * every other rail keeps the order its agent reported. */
-export function railModels(models: CatalogModel[], rail: string | null): CatalogModel[] {
+export function railModels(models: CatalogModel[], rail: RailKind | null): CatalogModel[] {
   if (rail !== "favorites") return models;
   const ranked = new Map(modelFavorites().map((model, index) => [favoriteKey(model), index]));
   return models

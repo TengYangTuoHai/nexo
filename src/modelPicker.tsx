@@ -48,6 +48,7 @@ import {
   thinkingLevelLabel,
   type CatalogModel,
   type CatalogSource,
+  type RailKind,
 } from "./modelCatalog";
 import { favoriteKey, isFavorite, toggleFavorite } from "./modelFavorites";
 import {
@@ -120,7 +121,7 @@ export function ModelEffort(props: { level: string | null; bright: boolean }) {
 const query = signal("");
 /** The rail in view: an agent's id, or the starred models' rail. Opening starts on
  * the thread's agent, or the agent a draft's first prompt would run. */
-const railFilter = signal<string | null>(null);
+const railFilter = signal<RailKind | null>(null);
 const highlighted = signal(0);
 
 /** The agent a new thread would run. Opening the picker marks this agent; a
@@ -286,7 +287,7 @@ export function ModelPicker(props: ModelPickerProps) {
         <View style={{ flexDirection: "row", alignItems: "stretch" }}>
           <Rail
             sources={() => [
-              { agent: "favorites" as AgentKind },
+              { agent: "favorites" },
               ...AGENT_CHOICES.map((choice) => ({ agent: choice.id })),
             ]}
             marked={() => railFilter() ?? scopeAgent()}
@@ -460,8 +461,8 @@ function PickerFooter(props: {
  * one agent however many provider groups it serves. */
 function Rail(props: {
   sources: () => CatalogSource[];
-  marked: () => string | null;
-  onPick: (entry: string) => void;
+  marked: () => RailKind | null;
+  onPick: (entry: RailKind) => void;
 }) {
   return (
     <View style={{ width: RAIL_WIDTH, backgroundColor: palette.muted, borderRightWidth: 1, borderRightColor: palette.border }}>
@@ -474,8 +475,8 @@ function Rail(props: {
           return (
             <View
               testID={`model-source-${key}`}
-              onPress={() => props.onPick(key)}
-              accessibilityLabel={key === "favorites" ? t("model.favorites") : agentName(source.agent)}
+              onPress={() => props.onPick(source.agent)}
+              accessibilityLabel={source.agent === "favorites" ? t("model.favorites") : agentName(source.agent)}
               hoverStyle={{ backgroundColor: palette.accent }}
               style={{
                 width: RAIL_ENTRY,
@@ -730,10 +731,14 @@ function isCurrent(model: CatalogModel, current: ThreadModel | CatalogModel | nu
   return !("agent" in current) || current.agent === model.agent;
 }
 
-/** What an empty list means. The agent that could not answer says why; otherwise
- * there is simply no row matching the search. */
+/** What an empty list means. An agent that could not answer says why; the
+ * favorites rail has no agent to ask, so it falls back to the plain empty
+ * reason; otherwise there is simply no row matching the search. */
 function emptyReason(): string {
-  const problem = catalogProblem(railFilter() ?? scopeAgent());
-  if (problem !== null) return problem;
+  const rail = railFilter() ?? scopeAgent();
+  if (rail !== "favorites") {
+    const problem = catalogProblem(rail);
+    if (problem !== null) return problem;
+  }
   return "No models found";
 }
