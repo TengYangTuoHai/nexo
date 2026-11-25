@@ -75,7 +75,7 @@ fn dsh_inherits_durable_submission_and_threadless_catalogs() {
 }
 
 #[test]
-fn codex_resumes_by_id_and_a_rejected_permission_change_preserves_the_store() {
+fn codex_resumes_by_id_and_a_mid_turn_permission_change_is_recorded() {
     isolated(AgentKind::Codex);
 }
 
@@ -280,7 +280,7 @@ fn chosen_route(catalog: &Value) -> (Model, String) {
     (model, effort)
 }
 
-fn reject_codex_permission_change(harness: &Harness, thread_id: &str) {
+fn record_codex_permission_change(harness: &Harness, thread_id: &str) {
     assert!(
         wait_until(
             || harness.shell(thread_id).run.as_ref().unwrap().status == RunStatus::Running,
@@ -296,11 +296,18 @@ fn reject_codex_permission_change(harness: &Harness, thread_id: &str) {
         Method::ThreadsSetWorkMode,
         json!({ "threadId": thread_id, "workMode": "danger-full-access" }),
     ));
+    /* Codex records a mid-turn change for its next turn rather than refusing it:
+     * the running turn keeps the pair it was started with, and the next
+     * `turn/start` carries the new mode. */
     assert!(
-        !response.ok,
-        "Codex accepted a permission change during its turn: {response:?}"
+        response.ok,
+        "Codex refused a permission change that is the next turn's: {response:?}"
     );
-    assert_eq!(harness.shell(thread_id).work_mode, before);
+    assert_eq!(
+        harness.shell(thread_id).work_mode,
+        "danger-full-access",
+        "the row should carry the mode the next turn will run with"
+    );
     assert_eq!(
         harness
             .store
@@ -308,7 +315,7 @@ fn reject_codex_permission_change(harness: &Harness, thread_id: &str) {
             .unwrap()
             .unwrap()
             .state,
-        ReceiptState::Failed,
+        ReceiptState::Completed,
     );
 }
 
@@ -375,7 +382,7 @@ fn agent_submission_fixture_child() {
     assert_eq!(data["messageId"], accepted.message_id);
     let mode_before = harness.shell(&accepted.thread_id).work_mode;
     if agent == AgentKind::Codex {
-        reject_codex_permission_change(&harness, &accepted.thread_id);
+        record_codex_permission_change(&harness, &accepted.thread_id);
     }
     assert!(
         wait_until(
@@ -396,7 +403,11 @@ fn agent_submission_fixture_child() {
     );
     let shell = harness.shell(&accepted.thread_id);
     assert_eq!(shell.run.as_ref().unwrap().id, accepted.run_id);
-    assert_eq!(shell.work_mode, mode_before);
+    if agent == AgentKind::Codex {
+        assert_eq!(shell.work_mode, "danger-full-access");
+    } else {
+        assert_eq!(shell.work_mode, mode_before);
+    }
     if let Some(resume) = &resume {
         // Both new fakes echo the identity actually used to start their runtime.
         assert_eq!(shell.session_id.as_deref(), Some(resume.as_str()));
