@@ -71,11 +71,16 @@ test("a pick in settings switches the window at once and is kept", async () => {
 
   await app.press("id:settings-language-zh");
   await app.wait(300);
+  /* The picked segment carries the card's background; the others are bare. */
+  expect(app.viewStyle("id:settings-language-zh")?.backgroundColor).toBeTruthy();
+  expect(app.viewStyle("id:settings-language-system")?.backgroundColor).toBeFalsy();
   expect(app.shows(`text:${WORDS.zh.general}`)).toBe(true);
   await app.screenshot("shots/i18n-4-settings-chinese.png");
 
   await app.press("id:settings-language-ja");
   await app.wait(300);
+  expect(app.viewStyle("id:settings-language-ja")?.backgroundColor).toBeTruthy();
+  expect(app.viewStyle("id:settings-language-zh")?.backgroundColor).toBeFalsy();
   expect(app.shows(`text:${WORDS.ja.general}`)).toBe(true);
   /* A language names itself in its own language, whichever the UI shows. */
   expect(app.shows("text:简体中文")).toBe(true);
@@ -88,6 +93,8 @@ test("a pick in settings switches the window at once and is kept", async () => {
    * language the app has no text for: English. */
   await app.press("id:settings-language-system");
   await app.wait(300);
+  expect(app.viewStyle("id:settings-language-system")?.backgroundColor).toBeTruthy();
+  expect(app.viewStyle("id:settings-language-ja")?.backgroundColor).toBeFalsy();
   expect(app.shows(`text:${WORDS.en.general}`)).toBe(true);
   expect(app.storage()["language"]).toBe("system");
   app.dispose();

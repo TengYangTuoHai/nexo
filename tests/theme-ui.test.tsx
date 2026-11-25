@@ -40,10 +40,16 @@ test("the appearance pick switches the window at once and is kept", async () => 
   await app.press("id:settings-nav-appearance");
   await app.wait(300);
   expect(app.shows("id:settings-appearance-system")).toBe(true);
+  /* The picked segment is the one lifted onto the card: its background is the
+   * card's, the others are transparent. */
+  expect(app.viewStyle("id:settings-appearance-system")?.backgroundColor).toBeTruthy();
+  expect(app.viewStyle("id:settings-appearance-light")?.backgroundColor).toBeFalsy();
   await app.screenshot("shots/theme-2-settings-light.png");
 
   await app.press("id:settings-appearance-dark");
   await app.wait(400);
+  expect(app.viewStyle("id:settings-appearance-dark")?.backgroundColor).toBeTruthy();
+  expect(app.viewStyle("id:settings-appearance-system")?.backgroundColor).toBeFalsy();
   /* The whole window follows the pick, not only the dialog: the line behind it is
    * drawn in the dark theme's muted colour now. */
   expect(app.spanStyle(MUTED_LINE).color).toBe(DARK_MUTED);
@@ -55,6 +61,8 @@ test("the appearance pick switches the window at once and is kept", async () => 
    * this run's system shows. */
   await app.press("id:settings-appearance-system");
   await app.wait(400);
+  expect(app.viewStyle("id:settings-appearance-system")?.backgroundColor).toBeTruthy();
+  expect(app.viewStyle("id:settings-appearance-dark")?.backgroundColor).toBeFalsy();
   expect(app.spanStyle(MUTED_LINE).color).toBe(LIGHT_MUTED);
   await app.screenshot("shots/theme-4-settings-system.png");
   await app.wait(200);

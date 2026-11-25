@@ -73,6 +73,7 @@ export async function restoreThemeAppearance(): Promise<void> {
  */
 export const palette = {
   get background() { return token("background"); },
+  get groupedSurface() { return token("grouped-surface"); },
   get foreground() { return token("foreground"); },
   get card() { return token("card"); },
   get popover() { return token("popover"); },

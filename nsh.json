@@ -28,6 +28,7 @@
       },
       "light": {
         "background": "oklch(99.2% 0 0)",
+        "grouped-surface": "oklch(97.2% 0.001 286.32)",
         "foreground": "oklch(21% 0.006 285.885)",
         "card": "#ffffff",
         "card-foreground": "oklch(21% 0.006 285.885)",
@@ -77,6 +78,7 @@
       },
       "dark": {
         "background": "#000000",
+        "grouped-surface": "oklch(13.5% 0.003 286.32)",
         "foreground": "oklch(97% 0 0)",
         "card": "color-mix(in srgb, oklch(14.5% 0 0) 97%, #ffffff)",
         "card-foreground": "oklch(97% 0 0)",
