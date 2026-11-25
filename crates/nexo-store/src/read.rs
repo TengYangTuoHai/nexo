@@ -168,6 +168,24 @@ pub fn all_threads(connection: &Connection) -> Result<Vec<ThreadShell>, StoreErr
     Ok(out)
 }
 
+/// Every live thread a project has, newest first. A deleted thread is not among
+/// them, and a project with none answers with an empty list.
+pub fn all_threads_in_project(
+    connection: &Connection,
+    project_id: &str,
+) -> Result<Vec<ThreadShell>, StoreError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {} FROM threads WHERE {THREADS_LIVE} AND project_id = ?1 ORDER BY {THREAD_ORDER}",
+        rows::THREAD_COLUMNS
+    ))?;
+    let mut rows = statement.query([project_id])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        out.push(rows::read_thread(row, connection)?);
+    }
+    Ok(out)
+}
+
 /* -------------------------------------------------------------- transcript ---- */
 
 pub fn transcript_page(

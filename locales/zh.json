@@ -452,7 +452,10 @@
     "channel": "渠道",
     "development": "开发版",
     "release": "正式版",
-    "applicationId": "应用 ID"
+    "applicationId": "应用 ID",
+    "projects": "项目",
+    "projectsDescription": "移除一个项目及其运行中的所有线程。检出目录和文件不会被删除。",
+    "projectsEmpty": "还没有项目。在侧边栏中添加一个。"
   },
   "dialogs": {
     "addProject": {
@@ -511,6 +514,10 @@
       "title": "删除「%{title}」？",
       "body": "这会结束该线程并清空整段对话，无法撤销。",
       "checkout": "它的检出会保留在磁盘上；不再需要时可在工作区中移除。"
+    },
+    "deleteProject": {
+      "title": "移除「%{title}」？",
+      "body": "这会删除项目及其运行中的所有线程。检出目录和文件不会被删除。此操作无法撤销。"
     },
     "rename": {
       "label": "线程标题"

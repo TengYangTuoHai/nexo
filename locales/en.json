@@ -452,7 +452,10 @@
     "channel": "Channel",
     "development": "Development",
     "release": "Release",
-    "applicationId": "Application ID"
+    "applicationId": "Application ID",
+    "projects": "Projects",
+    "projectsDescription": "Remove a project and every thread that runs in it. The checkout and any files are not touched.",
+    "projectsEmpty": "No projects yet. Add one from the sidebar."
   },
   "dialogs": {
     "addProject": {
@@ -511,6 +514,10 @@
       "title": "Delete \"%{title}\"?",
       "body": "This ends the thread and clears its whole conversation. There is no undo.",
       "checkout": "Its checkout stays on disk; remove it from the workspace when you want it gone."
+    },
+    "deleteProject": {
+      "title": "Remove \"%{title}\"?",
+      "body": "This deletes the project entry and every thread that runs in it. The checkout and any files are not touched. This action cannot be undone."
     },
     "rename": {
       "label": "Thread title"

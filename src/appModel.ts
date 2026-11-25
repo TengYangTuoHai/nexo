@@ -684,6 +684,17 @@ export const projectGroupLabels = computed(() => {
   for (const [id, group] of projectGroupByMember()) labels[id] = group.label;
   return labels;
 });
+/** The projects the settings page lists, in a stable order: environments in the
+ * session order, then by label within one. */
+export const settingsProjects = computed(() => {
+  const environmentOrder = new Map(environmentSessions().map((session, index) => [session.id, index]));
+  return Object.values(projects()).sort((a, b) => {
+    const left = environmentOrder.get(a.environmentId) ?? 0;
+    const right = environmentOrder.get(b.environmentId) ?? 0;
+    if (left !== right) return left - right;
+    return a.label.localeCompare(b.label);
+  });
+});
 export const selectedGroups = computed(() => selectedProjectGroups(projectGroups(), projectScope()));
 export const expandedProjectScope = computed(() => expandProjectScope(projectGroups(), projectScope()));
 export const projectName = (id: string) => projectGroupByMember().get(id)?.label ?? projects()[id]?.label ?? (id === projectId() ? draftProjectLabel() : id);
@@ -724,6 +735,15 @@ export const workspaceDirectory = () => currentShell()?.worktreePath ?? projectD
  * and two environments must not share the promise that registers them. */
 export const registrations = new Map<EnvironmentId, Promise<string>>();
 export const projectGenerations = new Map<EnvironmentId, number>();
+/** The projects the window registered itself — the local daemon's working
+ * directory — which is not a project the user chose: it is the window's own
+ * checkout, and removing it would make the window forget what it runs in. */
+const implicitProjectIds = new Set<string>();
+/** Whether the window registered this project itself rather than the user
+ * choosing it. */
+export function isImplicitProject(id: string): boolean {
+  return implicitProjectIds.has(id);
+}
 export async function currentProject(daemon: DaemonCommands, environmentId: EnvironmentId): Promise<string | null> {
   const selected = currentShell();
   if (selected !== null && selected.environmentId === environmentId) return projects()[selected.project]?.daemonId ?? null;
@@ -739,6 +759,7 @@ export async function currentProject(daemon: DaemonCommands, environmentId: Envi
   const pending = daemon.registerProject({ path: directory }).then(project => {
     if (registrations.get(environmentId) === pending) {
       const scoped = scopeProject(project, environmentId);
+      implicitProjectIds.add(scoped.id);
       if (composerView() === view) {
         projectId.set(scoped.id);
         projectLabel.set(project.label);
@@ -822,14 +843,9 @@ export function newThreadFromSidebar(useCurrent = false): void {
  * run — the project's environment and checkout — and the first prompt is what
  * creates the thread (`threads.submit`). The agent and model the last pick left are
  * shown by the composer, and the model picker changes them until then. */
-export function startNewThread(targetProjectId?: string): void {
-  if (projectActionBusy()) return;
-  const target = projects()[targetProjectId ?? currentShell()?.project ?? projectId() ?? ""];
-  if (!target) {
-    openSidebarPanel(Object.keys(projects()).length === 0 ? "add" : "new");
-    return;
-  }
-  if (commandsForEnvironment(target.environmentId) === null) return;
+/** The state a threadless draft starts from: the composer clears, the picker and
+ * the shelves close, and nothing reads a thread that is not on screen. */
+function resetDraft(): void {
   leaveSubmissionComposer();
   cancelTitleMenu();
   renaming.set(null);
@@ -843,9 +859,6 @@ export function startNewThread(targetProjectId?: string): void {
    * and a draft subscribes to nothing until its first prompt makes a thread. */
   threadSubscription.close();
   setActiveThread(null);
-  projectId.set(target.id);
-  projectLabel.set(target.label);
-  draftEnvironment.set(target.environmentId);
   draft.set("");
   dropDraftImages(draftImages());
   dropDraftFiles(draftFiles());
@@ -855,8 +868,32 @@ export function startNewThread(targetProjectId?: string): void {
   draftAgentPreset.set(null);
   clearAgentPresets();
   sessionPanel.set(false);
-  if (projectScope().length > 0 && !expandedProjectScope().includes(target.id)) projectScope.set([target.id]);
   search.set("");
+}
+
+/** Opens a draft that belongs to no project: the same reset as a new thread,
+ * with nothing set on it. */
+export function startDraftThread(): void {
+  if (projectActionBusy()) return;
+  resetDraft();
+  projectId.set(null);
+  projectLabel.set(null);
+  closeSidebarPanel();
+}
+
+export function startNewThread(targetProjectId?: string): void {
+  if (projectActionBusy()) return;
+  const target = projects()[targetProjectId ?? currentShell()?.project ?? projectId() ?? ""];
+  if (!target) {
+    openSidebarPanel(Object.keys(projects()).length === 0 ? "add" : "new");
+    return;
+  }
+  if (commandsForEnvironment(target.environmentId) === null) return;
+  resetDraft();
+  projectId.set(target.id);
+  projectLabel.set(target.label);
+  draftEnvironment.set(target.environmentId);
+  if (projectScope().length > 0 && !expandedProjectScope().includes(target.id)) projectScope.set([target.id]);
   closeSidebarPanel();
 }
 
@@ -1796,6 +1833,91 @@ export function confirmDeleteThread(id: string): void {
     if (next !== null) openThread(next);
     else startNewThread(project);
   });
+}
+
+/* ------------------------------------------------------- project deletion ---- */
+
+/** The project the window is asking about, by its scoped id. */
+export const deletingProject = signal<string | null>(null);
+/** The project whose deletion is in flight, like a thread's. */
+export const projectDeleting = signal<string | null>(null);
+/** The daemon's refusal for a project deletion, shown next to the row. */
+export const projectDeleteError = signal("");
+
+/** Asks before deleting. The row is read again when the answer comes, because a
+ * native menu can outlive the row it was opened on. */
+export function askDeleteProject(id: string): void {
+  if (projects()[id] === undefined) return;
+  if (commandsForProject(id) === null) return;
+  if (projectDeleting() !== null) return;
+  deletingProject.set(id);
+}
+
+/** The thread that should take the screen after the rows of one project go: the
+ * row after the active one, then the rest of the list, skipping the project. */
+function nextThreadOutsideProject(projectId: string): string | null {
+  const view = sidebarThreads(
+    allShells(),
+    projects(),
+    expandedProjectScope(),
+    search(),
+    now(),
+    sidebarEnvironmentLabels(),
+    projectGroupLabels(),
+  );
+  const ordered = [...view.pinned, ...view.active, ...view.working];
+  const index = ordered.findIndex((shell) => shell.id === activeThreadId());
+  if (index < 0) return null;
+  for (let offset = 1; offset <= ordered.length; offset++) {
+    const candidate = ordered[(index + offset) % ordered.length];
+    if (candidate && candidate.project !== projectId) return candidate.id;
+  }
+  return null;
+}
+
+/** Removes one project and every thread that runs in it.
+ *
+ * Deleting takes the project's rows out of every list the daemon answers, so a
+ * window left looking at one shows a conversation with nothing to send it to:
+ * the next row outside the project takes the screen, and an empty sidebar starts
+ * a projectless draft the way clearing the last thread does. */
+export function confirmDeleteProject(id: string): void {
+  deletingProject.set(null);
+  const project = projects()[id];
+  const daemon = project === undefined ? null : commandsForProject(id);
+  if (project === undefined || daemon === null || projectDeleting() !== null) return;
+  const environment = project.environmentId;
+  const activeId = activeThreadId();
+  const wasCurrent = activeId !== null && projectedShell(activeId)?.project === id;
+  const draftWasDeleted = projectId() === id;
+  const next = wasCurrent ? nextThreadOutsideProject(id) : null;
+  projectDeleting.set(id);
+  projectDeleteError.set("");
+  void (async () => {
+    try {
+      await daemon.deleteProject(project.daemonId);
+    } catch (error: unknown) {
+      if (commandsForEnvironment(environment) === daemon) {
+        projectDeleteError.set(error instanceof Error ? error.message : String(error));
+      }
+      projectDeleting.set(null);
+      return;
+    }
+    if (commandsForEnvironment(environment) === daemon) {
+      try { await refreshProjects(environment); } catch (error: unknown) { reportFailure("projects.list", error); }
+    }
+    implicitProjectIds.delete(id);
+    if (draftWasDeleted) {
+      projectId.set(null);
+      projectLabel.set(null);
+    }
+    if (projectScope().includes(id)) projectScope.set(projectScope().filter((key) => key !== id));
+    projectDeleting.set(null);
+    if (wasCurrent && activeThreadId() === activeId) {
+      if (next !== null) openThread(next);
+      else startDraftThread();
+    }
+  })();
 }
 
 /** The title being renamed, only while it is the header of the thread on screen. */

@@ -123,6 +123,7 @@ export const METHODS: readonly Method[] = [
   "projects.repository",
   "projects.scripts",
   "projects.saveScripts",
+  "projects.delete",
   "workspace.probe",
   "workspace.branches",
   "workspace.changes",

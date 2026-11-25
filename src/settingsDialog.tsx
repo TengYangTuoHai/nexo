@@ -41,6 +41,7 @@ import { THEME_APPEARANCES, setThemeAppearance, palette, themeAppearance, withAl
 import { t } from "nsh/i18n";
 import { Application } from "nsh/desktop";
 import { LANGUAGE_CHOICES, appLanguage, languageName, setAppLanguage } from "./i18n";
+import folderIcon from "../assets/icons/folder.svg";
 import infoIcon from "../assets/icons/info.svg";
 import lockIcon from "../assets/icons/lock.svg";
 import monitorIcon from "../assets/icons/monitor.svg";
@@ -50,6 +51,7 @@ import nexoIcon from "../assets/nexo-icon.png";
 import xIcon from "../assets/icons/x.svg";
 import type { PiProgram } from "./protocol";
 import type { StartupProblem } from "./startupProblem";
+import { projectMark } from "./projectIdentity";
 import {
   LOCAL_ENVIRONMENT,
   addEnvironment,
@@ -74,10 +76,11 @@ const NAV_WIDTH = 232;
 const DIALOG_RADIUS = 22;
 const HEADER_HEIGHT = 60;
 
-type SettingsSectionId = "general" | "harness" | "appearance" | "environments" | "about";
+type SettingsSectionId = "general" | "projects" | "harness" | "appearance" | "environments" | "about";
 
 const SECTIONS: ReadonlyArray<{ id: SettingsSectionId; icon: ImageAsset; hue: string }> = [
   { id: "general", icon: settingsIcon as ImageAsset, hue: "#8e8e93" },
+  { id: "projects", icon: folderIcon as ImageAsset, hue: "#0a84ff" },
   { id: "harness", icon: lockIcon as ImageAsset, hue: "#5e5ce6" },
   { id: "appearance", icon: monitorIcon as ImageAsset, hue: "#ff9f0a" },
   { id: "environments", icon: serverIcon as ImageAsset, hue: "#30d158" },
@@ -246,6 +249,16 @@ export type SettingsDialogProps = {
   onSave: () => void;
   onClear: () => void;
   onClose: () => void;
+  /** Every project the window knows, in the order the list draws it: local first,
+   * then the environments in their session order. */
+  projects: () => ReadonlyArray<{ id: string; daemonId: string; label: string; path: string; environmentId: EnvironmentId }>;
+  /** Whether the window registered this project itself, which is not a project
+   * the user chose: it is the window's own checkout, and nothing asks it to go. */
+  implicit: (id: string) => boolean;
+  /** One deletion in flight, by its scoped id. */
+  projectsBusy: () => string | null;
+  projectDeleteError: () => string;
+  onRemoveProject: (id: string) => void;
 };
 
 export function SettingsDialog(props: SettingsDialogProps) {
@@ -597,6 +610,17 @@ export function SettingsDialog(props: SettingsDialogProps) {
               </If>
             </If>
 
+            <If when={section() === "projects"}>
+              <ProjectsSection
+                testID="settings-projects"
+                rows={() => props.projects()}
+                implicit={props.implicit}
+                busy={() => props.projectsBusy()}
+                error={() => props.projectDeleteError()}
+                onRemove={(id) => props.onRemoveProject(id)}
+              />
+            </If>
+
             <If when={section() === "harness"}>
               <SettingsSection testID="settings-harness" title={t("settings.dsh.title")}>
                 <SettingsRow
@@ -902,4 +926,90 @@ function hostDetail(host: SshHost): string {
     return `${host.user === "" ? "" : `${host.user}@`}${host.hostname}`;
   }
   return host.aliases.length > 0 ? t("settings.env.also", { aliases: host.aliases.join(", ") }) : "";
+}
+// Projects section moved below.
+function ProjectsSection(props: {
+  testID: string;
+  rows: () => ReadonlyArray<{ id: string; daemonId: string; label: string; path: string; environmentId: EnvironmentId }>;
+  implicit: (id: string) => boolean;
+  busy: () => string | null;
+  error: () => string;
+  onRemove: (id: string) => void;
+}) {
+  const session = (id: EnvironmentId) => environmentSessions().find((entry) => entry.id === id) ?? null;
+  const label = (id: EnvironmentId) => (id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : (session(id)?.label ?? id));
+  return (
+    <SettingsSection testID={props.testID} title={t("settings.projects")}>
+      <Text style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17, paddingHorizontal: 16, paddingTop: 12 }}>
+        {t("settings.projectsDescription")}
+      </Text>
+      <If when={props.rows().length === 0}>
+        <Text style={{ color: palette.mutedForeground, fontSize: 13, paddingHorizontal: 16, paddingVertical: 16 }}>
+          {t("settings.projectsEmpty")}
+        </Text>
+      </If>
+      <Each of={props.rows()} key={(row) => row.id}>
+        {(item) => {
+          const row = item();
+          const mark = projectMark(row.label);
+          const remote = row.environmentId !== LOCAL_ENVIRONMENT;
+          const connected = session(row.environmentId)?.status === "live";
+          const implicit = props.implicit(row.id);
+          return (
+            <View
+              testID={`settings-project-row-${row.daemonId}`}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 12,
+                paddingHorizontal: 16,
+                paddingVertical: 12,
+                borderTopWidth: 1,
+                borderTopColor: palette.border,
+              }}
+            >
+              <View
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 7,
+                  backgroundColor: mark.tint,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+              >
+                <Text style={{ color: mark.color, fontSize: 11, fontWeight: "600" }}>{mark.monogram}</Text>
+              </View>
+              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                <Text style={{ color: palette.foreground, fontSize: 13, fontWeight: "500" }}>{row.label}</Text>
+                <Text tooltip={row.path} style={{ color: palette.mutedForeground, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>
+                  {row.path}
+                </Text>
+              </View>
+              <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                  <Image src={remote ? serverIcon : monitorIcon} style={{ width: 13, height: 13, tintColor: palette.mutedForeground }} />
+                  <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>{label(row.environmentId)}</Text>
+                </View>
+                <If when={!implicit}>
+                  <SettingsButton
+                    testID={`settings-remove-project-${row.daemonId}`}
+                    label={t("common.remove")}
+                    enabled={connected && props.busy() === null}
+                    onPress={() => props.onRemove(row.id)}
+                  />
+                </If>
+              </View>
+            </View>
+          );
+        }}
+      </Each>
+      <If when={props.error() !== ""}>
+        <Text testID="settings-project-error" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 17, paddingHorizontal: 16, paddingBottom: 12 }}>
+          {props.error()}
+        </Text>
+      </If>
+    </SettingsSection>
+  );
 }

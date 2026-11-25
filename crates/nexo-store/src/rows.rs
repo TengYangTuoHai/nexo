@@ -131,6 +131,21 @@ pub fn write_project(connection: &Connection, project: &Project) -> Result<(), S
     Ok(())
 }
 
+/// Deletes one project's row and the script setting that names it. The threads in
+/// it are not this function's to touch: they are retired through the event log,
+/// like any other thread delete, so the sidebar hears about them the same way.
+pub fn delete_project(connection: &Connection, project_id: &str) -> Result<(), StoreError> {
+    connection.execute(
+        "DELETE FROM projects WHERE id = ?1",
+        params![project_id],
+    )?;
+    connection.execute(
+        "DELETE FROM metadata WHERE key = ?1",
+        params![format!("project_scripts/{project_id}")],
+    )?;
+    Ok(())
+}
+
 pub fn read_project(row: &Row) -> Result<Project, StoreError> {
     let path: Option<String> = row.get(1)?;
     Ok(Project {

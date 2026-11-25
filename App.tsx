@@ -276,6 +276,13 @@ import {
   settledShelfOpen,
   archivedShelfOpen,
   deletingThread,
+  deletingProject,
+  projectDeleting,
+  projectDeleteError,
+  askDeleteProject,
+  confirmDeleteProject,
+  isImplicitProject,
+  settingsProjects,
   toggleSidebar,
   toggleDetails,
   projectId,
@@ -843,6 +850,11 @@ function DesktopShell() {
             savePiProgram();
           }}
           onClose={() => settingsOpen.set(false)}
+          projects={settingsProjects}
+          implicit={isImplicitProject}
+          projectsBusy={() => projectDeleting()}
+          projectDeleteError={() => projectDeleteError()}
+          onRemoveProject={askDeleteProject}
         />
       </If>
       <If when={modelMenuOpen()}>
@@ -872,6 +884,7 @@ function DesktopShell() {
         />
       </If>
       <DeleteThreadDialog />
+      <DeleteProjectDialog />
     </View>
   );
 }
@@ -1548,6 +1561,53 @@ function DeleteThreadDialog() {
             onPress={() => {
               const id = deletingThread();
               if (id !== null) confirmDeleteThread(id);
+            }}
+          />
+        </View>
+      </Dialog>
+    </If>
+  );
+}
+
+/** The project deletion's own ask, like the thread's: the daemon keeps the log
+ * that names the threads, and the files the project names are not its to touch,
+ * so the dialog says what goes (the project and its threads) and what does not.
+ * The row is read from the projection rather than remembered. */
+function DeleteProjectDialog() {
+  const project = () => {
+    const id = deletingProject();
+    return id === null ? null : (projects()[id] ?? null);
+  };
+  return (
+    <If when={project() !== null}>
+      <Dialog
+        testID="delete-project-dialog"
+        animation="none"
+        backdropTestID="delete-project-backdrop"
+        backdropStyle={{ backgroundColor: palette.scrim }}
+        onOpenChange={(event) => { if (!event.open) deletingProject.set(null); }}
+        style={{ position: "absolute", top: Math.max(80, windowSize().height * 0.22), alignSelf: "center", width: 430, maxWidth: "92%", borderRadius: 16, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.popover, padding: 18, gap: 9 }}
+      >
+        <Text testID="delete-project-title" style={{ color: palette.foreground, fontSize: 15, lineHeight: 21 }}>
+          {t("dialogs.deleteProject.title", { title: project()?.label ?? "" })}
+        </Text>
+        <Text testID="delete-project-detail" style={{ color: palette.mutedForeground, fontSize: 13, lineHeight: 19 }}>
+          {t("dialogs.deleteProject.body")}
+        </Text>
+        <Text testID="delete-project-path" style={{ color: palette.secondaryLabel, fontSize: 12, lineHeight: 18 }}>
+          {project()?.path ?? ""}
+        </Text>
+        <View class="flex-row items-center justify-end" style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6, paddingTop: 6 }}>
+          <DialogAction testID="delete-project-cancel" label={t("common.cancel")} disabled={() => false} onPress={() => deletingProject.set(null)} />
+          <DialogAction
+            testID="delete-project-delete"
+            label={t("common.remove")}
+            primary
+            destructive
+            disabled={() => false}
+            onPress={() => {
+              const id = deletingProject();
+              if (id !== null) confirmDeleteProject(id);
             }}
           />
         </View>

@@ -1615,6 +1615,7 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "projects.repository",
   "projects.scripts",
   "projects.saveScripts",
+  "projects.delete",
   "workspace.probe",
   "workspace.branches",
   "workspace.changes",

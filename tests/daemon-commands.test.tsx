@@ -104,6 +104,16 @@ test("repository identity reads the registered project's canonical key", async (
   expect((await failureOf(() => new DaemonCommands(invalid).projectRepository("p-1"))).code).toBe("BAD_ANSWER");
 });
 
+test("a project delete sends the project id and reads the answer back", async () => {
+  const transport = new FakeTransport();
+  transport.replies({ projectId: "p-1" });
+  expect(await new DaemonCommands(transport).deleteProject("p-1")).toEqual({ projectId: "p-1" });
+  expect(transport.only().payload).toEqual({ projectId: "p-1" });
+  const invalid = new FakeTransport();
+  invalid.replies({});
+  expect((await failureOf(() => new DaemonCommands(invalid).deleteProject("p-1"))).code).toBe("BAD_ANSWER");
+});
+
 test("workspace changes use the daemon's thread id and read one selected patch", async () => {
   const summary = new FakeTransport();
   const file = { path: "src/a.ts", kind: "unstaged", added: 3, removed: 1 } as const;

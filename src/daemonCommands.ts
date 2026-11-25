@@ -261,6 +261,8 @@ export type PiDataAnswer = { threadId: string; data: JsonValue | null };
 export type CatalogAnswer = { data: JsonValue | null };
 export type BranchesAnswer = { branches: string[] };
 export type ProjectsAnswer = { projects: Project[] };
+/** What a project delete answered: the project the daemon removed. */
+export type ProjectDeleteAnswer = { projectId: string };
 
 /** The repository the daemon sees for one directory. Its shape is the workspace
  * service's, not the wire's — `workspace.probe` answers with whatever git said —
@@ -628,6 +630,12 @@ export class DaemonCommands {
 
   listProjects(): Promise<ProjectsAnswer> {
     return this.call("projects.list", {}, readProjects);
+  }
+
+  /** Deletes one project and every thread that runs in it. The checkout is not
+   * touched: the daemon never removes files. */
+  deleteProject(projectId: string): Promise<ProjectDeleteAnswer> {
+    return this.call("projects.delete", { projectId }, readProjectDelete);
   }
 
   /** A repository key derived by the project's own daemon, or null for a local folder. */
@@ -1244,6 +1252,11 @@ function readProjectScripts(value: unknown): ProjectScripts {
       return { name: text(script, "name"), command: text(script, "command") };
     }),
   };
+}
+
+function readProjectDelete(value: unknown): ProjectDeleteAnswer {
+  const answer = object(value, "a project delete answer");
+  return { projectId: text(answer, "projectId") };
 }
 
 function readProjects(value: unknown): ProjectsAnswer {
