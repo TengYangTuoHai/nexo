@@ -318,6 +318,7 @@ impl Service {
             Method::WorkspaceCommit | Method::WorkspacePush => self.deliver_workspace(request),
             Method::ProjectsRegister => self.projects_register(request),
             Method::ProjectsSaveScripts => self.save_project_scripts(request),
+            Method::ProjectsDelete => self.projects_delete(request),
             Method::EnvironmentSetPiProgram => self.environment_set_pi_program(request),
             Method::SubscribeShell | Method::SubscribeThread | Method::SubscribeCancel => {
                 Err(ServiceError::Unsupported(
@@ -1097,27 +1098,62 @@ impl Service {
     /// same question.
     fn threads_delete(&self, request: &Request) -> Result<Value, ServiceError> {
         let thread_id = thread_of(&request.payload)?;
+        self.retire_thread(&thread_id, Some(&request.command_id))?;
+        Ok(json!({ "threadId": thread_id }))
+    }
+
+    /// Retire one thread for good, in the order `threads.delete` lives by: the row
+    /// is retired first, so a failure leaves a thread that still works, and the
+    /// process is retired after, a failure of which costs a child the daemon
+    /// stops on its way out rather than a thread the user has lost.
+    ///
+    /// The checkout is left alone: another thread may be working in it, and
+    /// deleting a directory is a separate decision with its own rules.
+    fn retire_thread(&self, thread_id: &str, command_id: Option<&str>) -> Result<(), ServiceError> {
         let at_ms = self.now();
         self.mutate(
-            &thread_id,
+            thread_id,
             at_ms,
-            Some(&request.command_id),
+            command_id,
             None,
             |projector| {
                 if projector
-                    .thread(&thread_id)
+                    .thread(thread_id)
                     .is_none_or(|state| state.shell.is_deleted())
                 {
                     return Err(ServiceError::NotFound(format!("no thread {thread_id}")));
                 }
-                Ok(projector.remove(&thread_id, at_ms))
+                Ok(projector.remove(thread_id, at_ms))
             },
         )?;
-        self.close_runtime(&thread_id);
+        self.close_runtime(thread_id);
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        self.close_thread_terminals(&thread_id);
-        self.remove_thread_attachments(&thread_id);
-        Ok(json!({ "threadId": thread_id }))
+        self.close_thread_terminals(thread_id);
+        self.remove_thread_attachments(thread_id);
+        Ok(())
+    }
+
+    /// Deletes a project and every thread that runs in it.
+    ///
+    /// Threads go first, durably, so a cascade that fails partway leaves a
+    /// project whose threads still exist — a retry re-reads the same list and
+    /// finishes what was left. The checkout is never touched: the row the
+    /// project names is the user's, and removing files is not this command's
+    /// decision.
+    fn projects_delete(&self, request: &Request) -> Result<Value, ServiceError> {
+        let project_id = str_field(&request.payload, "projectId")?;
+        if self.store.project(&project_id)?.is_none() {
+            return Err(ServiceError::NotFound(format!(
+                "project {project_id} was not found"
+            )));
+        }
+        let threads = self.store.threads_in_project(&project_id)?;
+        for thread in &threads {
+            let command_id = format!("{}:delete-thread:{}", request.command_id, thread.id);
+            self.retire_thread(&thread.id, Some(&command_id))?;
+        }
+        self.store.delete_project(&project_id)?;
+        Ok(json!({ "projectId": project_id }))
     }
 
     fn workspace_create_worktree(&self, request: &Request) -> Result<Value, ServiceError> {

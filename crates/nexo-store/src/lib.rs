@@ -328,6 +328,23 @@ impl Store {
             .call(move |conn| read::read_project(conn, &project_id))
     }
 
+    /// The live threads a project has, newest first. A deleted thread is not
+    /// among them and is not retired again.
+    pub fn threads_in_project(&self, project_id: &str) -> Result<Vec<ThreadShell>, StoreError> {
+        let project_id = project_id.to_owned();
+        self.worker
+            .call(move |conn| read::all_threads_in_project(conn, &project_id))
+    }
+
+    /// Deletes one project's row and the script setting that names it. The
+    /// threads it had are the caller's to retire: they go through the event log
+    /// like any other thread delete.
+    pub fn delete_project(&self, project_id: &str) -> Result<(), StoreError> {
+        let project_id = project_id.to_owned();
+        self.worker
+            .call(move |conn| rows::delete_project(conn, &project_id))
+    }
+
     pub fn project_scripts(&self, project_id: &str) -> Result<nexo_proto::project_scripts::ProjectScripts, StoreError> {
         let key = format!("project_scripts/{project_id}");
         self.worker.call(move |conn| read::project_scripts(conn, &key))

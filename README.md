@@ -334,6 +334,14 @@ environment id for every later command and subscription. The daemon keeps one
 stable `environmentId` across restarts, so the identity survives an endpoint
 change; the window tags the rows it receives with the connection they arrived on.
 
+**Settings → Projects** lists every project the window knows — the local one and
+each environment's — with the device each belongs to. Removing one asks first and
+deletes the project entry and every thread that runs in it; the checkout and any
+files on disk are not touched, and the window's own checkout is not removable. The
+removal is one command per environment, `projects.delete`, which retires the
+project's threads through the same event log thread deletion uses, so the sidebar
+and the threads page hear about the cascade the same way.
+
 Every connection compares the daemon the machine answers with the release this app
 bundles. A machine whose daemon is older — or that has none — is brought to that
 release: the native connection manager detects the remote OS and CPU, then streams

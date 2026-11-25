@@ -2876,6 +2876,96 @@ fn same_named_folders_have_distinct_projects_and_symlinks_keep_identity() {
 }
 
 #[test]
+fn a_project_delete_takes_the_threads_that_run_in_it_with_it() {
+    // The checkout is the user's, not the daemon's: deleting a project must not
+    // touch it. Threads in another project are none of this command's business.
+    let harness = Harness::new("project-delete");
+    let workspace = harness.workspace.canonicalize().unwrap();
+    let registered = harness.request(
+        "cmd-register",
+        Method::ProjectsRegister,
+        json!({ "path": workspace, "projectId": "nexo", "label": "nexo-nsh" }),
+    );
+    assert!(registered.ok, "{registered:?}");
+    // Another project, whose thread the delete of `nexo` must not touch.
+    let other = harness.workspace.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let registered_other = harness.request(
+        "cmd-register-other",
+        Method::ProjectsRegister,
+        json!({ "path": other, "projectId": "other" }),
+    );
+    assert!(registered_other.ok, "{registered_other:?}");
+
+    let create = |command_id, project_id: &str| {
+        let response = harness.request(
+            command_id,
+            Method::ThreadsCreate,
+            json!({ "title": command_id, "projectId": project_id }),
+        );
+        assert!(response.ok, "{response:?}");
+        response.data.unwrap()["threadId"].clone()
+    };
+    let inside = create("cmd-inside", "nexo");
+    let outside = create("cmd-outside", "other");
+
+    let saved = harness.request(
+        "cmd-save-scripts",
+        Method::ProjectsSaveScripts,
+        json!({
+            "threadId": inside,
+            "config": {
+                "revision": 0,
+                "scripts": [{ "name": "test", "command": "cargo test" }],
+                "setup": null
+            }
+        }),
+    );
+    assert!(saved.ok, "{saved:?}");
+
+    let answer = harness.request(
+        "cmd-delete",
+        Method::ProjectsDelete,
+        json!({ "projectId": "nexo" }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let data = answer.data.as_ref().expect("data");
+    assert_eq!(data["projectId"], json!("nexo"));
+
+    // The project is gone from the list, the thread that ran in it is gone with
+    // it, and the one that did not is untouched.
+    let listed = harness.request("cmd-list", Method::ProjectsList, json!({}));
+    let projects = listed.data.as_ref().expect("data")["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0]["id"], json!("other"));
+    assert!(harness.store.project("nexo").unwrap().is_none());
+    assert!(harness.store.thread(inside.as_str().unwrap()).unwrap().is_none());
+    assert!(harness.store.thread(outside.as_str().unwrap()).unwrap().is_some());
+
+    // The scripts a project kept belong to it; they do not outlive it.
+    let scripts = harness.store.project_scripts("nexo").unwrap();
+    assert!(scripts.scripts.is_empty());
+
+    // The checkout itself is the user's and is not this command's to touch.
+    assert!(workspace.is_dir());
+
+    // Deleting a project the daemon never had says so, and a deleted project
+    // does not answer a second delete with a success.
+    let missing = harness.request(
+        "cmd-delete-missing",
+        Method::ProjectsDelete,
+        json!({ "projectId": "never-existed" }),
+    );
+    assert!(!missing.ok);
+    let again = harness.request(
+        "cmd-delete-again",
+        Method::ProjectsDelete,
+        json!({ "projectId": "nexo" }),
+    );
+    assert!(!again.ok);
+}
+
+#[test]
 fn a_gui_created_thread_restores_its_workspace_after_runtime_retirement() {
     let mut harness = Harness::new("gui-runtime-reopen");
     let id = harness.open_thread("Restore me");

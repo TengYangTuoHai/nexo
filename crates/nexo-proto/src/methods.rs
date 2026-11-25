@@ -112,6 +112,10 @@ pub enum Method {
     ProjectsRepository,
     ProjectsScripts,
     ProjectsSaveScripts,
+    /// Deletes one project and every thread that runs in it. The checkout on disk
+    /// is the user's, not the daemon's: nothing in this method or its cascade
+    /// touches it.
+    ProjectsDelete,
     WorkspaceProbe,
     WorkspaceBranches,
     WorkspaceChanges,
@@ -149,7 +153,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 74] = [
+pub const METHODS: [Method; 75] = [
     Method::CommandsGet,
     Method::ThreadsSubmit,
     Method::PiSend,
@@ -199,6 +203,7 @@ pub const METHODS: [Method; 74] = [
     Method::ProjectsRepository,
     Method::ProjectsScripts,
     Method::ProjectsSaveScripts,
+    Method::ProjectsDelete,
     Method::WorkspaceProbe,
     Method::WorkspaceBranches,
     Method::WorkspaceChanges,
@@ -279,6 +284,7 @@ impl Method {
             Method::ProjectsRepository => "projects.repository",
             Method::ProjectsScripts => "projects.scripts",
             Method::ProjectsSaveScripts => "projects.saveScripts",
+            Method::ProjectsDelete => "projects.delete",
             Method::WorkspaceProbe => "workspace.probe",
             Method::WorkspaceBranches => "workspace.branches",
             Method::WorkspaceChanges => "workspace.changes",
