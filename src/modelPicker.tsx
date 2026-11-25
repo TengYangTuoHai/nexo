@@ -65,6 +65,7 @@ import chevronDownIcon from "../assets/icons/chevron-down.svg";
 import piMark from "../assets/pi-mark.svg";
 import searchIcon from "../assets/icons/search.svg";
 import starIcon from "../assets/icons/star.svg";
+import starFilledIcon from "../assets/icons/star-filled.svg";
 
 /** T3 Code's `w-[min(560px,…)]` popover: a 44pt rail, a 324pt list, a 192pt
  * thinking column. */
@@ -597,7 +598,7 @@ function ModelRow(props: {
           style={{ width: 14, height: 14, tintColor: palette.foreground, flexShrink: 0 }}
         />
       </If>
-      <Text
+      <View
         testID={`model-favorite-${props.model.agent}-${props.model.provider}-${props.model.id}`}
         onPress={props.onToggleFavorite}
         focusable={true}
@@ -606,7 +607,7 @@ function ModelRow(props: {
         style={{ width: 18, height: 24, alignItems: "center", justifyContent: "center", borderRadius: 4 }}
       >
         <Image
-          src={starIcon}
+          src={props.favorite ? starFilledIcon : starIcon}
           style={{
             width: 14,
             height: 14,
@@ -614,7 +615,7 @@ function ModelRow(props: {
             opacity: props.favorite ? 1 : 0.55,
           }}
         />
-      </Text>
+      </View>
       <Text
         style={{
           color: palette.mutedForeground,

@@ -1192,6 +1192,7 @@ function loadCatalogAgent(
     .then((answer) => {
       if (!catalogScopeIsCurrent(scope, generation)) return false;
       noteAvailableModels(agent, answer.data);
+      syncRememberedModel(agent);
       if (agent === "dsh") {
         if (scope.threadId === null) noteDraftCompositions(answer.data);
       }
@@ -1217,6 +1218,19 @@ function loadCatalogAgent(
     });
   catalogInFlight.set(agent, loading);
   return loading;
+}
+
+/** The remembered copy stays in step with the catalog's row: the closed
+ * trigger shows the row by then, and a remembered copy that still carried an
+ * older name would flip for a frame on the catalog's way. */
+function syncRememberedModel(agent: AgentKind): void {
+  const stored = preferredModel();
+  if (stored === null || stored.agent !== agent) return;
+  const row = catalogModels(agent).find(
+    (entry) => entry.provider === stored.provider && entry.id === stored.id,
+  );
+  if (row === undefined || row.name === stored.name) return;
+  rememberModel({ ...stored, name: row.name, levels: row.levels });
 }
 
 function loadThreadThinkingLevels(
@@ -1260,6 +1274,7 @@ function readDraftCatalogCaches(scope: ModelCatalogScope, generation: number): v
       .then((answer) => {
         if (!catalogScopeIsCurrent(scope, generation) || catalogLoaded.has(choice.id)) return;
         noteCachedModels(choice.id, answer.data);
+        syncRememberedModel(choice.id);
         if (choice.id === "dsh") noteCachedCompositions(answer.data);
         focusModel(preferredModel());
       })
@@ -1565,7 +1580,7 @@ function dropLevelThisRouteLacks(model: CatalogModel): void {
 /** Friendly metadata enriches the route's label without mutating the live session. */
 export function composerModelName(): string {
   const shell = currentShell();
-  const model = shell?.model ?? (activeThreadId() === null ? preferredModel() : null);
+  const model = shell?.model ?? preferredModel();
   if (model === null) return t("model.choose");
   const agent = shell?.agent ?? preferredAgent();
   return catalogModelName(agent, model) ?? t("model.choose");
