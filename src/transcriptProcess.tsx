@@ -429,7 +429,9 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
   const flow = () => ({
     ...processRowLayout,
     flexDirection: "column" as const,
-    marginTop: row().running || row().seat === "reply" ? PROCESS_FLOW_GAP : TURN_FOLD_GAP,
+    // A closed turn's fold row owns the gap below its line, so a fold-seat
+    // group starts flush with that line instead of adding its own.
+    marginTop: row().running || row().seat === "reply" ? PROCESS_FLOW_GAP : 0,
     marginBottom: GROUP_BODY_GAP,
   });
   let bodyRef: ScrollRef | null = null;
@@ -608,6 +610,7 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
         borderBottomWidth: 0.5,
         borderBottomColor: palette.border,
         marginTop: TURN_FOLD_GAP,
+        marginBottom: TURN_FOLD_GAP,
         cursor: row().collapsible ? "pointer" : "default",
       }}
     >
