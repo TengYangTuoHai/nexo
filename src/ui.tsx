@@ -67,14 +67,6 @@ import { SidebarThreadRename } from "./sidebarThreadRename";
 import { AddProjectDialog } from "./addProjectDialog";
 import { NewThreadDialog } from "./newThreadDialog";
 import { agentMark } from "./agents";
-import {
-  clearCommands,
-  commandQuery,
-  completedDraft,
-  availableCommands,
-  filterCommands,
-  noteCommands,
-} from "./composerCommands";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
 import { setLocale, t } from "nsh/i18n";
 import { restoreThemeAppearance, palette, withAlpha } from "./theme";

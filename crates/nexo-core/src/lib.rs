@@ -99,3 +99,5 @@ pub mod workspace;
 pub mod workspace_changes;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod workspace_delivery;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod workspace_files;

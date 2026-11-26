@@ -218,7 +218,11 @@ impl State {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_owned();
-                    Some(SlashCommand { name, description })
+                    Some(SlashCommand {
+                        name,
+                        description,
+                        source: None,
+                    })
                 })
                 .filter(|command| !self.terminal_commands.contains(&command.name))
                 .collect();

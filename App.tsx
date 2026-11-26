@@ -61,14 +61,7 @@ import { AddProjectDialog } from "./src/addProjectDialog";
 import { NewThreadDialog } from "./src/newThreadDialog";
 import { DraftSessionDialog } from "./src/draftSessionDialog";
 import { agentMark } from "./src/agents";
-import {
-  clearCommands,
-  commandQuery,
-  completedDraft,
-  availableCommands,
-  filterCommands,
-  noteCommands,
-} from "./src/composerCommands";
+import { completionToken } from "./src/composerCompletion";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
 import { TerminalPanel } from "./src/terminalPanel";
 import type { TerminalShortcuts } from "./src/terminalPanel";
@@ -339,10 +332,11 @@ import {
   cancelRename,
   allShells,
   dispatchPrompt,
-  composerCommandsHidden,
-  composerCommandsKey,
-  slashRows,
+  composerCompletionHidden,
+  composerCompletionKey,
+  composerRows,
   refreshCommands,
+  noteCompletionWord,
   harnessCredentials,
   harnessCredentialsProblem,
   harnessCredentialsBusy,
@@ -469,16 +463,19 @@ function DesktopShell() {
     refreshWorkModes();
   });
 
-  /* The composer's `/` list: the agent's catalog is asked for the first time a
-   * draft starts naming a command, and hidden-again is forgotten as the word
-   * changes. */
+  /* The composer's completion list: the agent's catalog is asked for the first
+   * time a draft starts naming a command, the checkout's paths the first time it
+   * names one, and hidden-again is forgotten as the word changes. */
   effect(() => {
-    const key = `${activeThreadId() ?? ""}:${commandQuery(draft()) ?? ""}`;
-    if (key !== composerCommandsKey()) {
-      composerCommandsKey.set(key);
-      composerCommandsHidden.set(false);
+    const token = completionToken(draft());
+    const word = token === null ? "" : `${token.kind}:${token.query}`;
+    const key = `${activeThreadId() ?? ""}:${word}`;
+    if (key !== composerCompletionKey()) {
+      composerCompletionKey.set(key);
+      composerCompletionHidden.set(false);
     }
-    if (commandQuery(draft()) !== null) refreshCommands();
+    noteCompletionWord(token === null ? null : token.kind);
+    if (token !== null && token.kind !== "file") refreshCommands();
   });
 
   /* Opening settings starts on the environment whose thread is on screen. Choosing
@@ -569,10 +566,10 @@ function DesktopShell() {
   /* Esc: a rename in the header is what Esc leaves first; then a queued prompt
    * being edited; then Pi's RPC docs: clear the queue, abort, give the text back. */
   function escapeComposer() {
-    if (composerCommandsHidden() === false && slashRows() !== null) {
+    if (composerCompletionHidden() === false && composerRows() !== null) {
       // Leaving the list is what Esc means while it is open; the draft stays, so
-      // the user can keep typing the line they were writing.
-      composerCommandsHidden.set(true);
+      // the user can keep typing the word they were writing.
+      composerCompletionHidden.set(true);
       return;
     }
     if (sidebarPanel() !== null) {

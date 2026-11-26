@@ -89,7 +89,7 @@ test("a harness thread shows and switches its work mode", async () => {
   /* The `/` list is the agent's own commands. A pick completes the line; the
    * command runs through the host, and its effect shows up in the mode chip. */
   await app.type("id:composer-input", "/");
-  await app.waitFor("id:composer-commands", { timeout: 20_000 });
+  await app.waitFor("id:composer-completion", { timeout: 20_000 });
   await app.waitFor("id:composer-command-permission", { timeout: 20_000 });
   await app.screenshot("shots/workmode-5-commands.png");
   await app.press("id:composer-command-permission");

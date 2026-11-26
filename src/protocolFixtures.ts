@@ -1619,6 +1619,7 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "workspace.probe",
   "workspace.branches",
   "workspace.changes",
+  "workspace.files",
   "workspace.changePatch",
   "workspace.runScript",
   "workspace.deliveryStatus",

@@ -148,6 +148,9 @@ export class DaemonClient {
         && !this.capabilities.includes("workspaceChanges")) {
       return Promise.reject(new Error("This environment's daemon needs an update to show workspace changes."));
     }
+    if (method === "workspace.files" && !this.capabilities.includes("workspaceFiles")) {
+      return Promise.reject(new Error("This environment's daemon needs an update to offer workspace files."));
+    }
     if ((method === "projects.scripts" || method === "projects.saveScripts" || method === "workspace.runScript")
         && !this.capabilities.includes("projectScripts")) {
       return Promise.reject(new Error("This environment's daemon needs an update to run project scripts."));

@@ -913,6 +913,7 @@ impl Transport for DshSession {
             .map(|command| crate::bridge::SlashCommand {
                 name: command.name.clone(),
                 description: command.description.clone(),
+                source: command.source.clone(),
             })
             .collect()
     }

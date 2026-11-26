@@ -1576,7 +1576,11 @@ impl Service {
                         .commands()
                         .into_iter()
                         .map(|command| {
-                            json!({ "name": command.name, "description": command.description })
+                            json!({
+                                "name": command.name,
+                                "description": command.description,
+                                "source": command.source,
+                            })
                         })
                         .collect::<Vec<Value>>(),
                     None => Vec::new(),
@@ -1627,6 +1631,7 @@ impl Service {
                 Ok(json!({ "branches": workspace.branches(&directory) }))
             }
             Method::WorkspaceChanges | Method::WorkspaceChangePatch => self.query_workspace_changes(request),
+            Method::WorkspaceFiles => self.query_workspace_files(request),
             Method::WorkspaceDeliveryStatus | Method::WorkspacePullRequest => self.deliver_workspace(request),
             Method::ThreadsSearchMessages => {
                 let query = str_field(&request.payload, "query")?;
@@ -1664,12 +1669,25 @@ impl Service {
 
     /* -------------------------------------------------------------- shared ---- */
 
-    fn query_workspace_changes(&self, request: &Request) -> Result<Value, ServiceError> {
+    /// The paths a thread's checkout holds, for a composer's `@` list.
+    fn query_workspace_files(&self, request: &Request) -> Result<Value, ServiceError> {
+        let checkout = self.thread_checkout(request)?;
+        let files = nexo_core::workspace_files::Files::read(&checkout).map_err(change_read_error)?;
+        Ok(json!(files))
+    }
+
+    /// The checkout the payload's thread runs in. Both workspace reads need the
+    /// directory and neither needs the row, so the lookup lives here once.
+    fn thread_checkout(&self, request: &Request) -> Result<std::path::PathBuf, ServiceError> {
         let thread_id = thread_of(&request.payload)?;
         let shell = self.store.thread(&thread_id)?
             .filter(|shell| !shell.is_deleted())
             .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
-        let checkout = self.workspace_for(&shell)?;
+        self.workspace_for(&shell)
+    }
+
+    fn query_workspace_changes(&self, request: &Request) -> Result<Value, ServiceError> {
+        let checkout = self.thread_checkout(request)?;
         let answer = if request.method == Method::WorkspaceChanges {
             json!(self.workspace_changes.changes(&checkout).map_err(change_read_error)?)
         } else {

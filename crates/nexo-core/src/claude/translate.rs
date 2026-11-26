@@ -593,10 +593,12 @@ mod tests {
             crate::bridge::SlashCommand {
                 name: "exit".to_owned(),
                 description: "End the session".to_owned(),
+                source: None,
             },
             crate::bridge::SlashCommand {
                 name: "compact".to_owned(),
                 description: "Compact the conversation".to_owned(),
+                source: None,
             },
         ];
         let _ = message(

@@ -67,14 +67,8 @@ import { SidebarThreadRename } from "./sidebarThreadRename";
 import { AddProjectDialog } from "./addProjectDialog";
 import { NewThreadDialog } from "./newThreadDialog";
 import { agentMark } from "./agents";
-import {
-  clearCommands,
-  commandQuery,
-  completedDraft,
-  availableCommands,
-  filterCommands,
-  noteCommands,
-} from "./composerCommands";
+import { completedDraft, completionToken } from "./composerCompletion";
+import type { CompletionRow } from "./composerCompletion";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
 import { setLocale, t } from "nsh/i18n";
 import { restoreThemeAppearance, palette, withAlpha } from "./theme";
@@ -239,7 +233,8 @@ import {
   alternateModifier,
   answerDialog,
   backgroundJobs,
-  composerCommandsHidden,
+  composerCompletionHidden,
+  composerRows,
   connection,
   currentShell,
   dialogAnswer,
@@ -287,7 +282,6 @@ import {
   removeDraftTerminalContext,
   runInFlight,
   setup,
-  slashRows,
   startFromOrigin,
   stopRun,
   threadWorkMode,
@@ -373,6 +367,50 @@ export function DraftFile(props: { file: () => ComposerFile }) {
   );
 }
 
+
+/** One row of the completion list. The word it completes is read back from the
+ * draft when the row is pressed: the list only exists while that word is being
+ * typed, and the draft is what says where it starts. */
+export function CompletionRowView(props: { row: () => CompletionRow }) {
+  return (
+    <View
+      testID={`composer-${props.row().kind}-${props.row().id}`}
+      accessibilityLabel={props.row().label}
+      onPress={() => {
+        const token = completionToken(draft());
+        if (token === null) return;
+        changeComposerDraft(completedDraft(draft(), token, props.row()));
+        historyIndex.set(null);
+      }}
+      hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.06) }}
+      style={{
+        flexDirection: "row",
+        alignItems: "baseline",
+        gap: 10,
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+      }}
+    >
+      <Text style={{ color: palette.foreground, fontSize: 13, fontFamily: "monospace" }}>
+        {props.row().label}
+      </Text>
+      <If when={props.row().detail !== ""}>
+        <Text
+          style={{
+            color: palette.mutedForeground,
+            fontSize: 12,
+            flex: 1,
+            minWidth: 0,
+            numberOfLines: 1,
+            textOverflow: "ellipsis",
+          }}
+        >
+          {props.row().detail}
+        </Text>
+      </If>
+    </View>
+  );
+}
 
 export function Composer(props: { autoFocus?: boolean }) {
   let input: ViewRef | null = null;
@@ -516,19 +554,19 @@ export function Composer(props: { autoFocus?: boolean }) {
         </View>
       </If>
 
-      {/* The `/` list sits on the composer's own card, where T3 Code puts its
-       * command menu: the rows the agent advertises, filtered by the word being
-       * typed. A pick completes the line rather than sending it. */}
+      {/* The completion list sits on the composer's own card, where T3 Code puts
+       * its command menu: the rows the typed word offers — the agent's commands
+       * after `/`, its skills after `$`, the checkout's paths after `@`. A pick
+       * completes the word; it does not send the line. */}
       <If
         when={
-          !composerCommandsHidden() &&
+          !composerCompletionHidden() &&
           activeThreadId() !== null &&
-          slashRows() !== null &&
-          (slashRows()?.length ?? 0) > 0
+          (composerRows()?.length ?? 0) > 0
         }
       >
         <View
-          testID="composer-commands"
+          testID="composer-completion"
           class="flex-col overflow-hidden"
           style={{
             marginBottom: 8,
@@ -540,43 +578,8 @@ export function Composer(props: { autoFocus?: boolean }) {
           }}
         >
           <Scroll scrollsToTop={false} style={{ maxHeight: 220 }}>
-            <Each of={slashRows() ?? []} key={(command) => command.name}>
-              {(command) => (
-                <View
-                  testID={`composer-command-${command().name}`}
-                  accessibilityLabel={`/${command().name}`}
-                  onPress={() => {
-                    draft.set(completedDraft(command().name));
-                    historyIndex.set(null);
-                  }}
-                  hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.06) }}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "baseline",
-                    gap: 10,
-                    paddingHorizontal: 12,
-                    paddingVertical: 8,
-                  }}
-                >
-                  <Text style={{ color: palette.foreground, fontSize: 13, fontFamily: "monospace" }}>
-                    {`/${command().name}`}
-                  </Text>
-                  <If when={command().description !== ""}>
-                    <Text
-                      style={{
-                        color: palette.mutedForeground,
-                        fontSize: 12,
-                        flex: 1,
-                        minWidth: 0,
-                        numberOfLines: 1,
-                        textOverflow: "ellipsis",
-                      }}
-                    >
-                      {command().description}
-                    </Text>
-                  </If>
-                </View>
-              )}
+            <Each of={composerRows() ?? []} key={(row) => `${row.kind}:${row.id}`}>
+              {(row) => <CompletionRowView row={row} />}
             </Each>
           </Scroll>
         </View>
