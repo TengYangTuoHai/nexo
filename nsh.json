@@ -1,7 +1,7 @@
 {
   "name": "Nexo",
   "id": "dev.nexo.nsh",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "nsh": ">=0.7",
   "application": {
     "quitMode": "lastWindowClosed"
@@ -11,7 +11,7 @@
     "zh",
     "ja"
   ],
-  "build": 3,
+  "build": 4,
   "icon": {
     "ios": "assets/nexo-icon-ios.png",
     "macos": "assets/nexo-icon@4x.png",
