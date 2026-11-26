@@ -1201,8 +1201,16 @@ rather than the model row behind it.
 
 A pick — the model, the thinking level or the permission mode — is also kept as the
 app's preference (`session_preference` in its storage), because each belongs to a
-new session: a new thread would otherwise start on the agent's defaults. A new
-thread's session is put on the model and level preference as the thread opens, and
+new session: a new thread would otherwise start on the agent's defaults. The model and
+its level are kept per machine, because a model is one agent's route in one machine's
+configuration: switching to a machine the person has not chosen on starts from that
+machine's own agent defaults rather than from a route remembered somewhere else, and
+the catalog rows are that machine's too — a scope that moves to another machine drops
+the rows it was showing rather than offering models the new one may not have. The agent
+a new session runs is the agent of that machine's model, so the two cannot name
+different agents; a machine with no model of its own falls back to the agent last picked
+anywhere. Each agent's work mode stays one choice for the window.
+A new thread's session is put on the model and level preference as the thread opens, and
 its first submission carries the agent's remembered work mode, so the control names
 what the first prompt will run instead of Pi's default; before the first prompt
 the row is compared with the preference (`sessionNeedsPreference`) and only a session

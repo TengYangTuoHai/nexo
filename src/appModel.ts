@@ -137,6 +137,7 @@ import {
   noteAvailableModels,
   noteCachedModels,
   noteThinkingLevels,
+  resetCatalogs,
   setCatalogFetching,
   thinkingLevelLabel,
   type CatalogModel,
@@ -620,7 +621,7 @@ void readStoredSidebarWidth().then((stored) => {
 });
 /* The model and level a previous window picked last, read once per launch beside
  * the sidebar's width: a session that starts before it lands uses Pi's defaults. */
-void readStoredPreference();
+void readStoredPreference(LOCAL_ENVIRONMENT);
 void readStoredFavorites();
 /** T3 Code's thread details panel, opened from the header's panel controls. */
 export const detailsOpen = signal(false);
@@ -1131,6 +1132,8 @@ export function dismissThread(id: string): void {
 type ModelCatalogScope = {
   key: string;
   daemon: DaemonCommands;
+  /** The machine the rows would be that machine's agents' answer. */
+  environment: EnvironmentId;
   agent: AgentKind | null;
   threadId: string | null;
   workspace: string;
@@ -1146,6 +1149,7 @@ const modelCatalogScope = computed<ModelCatalogScope | null>(() => {
     return {
       key: `thread:${shell.environmentId}:${id}:${shell.agent}`,
       daemon,
+      environment: shell.environmentId,
       agent: shell.agent,
       threadId: id,
       workspace: projectDirectory(),
@@ -1157,6 +1161,7 @@ const modelCatalogScope = computed<ModelCatalogScope | null>(() => {
   return {
     key: `draft:${environment}:${projectId() ?? ""}:${projectDirectory()}`,
     daemon,
+    environment,
     agent: null,
     threadId: null,
     workspace: projectDirectory(),
@@ -1169,6 +1174,11 @@ const modelCatalogScope = computed<ModelCatalogScope | null>(() => {
  * while the picker still fills the rest when it is opened. */
 let catalogScopeKey: string | null = null;
 let catalogScopeDaemon: DaemonCommands | null = null;
+/** The machine whose answers the rows are. It survives leaving the scope: a composer
+ * that comes back on another machine has to know whose rows it is still showing, and
+ * between the two there may be a moment with no scope at all — the machine is still
+ * connecting, or it is down. */
+let catalogEnvironment: EnvironmentId | null = null;
 let catalogScopeGeneration = 0;
 const catalogLoaded = new Set<AgentKind>();
 const catalogInFlight = new Map<AgentKind, Promise<boolean>>();
@@ -1181,17 +1191,24 @@ function catalogScopeIsCurrent(scope: ModelCatalogScope, generation: number): bo
 }
 
 function enterCatalogScope(scope: ModelCatalogScope): number {
+  /* An agent is configured on a machine, so a switch from one machine to another is
+   * not the same screen reading a little later: it is a different set of agents,
+   * with other models installed. The rows of the machine that was on screen, and
+   * its agents' problems, are not a head start there. */
+  const otherMachine = catalogEnvironment !== null && catalogEnvironment !== scope.environment;
   if (catalogScopeKey !== scope.key || catalogScopeDaemon !== scope.daemon) {
     catalogScopeKey = scope.key;
     catalogScopeDaemon = scope.daemon;
+    catalogEnvironment = scope.environment;
     ++catalogScopeGeneration;
     catalogLoaded.clear();
     catalogInFlight.clear();
     catalogCachesRead.clear();
     catalogLevelsLoaded = false;
     catalogLevelsInFlight = null;
-    /* The rows stay as a head start; only their loading state belongs to the old
-     * screen. */
+    /* The rows stay as a head start within one machine; only their loading state
+     * belongs to the old screen. Another machine's rows go. */
+    if (otherMachine) resetCatalogs();
     clearCatalogFetching();
   }
   return catalogScopeGeneration;
@@ -1231,11 +1248,11 @@ function loadCatalogAgent(
     .then((answer) => {
       if (!catalogScopeIsCurrent(scope, generation)) return false;
       noteAvailableModels(agent, answer.data);
-      syncRememberedModel(agent);
+      syncRememberedModel(scope.environment, agent);
       if (agent === "dsh") {
         if (scope.threadId === null) noteDraftCompositions(answer.data);
       }
-      focusModel(scope.threadId === null ? preferredModel() : currentShell()?.model ?? null);
+      focusModel(scope.threadId === null ? preferredModel(scope.environment) : currentShell()?.model ?? null);
       /* An agent that answered with a problem is not cached as read: the next
        * picker open retries it, while a successful empty list is an answer. */
       if (catalogProblem(agent) !== null) return false;
@@ -1262,14 +1279,14 @@ function loadCatalogAgent(
 /** The remembered copy stays in step with the catalog's row: the closed
  * trigger shows the row by then, and a remembered copy that still carried an
  * older name would flip for a frame on the catalog's way. */
-function syncRememberedModel(agent: AgentKind): void {
-  const stored = preferredModel();
+function syncRememberedModel(environment: EnvironmentId, agent: AgentKind): void {
+  const stored = preferredModel(environment);
   if (stored === null || stored.agent !== agent) return;
   const row = catalogModels(agent).find(
     (entry) => entry.provider === stored.provider && entry.id === stored.id,
   );
   if (row === undefined || row.name === stored.name) return;
-  rememberModel({ ...stored, name: row.name, levels: row.levels });
+  rememberModel(environment, { ...stored, name: row.name, levels: row.levels });
 }
 
 function loadThreadThinkingLevels(
@@ -1313,9 +1330,9 @@ function readDraftCatalogCaches(scope: ModelCatalogScope, generation: number): v
       .then((answer) => {
         if (!catalogScopeIsCurrent(scope, generation) || catalogLoaded.has(choice.id)) return;
         noteCachedModels(choice.id, answer.data);
-        syncRememberedModel(choice.id);
+        syncRememberedModel(scope.environment, choice.id);
         if (choice.id === "dsh") noteCachedCompositions(answer.data);
-        focusModel(preferredModel());
+        focusModel(preferredModel(scope.environment));
       })
       /* A cache that cannot answer is not a failure to report: the live read is
        * the one whose refusal the picker shows. */
@@ -1334,7 +1351,7 @@ function warmThreadCatalog(scope: ModelCatalogScope, generation: number): Promis
 
 function warmDraftAgent(scope: ModelCatalogScope, generation: number): Promise<void> {
   readDraftCatalogCaches(scope, generation);
-  return loadCatalogAgent(scope, generation, preferredAgent()).then(() => undefined);
+  return loadCatalogAgent(scope, generation, preferredAgent(scope.environment)).then(() => undefined);
 }
 
 function warmDraftAgents(scope: ModelCatalogScope, generation: number): Promise<void> {
@@ -1407,9 +1424,9 @@ export function openModelPicker() {
   closePermissionsMenu();
   /* A thread's agent is the thread's. A draft's is the one its first prompt would
    * run, so the picker's rows and its footer agree with what submission sends. */
-  const threadAgent = id === null ? preferredAgent() : (currentShell()?.agent ?? "pi");
-  const draftAgent = id === null ? preferredAgent() : threadAgent;
-  const current = id === null ? preferredModel() : (currentShell()?.model ?? null);
+  const threadAgent = id === null ? preferredAgent(activeEnvironmentId()) : (currentShell()?.agent ?? "pi");
+  const draftAgent = id === null ? preferredAgent(activeEnvironmentId()) : threadAgent;
+  const current = id === null ? preferredModel(activeEnvironmentId()) : (currentShell()?.model ?? null);
   beginModelPicker(current, threadAgent);
   modelMenuOpen.set(true);
   /* A thread's compositions are its session's answer. A draft's arrive with its
@@ -1485,7 +1502,7 @@ export function writingInComposer(): void {
 /** What this thread may do without asking, as its row says. A draft has no live
  * answer, so it shows the mode its first submission would carry. */
 export function threadWorkMode(): PermissionMode {
-  const agent = currentShell()?.agent ?? preferredAgent();
+  const agent = currentShell()?.agent ?? preferredAgent(activeEnvironmentId());
   return currentShell()?.workMode ?? preferredWorkMode(agent) ?? defaultWorkModeFor(agent);
 }
 
@@ -1495,9 +1512,9 @@ export function threadWorkMode(): PermissionMode {
 export function refreshWorkModes(): void {
   const id = activeThreadId();
   const shell = currentShell();
-  const agent = shell?.agent ?? preferredAgent();
-  if (id === null && workModeCatalogAgent() === agent && availableWorkModes().length > 0) return;
   const environment = shell?.environmentId ?? draftEnvironment();
+  const agent = shell?.agent ?? preferredAgent(environment);
+  if (id === null && workModeCatalogAgent() === agent && availableWorkModes().length > 0) return;
   const daemon = id === null ? commandsForEnvironment(environment) : commandsForThread(id);
   if (daemon === null) return;
   void daemon
@@ -1512,7 +1529,7 @@ export function pickWorkMode(mode: PermissionMode): void {
   const id = activeThreadId();
   if (id === null) {
     /* A draft has no row to write; its first prompt carries this preference. */
-    rememberWorkMode(preferredAgent(), mode);
+    rememberWorkMode(preferredAgent(draftEnvironment()), mode);
     return;
   }
   const daemon = commandsForThread(id);
@@ -1554,10 +1571,11 @@ export function pickModel(model: CatalogModel) {
   if (id === null) {
     /* No thread yet: this pick is what the first prompt creates it with, so it is
      * remembered rather than written anywhere — there is nowhere yet to write. */
+    const environment = draftEnvironment();
     rememberAgent(model.agent);
-    rememberModel(model);
+    rememberModel(environment, model);
     clearThinkingLevels();
-    dropLevelThisRouteLacks(model);
+    dropLevelThisRouteLacks(environment, model);
     /* A harness draft can start on a conversation its host already holds and be
      * composed from one of its presets; a Pi draft has neither, so what an earlier
      * pick left is dropped. The compositions are not asked for again: this pick was
@@ -1580,9 +1598,9 @@ export function pickModel(model: CatalogModel) {
   void daemon
     .setModel(id, model.provider, model.id)
     .then(() => {
-      /* The agent accepted the model, so it is what the sessions after this one
-       * start from rather than a choice this thread alone remembers. */
-      rememberModel(model);
+      /* The agent accepted the model, so it is what the sessions that follow on
+       * this machine start from rather than a choice this thread alone remembers. */
+      rememberModel(activeEnvironmentId(), model);
     })
     .then(() => daemon.availableThinkingLevels(id))
     .then((answer) => noteThinkingLevels(answer.data))
@@ -1597,7 +1615,7 @@ export function pickThinkingLevel(level: string) {
   if (id === null) {
     /* A draft has no session to tell: the level it picks is the one its first
      * prompt puts on the session the prompt creates. */
-    rememberThinkingLevel(level);
+    rememberThinkingLevel(draftEnvironment(), level);
     return;
   }
   const daemon = commandsForThread(id);
@@ -1605,9 +1623,9 @@ export function pickThinkingLevel(level: string) {
   void daemon
     .setThinkingLevel(id, level)
     .then(() => {
-      /* The level is the user's choice for the sessions that follow too, not
-       * only this thread's. */
-      rememberThinkingLevel(level);
+      /* The level is the user's choice for the sessions that follow on this
+       * machine too, not only this thread's. */
+      rememberThinkingLevel(activeEnvironmentId(), level);
     })
     .then(() => daemon.refreshState(id))
     .catch((error: unknown) => reportFailure("pi.setThinkingLevel", error));
@@ -1619,19 +1637,19 @@ export function pickThinkingLevel(level: string) {
  * one behind: the first prompt would be refused for it, and forgetting it there
  * would look like the choice was lost. A route the agent said nothing about keeps
  * it: only its session can say, and that is where the level is tried. */
-function dropLevelThisRouteLacks(model: CatalogModel): void {
+function dropLevelThisRouteLacks(environment: EnvironmentId, model: CatalogModel): void {
   const levels = declaredLevels(model);
-  const level = preferredThinkingLevel();
+  const level = preferredThinkingLevel(environment);
   if (levels === null || level === null) return;
-  if (!levels.includes(level)) forgetThinkingLevel();
+  if (!levels.includes(level)) forgetThinkingLevel(environment);
 }
 
 /** Friendly metadata enriches the route's label without mutating the live session. */
 export function composerModelName(): string {
   const shell = currentShell();
-  const model = shell?.model ?? preferredModel();
+  const model = shell?.model ?? preferredModel(activeEnvironmentId());
   if (model === null) return t("model.choose");
-  const agent = shell?.agent ?? preferredAgent();
+  const agent = shell?.agent ?? preferredAgent(activeEnvironmentId());
   return catalogModelName(agent, model) ?? t("model.choose");
 }
 
@@ -1646,7 +1664,7 @@ export function composerModelTriggerName(): string {
 export function composerThinkingLevel(): string | null {
   const shell = currentShell();
   if (shell !== null) return shell.thinkingLevel;
-  return activeThreadId() === null ? preferredThinkingLevel() : null;
+  return activeThreadId() === null ? preferredThinkingLevel(activeEnvironmentId()) : null;
 }
 
 /* The settings dialog. One setting lives here: which Pi the daemon starts. It is
@@ -2287,19 +2305,19 @@ function beginComposerSubmission(prompt: string, images: readonly ComposerImage[
   if (daemon === null) return null;
   const snapshot = composerInput();
   const wantsWorktree = id === null && draftEnvMode() === "worktree" && isGitRepo();
-  const selectedModel = preferredModel();
-  const selectedWorkMode = id === null ? preferredWorkMode(preferredAgent()) : null;
-  const retryInitialSelection = composerNeedsInitialSelection && id === activeThreadId() && shell?.agent === preferredAgent();
+  const selectedModel = preferredModel(environment);
+  const selectedWorkMode = id === null ? preferredWorkMode(preferredAgent(environment)) : null;
+  const retryInitialSelection = composerNeedsInitialSelection && id === activeThreadId() && shell?.agent === preferredAgent(environment);
   const initialSession = id === null || sessionNeedsPreference(id) || retryInitialSelection ? {
     model: selectedModel === null ? null : { provider: selectedModel.provider, id: selectedModel.id, name: selectedModel.name },
-    thinkingLevel: preferredThinkingLevel(),
+    thinkingLevel: preferredThinkingLevel(environment),
   } : undefined;
   const input = new SubmissionDraft({ ...snapshot, images, files,
     revision: snapshot.text.trim() === prompt ? snapshot.revision : -1 }, initialSession !== undefined);
   const sessionId = draftSessionId();
   const preset = draftAgentPreset();
   const payload: SubmitInput = id === null ? {
-    title: shorten(prompt), agent: preferredAgent(), text: prompt,
+    title: shorten(prompt), agent: preferredAgent(environment), text: prompt,
     ...(wantsWorktree ? {} : { workspace: projectDirectory() }),
     ...(sessionId === null ? {} : { sessionId }),
     ...(preset === null ? {} : { agentPreset: preset }),
@@ -2588,7 +2606,7 @@ export const draftAgentPreset = signal<string | null>(null);
  * what it was composed with, so past that point the control only reports it. */
 export function agentPresetChoice(): AgentPresetChoice | null {
   const id = activeThreadId();
-  const agent = id === null ? preferredAgent() : (projectedShell(id)?.agent ?? "pi");
+  const agent = id === null ? preferredAgent(activeEnvironmentId()) : (projectedShell(id)?.agent ?? "pi");
   if (agent !== "dsh") return null;
   const options = availableAgentPresets();
   if (id === null) {
@@ -2722,16 +2740,17 @@ export function sessionNeedsPreference(threadId: string): boolean {
   const shell = projectedShell(threadId);
   if (shell !== null && (shell.itemCount > 0 || shell.latestRunId !== null)) return false;
   if (projectedMessages(threadId).length > 0 || projectedStreaming(threadId) !== null) return false;
-  /* A thread of another agent has no use for this preference: its model names one
-   * agent's route, and that is the only agent that could accept it. */
-  if (shell !== null && shell.agent !== preferredAgent()) return false;
   if (shell === null) return true;
-  const model = preferredModel();
+  const environment = shell.environmentId;
+  /* A thread of another agent has no use for this machine's preference: its model
+   * names one agent's route, and that is the only agent that could accept it. */
+  if (shell.agent !== preferredAgent(environment)) return false;
+  const model = preferredModel(environment);
   if (model !== null) {
     const running = shell.model;
     if (running === null || running.provider !== model.provider || running.id !== model.id) return true;
   }
-  const level = preferredThinkingLevel();
+  const level = preferredThinkingLevel(environment);
   return level !== null && shell.thinkingLevel !== level;
 }
 

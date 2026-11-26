@@ -16,6 +16,11 @@
  * An agent also answers twice — what the daemon kept from its last read, then the
  * live one — and only the second is the agent speaking. The kept rows fill the list
  * early and nothing else: they settle no read and never empty one.
+ *
+ * Whose answer the rows are is one daemon's: an agent is configured on a machine,
+ * and the next machine runs its own. So the rows are this machine's until the
+ * composer moves to another, which starts the list over rather than carrying a
+ * model the new machine may not have.
  */
 
 import { signal } from "nsh";
@@ -62,9 +67,11 @@ const AGENT_ORDER: AgentKind[] = ["pi", "dsh", "codex", "claude", "omp"];
 /** The empty catalog of each agent, so every reader sees the same shape. */
 const NONE: Record<AgentKind, CatalogModel[]> = { pi: [], dsh: [], codex: [], claude: [], omp: [] };
 const catalogs = signal<Record<AgentKind, CatalogModel[]>>(NONE);
+/** No agent has a problem to report, the shape a fresh read starts from. */
+const NO_PROBLEMS: Record<AgentKind, string | null> = { pi: null, dsh: null, codex: null, claude: null, omp: null };
 /** Why an agent could not name its models — not installed, no profile, no
  * credentials. A problem is the agent's own words, shown where the models would be. */
-const problems = signal<Record<AgentKind, string | null>>({ pi: null, dsh: null, codex: null, claude: null, omp: null });
+const problems = signal<Record<AgentKind, string | null>>(NO_PROBLEMS);
 /** The agents a catalog request is in flight for, so an empty list means loading,
  * not none. */
 const fetching = signal<AgentKind[]>([]);
@@ -202,6 +209,15 @@ export function noteCachedModels(agent: AgentKind, raw: unknown): void {
   const models = readModels(agent, raw);
   if (models.length === 0) return;
   catalogs.set({ ...catalogs(), [agent]: models });
+}
+
+/** Forgets every agent's rows and problem. The catalogs are one daemon's answer
+ * about the agents it runs, so a scope that moved to another daemon has nothing
+ * here it may still show: another machine installs other agents, and a row kept
+ * from it would name a model this machine cannot run. */
+export function resetCatalogs(): void {
+  catalogs.set(NONE);
+  problems.set(NO_PROBLEMS);
 }
 
 /** Folds a `get_available_thinking_levels` response. */

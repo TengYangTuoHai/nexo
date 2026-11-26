@@ -30,8 +30,7 @@ test("a draft's catalog is warm before the picker is opened", async () => {
   const app = await launch({
     session_preference: JSON.stringify({
       agent: "pi",
-      model: { agent: "pi", provider: "fake", id: "fake-model", name: "Stored Model" },
-      thinkingLevel: null,
+      machines: { local: { model: { agent: "pi", provider: "fake", id: "fake-model", name: "Stored Model" } } },
     }),
   });
   await openLocalDraft(app);
@@ -258,13 +257,13 @@ test(
   await app.keyboard.press("escape");
   await app.wait(250);
   expect(app.texts()).toContain(other!);
-  /* Both picks are kept as the preference, not just as this thread's session. */
+  /* Both picks are kept as this machine's preference, not just as this thread's
+   * session. */
   const stored = JSON.parse(app.storage().session_preference) as {
-    model?: { name?: string };
-    thinkingLevel?: string;
+    machines?: Record<string, { model?: { name?: string }; thinkingLevel?: string }>;
   };
-  expect(stored.model).toMatchObject({ name: other });
-  expect(stored.thinkingLevel).toBe(levelId(chosenLevel!));
+  expect(stored.machines?.local?.model).toMatchObject({ name: other });
+  expect(stored.machines?.local?.thinkingLevel).toBe(levelId(chosenLevel!));
 
   /* A new thread is a new session: Pi starts it on its configured model and
    * level, so the thread is put on the remembered ones when it opens — the
@@ -468,7 +467,7 @@ test("a draft can star models and reopen the Favorites rail", async () => {
   await app.keyboard.press("escape");
   await app.wait(250);
   expect(app.shows("text:Third Model")).toBe(true);
-  expect(JSON.parse(app.storage().session_preference ?? "{}").model).toMatchObject({
+  expect(JSON.parse(app.storage().session_preference ?? "{}").machines.local.model).toMatchObject({
     agent: "pi", provider: "other", id: "third-model",
   });
 

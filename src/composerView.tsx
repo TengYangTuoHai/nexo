@@ -294,6 +294,7 @@ import {
   toggleJobLog,
   usePreviousWorktree,
   workspaceMenuOpen,
+  activeEnvironmentId,
 } from "./appModel";
 import { MenuRow, PiMark, WorkingSpinner } from "./ui";
 
@@ -718,7 +719,7 @@ export function Composer(props: { autoFocus?: boolean }) {
                   bright={modelMenuOpen() || modelControlHover()}
                 />
               }
-              icon={<PiMark size={16} {...agentMark(currentShell()?.agent ?? preferredAgent())} />}
+              icon={<PiMark size={16} {...agentMark(currentShell()?.agent ?? preferredAgent(activeEnvironmentId()))} />}
               maxWidth={MODEL_TRIGGER_NAME_MAX_WIDTH}
             />
           </View>
@@ -900,7 +901,7 @@ export function WorkspaceControl() {
  * host's conversations; nothing is asked until it is pressed, so a person who starts
  * fresh never pays for the host's answer. */
 export function SessionControl() {
-  const available = () => currentShell() === null && preferredAgent() === "dsh";
+  const available = () => currentShell() === null && preferredAgent(activeEnvironmentId()) === "dsh";
   const chosen = () => hostSessions().find((session) => session.sessionId === draftSessionId()) ?? null;
   const label = () => chosen()?.title ?? t("sessions.fresh");
   return (

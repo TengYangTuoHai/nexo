@@ -13,6 +13,7 @@ import {
   noteCachedModels,
   setCatalogFetching,
   noteThinkingLevels,
+  resetCatalogs,
   sourceKey,
   thinkingLevelLabel,
 } from "../src/modelCatalog";
@@ -154,5 +155,24 @@ describe("The rows a daemon kept from its last read", () => {
     noteCachedModels("dsh", { models: [] });
     expect(catalogModels("dsh").map((model) => model.name)).toEqual(["Kept"]);
     expect(catalogFetching()).toBe(false);
+  });
+});
+
+describe("A catalog belongs to the machine that answered it", () => {
+  test("another machine's rows and problems are not this one's head start", () => {
+    noteAvailableModels("pi", { models: [{ id: "fake-model", provider: "fake", name: "Fake Model" }] });
+    noteAvailableModels("omp", { problem: "omp is not installed" });
+    setCatalogFetching("codex", true);
+
+    resetCatalogs();
+
+    /* Nothing of the machine that is gone is left to offer: its rows name models
+     * this one may not run, and its problem would blame this one for not having an
+     * agent it may have. */
+    expect(availableModels()).toEqual([]);
+    expect(catalogProblem("omp")).toBe(null);
+    /* The read in flight belongs to the new machine, which the reset does not
+     * settle: the list still says it is loading. */
+    expect(catalogFetching()).toBe(true);
   });
 });
