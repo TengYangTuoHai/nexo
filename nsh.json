@@ -2,7 +2,10 @@
   "name": "Nexo",
   "id": "dev.nexo.nsh",
   "version": "1.0.2",
-  "nsh": ">=0.6",
+  "nsh": ">=0.7",
+  "application": {
+    "quitMode": "lastWindowClosed"
+  },
   "locales": [
     "en",
     "zh",

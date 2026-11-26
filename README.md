@@ -4,7 +4,7 @@ A T3 Code-inspired coding-agent UI in light and dark appearances and three langu
 
 ## Requirements
 
-- NSH CLI 0.5 or newer
+- NSH CLI 0.7 or newer
 - Node.js 22.19 or newer for the Pi CLI
 - Pi coding agent installed and authenticated on this machine
 - Optionally, DeepSeek Harness (`dsh`), Codex (`codex`), Claude Code (`claude`) and omp (`omp`) — each is needed only for threads that run it
@@ -215,7 +215,7 @@ scripts/package-linux-container.sh arm64
 scripts/package-linux-container.sh x86_64
 ```
 
-The container builds with Ubuntu 24.04, Rust, NSH 0.6.0, GTK 4, GStreamer and
+The container builds with Ubuntu 24.04, Rust, NSH 0.7.1, GTK 4, GStreamer and
 WebKitGTK, checks the ELF architecture, exercises the daemon, and launches the
 extracted app under Xvfb using isolated state. On Apple Silicon, start Colima with
 `colima start --cpu 4 --memory 6 --disk 20 --vm-type vz --vz-rosetta` for the x86_64 build. Emulated builds can

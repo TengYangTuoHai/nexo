@@ -10,7 +10,7 @@
  */
 import { describe, expect, test } from "nsh/test";
 import { DaemonClient, DaemonOutcomeUnknown } from "../src/daemonClient";
-import type { ClientFrame, ServerFrame, Snapshot, Welcome } from "../src/protocol";
+import type { ClientFrame, JsonValue, ServerFrame, Snapshot, Welcome } from "../src/protocol";
 import { PROTOCOL_FIXTURES } from "../src/protocolFixtures";
 
 /** One end of a socket the test drives by hand. */
@@ -125,8 +125,13 @@ describe("the connection layer over an injected transport", () => {
   test("an older daemon is not asked for an agent's catalog without a thread", async () => {
     const { client, socket } = await connected();
     expect(client.supports("agentCatalog")).toBe(false);
-    for (const payload of [{ agent: "pi", workspace: "/work/app" }, { agent: "dsh", cacheOnly: true }]) {
-      const error = await client.request("pi.availableModels", payload).catch((error: unknown) => error as Error);
+    const payloads: Array<Record<string, JsonValue>> = [
+      { agent: "pi", workspace: "/work/app" },
+      { agent: "dsh", cacheOnly: true },
+    ];
+    for (const payload of payloads) {
+      const error = await client.request("pi.availableModels", payload)
+        .then(() => { throw new Error("the request was answered"); }, (error: unknown) => error as Error);
       expect(error.message).toContain("needs an update to list an agent's models");
     }
     expect(socket.sent.filter((frame) => frame.kind === "request")).toEqual([]);
