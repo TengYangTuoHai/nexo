@@ -81,6 +81,17 @@ function triggerModel(texts: string[]): string {
   return effort === "" ? "" : texts[texts.lastIndexOf(effort) - 1];
 }
 
+test("the picker opens while its environment is still starting", async () => {
+  /* The window's own control: a draft is the state the picker exists for, so
+   * the press opens it even while the daemon is on its way — the morning a window
+   * is opened is the one it is not. No waiting on the caller's clock. */
+  const app = await open("../App.tsx", { platform: "macos", width: 1280, height: 820, network: "live" });
+  await app.waitFor("id:model-control", { timeout: 15000 });
+  await app.press("id:model-control");
+  await app.waitFor("id:model-picker", { timeout: 15000 });
+  await app.keyboard.press("escape");
+});
+
 test("the picker opens against the composer's control", async () => {
   const app = await launchWithThread();
   await app.screenshot("shots/model-1-control.png");

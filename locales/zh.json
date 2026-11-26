@@ -337,8 +337,7 @@
     "tooLong": {
       "one": "提示超出 %{limit} 字符上限 %{excess} 个字符。请缩短或拆分后再发送。",
       "many": "提示超出 %{limit} 字符上限 %{excess} 个字符。请缩短或拆分后再发送。"
-    },
-    "noThreadForModel": "没有可用于选择模型的线程。"
+    }
   },
   "workspace": {
     "title": "工作区",

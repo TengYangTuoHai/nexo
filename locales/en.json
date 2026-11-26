@@ -337,8 +337,7 @@
     "tooLong": {
       "one": "Prompt is %{excess} character over the %{limit}-character limit. Shorten or split it before sending.",
       "many": "Prompt is %{excess} characters over the %{limit}-character limit. Shorten or split it before sending."
-    },
-    "noThreadForModel": "There is no thread to pick a model for."
+    }
   },
   "workspace": {
     "title": "Workspace",

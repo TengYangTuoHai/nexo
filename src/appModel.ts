@@ -1390,9 +1390,19 @@ export function openModelPicker() {
   }
   const id = activeThreadId();
   const daemon = id === null ? draftCommands() : commandsForThread(id);
+  /* The picker is the composer's own control: a draft is the state it exists
+   * for — its pick is what the first prompt creates the thread with — so it
+   * opens even while its environment is still starting and the catalog is on
+   * its way. Only a known-down environment refuses the press, and then the
+   * banner names that environment's problem — the composer already says
+   * connecting/unavailable next to the control. */
   if (daemon === null) {
-    connectionError.set(t("composer.noThreadForModel"));
-    return;
+    const environment = id === null ? draftEnvironment() : (currentShell()?.environmentId ?? "");
+    const session = environment === "" ? null : environmentSession(environment);
+    if (session !== null && session.status === "down") {
+      connectionError.set(session.error || t("environment.unavailable"));
+      return;
+    }
   }
   closePermissionsMenu();
   /* A thread's agent is the thread's. A draft's is the one its first prompt would
@@ -1408,7 +1418,7 @@ export function openModelPicker() {
   if (draftAgent === "dsh") {
     clearAgentPresets();
     beginAgentPresetsRead();
-    if (id !== null) {
+    if (id !== null && daemon !== null) {
       void daemon
         .availableAgentPresets(id)
         .then((answer) => noteAgentPresets(answer.data))
