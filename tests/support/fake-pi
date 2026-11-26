@@ -29,6 +29,12 @@ answer() {
     printf '{"id":"%s","type":"response","command":"%s","success":true%s}\n' "$id" "$1" "$2"
 }
 
+# Pi announces its slash commands once its process is up, rather than answering for
+# them, and the composer's `/` and `$` lists are read from this push. One of them is
+# a skill: `$` narrows the list to those, and a pick writes the `/skill:...` line
+# Pi expands before it sends.
+printf '{"type":"available_commands_update","commands":[{"name":"compact","description":"Compact the conversation"},{"name":"skill:test-notes","description":"Write notes about this thread","source":"skill"}]}\n'
+
 while IFS= read -r line; do
     id=$(field "$line" id)
     type=$(field "$line" type)

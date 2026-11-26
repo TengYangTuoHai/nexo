@@ -88,12 +88,17 @@ import {
 } from "./agentPresets";
 import {
   clearCommands,
-  commandQuery,
+  completionRows,
+  completionToken,
   completedDraft,
-  availableCommands,
-  filterCommands,
+  filesFor,
   noteCommands,
-} from "./composerCommands";
+  noteFiles,
+  type CheckoutPath,
+  type CompletionKind,
+  type CompletionRow,
+  type CompletionToken,
+} from "./composerCompletion";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
 import { clearTranscriptDisclosure } from "./transcriptState";
 import { setLocale, t } from "nsh/i18n";
@@ -2207,14 +2212,15 @@ export function dispatchPrompt(alternateModifier = false, text = draft()) {
     return;
   }
 
-  /* Return while a command word is still being typed completes the top row instead
-   * of sending: `/permission` alone is not a line anyone means to run bare. The
-   * second Return, after the space, sends it with its arguments. */
-  const query = commandQuery(text);
-  if (query !== null) {
-    const rows = filterCommands(query);
+  /* Return while a word is still being completed takes the top row instead of
+   * sending: `/permission` alone is not a line anyone means to run bare, and `@src/`
+   * is not a path. The second Return, after the space, sends the line with its
+   * arguments. */
+  const token = completionToken(text);
+  if (token !== null) {
+    const rows = composerCompletionRows(token);
     if (rows.length > 0) {
-      changeComposerDraft(completedDraft(rows[0].name));
+      changeComposerDraft(completedDraft(text, token, rows[0]));
       historyIndex.set(null);
       return;
     }
@@ -2453,21 +2459,46 @@ export function sendMessage(
   }
 }
 
-/** Whether the user dismissed the `/` list for the draft they are typing. It comes
- * back the next time the command word changes, which is what makes Esc a "not now"
+/** Whether the user dismissed the completion list for the draft they are typing. It
+ * comes back the next time the word changes, which is what makes Esc a "not now"
  * rather than "never". */
-export const composerCommandsHidden = signal(false);
-export const composerCommandsKey = signal("");
+export const composerCompletionHidden = signal(false);
+export const composerCompletionKey = signal("");
 
 /** The thread whose command catalog the composer last asked for. A `/` list is the
  * agent's, so switching threads has to ask again rather than show the old one. */
 export let commandsFetchedFor: string | null = null;
 
-/** The commands the current draft is choosing between, or `null` when the draft is
- * not typing a command word. */
-export function slashRows(): ReturnType<typeof filterCommands> | null {
-  const query = commandQuery(draft());
-  return query === null ? null : filterCommands(query);
+/** The checkout whose paths the open `@` list has asked for, so typing inside one
+ * word does not spawn Git per keystroke. It is forgotten when the word stops being
+ * a path: the next `@` reads the checkout again rather than offering what a turn
+ * has since changed. */
+let filesAskedFor: string | null = null;
+
+/** The rows the word being typed is choosing between, or `null` when the draft is
+ * not typing one. */
+export function composerRows(): CompletionRow[] | null {
+  const token = completionToken(draft());
+  return token === null ? null : composerCompletionRows(token);
+}
+
+function composerCompletionRows(token: CompletionToken): CompletionRow[] {
+  return completionRows(token, token.kind === "file" ? checkoutFilesForActiveThread() : null);
+}
+
+/** The checkout a thread runs in: its own worktree, else its project's. The list
+ * belongs to the checkout, not the thread — two threads in one worktree read the
+ * same paths. */
+function threadCheckout(id: string): string | null {
+  const shell = projectedShell(id);
+  if (shell === null) return null;
+  return shell.worktreePath ?? projects()[shell.project]?.path ?? null;
+}
+
+function checkoutFilesForActiveThread(): readonly CheckoutPath[] | null {
+  const id = activeThreadId();
+  const checkout = id === null ? null : threadCheckout(id);
+  return checkout === null ? null : filesFor(checkout);
 }
 
 /** Asks the thread's agent what commands it has, once per thread. */
@@ -2482,6 +2513,28 @@ export function refreshCommands(): void {
     .availableCommands(id)
     .then((answer) => noteCommands(answer.data))
     .catch((error: unknown) => reportFailure("pi.availableCommands", error));
+}
+
+/** Reads the `@` list's paths the first time the word being typed becomes a path,
+ * and forgets the open when it is no longer one.
+ *
+ * The read spawns Git, so it is a read per open rather than per keystroke: a list
+ * that is already being filtered stays as it is, and the next `@` starts from
+ * what the checkout holds then. */
+export function noteCompletionWord(kind: CompletionKind | null): void {
+  if (kind !== "file") {
+    filesAskedFor = null;
+    return;
+  }
+  const id = activeThreadId();
+  const checkout = id === null ? null : threadCheckout(id);
+  const daemon = id === null ? null : commandsForThread(id);
+  if (id === null || checkout === null || daemon === null || filesAskedFor === checkout) return;
+  filesAskedFor = checkout;
+  void daemon
+    .workspaceFiles(id)
+    .then((answer) => noteFiles(checkout, answer.files))
+    .catch((error: unknown) => reportFailure("workspace.files", error));
 }
 
 /** What the harness host needs to authenticate, and which of those it has. The

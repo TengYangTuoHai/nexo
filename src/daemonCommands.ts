@@ -235,6 +235,7 @@ export type WorkspaceChange = {
   removed: number | null;
 };
 export type WorkspaceChanges = { isGitRepo: boolean; files: WorkspaceChange[]; truncated: boolean };
+export type WorkspaceFiles = { isGitRepo: boolean; files: string[]; truncated: boolean };
 export type WorkspaceChangePatch = { text: string; truncated: boolean };
 export type ProjectScript = { name: string; command: string };
 export type ProjectScripts = { revision: number; scripts: ProjectScript[]; setup: string | null };
@@ -691,6 +692,14 @@ export class DaemonCommands {
 
   workspaceChanges(threadId: string): Promise<WorkspaceChanges> {
     return this.call("workspace.changes", { threadId }, readWorkspaceChanges, { timeoutMs: WORKSPACE_CHANGES_ANSWER_MS });
+  }
+
+  /** Every path the thread's checkout carries, for the composer's `@` list. */
+  workspaceFiles(threadId: string): Promise<WorkspaceFiles> {
+    return this.call("workspace.files", { threadId }, (value) => {
+      const answer = object(value, "workspace files");
+      return { isGitRepo: flag(answer, "isGitRepo"), files: texts(answer, "files"), truncated: flag(answer, "truncated") };
+    }, { timeoutMs: WORKSPACE_CHANGES_ANSWER_MS });
   }
 
   workspaceChangePatch(threadId: string, file: WorkspaceChange): Promise<WorkspaceChangePatch> {

@@ -1049,6 +1049,13 @@ the dispatch rules in `src/composer.ts` so they are testable without a renderer:
 - **Prompt history**: ArrowUp/ArrowDown walk the thread's own user prompts. The bindings
   are only live while the draft is empty or is itself a recall, so an arrow key still
   moves the caret inside a typed prompt; editing a recalled prompt drops the recall.
+- **Completion** (`src/composerCompletion.ts`): a word being typed offers its list above
+  the card. `/` is the agent's command catalog (`pi.availableCommands`, per thread), `$`
+  narrows that catalog to the commands the agent calls skills (`source: "skill"`), and
+  `@` is the checkout's paths (`workspace.files`: `git ls-files --cached --others
+  --exclude-standard`, capped, read once each time the list opens for a checkout). A pick
+  replaces just that word — `/name `, `/skill:name `, `@path ` — so a mention is usable
+  inside a sentence, and Return takes the top row while the word is still being typed.
 - **Esc** unwinds one thing at a time, in the order a person means it: rename, the model
   menu, a queue row being edited, a question Pi asked (Esc is Pi's own "cancelled"), and
   only then the run. Stopping a run follows Pi's RPC docs — `pi.clearQueue` first, and the

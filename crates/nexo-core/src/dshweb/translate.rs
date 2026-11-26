@@ -87,6 +87,8 @@ pub const JOB_LOG_CHARS: usize = 16_000;
 pub struct CommandRow {
     pub name: String,
     pub description: String,
+    /// The host's word for the kind of command, when it has one.
+    pub source: Option<String>,
 }
 
 /// A token figure the host may or may not have reported.
@@ -493,6 +495,7 @@ impl Session {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_owned(),
+                    source: row.get("source").and_then(Value::as_str).map(str::to_owned),
                 })
             })
             .collect();

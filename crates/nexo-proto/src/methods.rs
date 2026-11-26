@@ -119,6 +119,10 @@ pub enum Method {
     WorkspaceProbe,
     WorkspaceBranches,
     WorkspaceChanges,
+    /// The paths the thread's checkout carries: tracked, plus untracked ones
+    /// `.gitignore` does not exclude. A composer offers them after an `@`, so the
+    /// list is the checkout's rather than the agent's and needs no session.
+    WorkspaceFiles,
     WorkspaceChangePatch,
     WorkspaceRunScript,
     WorkspaceDeliveryStatus,
@@ -153,7 +157,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 75] = [
+pub const METHODS: [Method; 76] = [
     Method::CommandsGet,
     Method::ThreadsSubmit,
     Method::PiSend,
@@ -207,6 +211,7 @@ pub const METHODS: [Method; 75] = [
     Method::WorkspaceProbe,
     Method::WorkspaceBranches,
     Method::WorkspaceChanges,
+    Method::WorkspaceFiles,
     Method::WorkspaceChangePatch,
     Method::WorkspaceRunScript,
     Method::WorkspaceDeliveryStatus,
@@ -288,6 +293,7 @@ impl Method {
             Method::WorkspaceProbe => "workspace.probe",
             Method::WorkspaceBranches => "workspace.branches",
             Method::WorkspaceChanges => "workspace.changes",
+            Method::WorkspaceFiles => "workspace.files",
             Method::WorkspaceChangePatch => "workspace.changePatch",
             Method::WorkspaceRunScript => "workspace.runScript",
             Method::WorkspaceDeliveryStatus => "workspace.deliveryStatus",
@@ -341,6 +347,7 @@ impl Method {
                 | Method::WorkspaceProbe
                 | Method::WorkspaceBranches
                 | Method::WorkspaceChanges
+                | Method::WorkspaceFiles
                 | Method::WorkspaceChangePatch
                 | Method::WorkspaceDeliveryStatus
                 | Method::WorkspacePullRequest

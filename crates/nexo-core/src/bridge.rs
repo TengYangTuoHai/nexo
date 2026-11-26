@@ -129,6 +129,10 @@ pub struct BridgeConfig {
 pub struct SlashCommand {
     pub name: String,
     pub description: String,
+    /// What the agent calls this kind of command — Pi answers `extension`,
+    /// `prompt` or `skill` — so a composer can offer the skills apart from the
+    /// rest. `None` is a host that does not say.
+    pub source: Option<String>,
 }
 
 /// One record read from Pi, stamped with the position it holds in this process
@@ -582,6 +586,10 @@ fn remember_commands(inner: &Inner, value: &Value) {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
+                source: row
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
             })
         })
         .collect();
