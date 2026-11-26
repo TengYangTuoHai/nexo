@@ -389,21 +389,23 @@ export function SettingsDialog(props: SettingsDialogProps) {
               {t("settings.title")}
             </Text>
           </View>
-          <Each of={SECTIONS} key={(item) => item.id}>
-            {(item) => {
-              const entry = item();
-              return (
-                <RailEntry
-                  testID={`settings-nav-${entry.id}`}
-                  label={t(`settings.${entry.id}`)}
-                  icon={entry.icon}
-                  hue={entry.hue}
-                  selected={section() === entry.id}
-                  onPress={() => section.set(entry.id)}
-                />
-              );
-            }}
-          </Each>
+          <View style={{ flexDirection: "column", gap: 4 }}>
+            <Each of={SECTIONS} key={(item) => item.id}>
+              {(item) => {
+                const entry = item();
+                return (
+                  <RailEntry
+                    testID={`settings-nav-${entry.id}`}
+                    label={t(`settings.${entry.id}`)}
+                    icon={entry.icon}
+                    hue={entry.hue}
+                    selected={section() === entry.id}
+                    onPress={() => section.set(entry.id)}
+                  />
+                );
+              }}
+            </Each>
+          </View>
           <View style={{ flex: 1 }} />
           <View
             style={{
@@ -940,7 +942,7 @@ function ProjectsSection(props: {
   const label = (id: EnvironmentId) => (id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : (session(id)?.label ?? id));
   return (
     <SettingsSection testID={props.testID} title={t("settings.projects")}>
-      <Text style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17, paddingHorizontal: 16, paddingTop: 12 }}>
+      <Text style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17, paddingHorizontal: 16, paddingVertical: 12 }}>
         {t("settings.projectsDescription")}
       </Text>
       <If when={props.rows().length === 0}>
