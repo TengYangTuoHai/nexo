@@ -445,6 +445,30 @@ const ENVIRONMENT_STAGES: ReadonlyArray<EnvironmentStage> = [
   "forwarding",
 ];
 
+/** The local environment's directory is the one this window was launched in.
+ * The daemon's own cwd is whatever it inherited when it was spawned, which a
+ * reused daemon freezes long past the launch that created it — and comes back
+ * as a junk project at "/". Falls back to the daemon's report only when the
+ * launch directory itself is unknown. */
+function localLaunchDirectory(target: string | null): string | null {
+  if (target !== null) return null;
+  const value = (JSON.parse(bootstrap.paths()) as { workingDirectory?: unknown }).workingDirectory;
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+/** The filesystem root is not a checkout: a window launched from Finder has no
+ * launch directory worth naming. Treat it as no directory at all. */
+function isFilesystemRoot(path: string): boolean {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts.length === 0 || (parts.length === 1 && /^[A-Za-z]:$/.test(parts[0]));
+}
+
+function ensureWorkingDirectory(ensure: EnvironmentAnswer): string {
+  const direct = (ensure as { workingDirectory?: unknown }).workingDirectory;
+  if (typeof direct === "string") return direct;
+  return (ensure as { daemon?: { readiness?: { workingDirectory?: string } } }).daemon?.readiness?.workingDirectory ?? "";
+}
+
 function environmentStage(value: string): EnvironmentStage | null {
   return (ENVIRONMENT_STAGES as ReadonlyArray<string>).includes(value) ? (value as EnvironmentStage) : null;
 }
@@ -501,11 +525,9 @@ export async function startEnvironment(id: EnvironmentId): Promise<void> {
     return;
   }
 
-  const workingDirectory =
-    typeof (ensure as { workingDirectory?: unknown }).workingDirectory === "string"
-      ? (ensure as { workingDirectory: string }).workingDirectory
-      : (ensure as { daemon?: { readiness?: { workingDirectory?: string } } }).daemon?.readiness?.workingDirectory ?? "";
-  patchSession(id, { workingDirectory });
+  const launchDirectory = localLaunchDirectory(target);
+  const workingDirectory = launchDirectory ?? ensureWorkingDirectory(ensure);
+  patchSession(id, { workingDirectory: isFilesystemRoot(workingDirectory) ? "" : workingDirectory });
 
   let commands: DaemonCommands | null = null;
   const client = new DaemonClient({
