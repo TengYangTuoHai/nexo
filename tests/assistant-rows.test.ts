@@ -142,10 +142,12 @@ test("a run keeps steering and process in order through text, tools, approval an
     .toMatchObject({ live: true, streaming: true });
   const stored = { ...assistant("reply", "Checking files.All done."), runId, parts: writingAgain.parts as ChatMessage["parts"] };
   const folded = transcriptRows([initial, stored], null, run("completed"));
-  expect(visibleTranscriptRows(folded, []).map((row) => row.id)).toEqual(["prompt", "turn:run-one", "reply:text:1", "actions:run-one"]);
+  expect(visibleTranscriptRows(folded, []).map((row) => row.id))
+    .toEqual(["prompt", "turn:run-one", "reply", "reply:text:1", "actions:run-one"]);
   expect(folded.at(-1)).toMatchObject({ kind: "assistantActions", text: finalPart.text, alwaysVisible: true });
   const toolLast = transcriptRows([initial, { ...stored, text: part.text, parts: doing.parts as ChatMessage["parts"] }], null, run("completed"));
-  expect(visibleTranscriptRows(toolLast, []).map((row) => row.id)).toEqual(["prompt", "turn:run-one"]);
+  expect(visibleTranscriptRows(toolLast, []).map((row) => row.id))
+    .toEqual(["prompt", "turn:run-one", "reply", "actions:run-one"]);
   expect(visibleTranscriptRows(toolLast, ["turn:run-one"]).map((row) => row.id))
     .toEqual(["prompt", "turn:run-one", "reply", "process:run-one:0", "actions:run-one"]);
   const leadingSteer = transcriptRows([initial, steer, stored], null, run("completed"));
@@ -162,17 +164,19 @@ test("a run keeps steering and process in order through text, tools, approval an
   }
 });
 
-test("a completed turn folds earlier prose even without tools or a final answer", () => {
+test("a completed turn folds its steps and leaves every reply readable", () => {
   const prompt = user("prompt", "Review this.");
   const progress = assistant("progress", "Checking.");
   const answer = assistant("answer", "Done.");
-  const rows = transcriptRows([prompt, progress, answer], null, false);
-  expect(visibleTranscriptRows(rows, []).map((row) => row.id))
-    .toEqual(["prompt", "turn:prompt", "answer", "actions:prompt"]);
-  expect(visibleTranscriptRows(rows, ["turn:prompt"]).map((row) => row.id))
-    .toEqual(["prompt", "turn:prompt", "progress", "answer", "actions:prompt"]);
+  const prose = transcriptRows([prompt, progress, answer], null, false);
+  expect(prose.some((row) => row.kind === "turnFold")).toBe(false);
+  expect(visibleTranscriptRows(prose, []).map((row) => row.id))
+    .toEqual(["prompt", "progress", "answer", "actions:prompt"]);
   const noAnswer = transcriptRows([prompt, progress, { ...assistant("last", ""), thoughts: ["Reviewing."] }], null, false);
-  expect(visibleTranscriptRows(noAnswer, []).map((row) => row.id)).toEqual(["prompt", "turn:prompt"]);
+  expect(visibleTranscriptRows(noAnswer, []).map((row) => row.id))
+    .toEqual(["prompt", "turn:prompt", "progress", "actions:prompt"]);
+  expect(visibleTranscriptRows(noAnswer, ["turn:prompt"]).map((row) => row.id))
+    .toEqual(["prompt", "turn:prompt", "progress", "process:prompt:0", "actions:prompt"]);
 });
 
 test("tool cards use Claude and Codex arguments and refresh when the projected call changes", () => {

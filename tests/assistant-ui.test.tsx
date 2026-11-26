@@ -48,18 +48,19 @@ test("completed prose and admitted steering follow the DSH transcript", async ()
   await app.press("id:composer-send");
   await app.waitFor("text:Files listed.", { timeout: 30000 });
   await app.waitFor("id:working-row", { state: "gone" });
-  expect(app.shows("text:Checking the files.")).toBe(false);
+  expect(app.shows("text:Checking the files.")).toBe(true);
   expect(app.shows("label:Think")).toBe(false);
   expect(app.shows("label:Bash")).toBe(false);
   await app.screenshot("shots/dsh-prose-folded.png");
   await app.press("text:Completed in");
-  await app.waitFor("text:Checking the files.");
-  expect(app.shows("label:Think")).toBe(true);
+  await app.waitFor("label:Think");
   expect(app.shows("label:Bash")).toBe(true);
+  expect(app.shows("text:Checking the files.")).toBe(true);
   expect(app.shows("text:Files listed.")).toBe(true);
   await app.screenshot("shots/dsh-prose-expanded.png");
   await app.press("text:Completed in");
-  await app.waitFor("text:Checking the files.", { state: "gone" });
+  await app.waitFor("label:Think", { state: "gone" });
+  expect(app.shows("text:Checking the files.")).toBe(true);
   expect(app.shows("text:Files listed.")).toBe(true);
 
   await app.type("id:composer-input", "interleave with steering");

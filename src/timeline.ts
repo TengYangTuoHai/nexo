@@ -49,7 +49,6 @@ export type AssistantMessageRow = {
   at: number | null;
   live: boolean;
   streaming?: boolean;
-  foldId?: string;
 };
 
 /** One image block of an assistant message: a picture the model returned,
@@ -68,7 +67,6 @@ export type AssistantActionsRow = {
   text: string;
   at: number | null;
   alwaysVisible: boolean;
-  foldId?: string;
   outputTokens?: number | null;
   durationMs?: number | null;
 };
@@ -516,9 +514,9 @@ export function userMessageRows(
 /* The rows a stored message contributes, cached on the message object so an
  * unchanged message rebuilds nothing. Replaying a leaf runs the same
  * operations the loop would — stamps, run pushes, flush — per call, which is
- * what keeps fold and turn structure live. Cached rows are never mutated;
- * the fold layer builds fresh copies when it assigns a foldId. */
-type AssistantLeafItem = { row: ThoughtRow | CallRow; stampAt: number | null; resetsFinalReply: boolean };
+ * what keeps fold and turn structure live. Cached rows are never mutated: the
+ * fold marks only the process rows, which are built fresh on every call. */
+type AssistantLeafItem = { row: ThoughtRow | CallRow; stampAt: number | null };
 type AssistantLeaf = {
   operations: Array<
     { kind: "run"; items: AssistantLeafItem[] }
@@ -544,11 +542,11 @@ function assistantLeaf(stored: ChatMessage): AssistantLeaf {
   for (const [index, part] of parts.entries()) {
     if (part.kind === "thinking") {
       if (part.text.trim() === "") continue;
-      pushLeafRun(operations, { row: { kind: "thought", id: `thought:${stored.id}:${index}`, at, text: part.text }, stampAt: at, resetsFinalReply: false });
+      pushLeafRun(operations, { row: { kind: "thought", id: `thought:${stored.id}:${index}`, at, text: part.text }, stampAt: at });
       continue;
     }
     if (part.kind === "call") {
-      pushLeafRun(operations, { row: callRow(part.call, at), stampAt: part.call.at ?? at, resetsFinalReply: true });
+      pushLeafRun(operations, { row: callRow(part.call, at), stampAt: part.call.at ?? at });
       continue;
     }
     if (part.kind === "image") {
@@ -586,7 +584,7 @@ function pushLeafRun(operations: AssistantLeaf["operations"], item: AssistantLea
 
 /** The rows on screen: the thread's messages, the live reply, and the prompts
  * the host is holding. Thinking and tool calls join a step-process group, prose
- * stands outside it, and a completed turn folds the work before its answer. */
+ * stands outside it, and a completed turn folds its steps before the answer. */
 export function transcriptRows(
   messages: readonly ChatMessage[],
   live: LiveMessage | null,
@@ -606,7 +604,6 @@ export function transcriptRows(
   let turnEndedAt: number | null = null;
   let turnRows: TranscriptRow[] = [];
   let closingActions: AssistantActionsRow | null = null;
-  let finalReplyId: string | null = null;
   let interleavedInput = false;
   let turnHasLive = false;
   let hasSteered = false;
@@ -665,14 +662,14 @@ export function transcriptRows(
       || (status === undefined && (stopReason === "aborted" || stopReason === "cancelled"));
     const terminal = open ? undefined : failure ? "failed" : stopped ? "stopped" : undefined;
     const foldId = `turn:${turnId}`;
-    const isProcessContent = (row: TranscriptRow): row is ProcessRow | AssistantMessageRow =>
-      row.kind === "process" || (row.kind === "assistant" && row.id !== finalReplyId);
-    const hasProcess = !open && turnRows.some(isProcessContent);
-    const collapsible = hasProcess && !interleavedInput && terminal === undefined;
+    /* A fold holds the steps the turn took — thoughts and tool calls — never the
+     * prose between them: every reply stays readable while the turn is closed. */
+    const hasSteps = !open && turnRows.some((row) => row.kind === "process");
+    const collapsible = hasSteps && !interleavedInput && terminal === undefined;
     const tail = turnRows.at(-1);
     let addedHeader = false;
     for (const row of turnRows) {
-      if (!addedHeader && !open && row.kind !== "user" && (hasProcess || terminal !== undefined)) {
+      if (!addedHeader && !open && row.kind !== "user" && (hasSteps || terminal !== undefined)) {
         const started = outcome?.startedAtMs ?? turnStartedAt;
         const ended = outcome?.completedAtMs ?? turnEndedAt;
         rows.push({
@@ -683,18 +680,11 @@ export function transcriptRows(
         });
         addedHeader = true;
       }
-      // Process rows are freshly built each call, so they are mutated in
-      // place. Cached leaf rows are never mutated — a foldId is assigned by
-      // copying, keeping the cache clean for the rest of the call.
+      // Process rows are freshly built each call, so the fold marks them in
+      // place; every other row is a cached leaf that stays untouched.
       if (row.kind === "process") {
         row.openTurn = open;
-        if (collapsible && isProcessContent(row)) row.foldId = foldId;
-        rows.push(row);
-        continue;
-      }
-      if (collapsible && isProcessContent(row)) {
-        rows.push({ ...(row as ProcessRow | AssistantMessageRow), foldId });
-        continue;
+        if (collapsible) row.foldId = foldId;
       }
       rows.push(row);
     }
@@ -703,13 +693,11 @@ export function transcriptRows(
     }
     if (!open && closingActions !== null) {
       closingActions.alwaysVisible = current && tail?.id === closingActions.replyId;
-      if (collapsible && closingActions.replyId !== finalReplyId) closingActions.foldId = foldId;
       rows.push(closingActions);
     }
     turnRows = [];
     stopReason = null;
     closingActions = null;
-    finalReplyId = null;
     interleavedInput = false;
     turnHasLive = false;
     turnStartedAt = null;
@@ -774,7 +762,6 @@ export function transcriptRows(
       return;
     }
     enterRun(message.runId, message.id, false);
-    finalReplyId = null;
     turnHasLive ||= streaming;
     const runState = turnRunId === null ? undefined : context?.find(turnRunId)?.status;
     const writing = streaming && (runState === undefined || runState === "running");
@@ -787,7 +774,6 @@ export function transcriptRows(
         if (operation.kind === "run") {
           for (const item of operation.items) {
             stamp(item.stampAt);
-            if (item.resetsFinalReply) finalReplyId = null;
             run.push(item.row);
           }
           continue;
@@ -799,7 +785,6 @@ export function transcriptRows(
         }
         turnRows.push(operation.row);
         if (operation.kind === "text" && operation.actions !== null) {
-          finalReplyId = operation.row.id;
           closingActions = {
             kind: "assistantActions", id: `actions:${turnId}`, replyId: operation.row.id, at,
             text: operation.actions.text,
@@ -829,7 +814,6 @@ export function transcriptRows(
         continue;
       }
       if (part.kind === "call") {
-        finalReplyId = null;
         stamp(part.call.at ?? at);
         run.push(callRow(part.call, at));
         continue;
@@ -857,7 +841,6 @@ export function transcriptRows(
       }
       const id = textRowId(message.id, textIndex++);
       if (index === lastTextIndex && !streaming) {
-        finalReplyId = id;
         closingActions = {
           kind: "assistantActions", id: `actions:${turnId}`, replyId: id, at,
           text: part.text,
@@ -931,7 +914,7 @@ export function transcriptRows(
   });
 }
 
-/** Expanding a turn restores its process rows and intermediate replies in order. */
+/** Expanding a turn restores its steps in order; its replies never left. */
 export function visibleTranscriptRows(
   rows: readonly TranscriptRow[],
   openedTurnFolds: readonly string[],
