@@ -51,3 +51,18 @@ test("the composer during a real Pi turn", async () => {
   expect(app.value("id:composer-input")).toBe("");
   await app.screenshot("shots/composer-queued.png");
 });
+
+test("typing after selecting transcript text lands in the composer", async () => {
+  const app = await launch();
+  await app.type("id:composer-input", "Select my bubble.");
+  await app.waitFor("id:composer-send", { timeout: 15000 });
+  await app.press("id:composer-send");
+  await app.waitFor("id:turn-user-text", { timeout: 60000 });
+  await app.wait(300);
+  /* Select the user bubble's text, so a non-input view inside the chat screen
+   * holds the keyboard. Every message the file left behind shows a bubble of
+   * its own, so the drag targets this bubble by its text. */
+  await app.drag("text:Select my bubble.", { x: 80 });
+  await app.keyboard.press("a");
+  expect(app.value("id:composer-input")).toContain("a");
+}, 120_000);

@@ -44,7 +44,10 @@ export function copyTranscriptText(id: string, text: string): void {
     clearTimeout(previous);
     copyTimers.delete(id);
   }
-  void Clipboard.writeText(text).then(() => {
+  void Clipboard.writeText(text).then((result) => {
+    /* Only a write the platform took shows the feedback; a refused one must
+     * leave the row as it is. */
+    if (result === "failed") return;
     copiedRow.set(id);
     const timer = setTimeout(() => {
       copyTimers.delete(id);

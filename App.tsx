@@ -661,7 +661,10 @@ function DesktopShell() {
           changesOpen={workspacePanel() === "changes"}
           toggleChanges={() => workspacePanel() === "changes" ? closeWorkspacePanel() : openWorkspacePanel("changes")}
         />
+        {/* Typing while the transcript or an overlay here holds the keyboard
+         * goes to the composer's input (its first input), not the view. */}
         <View
+          captureKeys="text"
           class="flex-1 min-h-0"
           style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}
           onLayout={(event) => laneHeight.set(event.bounds.size.height)}
@@ -981,7 +984,7 @@ function Sidebar(props: { openMessageSearch: () => void }) {
           </View>
         </View>
       </If>
-      <Scroll testID="thread-sidebar" class="flex-1" style={{ flex: 1, minHeight: 0 }}>
+      <Scroll testID="thread-sidebar" smoothWheel class="flex-1" style={{ flex: 1, minHeight: 0 }}>
         <View class="gap-1 px-3" style={{ gap: 4, paddingHorizontal: 12 }}>
           <If when={pinned().length > 0}>
             <View testID="sidebar-pinned">
@@ -1342,7 +1345,7 @@ function ThreadDetailsCard(props: { openScripts: () => void }) {
         ],
       }}
     >
-      <Scroll class="flex-1" style={{ flex: 1, minHeight: 0 }}>
+      <Scroll smoothWheel class="flex-1" style={{ flex: 1, minHeight: 0 }}>
         {/* A scroll view takes the height it is given, not its content's, so the content
          * is measured and the card sized to it — T3 Code measures the card's content the
          * same way, to decide how much of it the room leaves room for. */}

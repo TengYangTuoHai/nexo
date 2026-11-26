@@ -373,6 +373,7 @@ export function Transcript(props: { compact?: boolean }) {
             each={rows()}
             keyExtractor={(row) => row.id}
             estimatedItemSize={96}
+            smoothWheel
             initialScrollAtEnd
             maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW_END_THRESHOLD }}
             alignment="bottom"

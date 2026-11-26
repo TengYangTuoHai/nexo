@@ -159,7 +159,10 @@ export function KeyDetail(props: { usedBy: string[]; onRemoved: () => void }) {
   const copy = () => {
     const publicKey = key()?.publicKey ?? "";
     if (publicKey === "") return;
-    void Clipboard.writeText(publicKey).then(() => {
+    void Clipboard.writeText(publicKey).then((result) => {
+      /* Only a write the platform took shows the feedback; a refused one must
+       * leave the row as it is. */
+      if (result === "failed") return;
       copied.set(true);
       setTimeout(() => copied.set(false), 1800);
     });
