@@ -631,8 +631,10 @@ export const pendingThreadActions = signal<string[]>([]);
 export const titleHover = signal(false);
 /** The sidebar's own height: the open shelves' shared scroll budget is a share of it. */
 export const sidebarHeight = signal(0);
-/** T3 keeps Working and Settled as bottom shelves, collapsed until you open them. */
-export const workingShelfOpen = signal(false);
+/** T3 keeps the shelves bottom-anchored. The Working shelf opens itself while it has
+ * tasks; Settled and Archived stay collapsed until you open them. The user's own close
+ * of the Working shelf is final for this launch: a task landing must not reopen it. */
+export const workingShelfUserClosed = signal(false);
 export const settledShelfOpen = signal(false);
 export const archivedShelfOpen = signal(false);
 /** The thread whose deletion this window is asking about, by its id: the dialog

@@ -272,7 +272,7 @@ import {
   pendingThreadActions,
   titleHover,
   sidebarHeight,
-  workingShelfOpen,
+  workingShelfUserClosed,
   settledShelfOpen,
   archivedShelfOpen,
   deletingThread,
@@ -933,7 +933,10 @@ function Sidebar(props: { openMessageSearch: () => void }) {
   const archived = () => view().archived;
   /** A collapsed shelf still shows the thread you are looking at. */
   const routeRow = (shells: ThreadShell[]) => shells.filter((shell) => shell.id === activeThreadId());
-  const workingRows = () => (workingShelfOpen() ? working() : routeRow(working()));
+  /** The Working shelf opens itself while it has tasks; a close the person made by
+   * hand here is final. Settled and Archived stay collapsed until you open them. */
+  const workingOpen = () => !workingShelfUserClosed() && working().length > 0;
+  const workingRows = () => (workingOpen() ? working() : routeRow(working()));
   const settledRows = () => (settledShelfOpen() ? settledListed() : routeRow(settledListed()));
   const archivedRows = () => (archivedShelfOpen() ? archived().listed : routeRow(archived().listed));
   const hasShelf = () =>
@@ -941,7 +944,7 @@ function Sidebar(props: { openMessageSearch: () => void }) {
   /** Open shelves split their share of the sidebar, so three of them cannot leave
    * the thread list with nothing; a closed shelf asks for no rows. */
   const openShelves = () =>
-    (workingShelfOpen() && working().length > 0 ? 1 : 0) +
+    (workingOpen() ? 1 : 0) +
     (settledShelfOpen() && settled().listed.length > 0 ? 1 : 0) +
     (archivedShelfOpen() && archived().listed.length > 0 ? 1 : 0);
   const shelfRowsMax = () => {
@@ -1023,8 +1026,8 @@ function Sidebar(props: { openMessageSearch: () => void }) {
               id="working"
               label={t("sidebar.working")}
               count={working().length}
-              expanded={workingShelfOpen()}
-              onToggle={() => workingShelfOpen.set(!workingShelfOpen())}
+              expanded={workingOpen()}
+              onToggle={() => workingShelfUserClosed.set(workingOpen())}
             />
             <Scroll testID="sidebar-working-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }}>
               <Each of={workingRows()} key={(shell) => shell.id}>
