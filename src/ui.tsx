@@ -374,7 +374,10 @@ export function SectionHeader(props: { id: string; label: string; count: number;
       <View class="flex-row items-center" style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
         <Text style={{ color: palette.secondaryLabel, fontSize: 11 }}>{props.count}</Text>
         <If when={props.onToggle !== undefined}>
-          <Text style={{ color: palette.secondaryLabel, fontSize: 11 }}>{props.expanded ? "⌄" : "›"}</Text>
+          <Image
+            src={chevronDownIcon}
+            style={{ width: 12, height: 12, flexShrink: 0, tintColor: palette.secondaryLabel, rotate: props.expanded ? 0 : -90 }}
+          />
         </If>
       </View>
     </View>
