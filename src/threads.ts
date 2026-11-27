@@ -222,6 +222,16 @@ export function isSettled(shell: ThreadShell): boolean {
   return shell.settledOverride === "settled";
 }
 
+/** The "done" mark a completed run leaves on its row: a run that ended as
+ * completed is the news the row can still carry. Settled and archived rows say
+ * their own thing — settled is the user's own mark, archived is put away. */
+export function isDone(shell: ThreadShell): boolean {
+  return shell.status === "completed"
+    && shell.latestRunCompletedAt !== null
+    && !isSettled(shell)
+    && shell.archivedAt === null;
+}
+
 /** The background work a window shows above the composer: the jobs still doing
  * something, which are the ones with output to watch and a process to stop.
  *
@@ -353,4 +363,21 @@ export function activeThreadId(): string | null {
 
 export function setActiveThread(id: string | null): void {
   activeId.set(id);
+}
+
+/** The completions the person has dismissed in this window, keyed by thread,
+ * recording the completion it dismissed: a run that ends as completed shows the
+ * mark again, even for a thread dismissed by an earlier run. */
+const doneMarkDismissed = signal<Record<string, string>>({});
+
+/** Clicking the session dismisses the mark it left: the person is looking at it. */
+export function dismissDoneMark(shell: ThreadShell): void {
+  if (shell.latestRunCompletedAt === null) return;
+  doneMarkDismissed.set({ ...doneMarkDismissed(), [shell.id]: shell.latestRunCompletedAt });
+}
+
+/** Whether the row carries the "done" mark: the run ended as completed, and the
+ * person has not clicked the session since. */
+export function doneMarkVisible(shell: ThreadShell): boolean {
+  return isDone(shell) && doneMarkDismissed()[shell.id] !== shell.latestRunCompletedAt;
 }

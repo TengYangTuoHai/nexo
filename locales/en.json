@@ -130,6 +130,7 @@
     "active": "Active",
     "working": "Working",
     "settled": "Settled",
+    "done": "Done",
     "archived": "Archived",
     "loadMore": "Load more threads",
     "loading": "Loading threads…",

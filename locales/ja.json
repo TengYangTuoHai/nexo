@@ -130,6 +130,7 @@
     "active": "アクティブ",
     "working": "実行中",
     "settled": "完了",
+    "done": "完了",
     "archived": "アーカイブ",
     "loadMore": "さらにスレッドを読み込む",
     "loading": "スレッドを読み込んでいます…",

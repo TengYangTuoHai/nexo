@@ -121,7 +121,7 @@ import {
   rememberModel,
   rememberThinkingLevel,
 } from "./src/sessionPreference";
-import { activeThreadId, hasRunInFlight, setActiveThread, sidebarRunStatus } from "./src/threads";
+import { activeThreadId, dismissDoneMark, doneMarkVisible, hasRunInFlight, setActiveThread, sidebarRunStatus } from "./src/threads";
 import {
   dismissThreadNotification,
   quietThreadNotification,
@@ -1653,6 +1653,9 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
   /** The run it has in flight, which leads the row instead of its time: T3 Code's
    * `topStatus`. Null when there is nothing going on. */
   const run = () => sidebarRunStatus(shell(), now());
+  /** A run that ended as completed, whose mark the person has not dismissed: it
+   * takes the corner the time normally holds. */
+  const done = () => doneMarkVisible(shell());
   const runTint = () => {
     const tone = run()?.tone;
     if (tone === "working") return palette.update;
@@ -1672,7 +1675,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
     <View
       testID={`sidebar-thread-${shell().id}`}
       accessibilityLabel={shell().title}
-      onPress={() => { if (!editing()) openThread(shell().id); }}
+      onPress={() => { if (!editing()) { dismissDoneMark(shell()); openThread(shell().id); } }}
       onContextMenu={(event) => openSidebarThreadMenu(shell().id, event.pagePosition)}
       class="group"
       style={{
@@ -1718,9 +1721,26 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
           {projectName(shell().project)}
         </Text>
         <View style={{ position: "relative", height: 20, flexDirection: "row", alignItems: "center", justifyContent: "flex-end" }}>
-          {/* The time, or the run it has in flight: T3 Code gives the row's state
-           * this slot and the time only when there is nothing to report. */}
-          <If when={run() === null}>
+          {/* The mark a completed run leaves, or the time: T3 Code gives the row's
+           * state this slot and the time only when there is nothing to report. */}
+          <If when={run() === null && done()}>
+            <View
+              testID={`sidebar-thread-done-${shell().id}`}
+              class="group-hover:opacity-0 group-focus-visible:opacity-0"
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 3,
+                transitionProperty: "opacity",
+                transitionDuration: ROW_REVEAL_MS,
+                ...(actionFocused() ? { opacity: 0 } : {}),
+              }}
+            >
+              <Image src={checkIcon} style={{ width: 11, height: 11, tintColor: palette.success }} />
+              <Text style={{ color: palette.success, fontSize: 11, fontWeight: "600" }}>{t("sidebar.done")}</Text>
+            </View>
+          </If>
+          <If when={run() === null && !done()}>
             <Text
               class="group-hover:opacity-0 group-focus-visible:opacity-0"
               style={{

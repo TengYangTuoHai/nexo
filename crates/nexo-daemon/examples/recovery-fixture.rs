@@ -215,6 +215,19 @@ fn seed_sidebar_rows(store: &Store, project: &nexo_proto::entities::Project, now
             name: "Fake Model".into(),
         });
         row.thinking_level = Some("high".into());
+        if id == "qa-row-3" {
+            // A run that ended as completed: the row reads as finished, and the
+            // "done" mark sits in its corner until the person clicks the session.
+            row.run = Some(Run {
+                id: format!("run-{id}"),
+                thread_id: id.to_owned(),
+                status: RunStatus::Completed,
+                requested_at_ms: Some(now - 210_000),
+                started_at_ms: Some(now - 209_000),
+                completed_at_ms: Some(now - 200_000),
+                outcome_unknown: false,
+            });
+        }
         if pinned {
             row.pinned_at_ms = Some(at);
         }

@@ -55,6 +55,14 @@ test("a row lifts under the pointer and offers its own actions", async () => {
   expect(app.shows("id:sidebar-pinned")).toBe(false);
   await app.screenshot("shots/sr-6-unpinned.png");
 
+  /* A run that ended as completed leaves its "done" mark in the corner: the row
+   * reads as finished until the person clicks the session. */
+  expect(app.shows("id:sidebar-thread-done-qa-row-3")).toBe(true);
+  await app.screenshot("shots/sr-done-mark.png");
+  await app.press("id:sidebar-thread-qa-row-3");
+  await app.wait(300);
+  expect(app.shows("id:sidebar-thread-done-qa-row-3")).toBe(false);
+
   /* Settle from the row itself: the run goes to the Settled shelf, and the row is
    * still there, now offering the way back. */
   await app.hover("id:sidebar-thread-qa-row-3");

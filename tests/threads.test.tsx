@@ -3,6 +3,9 @@ import {
   activeFrom,
   activeThreadId,
   archivedFrom,
+  dismissDoneMark,
+  doneMarkVisible,
+  isDone,
   isSettled,
   isThreadWorking,
   lastActivityMs,
@@ -250,4 +253,32 @@ test("only the background work still going gets a card above the composer", () =
   expect(liveBackgroundJobs(roster).map((row) => row.id)).toEqual(["b", "d"]);
   expect(liveBackgroundJobs([])).toEqual([]);
   expect(liveBackgroundJobs([job("f", "completed")])).toEqual([]);
+});
+
+test("a completed run leaves the done mark, and clicking the session dismisses it", () => {
+  const done = shell({
+    id: "t-done",
+    status: "completed",
+    latestRunCompletedAt: new Date(T0).toISOString(),
+  });
+  expect(isDone(done)).toBe(true);
+  expect(doneMarkVisible(done)).toBe(true);
+
+  /* Clicking the session dismisses the mark; the completion it dismissed is
+   * what is kept, so a later run's completion shows the mark again. */
+  dismissDoneMark(done);
+  expect(doneMarkVisible(done)).toBe(false);
+  const followed = shell({
+    id: "t-done",
+    status: "completed",
+    latestRunCompletedAt: new Date(T0 + 5_000).toISOString(),
+  });
+  expect(doneMarkVisible(followed)).toBe(true);
+
+  /* Only a run that ended as completed leaves the mark, and settled or archived
+   * rows say their own thing. */
+  expect(isDone(shell())).toBe(false);
+  expect(isDone(shell({ status: "completed", latestRunCompletedAt: null }))).toBe(false);
+  expect(isDone(shell({ status: "completed", latestRunCompletedAt: new Date(T0).toISOString(), settledOverride: "settled" }))).toBe(false);
+  expect(isDone(shell({ status: "completed", latestRunCompletedAt: new Date(T0).toISOString(), archivedAt: new Date(T0).toISOString() }))).toBe(false);
 });

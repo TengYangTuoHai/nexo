@@ -130,6 +130,7 @@
     "active": "进行中",
     "working": "运行中",
     "settled": "已结束",
+    "done": "完成",
     "archived": "已归档",
     "loadMore": "加载更多线程",
     "loading": "正在加载线程…",
