@@ -181,8 +181,26 @@ export type TurnFoldRow = {
   outcome?: "failed" | "stopped";
 };
 
+/** A context compaction an agent reported: a marker in the flow, not a turn.
+ * `summary` is empty when the agent did not share one; `items` and `tokensBefore`
+ * are its own counts, `null` when it reports neither. */
+export type CompactionRow = {
+  kind: "compaction";
+  id: string;
+  at: number | null;
+  summary: string;
+  items: number | null;
+  tokensBefore: number | null;
+};
+
 export type TranscriptMessageRow = UserMessageRow | AssistantMessageRow | AssistantImagesRow;
-export type TranscriptRow = TranscriptMessageRow | AssistantActionsRow | ProcessRow | TurnFoldRow | { kind: "working"; id: string };
+export type TranscriptRow =
+  | TranscriptMessageRow
+  | AssistantActionsRow
+  | ProcessRow
+  | TurnFoldRow
+  | CompactionRow
+  | { kind: "working"; id: string };
 
 export type LiveMessage = {
   id: string;
@@ -437,7 +455,7 @@ export function callRow(call: CallSource, at: number | null = null): CallRow {
   return row;
 }
 
-type Part = { kind: "text"; text: string } | { kind: "thinking"; text: string } | { kind: "call"; call: ToolCallRow } | { kind: "image"; src: string };
+type Part = MessagePart;
 
 function orderedParts(message: ChatMessage | LiveMessage): readonly Part[] {
   if (message.parts !== undefined) return message.parts;
@@ -526,6 +544,29 @@ type AssistantLeaf = {
 };
 const assistantLeafCache = new WeakMap<ChatMessage, { parts: readonly MessagePart[]; leaf: AssistantLeaf }>();
 const userLeafCache = new WeakMap<ChatMessage, { parts: readonly MessagePart[] | undefined; leaf: UserMessageRow }>();
+const compactionLeafCache = new WeakMap<ChatMessage, { parts: readonly MessagePart[] | undefined; rows: CompactionRow[] }>();
+
+/* A system message is the daemon's compaction marker. It is cached like the other
+ * leaves: an unrelated projection update rebuilds the row list, not this row. */
+function compactionRowsOf(stored: ChatMessage): CompactionRow[] {
+  const parts = stored.parts;
+  const cached = compactionLeafCache.get(stored);
+  if (cached !== undefined && cached.parts === parts) return cached.rows;
+  const rows: CompactionRow[] = [];
+  for (const [index, part] of (parts ?? []).entries()) {
+    if (part.kind !== "compaction") continue;
+    rows.push({
+      kind: "compaction",
+      id: parts !== undefined && parts.length === 1 ? stored.id : `${stored.id}:compaction:${index}`,
+      at: stored.at,
+      summary: part.compaction.summary,
+      items: part.compaction.items,
+      tokensBefore: part.compaction.tokensBefore,
+    });
+  }
+  compactionLeafCache.set(stored, { parts, rows });
+  return rows;
+}
 
 function assistantLeaf(stored: ChatMessage): AssistantLeaf {
   const parts = orderedParts(stored);
@@ -557,6 +598,8 @@ function assistantLeaf(stored: ChatMessage): AssistantLeaf {
       });
       continue;
     }
+    // A compaction belongs to a system row, which never takes this path.
+    if (part.kind === "compaction") continue;
     if (part.text.trim() === "") continue;
     const id = textRowId(stored.id, textIndex++);
     const isFinalText = index === lastTextIndex;
@@ -731,6 +774,17 @@ export function transcriptRows(
 
   const pushMessage = (message: ChatMessage | LiveMessage, streaming = false) => {
     const stored = "role" in message ? message : null;
+    /* A compaction closes the steps before it and then stands alone: it is not a
+     * turn, so it does not open a run or take part in a reply's actions. */
+    if (stored?.role === "system") {
+      flushRun(false);
+      if (stored.at !== null) {
+        turnStartedAt ??= stored.at;
+        turnEndedAt = Math.max(turnEndedAt ?? stored.at, stored.at);
+      }
+      for (const row of compactionRowsOf(stored)) turnRows.push(row);
+      return;
+    }
     if (stored?.role === "user") {
       enterRun(message.runId, message.id, !isSteerIntent(stored.intent));
       flushRun(false);
@@ -833,6 +887,8 @@ export function transcriptRows(
         });
         continue;
       }
+      // A compaction belongs to a system row, which never takes this path.
+      if (part.kind === "compaction") continue;
       if (part.text.trim() === "") continue;
       flushRun(false);
       if (at !== null) {

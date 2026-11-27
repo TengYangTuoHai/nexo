@@ -1211,6 +1211,7 @@ fn thinking_and_a_tool_call_keep_their_own_blocks() {
             nexo_proto::entities::ContentBlock::Thinking { .. } => "thinking",
             nexo_proto::entities::ContentBlock::ToolCall { .. } => "toolCall",
             nexo_proto::entities::ContentBlock::ToolResult { .. } => "toolResult",
+            nexo_proto::entities::ContentBlock::Compaction { .. } => "compaction",
         })
         .collect();
     assert_eq!(kinds, vec!["thinking", "text", "toolCall", "text"]);
@@ -2152,4 +2153,162 @@ fn the_raw_readers_survive_pi_looser_than_its_docs() {
         "one plain string"
     );
     assert_eq!(raw::result_text(Some(&json!("plain"))), "plain");
+}
+
+/* ------------------------------------------------------------- compaction ---- */
+
+fn compaction_of(message: &nexo_proto::entities::Message) -> &ContentBlock {
+    message
+        .content
+        .blocks()
+        .expect("system rows are blocks")
+        .iter()
+        .find(|block| matches!(block, ContentBlock::Compaction { .. }))
+        .expect("a compaction block")
+}
+
+#[test]
+fn a_compaction_end_leaves_a_system_marker_between_the_replies() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": "Before."}],
+            "timestamp": 1_700_000_001_000i64,
+        }}),
+    );
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "compaction_end",
+            "reason": "threshold",
+            "aborted": false,
+            "willRetry": false,
+            "result": {"summary": "The thread listed the checkout.", "tokensBefore": 48_210},
+        }),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": "After."}],
+            "timestamp": 1_700_000_002_000i64,
+        }}),
+    );
+
+    let upsert = events
+        .iter()
+        .find_map(|event| match event {
+            EventBody::MessageUpsert { message } => Some(message),
+            _ => None,
+        })
+        .expect("the marker is its own row");
+    assert_eq!(upsert.role, nexo_proto::entities::MessageRole::System);
+    match compaction_of(upsert) {
+        ContentBlock::Compaction {
+            summary,
+            items,
+            tokens_before,
+        } => {
+            assert_eq!(summary, "The thread listed the checkout.");
+            assert_eq!(*items, None);
+            assert_eq!(*tokens_before, Some(48_210));
+        }
+        other => panic!("expected a compaction block, got {other:?}"),
+    }
+
+    let state = projector.thread(T1).expect("thread");
+    let roles: Vec<_> = state
+        .messages
+        .iter()
+        .map(|message| message.role)
+        .collect();
+    assert_eq!(
+        roles,
+        vec![
+            nexo_proto::entities::MessageRole::Assistant,
+            nexo_proto::entities::MessageRole::System,
+            nexo_proto::entities::MessageRole::Assistant,
+        ]
+    );
+    // The sidebar preview is still what the agent said, not the daemon's marker.
+    let latest = state.shell.latest_message.as_ref().expect("latest message");
+    assert_eq!(latest.text, "After.");
+}
+
+#[test]
+fn an_aborted_or_skipped_compaction_leaves_no_row() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    let aborted = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "auto_compaction_end", "aborted": true, "result": null}),
+    );
+    let skipped = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "manual_compaction_end", "skipped": true, "errorMessage": "nothing to compact"}),
+    );
+
+    assert!(aborted.is_empty());
+    assert!(skipped.is_empty());
+    assert!(projector.thread(T1).expect("thread").messages.is_empty());
+}
+
+#[test]
+fn a_history_read_rebuilds_the_compaction_summary_pi_kept() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "response",
+            "command": "get_messages",
+            "success": true,
+            "data": {"messages": [
+                {"role": "compactionSummary", "summary": "Earlier: listed the files.",
+                 "tokensBefore": 7_500, "timestamp": 1_700_000_000_500i64},
+                {"role": "user", "content": "Then add the transport.",
+                 "timestamp": 1_700_000_001_000i64},
+                {"role": "assistant", "content": [{"type": "text", "text": "On it."}],
+                 "timestamp": 1_700_000_002_000i64},
+            ]},
+        }),
+    );
+
+    let state = projector.thread(T1).expect("thread");
+    let roles: Vec<_> = state
+        .messages
+        .iter()
+        .map(|message| message.role)
+        .collect();
+    assert_eq!(
+        roles,
+        vec![
+            nexo_proto::entities::MessageRole::System,
+            nexo_proto::entities::MessageRole::User,
+            nexo_proto::entities::MessageRole::Assistant,
+        ]
+    );
+    match compaction_of(&state.messages[0]) {
+        ContentBlock::Compaction {
+            summary,
+            items,
+            tokens_before,
+        } => {
+            assert_eq!(summary, "Earlier: listed the files.");
+            assert_eq!(*items, None);
+            assert_eq!(*tokens_before, Some(7_500));
+        }
+        other => panic!("expected a compaction block, got {other:?}"),
+    }
 }

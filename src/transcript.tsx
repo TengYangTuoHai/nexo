@@ -34,6 +34,7 @@ import type {
   AssistantActionsRow,
   AssistantImagesRow,
   AssistantMessageRow,
+  CompactionRow,
   PendingSteer,
   ProcessRow,
   TranscriptRow,
@@ -46,6 +47,7 @@ import { TranscriptImageLightbox, MessageImage } from "./transcriptImages";
 import { FileCard } from "./fileCard";
 import type { MessageAttachment } from "./threads";
 import { StepProcessGroup, TurnFoldRowView, WorkingRow } from "./transcriptProcess";
+import { CompactionRowView } from "./transcriptCompaction";
 import {
   clearTranscriptTimers,
   expandedTurnFolds,
@@ -157,6 +159,7 @@ function TranscriptCell(props: { row: () => TranscriptRow }) {
         if (item.kind === "assistantImages") return <AssistantImages row={() => row() as AssistantImagesRow} />;
         if (item.kind === "assistantActions") return <AssistantActions row={() => row() as AssistantActionsRow} />;
         if (item.kind === "process") return <StepProcessGroup row={() => row() as ProcessRow} />;
+        if (item.kind === "compaction") return <CompactionRowView row={() => row() as CompactionRow} />;
         if (item.kind === "working") return <WorkingRow />;
         return <TurnFoldRowView row={() => row() as TurnFoldRow} />;
       }}

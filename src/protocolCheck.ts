@@ -342,7 +342,7 @@ const RUNTIME_STATES = ["absent", "starting", "running", "waiting", "stopping", 
 const AGENT_KINDS = ["pi", "dsh", "codex", "claude", "omp"] as const;
 const JOB_STATUSES = ["running", "stopping", "completed", "killed", "failed"] as const;
 const DIALOG_KINDS = ["select", "confirm", "input", "editor"] as const;
-const MESSAGE_ROLES = ["user", "assistant"] as const;
+const MESSAGE_ROLES = ["user", "assistant", "system"] as const;
 const CALL_STATES = ["running", "done", "failed"] as const;
 const SETUP_PHASES = ["running", "done", "failed"] as const;
 const SETUP_STAGE_STATUSES = [
@@ -548,6 +548,15 @@ export function checkContentBlock(value: unknown, path = "value"): ContentBlock 
       };
     case "thinking":
       return { type: "thinking", thinking: requiredString(object, "thinking", path) };
+    case "compaction":
+      /* The daemon's own marker: the agent's summary as Markdown (empty when it
+       * shared none), the rows it replaced and the prompt's size before it. */
+      return {
+        type: "compaction",
+        summary: requiredString(object, "summary", path),
+        items: optionalNumber(object, "items", path),
+        tokensBefore: optionalNumber(object, "tokensBefore", path),
+      };
     case "toolCall":
       return {
         type: "toolCall",

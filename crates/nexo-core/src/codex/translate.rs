@@ -973,6 +973,18 @@ fn item_started(state: &mut Session, params: &Value, records: &mut Vec<Value>) {
 
 fn item_completed(state: &mut Session, params: &Value, records: &mut Vec<Value>) {
     let item = &params["item"];
+    // A compaction names no tool and has no result to settle: it is the whole
+    // report the app server gives, so it becomes a record before the id guard
+    // every other item needs.
+    if item["type"].as_str() == Some("contextCompaction") {
+        records.push(json!({
+            "type": "compaction",
+            "summary": "",
+            "items": Value::Null,
+            "tokensBefore": Value::Null,
+        }));
+        return;
+    }
     let Some(id) = item.get("id").and_then(Value::as_str) else {
         return;
     };
@@ -1217,6 +1229,25 @@ mod tests {
             work_mode: CODEX_WORKSPACE_WRITE.to_owned(),
             ..Session::default()
         }
+    }
+
+    #[test]
+    fn a_context_compaction_item_becomes_the_marker_record() {
+        let mut state = session();
+        let completed = notification(
+            &mut state,
+            "item/completed",
+            &json!({ "item": { "id": "compaction-1", "type": "contextCompaction" } }),
+        );
+        assert_eq!(
+            completed.records,
+            vec![json!({
+                "type": "compaction",
+                "summary": "",
+                "items": Value::Null,
+                "tokensBefore": Value::Null,
+            })]
+        );
     }
 
     #[test]

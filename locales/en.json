@@ -256,6 +256,13 @@
     "showFull": "Show full message",
     "showLess": "Show less",
     "steered": "Steered the active turn",
+    "compaction": {
+      "title": "Context compacted",
+      "completed": "Compacted %{items} history items (~%{tokens} tokens)",
+      "tokens": "Compacted ~%{tokens} tokens of context",
+      "expand": "View compaction summary",
+      "unavailable": "Compaction summary unavailable"
+    },
     "image": {
       "open": "Open image",
       "copy": "Copy image",

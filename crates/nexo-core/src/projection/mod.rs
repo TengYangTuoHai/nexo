@@ -344,6 +344,10 @@ impl Projector {
             "queue_update" => apply_queue_update(state, record),
             "message_update" => apply_message_update(state, record),
             "message_end" => apply_message_end(state, record, at_ms),
+            "compaction" => apply_compaction(state, record, at_ms),
+            "compaction_end" | "auto_compaction_end" | "manual_compaction_end" => {
+                apply_compaction_end(state, record, at_ms)
+            }
             "tool_execution_start" => apply_tool_start(state, record, at_ms),
             "tool_execution_end" => apply_tool_end(state, record, at_ms),
             "agent_start" => apply_agent_start(state, at_ms),
@@ -844,12 +848,19 @@ fn touch(state: &mut ThreadState, at_ms: i64) {
 /// needs no transcript of its own.
 fn refresh_shell(state: &mut ThreadState) {
     state.shell.message_count = state.messages_total;
-    state.shell.latest_message = state.messages.last().map(|message| LatestMessage {
-        id: message.id.clone(),
-        role: message.role,
-        text: preview(&message_text(message), PREVIEW_CHARS),
-        at_ms: message.at_ms,
-    });
+    /* A system row is the daemon's own marker, not something either side said, so
+     * it never becomes what the sidebar previews. */
+    state.shell.latest_message = state
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role != MessageRole::System)
+        .map(|message| LatestMessage {
+            id: message.id.clone(),
+            role: message.role,
+            text: preview(&message_text(message), PREVIEW_CHARS),
+            at_ms: message.at_ms,
+        });
 }
 
 fn message_text(message: &Message) -> String {
@@ -1312,13 +1323,40 @@ fn apply_get_messages(state: &mut ThreadState, data: Option<&Value>, at_ms: i64)
 
     let mut events = Vec::new();
     for message in &messages {
+        let at = message.get("timestamp").and_then(Value::as_i64);
+        /* Pi and omp keep a compaction as a row of the context they hand back:
+         * the summary that replaced the earlier messages. It is not a message
+         * either side wrote, so it becomes the same system marker a live
+         * compaction leaves. */
+        if message.get("role").and_then(Value::as_str) == Some("compactionSummary") {
+            let summary = message
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            let tokens_before = message.get("tokensBefore").and_then(Value::as_u64);
+            let row = push_message(
+                state,
+                MessageRole::System,
+                MessageContent::Blocks(vec![ContentBlock::Compaction {
+                    summary,
+                    items: None,
+                    tokens_before,
+                }]),
+                at.unwrap_or(at_ms),
+                None,
+                None,
+            );
+            events.push(EventBody::MessageUpsert { message: row });
+            continue;
+        }
         let role = match message.get("role").and_then(Value::as_str) {
             Some("user") => MessageRole::User,
             Some("assistant") => MessageRole::Assistant,
             _ => continue,
         };
         let content = message.get("content");
-        let at = message.get("timestamp").and_then(Value::as_i64);
         let calls = raw::content_calls(content);
         let thoughts = raw::content_thoughts(content);
         let (output_tokens, duration_ms) =
@@ -1949,6 +1987,76 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
         }
         _ => Vec::new(),
     }
+}
+
+/// One context compaction, as an agent's translator reports it.
+///
+/// The marker is a system row: the agent replaced the earlier transcript for its
+/// own context, but the rows stay on screen, so all this row adds is the event and
+/// whatever the agent said about it. The row is appended where the compaction
+/// happened; the store's own order keeps it there across a reload.
+fn apply_compaction(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
+    let summary = record
+        .get("summary")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let items = record.get("items").and_then(Value::as_u64);
+    let tokens_before = record.get("tokensBefore").and_then(Value::as_u64);
+    push_compaction(state, summary, items, tokens_before, at_ms)
+}
+
+fn push_compaction(
+    state: &mut ThreadState,
+    summary: String,
+    items: Option<u64>,
+    tokens_before: Option<u64>,
+    at_ms: i64,
+) -> Vec<EventBody> {
+    let row = push_message(
+        state,
+        MessageRole::System,
+        MessageContent::Blocks(vec![ContentBlock::Compaction {
+            summary,
+            items,
+            tokens_before,
+        }]),
+        at_ms,
+        None,
+        None,
+    );
+    touch(state, at_ms);
+    vec![
+        EventBody::MessageUpsert { message: row },
+        thread_upsert(state),
+    ]
+}
+
+/// The end of a compaction as Pi or omp announces it.
+///
+/// Pi writes `compaction_end`; omp writes `auto_compaction_end` and
+/// `manual_compaction_end`. All three carry the outcome as `result`, and all three
+/// can end without one: aborted, skipped because there was nothing to compact, or
+/// failed with `errorMessage`. Those leave no row — a compaction that did not
+/// happen is not news.
+fn apply_compaction_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
+    if record.get("aborted").and_then(Value::as_bool).unwrap_or(false)
+        || record.get("skipped").and_then(Value::as_bool).unwrap_or(false)
+    {
+        return Vec::new();
+    }
+    let Some(result) = record.get("result").filter(|result| result.is_object()) else {
+        return Vec::new();
+    };
+    let summary = result
+        .get("summary")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let tokens_before = result.get("tokensBefore").and_then(Value::as_u64);
+    push_compaction(state, summary, None, tokens_before, at_ms)
 }
 
 fn apply_tool_start(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {

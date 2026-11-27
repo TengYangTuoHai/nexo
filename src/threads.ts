@@ -58,7 +58,7 @@ export type ChatMessage = {
   runId?: string | null;
   stopReason?: string | null;
   attachments?: MessageAttachment[];
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "system";
   text: string;
   /** An assistant message's content in the order it arrived: prose, thinking and
    * tool calls are one sequence, not three collections. The transcript draws the
@@ -91,12 +91,23 @@ export type ChatMessage = {
   durationMs?: number | null;
 };
 
-/** One ordered piece of an assistant message. */
+/** One ordered piece of a message. A system row carries only a compaction. */
 export type MessagePart =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
   | { kind: "call"; call: ToolCallRow }
-  | { kind: "image"; src: string };
+  | { kind: "image"; src: string }
+  | { kind: "compaction"; compaction: CompactionInfo };
+
+/** What an agent said about a context compaction: the summary it left (empty
+ * when it shared none), how many rows the summary replaced and how large the
+ * prompt was before it. The counts are what the agent reports, not estimates
+ * this app makes. */
+export type CompactionInfo = {
+  summary: string;
+  items: number | null;
+  tokensBefore: number | null;
+};
 
 /** One tool call, as the transcript shows it. `name` and `args` come from the
  * call; `failed` and `running` from whether a result came back and what it said —

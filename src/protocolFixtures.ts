@@ -966,6 +966,28 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "threadId": "t-1",
     "throughSeq": 14
   },
+  "message-compaction": {
+    "atMs": 1700000003000,
+    "content": [
+      {
+        "items": 12,
+        "summary": "The thread listed the checkout and then started on the transport.",
+        "tokensBefore": 48210,
+        "type": "compaction"
+      }
+    ],
+    "durationMs": null,
+    "id": "m-5",
+    "intent": null,
+    "outputTokens": null,
+    "role": "system",
+    "runId": "run-1",
+    "stopReason": null,
+    "streaming": false,
+    "thinking": [],
+    "threadId": "t-1",
+    "throughSeq": 15
+  },
   "call-running": {
     "arguments": {
       "command": "ls"

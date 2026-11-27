@@ -68,7 +68,8 @@ fn parse(dir: &Path, name: &str) {
         | "frame-event-worktree-setup"
         | "frame-event-runtime-dialog" => check::<ServerFrame>(value),
         "frame-version-unsupported" => check::<ServerFrame>(value),
-        "message-string-content" | "message-array-content" | "message-tool-result" | "message-with-image" => {
+        "message-string-content" | "message-array-content" | "message-tool-result" | "message-with-image"
+        | "message-compaction" => {
             check::<entities::Message>(value)
         }
         "call-running" | "call-result" | "call-failed" => check::<entities::Call>(value),

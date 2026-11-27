@@ -86,6 +86,39 @@ test("older pages cannot overwrite live rows, resurrect tombstones, or clear the
   expect(projectedMessages("t-1").map(row => row.text)).toEqual(["History"]);
 });
 
+test("a compaction row projects as a system marker, not a message", () => {
+  clearProjection();
+  const marker = messageRow({
+    id: "c-1",
+    role: "system",
+    runId: null,
+    content: [{
+      type: "compaction",
+      summary: "Earlier steps were summarised.",
+      items: 12,
+      tokensBefore: 48_210,
+    }],
+    intent: null,
+    atMs: T0 + 3 * SECOND,
+    throughSeq: 20,
+  });
+  applySnapshot(threadSnapshot(
+    threadRow({ throughSeq: 20 }),
+    { ...transcriptPage("t-1", [messageRow(), marker]), throughSeq: 20 },
+    20,
+  ));
+
+  const messages = projectedMessages("t-1");
+  expect(messages.map((message) => message.role)).toEqual(["user", "system"]);
+  expect(messages[1]!.parts).toEqual([{
+    kind: "compaction",
+    compaction: { summary: "Earlier steps were summarised.", items: 12, tokensBefore: 48_210 },
+  }]);
+
+  const rows = transcriptRows(messages, null, false);
+  expect(rows.map((row) => row.kind)).toEqual(["user", "compaction"]);
+});
+
 test("the projections are stable references while the content is unchanged", () => {
   clearProjection();
   applySnapshot(threadSnapshot(threadRow({ throughSeq: 10 }), {

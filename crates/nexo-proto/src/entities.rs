@@ -858,6 +858,9 @@ pub struct Message {
 pub enum MessageRole {
     User,
     Assistant,
+    /// A notice the daemon adds to the transcript, not a message either side
+    /// wrote. Today that is one thing: the marker a context compaction leaves.
+    System,
 }
 
 /// Pi's message body, in whichever form it arrived.
@@ -906,6 +909,21 @@ pub enum ContentBlock {
         tool_name: String,
         is_error: bool,
         result: Value,
+    },
+    /// A context compaction the agent reported. The row carrying it is the
+    /// daemon's own marker, not a turn: `summary` is the agent's text when it
+    /// shares one, and the counts are what it said the summary replaced.
+    Compaction {
+        summary: String,
+        /// How many transcript rows the summary replaced, when the agent counts
+        /// them. DSH reports this; the others do not.
+        #[ts(type = "number | null")]
+        items: Option<u64>,
+        /// The prompt's token count before the summary was made, when the agent
+        /// reports it.
+        #[serde(rename = "tokensBefore")]
+        #[ts(type = "number | null")]
+        tokens_before: Option<u64>,
     },
 }
 

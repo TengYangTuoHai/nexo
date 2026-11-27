@@ -141,6 +141,15 @@ while IFS= read -r line; do
                     printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Look at it."},{"type":"image","data":"iVBORw0KGgoAAAANSUhEUgAAAKAAAABaCAYAAAA/xl1SAAABJ0lEQVR4nO3OoQEAAAyDsP7/9HYGAkR8tt0lHDwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQswdF0xYRcwXOHwAAAABJRU5ErkJggg==","mimeType":"image/png"},{"type":"text","text":"![a picture from the agent](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKAAAABaCAYAAAA/xl1SAAABJ0lEQVR4nO3OoQEAAAyDsP7/9HYGAkR8tt0lHDwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQNzwQswdF0xYRcwXOHwAAAABJRU5ErkJggg==)"}]}}\n'
                     printf '{"type":"agent_settled"}\n'
                     ;;
+                *compact*)
+                    # A turn that compacts its context before answering: the
+                    # transcript draws the daemon's marker where the agent said it
+                    # happened, with the summary behind the disclosure.
+                    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Earlier work."}]}}\n'
+                    printf '{"type":"compaction_end","reason":"threshold","aborted":false,"willRetry":false,"result":{"summary":"The thread listed the checkout.\\n\\n- Read the transcript module\\n- Started the transport\\n\\nNext: wire the marker.","tokensBefore":48210}}\n'
+                    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Continuing after compaction."}]}}\n'
+                    printf '{"type":"agent_settled"}\n'
+                    ;;
                 *)
                     # A turn lasts long enough to see it running: the stop control, a
                     # steer into it, or a queue in front of it. `sleep` keeps it open

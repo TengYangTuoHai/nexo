@@ -15,6 +15,7 @@ export const expandedUserMessages = signal<string[]>([]);
 export const expandedProcessGroups = signal<string[]>([]);
 export const expandedCalls = signal<string[]>([]);
 export const expandedThoughts = signal<string[]>([]);
+export const expandedCompactions = signal<string[]>([]);
 
 /** The ledgers above hold row ids for one conversation; switching conversations
  * empties them, so a stale id never outlives its rows and the ledgers do not
@@ -25,6 +26,7 @@ export function clearTranscriptDisclosure(): void {
   expandedProcessGroups.set([]);
   expandedCalls.set([]);
   expandedThoughts.set([]);
+  expandedCompactions.set([]);
 }
 
 export function toggleOpen(

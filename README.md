@@ -1346,6 +1346,13 @@ process groups, and turn disclosures.
   message, or the end of the turn. Expanding it shows the individual steps in
   order. The streaming caret and fade follow
   the text currently being written. A finalized message keeps its row identity.
+- A context compaction leaves a marker where the agent reported it, not a turn:
+  **Context compacted** with what the agent said it replaced, and the summary
+  behind a disclosure when it shared one. The daemon adds the row, so it survives
+  a reload in its place; the transcript never invents a compaction. DeepSeek
+  Harness reports the summary, the replaced rows and the prompt's size, Pi and
+  omp the summary and size, and Claude Code and Codex only the event, so a marker
+  without a summary says exactly that.
 - A completed turn shows its final reply and folds earlier assistant prose,
   thinking, and tool calls. Expanding restores their transcript order. The copy
   action copies the displayed reply. If the turn ends with a tool and no final

@@ -41,6 +41,12 @@ a new agent inherits it rather than reimplementing it. What a new one owes:
   without starting anything, so the picker opens with rows for every agent.
 - `presets` in that `Catalog` only for an agent whose threads are composed. An agent
   with nothing to compose leaves it `None`, and its answer has no such field.
+- A compaction record when the agent compacts its own context: the translator
+  writes `{"type":"compaction","summary","items","tokensBefore"}` and the fold
+  turns it into the system marker the transcript draws. An agent that speaks
+  Pi's protocol instead gets the fold's `compaction_end` and `compactionSummary`
+  handling for free. A marker with no summary is valid; the row says the
+  summary is unavailable rather than inventing one.
 - `crates/nexo-core/src/process.rs` is the stop the transports use — signal the group,
   wait a bounded grace, kill — so an agent that spawns children of its own, or ignores
   its stdin, needs nothing written for it.

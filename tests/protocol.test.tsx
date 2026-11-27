@@ -69,6 +69,7 @@ const decoders: Record<string, (value: unknown) => unknown> = {
   "message-array-content": checkMessage,
   "message-tool-result": checkMessage,
   "message-with-image": checkMessage,
+  "message-compaction": checkMessage,
   "call-running": checkCall,
   "call-result": checkCall,
   "call-failed": checkCall,

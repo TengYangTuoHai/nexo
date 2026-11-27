@@ -294,6 +294,30 @@ pub fn message_with_image() -> Message {
     }
 }
 
+/// A compaction marker: the daemon's own row, with the agent's summary and the
+/// counts it reported. A client that does not know the row must refuse it rather
+/// than draw it as a user or assistant message, which is why the fixture exists.
+pub fn message_compaction() -> Message {
+    Message {
+        id: "m-5".to_owned(),
+        role: MessageRole::System,
+        content: MessageContent::Blocks(vec![ContentBlock::Compaction {
+            summary: "The thread listed the checkout and then started on the transport.".to_owned(),
+            items: Some(12),
+            tokens_before: Some(48_210),
+        }]),
+        thinking: vec![],
+        at_ms: Some(AT + 3_000),
+        intent: None,
+        stop_reason: None,
+        output_tokens: None,
+        duration_ms: None,
+        streaming: false,
+        through_seq: seq(15),
+        ..message_user_plain()
+    }
+}
+
 pub fn call_running() -> Call {
     Call {
         id: "toolu_01AbCdEf".to_owned(),
@@ -956,6 +980,7 @@ pub fn valid() -> Vec<(&'static str, Value)> {
         ("message-array-content", named(&message_assistant_blocks())),
         ("message-tool-result", named(&message_tool_result())),
         ("message-with-image", named(&message_with_image())),
+        ("message-compaction", named(&message_compaction())),
         ("call-running", named(&call_running())),
         ("call-result", named(&call_with_result())),
         ("call-failed", named(&call_failed())),

@@ -256,6 +256,13 @@
     "showFull": "メッセージ全体を表示",
     "showLess": "折りたたむ",
     "steered": "実行中のターンに挿入しました",
+    "compaction": {
+      "title": "コンテキストを圧縮しました",
+      "completed": "履歴 %{items} 件を圧縮しました（約 %{tokens} トークン）",
+      "tokens": "約 %{tokens} トークンのコンテキストを圧縮しました",
+      "expand": "圧縮の要約を表示",
+      "unavailable": "圧縮の要約は利用できません"
+    },
     "image": {
       "open": "画像を開く",
       "copy": "画像をコピー",

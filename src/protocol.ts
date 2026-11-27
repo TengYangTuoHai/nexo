@@ -357,7 +357,8 @@ export type DialogKind = "select"
   | "editor";
 
 export type MessageRole = "user"
-  | "assistant";
+  | "assistant"
+  | "system";
 
 export type ContentBlock = {
   "type": "text",
@@ -391,6 +392,20 @@ export type ContentBlock = {
   tool_name: string,
   is_error: boolean,
   result: JsonValue,
+}
+  | {
+  "type": "compaction",
+  summary: string,
+  /**
+   * How many transcript rows the summary replaced, when the agent counts
+   * them. DSH reports this; the others do not.
+   */
+  items: number | null,
+  /**
+   * The prompt's token count before the summary was made, when the agent
+   * reports it.
+   */
+  tokensBefore: number | null,
 };
 
 export type PromptImage = {

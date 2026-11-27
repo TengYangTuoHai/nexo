@@ -416,12 +416,30 @@ function callFromProtocol(call: Call): ToolCallRow {
   };
 }
 
-/** One assistant message's blocks in the order Pi wrote them, with each call
- * carrying the state its own entity has learned. A call block that arrived
- * before its entity still gets a row, so the transcript can place it; calls
- * without a block (a legacy row, or one still waiting for its message) follow
- * the blocks rather than disappearing. */
+/** One message's blocks in the order the agent wrote them, with each call
+ * carrying the state its own entity has learned. An assistant message is walked
+ * for prose, thoughts, images and calls; a system row is the daemon's compaction
+ * marker and carries only that. A call block that arrived before its entity
+ * still gets a row, so the transcript can place it; calls without a block (a
+ * legacy row, or one still waiting for its message) follow the blocks rather
+ * than disappearing. */
 function partsOf(message: Message, carried: readonly ToolCallRow[]): MessagePart[] | undefined {
+  if (message.role === "system") {
+    if (typeof message.content === "string") return undefined;
+    const parts: MessagePart[] = [];
+    for (const block of message.content) {
+      if (block.type !== "compaction") continue;
+      parts.push({
+        kind: "compaction",
+        compaction: {
+          summary: block.summary,
+          items: block.items,
+          tokensBefore: block.tokensBefore,
+        },
+      });
+    }
+    return parts.length > 0 ? parts : undefined;
+  }
   if (message.role !== "assistant") return undefined;
   const byId = new Map(carried.map((call) => [call.id, call]));
   const used = new Set<string>();

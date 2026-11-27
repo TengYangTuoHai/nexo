@@ -63,6 +63,22 @@ fn system(state: &mut State, message: &Value) -> Vec<Value> {
                 },
             })];
         }
+        // The CLI compacted the conversation. The boundary is the whole event:
+        // it names the token count the prompt had reached, while the summary
+        // itself is internal context and never arrives on this stream, so the
+        // marker says what happened without offering text it does not have.
+        "compact_boundary" => {
+            let tokens_before = message
+                .get("compactMetadata")
+                .and_then(|meta| meta.get("preTokens"))
+                .and_then(Value::as_u64);
+            return vec![json!({
+                "type": "compaction",
+                "summary": "",
+                "items": Value::Null,
+                "tokensBefore": tokens_before,
+            })];
+        }
         _ => return Vec::new(),
     }
     if let Some(id) = message.get("session_id").and_then(Value::as_str) {
@@ -522,6 +538,28 @@ mod tests {
         assert_eq!(
             records[1],
             json!({ "type": "work_mode_update", "mode": "default" })
+        );
+    }
+
+    #[test]
+    fn a_compact_boundary_becomes_the_marker_record() {
+        let mut state = state();
+        let records = message(
+            &mut state,
+            &json!({
+                "type": "system",
+                "subtype": "compact_boundary",
+                "compactMetadata": { "trigger": "auto", "preTokens": 48_210 },
+            }),
+        );
+        assert_eq!(
+            records,
+            vec![json!({
+                "type": "compaction",
+                "summary": "",
+                "items": Value::Null,
+                "tokensBefore": 48_210,
+            })]
         );
     }
 

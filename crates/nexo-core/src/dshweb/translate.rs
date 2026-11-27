@@ -856,6 +856,33 @@ fn event(state: &mut Session, event: &Value) -> Vec<Value> {
                 })]
             }
         }
+        // A landed compaction: the host summarised the earlier transcript and
+        // replaced it for its own context. The rows stay on screen; the summary
+        // and what it replaced become the marker the transcript draws. The
+        // `compaction/start` and `compaction/end` events around it say nothing
+        // the summary does not, and a failed attempt never reaches this arm.
+        "compaction/summary" => {
+            let summary = data["summary"]
+                .as_array()
+                .map(|blocks| {
+                    blocks
+                        .iter()
+                        .filter_map(|block| block.get("text").and_then(Value::as_str))
+                        .collect::<Vec<&str>>()
+                        .join("")
+                })
+                .unwrap_or_default();
+            let items = data["shadowedSeqs"]
+                .as_array()
+                .map(|seqs| u64::try_from(seqs.len()).unwrap_or(u64::MAX));
+            let tokens_before = data["shadowedTokenCount"].as_u64();
+            vec![json!({
+                "type": "compaction",
+                "summary": summary,
+                "items": items,
+                "tokensBefore": tokens_before,
+            })]
+        }
         // The committed message closes the row the deltas opened. It is sent even
         // when its text already streamed: the fold's row is only a row once it is
         // closed, and a step that said nothing but called a tool is exactly the
@@ -1346,6 +1373,38 @@ mod tests {
         );
         assert_eq!(records[0]["type"], json!("agent_failed"));
         assert!(!state.turn_open);
+    }
+
+    #[test]
+    fn a_compaction_summary_becomes_the_marker_record() {
+        let mut state = session();
+        let records = event(
+            &mut state,
+            &json!({
+                "type": "compaction/summary",
+                "data": {
+                    "compactionId": "c-1",
+                    "summary": [
+                        { "type": "text", "text": "Earlier: listed the checkout." },
+                        { "type": "text", "text": " Then started the transport." },
+                    ],
+                    "shadowedRange": { "start": 1, "end": 9 },
+                    "shadowedSeqs": [1, 3, 5, 7, 9],
+                    "shadowedTokenCount": 48_210,
+                    "provider": "deepseek",
+                    "model": "deepseek-v4-flash",
+                },
+            }),
+        );
+        assert_eq!(
+            records,
+            vec![json!({
+                "type": "compaction",
+                "summary": "Earlier: listed the checkout. Then started the transport.",
+                "items": 5,
+                "tokensBefore": 48_210,
+            })]
+        );
     }
 
     #[test]
