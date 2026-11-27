@@ -69,6 +69,22 @@ def main():
             path = state / "daemon.json"
             return json.loads(path.read_text()) if path.exists() else None
 
+        def root_project():
+            with sqlite3.connect(f"file:{state / 'store.db'}?mode=ro", uri=True) as db:
+                return db.execute("SELECT COUNT(*) FROM projects WHERE path = '/'").fetchone()[0]
+
+        def launch_count():
+            # A window that starts the daemon logs `launch`, one that finds it
+            # already live logs `reuse`, and each window makes at least one of the
+            # two. A window opened by LaunchServices carries no checkout, so it
+            # registers no project and leaves no receipt — these lines are what
+            # prove it started.
+            path = state / "bootstrap.log"
+            if not path.exists():
+                return 0
+            return sum(1 for line in path.read_text().splitlines()
+                       if " launch daemon=" in line or " reuse daemon=" in line)
+
         def bundle_pids():
             listing = subprocess.check_output(["ps", "-axo", "pid=,comm="], text=True)
             return [int(parts[0]) for line in listing.splitlines()
@@ -107,8 +123,9 @@ def main():
 
         with log_path.open("w") as log:
             try:
+                before_launch = launch_count()
                 app = launch_app(log)
-                wait_for(lambda: receipts() >= 1)
+                wait_for(lambda: launch_count() > before_launch)
                 assert len(bundle_pids()) == 1, "LaunchServices must launch the extracted test app"
                 original = descriptor()
                 assert original is not None
@@ -128,6 +145,9 @@ def main():
                 subprocess.run(["scripts/test.sh", str(test_file)], cwd=ROOT, check=True,
                                env=dict(os.environ, NEXO_STATE_DIR=str(state), NEXO_HELPER_PATH=str(helper)),
                                stdout=log, stderr=subprocess.STDOUT)
+                # The window was opened at the filesystem root, which is no checkout.
+                # It must not turn "/" into a project the person never chose.
+                assert root_project() == 0, "a window opened at / must not register a project"
                 pi_file = state / "workspace/.qa-turn-pi.pid"
                 wait_for(pi_file.exists)
                 pi_pid = int(pi_file.read_text())
@@ -137,8 +157,9 @@ def main():
                 assert descriptor()["daemonInstanceId"] == original["daemonInstanceId"]
                 print("PASS extracted ZIP via LaunchServices, minimal PATH, GUI starts bundled helper, daemon/Pi survive GUI exit", flush=True)
 
+                before_reopen = launch_count()
                 app = launch_app(log)
-                wait_for(lambda: receipts() >= 2)
+                wait_for(lambda: launch_count() > before_reopen)
                 assert descriptor()["daemonInstanceId"] == original["daemonInstanceId"]
                 assert int(pi_file.read_text()) == pi_pid
                 os.kill(pi_pid, 0)
@@ -176,9 +197,9 @@ def main():
                                stdout=log, stderr=subprocess.STDOUT)
                 wait_for(lambda: not (state / "daemon.json").exists())
                 helper.chmod(0o644)
-                before = receipts()
+                before_staged = launch_count()
                 app = launch_app(log)
-                wait_for(lambda: receipts() > before)
+                wait_for(lambda: launch_count() > before_staged)
                 staged_helper = state / "bin/nexo-daemon"
                 assert staged_helper.is_file() and staged_helper.stat().st_mode & 0o777 == 0o700
                 assert staged_helper.read_bytes() == helper.read_bytes()
