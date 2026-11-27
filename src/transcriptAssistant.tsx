@@ -5,7 +5,7 @@ import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { CONTENT_MAX_WIDTH } from "./appModel";
 import { MarkdownBody } from "./markdownView";
-import { palette, withAlpha } from "./theme";
+import { palette } from "./theme";
 import { formatMessageClock, LIVE_ROW_ID, tokenRateLabel } from "./timeline";
 import type { AssistantActionsRow, AssistantImagesRow, AssistantMessageRow } from "./timeline";
 import { MessageImage } from "./transcriptImages";
@@ -17,29 +17,6 @@ const ROW_GAP_NO_META = 8;
 const ROW_PADDING_X = 4;
 const ROW_PADDING_Y = 2;
 const ACTIONS_REVEAL_MS = 200;
-const STREAMING_TAIL_FADE_HEIGHT = 28;
-
-const streamingTailFade = () =>
-  `linear-gradient(to bottom, ${withAlpha(palette.background, 0)}, ${withAlpha(palette.background, 0.92)})`;
-
-/** The last line of a live reply fades into the canvas, so the arriving tail
- * reads as output still being written. It takes no pointer input. */
-function StreamingTailFade() {
-  return (
-    <View
-      testID="assistant-streaming-tail-fade"
-      style={{
-        position: "absolute",
-        left: 0,
-        right: 0,
-        bottom: 0,
-        height: STREAMING_TAIL_FADE_HEIGHT,
-        backgroundImage: streamingTailFade(),
-        pointerEvents: "none",
-      }}
-    />
-  );
-}
 
 export function AssistantTurn(props: { row: () => AssistantMessageRow }) {
   const row = () => props.row();
@@ -67,16 +44,11 @@ export function AssistantTurn(props: { row: () => AssistantMessageRow }) {
               {t("transcript.emptyResponse")}
             </Text>
           }>
-            <View style={{ position: "relative", width: "100%", minWidth: 0 }}>
-              <MarkdownBody
-                text={row().text}
-                testID={`assistant-text-${row().streaming ? LIVE_ROW_ID : row().id}`}
-                streaming={row().live}
-              />
-              <If when={row().live}>
-                <StreamingTailFade />
-              </If>
-            </View>
+            <MarkdownBody
+              text={row().text}
+              testID={`assistant-text-${row().streaming ? LIVE_ROW_ID : row().id}`}
+              streaming={row().live}
+            />
           </If>
         </View>
       </View>
