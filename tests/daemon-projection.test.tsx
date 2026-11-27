@@ -178,10 +178,9 @@ test("a completed answer keeps adjacent Markdown blocks together after a tool", 
   applySnapshot(threadSnapshot(threadRow({ run }), transcriptPage("t-1", [reply])));
   const rows = transcriptRows(projectedMessages("t-1"), null, { latestId: run.id, inFlight: false, find: () => run });
   const visible = visibleTranscriptRows(rows, []);
-  expect(visible.map((row) => row.kind)).toEqual(["turnFold", "assistant", "assistant", "assistantActions"]);
-  expect(visible[1]).toMatchObject({ text: "Checking." });
-  expect(visible[2]).toMatchObject({ text: "Files **listed**." });
-  expect(visible[3]).toMatchObject({ text: "Files **listed**.", alwaysVisible: true });
+  expect(visible.map((row) => row.kind)).toEqual(["turnFold", "assistant", "assistantActions"]);
+  expect(visible[1]).toMatchObject({ text: "Files **listed**." });
+  expect(visible[2]).toMatchObject({ text: "Files **listed**.", alwaysVisible: true });
   expect(visibleTranscriptRows(rows, [`turn:${run.id}`]).map((row) => row.kind))
     .toEqual(["turnFold", "assistant", "process", "assistant", "assistantActions"]);
 });

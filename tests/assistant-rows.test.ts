@@ -143,7 +143,7 @@ test("a run keeps steering and process in order through text, tools, approval an
   const stored = { ...assistant("reply", "Checking files.All done."), runId, parts: writingAgain.parts as ChatMessage["parts"] };
   const folded = transcriptRows([initial, stored], null, run("completed"));
   expect(visibleTranscriptRows(folded, []).map((row) => row.id))
-    .toEqual(["prompt", "turn:run-one", "reply", "reply:text:1", "actions:run-one"]);
+    .toEqual(["prompt", "turn:run-one", "reply:text:1", "actions:run-one"]);
   expect(folded.at(-1)).toMatchObject({ kind: "assistantActions", text: finalPart.text, alwaysVisible: true });
   const toolLast = transcriptRows([initial, { ...stored, text: part.text, parts: doing.parts as ChatMessage["parts"] }], null, run("completed"));
   expect(visibleTranscriptRows(toolLast, []).map((row) => row.id))
@@ -164,14 +164,19 @@ test("a run keeps steering and process in order through text, tools, approval an
   }
 });
 
-test("a completed turn folds its steps and leaves every reply readable", () => {
+test("a completed turn folds its earlier prose and keeps only the last reply", () => {
   const prompt = user("prompt", "Review this.");
   const progress = assistant("progress", "Checking.");
   const answer = assistant("answer", "Done.");
   const prose = transcriptRows([prompt, progress, answer], null, false);
-  expect(prose.some((row) => row.kind === "turnFold")).toBe(false);
   expect(visibleTranscriptRows(prose, []).map((row) => row.id))
-    .toEqual(["prompt", "progress", "answer", "actions:prompt"]);
+    .toEqual(["prompt", "turn:prompt", "answer", "actions:prompt"]);
+  expect(visibleTranscriptRows(prose, ["turn:prompt"]).map((row) => row.id))
+    .toEqual(["prompt", "turn:prompt", "progress", "answer", "actions:prompt"]);
+  expect(prose.find((row) => row.kind === "turnFold")).toMatchObject({ collapsible: true });
+  /* A turn that only answered has nothing to fold, so it takes no header. */
+  const onlyAnswer = transcriptRows([prompt, answer], null, false);
+  expect(onlyAnswer.some((row) => row.kind === "turnFold")).toBe(false);
   const noAnswer = transcriptRows([prompt, progress, { ...assistant("last", ""), thoughts: ["Reviewing."] }], null, false);
   expect(visibleTranscriptRows(noAnswer, []).map((row) => row.id))
     .toEqual(["prompt", "turn:prompt", "progress", "actions:prompt"]);

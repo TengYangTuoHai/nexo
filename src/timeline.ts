@@ -49,6 +49,7 @@ export type AssistantMessageRow = {
   at: number | null;
   live: boolean;
   streaming?: boolean;
+  foldId?: string;
 };
 
 /** One image block of an assistant message: a picture the model returned,
@@ -69,6 +70,7 @@ export type AssistantActionsRow = {
   alwaysVisible: boolean;
   outputTokens?: number | null;
   durationMs?: number | null;
+  foldId?: string;
 };
 
 /** What kind of row a tool call makes — DeepSeek Harness's `ToolRowVariant`,
@@ -533,7 +535,8 @@ export function userMessageRows(
  * unchanged message rebuilds nothing. Replaying a leaf runs the same
  * operations the loop would — stamps, run pushes, flush — per call, which is
  * what keeps fold and turn structure live. Cached rows are never mutated: the
- * fold marks only the process rows, which are built fresh on every call. */
+ * fold marks process rows, which are built fresh on every call, in place, and
+ * gives an assistant row the copy `foldedLeaf` keeps for it. */
 type AssistantLeafItem = { row: ThoughtRow | CallRow; stampAt: number | null };
 type AssistantLeaf = {
   operations: Array<
@@ -545,6 +548,18 @@ type AssistantLeaf = {
 const assistantLeafCache = new WeakMap<ChatMessage, { parts: readonly MessagePart[]; leaf: AssistantLeaf }>();
 const userLeafCache = new WeakMap<ChatMessage, { parts: readonly MessagePart[] | undefined; leaf: UserMessageRow }>();
 const compactionLeafCache = new WeakMap<ChatMessage, { parts: readonly MessagePart[] | undefined; rows: CompactionRow[] }>();
+/* The copy a fold owns of a cached assistant row. Kept per row and fold so a
+ * rebuild that folds the same row hands the list the object it already has,
+ * instead of a fresh copy every event. */
+const foldedLeafCache = new WeakMap<AssistantMessageRow, { foldId: string; row: AssistantMessageRow }>();
+
+function foldedLeaf(row: AssistantMessageRow, foldId: string): AssistantMessageRow {
+  const cached = foldedLeafCache.get(row);
+  if (cached !== undefined && cached.foldId === foldId) return cached.row;
+  const copy = { ...row, foldId };
+  foldedLeafCache.set(row, { foldId, row: copy });
+  return copy;
+}
 
 /* A system message is the daemon's compaction marker. It is cached like the other
  * leaves: an unrelated projection update rebuilds the row list, not this row. */
@@ -625,9 +640,20 @@ function pushLeafRun(operations: AssistantLeaf["operations"], item: AssistantLea
   operations.push({ kind: "run", items: [item] });
 }
 
+/** The last prose a turn wrote: the one reply a closed turn leaves in the flow
+ * while its fold holds the rest. */
+function lastReplyId(rows: readonly TranscriptRow[]): string | null {
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index]!;
+    if (row.kind === "assistant") return row.id;
+  }
+  return null;
+}
+
 /** The rows on screen: the thread's messages, the live reply, and the prompts
  * the host is holding. Thinking and tool calls join a step-process group, prose
- * stands outside it, and a completed turn folds its steps before the answer. */
+ * stands outside it, and a completed turn folds its steps and its earlier prose
+ * above the last reply it wrote. */
 export function transcriptRows(
   messages: readonly ChatMessage[],
   live: LiveMessage | null,
@@ -705,14 +731,17 @@ export function transcriptRows(
       || (status === undefined && (stopReason === "aborted" || stopReason === "cancelled"));
     const terminal = open ? undefined : failure ? "failed" : stopped ? "stopped" : undefined;
     const foldId = `turn:${turnId}`;
-    /* A fold holds the steps the turn took — thoughts and tool calls — never the
-     * prose between them: every reply stays readable while the turn is closed. */
-    const hasSteps = !open && turnRows.some((row) => row.kind === "process");
-    const collapsible = hasSteps && !interleavedInput && terminal === undefined;
+    /* A fold holds everything the turn produced except its last prose: the
+     * thinking, the calls, and the narration on the way to the answer. */
+    const answerId = open ? null : lastReplyId(turnRows);
+    const folds = (row: TranscriptRow) =>
+      row.kind === "process" || (row.kind === "assistant" && row.id !== answerId);
+    const hasContent = !open && turnRows.some(folds);
+    const collapsible = hasContent && !interleavedInput && terminal === undefined;
     const tail = turnRows.at(-1);
     let addedHeader = false;
     for (const row of turnRows) {
-      if (!addedHeader && !open && row.kind !== "user" && (hasSteps || terminal !== undefined)) {
+      if (!addedHeader && !open && row.kind !== "user" && (hasContent || terminal !== undefined)) {
         const started = outcome?.startedAtMs ?? turnStartedAt;
         const ended = outcome?.completedAtMs ?? turnEndedAt;
         rows.push({
@@ -724,10 +753,16 @@ export function transcriptRows(
         addedHeader = true;
       }
       // Process rows are freshly built each call, so the fold marks them in
-      // place; every other row is a cached leaf that stays untouched.
+      // place; a cached reply row takes the copy the fold keeps for it.
       if (row.kind === "process") {
         row.openTurn = open;
         if (collapsible) row.foldId = foldId;
+        rows.push(row);
+        continue;
+      }
+      if (collapsible && row.kind === "assistant" && row.id !== answerId) {
+        rows.push(foldedLeaf(row, foldId));
+        continue;
       }
       rows.push(row);
     }
@@ -736,6 +771,8 @@ export function transcriptRows(
     }
     if (!open && closingActions !== null) {
       closingActions.alwaysVisible = current && tail?.id === closingActions.replyId;
+      // The actions copy the reply they belong to, so they fold with it.
+      if (collapsible && closingActions.replyId !== answerId) closingActions.foldId = foldId;
       rows.push(closingActions);
     }
     turnRows = [];
@@ -970,7 +1007,7 @@ export function transcriptRows(
   });
 }
 
-/** Expanding a turn restores its steps in order; its replies never left. */
+/** Expanding a turn restores everything its fold hides, in order. */
 export function visibleTranscriptRows(
   rows: readonly TranscriptRow[],
   openedTurnFolds: readonly string[],
