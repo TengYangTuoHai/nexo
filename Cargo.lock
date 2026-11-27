@@ -2015,7 +2015,7 @@ dependencies = [
 
 [[package]]
 name = "nexo-daemon"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "libc",
  "nexo-core",

@@ -1,6 +1,6 @@
 [package]
 name = "nexo-daemon"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 publish = false
 description = "The local nexo daemon: instance lock, HTTP discovery, WebSocket protocol, subscriptions."

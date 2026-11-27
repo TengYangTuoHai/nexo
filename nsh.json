@@ -1,7 +1,7 @@
 {
   "name": "Nexo",
   "id": "dev.nexo.nsh",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "nsh": ">=0.7",
   "application": {
     "quitMode": "lastWindowClosed"
