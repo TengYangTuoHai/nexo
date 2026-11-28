@@ -7,11 +7,13 @@
  * Active and Settled shelves. Those rules are pure over the rows they are given,
  * so the projection and a test can both call them and get the same answer.
  *
- * The one piece of state is which thread a window is looking at. That is the
- * window's, not the daemon's: two windows show two threads.
+ * The window's own state lives here: which thread it is looking at, and the
+ * completions it has dismissed. Dismissals are kept in the app's storage so a
+ * mark dismissed in one window stays dismissed in the next; the active thread
+ * is the window's alone, so it is not kept.
  */
 
-import { signal } from "nsh";
+import { signal, Storage } from "nsh";
 import type { AgentKind, Job, WorkMode } from "./protocol";
 
 /** Identifies the daemon a row belongs to: `local`, or the ssh target of a saved
@@ -376,19 +378,47 @@ export function setActiveThread(id: string | null): void {
   activeId.set(id);
 }
 
-/** The completions the person has dismissed in this window, keyed by thread,
- * recording the completion it dismissed: a run that ends as completed shows the
- * mark again, even for a thread dismissed by an earlier run. */
+/** The completions the person has dismissed, keyed by thread, recording the
+ * completion it dismissed: a run that ends as completed shows the mark again,
+ * even for a thread dismissed by an earlier run. Kept in storage, so a mark
+ * dismissed in one window stays dismissed in the next. */
+const DONE_MARK_STORAGE_KEY = "done_mark_dismissed";
+
 const doneMarkDismissed = signal<Record<string, string>>({});
+
+function storeDoneMarks(): void {
+  void Storage.setItem(DONE_MARK_STORAGE_KEY, JSON.stringify(doneMarkDismissed())).catch(() => {});
+}
 
 /** Clicking the session dismisses the mark it left: the person is looking at it. */
 export function dismissDoneMark(shell: ThreadShell): void {
   if (shell.latestRunCompletedAt === null) return;
   doneMarkDismissed.set({ ...doneMarkDismissed(), [shell.id]: shell.latestRunCompletedAt });
+  storeDoneMarks();
 }
 
 /** Whether the row carries the "done" mark: the run ended as completed, and the
  * person has not clicked the session since. */
 export function doneMarkVisible(shell: ThreadShell): boolean {
   return isDone(shell) && doneMarkDismissed()[shell.id] !== shell.latestRunCompletedAt;
+}
+
+/** The dismissals a previous window kept, applied once per launch. A read that
+ * fails, or holds something that is not a completion word, leaves the marks
+ * visible, which is the safe default. */
+export async function restoreDoneMarks(): Promise<void> {
+  try {
+    const raw = await Storage.getItem(DONE_MARK_STORAGE_KEY);
+    if (raw === null) return;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return;
+    const next: Record<string, string> = {};
+    for (const [threadId, completedAt] of Object.entries(parsed)) {
+      if (threadId === "" || typeof completedAt !== "string" || completedAt === "") continue;
+      next[threadId] = completedAt;
+    }
+    doneMarkDismissed.set(next);
+  } catch {
+    return;
+  }
 }

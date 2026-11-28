@@ -121,7 +121,7 @@ import {
   rememberModel,
   rememberThinkingLevel,
 } from "./src/sessionPreference";
-import { activeThreadId, dismissDoneMark, doneMarkVisible, hasRunInFlight, setActiveThread, sidebarRunStatus } from "./src/threads";
+import { activeThreadId, dismissDoneMark, doneMarkVisible, hasRunInFlight, restoreDoneMarks, setActiveThread, sidebarRunStatus } from "./src/threads";
 import {
   dismissThreadNotification,
   quietThreadNotification,
@@ -1948,9 +1948,9 @@ function ThreadHoverCard(props: { shell: () => ThreadShell }) {
 }
 
 
-/* The window opens in the appearance and language the last one was left in.
- * Reading them is one storage read each, and mounting after it is what keeps a
- * light window from painting itself dark for a frame; until they land,
- * `nsh.json` `"appearance"` and the system's language are what a launch with
- * nothing kept should follow. */
-void Promise.all([restoreThemeAppearance(), restoreAppLanguage()]).finally(() => mount(App));
+/* The window opens in the appearance, language and done-mark dismissals the
+ * last one was left in. Reading them is one storage read each, and mounting
+ * after it is what keeps a light window from painting itself dark for a frame;
+ * until they land, `nsh.json` `"appearance"` and the system's language are what
+ * a launch with nothing kept should follow. */
+void Promise.all([restoreThemeAppearance(), restoreAppLanguage(), restoreDoneMarks()]).finally(() => mount(App));
