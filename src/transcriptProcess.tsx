@@ -285,6 +285,10 @@ export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
             scrollsToTop={false}
             ref={(node) => {
               bodyRef = node;
+              // Open at the end, without a scroll: the newest reasoning is what a
+              // thought still being written is read from. The lines that arrive
+              // while it is open scroll it, as they land.
+              if (node !== null && running()) node.scrollToEnd({ animated: false });
             }}
             style={{
               maxHeight: THINK_BODY_MAX_HEIGHT,
@@ -298,7 +302,7 @@ export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
               testID={`think-details-${row().id}`}
               style={{ color: messageForeground(), fontSize: THINK_BODY_FONT_SIZE, lineHeight: THINK_BODY_LINE_HEIGHT }}
               onLayout={() => {
-                if (running()) bodyRef?.scrollToEnd();
+                if (running()) bodyRef?.scrollToEnd({ animated: true });
               }}
             >
               {text()}

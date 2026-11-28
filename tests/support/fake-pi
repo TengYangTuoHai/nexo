@@ -135,6 +135,18 @@ while IFS= read -r line; do
                     printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Streamed reply"}],"usage":{"input":10,"output":30,"cacheRead":0,"cacheWrite":0,"totalTokens":40},"durationMs":3000}}\n'
                     printf '{"type":"agent_settled"}\n'
                     ;;
+                *"long thought"*)
+                    # A thought longer than the 384pt body it opens in, written in
+                    # one burst and left running: the turn's row is still moving
+                    # when a test opens it, and opens at its end.
+                    for step in $(seq 1 40); do
+                        printf '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"Step %s: read the next part of the workspace before answering.\\n\\n"}}\n' "$step"
+                    done
+                    sleep 4
+                    printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Read the workspace."}}\n'
+                    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Read the workspace."}],"usage":{"input":10,"output":40,"cacheRead":0,"cacheWrite":0,"totalTokens":50},"durationMs":4000}}\n'
+                    printf '{"type":"agent_settled"}\n'
+                    ;;
                 *image*)
                     # A reply carrying an image block: the transcript draws it as
                     # its own row, beside the prose that holds a markdown image.
