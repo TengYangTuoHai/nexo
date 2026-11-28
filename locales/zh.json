@@ -333,6 +333,9 @@
     "nothing": "这个任务还没有输出。"
   },
   "composer": {
+    "liveRate": "≈ %{rate}",
+    "liveRateTooltip": "按已流出的字符估算：%{tokens} tokens / %{seconds}s",
+    "cacheHit": "缓存命中 %{percent}%",
     "askAnything": "随便问。@ 文件、$ 技能、/ 命令",
     "submitting": "正在提交…",
     "preparing": "正在准备…",

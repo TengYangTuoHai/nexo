@@ -13,6 +13,7 @@ import type { HarnessCredential } from "./daemonCommands";
 import { DEFAULT_PROJECT_ID } from "./protocol";
 import type { AgentKind, Project, PromptImage } from "./protocol";
 import { promptWithTerminalContext } from "./terminalContext";
+import { tokenRateLabel } from "./timeline";
 
 import { startupProblem } from "./startupProblem";
 import type { StartupProblem } from "./startupProblem";
@@ -42,6 +43,7 @@ import {
   projectedQueue,
   projectedQueueRevision,
   projectedJobs,
+  projectedReportedOutput,
   projectedUsage,
   projectedMessages,
   projectedSetup,
@@ -68,6 +70,7 @@ import { AddProjectDialog } from "./addProjectDialog";
 import { NewThreadDialog } from "./newThreadDialog";
 import { agentMark } from "./agents";
 import { completedDraft, completionToken } from "./composerCompletion";
+import { cacheHitPercent, clearStream, liveOutput, observeStream, streamedTokens } from "./composerStats";
 import type { CompletionRow } from "./composerCompletion";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
 import { setLocale, t } from "nsh/i18n";
@@ -186,6 +189,8 @@ import chartIcon from "../assets/icons/chart.svg";
 import chevronDownIcon from "../assets/icons/chevron-down.svg";
 import checkIcon from "../assets/icons/check.svg";
 import clockIcon from "../assets/icons/clock.svg";
+import databaseIcon from "../assets/icons/database.svg";
+import gaugeIcon from "../assets/icons/gauge.svg";
 import composeIcon from "../assets/icons/compose.svg";
 import copyIcon from "../assets/icons/copy.svg";
 import cornerUpRightIcon from "../assets/icons/corner-up-right.svg";
@@ -266,6 +271,7 @@ import {
   jobLogs,
   killBackgroundJob,
   lastLine,
+  liveRow,
   composerThinkingLevel,
   modelControlHover,
   modelMenuOpen,
@@ -409,6 +415,118 @@ export function CompletionRowView(props: { row: () => CompletionRow }) {
           {props.row().detail}
         </Text>
       </If>
+    </View>
+  );
+}
+
+/* DSH's two composer readings: how fast the thread's agent generates, and how much
+ * of the prompt its provider served from cache. They sit in T3 Code's context strip
+ * under the composer card, with the checkout, the branch and the permissions, and
+ * read at the same weight as those.
+ *
+ * The speed is the response being written while one is being written, and the
+ * settled sum of what the agent reported once nothing is. The live one is timed
+ * from the first frame of that response and counted from its characters, so the
+ * reading marks it as an estimate; the settled one is the agent's own numbers.
+ * A thread whose agent reports neither simply has no line. */
+function ComposerStats() {
+  /* The window on a response in flight: its first frame opens it, every frame
+   * grows it, and the frame that ends it closes it. It lives in the module that
+   * measures, so the reading below only reports what it found. */
+  effect(() => {
+    const threadId = activeThreadId();
+    const live = liveRow();
+    if (threadId === null || live === null) {
+      clearStream();
+      return;
+    }
+    observeStream(threadId, live.id, streamedTokens(live.parts), Date.now());
+  });
+  const liveRate = () => {
+    const threadId = activeThreadId();
+    /* Read where the rate is used: the row changes per delta, the clock per
+     * second, and the reading follows both. */
+    if (liveRow() === null || threadId === null) return null;
+    const output = liveOutput(threadId, now());
+    if (output === null) return null;
+    const label = tokenRateLabel(output.tokens, output.elapsedMs);
+    return label === null ? null : { output, rate: label };
+  };
+  const settledRate = () => {
+    const threadId = activeThreadId();
+    if (threadId === null) return null;
+    const reported = projectedReportedOutput(threadId);
+    const label = tokenRateLabel(reported.tokens, reported.durationMs);
+    return label === null ? null : { label, reported };
+  };
+  const cacheHit = () => {
+    const threadId = activeThreadId();
+    return threadId === null ? null : cacheHitPercent(projectedUsage(threadId));
+  };
+  const speed = () => liveRate() ?? settledRate();
+  return (
+    <If when={speed() !== null || cacheHit() !== null}>
+      <View
+        testID="composer-stats"
+        class="flex-row items-center"
+        style={{ flexDirection: "row", alignItems: "center", gap: 12, flexShrink: 0 }}
+      >
+        <If when={liveRate()}>{(reading) => (
+          <StatsReading
+            testID="composer-stats-live"
+            icon={gaugeIcon}
+            label={t("composer.liveRate", { rate: reading().rate })}
+            tooltip={t("composer.liveRateTooltip", {
+              tokens: Math.round(reading().output.tokens),
+              seconds: (reading().output.elapsedMs / 1000).toFixed(1),
+            })}
+          />
+        )}</If>
+        <If when={(liveRate() === null ? settledRate() : null)}>{(reading) => (
+          <StatsReading
+            testID="composer-stats-rate"
+            icon={gaugeIcon}
+            label={reading().label}
+            tooltip={t("transcript.tokenRateTooltip", {
+              tokens: reading().reported.tokens,
+              seconds: (reading().reported.durationMs / 1000).toFixed(1),
+            })}
+          />
+        )}</If>
+        <If when={cacheHit()}>{(percent) => (
+          <StatsReading
+            testID="composer-stats-cache"
+            icon={databaseIcon}
+            label={t("composer.cacheHit", { percent: percent() })}
+          />
+        )}</If>
+      </View>
+    </If>
+  );
+}
+
+/** One reading: its icon, then its number in the muted size the composer's
+ * secondary lines use. */
+function StatsReading(props: { testID: string; icon: ImageAsset; label: string; tooltip?: string }) {
+  return (
+    <View
+      testID={props.testID}
+      class="flex-row items-center"
+      tooltip={props.tooltip}
+      style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}
+    >
+      <Image src={props.icon} style={{ width: 13, height: 13, tintColor: palette.secondaryLabel }} />
+      <Text
+        style={{
+          color: palette.secondaryLabel,
+          fontSize: 12,
+          lineHeight: 20,
+          fontVariant: ["tabular-nums"],
+          numberOfLines: 1,
+        }}
+      >
+        {props.label}
+      </Text>
     </View>
   );
 }
@@ -814,6 +932,7 @@ export function Composer(props: { autoFocus?: boolean }) {
             {`· ${currentShell()!.branch ?? formatWorktreePathForDisplay(currentShell()!.worktreePath!)}`}
           </Text>
         </If>
+        <ComposerStats />
         <View style={{ flex: 1, minWidth: 0 }} />
         <ComposerControl
           testID="permissions-control"

@@ -333,6 +333,9 @@
     "nothing": "このジョブはまだ何も出力していません。"
   },
   "composer": {
+    "liveRate": "≈ %{rate}",
+    "liveRateTooltip": "流れてきた文字数からの推定：%{tokens} tokens / %{seconds}s",
+    "cacheHit": "キャッシュヒット %{percent}%",
     "askAnything": "何でも入力。@ ファイル、$ スキル、/ コマンド",
     "submitting": "送信中…",
     "preparing": "準備中…",

@@ -113,6 +113,7 @@ type Row = {
   streamingCache: { live: Message | null; carried: ChatMessage | undefined; result: StreamingRow | null } | null;
   shellCache: { shell: ThreadShell; dialog: Dialog | null | undefined; result: ThreadShell } | null;
   queueCache: { queue: Queue; value: QueuedPrompt[] } | null;
+  reportedCache: { version: number; liveId: string | null; totals: ReportedOutput } | null;
 };
 
 /** An absent queue or an empty transcript is an empty answer, and the empty
@@ -543,6 +544,7 @@ function rowFor(threadId: string, environmentId: EnvironmentId = "local"): Row {
       streamingCache: null,
       shellCache: null,
       queueCache: null,
+      reportedCache: null,
     };
     rows.set(threadId, row);
     order.push(threadId);
@@ -965,6 +967,40 @@ export function projectedJobs(id: string): Job[] {
 export function projectedUsage(id: string): Usage | null {
   revision();
   return rows.get(id)?.usage ?? null;
+}
+
+/** The tokens and the time a thread's finished responses reported, summed. */
+export type ReportedOutput = { tokens: number; durationMs: number };
+const NO_OUTPUT: ReportedOutput = { tokens: 0, durationMs: 0 };
+
+/** What a thread's responses said they generated, summed: the two numbers a speed
+ * reading is made of. A response that reported one figure and not the other is no
+ * rate, so it is left out of both sums.
+ *
+ * The sum covers the transcript the daemon gave this window, and it is one slot on
+ * the row, keyed the way the stored rows are: the messages' version, plus which row
+ * is still being written — the upsert that ends a draft keeps the version it grew
+ * under, so the live id is what says its figures have arrived. */
+export function projectedReportedOutput(id: string): ReportedOutput {
+  revision();
+  const row = rows.get(id);
+  if (row === undefined) return NO_OUTPUT;
+  const liveId = row.streaming?.id ?? null;
+  const cache = row.reportedCache;
+  if (cache !== null && cache.version === row.messagesVersion && cache.liveId === liveId) return cache.totals;
+  let tokens = 0;
+  let durationMs = 0;
+  for (const message of row.messages) {
+    const output = message.outputTokens;
+    const duration = message.durationMs;
+    if (typeof output !== "number" || typeof duration !== "number") continue;
+    if (output <= 0 || duration <= 0) continue;
+    tokens += output;
+    durationMs += duration;
+  }
+  const totals: ReportedOutput = { tokens, durationMs };
+  row.reportedCache = { version: row.messagesVersion, liveId, totals };
+  return totals;
 }
 
 export function projectedShell(id: string): ThreadShell | null {
