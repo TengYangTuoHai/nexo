@@ -329,29 +329,107 @@ export const startupFailure = signal<StartupProblem | null>(null);
 /** Ticks so the working-exit grace and the row timestamps stay current. */
 export const now = signal(Date.now());
 export const draft = signal("");
-const terminalDrafts = signal(new Map<string, readonly TerminalContext[]>());
-const emptyTerminalDraft: readonly TerminalContext[] = [];
+/** The composer's box, kept per session: its text, images, files, paste notice,
+ * the recall it came from, the queue row being edited, and the terminal
+ * contexts attached to it. The composer shows the current session's box through
+ * these globals; the store holds every other session's box, so a switch away and
+ * back never carries one session's draft into another. */
+type ComposerDraftState = {
+  text: string;
+  images: ComposerImage[];
+  files: ComposerFile[];
+  imageError: string | null;
+  fileError: string | null;
+  historyIndex: number | null;
+  editingQueueRow: QueuedPrompt | null;
+  terminalContexts: readonly TerminalContext[];
+};
+const DRAFT_KEY = "draft";
+const composerDrafts = signal(new Map<string, ComposerDraftState>());
 const terminalDraftKey = (environment: EnvironmentId, id: string) => JSON.stringify([environment, id]);
+const emptyTerminalDraft: readonly TerminalContext[] = [];
+
+function emptyComposerDraft(): ComposerDraftState {
+  return { text: "", images: [], files: [], imageError: null, fileError: null, historyIndex: null, editingQueueRow: null, terminalContexts: [] };
+}
+
+/** One session's store key: its environment and id, or the threadless draft's
+ * own slot. A thread whose row has not arrived has no key yet and holds no saved
+ * box — the same rule the terminal contexts follow. */
+function composerSessionKey(threadId: string | null): string {
+  if (threadId === null) return DRAFT_KEY;
+  const shell = projectedShell(threadId);
+  return shell === null ? `thread:${threadId}` : terminalDraftKey(shell.environmentId, threadId);
+}
+
+/** Writes the live box into the store under the session leaving the composer. */
+function saveComposerDraft(key: string): void {
+  const drafts = new Map(composerDrafts());
+  const record: ComposerDraftState = {
+    text: draft(),
+    images: [...draftImages()],
+    files: [...draftFiles()],
+    imageError: draftImageError(),
+    fileError: draftFileError(),
+    historyIndex: historyIndex(),
+    editingQueueRow: editingQueueRow(),
+    terminalContexts: drafts.get(key)?.terminalContexts ?? [],
+  };
+  if (isEmptyComposerDraft(record)) drafts.delete(key);
+  else drafts.set(key, record);
+  composerDrafts.set(drafts);
+}
+
+/** Reads the current session's saved box back into the live signals. A session
+ * with no saved box opens empty — what the fixed reset gave a new thread. */
+function loadComposerDraft(): void {
+  const id = activeThreadId();
+  const drafts = composerDrafts();
+  const key = composerSessionKey(id);
+  const record = id === null
+    ? drafts.get(DRAFT_KEY)
+    : (drafts.get(key) ?? drafts.get(`thread:${id}`));
+  const next = record ?? emptyComposerDraft();
+  draft.set(next.text);
+  draftImages.set([...next.images]);
+  draftFiles.set([...next.files]);
+  draftImageError.set(next.imageError);
+  draftFileError.set(next.fileError);
+  historyIndex.set(next.historyIndex);
+  editingQueueRow.set(next.editingQueueRow);
+}
+
+function isEmptyComposerDraft(record: ComposerDraftState): boolean {
+  return record.text === "" && record.images.length === 0 && record.files.length === 0
+    && record.imageError === null && record.fileError === null && record.historyIndex === null
+    && record.editingQueueRow === null && record.terminalContexts.length === 0;
+}
+
 const activeTerminalDraftKey = computed(() => {
   const shell = currentShell();
   return shell === null ? null : terminalDraftKey(shell.environmentId, shell.id);
 });
 export const draftTerminalContexts = computed(() => {
   const key = activeTerminalDraftKey();
-  return key === null ? emptyTerminalDraft : terminalDrafts().get(key) ?? emptyTerminalDraft;
+  if (key === null) return emptyTerminalDraft;
+  return composerDrafts().get(key)?.terminalContexts ?? emptyTerminalDraft;
 });
 export const draftTerminalContextText = computed(() => formatTerminalContexts(draftTerminalContexts()));
 export const focusComposerRequest = signal(0);
 let nextTerminalContext = 0;
 
-function setTerminalDraft(key: string, contexts: readonly TerminalContext[]): void {
-  const drafts = new Map(terminalDrafts());
-  if (contexts.length > 0) drafts.set(key, contexts);
-  else drafts.delete(key);
-  terminalDrafts.set(drafts);
+function setTerminalDraft(key: string | null, contexts: readonly TerminalContext[]): void {
+  if (key === null) return;
+  const drafts = new Map(composerDrafts());
+  const prior = drafts.get(key);
+  const record: ComposerDraftState = prior === undefined ? emptyComposerDraft() : { ...prior };
+  record.terminalContexts = contexts;
+  if (isEmptyComposerDraft(record)) drafts.delete(key);
+  else drafts.set(key, record);
+  composerDrafts.set(drafts);
 }
 
-export function addDraftTerminalContext(key: string, terminalId: string, label: string, text: string): void {
+export function addDraftTerminalContext(key: string | null, terminalId: string, label: string, text: string): void {
   if (key !== activeTerminalDraftKey() || !text) return;
   const contexts = draftTerminalContexts();
   if (!contexts.some((context) => context.terminalId === terminalId && context.text === text)) {
@@ -401,6 +479,7 @@ const submissionTransport = signal<{
   view: number;
   accepted: SubmissionIdentity | null;
   input?: ComposerAttempt["input"];
+  originThread: string | null;
 } | null>(null);
 
 type SubmissionEcho = {
@@ -449,7 +528,7 @@ function leaveSubmissionComposer(): void {
   const retained = echoes.filter((echo) => echo.acceptedMessageId === null || !echoIsOnScreen(echo));
   if (retained.length !== echoes.length) submissionEchoes.set(retained);
   const removal = submissionTransport()?.input?.removalFor(composerInput());
-  if (removal) removeSubmittedInput(removal);
+  if (removal) removeSubmittedInput(removal, submissionTransport()?.originThread ?? undefined);
   composerView.update((view) => view + 1);
   composerNeedsInitialSelection = false;
   submissionTransport.set(null);
@@ -851,26 +930,24 @@ export function newThreadFromSidebar(useCurrent = false): void {
  * run — the project's environment and checkout — and the first prompt is what
  * creates the thread (`threads.submit`). The agent and model the last pick left are
  * shown by the composer, and the model picker changes them until then. */
-/** The state a threadless draft starts from: the composer clears, the picker and
- * the shelves close, and nothing reads a thread that is not on screen. */
+/** The state a threadless draft starts from: the draft's own box is restored,
+ * the picker and the shelves close, and nothing reads a thread that is not on
+ * screen. */
 function resetDraft(): void {
+  saveComposerDraft(composerSessionKey(activeThreadId()));
   leaveSubmissionComposer();
   cancelTitleMenu();
   renaming.set(null);
   connectionError.set("");
   closeModelPicker();
   clearThinkingLevels();
-  editingQueueRow.set(null);
   queueExpanded.set(false);
   clearTranscriptDisclosure();
   /* The thread that was on screen stops being read: its rows are the projection's,
    * and a draft subscribes to nothing until its first prompt makes a thread. */
   threadSubscription.close();
   setActiveThread(null);
-  draft.set("");
-  dropDraftImages(draftImages());
-  dropDraftFiles(draftFiles());
-  historyIndex.set(null);
+  loadComposerDraft();
   draftEnvMode.set("local");
   draftSessionId.set(null);
   draftAgentPreset.set(null);
@@ -1084,10 +1161,15 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
   // the caller that created it passes the environment its response came from.
   const leaving = activeThreadId();
   const environment = projectedShell(id)?.environmentId ?? environmentId ?? null;
-  if (leaving !== id || environment !== activeEnvironmentId()) leaveSubmissionComposer();
+  const previousEnvironment = activeEnvironmentId();
+  if (leaving !== id || environment !== previousEnvironment) {
+    saveComposerDraft(composerSessionKey(leaving));
+    leaveSubmissionComposer();
+  }
   if (environment !== null) draftEnvironment.set(environment);
   const daemon = environment === null ? null : commandsForEnvironment(environment);
   setActiveThread(id);
+  if (leaving !== id || environment !== previousEnvironment) loadComposerDraft();
   // The person is looking at the thread, so its banner has nothing left to say.
   if (environment !== null) dismissThreadNotification(environment, id);
   if (leaving !== id) clearTranscriptDisclosure();
@@ -1099,7 +1181,6 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
   closeModelPicker();
   clearThinkingLevels();
   clearAgentPresets();
-  editingQueueRow.set(null);
   queueExpanded.set(false);
 
   /* Already reading this thread on this daemon. A missing owner means the
@@ -1121,9 +1202,11 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
 
 export function dismissThread(id: string): void {
   if (activeThreadId() !== id) return;
+  saveComposerDraft(composerSessionKey(activeThreadId()));
   leaveSubmissionComposer();
   threadSubscription.close();
   setActiveThread(null);
+  loadComposerDraft();
   clearTranscriptDisclosure();
 }
 
@@ -2339,7 +2422,7 @@ function beginComposerSubmission(prompt: string, images: readonly ComposerImage[
     project: id === null ? currentProject(daemon, environment) : Promise.resolve(null) };
   // A file read can fail before the registration promise is awaited.
   void attempt.project.catch(() => undefined);
-  submissionTransport.set({ token: attempt.token, view: snapshot.view, accepted: null, input });
+  submissionTransport.set({ token: attempt.token, view: snapshot.view, accepted: null, input, originThread: id });
   workspaceMenuOpen.set(false);
   closeModelPicker();
   closePermissionsMenu();
@@ -2347,7 +2430,7 @@ function beginComposerSubmission(prompt: string, images: readonly ComposerImage[
   return attempt;
 }
 
-function removeSubmittedInput(plan: SubmissionRemoval<ComposerImage, ComposerFile>): void {
+function removeSubmittedInput(plan: SubmissionRemoval<ComposerImage, ComposerFile>, originThread?: string | null): void {
   if (plan.clearText) draft.set("");
   const removed = new Set(plan.removeImages.map((image) => image.id));
   const removedFiles = new Set(plan.removeFiles.map((file) => file.id));
@@ -2357,6 +2440,12 @@ function removeSubmittedInput(plan: SubmissionRemoval<ComposerImage, ComposerFil
   historyIndex.set(null);
   draftImageError.set(null);
   draftFileError.set(null);
+  /* The sent input is gone: whatever it left of the draft box, it must not be
+   * brought back when the draft is later restored. */
+  if (originThread === null) {
+    const drafts = new Map(composerDrafts());
+    if (drafts.delete(DRAFT_KEY)) composerDrafts.set(drafts);
+  }
 }
 
 function clearAcceptedInput(attempt: ComposerAttempt): boolean {
@@ -2364,10 +2453,10 @@ function clearAcceptedInput(attempt: ComposerAttempt): boolean {
   if (attempt.originThread !== null && attempt.contexts.length > 0) {
     const key = terminalDraftKey(attempt.environment, attempt.originThread);
     const sent = new Set(attempt.contexts.map(({ id }) => id));
-    setTerminalDraft(key, (terminalDrafts().get(key) ?? []).filter((context) => !sent.has(context.id)));
+    setTerminalDraft(key, (composerDrafts().get(key)?.terminalContexts ?? []).filter((context) => !sent.has(context.id)));
   }
   if (plan === null) return false;
-  removeSubmittedInput(plan);
+  removeSubmittedInput(plan, attempt.originThread);
   return true;
 }
 
@@ -2383,7 +2472,7 @@ function acceptedComposerSubmission(attempt: ComposerAttempt, accepted: Submissi
     openThread(accepted.threadId, attempt.environment);
     attempt.input.moveTo(composerView());
   }
-  submissionTransport.set({ token: attempt.token, view: composerView(), accepted });
+  submissionTransport.set({ token: attempt.token, view: composerView(), accepted, originThread: attempt.originThread });
 }
 
 async function submitComposerAttempt(
@@ -2973,6 +3062,7 @@ export function answerDialog(answer: { cancelled?: boolean; confirmed?: boolean;
 /** Drops the rows of one environment after its store changed or it went away. The
  * other environments keep their projects and threads: they are different daemons. */
 export function forgetEnvironmentState(environmentId: EnvironmentId): void {
+  saveComposerDraft(composerSessionKey(activeThreadId()));
   if (activeEnvironmentId() === environmentId) leaveSubmissionComposer();
   submissionEchoes.update((echoes) => echoes.filter((echo) => echo.environment !== environmentId));
   ++workspaceProbeGeneration;
@@ -2997,6 +3087,7 @@ export function forgetEnvironmentState(environmentId: EnvironmentId): void {
      * snapshot that follows open a thread instead of being refused as a duplicate. */
     threadSubscription.close();
     setActiveThread(null);
+    loadComposerDraft();
     projectScope.set([]);
     closeSidebarPanel();
   } else if (projectScope().some((id) => projects()[id] === undefined)) {
