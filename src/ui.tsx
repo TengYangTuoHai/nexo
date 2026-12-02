@@ -309,11 +309,23 @@ export function IconButton(props: {
   onPress: (event: PressEvent) => void;
   testID?: string;
   disabled?: boolean;
+  /** Whether the popup or dialog it opens is shown. */
+  expanded?: boolean;
   /** The view, for a popover that is placed against it. */
   ref?: (node: ViewRef) => void;
 }) {
   return (
-    <View ref={props.ref} testID={props.testID} onPress={props.onPress} disabled={props.disabled} tooltip={props.label} accessibilityLabel={props.label} class="h-8 w-8 shrink-0 items-center justify-center rounded-lg active:bg-accent" style={{ width: 32, height: 32, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 8, opacity: props.disabled ? 0.4 : 1 }}>
+    <View
+      ref={props.ref}
+      testID={props.testID}
+      onPress={props.onPress}
+      disabled={props.disabled}
+      tooltip={props.label}
+      accessibilityLabel={props.label}
+      accessibilityState={props.expanded === undefined ? undefined : { hasPopup: true, expanded: props.expanded }}
+      class="h-8 w-8 shrink-0 items-center justify-center rounded-lg active:bg-accent"
+      style={{ width: 32, height: 32, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 8, opacity: props.disabled ? 0.4 : 1 }}
+    >
       <Image src={props.src} style={{ width: 17, height: 17, tintColor: props.tint ?? palette.iconMuted }} />
     </View>
   );
@@ -351,6 +363,7 @@ export function SectionHeader(props: { id: string; label: string; count: number;
     <View
       testID={`sidebar-section-${props.id}`}
       onPress={props.onToggle}
+      accessibilityState={props.onToggle === undefined ? undefined : { expanded: props.expanded ?? false }}
       class="flex-row items-center justify-between active:bg-accent"
       style={{
         flexDirection: "row",

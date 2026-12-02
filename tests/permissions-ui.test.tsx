@@ -44,8 +44,10 @@ function optionCount(app: Awaited<ReturnType<typeof launch>>): number {
 
 test("the picker's footer opens the permission selector", async () => {
   const app = await launchWithThread();
+  expect(app.accessibility("id:model-control")?.expanded).toBe(false);
   await app.press("id:model-control");
   await app.waitFor("id:model-picker");
+  expect(app.accessibility("id:model-control")?.expanded).toBe(true);
   await app.waitFor("id:picker-permissions");
   await app.wait(400);
 
@@ -87,6 +89,7 @@ test("the picker's footer opens the permission selector", async () => {
   await app.keyboard.press("escape");
   await app.wait(250);
   expect(app.shows("id:model-picker")).toBe(false);
+  expect(app.accessibility("id:model-control")?.expanded).toBe(false);
   expect(app.shows("id:permissions-control")).toBe(true);
   expect(app.shows("label:Permissions: Supervised")).toBe(true);
   await app.screenshot("shots/perm-4-composer-chip.png");
@@ -104,9 +107,11 @@ test("the shortcut opens the selector against the composer", async () => {
   /* The context strip names the mode even before the first thread exists. */
   expect(app.shows("id:permissions-control")).toBe(true);
   expect(app.shows("label:Permissions: Full access")).toBe(true);
+  expect(app.accessibility("id:permissions-control")?.expanded).toBe(false);
 
   await app.keyboard.press("mod+shift+a");
   await app.waitFor("id:permissions-menu");
+  expect(app.accessibility("id:permissions-control")?.expanded).toBe(true);
   await app.wait(250);
   expect(optionCount(app)).toBe(3);
   expect(app.shows("text:Allow commands and edits without prompts.")).toBe(true);
@@ -120,6 +125,7 @@ test("the shortcut opens the selector against the composer", async () => {
   await app.keyboard.press("enter");
   await app.wait(250);
   expect(app.shows("id:permissions-menu")).toBe(false);
+  expect(app.accessibility("id:permissions-control")?.expanded).toBe(false);
   expect(app.shows("label:Permissions: Supervised")).toBe(true);
   await app.screenshot("shots/perm-6-shortcut-picked.png");
 

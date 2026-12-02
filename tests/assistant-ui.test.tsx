@@ -1,6 +1,23 @@
 import { expect, open, test } from "nsh/test";
 import { openLocalDraft, startLocalTestThread } from "./support/test-new-thread";
 
+type AccessibilityNode = NonNullable<ReturnType<Awaited<ReturnType<typeof open>>["accessibility"]>>;
+
+/** The first accessible view whose name contains `name` and whose expanded state
+ * this UI set, so a text child cannot stand in for its disclosure. */
+function disclosure(app: Awaited<ReturnType<typeof open>>, name: string): AccessibilityNode | null {
+  const visit = (node: AccessibilityNode): AccessibilityNode | null => {
+    if (node.name.includes(name) && node.expanded !== undefined && node.expanded !== null) return node;
+    for (const child of node.children) {
+      const found = visit(child);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  const root = app.accessibility();
+  return root === null ? null : visit(root);
+}
+
 async function launch() {
   const app = await open("../App.tsx", { platform: "macos", width: 1280, height: 820, network: "live" });
   await app.waitFor("id:composer-input");
@@ -142,18 +159,24 @@ test("thinking and a tool call fold behind the completed turn", async () => {
   await app.wait(400);
   expect(app.shows("text:Files listed.")).toBe(true);
   expect(app.shows("text:Completed in")).toBe(true);
+  expect(disclosure(app, "Completed in")?.expanded).toBe(false);
   await app.screenshot("shots/assistant-5-folded.png");
 
   await app.press("text:Completed in");
   await app.wait(300);
+  expect(disclosure(app, "Completed in")?.expanded).toBe(true);
   await app.screenshot("shots/assistant-6-fold-open.png");
 
+  expect(disclosure(app, "Think")?.expanded).toBe(false);
   await app.press("label:Think");
   await app.wait(300);
+  expect(disclosure(app, "Think")?.expanded).toBe(true);
   await app.screenshot("shots/assistant-7-think-open.png");
 
+  expect(disclosure(app, "Bash")?.expanded).toBe(false);
   await app.press("label:Bash");
   await app.wait(300);
+  expect(disclosure(app, "Bash")?.expanded).toBe(true);
   expect(app.texts().some((text) => text.includes("AGENTS.md"))).toBe(true);
   await app.screenshot("shots/assistant-8-tool-open.png");
 }, 120_000);

@@ -27,6 +27,7 @@ import { Image, Overlay, Text, View, computed, effect, keymap, signal } from "ns
 import type { ImageAsset, ViewRef } from "nsh";
 import { palette } from "./theme";
 import { t } from "nsh/i18n";
+import type { TranslationKey } from "nsh/i18n";
 import type { AgentKind, WorkMode } from "./protocol";
 
 import checkIcon from "../assets/icons/check.svg";
@@ -83,7 +84,14 @@ const ICONS: Record<string, ImageAsset> = {
 
 /** The ids whose words are this UI's own, as their glyphs are. A harness names
  * its presets itself and those names are shown as the agent reported them. */
-const KNOWN_MODES: ReadonlySet<string> = new Set(["supervised", "autoAcceptEdits", "fullAccess"]);
+const KNOWN_MODES: Record<string, { label: TranslationKey; description: TranslationKey }> = {
+  supervised: { label: "permissions.supervised", description: "permissions.supervisedDescription" },
+  autoAcceptEdits: {
+    label: "permissions.autoAcceptEdits",
+    description: "permissions.autoAcceptEditsDescription",
+  },
+  fullAccess: { label: "permissions.fullAccess", description: "permissions.fullAccessDescription" },
+};
 
 /** One mode row from the daemon's catalog. */
 export type WorkModeRow = { id: string; name: string; description: string | null };
@@ -110,12 +118,14 @@ export function permissionOptionIn(
  * reaches the chip and the selector, and a mode the app has no words for keeps the
  * agent's own name. */
 export function modeLabel(option: PermissionOption): string {
-  return KNOWN_MODES.has(option.mode) ? t(`permissions.${option.mode}`) : option.label;
+  const known = KNOWN_MODES[option.mode];
+  return known === undefined ? option.label : t(known.label);
 }
 
 /** One line on what choosing the mode does, in the same words' source. */
 export function modeDescription(option: PermissionOption): string {
-  return KNOWN_MODES.has(option.mode) ? t(`permissions.${option.mode}Description`) : option.description;
+  const known = KNOWN_MODES[option.mode];
+  return known === undefined ? option.description : t(known.description);
 }
 
 /** The catalog the daemon last reported for the thread on screen. */

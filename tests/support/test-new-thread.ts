@@ -30,9 +30,12 @@ export async function openLocalDraft(app: TestApp): Promise<void> {
  * that looks for the default title must not find the prompt in its place. */
 export async function startLocalTestThread(app: TestApp, submit: "enter" | "button" = "enter"): Promise<void> {
   await openLocalDraft(app);
-  await app.type("id:composer-input", "New thread");
+  /* Paste takes the field's focus; `type` only sets its value, so Return would
+   * go to whatever the project picker left focused. */
+  await app.paste("id:composer-input", { text: "New thread" });
+  await app.waitUntil(() => app.value("id:composer-input") === "New thread", { timeout: 15000 });
   if (submit === "button") await app.press("id:composer-send");
-  else await app.keyboard.press("enter");
+  else await app.submit("id:composer-input");
   /* The prompt is delivered into a turn when its row reaches the transcript, which
    * is the moment the row this made is a thread with a session. */
   await app.waitFor("id:transcript >> text:New thread", { timeout: 60000 });

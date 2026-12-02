@@ -970,9 +970,9 @@ function Sidebar(props: { openMessageSearch: () => void }) {
         <If when={search().length > 0}>
           <IconButton src={xIcon} label={t("sidebar.clearSearch")} testID="sidebar-clear-search" onPress={() => search.set("")} />
         </If>
-        <IconButton src={filterIcon} label={t("sidebar.filter")} testID="sidebar-filter" ref={(node) => { setProjectFilterControl(node); }} tint={projectScope().length > 0 ? palette.updateForeground : undefined} onPress={() => sidebarPanel() === "filter" ? closeSidebarPanel() : openSidebarPanel("filter")} />
-        <IconButton src={folderPlusIcon} label={t("sidebar.addProject")} testID="sidebar-add-project" disabled={connection() !== "ready" || projectActionBusy()} onPress={() => sidebarPanel() === "add" ? closeSidebarPanel() : openSidebarPanel("add")} />
-        <IconButton src={composeIcon} label={t("sidebar.newThread")} testID="sidebar-new-thread" disabled={!environmentSessions().some((session) => session.status === "live") || projectActionBusy()} onPress={(event) => newThreadFromSidebar(event.modifiers.shift)} />
+        <IconButton src={filterIcon} label={t("sidebar.filter")} testID="sidebar-filter" ref={(node) => { setProjectFilterControl(node); }} tint={projectScope().length > 0 ? palette.updateForeground : undefined} expanded={sidebarPanel() === "filter"} onPress={() => sidebarPanel() === "filter" ? closeSidebarPanel() : openSidebarPanel("filter")} />
+        <IconButton src={folderPlusIcon} label={t("sidebar.addProject")} testID="sidebar-add-project" disabled={connection() !== "ready" || projectActionBusy()} expanded={sidebarPanel() === "add"} onPress={() => sidebarPanel() === "add" ? closeSidebarPanel() : openSidebarPanel("add")} />
+        <IconButton src={composeIcon} label={t("sidebar.newThread")} testID="sidebar-new-thread" disabled={!environmentSessions().some((session) => session.status === "live") || projectActionBusy()} expanded={sidebarPanel() === "new"} onPress={(event) => newThreadFromSidebar(event.modifiers.shift)} />
       </View>
       <If when={projectScope().length > 0}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 22, paddingBottom: 8 }}>
@@ -1096,6 +1096,7 @@ function Sidebar(props: { openMessageSearch: () => void }) {
               src={settingsIcon}
               label={t("sidebar.settings")}
               testID="sidebar-settings"
+              expanded={settingsOpen()}
               onPress={openSettings}
             />
             <IconGlyph src={gitBranchIcon} />

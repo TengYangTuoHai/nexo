@@ -314,6 +314,7 @@ function UserMessage(props: { row: () => UserMessageRow }) {
                 <Button
                   testID={`turn-user-disclosure-${row().id}`}
                   onPress={() => toggleOpen(expandedUserMessages, (ids) => expandedUserMessages.set(ids), row().id)}
+                  expanded={!collapsed()}
                   style={{ minHeight: 32, alignSelf: "flex-start", justifyContent: "center" }}
                 >
                   <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>

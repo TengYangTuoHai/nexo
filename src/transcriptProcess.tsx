@@ -246,6 +246,7 @@ export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
       <View
         testID={running() ? "thinking-row" : `think-row-${row().id}`}
         accessibilityLabel={t("transcript.think")}
+        accessibilityState={{ expanded: open() }}
         onPress={() => toggleOpen(expandedThoughts, (ids) => expandedThoughts.set(ids), row().id)}
         onMouseEnter={() => hover.set(true)}
         onMouseLeave={() => {
@@ -501,6 +502,7 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
           <View
             testID={`process-group-${row().id}`}
             accessibilityLabel={thinkingOnly() ? t("transcript.think") : title()}
+            accessibilityState={{ expanded: open() }}
             onPress={() => toggleOpen(expandedProcessGroups, (ids) => expandedProcessGroups.set(ids), row().id)}
             style={{
               width: "100%",
@@ -588,16 +590,21 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
   const hover = signal(false);
   const color = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
   const outcome = () => row().outcome;
-  const title = () => outcome() !== undefined ? t(`transcript.${outcome()}`)
-    : row().durationMs === null
-    ? t("transcript.completed")
-    : [t("transcript.completedInPrefix"), formatRunDuration(row().durationMs!), t("transcript.completedInSuffix")]
-      .filter((part) => part !== "")
-      .join(" ");
+  const title = () => {
+    const terminal = outcome();
+    if (terminal !== undefined) return t(`transcript.${terminal}`);
+    const duration = row().durationMs;
+    return duration === null
+      ? t("transcript.completed")
+      : [t("transcript.completedInPrefix"), formatRunDuration(duration), t("transcript.completedInSuffix")]
+        .filter((part) => part !== "")
+        .join(" ");
+  };
   return (
     <View
       testID={`turn-fold-${row().turnId}`}
       accessibilityLabel={title()}
+      accessibilityState={row().collapsible ? { expanded: open() } : undefined}
       onPress={() => {
         if (row().collapsible) toggleOpen(expandedTurnFolds, (ids) => expandedTurnFolds.set(ids), row().id);
       }}
@@ -754,6 +761,7 @@ export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean })
     <View
       testID={`tool-row-${call().id}`}
       accessibilityLabel={toolTitle(call().variant)}
+      accessibilityState={{ expanded: open() }}
       onPress={() => toggleOpen(expandedCalls, (ids) => expandedCalls.set(ids), call().id)}
       onMouseEnter={() => hover.set(true)}
       onMouseLeave={() => {

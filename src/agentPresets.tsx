@@ -17,6 +17,7 @@ import { Image, Overlay, Text, View, computed, effect, keymap, signal } from "ns
 import type { ViewRef } from "nsh";
 import { palette } from "./theme";
 import { t } from "nsh/i18n";
+import type { TranslationKey } from "nsh/i18n";
 
 import checkIcon from "../assets/icons/check.svg";
 import chevronDownIcon from "../assets/icons/chevron-down.svg";
@@ -97,7 +98,7 @@ export function presetLabel(id: string | null): string {
 /** The shipped compositions publish a name, not a description: the host's own
  * clients localize their copy, and so does this one. A composition a person
  * authored owns its description, and that wins. */
-const KNOWN_DESCRIPTION_KEYS: Record<string, string> = {
+const KNOWN_DESCRIPTION_KEYS: Record<string, TranslationKey> = {
   standard: "presets.standardDescription",
   ptc: "presets.ptcDescription",
   minimal: "presets.minimalDescription",

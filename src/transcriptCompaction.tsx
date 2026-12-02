@@ -63,6 +63,7 @@ export function CompactionRowView(props: { row: () => CompactionRow }) {
     >
       <View
         accessibilityLabel={`${title()}, ${detail()}`}
+        accessibilityState={expandable() ? { expanded: open() } : undefined}
         onPress={() => {
           if (expandable()) toggleOpen(expandedCompactions, (ids) => expandedCompactions.set(ids), row().id);
         }}

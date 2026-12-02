@@ -287,6 +287,7 @@ import {
   removeDraftFile,
   removeDraftTerminalContext,
   runInFlight,
+  sessionPanel,
   setup,
   startFromOrigin,
   stopRun,
@@ -826,6 +827,7 @@ export function Composer(props: { autoFocus?: boolean }) {
           <View class="flex-1 flex-row items-center justify-end" style={{ flexDirection: "row", alignItems: "center", flex: 1, minWidth: 0, justifyContent: "flex-end", gap: 2 }}>
             <ComposerControl
               testID="model-control"
+              expanded={modelMenuOpen()}
               ref={(node) => {
                 setModelControl(node);
               }}
@@ -936,6 +938,7 @@ export function Composer(props: { autoFocus?: boolean }) {
         <View style={{ flex: 1, minWidth: 0 }} />
         <ComposerControl
           testID="permissions-control"
+          expanded={permissionsMenu() === "composer"}
           disabled={submissionLocked()}
           ref={(node) => {
             setPermissionControl(node);
@@ -994,6 +997,7 @@ export function WorkspaceControl() {
         workspaceMenuOpen.set(!workspaceMenuOpen());
       }}
       accessibilityLabel={t("workspace.choose")}
+      accessibilityState={{ hasPopup: true, expanded: workspaceMenuOpen() }}
       hoverStyle={{ backgroundColor: interactive() ? palette.accent : "transparent" }}
       style={{
         flexDirection: "row",
@@ -1031,6 +1035,7 @@ export function SessionControl() {
       <View
         onPress={openDraftSessions}
         accessibilityLabel={t("sessions.startOn")}
+        accessibilityState={{ hasPopup: true, expanded: sessionPanel() }}
         hoverStyle={{ backgroundColor: palette.accent }}
         style={{
           flexDirection: "row",
@@ -1414,6 +1419,8 @@ export function SetupStageRow(props: { stage: () => SetupStage }) {
 export function ComposerControl(props: {
   label: string;
   disabled?: boolean;
+  /** Whether the popup it opens is shown. */
+  expanded?: boolean;
   icon: JSX.Element;
   onPress: () => void;
   /** T3 Code's `triggerSuffix`: what the control shows after its label. */
@@ -1436,6 +1443,10 @@ export function ComposerControl(props: {
       ref={props.ref}
       testID={props.testID}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
+      accessibilityState={{
+        hasPopup: true,
+        ...(props.expanded === undefined ? {} : { expanded: props.expanded }),
+      }}
       disabled={props.disabled}
       onPress={props.onPress}
       onMouseEnter={hover === undefined ? undefined : () => hover(true)}

@@ -29,6 +29,7 @@ async function launchSettings() {
 test("the dialog opens on General with T3 Code's rail and cards", async () => {
   const app = await launchSettings();
 
+  expect(app.accessibility("id:sidebar-settings")?.expanded).toBe(true);
   expect(app.shows("id:pi-program-input")).toBe(true);
   expect(app.shows("id:settings-nav-general")).toBe(true);
   expect(app.shows("id:settings-nav-environments")).toBe(true);
@@ -56,6 +57,7 @@ test("the dialog opens on General with T3 Code's rail and cards", async () => {
   await app.keyboard.press("escape");
   await app.wait(200);
   expect(app.shows("id:settings-dialog")).toBe(false);
+  expect(app.accessibility("id:sidebar-settings")?.expanded).toBe(false);
 
   // A new open starts at General again; the close control leaves it too.
   await app.press("id:sidebar-settings");
