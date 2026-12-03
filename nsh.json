@@ -14,7 +14,7 @@
   "build": 8,
   "updater": {
     "github": "TengYangTuoHai/nexo",
-    "publicKey": "qoeBpSwiqUrAmkOZRBR2jKxAq6pGDycp2v1Z9eQqHMw="
+    "publicKey": "Rx1zI22Wqu1UWL+SXP+hulL34ScfFTz9AED3NRMClxI="
   },
   "icon": {
     "ios": "assets/nexo-icon-ios.png",
