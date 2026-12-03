@@ -33,10 +33,8 @@ catalog, permission prompts as the daemon's dialogs, and cancel through the turn
 own cancellation. It needs the `dsh` CLI on the daemon's
 `PATH` (or `DSH_BINARY` pointing at it) with a working web profile: the host has to
 come up and advertise a model catalog. The profile reads its provider credentials from
-its own store or from the launching environment. Settings → Harness lists the
-references the host names and which are set, and stores a key you paste there in the
-host's own store; a route with no key still fails its first turn with the harness's
-own message.
+its own store or from the launching environment. A route with no key still fails its
+first turn with the harness's own message.
 
 A harness thread runs under a permission mode that *is* the host's own preset — it
 starts on `workspace-write`, and the picker lists what the host's catalog offers

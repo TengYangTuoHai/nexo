@@ -316,42 +316,6 @@ export function StatusPill(props: { testID: string; label: string; color: string
   );
 }
 
-/** The environment picker pill: the same look for every environment, the picked
- * one filled, hovering the picked one deepens the fill. */
-export function EnvironmentChip(props: {
-  testID: string;
-  label: string;
-  chosen: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <View
-      testID={props.testID}
-      accessibilityLabel={props.label}
-      accessibilityState={{ selected: props.chosen }}
-      onPress={props.onPress}
-      hoverStyle={{ backgroundColor: props.chosen ? withAlpha(palette.foreground, 0.14) : palette.accent }}
-      activeStyle={{ opacity: 0.85, transform: "scale(0.97)" }}
-      style={{
-        height: 28,
-        paddingHorizontal: 12,
-        borderRadius: 9,
-        justifyContent: "center",
-        borderWidth: 1,
-        borderColor: props.chosen ? withAlpha(palette.foreground, 0.16) : palette.border,
-        backgroundColor: props.chosen ? withAlpha(palette.foreground, 0.09) : "transparent",
-        transitionProperty: "opacity, transform, background-color",
-        transitionDuration: 120,
-        cursor: "pointer",
-      }}
-    >
-      <Text style={{ color: props.chosen ? palette.foreground : palette.mutedForeground, fontSize: 12, fontWeight: props.chosen ? "500" : "400", letterSpacing: -0.1 }}>
-        {props.label}
-      </Text>
-    </View>
-  );
-}
-
 /** A text field with its own measure and focus: the border, the focus ring and
  * the disabled state live here, not at each call site. */
 export function SettingsField(props: {
@@ -416,7 +380,7 @@ export function RailEntry(props: {
       role="tab"
       accessibilityState={{ selected: props.selected }}
       onPress={props.onPress}
-      hoverStyle={{ backgroundColor: props.selected ? withAlpha(palette.foreground, 0.13) : withAlpha(palette.foreground, 0.05), transform: "translateX(2px)" }}
+      hoverStyle={{ backgroundColor: props.selected ? withAlpha(palette.foreground, 0.14) : withAlpha(palette.foreground, 0.05), transform: "translateX(2px)" }}
       activeStyle={{ opacity: 0.85, transform: "scale(0.98)" }}
       style={{
         height: 38,
@@ -425,9 +389,7 @@ export function RailEntry(props: {
         gap: 11,
         paddingHorizontal: 10,
         borderRadius: 11,
-        backgroundColor: props.selected ? withAlpha(palette.foreground, 0.08) : "transparent",
-        borderLeftWidth: 2,
-        borderLeftColor: props.selected ? palette.primary : "transparent",
+        backgroundColor: props.selected ? withAlpha(palette.foreground, 0.11) : "transparent",
         transitionProperty: "background-color, transform",
         transitionDuration: 140,
         cursor: "pointer",

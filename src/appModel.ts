@@ -12,7 +12,7 @@ import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
 import { localDaemon } from "./platform";
 import { DaemonCommands, DaemonFailure, submissionFailureDetails } from "./daemonCommands";
-import type { HarnessCredential, SubmitInput } from "./daemonCommands";
+import type { SubmitInput } from "./daemonCommands";
 import { SubmissionDraft } from "./composerSubmission";
 import type { SubmissionRemoval } from "./composerSubmission";
 import { formatTerminalContexts, promptWithTerminalContext, TERMINAL_CONTEXT_LIMIT } from "./terminalContext";
@@ -2624,80 +2624,6 @@ export function noteCompletionWord(kind: CompletionKind | null): void {
     .workspaceFiles(id)
     .then((answer) => noteFiles(checkout, answer.files))
     .catch((error: unknown) => reportFailure("workspace.files", error));
-}
-
-/** What the harness host needs to authenticate, and which of those it has. The
- * values are never read back; each field is a write waiting to happen. */
-export const harnessCredentials = signal<HarnessCredential[]>([]);
-export const harnessCredentialsProblem = signal<string | null>(null);
-export const harnessCredentialsBusy = signal(false);
-export const harnessCredentialDrafts = signal<Record<string, string>>({});
-export let harnessCredentialsGeneration = 0;
-
-export function credentialDraft(reference: string): string {
-  return harnessCredentialDrafts()[reference] ?? "";
-}
-
-export function noteCredentialDraft(reference: string, value: string): void {
-  harnessCredentialDrafts.set({ ...harnessCredentialDrafts(), [reference]: value });
-}
-
-/** Asks the selected environment's harness what it needs. The host may have to boot,
- * so this is a page-open cost, not a render one. */
-export function loadHarnessCredentials(): void {
-  const daemon = commandsForEnvironment(settingsEnvironmentId());
-  if (daemon === null) return;
-  const generation = ++harnessCredentialsGeneration;
-  harnessCredentialsBusy.set(true);
-  harnessCredentialsProblem.set(null);
-  void daemon
-    .harnessCredentials()
-    .then((answer) => {
-      if (generation !== harnessCredentialsGeneration) return;
-      harnessCredentials.set(answer.credentials);
-      harnessCredentialsProblem.set(answer.problem);
-    })
-    .catch((error: unknown) => {
-      if (generation !== harnessCredentialsGeneration) return;
-      harnessCredentials.set([]);
-      harnessCredentialsProblem.set(error instanceof Error ? error.message : String(error));
-    })
-    .finally(() => {
-      if (generation === harnessCredentialsGeneration) harnessCredentialsBusy.set(false);
-    });
-}
-
-/** Writes one key to the host and re-reads what it says it has. */
-export function saveHarnessCredential(reference: string): void {
-  const daemon = commandsForEnvironment(settingsEnvironmentId());
-  const value = credentialDraft(reference).trim();
-  if (daemon === null || value === "" || harnessCredentialsBusy()) return;
-  harnessCredentialsBusy.set(true);
-  harnessCredentialsProblem.set(null);
-  void daemon
-    .setHarnessCredential(reference, value)
-    .then(() => {
-      noteCredentialDraft(reference, "");
-    })
-    .then(() => loadHarnessCredentials())
-    .catch((error: unknown) => {
-      harnessCredentialsProblem.set(error instanceof Error ? error.message : String(error));
-      harnessCredentialsBusy.set(false);
-    });
-}
-
-export function clearHarnessCredential(reference: string): void {
-  const daemon = commandsForEnvironment(settingsEnvironmentId());
-  if (daemon === null || harnessCredentialsBusy()) return;
-  harnessCredentialsBusy.set(true);
-  harnessCredentialsProblem.set(null);
-  void daemon
-    .clearHarnessCredential(reference)
-    .then(() => loadHarnessCredentials())
-    .catch((error: unknown) => {
-      harnessCredentialsProblem.set(error instanceof Error ? error.message : String(error));
-      harnessCredentialsBusy.set(false);
-    });
 }
 
 /** The conversations the harness host already holds, newest first, and why it

@@ -25,7 +25,6 @@ import { appInfo, effect, Image, openUrl, Scroll, signal, Text, View, windowSize
 import type { ImageAsset } from "nsh";
 import { Dialog, Switch } from "nsh/base";
 import {
-  EnvironmentChip,
   IconTile,
   RailEntry,
   SegmentedControl,
@@ -41,9 +40,9 @@ import { THEME_APPEARANCES, setThemeAppearance, palette, themeAppearance, withAl
 import { t } from "nsh/i18n";
 import { Application } from "nsh/desktop";
 import { LANGUAGE_CHOICES, appLanguage, languageName, setAppLanguage } from "./i18n";
+import brainIcon from "../assets/icons/brain.svg";
 import folderIcon from "../assets/icons/folder.svg";
 import infoIcon from "../assets/icons/info.svg";
-import lockIcon from "../assets/icons/lock.svg";
 import monitorIcon from "../assets/icons/monitor.svg";
 import serverIcon from "../assets/icons/server.svg";
 import settingsIcon from "../assets/icons/settings.svg";
@@ -77,12 +76,12 @@ const NAV_WIDTH = 232;
 const DIALOG_RADIUS = 22;
 const HEADER_HEIGHT = 60;
 
-type SettingsSectionId = "general" | "projects" | "harness" | "appearance" | "environments" | "about";
+type SettingsSectionId = "general" | "agents" | "projects" | "appearance" | "environments" | "about";
 
 const SECTIONS: ReadonlyArray<{ id: SettingsSectionId; icon: ImageAsset; hue: string }> = [
   { id: "general", icon: settingsIcon as ImageAsset, hue: "#8e8e93" },
+  { id: "agents", icon: brainIcon as ImageAsset, hue: "#64d2ff" },
   { id: "projects", icon: folderIcon as ImageAsset, hue: "#0a84ff" },
-  { id: "harness", icon: lockIcon as ImageAsset, hue: "#5e5ce6" },
   { id: "appearance", icon: monitorIcon as ImageAsset, hue: "#ff9f0a" },
   { id: "environments", icon: serverIcon as ImageAsset, hue: "#30d158" },
   { id: "about", icon: infoIcon as ImageAsset, hue: "#0a84ff" },
@@ -99,12 +98,6 @@ const settingsEnvironment = signal<EnvironmentId>(LOCAL_ENVIRONMENT);
 /** The environment the General page is reading. */
 export function settingsEnvironmentId(): EnvironmentId {
   return settingsEnvironment();
-}
-
-/** The user picked another environment in the General page. The page's read effect
- * in the app follows the signal and reads that daemon's answer. */
-export function noteSettingsEnvironment(id: EnvironmentId): void {
-  settingsEnvironment.set(id);
 }
 
 /** The daemon's answer, or null while it has not been read. */
@@ -224,27 +217,7 @@ export function notePiRefusal(message: string | null): void {
   refusal.set(message);
 }
 
-/** One credential the harness host's providers name. */
-export type HarnessCredentialRow = {
-  reference: string;
-  provider: string;
-  configured: boolean;
-  source: string | null;
-  writable: boolean;
-};
-
 export type SettingsDialogProps = {
-  /** What the harness host says it needs, and which of those are set. */
-  credentials: () => HarnessCredentialRow[];
-  credentialsProblem: () => string | null;
-  credentialsBusy: () => boolean;
-  /** The value being typed for one reference, kept by the caller. */
-  credentialDraft: (reference: string) => string;
-  onCredentialDraft: (reference: string, value: string) => void;
-  onSaveCredential: (reference: string) => void;
-  onClearCredential: (reference: string) => void;
-  /** Asked for when the Harness page opens: the host may have to boot. */
-  onHarnessOpen: () => void;
   startupProblem: () => StartupProblem | null;
   onCopyDetails: () => void;
   onSave: () => void;
@@ -271,21 +244,12 @@ export function SettingsDialog(props: SettingsDialogProps) {
    * edit, must not be hidden behind a list read on a previous open. */
   effect(() => {
     if (section() === "environments") beginEnvironments();
-    if (section() === "harness") props.onHarnessOpen();
   });
   /* Every one of these reads its signal where it is used, never into a local: a
    * component's body runs once, and it is the JSX expression that runs again when a
    * signal changes. A local here would be the answer as it was when the dialog
    * opened, which is exactly the stale state this dialog is meant to avoid. */
 
-  /** The path the daemon named, or null while its answer has not arrived. */
-  const resolved = () => {
-    const answer = program();
-    return answer === null ? null : answer.resolved;
-  };
-  /** The daemon's reason there is nothing to start, which is drawn only when there
-   * is one. */
-  const problem = () => program()?.problem ?? null;
   /** The setting as the daemon holds it, which is what the field was filled from and
    * what a Save is compared against. */
   const configured = () => program()?.configured ?? "";
@@ -297,16 +261,6 @@ export function SettingsDialog(props: SettingsDialogProps) {
   const canClear = () => program() !== null && !saving() && configured() !== "";
   const selectedEnvironment = () => environmentSessions().find((session) => session.id === settingsEnvironment()) ?? null;
   const ready = () => selectedEnvironment()?.status === "live";
-  // The row's wording follows the answer: a daemon that named a program says what it
-  // starts, one that could not says what it would start, which is the difference
-  // between "this is running" and "this is what you would get".
-  const startsLabel = () => (resolved() === null ? t("settings.pi.wouldStart") : t("settings.pi.starts"));
-  const startsValue = () => {
-    const answer = resolved();
-    return answer === null ? (program() === null ? t("settings.pi.checking") : t("settings.pi.nothing")) : answer;
-  };
-  const pathFrom = () =>
-    program()?.pathSource === "loginShell" ? t("settings.pi.loginShell") : t("settings.pi.daemonEnvironment");
   const sectionLabel = () => t(`settings.${section()}`);
   /** This computer's startup problem, which is not an environment row's error. */
   const startupText = () => props.startupProblem()?.message ?? "";
@@ -319,14 +273,6 @@ export function SettingsDialog(props: SettingsDialogProps) {
         : session.stage === ""
           ? t("environment.connecting")
           : t(`environment.stage.${session.stage}`);
-  const environmentName = () => (settingsEnvironment() === LOCAL_ENVIRONMENT ? t("environment.thisComputer") : settingsEnvironment());
-  const environmentDetail = () => {
-    const session = selectedEnvironment();
-    if (session === null) return "";
-    if (session.status === "live") return t("settings.env.settingsReadFrom", { environment: environmentName() });
-    if (session.status === "down") return t("settings.env.cannotReach", { environment: environmentName(), error: session.error });
-    return t("settings.env.connectingTo", { environment: environmentName() });
-  };
   const statusColor = (session: EnvironmentSession) =>
     session.status === "live" ? palette.updateForeground : session.status === "down" ? palette.errorForeground : palette.mutedForeground;
   const statusDot = (session: EnvironmentSession) =>
@@ -495,29 +441,39 @@ export function SettingsDialog(props: SettingsDialogProps) {
                 </SettingsRow>
               </SettingsSection>
 
-              <SettingsSection testID="settings-general" title={t("settings.pi.section")}>
+              <If when={!launchUnsupported()}>
+                <SettingsSection testID="settings-startup" title={t("settings.startup.section")}>
+                  <SettingsRow
+                    first
+                    title={t("settings.startup.row")}
+                    description={t("settings.startup.description")}
+                    control={
+                      <Switch
+                        testID="settings-launch-at-login"
+                        accessibilityLabel={t("settings.startup.row")}
+                        checked={launchAtLogin() ?? false}
+                        disabled={launchAtLogin() === null}
+                        trackClass="flex h-6 w-11 items-center rounded-full p-0.5 bg-input checked:bg-primary transition-colors"
+                        thumbClass="h-5 w-5 rounded-full transition-transform checked:translate-x-5"
+                        thumbStyle={{ backgroundColor: "#ffffff", boxShadow: [{ x: 0, y: 1, blur: 2, color: "rgba(0,0,0,0.35)" }] }}
+                        onChange={(event) => toggleLaunchAtLogin(event.checked)}
+                      />
+                    }
+                  >
+                    <If when={launchProblem() !== null}>
+                      <Text testID="settings-launch-problem" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 17 }}>
+                        {launchProblem() ?? ""}
+                      </Text>
+                    </If>
+                  </SettingsRow>
+                </SettingsSection>
+              </If>
+            </If>
+
+            <If when={section() === "agents"}>
+              <SettingsSection testID="settings-agents" title={t("settings.pi.section")}>
                 <SettingsRow
                   first
-                  title={t("settings.pi.environment")}
-                  description={t("settings.pi.environmentDescription")}
-                >
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                    <Each of={environmentSessions()} key={(session) => session.id}>
-                      {(item) => {
-                        const session = item();
-                        return (
-                          <EnvironmentChip
-                            testID={`settings-environment-chip-${session.id}`}
-                            label={session.id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : session.label}
-                            chosen={settingsEnvironment() === session.id}
-                            onPress={() => noteSettingsEnvironment(session.id)}
-                          />
-                        );
-                      }}
-                    </Each>
-                  </View>
-                </SettingsRow>
-                <SettingsRow
                   title={t("settings.pi.program")}
                   description={t("settings.pi.programDescription")}
                 >
@@ -561,56 +517,6 @@ export function SettingsDialog(props: SettingsDialogProps) {
                   </View>
                 </SettingsRow>
               </SettingsSection>
-
-              <SettingsSection title={t("settings.pi.resolution")}>
-                <SettingsRow
-                  first
-                  title={startsLabel()}
-                  control={
-                    <SettingsValue
-                      testID="settings-resolved"
-                      value={startsValue()}
-                      muted={resolved() === null}
-                    />
-                  }
-                />
-                <SettingsRow title={t("settings.pi.pathFrom")} control={<SettingsValue value={pathFrom()} muted />} />
-                <If when={problem() !== null}>
-                  <SettingsRow title={t("settings.pi.problem")}>
-                    <Text testID="settings-problem" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 17 }}>
-                      {problem() ?? ""}
-                    </Text>
-                  </SettingsRow>
-                </If>
-              </SettingsSection>
-
-              <If when={!launchUnsupported()}>
-                <SettingsSection testID="settings-startup" title={t("settings.startup.section")}>
-                  <SettingsRow
-                    first
-                    title={t("settings.startup.row")}
-                    description={t("settings.startup.description")}
-                    control={
-                      <Switch
-                        testID="settings-launch-at-login"
-                        accessibilityLabel={t("settings.startup.row")}
-                        checked={launchAtLogin() ?? false}
-                        disabled={launchAtLogin() === null}
-                        trackClass="flex h-6 w-11 items-center rounded-full p-0.5 bg-input checked:bg-primary transition-colors"
-                        thumbClass="h-5 w-5 rounded-full transition-transform checked:translate-x-5"
-                        thumbStyle={{ backgroundColor: "#ffffff", boxShadow: [{ x: 0, y: 1, blur: 2, color: "rgba(0,0,0,0.35)" }] }}
-                        onChange={(event) => toggleLaunchAtLogin(event.checked)}
-                      />
-                    }
-                  >
-                    <If when={launchProblem() !== null}>
-                      <Text testID="settings-launch-problem" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 17 }}>
-                        {launchProblem() ?? ""}
-                      </Text>
-                    </If>
-                  </SettingsRow>
-                </SettingsSection>
-              </If>
             </If>
 
             <If when={section() === "projects"}>
@@ -622,76 +528,6 @@ export function SettingsDialog(props: SettingsDialogProps) {
                 error={() => props.projectDeleteError()}
                 onRemove={(id) => props.onRemoveProject(id)}
               />
-            </If>
-
-            <If when={section() === "harness"}>
-              <SettingsSection testID="settings-harness" title={t("settings.dsh.title")}>
-                <SettingsRow
-                  first
-                  title={t("settings.dsh.keys")}
-                  description={t("settings.dsh.keysDescription")}
-                >
-                  <View style={{ gap: 10 }}>
-                    <If when={props.credentialsProblem() !== null}>
-                      <Text testID="settings-harness-problem" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 17 }}>
-                        {props.credentialsProblem() ?? ""}
-                      </Text>
-                    </If>
-                    <If when={props.credentials().length === 0 && props.credentialsProblem() === null}>
-                      <Text style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17 }}>
-                        {props.credentialsBusy() ? t("settings.dsh.asking") : t("settings.dsh.noKeys")}
-                      </Text>
-                    </If>
-                    <Each of={props.credentials()} key={(row) => row.reference}>
-                      {(item) => {
-                        const row = item();
-                        const busy = () => props.credentialsBusy();
-                        const canSave = () =>
-                          row.writable && !busy() && props.credentialDraft(row.reference).trim() !== "";
-                        return (
-                          <View style={{ gap: 8 }}>
-                            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                              <Text
-                                testID={`settings-harness-reference-${row.reference}`}
-                                style={{ color: palette.foreground, fontSize: 12, fontFamily: "monospace", letterSpacing: -0.1 }}
-                              >
-                                {row.reference}
-                              </Text>
-                              <Text style={{ color: palette.mutedForeground, fontSize: 11, flex: 1, minWidth: 0, numberOfLines: 1 }}>
-                                {`${row.provider} · ${row.configured ? (row.source === null ? t("settings.dsh.set") : t("settings.dsh.setFrom", { source: row.source })) : t("settings.dsh.notSet")}`}
-                              </Text>
-                              <If when={row.configured && row.writable}>
-                                <SettingsButton
-                                  testID={`settings-harness-clear-${row.reference}`}
-                                  label={t("settings.dsh.clear")}
-                                  enabled={!busy()}
-                                  onPress={() => props.onClearCredential(row.reference)}
-                                />
-                              </If>
-                            </View>
-                            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                              <SettingsField
-                                testID={`settings-harness-input-${row.reference}`}
-                                value={props.credentialDraft(row.reference)}
-                                placeholder={row.configured ? t("settings.dsh.replace") : t("settings.dsh.paste")}
-                                disabled={!row.writable || busy()}
-                                onChange={(value) => props.onCredentialDraft(row.reference, value)}
-                              />
-                              <SettingsButton
-                                testID={`settings-harness-save-${row.reference}`}
-                                label={t("settings.dsh.save")}
-                                primary
-                                enabled={canSave()}
-                                onPress={() => props.onSaveCredential(row.reference)}
-                              />
-                            </View>
-                          </View>
-                        );
-                      }}
-                    </Each>
-                  </View>
-                </SettingsRow>
-              </SettingsSection>
             </If>
 
             <If when={section() === "appearance"}>

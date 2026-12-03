@@ -528,17 +528,6 @@ thread and reads the mode back from the row the daemon broadcasts.
 ## Credentials
 
 A harness route with no key fails its turn with the harness's own message, which
-names the reference it wanted. The Settings dialog's Harness page closes that gap:
-it reads the references the host's own settings declare — a namespace with one
-provider names `apiKeyEnv` directly, a namespace with several names one per provider
-— asks the credential store which are set, and offers a field per reference. A value
-goes one way only: `credentials/set` stores it in the host's store and no read path
-brings it back, so the page can show "set (file)" but never the key.
-
-A reference that is not configured yet is still writable, which is the case that
-matters: the default route's `DEEPSEEK_API_KEY` is exactly that on a fresh machine.
-
-A route the page cannot help with — one whose key the harness takes from its own
-profile file rather than the credential store — still fails its turn with the
-harness's own message. The daemon reports that as `agent_failed`, so the thread ends
-`failed` with the reason shown rather than sitting in "working" forever.
+names the reference it wanted. The harness reads its provider credentials from its
+own store or from the launching environment; a route with no key still fails its
+first turn with the harness's own message.
