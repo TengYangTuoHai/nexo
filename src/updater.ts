@@ -10,13 +10,16 @@
  * quitting is all the user has to do. Nothing here draws: the settings page says
  * what the state is in the app's own words.
  *
- * A development run (`nsh run`, `nsh test`) has no installed app to replace, so
- * it never checks; the state says so instead of reporting "up to date", which
- * would claim something it did not verify.
+ * A run with no update configuration — `nsh run`, `nsh test`, the web — has no
+ * installed app to replace and no source to ask, so it never checks; the state
+ * says so instead of reporting "up to date", which would claim something it did
+ * not verify. `shellInfo().version` answers exactly that: the framework fills it
+ * from the update configuration the package carries, so it is `null` precisely
+ * where a check could do nothing.
  */
 
-import { appInfo, signal } from "nsh";
-import { checkForUpdate, downloadUpdate, installAndRestart, installOnQuit } from "nsh/updater";
+import { signal } from "nsh";
+import { checkForUpdate, downloadUpdate, installAndRestart, installOnQuit, shellInfo } from "nsh/updater";
 
 /** Where the flow is. `available` is a release this install cannot replace itself
  * with (a store build): the page offers its URL instead of downloading. */
@@ -43,11 +46,11 @@ export type UpdateState = {
   message: string | null;
 };
 
-/** A development run has no installation to replace. */
-const DEVELOPMENT = appInfo().development;
+/** This run has no update source: a development host, or the web. */
+const UPDATES_UNAVAILABLE = shellInfo().version === null;
 
 const state = signal<UpdateState>({
-  phase: DEVELOPMENT ? "unavailable" : "idle",
+  phase: UPDATES_UNAVAILABLE ? "unavailable" : "idle",
   version: null,
   url: null,
   received: 0,
@@ -80,7 +83,7 @@ function messageOf(error: unknown): string {
  * is until it is installed.
  */
 export async function checkForUpdates(): Promise<void> {
-  if (DEVELOPMENT || busy) return;
+  if (UPDATES_UNAVAILABLE || busy) return;
   busy = true;
   note({ phase: "checking", message: null });
   try {

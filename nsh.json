@@ -1,7 +1,7 @@
 {
   "name": "Nexo",
   "id": "dev.nexo.nsh",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "nsh": ">=0.8",
   "application": {
     "quitMode": "lastWindowClosed"
@@ -11,7 +11,7 @@
     "zh",
     "ja"
   ],
-  "build": 6,
+  "build": 7,
   "updater": {
     "github": "TengYangTuoHai/nexo",
     "publicKey": "qoeBpSwiqUrAmkOZRBR2jKxAq6pGDycp2v1Z9eQqHMw="
