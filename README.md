@@ -262,6 +262,24 @@ thread. Only then can the app archives be published under `v<app version>`.
 Retry the same command after a failure. Successful platform builds are reused,
 draft uploads resume, and published assets keep their original contents.
 
+`.github/workflows/release.yml` is the same release without that machine: a job
+per platform runs the packaging script above (Linux in its container, macOS on the
+runner), and a publish job downloads the four platforms' artifacts into
+`dist/releases/<commit>/<platform>/` and runs `scripts/release.py`, which reuses a
+platform directory that already exists and does everything else. It signs
+`latest.json` with the `UPDATE_SIGNING_KEY` secret, so store it once:
+
+```sh
+gh secret set UPDATE_SIGNING_KEY < keys/update.secret
+```
+
+The SSH test needs a Linux host to reach; the publish job starts one on itself
+(`scripts/release-ssh-host.sh`), so the workflow involves no second machine. Start
+it from the Actions tab on the commit to release: it refuses a version that is
+already published, exactly as `make release` does, and it keeps each platform's
+archives attached to the run, so a failed publish is retried with `make release`
+after unpacking them into `dist/releases/<commit>/`.
+
 ### Updates
 
 An installed app updates itself. `nsh.json`'s `"updater"` names this repository
