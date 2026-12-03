@@ -227,7 +227,7 @@
     "dshName": "DeepSeek Harness",
     "codexName": "Codex",
     "claudeName": "Claude Code",
-  "ompName": "omp"
+    "ompName": "omp"
   },
   "sessions": {
     "group": "会話",
@@ -464,6 +464,23 @@
     "development": "開発版",
     "release": "リリース版",
     "applicationId": "アプリケーション ID",
+    "update": {
+      "section": "アップデート",
+      "row": "自動アップデート",
+      "description": "新しいリリースはバックグラウンドでダウンロードされ、終了時にインストールされます。このマシンの daemon は次回の起動で新しいバージョンに入れ替わります。",
+      "check": "アップデートを確認",
+      "installNow": "今すぐ更新して再起動",
+      "openDownload": "ダウンロードページを開く",
+      "unavailable": "開発ビルドはアップデートを確認しません。",
+      "idle": "まだ確認していません。",
+      "checking": "アップデートを確認中…",
+      "current": "最新のバージョンです。",
+      "available": "バージョン %{version} があります。",
+      "downloading": "%{version} をダウンロード中…",
+      "downloadingPercent": "%{version} をダウンロード中 · %{percent}%",
+      "ready": "%{version} は Nexo の終了時にインストールされます。",
+      "failed": "アップデートに失敗しました: %{message}"
+    },
     "projects": "プロジェクト",
     "projectsDescription": "プロジェクトと、その中で実行されているすべてのスレッドを削除します。チェックアウトとファイルは削除されません。",
     "projectsEmpty": "プロジェクトはまだありません。サイドバーから追加してください。"

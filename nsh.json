@@ -1,7 +1,7 @@
 {
   "name": "Nexo",
   "id": "dev.nexo.nsh",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "nsh": ">=0.8",
   "application": {
     "quitMode": "lastWindowClosed"
@@ -11,7 +11,11 @@
     "zh",
     "ja"
   ],
-  "build": 5,
+  "build": 6,
+  "updater": {
+    "github": "TengYangTuoHai/nexo",
+    "publicKey": "qoeBpSwiqUrAmkOZRBR2jKxAq6pGDycp2v1Z9eQqHMw="
+  },
   "icon": {
     "ios": "assets/nexo-icon-ios.png",
     "macos": "assets/nexo-icon@4x.png",

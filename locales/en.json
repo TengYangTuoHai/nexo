@@ -227,7 +227,7 @@
     "dshName": "DeepSeek Harness",
     "codexName": "Codex",
     "claudeName": "Claude Code",
-  "ompName": "omp"
+    "ompName": "omp"
   },
   "sessions": {
     "group": "Conversation",
@@ -464,6 +464,23 @@
     "development": "Development",
     "release": "Release",
     "applicationId": "Application ID",
+    "update": {
+      "section": "Updates",
+      "row": "Update Nexo automatically",
+      "description": "A newer release is downloaded in the background and installed when you quit. The daemon of this machine moves to the new version on the next launch.",
+      "check": "Check for Updates",
+      "installNow": "Install and Relaunch",
+      "openDownload": "Open Download Page",
+      "unavailable": "Development builds do not check for updates.",
+      "idle": "Not checked yet.",
+      "checking": "Checking for updates…",
+      "current": "Nexo is up to date.",
+      "available": "Version %{version} is available.",
+      "downloading": "Downloading %{version}…",
+      "downloadingPercent": "Downloading %{version} · %{percent}%",
+      "ready": "%{version} installs when you quit Nexo.",
+      "failed": "Update failed: %{message}"
+    },
     "projects": "Projects",
     "projectsDescription": "Remove a project and every thread that runs in it. The checkout and any files are not touched.",
     "projectsEmpty": "No projects yet. Add one from the sidebar."

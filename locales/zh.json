@@ -227,7 +227,7 @@
     "dshName": "DeepSeek Harness",
     "codexName": "Codex",
     "claudeName": "Claude Code",
-  "ompName": "omp"
+    "ompName": "omp"
   },
   "sessions": {
     "group": "对话",
@@ -464,6 +464,23 @@
     "development": "开发版",
     "release": "正式版",
     "applicationId": "应用 ID",
+    "update": {
+      "section": "更新",
+      "row": "自动更新",
+      "description": "新版本在后台下载，并在退出时安装；本机的 daemon 在下次启动时随之换到新版本。",
+      "check": "检查更新",
+      "installNow": "立即更新并重启",
+      "openDownload": "打开下载页",
+      "unavailable": "开发版本不检查更新。",
+      "idle": "尚未检查。",
+      "checking": "正在检查更新…",
+      "current": "已是最新版本。",
+      "available": "有可用版本 %{version}。",
+      "downloading": "正在下载 %{version}…",
+      "downloadingPercent": "正在下载 %{version} · %{percent}%",
+      "ready": "%{version} 将在退出 Nexo 时安装。",
+      "failed": "更新失败：%{message}"
+    },
     "projects": "项目",
     "projectsDescription": "移除一个项目及其运行中的所有线程。检出目录和文件不会被删除。",
     "projectsEmpty": "还没有项目。在侧边栏中添加一个。"

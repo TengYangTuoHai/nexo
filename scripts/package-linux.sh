@@ -59,10 +59,22 @@ daemon_pid=''
 
 app_archive="Nexo-linux-$arch.tar.gz"
 daemon_archive="nexo-daemon-linux-$arch.tar.gz"
+# The self-update archive of this release: the same `Nexo/` directory under the
+# name `nsh update-manifest` reads (`<name>-<version>-<os>-<arch>`), which is what
+# a running app downloads to replace itself.
+version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$app/nsh/app.json")
+case "$arch" in
+  arm64) update_arch=aarch64 ;;
+  x86_64) update_arch=x86_64 ;;
+esac
+update_archive="Nexo-$version-linux-$update_arch.tar.gz"
 tar -czf "$staging/$app_archive" -C "$staging/out" Nexo
 tar -czf "$staging/$daemon_archive" -C "$app" nexo-daemon
+cp "$staging/$app_archive" "$staging/$update_archive"
 tar -tzf "$staging/$app_archive" > /dev/null
 tar -tzf "$staging/$daemon_archive" > /dev/null
-mv "$staging/$app_archive" "$staging/$daemon_archive" "$out/"
-(cd "$out" && sha256sum "$app_archive" > "$app_archive.sha256" && sha256sum "$daemon_archive" > "$daemon_archive.sha256")
+tar -tzf "$staging/$update_archive" > /dev/null
+mv "$staging/$app_archive" "$staging/$daemon_archive" "$staging/$update_archive" "$out/"
+(cd "$out" && sha256sum "$app_archive" > "$app_archive.sha256" && sha256sum "$daemon_archive" > "$daemon_archive.sha256" && sha256sum "$update_archive" > "$update_archive.sha256")
 printf 'Packaged %s and %s\n' "$out/$app_archive" "$out/$daemon_archive"
+printf 'Self-update archive: %s\n' "$out/$update_archive"

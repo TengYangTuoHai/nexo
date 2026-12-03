@@ -11,6 +11,7 @@ import type { AgentKind, Project, PromptImage } from "./src/protocol";
 
 import { startupProblem } from "./src/startupProblem";
 import type { StartupProblem } from "./src/startupProblem";
+import { beginUpdateCheck } from "./src/updater";
 import {
   LOCAL_ENVIRONMENT,
   commandsForEnvironment,
@@ -436,6 +437,10 @@ function DesktopShell() {
 
   startEnvironments();
   void restoreTerminalPanelWidth();
+  /* The app updates itself beside everything else: once per launch, off the
+   * render path, and quiet — a release it finds is downloaded and waits for the
+   * quit, whatever else this window is doing. */
+  beginUpdateCheck();
 
   /* The platform reports the user's languages once the window is up, which
    * replaces whatever language the surface asked for while starting: the window's

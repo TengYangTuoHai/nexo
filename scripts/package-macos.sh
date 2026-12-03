@@ -231,6 +231,39 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
         sys.exit(f"release archive has a damaged entry: {damaged}")
 PY
 
+step "Archiving for self-update"
+# A running app replaces itself with this archive, so it holds the bundle and
+# nothing else: the updater expects one app to install. `tar` keeps the bundle's
+# links and modes, which its signature covers, and `COPYFILE_DISABLE` keeps out
+# the AppleDouble `._` members it would add for extended attributes. The name is
+# the one `nsh update-manifest` reads.
+VERSION=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$BUNDLE/Contents/Resources/nsh/app.json")
+case "$ARCH" in
+  arm64) UPDATE_ARCH=aarch64 ;;
+  x86_64) UPDATE_ARCH=x86_64 ;;
+esac
+UPDATE_ARCHIVE_NAME="Nexo-$VERSION-macos-$UPDATE_ARCH.tar.gz"
+UPDATE_ARCHIVE="$STAGING/$UPDATE_ARCHIVE_NAME"
+COPYFILE_DISABLE=1 tar -czf "$UPDATE_ARCHIVE" -C "$(dirname "$BUNDLE")" "$APP.app"
+python3 - "$UPDATE_ARCHIVE" "$APP.app" <<'PY'
+import sys, tarfile
+
+with tarfile.open(sys.argv[1]) as archive:
+    members = archive.getmembers()
+    tops = {member.name.split("/")[0] for member in members}
+    if tops != {sys.argv[2]}:
+        sys.exit(f"self-update archive must hold {sys.argv[2]} alone, found {sorted(tops)}")
+    helper = f"{sys.argv[2]}/Contents/Resources/nexo-daemon"
+    daemon = next((member for member in members if member.name == helper), None)
+    if daemon is None or not daemon.isfile() or daemon.size == 0 or not daemon.mode & 0o111:
+        sys.exit("self-update archive has no executable daemon")
+PY
+# Unpacking is what the updater does before installing, and the only way to know
+# the archive still carries the seal the bundle was given.
+mkdir "$STAGING/unpacked"
+tar -xzf "$UPDATE_ARCHIVE" -C "$STAGING/unpacked"
+codesign --verify --strict --verbose=2 "$STAGING/unpacked/$APP.app"
+
 step "Archiving the standalone daemon"
 DAEMON_ARCHIVE_NAME="nexo-daemon-macos-$ARCH.tar.gz"
 mkdir "$STAGING/daemon"
@@ -266,12 +299,15 @@ if ! mv "$BUNDLE" "$FINAL_BUNDLE"; then
 fi
 mv "$ARCHIVE" "$OUT/$ARCHIVE_NAME"
 mv "$STAGING/$DAEMON_ARCHIVE_NAME" "$OUT/$DAEMON_ARCHIVE_NAME"
+mv "$UPDATE_ARCHIVE" "$OUT/$UPDATE_ARCHIVE_NAME"
 (
   cd "$OUT"
   shasum -a 256 "$ARCHIVE_NAME" > "$ARCHIVE_NAME.sha256"
   shasum -a 256 "$DAEMON_ARCHIVE_NAME" > "$DAEMON_ARCHIVE_NAME.sha256"
+  shasum -a 256 "$UPDATE_ARCHIVE_NAME" > "$UPDATE_ARCHIVE_NAME.sha256"
 )
 BUNDLE="$FINAL_BUNDLE"
 step "Packaged $BUNDLE"
 codesign -dvv "$BUNDLE" 2>&1 | grep -E '^(Identifier|Format|Signature|Sealed Resources version)' | sed 's/^/  /'
 printf '  Transfer %s and %s (and their .sha256 files).\n' "$OUT/$ARCHIVE_NAME" "$OUT/$DAEMON_ARCHIVE_NAME"
+printf '  Self-update archive: %s\n' "$OUT/$UPDATE_ARCHIVE_NAME"

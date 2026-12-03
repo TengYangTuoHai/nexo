@@ -21,7 +21,7 @@
  * business.
  */
 
-import { appInfo, effect, Image, Scroll, signal, Text, View, windowSize } from "nsh";
+import { appInfo, effect, Image, openUrl, Scroll, signal, Text, View, windowSize } from "nsh";
 import type { ImageAsset } from "nsh";
 import { Dialog, Switch } from "nsh/base";
 import {
@@ -52,6 +52,7 @@ import xIcon from "../assets/icons/x.svg";
 import type { PiProgram } from "./protocol";
 import type { StartupProblem } from "./startupProblem";
 import { projectMark } from "./projectIdentity";
+import { checkForUpdates, installUpdateNow, updateState } from "./updater";
 import {
   LOCAL_ENVIRONMENT,
   addEnvironment,
@@ -898,6 +899,51 @@ export function SettingsDialog(props: SettingsDialogProps) {
                     </View>
                   </View>
                 </SettingsHero>
+                <SettingsSection testID="settings-update" title={t("settings.update.section")}>
+                  <SettingsRow
+                    first
+                    title={t("settings.update.row")}
+                    description={t("settings.update.description")}
+                    control={
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                        <Text
+                          testID="settings-update-state"
+                          style={{ color: updateTone(), fontSize: 12, lineHeight: 17, textAlign: "right", maxWidth: 320 }}
+                        >
+                          {updateSummary()}
+                        </Text>
+                        <If when={updateState().phase === "ready"}>
+                          <SettingsButton
+                            testID="settings-update-install"
+                            label={t("settings.update.installNow")}
+                            primary
+                            enabled
+                            onPress={() => void installUpdateNow()}
+                          />
+                        </If>
+                        <If when={updateState().phase === "available"}>
+                          <SettingsButton
+                            testID="settings-update-open"
+                            label={t("settings.update.openDownload")}
+                            enabled
+                            onPress={() => {
+                              const url = updateState().url;
+                              if (url !== null) void openUrl(url);
+                            }}
+                          />
+                        </If>
+                        <If when={updateCanCheck()}>
+                          <SettingsButton
+                            testID="settings-update-check"
+                            label={t("settings.update.check")}
+                            enabled
+                            onPress={() => void checkForUpdates()}
+                          />
+                        </If>
+                      </View>
+                    }
+                  />
+                </SettingsSection>
                 <SettingsSection title={t("settings.pi.details")}>
                   <SettingsRow
                     first
@@ -920,6 +966,54 @@ export function SettingsDialog(props: SettingsDialogProps) {
       </View>
     </Dialog>
   );
+}
+
+/** What the update row says, in the page's words: the phase, and the version it
+ * is about when there is one. A download without a size shows no percentage
+ * rather than one guessed from what arrived. */
+function updateSummary(): string {
+  const current = updateState();
+  const version = current.version ?? "";
+  switch (current.phase) {
+    case "unavailable":
+      return t("settings.update.unavailable");
+    case "idle":
+      return t("settings.update.idle");
+    case "checking":
+      return t("settings.update.checking");
+    case "current":
+      return t("settings.update.current");
+    case "available":
+      return t("settings.update.available", { version });
+    case "downloading":
+      if (current.total === null || current.total <= 0) {
+        return t("settings.update.downloading", { version });
+      }
+      return t("settings.update.downloadingPercent", {
+        version,
+        percent: Math.min(100, Math.round((current.received / current.total) * 100)),
+      });
+    case "ready":
+      return t("settings.update.ready", { version });
+    case "failed":
+      return t("settings.update.failed", { message: current.message ?? t("common.unknown") });
+  }
+}
+
+/** A check is worth offering when nothing is in flight: a download, a staged
+ * release and a development build have nothing to ask. */
+function updateCanCheck(): boolean {
+  const phase = updateState().phase;
+  return phase === "idle" || phase === "current" || phase === "failed";
+}
+
+/** The state text's colour: a failure is the one the reader must notice, and a
+ * release waiting for the quit is the one they are meant to act on. */
+function updateTone(): string {
+  const phase = updateState().phase;
+  if (phase === "failed") return palette.errorForeground;
+  if (phase === "ready") return palette.updateForeground;
+  return palette.mutedForeground;
 }
 
 /** The address under one ssh-config host, or its other names. */

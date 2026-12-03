@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const REPOSITORY: &str = "TengYangTuoHai/nexo-nsh";
+const REPOSITORY: &str = "TengYangTuoHai/nexo";
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(240);
 const MAX_ARCHIVE: u64 = 64 * 1024 * 1024;
 const MAX_BINARY: u64 = 128 * 1024 * 1024;

@@ -264,6 +264,30 @@ thread. Only then can the app archives be published under `v<app version>`.
 Retry the same command after a failure. Successful platform builds are reused,
 draft uploads resume, and published assets keep their original contents.
 
+### Updates
+
+An installed app updates itself. `nsh.json`'s `"updater"` names this repository
+as the source and holds the manifest's public key; `make release` writes
+`latest.json` and `latest.json.sig` from the four platforms' self-update archives
+with `nsh update-manifest`, so a running Nexo finds them at
+`releases/latest/download/latest.json` of the newest release.
+
+The manifest is signed with `keys/update.secret`, which is not in the repository:
+create it once with `nsh keygen keys/update` and keep it, since a lost secret
+cannot sign a manifest the installed apps accept, and publishing a new
+`updater.publicKey` is what it takes to recover. `make release` reads it from
+`keys/update.secret`, or `--update-key <path>`.
+
+Each release therefore carries two kinds of app archive: the ZIP a person
+downloads, and `Nexo-<version>-<os>-<arch>.tar.gz`, which is what a running app
+downloads to replace itself — the same bundle, named as `nsh update-manifest`
+reads it. The About page reports the state: a check at startup, a release
+downloaded in the background, and its install when the app quits. The daemon
+moves to the new version on the next launch, as it does after `make install`.
+
+The first release that can update itself is the first one installed by hand: an
+app built before `"updater"` existed has no manifest to read.
+
 `make package` builds the matching daemon, packages the GUI, installs the daemon at
 `Nexo.app/Contents/Resources/nexo-daemon`, checks CPU architectures, signs both, and
 checks that the bundled daemon starts. Only after those checks does it publish
