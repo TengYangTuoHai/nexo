@@ -81,6 +81,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # `scripts/release.py` asks git what changed between the published
+          # daemon's commit and this one, so the clone needs that history and the
+          # tags that name it.
+          fetch-depth: 0
       # The artifacts are named after the platform directories `scripts/release.py`
       # reads, so this download is the whole assembly step.
       - uses: actions/download-artifact@v4
