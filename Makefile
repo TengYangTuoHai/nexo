@@ -1,7 +1,8 @@
-.PHONY: help test package package-ios install install-2060 verify-release release
+.PHONY: help test lint package package-ios install install-2060 verify-release release
 
 help:
 	@printf 'make test            Run the tests against a temporary state directory of their own\n'
+	@printf 'make lint            Check the repository structure and the agent docs against the code\n'
 	@printf 'make package         Build and verify the complete macOS app and release ZIP in dist/\n'
 	@printf 'make package-ios     Build and verify the signed iOS .ipa in dist/\n'
 	@printf 'make install         Package, then install for this machine (macOS: /Applications, Linux: ~/.local/opt/nexo)\n'
@@ -11,6 +12,10 @@ help:
 
 test:
 	./scripts/test.sh
+
+lint:
+	./scripts/lint-architecture.py
+	./scripts/lint-docs.py
 
 package:
 	./scripts/package-macos.sh

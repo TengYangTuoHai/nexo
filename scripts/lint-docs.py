@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Checks the agent-facing docs against the code they describe.
+
+The docs' job is the part of the design a reader cannot recover from the code:
+why one shape was chosen over another. Names, paths and numbers are not that
+part — they are facts the code already holds, and a sentence repeating them goes
+stale without anyone noticing. This script holds them to the code instead.
+
+    scripts/lint-docs.py            # every doc
+    scripts/lint-docs.py --list     # the rule names only
+"""
+
+from __future__ import annotations
+
+import glob
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# The docs an agent or a maintainer is expected to read. `docs/archive` is left
+# out on purpose: it records decisions as they were made, and its own README says
+# the code wins where they disagree.
+DOCS = ["AGENTS.md", "README.md", "docs/agents.md"]
+
+CODE_PATH = re.compile(r"`((?:crates|src|tests|scripts|assets|locales)/[A-Za-z0-9_./@-]+)`")
+CARGO_TEST = re.compile(r"cargo test -p ([a-z-]+)(?: --test ([a-z_]+))?")
+AGENT_WORDS = re.compile(r"\((?:`[a-z-]+`(?:, )?)+\)")
+
+
+def read(path: str) -> str:
+    with open(os.path.join(ROOT, path), encoding="utf-8") as handle:
+        return handle.read()
+
+
+def fail(problems: list[str], rule: str, detail: str) -> None:
+    problems.append(f"{rule}: {detail}")
+
+
+def doc_paths() -> list[str]:
+    """Every cited repository path, with the doc that cited it."""
+    cited: list[tuple[str, str]] = []
+    for doc in DOCS:
+        for match in CODE_PATH.findall(read(doc)):
+            if set(match) & set("*<>{}$"):
+                continue
+            cited.append((doc, match.rstrip(".,;:")))
+    return cited
+
+
+def check_cited_paths(problems: list[str]) -> None:
+    for doc, path in doc_paths():
+        if not os.path.exists(os.path.join(ROOT, path)):
+            fail(problems, "cited-path", f"{doc} cites {path}, which does not exist")
+
+
+def check_test_targets(problems: list[str]) -> None:
+    for doc in DOCS:
+        for crate, target in CARGO_TEST.findall(read(doc)):
+            if not os.path.isdir(os.path.join(ROOT, "crates", crate)):
+                fail(problems, "test-target", f"{doc} runs a test of the missing crate {crate}")
+            elif target:
+                found = glob.glob(os.path.join(ROOT, f"crates/{crate}/tests/{target}.rs"))
+                if not found:
+                    fail(problems, "test-target", f"{doc} runs `--test {target}`, which {crate} has no such file")
+
+
+def agent_kind_words() -> list[str]:
+    text = read("crates/nexo-proto/src/entities.rs")
+    body = text[text.index("pub enum AgentKind"):]
+    body = body[: body.index("\n}")]
+    words = re.findall(r"^\s+([A-Z]\w+),", body, re.M)
+    spelled = dict(re.findall(r'AgentKind::(\w+) => "([a-z-]+)"', text))
+    return [spelled[word] for word in words if word in spelled]
+
+
+def check_agent_kinds(problems: list[str]) -> None:
+    """The words the docs list are the words the wire and the store use."""
+    words = agent_kind_words()
+    listed = None
+    for doc in DOCS:
+        candidates = AGENT_WORDS.findall(read(doc))
+        match = next((found for found in candidates if "`pi`" in found), None)
+        if match:
+            listed = re.findall(r"`([a-z-]+)`", match)
+            if listed != words:
+                fail(problems, "agent-kinds", f"{doc} lists {listed}; the code spells {words}")
+    if listed is None:
+        fail(problems, "agent-kinds", "no doc lists the AgentKind words the wire uses")
+
+
+def check_quoted_constants(problems: list[str]) -> None:
+    """A number a doc quotes is the number the code holds."""
+    source = ""
+    for path in glob.glob(os.path.join(ROOT, "crates/*/src/**/*.rs"), recursive=True):
+        source += read(os.path.relpath(path, ROOT))
+    for doc in DOCS:
+        text = read(doc)
+        for name in set(re.findall(r"`([A-Z][A-Z0-9_]{3,})`", text)):
+            match = re.search(rf"pub const {name}: \w+ = ([0-9_]+)", source)
+            if not match:
+                continue
+            value = int(match.group(1).replace("_", ""))
+            quoted = re.search(rf"{name}`?,?\s*(\d+(?:\.\d+)?k?)", text)
+            if not quoted:
+                continue
+            written = quoted.group(1)
+            stated = int(float(written[:-1]) * 1000) if written.endswith("k") else int(written)
+            if stated != value:
+                fail(problems, "quoted-constant", f"{doc} says {name} is {written}; the code says {value}")
+
+
+RULES = {
+    "cited-path": check_cited_paths,
+    "test-target": check_test_targets,
+    "agent-kinds": check_agent_kinds,
+    "quoted-constant": check_quoted_constants,
+}
+
+
+def main(argv: list[str]) -> int:
+    if "--list" in argv:
+        for name in RULES:
+            print(name)
+        return 0
+    problems: list[str] = []
+    for check in RULES.values():
+        check(problems)
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    if problems:
+        print(f"\n{len(problems)} doc claims the code contradicts", file=sys.stderr)
+        return 1
+    print(f"docs: {len(RULES)} kinds of claim match the code")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
