@@ -3,7 +3,7 @@
 # live inside it.
 #
 # nsh's packer only copies resources it recognises, so the helper cannot ride
-# along in `assets/` (docs/daemon-bootstrap.md F3). It is placed into the bundle
+# along in `assets/` (docs/archive/daemon-bootstrap.md F3). It is placed into the bundle
 # afterwards, and the bundle is re-sealed in one order only: helper first, then
 # the bundle. Reversing that fails with "a sealed resource is missing or
 # invalid".

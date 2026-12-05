@@ -1709,4 +1709,61 @@ mod tests {
         assert_eq!(state.efforts(), vec!["low".to_owned()]);
         assert_eq!(state.preset.as_deref(), Some("workspace-write"));
     }
+
+    #[test]
+    fn a_roster_frame_that_is_not_a_list_retracts_nothing() {
+        let mut state = session();
+        state.adopt_jobs(&json!([
+            { "id": "bash-1", "kind": "bash", "label": "npm run dev", "status": "running" },
+        ]));
+        // The route passes `Value::Null` for a frame that carries no roster. An
+        // absent container is not an empty one: only a list says what is left.
+        for absent in [json!(null), json!({ "jobs": [] })] {
+            assert!(state.adopt_jobs(&absent).is_empty(), "{absent}");
+            assert_eq!(state.open_job_ids(), vec!["bash-1".to_owned()], "{absent}");
+        }
+    }
+
+    #[test]
+    fn a_removed_job_takes_the_output_kept_for_it() {
+        let mut state = session();
+        state.adopt_jobs(&json!([
+            { "id": "bash-1", "kind": "bash", "label": "npm run dev", "status": "running" },
+        ]));
+        let _ = state.job_frame(
+            "bash-1",
+            &json!({ "type": "output", "chunks": [
+                { "at": 0, "text": "ready in 412 ms\n", "channel": "stdout" },
+            ], "next": 17 }),
+        );
+        assert!(state.job_log("bash-1").is_some());
+
+        let removed = state.adopt_jobs(&json!([]));
+        assert_eq!(
+            removed,
+            vec![json!({ "type": "job_remove", "id": "bash-1" })]
+        );
+        // Nothing can open a job the host stopped listing, so its log goes too.
+        assert_eq!(state.job_log("bash-1"), None);
+    }
+
+    #[test]
+    fn a_roster_frame_that_moved_a_job_is_an_update() {
+        let mut state = session();
+        state.adopt_jobs(&json!([
+            { "id": "bash-1", "kind": "bash", "label": "npm run dev", "status": "running",
+              "startedAt": 1_700_000_000_000i64 },
+        ]));
+        // The roster is the only place a job's lifecycle arrives, so a settled
+        // status has to be reported even though nothing else about the row moved.
+        let settled = state.adopt_jobs(&json!([
+            { "id": "bash-1", "kind": "bash", "label": "npm run dev", "status": "completed",
+              "startedAt": 1_700_000_000_000i64, "finishedAt": 1_700_000_002_000i64 },
+        ]));
+        assert_eq!(settled.len(), 1, "{settled:?}");
+        assert_eq!(settled[0]["type"], json!("job_update"));
+        assert_eq!(settled[0]["status"], json!("completed"));
+        assert_eq!(settled[0]["completedAt"], json!(1_700_000_002_000i64));
+        assert!(state.open_job_ids().is_empty());
+    }
 }

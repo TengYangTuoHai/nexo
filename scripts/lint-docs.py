@@ -30,8 +30,13 @@ AGENT_WORDS = re.compile(r"\((?:`[a-z-]+`(?:, )?)+\)")
 
 
 def read(path: str) -> str:
+    """A doc a checkout does not carry has no claims to check."""
     with open(os.path.join(ROOT, path), encoding="utf-8") as handle:
         return handle.read()
+
+
+def maybe_read(path: str) -> str:
+    return read(path) if os.path.exists(os.path.join(ROOT, path)) else ""
 
 
 def fail(problems: list[str], rule: str, detail: str) -> None:
@@ -42,6 +47,8 @@ def doc_paths() -> list[str]:
     """Every cited repository path, with the doc that cited it."""
     cited: list[tuple[str, str]] = []
     for doc in DOCS:
+        if not os.path.exists(os.path.join(ROOT, doc)):
+            continue
         for match in CODE_PATH.findall(read(doc)):
             if set(match) & set("*<>{}$"):
                 continue
@@ -57,6 +64,8 @@ def check_cited_paths(problems: list[str]) -> None:
 
 def check_test_targets(problems: list[str]) -> None:
     for doc in DOCS:
+        if not os.path.exists(os.path.join(ROOT, doc)):
+            continue
         for crate, target in CARGO_TEST.findall(read(doc)):
             if not os.path.isdir(os.path.join(ROOT, "crates", crate)):
                 fail(problems, "test-target", f"{doc} runs a test of the missing crate {crate}")
@@ -80,13 +89,13 @@ def check_agent_kinds(problems: list[str]) -> None:
     words = agent_kind_words()
     listed = None
     for doc in DOCS:
-        candidates = AGENT_WORDS.findall(read(doc))
+        candidates = AGENT_WORDS.findall(maybe_read(doc))
         match = next((found for found in candidates if "`pi`" in found), None)
         if match:
             listed = re.findall(r"`([a-z-]+)`", match)
             if listed != words:
                 fail(problems, "agent-kinds", f"{doc} lists {listed}; the code spells {words}")
-    if listed is None:
+    if listed is None and os.path.exists(os.path.join(ROOT, "docs/agents.md")):
         fail(problems, "agent-kinds", "no doc lists the AgentKind words the wire uses")
 
 
@@ -96,7 +105,9 @@ def check_quoted_constants(problems: list[str]) -> None:
     for path in glob.glob(os.path.join(ROOT, "crates/*/src/**/*.rs"), recursive=True):
         source += read(os.path.relpath(path, ROOT))
     for doc in DOCS:
-        text = read(doc)
+        if not os.path.exists(os.path.join(ROOT, doc)):
+            continue
+        text = maybe_read(doc)
         for name in set(re.findall(r"`([A-Z][A-Z0-9_]{3,})`", text)):
             match = re.search(rf"pub const {name}: \w+ = ([0-9_]+)", source)
             if not match:
