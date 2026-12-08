@@ -453,7 +453,9 @@
       "downloading": "正在下载 %{version}…",
       "downloadingPercent": "正在下载 %{version} · %{percent}%",
       "ready": "%{version} 将在退出 Nexo 时安装。",
-      "failed": "更新失败：%{message}"
+      "failed": "更新失败：%{message}",
+      "channelRow": "预览版",
+      "channelDescription": "改为跟随预览版源而不是正式版源。预览版由每次推送到 main 构建，安装方式相同；关闭后会从下一次检查起回到正式版。"
     },
     "projects": "项目",
     "projectsDescription": "移除一个项目及其运行中的所有线程。检出目录和文件不会被删除。",

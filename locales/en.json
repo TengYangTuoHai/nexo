@@ -453,7 +453,9 @@
       "downloading": "Downloading %{version}…",
       "downloadingPercent": "Downloading %{version} · %{percent}%",
       "ready": "%{version} installs when you quit Nexo.",
-      "failed": "Update failed: %{message}"
+      "failed": "Update failed: %{message}",
+      "channelRow": "Preview releases",
+      "channelDescription": "Follow the preview feed instead of the release feed. A preview is built from every push to main and installs the same way; switching back returns to releases on the next check."
     },
     "projects": "Projects",
     "projectsDescription": "Remove a project and every thread that runs in it. The checkout and any files are not touched.",

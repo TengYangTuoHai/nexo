@@ -281,10 +281,12 @@ per platform runs the packaging script above (Linux in its container, macOS on t
 runner), and a publish job downloads the four platforms' artifacts into
 `dist/releases/<commit>/<platform>/` and runs `scripts/release.py`, which reuses a
 platform directory that already exists and does everything else. It signs
-`latest.json` with the `UPDATE_SIGNING_KEY` secret, so store it once:
+`latest.json` with the `UPDATE_SIGNING_KEY` secret, which is the only place the
+private half lives — no checkout carries it, and the workflows fail rather than
+publish an unsigned manifest. Store it once from a machine that has it:
 
 ```sh
-gh secret set UPDATE_SIGNING_KEY < keys/update.secret
+gh secret set UPDATE_SIGNING_KEY < ~/.nexo-keys/update.secret
 ```
 
 The SSH test needs a Linux host to reach; the publish job starts one on itself
@@ -302,11 +304,23 @@ as the source and holds the manifest's public key; `make release` writes
 with `nsh update-manifest`, so a running Nexo finds them at
 `releases/latest/download/latest.json` of the newest release.
 
-The manifest is signed with `keys/update.secret`, which is not in the repository:
-create it once with `nsh keygen keys/update` and keep it, since a lost secret
-cannot sign a manifest the installed apps accept, and publishing a new
-`updater.publicKey` is what it takes to recover. `make release` reads it from
-`keys/update.secret`, or `--update-key <path>`.
+The manifest is signed with a key that is not in the repository. `nsh.json`'s
+`updater.publicKey` names its pair, and the workflows read the private half from the
+`UPDATE_SIGNING_KEY` secret; a checkout has no `keys/update.secret`. Signing from a
+machine therefore means fetching that secret into a file outside the tree, which is
+the only way to sign a manifest installed apps accept:
+
+```sh
+gh secret set UPDATE_SIGNING_KEY < keys/update.secret   # once, from the machine that holds the key
+make release SSH_TARGET=wsl UPDATE_KEY="$HOME/.nexo-keys/update.secret"
+```
+
+`make release` without `--update-key` fails rather than sign with whatever key
+happens to be on the machine. That matters more than it looks: an Ed25519 signature
+over the wrong pair verifies against nothing, and nothing complains until an
+installed app refuses the manifest. Losing the secret means publishing a new
+`updater.publicKey` in a release — apps on the old key install that one by hand and
+update normally afterwards, which is what `dd1f09a` did.
 
 Each release therefore carries two kinds of app archive: the ZIP a person
 downloads, and `Nexo-<version>-<os>-<arch>.tar.gz`, which is what a running app
@@ -317,6 +331,49 @@ moves to the new version on the next launch, as it does after `make install`.
 
 The first release that can update itself is the first one installed by hand: an
 app built before `"updater"` existed has no manifest to read.
+
+### Preview releases
+
+Every push to `main` publishes a preview, and `.github/workflows/preview.yml` is the
+whole of it: the same per-platform packaging and the same `scripts/release.py`, with
+`--preview` deciding the two things a preview does differently.
+
+A preview needs a version that sorts above every published release and below the one
+it is on the way to. Above, or a preview install is never offered another; below, or
+a person who switches back is stuck ahead of the release line, where `nsh-updater`
+silently stops offering them releases (`version <= current` reads as "up to date").
+`<next patch>-preview.<commit count>` is both, because semver orders a pre-release
+under its own release.
+
+The base is the highest published `v<MAJOR>.<MINOR>.<PATCH>` tag, not `nsh.json`'s
+version. `nsh.json` names the release the branch is on, and that lags what is already
+published: a preview derived from it eventually sorts *below* the newest release and
+the channel goes quiet with nothing reporting a failure. Tags are also self-correcting
+in the other direction — publishing `1.0.9` makes the next preview `1.0.10-preview.<n>`
+— so the line keeps moving without anyone bumping a number by hand. Both jobs fail
+rather than publish a preview whose base did not come from a tag.
+
+`scripts/preview-version.py` writes that version into `nsh.json`, which is what the
+version has to come from: `nsh update-manifest` reads it there and refuses an archive
+named for another version. The write is uncommitted on purpose — it names a build, not
+a commit — and `main` never carries it: each runner runs the script on its own
+checkout after settling which commit is being built, and the publishing job checks
+that all four wrote the same number.
+
+Two tags come out of a run. The archives go under the preview version's own tag
+(`v1.0.9-preview.270`), which never changes again; the channel's manifest and its
+signature go under `preview`, which every run replaces. The split keeps the window a
+client can read a half-replaced channel down to the two small files, while the
+archives a manifest names stay exactly the bytes it describes. Both tags are
+published as prereleases, so `releases/latest/download/latest.json` — what an
+install on the release channel reads — never points at one.
+
+The channel is `nsh.json`'s `"updater": { "channels": { "preview": … } }` and the
+About page's switch writes `update_channel` beside the session preference. A build
+chooses the channel, the package says only where each one is, so an unknown name
+reaches `checkForUpdate` as a refusal rather than as a URL. `nsh package --version`
+is deliberately not used for any of this: it writes the number into the app only,
+which would leave the manifest and the bundle declaring two different versions.
 
 `make package` builds the matching daemon, packages the GUI, installs the daemon at
 `Nexo.app/Contents/Resources/nexo-daemon`, checks CPU architectures, signs both, and

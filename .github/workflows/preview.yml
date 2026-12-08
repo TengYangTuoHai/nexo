@@ -1,0 +1,196 @@
+# Publishes the preview channel: every push to `main` becomes an installable
+# preview, and `nsh.json`'s `updater.channels.preview` is the address its manifest
+# appears at.
+#
+# It reuses `release.yml` rather than describing a second release: the same
+# per-platform packaging, the same `scripts/release.py --preview`, which publishes
+# the archives under `v<version>` and the channel's manifest under `preview`. What
+# is new here is only where the version comes from — `scripts/preview-version.py`
+# writes `<next patch>-preview.<commit count>` into a branch of its own, because
+# `nsh update-manifest` reads the version from `nsh.json` and refuses an archive
+# named for another one, and `main` must keep declaring the release it is on.
+name: Preview
+on:
+  push:
+    branches:
+      - main
+
+# One commit's preview at a time. A second run must not replace the channel's
+# manifest with an older commit's, and a cancelled run leaves the channel holding
+# the preview it named — which a later run overwrites.
+concurrency:
+  group: preview
+  # Not cancel-in-progress: a run that is uploading has already moved tags, and
+  # killing it between the version release and the channel release would leave the
+  # channel pointing at a version whose assets were never finished.
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    # The runners mirror `release.yml`: each packaging script builds the daemon
+    # for the machine it runs on and starts it, so an emulated one would verify a
+    # machine the preview is not for.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+            arch: arm64
+          - runner: macos-15
+            platform: macos-arm64
+            arch: arm64
+          - runner: macos-15-intel
+            platform: macos-x86_64
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The version is decided here, once per runner, from the commit being built:
+      # every platform must write the same number, and the manifest job checks that
+      # they did. A preview derived from `nsh.json` instead of a release tag sorts
+      # against the wrong line, so this fails rather than publish one.
+      - name: Settle the preview version
+        run: |
+          python3 scripts/preview-version.py | tee "$RUNNER_TEMP/version.txt"
+          grep -q '^base:             tag ' "$RUNNER_TEMP/version.txt" || {
+            echo 'No release tag found: this checkout cannot derive a preview version' >&2
+            cat "$RUNNER_TEMP/version.txt" >&2
+            exit 1
+          }
+      - name: Install nsh
+        if: startsWith(matrix.platform, 'macos')
+        run: |
+          curl -fsSL https://nsh.dev/install.sh -o "$RUNNER_TEMP/nsh-install.sh"
+          NSH_VERSION=v0.8.1 sh "$RUNNER_TEMP/nsh-install.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Package the Linux release
+        if: startsWith(matrix.platform, 'linux')
+        run: scripts/package-linux-container.sh ${{ matrix.arch }}
+      - name: Package the macOS release
+        if: startsWith(matrix.platform, 'macos')
+        run: |
+          scripts/package-macos.sh --arch ${{ matrix.arch }} -o dist
+          python3 scripts/test-release-macos.py dist/Nexo-macos-${{ matrix.arch }}.zip
+      # The manifest is signed and the archives are named after the version, so the
+      # publishing job needs both the artifacts and the number they were built
+      # under. It is small, and it is what keeps the four platforms on one build.
+      - name: Write the preview version
+        run: python3 scripts/preview-version.py --check > "$RUNNER_TEMP/preview-version.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          # The platform directory's contents, as `release.yml` publishes them: the
+          # app and daemon archives with their checksums, and the self-update
+          # archive. `Nexo.app` stays behind; the ZIP is what a person transfers.
+          name: ${{ matrix.platform }}
+          path: |
+            dist/*.zip*
+            dist/*.tar.gz*
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-version
+          path: ${{ runner.temp }}/preview-version.txt
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # `scripts/release.py` asks git what changed between the published
+          # daemon's commit and this one, so the clone needs that history and the
+          # tags that name it.
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*'
+          # One level up from the release layout: `preview-version` lands beside the
+          # platform directories, and is moved out before `release.py` reads them.
+          path: dist/releases/${{ github.sha }}
+      - name: Settle the preview version
+        run: |
+          # Without this a failed comparison below still leaves the step green: the
+          # block's status is its last command's, and that is a `rm`.
+          set -euo pipefail
+          version=$(cat "dist/releases/${{ github.sha }}/preview-version/preview-version.txt")
+          # Four runners wrote four numbers; a preview of two versions is not one
+          # preview. This is the check that would have caught a platform building a
+          # different commit from the one the manifest names.
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]; then
+            echo "not a preview version: $version" >&2
+            exit 1
+          fi
+          python3 scripts/preview-version.py
+          # The number the runners built under, now written into this checkout:
+          # `release.py` reads `nsh.json` for it, exactly as it does for a release.
+          # Spelled as an explicit branch, not `[[ ... ]]`: with four runners the one
+          # that disagrees is the interesting case, and it must stop the publish.
+          written=$(python3 -c 'import json;print(json.load(open("nsh.json"))["version"])')
+          if [[ "$written" != "$version" ]]; then
+            echo "this checkout derives $written, the runners built $version" >&2
+            exit 1
+          fi
+          # A preview must sort above every published release. It does when the base
+          # is the highest release tag; it would not if anything about this checkout
+          # made the script fall back, and a channel that goes quiet reports nothing.
+          newest=$(git tag --list 'v[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -1)
+          if [[ -z "$newest" ]]; then
+            echo 'No release tag found: cannot prove the preview sorts above the releases' >&2
+            exit 1
+          fi
+          # Compare `MAJOR.MINOR.PATCH` of the preview's base against the newest
+          # release: the base has to be strictly greater.
+          python3 - "$version" "$newest" <<'PY'
+          import sys
+
+          preview, release = sys.argv[1], sys.argv[2]
+          base = preview.split("-")[0]
+          rank = lambda text: tuple(int(part) for part in text.split("."))
+          if rank(base) <= rank(release):
+              sys.exit(f"preview {preview} does not sort above release {release}")
+          PY
+          rm -rf "dist/releases/${{ github.sha }}/preview-version"
+      - name: Install nsh
+        run: |
+          curl -fsSL https://nsh.dev/install.sh -o "$RUNNER_TEMP/nsh-install.sh"
+          NSH_VERSION=v0.8.1 sh "$RUNNER_TEMP/nsh-install.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install Rust
+        run: |
+          curl -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup.sh"
+          sh "$RUNNER_TEMP/rustup.sh" -y --profile minimal --default-toolchain stable
+      - name: Write the manifest signing key
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [[ -z "$UPDATE_SIGNING_KEY" ]]; then
+            echo 'Set the manifest signing key first: gh secret set UPDATE_SIGNING_KEY < keys/update.secret' >&2
+            exit 1
+          fi
+          install -d -m 700 "$RUNNER_TEMP/keys"
+          { printf '%s' "$UPDATE_SIGNING_KEY"; echo; } > "$RUNNER_TEMP/keys/update.secret"
+      - name: Provide the SSH host
+        run: echo "SSH_TARGET=$(scripts/release-ssh-host.sh)" >> "$GITHUB_ENV"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/release.py --preview --ssh-target "$SSH_TARGET" \
+            --update-key "$RUNNER_TEMP/keys/update.secret"

@@ -20,6 +20,7 @@
 
 import { signal } from "nsh";
 import { checkForUpdate, downloadUpdate, installAndRestart, installOnQuit, shellInfo } from "nsh/updater";
+import { STABLE_CHANNEL, readStoredChannel, rememberChannel, updateChannel } from "./updateChannel";
 
 /** Where the flow is. `available` is a release this install cannot replace itself
  * with (a store build): the page offers its URL instead of downloading. */
@@ -39,6 +40,8 @@ export type UpdateState = {
   version: string | null;
   /** Where that version can be had by hand. */
   url: string | null;
+  /** The channel the check that produced this state ran on. */
+  channel: string;
   /** Bytes of the archive received, and its size when the manifest said it. */
   received: number;
   total: number | null;
@@ -53,6 +56,7 @@ const state = signal<UpdateState>({
   phase: UPDATES_UNAVAILABLE ? "unavailable" : "idle",
   version: null,
   url: null,
+  channel: STABLE_CHANNEL,
   received: 0,
   total: null,
   message: null,
@@ -76,6 +80,14 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** What a check passes: the channel this install follows, or nothing for the
+ * app's own source. `null` rather than a name keeps the default check exactly what
+ * it was before channels existed, so an install on stable asks the same URL. */
+function channelOptions(): { channel: string } | null {
+  const channel = updateChannel();
+  return channel === STABLE_CHANNEL ? null : { channel };
+}
+
 /**
  * Checks for a newer release and brings it as far as it goes without the user:
  * downloaded, then waiting for the app to quit. Safe to call again — a check
@@ -85,9 +97,12 @@ function messageOf(error: unknown): string {
 export async function checkForUpdates(): Promise<void> {
   if (UPDATES_UNAVAILABLE || busy) return;
   busy = true;
-  note({ phase: "checking", message: null });
+  /* The channel is recorded with the check that used it: the page reports what
+   * this state is about, and a check that ran before the person switched must not
+   * be described as the new channel's. */
+  note({ phase: "checking", message: null, channel: updateChannel() });
   try {
-    const found = await checkForUpdate();
+    const found = await checkForUpdate(channelOptions());
     if (found === null) {
       note({ phase: "current", version: null, url: null });
       return;
@@ -111,11 +126,30 @@ export async function checkForUpdates(): Promise<void> {
   }
 }
 
-/** The startup check: once per launch, and never in a development run. */
+/** The channel this install follows, for the page's switch. */
+export function currentChannel(): string {
+  return updateChannel();
+}
+
+/** Follows `channel` from the next check on, and checks now: the switch says where
+ * a check looks, and a page still reporting the other feed's answer would look
+ * broken. An update already downloaded is kept — it is a newer version this install
+ * was offered, and the switch changes where the next check looks, not what this one
+ * found. */
+export function setChannel(channel: "stable" | "preview"): void {
+  rememberChannel(channel);
+  void checkForUpdates();
+}
+
+/** The startup check: once per launch, and never in a development run.
+ *
+ * The stored channel is read first, and the check waits for it: a preview install
+ * that checked the stable feed on its first frame would offer itself the release it
+ * came from, and install it on the way out. */
 export function beginUpdateCheck(): void {
   if (started) return;
   started = true;
-  void checkForUpdates();
+  void readStoredChannel().then(checkForUpdates);
 }
 
 /**

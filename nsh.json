@@ -14,6 +14,9 @@
   "build": 8,
   "updater": {
     "github": "TengYangTuoHai/nexo",
+    "channels": {
+      "preview": "https://github.com/TengYangTuoHai/nexo/releases/download/preview/latest.json"
+    },
     "publicKey": "Rx1zI22Wqu1UWL+SXP+hulL34ScfFTz9AED3NRMClxI="
   },
   "icon": {

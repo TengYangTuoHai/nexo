@@ -6,3 +6,6 @@ dist/
 .tmp-cargo/
 .alma-snapshots
 keys/
+
+# Python bytecode from the scripts in `scripts/`.
+__pycache__/

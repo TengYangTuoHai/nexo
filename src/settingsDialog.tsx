@@ -51,7 +51,7 @@ import xIcon from "../assets/icons/x.svg";
 import type { PiProgram } from "./protocol";
 import type { StartupProblem } from "./startupProblem";
 import { projectMark } from "./projectIdentity";
-import { checkForUpdates, installUpdateNow, updateState } from "./updater";
+import { checkForUpdates, currentChannel, installUpdateNow, setChannel, updateState } from "./updater";
 import {
   LOCAL_ENVIRONMENT,
   addEnvironment,
@@ -777,6 +777,25 @@ export function SettingsDialog(props: SettingsDialogProps) {
                           />
                         </If>
                       </View>
+                    }
+                  />
+                  {/* The channel is a row of its own, below the check: a person on
+                      stable has no preview to see, so the switch must not look like
+                      part of "check now". */}
+                  <SettingsRow
+                    title={t("settings.update.channelRow")}
+                    description={t("settings.update.channelDescription")}
+                    control={
+                      <Switch
+                        testID="settings-update-preview"
+                        accessibilityLabel={t("settings.update.channelRow")}
+                        checked={currentChannel() === "preview"}
+                        disabled={!updateCanCheck()}
+                        trackClass="flex h-6 w-11 items-center rounded-full p-0.5 bg-input checked:bg-primary transition-colors"
+                        thumbClass="h-5 w-5 rounded-full transition-transform checked:translate-x-5"
+                        thumbStyle={{ backgroundColor: "#ffffff", boxShadow: [{ x: 0, y: 1, blur: 2, color: "rgba(0,0,0,0.35)" }] }}
+                        onChange={(event) => setChannel(event.checked ? "preview" : "stable")}
+                      />
                     }
                   />
                 </SettingsSection>

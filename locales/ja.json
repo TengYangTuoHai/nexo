@@ -453,7 +453,9 @@
       "downloading": "%{version} をダウンロード中…",
       "downloadingPercent": "%{version} をダウンロード中 · %{percent}%",
       "ready": "%{version} は Nexo の終了時にインストールされます。",
-      "failed": "アップデートに失敗しました: %{message}"
+      "failed": "アップデートに失敗しました: %{message}",
+      "channelRow": "プレビュー版",
+      "channelDescription": "リリース版の代わりにプレビュー版のフィードを追います。プレビューは main へのプッシュごとにビルドされ、同じ手順でインストールされます。戻すと次の確認からリリース版になります。"
     },
     "projects": "プロジェクト",
     "projectsDescription": "プロジェクトと、その中で実行されているすべてのスレッドを削除します。チェックアウトとファイルは削除されません。",

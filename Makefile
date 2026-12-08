@@ -1,4 +1,4 @@
-.PHONY: help test lint package package-ios install install-2060 verify-release release
+.PHONY: help test lint package package-ios install install-2060 verify-release release preview
 
 help:
 	@printf 'make test            Run the tests against a temporary state directory of their own\n'
@@ -9,6 +9,8 @@ help:
 	@printf 'make install-2060    Build and install on 2060, then install that release here\n'
 	@printf 'make verify-release  Exercise the release ZIP with isolated state and a fake Pi\n'
 	@printf 'make release SSH_TARGET=host  Build all desktop packages locally, verify SSH and publish\n'
+	@printf 'make preview SSH_TARGET=host  Publish this commit as the preview channel\n'
+	@printf '  UPDATE_KEY=path             Sign the manifest with this key instead of keys/update.secret\n'
 
 test:
 	./scripts/test.sh
@@ -37,4 +39,7 @@ verify-release:
 	python3 scripts/test-release-macos.py
 
 release:
-	python3 scripts/release.py --ssh-target "$(SSH_TARGET)"
+	python3 scripts/release.py --ssh-target "$(SSH_TARGET)" $(if $(UPDATE_KEY),--update-key "$(UPDATE_KEY)")
+
+preview:
+	python3 scripts/release.py --preview --ssh-target "$(SSH_TARGET)" $(if $(UPDATE_KEY),--update-key "$(UPDATE_KEY)")

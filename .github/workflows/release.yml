@@ -49,7 +49,7 @@ jobs:
         if: startsWith(matrix.platform, 'macos')
         run: |
           curl -fsSL https://nsh.dev/install.sh -o "$RUNNER_TEMP/nsh-install.sh"
-          NSH_VERSION=v0.8.0 sh "$RUNNER_TEMP/nsh-install.sh"
+          NSH_VERSION=v0.8.1 sh "$RUNNER_TEMP/nsh-install.sh"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Package the Linux release
         if: startsWith(matrix.platform, 'linux')
@@ -94,7 +94,7 @@ jobs:
       - name: Install nsh
         run: |
           curl -fsSL https://nsh.dev/install.sh -o "$RUNNER_TEMP/nsh-install.sh"
-          NSH_VERSION=v0.8.0 sh "$RUNNER_TEMP/nsh-install.sh"
+          NSH_VERSION=v0.8.1 sh "$RUNNER_TEMP/nsh-install.sh"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       # The cold-install test drives `scripts/test.sh`, which builds the daemon it
       # starts beside itself.
