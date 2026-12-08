@@ -49,6 +49,7 @@ fn isolated(agent: AgentKind) {
         .env("CODEX_BINARY", root.join("tests/support/fake-codex"))
         .env("CLAUDE_BINARY", root.join("tests/support/fake-claude"))
         .env("OMP_BINARY", root.join("tests/support/fake-omp"))
+        .env("EI_BINARY", root.join("tests/support/fake-ei"))
         .env_remove("NEXO_TEST_PI_STARTUP_DELAY_SECONDS")
         .env_remove("NEXO_TEST_DSH_FAIL_SELECTION_ONCE")
         .env_remove("NEXO_TEST_DSH_SESSION_DELAY_MS")
@@ -87,6 +88,11 @@ fn claude_resumes_by_id_and_inherits_durable_submission_and_threadless_catalogs(
 #[test]
 fn omp_inherits_durable_submission_and_threadless_catalogs() {
     isolated(AgentKind::Omp);
+}
+
+#[test]
+fn ei_inherits_durable_submission_and_threadless_catalogs() {
+    isolated(AgentKind::Ei);
 }
 
 struct Harness {
@@ -331,6 +337,7 @@ fn agent_submission_fixture_child() {
         "codex" => AgentKind::Codex,
         "claude" => AgentKind::Claude,
         "omp" => AgentKind::Omp,
+        "ei" => AgentKind::Ei,
         other => panic!("unknown fixture agent {other}"),
     };
     for (variable, fake) in [
@@ -339,6 +346,7 @@ fn agent_submission_fixture_child() {
         ("CODEX_BINARY", "fake-codex"),
         ("CLAUDE_BINARY", "fake-claude"),
         ("OMP_BINARY", "fake-omp"),
+        ("EI_BINARY", "fake-ei"),
     ] {
         assert_eq!(
             PathBuf::from(std::env::var_os(variable).unwrap()),

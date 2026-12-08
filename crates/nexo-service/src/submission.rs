@@ -81,7 +81,7 @@ impl Service {
             requested_project.unwrap_or(DEFAULT_PROJECT_ID).to_owned()
         };
         let resume_key = match agent {
-            AgentKind::Pi | AgentKind::Omp => "sessionFile",
+            AgentKind::Pi | AgentKind::Omp | AgentKind::Ei => "sessionFile",
             AgentKind::Dsh | AgentKind::Codex | AgentKind::Claude => "sessionId",
         };
         Ok(ThreadPlan {

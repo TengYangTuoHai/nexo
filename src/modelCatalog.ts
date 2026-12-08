@@ -62,13 +62,13 @@ export type ModelRef = {
 
 /** The order every agent's rows are shown in: the picker's rail, and the drafts
  * that offer every agent at once. */
-const AGENT_ORDER: AgentKind[] = ["pi", "dsh", "codex", "claude", "omp"];
+const AGENT_ORDER: AgentKind[] = ["pi", "dsh", "codex", "claude", "omp", "ei"];
 
 /** The empty catalog of each agent, so every reader sees the same shape. */
-const NONE: Record<AgentKind, CatalogModel[]> = { pi: [], dsh: [], codex: [], claude: [], omp: [] };
+const NONE: Record<AgentKind, CatalogModel[]> = { pi: [], dsh: [], codex: [], claude: [], omp: [], ei: [] };
 const catalogs = signal<Record<AgentKind, CatalogModel[]>>(NONE);
 /** No agent has a problem to report, the shape a fresh read starts from. */
-const NO_PROBLEMS: Record<AgentKind, string | null> = { pi: null, dsh: null, codex: null, claude: null, omp: null };
+const NO_PROBLEMS: Record<AgentKind, string | null> = { pi: null, dsh: null, codex: null, claude: null, omp: null, ei: null };
 /** Why an agent could not name its models — not installed, no profile, no
  * credentials. A problem is the agent's own words, shown where the models would be. */
 const problems = signal<Record<AgentKind, string | null>>(NO_PROBLEMS);

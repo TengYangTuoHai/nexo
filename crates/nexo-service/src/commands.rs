@@ -9,6 +9,7 @@
 use crate::{Service, ServiceProgress};
 use crate::error::ServiceError;
 use base64::Engine as _;
+use nexo_core::bridge::BridgeConfig;
 use nexo_core::runtime::RuntimeHandle;
 use nexo_core::workspace_changes::ReadError;
 use nexo_proto::DEFAULT_PROJECT_ID;
@@ -920,6 +921,7 @@ impl Service {
         match shell.agent {
             AgentKind::Pi => {}
             AgentKind::Omp => self.retire_for_approval_mode(&thread_id, &mode)?,
+            AgentKind::Ei => {}
             AgentKind::Dsh | AgentKind::Codex | AgentKind::Claude => {
                 if let Some(handle) = self.live_runtime(&thread_id) {
                     let answer = self.ask_handle(
@@ -966,6 +968,7 @@ impl Service {
             AgentKind::Dsh => WorkModeOption::dsh_catalog(),
             AgentKind::Codex => WorkModeOption::codex_catalog(),
             AgentKind::Claude => WorkModeOption::claude_catalog(),
+            AgentKind::Ei => return Ok(WorkModeOption::pi_catalog()),
         };
         match self.live_runtime(thread_id) {
             Some(handle) => {
@@ -1929,6 +1932,30 @@ impl Service {
                         presets: None,
                     }
                 })
+            }
+            AgentKind::Ei => {
+                let settings = std::env::temp_dir().join(format!(
+                    "nexo-ei-catalog-{}-{}.json",
+                    std::process::id(),
+                    uuid::Uuid::new_v4()
+                ));
+                let result = nexo_core::catalog::rpc_models_config(BridgeConfig {
+                    program: launch.program.clone(),
+                    path: launch.path.clone(),
+                    cwd: cwd.clone(),
+                    args: vec!["--no-session".to_owned()],
+                    extra_env: vec![(
+                        "EI_SETTINGS_FILE".to_owned(),
+                        settings.to_string_lossy().into_owned(),
+                    )],
+                    translate: nexo_core::bridge::passthrough,
+                })
+                .map(|models| nexo_core::catalog_cache::Catalog {
+                    models,
+                    presets: None,
+                });
+                let _ = std::fs::remove_file(settings);
+                result
             }
             AgentKind::Dsh => nexo_core::dshweb::offer(&nexo_core::dshweb::host::HostConfig {
                 program: launch.program.clone(),

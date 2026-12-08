@@ -50,14 +50,26 @@ const PROBE_ARGS: [&str; 3] = ["--mode", "rpc", "--no-session"];
 /// falling back to the id, because the agent's `name` is what a person reads and
 /// not every configured model has one.
 pub fn rpc_models(program: &Path, path: &str, workspace: &Path) -> Result<Vec<Value>, String> {
-    let config = BridgeConfig {
+    rpc_models_with_args(program, path, workspace, &PROBE_ARGS)
+}
+
+pub fn rpc_models_with_args(
+    program: &Path,
+    path: &str,
+    workspace: &Path,
+    args: &[&str],
+) -> Result<Vec<Value>, String> {
+    rpc_models_config(BridgeConfig {
         program: program.to_path_buf(),
         path: path.to_owned(),
         cwd: workspace.to_path_buf(),
-        args: PROBE_ARGS.iter().map(|arg| (*arg).to_owned()).collect(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         extra_env: Vec::new(),
         translate: crate::bridge::passthrough,
-    };
+    })
+}
+
+pub fn rpc_models_config(config: BridgeConfig) -> Result<Vec<Value>, String> {
     let (bridge, records) = Bridge::start(&config, 0).map_err(|error| error.to_string())?;
     /* The bridge's record channel is bounded and the reader refuses to drop what it
      * reads, so leaving it unconsumed would stall the process it is meant to ask.
@@ -106,6 +118,9 @@ pub fn model_row(row: &Value) -> Option<Value> {
         .filter(|name| !name.is_empty())
         .unwrap_or(id);
     let mut wire = json!({ "provider": provider, "id": id, "name": name });
+    if let Some(levels) = row.get("thinkingLevels").and_then(Value::as_array) {
+        wire["levels"] = json!(levels);
+    }
     // An agent that already speaks the wire shape (Codex) names its levels
     // directly. Pi declares them as a `thinkingLevelMap` instead.
     if let Some(levels) = row.get("levels").and_then(Value::as_array) {

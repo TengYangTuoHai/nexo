@@ -232,6 +232,7 @@ impl Environment {
             nexo_proto::entities::AgentKind::Codex => self.resolve_codex(),
             nexo_proto::entities::AgentKind::Claude => self.resolve_claude(),
             nexo_proto::entities::AgentKind::Omp => self.resolve_omp(),
+            nexo_proto::entities::AgentKind::Ei => self.resolve_ei(),
         }
     }
 
@@ -380,6 +381,29 @@ impl Environment {
             Some(found) => self.with_interpreter(found, path),
             None => Err(LaunchError::NotFound {
                 program: "omp".to_owned(),
+                path,
+            }),
+        }
+    }
+
+    pub fn resolve_ei(&self) -> Result<AgentLaunch, LaunchError> {
+        let path = self.path.path.clone();
+        if let Some(inherited) = std::env::var_os("EI_BINARY") {
+            let inherited = inherited.to_string_lossy().into_owned();
+            if !inherited.trim().is_empty() {
+                let candidate = Path::new(inherited.trim());
+                if !is_executable(candidate) {
+                    return Err(LaunchError::ConfiguredPathUnusable(
+                        inherited.trim().to_owned(),
+                    ));
+                }
+                return self.with_interpreter(candidate.to_path_buf(), path);
+            }
+        }
+        match find_in_path("ei-agent", &path) {
+            Some(found) => self.with_interpreter(found, path),
+            None => Err(LaunchError::NotFound {
+                program: "ei-agent".to_owned(),
                 path,
             }),
         }

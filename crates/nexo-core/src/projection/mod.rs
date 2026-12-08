@@ -1883,6 +1883,9 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
                 None => next_message_id(state, &state.shell.id.clone()),
             };
             let (output_tokens, duration_ms) = raw::response_timing(message);
+            let usage = (state.shell.agent == AgentKind::Ei)
+                .then(|| message.and_then(|message| usage_from_message(Some(message))))
+                .flatten();
             let mut content_blocks = blocks_from_content(content);
             if content_thoughts.is_empty() && !streamed_thinking.is_empty() {
                 let mut blocks = match content_blocks {
@@ -1964,6 +1967,20 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
                 .retain(|call| !calls.iter().any(|spec| spec.id == call.id));
             touch(state, at_ms);
             events.push(EventBody::MessageUpsert { message: row });
+            if let Some(usage) = usage {
+                let mut usage = usage;
+                usage.thread_id = state.shell.id.clone();
+                if let Some(previous) = &state.usage {
+                    usage.input_tokens = add_counts(previous.input_tokens, usage.input_tokens);
+                    usage.output_tokens = add_counts(previous.output_tokens, usage.output_tokens);
+                    usage.cache_read_tokens = add_counts(previous.cache_read_tokens, usage.cache_read_tokens);
+                    usage.cache_write_tokens = add_counts(previous.cache_write_tokens, usage.cache_write_tokens);
+                    usage.context_used = previous.context_used;
+                    usage.context_size = previous.context_size;
+                }
+                state.usage = Some(usage.clone());
+                events.push(EventBody::UsageReplace { usage });
+            }
             events.push(thread_upsert(state));
             events
         }
@@ -2057,6 +2074,30 @@ fn apply_compaction_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> 
         .to_owned();
     let tokens_before = result.get("tokensBefore").and_then(Value::as_u64);
     push_compaction(state, summary, None, tokens_before, at_ms)
+}
+
+fn add_counts(previous: Option<u64>, next: Option<u64>) -> Option<u64> {
+    match (previous, next) {
+        (Some(previous), Some(next)) => Some(previous.saturating_add(next)),
+        (previous, None) => previous,
+        (None, next) => next,
+    }
+}
+
+fn usage_from_message(message: Option<&Value>) -> Option<Usage> {
+    let usage = message?.get("usage")?;
+    let count = |key: &str| usage.get(key).and_then(Value::as_u64);
+    let usage = Usage {
+        thread_id: String::new(),
+        context_used: None,
+        context_size: None,
+        input_tokens: count("input"),
+        output_tokens: count("output"),
+        cache_read_tokens: count("cacheRead"),
+        cache_write_tokens: count("cacheWrite"),
+        through_seq: Seq::ZERO,
+    };
+    (!usage.is_empty()).then_some(usage)
 }
 
 fn apply_tool_start(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {

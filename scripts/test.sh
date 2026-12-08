@@ -90,4 +90,8 @@ if [[ -z "${OMP_BINARY:-}" ]]; then
   export OMP_BINARY="$PWD/tests/support/fake-omp"
 fi
 
+if [[ -z "${EI_BINARY:-}" ]]; then
+  export EI_BINARY="$PWD/tests/support/fake-ei"
+fi
+
 NEXO_STATE_DIR="$STATE" NEXO_HELPER_PATH="$HELPER" nsh test "$@"

@@ -52,6 +52,8 @@ pub mod dialogs;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod env;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod ei;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod events;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;

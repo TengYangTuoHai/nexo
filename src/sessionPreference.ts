@@ -137,7 +137,7 @@ function workModesFrom(raw: unknown): Partial<Record<AgentKind, WorkMode>> {
   if (typeof raw !== "object" || raw === null) return {};
   const stored = raw as Record<string, unknown>;
   const modes: Partial<Record<AgentKind, WorkMode>> = {};
-  for (const agent of ["pi", "dsh", "codex", "claude", "omp"] as const) {
+  for (const agent of ["pi", "dsh", "codex", "claude", "omp", "ei"] as const) {
     const mode = stored[agent];
     if (typeof mode === "string" && mode.trim() !== "") modes[agent] = mode;
   }

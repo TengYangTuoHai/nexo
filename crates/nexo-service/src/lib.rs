@@ -59,7 +59,7 @@ pub enum ServiceProgress {
 /// owns the thread, so neither can be mistaken for the other's.
 pub(crate) fn resume_of(shell: &ThreadShell) -> Option<String> {
     match shell.agent {
-        AgentKind::Pi | AgentKind::Omp => shell.session_file.clone(),
+        AgentKind::Pi | AgentKind::Omp | AgentKind::Ei => shell.session_file.clone(),
         AgentKind::Dsh | AgentKind::Codex | AgentKind::Claude => shell.session_id.clone(),
     }
 }

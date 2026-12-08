@@ -227,7 +227,8 @@
     "dshName": "DeepSeek Harness",
     "codexName": "Codex",
     "claudeName": "Claude Code",
-    "ompName": "omp"
+    "ompName": "omp",
+    "eiName": "ei"
   },
   "sessions": {
     "group": "Conversation",

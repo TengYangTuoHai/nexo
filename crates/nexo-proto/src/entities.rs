@@ -67,6 +67,8 @@ pub enum AgentKind {
     Claude,
     /// omp, over the RPC mode it shares with Pi.
     Omp,
+    /// ei, over its Pi-shaped JSONL RPC protocol.
+    Ei,
 }
 
 impl AgentKind {
@@ -79,6 +81,7 @@ impl AgentKind {
             AgentKind::Codex => "codex",
             AgentKind::Claude => "claude",
             AgentKind::Omp => "omp",
+            AgentKind::Ei => "ei",
         }
     }
 
@@ -91,6 +94,7 @@ impl AgentKind {
             "codex" => Some(AgentKind::Codex),
             "claude" => Some(AgentKind::Claude),
             "omp" => Some(AgentKind::Omp),
+            "ei" => Some(AgentKind::Ei),
             _ => None,
         }
     }
@@ -140,6 +144,7 @@ pub fn work_mode_for_agent(agent: AgentKind) -> WorkMode {
         AgentKind::Codex => CODEX_WORKSPACE_WRITE.to_owned(),
         AgentKind::Claude => CLAUDE_ASK.to_owned(),
         AgentKind::Omp => OMP_APPROVAL_WRITE.to_owned(),
+        AgentKind::Ei => PI_FULL_ACCESS.to_owned(),
     }
 }
 

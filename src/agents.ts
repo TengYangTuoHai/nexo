@@ -11,6 +11,7 @@ import { t } from "nsh/i18n";
 import codexMark from "../assets/codex-mark.svg";
 import claudeMark from "../assets/claude-mark.svg";
 import dshMark from "../assets/dsh-mark.svg";
+import eiMark from "../assets/ei-mark.svg";
 import ompMark from "../assets/omp-mark.svg";
 import piMark from "../assets/pi-mark.svg";
 import type { AgentKind } from "./protocol";
@@ -28,6 +29,7 @@ export const AGENT_CHOICES: AgentChoice[] = [
   { id: "codex", icon: codexMark },
   { id: "claude", icon: claudeMark },
   { id: "omp", icon: ompMark },
+  { id: "ei", icon: eiMark },
 ];
 
 /** What an agent is called, read where it is shown so a language picked in settings
@@ -45,6 +47,7 @@ export function agentMark(agent: AgentKind): { src: ImageAsset; tint?: string } 
   if (agent === "codex") return { src: codexMark, tint: "#a1a1a1" };
   if (agent === "claude") return { src: claudeMark, tint: "#d97757" };
   if (agent === "omp") return { src: ompMark };
+  if (agent === "ei") return { src: eiMark };
   return { src: piMark };
 }
 

@@ -18,7 +18,7 @@ import type { AgentKind } from "../../src/protocol";
 const THIS_MACHINE = "local";
 const OTHER_MACHINE = "server-a";
 
-const AGENTS: AgentKind[] = ["pi", "dsh", "codex", "claude", "omp"];
+const AGENTS: AgentKind[] = ["pi", "dsh", "codex", "claude", "omp", "ei"];
 
 /** One machine's pick, as the probe reports it. */
 function pick(environment: string): string {

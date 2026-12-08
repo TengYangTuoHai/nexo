@@ -1,0 +1,363 @@
+//! ei's JSONL RPC process: Pi-shaped records with ei's own session boundary.
+//!
+//! A thread owns one child, as it does Pi. The bridge supplies framing, request
+//! correlation and process-tree cleanup; this module supplies the launch line, the
+//! command cache and the records that need a second meaning in nexo's vocabulary.
+//! ei's own `/rules` remain available, but nexo uses Pi's full-access work mode:
+//! no rule is installed on the person's behalf. A temporary settings file keeps
+//! model, thinking-level and rule changes out of the interactive client's store.
+
+use crate::bridge::{Bridge, BridgeConfig, BridgeError, Record, SlashCommand};
+use crate::runtime::Transport;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const DISPLAY_NAME: &str = "ei";
+
+#[derive(Debug, Clone)]
+pub struct EiConfig {
+    pub program: PathBuf,
+    pub path: String,
+    pub cwd: PathBuf,
+    pub settings_file: PathBuf,
+    pub no_session: bool,
+}
+
+struct State {
+    commands: Mutex<Vec<SlashCommand>>,
+    logs: Mutex<HashMap<String, String>>,
+}
+
+pub struct EiSession {
+    bridge: Bridge,
+    state: Arc<State>,
+    _settings: SettingsFile,
+}
+
+struct SettingsFile {
+    path: PathBuf,
+}
+
+impl SettingsFile {
+    fn new(path: PathBuf) -> Result<Self, BridgeError> {
+        if !path.exists() {
+            std::fs::write(&path, "{}\n").map_err(|error| {
+                BridgeError::Spawn(format!(
+                    "cannot create ei's temporary settings file: {error}"
+                ))
+            })?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(
+                |error| {
+                    BridgeError::Spawn(format!(
+                        "cannot protect ei's temporary settings file: {error}"
+                    ))
+                },
+            )?;
+        }
+        Ok(Self { path })
+    }
+}
+
+impl Drop for SettingsFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl EiSession {
+    pub fn start(
+        config: &EiConfig,
+        generation: u64,
+    ) -> Result<(EiSession, Receiver<Record>), BridgeError> {
+        let (config, settings) = bridge_config(config)?;
+        let (bridge, records) = Bridge::start(&config, generation)?;
+        let session = EiSession {
+            bridge,
+            state: Arc::new(State {
+                commands: Mutex::new(Vec::new()),
+                logs: Mutex::new(HashMap::new()),
+            }),
+            _settings: settings,
+        };
+        Ok((session, records))
+    }
+
+    fn job_output(&self, id: &str) -> Option<String> {
+        let answer = self
+            .bridge
+            .request(
+                json!({"type":"job_output","id":id}),
+                crate::bridge::REQUEST_TIMEOUT,
+            )
+            .ok()?;
+        if answer.get("success").and_then(Value::as_bool) != Some(true) {
+            return self.state.logs.lock().expect("job logs").get(id).cloned();
+        }
+        let data = answer.get("data")?;
+        remember_job_output(&self.state, data);
+        self.state.logs.lock().expect("job logs").get(id).cloned()
+    }
+}
+
+fn bridge_config(config: &EiConfig) -> Result<(BridgeConfig, SettingsFile), BridgeError> {
+    let settings = SettingsFile::new(config.settings_file.clone())?;
+    let mut args = Vec::new();
+    if config.no_session {
+        args.push("--no-session".to_owned());
+    }
+    let config = BridgeConfig {
+        program: config.program.clone(),
+        path: config.path.clone(),
+        cwd: config.cwd.clone(),
+        args,
+        extra_env: vec![(
+            "EI_SETTINGS_FILE".to_owned(),
+            config.settings_file.to_string_lossy().into_owned(),
+        )],
+        translate,
+    };
+    Ok((config, settings))
+}
+
+impl Transport for EiSession {
+    fn epoch(&self) -> &str {
+        self.bridge.epoch()
+    }
+
+    fn is_alive(&self) -> bool {
+        self.bridge.is_alive()
+    }
+
+    fn stderr_tail(&self) -> String {
+        self.bridge.stderr_tail()
+    }
+
+    fn request(&self, record: Value, timeout: Duration) -> Result<Value, BridgeError> {
+        let command = record
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if command == "abort" {
+            let before = self.bridge.request(json!({"type":"get_state"}), timeout)?;
+            let running =
+                before.pointer("/data/isStreaming").and_then(Value::as_bool) == Some(true);
+            let mut answer = self.bridge.request(record, timeout)?;
+            answer["aborted"] = json!(running);
+            return Ok(answer);
+        }
+        if command == "get_commands" {
+            let answer = self.bridge.request(record, timeout)?;
+            if answer.get("success").and_then(Value::as_bool) == Some(true) {
+                remember_commands(&self.state, answer.get("data"));
+            }
+            return Ok(answer);
+        }
+        if command == "kill_job" {
+            let id = record
+                .get("jobId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            return self
+                .bridge
+                .request(json!({"type":"job_stop","id":id}), timeout);
+        }
+        if command == "job_output" {
+            let answer = self.bridge.request(record, timeout)?;
+            if answer.get("success").and_then(Value::as_bool) == Some(true)
+                && let Some(data) = answer.get("data")
+            {
+                remember_job_output(&self.state, data);
+            }
+            return Ok(answer);
+        }
+        self.bridge.request(record, timeout)
+    }
+
+    fn write(&self, record: Value) -> Result<(), BridgeError> {
+        self.bridge.write(record).map(|_id| ())
+    }
+
+    fn commands(&self) -> Vec<SlashCommand> {
+        self.state.commands.lock().expect("commands").clone()
+    }
+
+    fn job_output(&self, job_id: &str) -> Option<String> {
+        EiSession::job_output(self, job_id)
+    }
+
+    fn close(&self) {
+        self.bridge.close();
+    }
+
+    fn join(&self) {
+        self.bridge.join();
+    }
+}
+
+fn remember_job_output(state: &State, data: &Value) {
+    let id = data.get("id").and_then(Value::as_str).unwrap_or_default();
+    let offset = data
+        .get("nextOffset")
+        .and_then(Value::as_u64)
+        .unwrap_or_default() as usize;
+    let output = data
+        .get("output")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let dropped = data.get("droppedStart").and_then(Value::as_bool) == Some(true);
+    let mut logs = state.logs.lock().expect("job logs");
+    let log = logs.entry(id.to_owned()).or_default();
+    if dropped || log.len() > offset {
+        log.clear();
+    }
+    if log.len() < offset {
+        log.push_str("\n[earlier output was discarded]\n");
+    }
+    log.push_str(output);
+    let keep = log.len().saturating_sub(16_000);
+    let keep = log.floor_char_boundary(keep);
+    log.drain(..keep);
+}
+
+fn remember_commands(state: &State, data: Option<&Value>) {
+    let rows = data
+        .and_then(|data| data.get("commands"))
+        .and_then(Value::as_array);
+    let Some(rows) = rows else {
+        return;
+    };
+    let commands = rows
+        .iter()
+        .filter_map(|row| {
+            let name = row.get("name").and_then(Value::as_str)?;
+            Some(SlashCommand {
+                name: name.to_owned(),
+                description: row
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                source: row
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .filter(|source| !source.is_empty())
+                    .map(str::to_owned),
+            })
+        })
+        .collect();
+    *state.commands.lock().expect("commands") = commands;
+}
+
+fn usage_from_stats(data: Option<&Value>) -> Option<Value> {
+    let data = data?;
+    let context = data.get("contextUsage")?;
+    let tokens = data.get("tokens")?;
+    Some(json!({
+        "contextUsed": context.get("tokens"),
+        "contextSize": context.get("contextWindow"),
+        "inputTokens": tokens.get("input"),
+        "outputTokens": tokens.get("output"),
+        "cacheReadTokens": tokens.get("cacheRead"),
+        "cacheWriteTokens": tokens.get("cacheWrite"),
+    }))
+}
+
+fn translate_job(job: &Value, at_ms: i64) -> Option<Value> {
+    Some(json!({
+        "type": "job_update",
+        "id": job.get("id")?,
+        "label": job.get("command").and_then(Value::as_str).unwrap_or("Background job"),
+        "kind": "bash",
+        "status": job_status(job),
+        "detail": job.get("exitCode").and_then(Value::as_i64).map(|code| code.to_string()).unwrap_or_default(),
+        "startedAt": at_ms,
+        "completedAt": (!job.get("running").and_then(Value::as_bool).unwrap_or(false)).then_some(at_ms),
+    }))
+}
+
+fn job_status(job: &Value) -> &'static str {
+    if job.get("running").and_then(Value::as_bool).unwrap_or(false) {
+        "running"
+    } else if job.get("killed").and_then(Value::as_bool).unwrap_or(false) {
+        "killed"
+    } else if job.get("exitCode").and_then(Value::as_i64).unwrap_or(0) == 0 {
+        "completed"
+    } else {
+        "failed"
+    }
+}
+
+fn translate(mut record: Value) -> Option<Value> {
+    let kind = record.get("type").and_then(Value::as_str)?;
+    match kind {
+        "response"
+            if record.get("command").and_then(Value::as_str) == Some("get_session_stats") =>
+        {
+            let usage = usage_from_stats(record.get("data"))?;
+            let mut update = usage.as_object()?.clone();
+            update.insert("type".to_owned(), json!("usage_update"));
+            return Some(Value::Object(update));
+        }
+        "job_status_changed" => {
+            return translate_job(record.get("job")?, crate::now_ms() as i64);
+        }
+        "auto_retry_start" => {
+            record["message"] = json!(
+                record
+                    .get("errorMessage")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Retrying the model call")
+            );
+        }
+        "entry_appended" => return None,
+        _ => {}
+    }
+    Some(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_levels_reach_the_catalog() {
+        let row = json!({"provider":"p","id":"m","name":"M","thinkingLevels":["off","high"]});
+        assert_eq!(
+            crate::catalog::model_row(&row).unwrap()["levels"],
+            json!(["off", "high"])
+        );
+    }
+
+    #[test]
+    fn a_settled_failure_keeps_its_reason() {
+        let message = json!({"role":"assistant","content":[],"stopReason":"error"});
+        let end = json!({"type":"agent_end","messages":[message]});
+        let record = json!({"type":"message_end","message":message});
+        assert_eq!(
+            translate(record).unwrap()["message"]["stopReason"],
+            json!("error")
+        );
+        assert_eq!(
+            translate(end).unwrap()["messages"][0]["stopReason"],
+            json!("error")
+        );
+    }
+
+    #[test]
+    fn job_status_reaches_the_job_fold() {
+        let record = json!({"type":"job_status_changed","job":{"id":"j","command":"sleep 1","running":false,"exitCode":0}});
+        let translated = translate(record).unwrap();
+        assert!(translated["startedAt"].as_i64().unwrap() > 0);
+        assert_eq!(translated["type"], json!("job_update"));
+        assert_eq!(translated["status"], json!("completed"));
+        assert_eq!(translated["label"], json!("sleep 1"));
+    }
+}

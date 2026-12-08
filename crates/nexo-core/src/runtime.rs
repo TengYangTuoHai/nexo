@@ -733,6 +733,28 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
                     let session = open_pi(&*transport, spec.resume_session.as_deref())?;
                     Ok((transport, records, session))
                 }),
+            AgentKind::Ei => {
+                let config = crate::ei::EiConfig {
+                    program: ticket.launch.program.clone(),
+                    path: ticket.launch.path.clone(),
+                    cwd: spec.workspace.clone(),
+                    settings_file: std::env::temp_dir().join(format!(
+                        "nexo-ei-{}-{}-{}.json",
+                        std::process::id(),
+                        generation,
+                        spec.thread_id
+                    )),
+                    no_session: false,
+                };
+                crate::ei::EiSession::start(&config, generation)
+                    .map_err(|error| RuntimeError::Startup(error.to_string()))
+                    .and_then(|(session, records)| {
+                        let transport: Arc<dyn Transport> = Arc::new(session);
+                        let session = open_pi(&*transport, spec.resume_session.as_deref())?;
+                        transport.request(json!({"type":"get_commands"}), REQUEST_TIMEOUT)?;
+                        Ok((transport, records, session))
+                    })
+            }
             AgentKind::Omp => {
                 // omp is a Pi fork with a session file of its own, so the same
                 // startup order applies. Its approval mode is a launch option: omp

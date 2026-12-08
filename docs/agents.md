@@ -4,7 +4,7 @@ A thread runs one agent program. Which one is decided when the thread is created
 never changes, because the agents speak different transports and keep different
 session identities — there is no conversation to carry across.
 
-`AgentKind` is the wire and store word (`pi`, `dsh`, `codex`, `claude`, `omp`); the
+`AgentKind` is the wire and store word (`pi`, `dsh`, `codex`, `claude`, `omp`, `ei`); the
 thread row carries it, and a row written before the field existed reads as Pi because
 that was the only agent the older build could start.
 
