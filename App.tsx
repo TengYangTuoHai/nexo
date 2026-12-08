@@ -5,7 +5,6 @@ import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
 import { DaemonCommands, DaemonFailure } from "./src/daemonCommands";
-import type { HarnessCredential } from "./src/daemonCommands";
 import { DEFAULT_PROJECT_ID } from "./src/protocol";
 import type { AgentKind, Project, PromptImage } from "./src/protocol";
 
@@ -338,14 +337,6 @@ import {
   composerRows,
   refreshCommands,
   noteCompletionWord,
-  harnessCredentials,
-  harnessCredentialsProblem,
-  harnessCredentialsBusy,
-  credentialDraft,
-  noteCredentialDraft,
-  loadHarnessCredentials,
-  saveHarnessCredential,
-  clearHarnessCredential,
   recallPrompt,
   hostSessions,
   hostSessionsProblem,
@@ -839,14 +830,6 @@ function DesktopShell() {
       </If>
       <If when={settingsOpen()}>
         <SettingsDialog
-          credentials={() => harnessCredentials()}
-          credentialsProblem={() => harnessCredentialsProblem()}
-          credentialsBusy={() => harnessCredentialsBusy()}
-          credentialDraft={credentialDraft}
-          onCredentialDraft={noteCredentialDraft}
-          onSaveCredential={saveHarnessCredential}
-          onClearCredential={clearHarnessCredential}
-          onHarnessOpen={loadHarnessCredentials}
           startupProblem={() => startupFailure()}
           onCopyDetails={copyStartupDetails}
           onSave={savePiProgram}

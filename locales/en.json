@@ -382,9 +382,9 @@
   "settings": {
     "title": "Settings",
     "general": "General",
+    "agents": "Agents",
     "appearance": "Appearance",
     "environments": "Environments",
-    "harness": "Harness",
     "about": "About",
     "close": "Close settings",
     "language": {
@@ -407,39 +407,15 @@
     },
     "pi": {
       "section": "Pi program",
-      "environment": "Environment",
-      "environmentDescription": "Pi settings belong to the environment's daemon. Choosing one here reads that daemon; it does not switch the app.",
       "program": "Pi program",
       "programDescription": "The Pi Nexo starts for a new thread. Leave it empty to use the `pi` on the PATH the daemon has.",
       "unavailable": "Reconnect from Environments to change this setting.",
       "save": "Save",
       "usePath": "Use PATH",
-      "resolution": "Resolution",
-      "wouldStart": "Would start",
-      "starts": "Starts",
-      "checking": "Checking…",
-      "nothing": "nothing",
-      "loginShell": "A login shell",
-      "daemonEnvironment": "The daemon's environment",
-      "pathFrom": "PATH from",
       "problem": "Problem",
       "details": "Details",
       "copyDetailsDescription": "Copy the local environment's startup details into a report of the problem.",
       "programPlaceholder": "/path/to/pi"
-    },
-    "dsh": {
-      "title": "DeepSeek Harness access",
-      "keys": "Keys",
-      "keysDescription": "The harness reads these from its own store. What is typed here goes to the host; this window never reads a value back.",
-      "asking": "Asking the harness…",
-      "noKeys": "This harness names no keys.",
-      "set": "set",
-      "setFrom": "set (%{source})",
-      "notSet": "not set",
-      "clear": "Clear",
-      "replace": "Replace the stored key",
-      "paste": "Paste the key",
-      "save": "Save"
     },
     "env": {
       "thisComputerDescription": "Projects and threads on this computer.",
@@ -455,10 +431,7 @@
       "orTarget": "Or an ssh target",
       "targetDescription": "user@host, or an alias that is not in the list above. The machine needs nexo-daemon on its PATH (or in ~/.nexo/bin), and a key ssh can use without asking for a password.",
       "targetPlaceholder": "user@host",
-      "also": "also %{aliases}",
-      "settingsReadFrom": "Pi settings and projects are read from %{environment} and written back to it.",
-      "cannotReach": "Nexo cannot reach %{environment}. %{error}",
-      "connectingTo": "Connecting to %{environment}. Its projects and Pi settings load once it answers."
+      "also": "also %{aliases}"
     },
     "version": "Version",
     "channel": "Channel",

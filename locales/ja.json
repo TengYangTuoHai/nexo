@@ -382,9 +382,9 @@
   "settings": {
     "title": "設定",
     "general": "一般",
+    "agents": "エージェント",
     "appearance": "外観",
     "environments": "環境",
-    "harness": "ハーネス",
     "about": "このアプリについて",
     "close": "設定を閉じる",
     "language": {
@@ -407,39 +407,15 @@
     },
     "pi": {
       "section": "Pi プログラム",
-      "environment": "環境",
-      "environmentDescription": "Pi の設定は環境のデーモンに属します。ここで選んでもそのデーモンを読むだけで、アプリは切り替わりません。",
       "program": "Pi プログラム",
       "programDescription": "新しいスレッドで起動する Pi。空欄ならデーモンの PATH 上の `pi` を使います。",
       "unavailable": "この設定を変更するには「環境」から再接続してください。",
       "save": "保存",
       "usePath": "PATH を使う",
-      "resolution": "解決結果",
-      "wouldStart": "起動するもの",
-      "starts": "起動",
-      "checking": "確認中…",
-      "nothing": "なし",
-      "loginShell": "ログインシェル",
-      "daemonEnvironment": "デーモンの環境",
-      "pathFrom": "PATH の取得元",
       "problem": "問題",
       "details": "詳細",
       "copyDetailsDescription": "ローカル環境の起動詳細を問題の報告にコピーします。",
       "programPlaceholder": "/path/to/pi"
-    },
-    "dsh": {
-      "title": "DeepSeek Harness へのアクセス",
-      "keys": "キー",
-      "keysDescription": "Harness はこれらを自身のストアから読みます。ここで入力した内容はホストへ送られ、このウィンドウが値を読み返すことはありません。",
-      "asking": "Harness に問い合わせ中…",
-      "noKeys": "この Harness はキーを宣言していません。",
-      "set": "設定済み",
-      "setFrom": "設定済み（%{source}）",
-      "notSet": "未設定",
-      "clear": "消去",
-      "replace": "保存済みのキーを置き換える",
-      "paste": "キーを貼り付け",
-      "save": "保存"
     },
     "env": {
       "thisComputerDescription": "このコンピュータ上のプロジェクトとスレッド。",
@@ -455,10 +431,7 @@
       "orTarget": "または ssh ターゲットを入力",
       "targetDescription": "user@host、または上の一覧にないエイリアス。そのマシンの PATH（または ~/.nexo/bin）に nexo-daemon があり、パスワードを尋ねられない ssh 鍵が必要です。",
       "targetPlaceholder": "user@host",
-      "also": "別名 %{aliases}",
-      "settingsReadFrom": "Pi 設定とプロジェクトは%{environment}から読み込み、そこへ書き戻します。",
-      "cannotReach": "Nexo は%{environment}に接続できません。%{error}",
-      "connectingTo": "%{environment}に接続しています。応答するとプロジェクトと Pi 設定を読み込みます。"
+      "also": "別名 %{aliases}"
     },
     "version": "バージョン",
     "channel": "チャンネル",

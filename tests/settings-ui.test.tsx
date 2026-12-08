@@ -26,17 +26,29 @@ async function launchSettings() {
   return app;
 }
 
+/** The dialog, opened and already on the Agents page. */
+async function launchAgents() {
+  const app = await launchSettings();
+  await app.press("id:settings-nav-agents");
+  await app.wait(200);
+  return app;
+}
+
 test("the dialog opens on General with T3 Code's rail and cards", async () => {
   const app = await launchSettings();
 
   expect(app.accessibility("id:sidebar-settings")?.expanded).toBe(true);
-  expect(app.shows("id:pi-program-input")).toBe(true);
   expect(app.shows("id:settings-nav-general")).toBe(true);
+  expect(app.shows("id:settings-nav-agents")).toBe(true);
   expect(app.shows("id:settings-nav-environments")).toBe(true);
   expect(app.shows("id:settings-nav-about")).toBe(true);
-  // The daemon's own answer is on screen: the program it would exec, and how far it
-  // has checked the PATH. Either half can be missing, and the dialog says which.
-  expect(app.shows("id:settings-resolved")).toBe(true);
+  expect(app.shows("id:settings-language")).toBe(true);
+  expect(app.shows("id:pi-program-input")).toBe(false);
+
+  // The Agents page carries the one setting Nexo has: the Pi program.
+  await app.press("id:settings-nav-agents");
+  await app.wait(200);
+  expect(app.shows("id:pi-program-input")).toBe(true);
   await app.screenshot("shots/settings-1-dialog.png");
 
   // The rail switches sections in place; the dialog stays open.
@@ -63,14 +75,14 @@ test("the dialog opens on General with T3 Code's rail and cards", async () => {
   await app.press("id:sidebar-settings");
   await app.waitFor("id:settings-dialog");
   await app.wait(200);
-  expect(app.shows("id:pi-program-input")).toBe(true);
+  expect(app.shows("id:settings-language")).toBe(true);
   await app.press("id:settings-close");
   await app.wait(200);
   expect(app.shows("id:settings-dialog")).toBe(false);
 });
 
 test("a path the daemon refuses is reported and not remembered", async () => {
-  const app = await launchSettings();
+  const app = await launchAgents();
   const before = app.value("id:pi-program-input") ?? "";
 
   await app.type("id:pi-program-input", "/definitely/not/a/pi");
@@ -99,7 +111,7 @@ test("a path the daemon refuses is reported and not remembered", async () => {
 });
 
 test("a path the daemon accepts becomes what it says it starts", async () => {
-  const app = await launchSettings();
+  const app = await launchAgents();
 
   // This test writes the daemon's real setting, so it must leave the setting as
   // it found it even when an assertion fails midway: a half-finished run that
@@ -121,12 +133,8 @@ test("a path the daemon accepts becomes what it says it starts", async () => {
     await app.press("id:settings-save");
     await app.wait(600);
 
-    // The setting took, and the row below now names the program the daemon would exec.
-    // The wording is the point: it says "Starts", not "Would start", because the
-    // daemon has a program to start now.
+    // The setting took.
     expect(app.value("id:pi-program-input")).toBe("/bin/ls");
-    expect(app.texts()).toContain("Starts");
-    expect(app.shows("id:settings-problem")).toBe(false);
     await app.screenshot("shots/settings-5-set.png");
 
     // Clearing it returns the dialog to the PATH search, which is the same as never
@@ -134,7 +142,6 @@ test("a path the daemon accepts becomes what it says it starts", async () => {
     await app.press("id:settings-clear");
     await app.wait(600);
     expect(app.value("id:pi-program-input")).toBe("");
-    expect(app.shows("id:settings-problem")).toBe(false);
     await app.screenshot("shots/settings-6-cleared.png");
   } finally {
     // Put the daemon back the way it was: clear means the PATH search, and a

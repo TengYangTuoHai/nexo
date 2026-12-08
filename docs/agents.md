@@ -88,18 +88,12 @@ opened on the job reads what the transport kept, once, when it opens.
 
 ## Credentials
 
-A harness route with no key fails its turn with the harness's own message. Settings
-closes that gap by reading the references the host's own settings declare and asking
-the credential store which are set.
-
-A value goes one way only: it is stored in the host's store and no read path brings it
-back, so the page shows "set" and never the key. A reference that is not configured
-yet is still writable — that is the case that matters, since a fresh machine's default
-route is exactly that.
-
-A route the page cannot help with still fails its turn with the harness's own message;
-the daemon reports it as `agent_failed`, so the thread ends failed with the reason
-shown rather than sitting in "working" forever.
+A harness route with no key fails its turn with the harness's own message, which
+names the reference it wanted. The harness reads its provider credentials from its
+own store or from the launching environment; a route with no key still fails its
+first turn with the harness's own message, and the daemon reports it as
+`agent_failed`, so the thread ends failed with the reason shown rather than sitting in
+"working" forever.
 
 ## Usage
 

@@ -1,0 +1,127 @@
+# Builds and publishes a release. The jobs mirror `scripts/release.py`, which
+# stays the one description of what a release contains: the package job runs that
+# script's packaging step on one runner per platform, and the publish job hands it
+# the four platforms' artifacts, so it skips every build whose directory already
+# exists and does the rest — asset verification, `latest.json` and its signature,
+# the daemon release, the cold-install test over SSH, then the app release.
+name: Release
+on:
+  workflow_dispatch:
+
+# One commit's assets are published in one order; two runs would race for the same
+# tags. This is what `dist/releases/release.lock` is for on a single machine.
+concurrency:
+  group: release
+
+jobs:
+  package:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Native runners only. Each packaging script builds the daemon for the
+          # machine it runs on and starts it, so an emulated one would verify a
+          # machine the release is not for.
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+            arch: arm64
+          - runner: macos-15
+            platform: macos-arm64
+            arch: arm64
+          - runner: macos-15-intel
+            platform: macos-x86_64
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The Linux builds bring their own nsh inside the container image; macOS has
+      # no image here and uses the runner's Xcode, Rust and Python. Pinning the
+      # same version keeps both platforms' bundles on one packer.
+      - name: Install nsh
+        if: startsWith(matrix.platform, 'macos')
+        run: |
+          curl -fsSL https://nsh.dev/install.sh -o "$RUNNER_TEMP/nsh-install.sh"
+          NSH_VERSION=v0.8.0 sh "$RUNNER_TEMP/nsh-install.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Package the Linux release
+        if: startsWith(matrix.platform, 'linux')
+        run: scripts/package-linux-container.sh ${{ matrix.arch }}
+      - name: Package the macOS release
+        if: startsWith(matrix.platform, 'macos')
+        run: |
+          scripts/package-macos.sh --arch ${{ matrix.arch }} -o dist
+          python3 scripts/test-release-macos.py dist/Nexo-macos-${{ matrix.arch }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          # The artifact is the platform directory's contents: the app and daemon
+          # archives with their checksums, and the self-update archive. `Nexo.app`
+          # stays behind; the ZIP is what a person transfers.
+          name: ${{ matrix.platform }}
+          path: |
+            dist/*.zip*
+            dist/*.tar.gz*
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: package
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # `scripts/release.py` asks git what changed between the published
+          # daemon's commit and this one, so the clone needs that history and the
+          # tags that name it.
+          fetch-depth: 0
+      # The artifacts are named after the platform directories `scripts/release.py`
+      # reads, so this download is the whole assembly step.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*'
+          path: dist/releases/${{ github.sha }}
+      - name: Install nsh
+        run: |
+          curl -fsSL https://nsh.dev/install.sh -o "$RUNNER_TEMP/nsh-install.sh"
+          NSH_VERSION=v0.8.0 sh "$RUNNER_TEMP/nsh-install.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # The cold-install test drives `scripts/test.sh`, which builds the daemon it
+      # starts beside itself.
+      - name: Install Rust
+        run: |
+          curl -fsSL https://sh.rustup.rs -o "$RUNNER_TEMP/rustup.sh"
+          sh "$RUNNER_TEMP/rustup.sh" -y --profile minimal --default-toolchain stable
+      # `nsh.json` carries the public half of the manifest key; the private half is
+      # not in the repository, and signing without it would ship an update no
+      # installed app accepts.
+      - name: Write the manifest signing key
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [[ -z "$UPDATE_SIGNING_KEY" ]]; then
+            echo 'Set the manifest signing key first: gh secret set UPDATE_SIGNING_KEY < keys/update.secret' >&2
+            exit 1
+          fi
+          install -d -m 700 "$RUNNER_TEMP/keys"
+          { printf '%s' "$UPDATE_SIGNING_KEY"; echo; } > "$RUNNER_TEMP/keys/update.secret"
+      # The cold-install test needs a Linux host to reach over SSH, which this job
+      # provides for itself.
+      - name: Provide the SSH host
+        run: echo "SSH_TARGET=$(scripts/release-ssh-host.sh)" >> "$GITHUB_ENV"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/release.py --ssh-target "$SSH_TARGET" \
+            --update-key "$RUNNER_TEMP/keys/update.secret"

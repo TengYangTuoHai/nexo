@@ -382,9 +382,9 @@
   "settings": {
     "title": "设置",
     "general": "通用",
+    "agents": "智能体",
     "appearance": "外观",
     "environments": "环境",
-    "harness": "Harness",
     "about": "关于",
     "close": "关闭设置",
     "language": {
@@ -407,39 +407,15 @@
     },
     "pi": {
       "section": "Pi 程序",
-      "environment": "环境",
-      "environmentDescription": "Pi 设置属于该环境的守护进程。在这里选择只会读取那个守护进程，不会切换应用。",
       "program": "Pi 程序",
       "programDescription": "新线程启动的 Pi。留空则使用守护进程 PATH 上的 `pi`。",
       "unavailable": "请到「环境」重新连接后再修改此设置。",
       "save": "保存",
       "usePath": "使用 PATH",
-      "resolution": "解析结果",
-      "wouldStart": "将会启动",
-      "starts": "启动",
-      "checking": "检查中…",
-      "nothing": "无",
-      "loginShell": "登录 shell",
-      "daemonEnvironment": "守护进程的环境",
-      "pathFrom": "PATH 来源",
       "problem": "问题",
       "details": "详情",
       "copyDetailsDescription": "把本机的启动详情复制到问题报告中。",
       "programPlaceholder": "/path/to/pi"
-    },
-    "dsh": {
-      "title": "DeepSeek Harness 访问",
-      "keys": "密钥",
-      "keysDescription": "Harness 从自己的存储里读取这些密钥。在这里输入的内容会送到宿主，这个窗口从不回读任何值。",
-      "asking": "正在询问 Harness…",
-      "noKeys": "这个 Harness 没有声明任何密钥。",
-      "set": "已设置",
-      "setFrom": "已设置（%{source}）",
-      "notSet": "未设置",
-      "clear": "清除",
-      "replace": "替换已存的密钥",
-      "paste": "粘贴密钥",
-      "save": "保存"
     },
     "env": {
       "thisComputerDescription": "这台电脑上的项目和线程。",
@@ -455,10 +431,7 @@
       "orTarget": "或直接输入 ssh 目标",
       "targetDescription": "user@host，或不在上方列表中的别名。该机器的 PATH（或 ~/.nexo/bin）中需要有 nexo-daemon，并有一把无需密码的 ssh 密钥。",
       "targetPlaceholder": "user@host",
-      "also": "又名 %{aliases}",
-      "settingsReadFrom": "Pi 设置和项目从%{environment}读取，并写回该环境。",
-      "cannotReach": "Nexo 无法访问%{environment}。%{error}",
-      "connectingTo": "正在连接%{environment}。它响应后会加载项目和 Pi 设置。"
+      "also": "又名 %{aliases}"
     },
     "version": "版本",
     "channel": "渠道",
