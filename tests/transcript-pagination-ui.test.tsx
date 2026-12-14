@@ -39,7 +39,10 @@ async function checkTranscript(app: App, platform: "macos" | "ios") {
 
 test("desktop transcript loads history while keeping the latest answer in view", async () => {
   const app = await open("../App.tsx", { platform: "macos", width: 1100, height: 820, network: "live" });
+  /* A launch opens on the draft lane, so the fixture's thread is taken from the
+   * sidebar the way a person takes it, not handed over by the window. */
   await app.waitFor(`id:sidebar-thread-${THREAD}`, { timeout: 20000 });
+  await app.press(`id:sidebar-thread-${THREAD}`);
   await checkTranscript(app, "macos");
 }, 90_000);
 

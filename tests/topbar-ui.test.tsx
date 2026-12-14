@@ -26,10 +26,8 @@ test("the project mark belongs to the project", async () => {
 });
 
 test("the breadcrumb and its chevron", async () => {
-  /* A thread of its own: one daemon serves every window, and a window opens on the
-   * thread the daemon lists first, so the header has to be read over a thread this
-   * test started. The lane with no thread at all is what a daemon with no threads
-   * opens on, and there is no way to ask for it once any thread exists. */
+  /* A thread of its own: a launch opens on the draft lane, so the header has to
+   * be read over a thread this test started. */
   const app = await launchWithThread();
 
   /* T3 Code's header is the thread's breadcrumb: the project, then the thread. */

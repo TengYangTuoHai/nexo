@@ -3056,14 +3056,12 @@ export function startEnvironments(): void {
         requestedThread.set(null);
         if (projectedShell(requested.threadId) !== null) openThread(requested.threadId, environmentId);
       }
-      /* The first row of any environment decides which thread a window with none
-       * open shows: the top of the list, the thread most recently worth reading. */
-      /* A desktop window opens on a thread; a phone opens on the list, where
-         every thread's state is visible before one is chosen. */
-      if (localDaemon && activeThreadId() === null && submissionTransport() === null) {
-        const first = projectedThreadIds()[0];
-        if (first !== undefined) openThread(first);
-      }
+      /* A launch opens on the draft lane, not on a thread the daemon lists:
+       * choosing a project is not choosing a conversation, and the first row of
+       * the list is not the person's last. The draft's composer is there and its
+       * first prompt writes the row; a window that wants an existing thread takes
+       * it from the sidebar. The phone already opens on the list, so neither is
+       * told which thread to open here. */
       void refreshProjects(environmentId).catch((error: unknown) => reportFailure("projects.list", error));
     },
     onState: (environmentId, state, detail) => {
