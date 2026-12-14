@@ -255,6 +255,14 @@ version in `crates/nexo-daemon/Cargo.toml` when its code or dependencies change,
 and update `Cargo.lock`. A UI-only release can reuse the published daemon.
 Releases ship as patch bumps in both lines (1.0.x app, 0.1.x daemon), and going
 forward they keep that cadence.
+
+The daemon version is its protocol identity, not a release label. A window reuses
+a live daemon whose version equals its own without inspecting the binary, so new
+behavior shipped under an old version never reaches an open window — adding `ei`
+without a bump left `nsh run` talking to a daemon that did not know the agent.
+Bump it even for a change that only teaches the daemon a new word; `make lint`
+refuses daemon source changes that leave the version at or below the last
+`daemon-v*` tag.
 Commit and push the exact sources, then run on a Mac with Python 3.11+, the
 two macOS Rust targets, Rosetta, a running local Docker engine that supports
 both Linux architectures (see the Colima setup above), and `gh`

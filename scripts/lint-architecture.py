@@ -14,6 +14,7 @@ from __future__ import annotations
 import glob
 import os
 import re
+import subprocess
 import sys
 import tomllib
 
@@ -44,6 +45,10 @@ TS_LAYERS = {
     # The one client of the daemon's transport.
     "src/daemonClient.ts": ("src/protocol.ts", "src/protocolCheck.ts"),
 }
+
+# The files whose contents are the daemon's protocol identity. The same set
+# release.py compares against a published daemon tag.
+DAEMON_SOURCES = ("crates", "Cargo.lock", ".cargo")
 
 IMPORT_FROM = re.compile(
     r"""^\s*(?:import|export)\b[^;\n]*?\bfrom\s*['"](\.[^'"]*)['"]""", re.M
@@ -205,8 +210,62 @@ def check_test_isolation(problems: list[str]) -> None:
             fail(problems, "test-isolation", f"{name} does not import nsh/test, so nsh test would not run it")
 
 
+def git_output(*args: str) -> str | None:
+    """A local git answer, or None where git has none (no tags, no repository)."""
+    result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def version_key(version: str) -> tuple[int, ...]:
+    """Numbers of a daemon version, so 0.1.7 sorts below 0.1.8."""
+    key = []
+    for part in version.split("-", 1)[0].split("."):
+        try:
+            key.append(int(part))
+        except ValueError:
+            break
+    return tuple(key)
+
+
+def check_daemon_version(problems: list[str]) -> None:
+    """A daemon whose sources changed must carry a newer version than the last
+    published one.
+
+    The version is the daemon's protocol identity, not a release label: a window
+    reuses a live daemon whose version equals its own without inspecting the
+    binary, so new behavior under an old version never reaches an open window.
+    Adding ``ei`` without a bump left ``nsh run`` talking to a daemon that did
+    not know the agent. release.py has the same rule at release time; here it
+    runs on every lint, where a missing bump is cheap to fix.
+    """
+    tags = git_output("tag", "--list", "daemon-v*")
+    if not tags:
+        return
+    latest = max(tags.splitlines(), key=lambda tag: version_key(tag.removeprefix("daemon-v")))
+    published = latest.removeprefix("daemon-v")
+    tag_commit = git_output("rev-list", "-n", "1", latest)
+    if tag_commit is None:
+        return
+    changed = subprocess.run(
+        ["git", "diff", "--quiet", tag_commit, "HEAD", "--", *DAEMON_SOURCES],
+        cwd=ROOT,
+    )
+    if changed.returncode == 0:
+        return
+    current = tomllib.loads(read("crates/nexo-daemon/Cargo.toml"))["package"]["version"]
+    if version_key(current) <= version_key(published):
+        fail(
+            problems,
+            "daemon-version",
+            f"daemon sources changed since daemon-v{published}; bump "
+            f"crates/nexo-daemon/Cargo.toml above {published} so windows stop "
+            "reusing the old daemon",
+        )
+
+
 RULES = {
     "crate-dependency": check_crate_dependencies,
+    "daemon-version": check_daemon_version,
     "ts-cycle": check_ts_cycles,
     "ts-layer": check_ts_layers,
     "native-boundary": check_native_boundary,
