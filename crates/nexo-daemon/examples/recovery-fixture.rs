@@ -299,6 +299,7 @@ fn seed_mobile_states(store: &Store, project: &nexo_proto::entities::Project, no
                         placeholder: None,
                         prefill: None,
                         options: Vec::new(),
+                        questions: Vec::new(),
                         timeout_ms: None,
                         asked_at_ms: now - 30_000,
                     }),
