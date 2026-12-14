@@ -18,6 +18,7 @@
               ],
               "placeholder": null,
               "prefill": null,
+              "questions": [],
               "timeoutMs": 10000,
               "title": "Allow dangerous command?"
             },

@@ -332,7 +332,9 @@
     "stop": "停止",
     "stopLabel": "停止 %{label}",
     "reading": "读取中…",
-    "nothing": "这个任务还没有输出。"
+    "nothing": "这个任务还没有输出。",
+    "inputPlaceholder": "向此任务的标准输入写入…",
+    "send": "发送"
   },
   "composer": {
     "liveRate": "≈ %{rate}",

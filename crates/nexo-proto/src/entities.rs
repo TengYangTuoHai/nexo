@@ -755,6 +755,10 @@ pub struct Dialog {
     pub prefill: Option<String>,
     /// The choices a `select` offers, empty for every other kind.
     pub options: Vec<String>,
+    /// The questions of a multi-question `ask`, empty for the single-question
+    /// methods. Each is answered by `id`, not by position.
+    #[serde(default)]
+    pub questions: Vec<AskQuestion>,
     /// Pi's own deadline in milliseconds. The agent resolves the dialog itself
     /// when it passes, so a client does not have to race it — it is here so the
     /// UI can say "Pi will decide on its own in a moment".
@@ -781,8 +785,10 @@ impl Dialog {
     }
 }
 
-/// The four dialog methods Pi blocks on. The fire-and-forget extension UI
-/// methods (`notify`, `setStatus`, …) are not dialogs and are not carried here.
+/// The dialog methods Pi blocks on. ei sends a multi-question `ask` as its own
+/// method with a `questions` array; the other four are the single-question
+/// forms. The fire-and-forget extension UI methods (`notify`, `setStatus`, …)
+/// are not dialogs and are not carried here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum DialogKind {
@@ -790,6 +796,34 @@ pub enum DialogKind {
     Confirm,
     Input,
     Editor,
+    Ask,
+}
+
+/// One question in a multi-question `ask`. Kept as ei sends it — the answer is
+/// matched back by `id`, and a client draws a `select` or a text box by `kind`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AskQuestion {
+    pub id: String,
+    pub kind: AskQuestionKind,
+    pub prompt: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    #[serde(default)]
+    pub prefill: Option<String>,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AskQuestionKind {
+    Select,
+    Text,
 }
 
 /// Where that Pi process is. `gone` is a state, not an absence: after the daemon
@@ -996,6 +1030,11 @@ pub struct Call {
     /// What the tool printed. Kept for the live view; a transcript read back from
     /// Pi carries the same text in a `toolResult` block instead.
     pub output: Option<String>,
+    /// The structured result ei reports for tools that return more than text
+    /// (fetch, codemode, subagents, peers, diffs, exit codes). Kept whole so a
+    /// client can draw a tool-specific card instead of flattening to text.
+    #[serde(default)]
+    pub details: Option<Value>,
     #[ts(type = "number | null")]
     pub started_at_ms: Option<i64>,
     #[ts(type = "number | null")]

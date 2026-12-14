@@ -14,7 +14,7 @@
  */
 
 import { signal, Storage } from "nsh";
-import type { AgentKind, Job, WorkMode } from "./protocol";
+import type { AgentKind, AskQuestion, Job, WorkMode } from "./protocol";
 
 /** Identifies the daemon a row belongs to: `local`, or the ssh target of a saved
  * environment. Rows from different environments share the window, not an id. */
@@ -126,6 +126,8 @@ export type ToolCallRow = {
    * hands the same text back in the `toolResult` message when the thread is read
    * again, so it is not worth writing to disk. */
   output?: string;
+  /** ei's structured result for tools that answer in more than text. */
+  details?: Record<string, unknown> | null;
 };
 
 /** One model of Pi's, as the session names it. Pi's `Model` object carries more;
@@ -151,6 +153,8 @@ export type PendingRuntimeRequest = {
   placeholder: string | null;
   prefill: string | null;
   options: string[];
+  /** ei's multi-question `ask`: empty for the single-question methods. */
+  questions: AskQuestion[];
   expiresAt: string | null;
   createdAt: string;
 };

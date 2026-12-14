@@ -73,6 +73,9 @@ pub enum Method {
     /// The retained output of one background job, for a panel that wants more than
     /// the row's tail.
     PiJobOutput,
+    /// Writes a line to a background job's stdin. A job that asked for input is
+    /// still running and waiting; answering it is a durable action, not a read.
+    PiJobInput,
     PiHarnessCredentials,
     /// Stores one credential in the host's own store.
     PiSetHarnessCredential,
@@ -157,7 +160,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 76] = [
+pub const METHODS: [Method; 77] = [
     Method::CommandsGet,
     Method::ThreadsSubmit,
     Method::PiSend,
@@ -182,6 +185,7 @@ pub const METHODS: [Method; 76] = [
     Method::PiAvailableSessions,
     Method::PiForkSession,
     Method::PiJobOutput,
+    Method::PiJobInput,
     Method::PiHarnessCredentials,
     Method::PiSetHarnessCredential,
     Method::PiClearHarnessCredential,
@@ -264,6 +268,7 @@ impl Method {
             Method::PiAvailableSessions => "pi.availableSessions",
             Method::PiForkSession => "pi.forkSession",
             Method::PiJobOutput => "pi.jobOutput",
+            Method::PiJobInput => "pi.jobInput",
             Method::PiHarnessCredentials => "pi.harnessCredentials",
             Method::PiSetHarnessCredential => "pi.setHarnessCredential",
             Method::PiClearHarnessCredential => "pi.clearHarnessCredential",

@@ -1215,6 +1215,11 @@ function IoCard(props: { call: () => CallRow }) {
         </View>
         <View style={{ height: 0.5, backgroundColor: palette.border }} />
       </If>
+      <If when={call().detail !== undefined}>
+        <View style={{ paddingHorizontal: 12, paddingTop: 10 }}>
+          <Text style={{ color: palette.primary, fontSize: CARD_FONT_SIZE, lineHeight: IO_LINE_HEIGHT }}>{call().detail}</Text>
+        </View>
+      </If>
       <View style={{ flexDirection: "row", gap: 14, padding: 12, alignItems: "flex-start" }}>
         <Text style={{ color: palette.mutedForeground, fontFamily: "monospace", fontSize: CARD_FONT_SIZE, lineHeight: IO_LINE_HEIGHT, flexShrink: 0 }}>
           OUT

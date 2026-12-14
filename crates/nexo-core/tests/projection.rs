@@ -9,8 +9,8 @@
 
 use nexo_core::projection::{MESSAGES_PER_THREAD, Projector, raw};
 use nexo_proto::entities::{
-    AgentKind, CallState, ContentBlock, DialogKind, JobStatus, MessageContent, PromptImage,
-    PromptIntent, RunStatus, RuntimeState, StoredFile, ThreadStatus,
+    AgentKind, AskQuestionKind, CallState, ContentBlock, DialogKind, JobStatus, MessageContent,
+    PromptImage, PromptIntent, RunStatus, RuntimeState, StoredFile, ThreadStatus,
 };
 use nexo_proto::events::EventBody;
 use serde_json::{Value, json};
@@ -1608,6 +1608,67 @@ fn a_dialog_keeps_the_words_pi_asked_it_in() {
     // earlier than Pi's, so an answer is never refused too soon.
     assert!(!dialog.is_expired(dialog.asked_at_ms + 9_000));
     assert!(dialog.is_expired(dialog.asked_at_ms + 10_000));
+}
+
+#[test]
+fn a_multi_question_ask_is_kept_as_questions_answered_by_id() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "extension_ui_request",
+            "id": "d-ask",
+            "method": "ask",
+            "title": "Clarify",
+            "questions": [
+                {"id": "choice", "kind": "select", "prompt": "Which one?", "options": ["one", "two"]},
+                {"id": "note", "kind": "text", "prompt": "Why?", "placeholder": "a reason"}
+            ]
+        }),
+    );
+
+    let dialog = projector.thread(T1).expect("thread").runtime.dialog.clone().expect("a dialog");
+    assert_eq!(dialog.kind, DialogKind::Ask);
+    assert_eq!(dialog.questions.len(), 2);
+    assert_eq!(dialog.questions[0].id, "choice");
+    assert_eq!(dialog.questions[0].kind, AskQuestionKind::Select);
+    assert_eq!(dialog.questions[0].options, vec!["one".to_owned(), "two".to_owned()]);
+    assert_eq!(dialog.questions[1].id, "note");
+    assert_eq!(dialog.questions[1].kind, AskQuestionKind::Text);
+    assert_eq!(dialog.questions[1].placeholder.as_deref(), Some("a reason"));
+}
+
+#[test]
+fn a_tool_result_keeps_the_structured_details_beside_its_text() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_start", "toolCallId": "c-1", "toolName": "fetch", "args": {"url": "https://x"}}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "tool_execution_end",
+            "toolCallId": "c-1",
+            "isError": false,
+            "result": {
+                "content": [{"type": "text", "text": "body"}],
+                "details": {"url": "https://x", "status": 200, "contentType": "text/plain"}
+            }
+        }),
+    );
+    let state = projector.thread(T1).expect("thread");
+    let call = &state.calls[0];
+    assert_eq!(call.output.as_deref(), Some("body"));
+    assert_eq!(call.details.as_ref().and_then(|d| d.get("status")), Some(&json!(200)));
+    assert_eq!(call.details.as_ref().and_then(|d| d.get("url")), Some(&json!("https://x")));
 }
 
 /// Answering is a two-sided transaction: the daemon only says a question is

@@ -84,6 +84,7 @@ export function toolVariant(name: string): ToolVariant {
     case "grep":
     case "find":
     case "glob":
+    case "ls":
       return "search";
     case "bash":
       return "bash";
@@ -147,6 +148,8 @@ export type CallRow = {
   pattern?: string;
   offset?: number;
   diff?: CallDiff;
+  /** A short, tool-specific line drawn from ei's structured result. */
+  detail?: string;
 };
 
 /** One reasoning block in a step-process group. */
@@ -412,8 +415,38 @@ function formatToolBody(args: Record<string, unknown> | null): string {
   }
 }
 
-type CallSource = Pick<ToolCallRow, "id" | "name" | "args" | "failed" | "running" | "output">;
+type CallSource = Pick<ToolCallRow, "id" | "name" | "args" | "failed" | "running" | "output" | "details">;
 const renderedCalls = new WeakMap<CallSource, CallRow>();
+
+/** A short line drawn from ei's structured tool result, for tools whose answer
+ * is more than text (fetch, codemode, subagents, peers). Kept out of `label` so a
+ * tool name stays stable while its result is still arriving. */
+function detailOf(name: string, details: Record<string, unknown> | null | undefined): string | undefined {
+  if (!details || typeof details !== "object") return undefined;
+  const tool = name.toLowerCase();
+  if (tool === "fetch") {
+    const status = details.status;
+    const url = typeof details.url === "string" ? details.url : "";
+    const type = typeof details.contentType === "string" ? details.contentType : "";
+    const parts = [url, typeof status === "number" ? `HTTP ${status}` : "", type].filter(Boolean);
+    return parts.join(" · ") || undefined;
+  }
+  if (tool === "codemode") {
+    const calls = Array.isArray(details.calls) ? details.calls : [];
+    const names = calls.map((call) => (call && typeof call === "object" && "name" in call ? String((call as { name: unknown }).name) : "")).filter(Boolean);
+    return names.length > 0 ? `${names.length} call${names.length === 1 ? "" : "s"}: ${names.slice(0, 6).join(", ")}` : undefined;
+  }
+  if (tool.startsWith("spawn_agent") || tool.startsWith("wait_agent") || tool.startsWith("cancel_agent") || tool.startsWith("send_agent")) {
+    const replies = Array.isArray(details.replies) ? details.replies : [];
+    const labels = replies.map((reply) => (reply && typeof reply === "object" && "status" in reply ? String((reply as { status: unknown }).status) : "")).filter(Boolean);
+    return labels.length > 0 ? `${labels.length} agent${labels.length === 1 ? "" : "s"}: ${labels.join(", ")}` : undefined;
+  }
+  if (tool.startsWith("list_peers") || tool.startsWith("send_message")) {
+    const peers = Array.isArray(details.peers) ? details.peers : [];
+    return peers.length > 0 ? `${peers.length} peer${peers.length === 1 ? "" : "s"}` : undefined;
+  }
+  return undefined;
+}
 
 export function callRow(call: CallSource, at: number | null = null): CallRow {
   const cached = renderedCalls.get(call);
@@ -451,6 +484,7 @@ export function callRow(call: CallSource, at: number | null = null): CallRow {
     ...(command !== "" ? { command } : {}),
     ...(path !== "" ? { path } : {}),
     ...(pattern !== "" ? { pattern } : {}),
+    ...(detailOf(call.name, call.details) ? { detail: detailOf(call.name, call.details) } : {}),
     ...(typeof offset === "number" && Number.isInteger(offset) && offset >= 1 ? { offset } : {}),
   };
   renderedCalls.set(call, row);

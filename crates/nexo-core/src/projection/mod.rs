@@ -26,10 +26,10 @@ mod submission;
 
 use nexo_proto::AUTO_SETTLE_AFTER_DAYS;
 use nexo_proto::entities::{
-    AgentKind, Call, CallState, ContentBlock, Dialog, DialogKind, IdCounters, Job, JobStatus,
-    LatestMessage, Message, MessageContent, MessageRole, Model, PromptImage, PromptIntent, Queue,
-    QueuedPrompt, Run, RunStatus, Runtime, RuntimeState, StoredFile, ThreadShell, ThreadStatus,
-    Usage, WorkMode, work_mode_for_agent,
+    AgentKind, AskQuestion, AskQuestionKind, Call, CallState, ContentBlock, Dialog, DialogKind,
+    IdCounters, Job, JobStatus, LatestMessage, Message, MessageContent, MessageRole, Model,
+    PromptImage, PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState,
+    StoredFile, ThreadShell, ThreadStatus, Usage, WorkMode, work_mode_for_agent,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::seq::Seq;
@@ -63,8 +63,64 @@ fn dialog_kind(method: &str) -> Option<DialogKind> {
         "confirm" => Some(DialogKind::Confirm),
         "input" => Some(DialogKind::Input),
         "editor" => Some(DialogKind::Editor),
+        // ei's multi-question form: one request carrying a `questions` array,
+        // answered by id rather than as a single value.
+        "ask" => Some(DialogKind::Ask),
         _ => None,
     }
+}
+
+/// The questions of an ei `ask`, read from the wire shape ei sends. Kept whole
+/// so the UI can draw each by its kind and answer by its id.
+fn ask_questions(record: &Value) -> Vec<AskQuestion> {
+    record
+        .get("questions")
+        .and_then(Value::as_array)
+        .map(|questions| {
+            questions
+                .iter()
+                .filter_map(|question| {
+                    let kind = match question.get("kind").and_then(Value::as_str) {
+                        Some("select") => AskQuestionKind::Select,
+                        Some("text") => AskQuestionKind::Text,
+                        _ => return None,
+                    };
+                    Some(AskQuestion {
+                        id: question.get("id")?.as_str()?.to_owned(),
+                        kind,
+                        prompt: question.get("prompt")?.as_str()?.to_owned(),
+                        description: question
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        options: question
+                            .get("options")
+                            .and_then(Value::as_array)
+                            .map(|options| {
+                                options
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        placeholder: question
+                            .get("placeholder")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        prefill: question
+                            .get("prefill")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        optional: question
+                            .get("optional")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A prompt this daemon sent and Pi has not echoed back yet.
@@ -1402,6 +1458,7 @@ fn apply_get_messages(state: &mut ThreadState, data: Option<&Value>, at_ms: i64)
                 output: result
                     .map(|(_, output)| output.clone())
                     .filter(|output| output != &String::new()),
+                details: None,
                 started_at_ms: at,
                 ended_at_ms: at,
                 through_seq: Seq::ZERO,
@@ -1951,6 +2008,7 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
                         .map(|call| call.state)
                         .unwrap_or(CallState::Running),
                     output: known.as_ref().and_then(|call| call.output.clone()),
+                    details: known.as_ref().and_then(|call| call.details.clone()),
                     started_at_ms: known
                         .as_ref()
                         .and_then(|call| call.started_at_ms)
@@ -2000,7 +2058,7 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
                 &raw::result_text(message.and_then(|m| m.get("content"))),
                 OUTPUT_CHARS,
             );
-            update_call(state, call_id, failed, &output, at_ms)
+            update_call(state, call_id, failed, &output, None, at_ms)
         }
         _ => Vec::new(),
     }
@@ -2133,6 +2191,7 @@ fn apply_tool_start(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<
         arguments: arguments.clone(),
         state: CallState::Running,
         output: None,
+        details: None,
         started_at_ms: Some(at_ms),
         ended_at_ms: None,
         through_seq: Seq::ZERO,
@@ -2166,7 +2225,15 @@ fn apply_tool_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<Ev
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let output = raw::clip(&raw::result_text(record.get("result")), OUTPUT_CHARS);
-    update_call(state, call_id, failed, &output, at_ms)
+    // ei reports a structured result beside the text for tools whose answer is
+    // more than words (fetch, codemode, subagents, peers, diffs). Keep it whole:
+    // a client draws a tool-specific card from it, and only ei knows the shape.
+    let details = record
+        .get("result")
+        .and_then(|result| result.get("details"))
+        .filter(|details| !details.is_null())
+        .cloned();
+    update_call(state, call_id, failed, &output, details, at_ms)
 }
 
 /// Records how a call ended. The answer belongs to the live row while the run is
@@ -2177,6 +2244,7 @@ fn update_call(
     call_id: &str,
     failed: bool,
     output: &str,
+    details: Option<Value>,
     at_ms: i64,
 ) -> Vec<EventBody> {
     if call_id.is_empty() {
@@ -2211,6 +2279,7 @@ fn update_call(
         } else {
             Some(output.to_owned())
         },
+        details: details.or_else(|| existing.as_ref().and_then(|call| call.details.clone())),
         started_at_ms: existing
             .as_ref()
             .and_then(|call| call.started_at_ms)
@@ -2594,6 +2663,7 @@ fn apply_ui_request(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<
                     .collect()
             })
             .unwrap_or_default(),
+        questions: ask_questions(record),
         timeout_ms: record.get("timeout").and_then(Value::as_i64),
         asked_at_ms: at_ms,
     });

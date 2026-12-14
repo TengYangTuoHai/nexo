@@ -178,6 +178,22 @@ impl Transport for EiSession {
             }
             return Ok(answer);
         }
+        if command == "job_input" {
+            let id = record
+                .get("jobId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            // ei reads `id` as both the command's job id and the reply's
+            // correlation id, the same as it does for job_stop. The bridge keeps
+            // this value as the request id, so the two agree.
+            let translated = json!({
+                "type": "job_input",
+                "id": id,
+                "input": record.get("input").and_then(Value::as_str).unwrap_or_default(),
+                "close": record.get("close").and_then(Value::as_bool).unwrap_or(false),
+            });
+            return self.bridge.request(translated, timeout);
+        }
         self.bridge.request(record, timeout)
     }
 

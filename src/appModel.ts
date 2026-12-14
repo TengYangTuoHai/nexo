@@ -2745,6 +2745,11 @@ export function forkThread(id: string): void {
 export const expandedJob = signal<string | null>(null);
 export const jobLogs = signal<Record<string, string>>({});
 export const jobLogBusy = signal(false);
+/** What a person typed into a running job's stdin, keyed by job id. */
+export const jobInputs = signal<Record<string, string>>({});
+export function setJobInput(jobId: string, value: string): void {
+  jobInputs.set({ ...jobInputs(), [jobId]: value });
+}
 
 /** Opens one job's log, reading it the first time. */
 export function toggleJobLog(jobId: string): void {
@@ -2784,6 +2789,17 @@ export function lastLine(output: string | null): string {
   if (last === "") return "";
   const clipped = last.length > 60 ? `${last.slice(0, 60)}…` : last;
   return ` · ${clipped}`;
+}
+
+/** Answers a background job that is waiting on stdin. The job keeps running
+ * after the write, so it stays in the list until the agent says it ended. */
+export function sendJobInput(jobId: string, input: string, close = false): void {
+  const id = activeThreadId();
+  const daemon = commandsForThread(id);
+  if (id === null || daemon === null) return;
+  void daemon
+    .jobInput(id, jobId, input, close)
+    .catch((error: unknown) => reportFailure("pi.jobInput", error));
 }
 
 /** Stops one background job. The list follows the agent, so this only asks. */
@@ -2957,6 +2973,12 @@ export function sendQueuedNow(row: QueuedPrompt) {
  * sent again. */
 export const dialogAnswer = signal("");
 export const dialogAnswerFor = signal<string | null>(null);
+/** Answers typed into an ei multi-question `ask`, keyed by question id. The
+ * card owns this state; it is replaced for every new question the thread asks. */
+export const dialogAskAnswers = signal<Record<string, string>>({});
+export function setDialogAskAnswer(id: string, value: string): void {
+  dialogAskAnswers.set({ ...dialogAskAnswers(), [id]: value });
+}
 /** An answer is on its way to the daemon. The question leaves the row when the
  * daemon takes it, so this only covers the stretch before that. */
 export const dialogBusy = signal(false);
@@ -2972,7 +2994,7 @@ export const pendingDialog = computed(() => currentShell()?.pendingRuntimeReques
  * got there first, or Pi's own timeout passed and it decided alone. Both are
  * answers rather than faults, and the daemon's words say which; the card goes away
  * either way, because the row says the question is gone. */
-export function answerDialog(answer: { cancelled?: boolean; confirmed?: boolean; value?: string }) {
+export function answerDialog(answer: { cancelled?: boolean; confirmed?: boolean; value?: string; answers?: { id: string; answer: string }[] }) {
   const id = activeThreadId();
   const question = pendingDialog();
   const daemon = commandsForThread(id);

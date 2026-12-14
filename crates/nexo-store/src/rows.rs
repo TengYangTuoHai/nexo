@@ -24,7 +24,7 @@ pub const THREAD_COLUMNS: &str = "id, project_id, title, branch, worktree_path, 
 pub const MESSAGE_COLUMNS: &str = "id, thread_id, run_id, role, content_json, thinking_json, \
      at_ms, intent, stop_reason, output_tokens, duration_ms, streaming, through_seq";
 pub const CALL_COLUMNS: &str = "id, thread_id, message_id, name, arguments_json, state, output, \
-     started_at_ms, ended_at_ms, through_seq";
+     details_json, started_at_ms, ended_at_ms, through_seq";
 pub const RUNTIME_COLUMNS: &str =
     "id, thread_id, state, epoch, started_at_ms, last_error, dialog_json, through_seq";
 pub const RUN_COLUMNS: &str = "id, thread_id, status, requested_at_ms, started_at_ms, \
@@ -553,10 +553,12 @@ pub fn read_message(row: &Row) -> Result<Message, StoreError> {
 pub fn write_call(connection: &Connection, call: &Call) -> Result<(), StoreError> {
     connection.execute(
         "INSERT INTO calls(id, thread_id, message_id, name, arguments_json, state, output, \
-             started_at_ms, ended_at_ms, through_seq) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) \
+             details_json, started_at_ms, ended_at_ms, through_seq) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) \
          ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, \
              message_id=excluded.message_id, name=excluded.name, \
              arguments_json=excluded.arguments_json, state=excluded.state, output=excluded.output, \
+             details_json=excluded.details_json, \
              started_at_ms=excluded.started_at_ms, ended_at_ms=excluded.ended_at_ms, \
              through_seq=excluded.through_seq",
         params![
@@ -567,6 +569,7 @@ pub fn write_call(connection: &Connection, call: &Call) -> Result<(), StoreError
             call.arguments.as_ref().map(to_json).transpose()?,
             tag(&call.state)?,
             call.output,
+            call.details.as_ref().map(to_json).transpose()?,
             call.started_at_ms,
             call.ended_at_ms,
             seq_to_i64(call.through_seq),
@@ -577,6 +580,7 @@ pub fn write_call(connection: &Connection, call: &Call) -> Result<(), StoreError
 
 pub fn read_call(row: &Row) -> Result<Call, StoreError> {
     let arguments: Option<String> = row.get(4)?;
+    let details: Option<String> = row.get(7)?;
     Ok(Call {
         id: row.get(0)?,
         thread_id: row.get(1)?,
@@ -587,9 +591,12 @@ pub fn read_call(row: &Row) -> Result<Call, StoreError> {
             .transpose()?,
         state: untag(row.get::<_, String>(5)?)?,
         output: row.get(6)?,
-        started_at_ms: row.get(7)?,
-        ended_at_ms: row.get(8)?,
-        through_seq: seq_from_row(row, 9)?,
+        details: details
+            .map(|text| from_json(Some(text), "a tool call's details"))
+            .transpose()?,
+        started_at_ms: row.get(8)?,
+        ended_at_ms: row.get(9)?,
+        through_seq: seq_from_row(row, 10)?,
     })
 }
 

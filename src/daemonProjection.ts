@@ -182,6 +182,7 @@ function pendingFromDialog(dialog: Dialog | null | undefined): PendingRuntimeReq
     placeholder: dialog.placeholder,
     prefill: dialog.prefill,
     options: dialog.options,
+    questions: dialog.questions,
     expiresAt:
       dialog.timeoutMs === null
         ? null
@@ -414,6 +415,9 @@ function callFromProtocol(call: Call): ToolCallRow {
     failed: call.state === "failed",
     running: call.state === "running",
     output: call.output ?? undefined,
+    details: call.details !== null && typeof call.details === "object" && !Array.isArray(call.details)
+      ? (call.details as Record<string, unknown>)
+      : undefined,
   };
 }
 

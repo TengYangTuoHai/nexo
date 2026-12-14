@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -215,6 +215,12 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
                 "ALTER TABLE queue_items ADD COLUMN prompt_text TEXT;
                  ALTER TABLE queue_items ADD COLUMN files_json TEXT",
             )
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // A tool call keeps ei's structured result beside its text, so a client
+        // can draw a tool-specific card after a reconnect. Nullable: rows written
+        // before this existed carried text only.
+        18 => connection
+            .execute_batch("ALTER TABLE calls ADD COLUMN details_json TEXT")
             .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(
             "no migration is defined for schema {other}"

@@ -93,6 +93,7 @@ test("a thread blocked on a person is not working", () => {
       placeholder: null,
       prefill: null,
       options: [],
+      questions: [],
       expiresAt: null,
       createdAt: new Date(T0).toISOString(),
     },
@@ -123,7 +124,7 @@ test("a row leads with the run it has in flight, and the time otherwise", () => 
     activityRunStatus: "waiting",
     pendingRuntimeRequest: {
       id: "req-1", kind: "confirm", title: "Allow?", message: null, placeholder: null,
-      prefill: null, options: [], expiresAt: null, createdAt: started,
+      prefill: null, options: [], questions: [], expiresAt: null, createdAt: started,
     },
   });
   expect(sidebarRunStatus(blocked, T0)?.label).toBe("input");

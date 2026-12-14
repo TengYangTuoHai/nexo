@@ -2,6 +2,7 @@
   "arguments": {
     "command": "ls"
   },
+  "details": null,
   "endedAtMs": 1700000003000,
   "id": "toolu_02Failed",
   "messageId": "m-2",

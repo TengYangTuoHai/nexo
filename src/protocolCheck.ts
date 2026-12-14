@@ -17,6 +17,7 @@ import type {
   CallState,
   ClientFrame,
   CommandReceipt,
+  AskQuestion,
   ContentBlock,
   Dialog,
   DialogKind,
@@ -98,6 +99,7 @@ export const METHODS: readonly Method[] = [
   "pi.availableSessions",
   "pi.forkSession",
   "pi.jobOutput",
+  "pi.jobInput",
   "pi.harnessCredentials",
   "pi.setHarnessCredential",
   "pi.clearHarnessCredential",
@@ -341,7 +343,8 @@ const THREAD_STATUSES = [
 const RUNTIME_STATES = ["absent", "starting", "running", "waiting", "stopping", "gone"] as const;
 const AGENT_KINDS = ["pi", "dsh", "codex", "claude", "omp", "ei"] as const;
 const JOB_STATUSES = ["running", "stopping", "completed", "killed", "failed"] as const;
-const DIALOG_KINDS = ["select", "confirm", "input", "editor"] as const;
+const DIALOG_KINDS = ["select", "confirm", "input", "editor", "ask"] as const;
+const ASK_KINDS = ["select", "text"] as const;
 const MESSAGE_ROLES = ["user", "assistant", "system"] as const;
 const CALL_STATES = ["running", "done", "failed"] as const;
 const SETUP_PHASES = ["running", "done", "failed"] as const;
@@ -507,6 +510,20 @@ export function checkRuntime(value: unknown, path = "value"): Runtime {
 /** A question Pi is blocked on. Every kind carries the keys; the ones that do
  * not apply to a kind are `null` rather than absent, which is what lets a client
  * draw all four from one row. */
+function checkAskQuestion(value: unknown, path: string): AskQuestion {
+  const object = record(value, path);
+  return {
+    id: requiredString(object, "id", path),
+    kind: enumValue(field(object, "kind", path), ASK_KINDS, `${path}.kind`),
+    prompt: requiredString(object, "prompt", path),
+    description: optionalString(object, "description", path),
+    options: list(field(object, "options", path), `${path}.options`, string),
+    placeholder: optionalString(object, "placeholder", path),
+    prefill: optionalString(object, "prefill", path),
+    optional: optionalBoolean(object, "optional", path, false),
+  };
+}
+
 export function checkDialog(value: unknown, path = "value"): Dialog {
   const object = record(value, path);
   return {
@@ -517,6 +534,7 @@ export function checkDialog(value: unknown, path = "value"): Dialog {
     placeholder: optionalString(object, "placeholder", path),
     prefill: optionalString(object, "prefill", path),
     options: list(field(object, "options", path), `${path}.options`, string),
+    questions: list(field(object, "questions", path), `${path}.questions`, checkAskQuestion),
     timeoutMs: optionalNumber(object, "timeoutMs", path),
     askedAtMs: number(object, "askedAtMs", path),
   };
@@ -617,6 +635,7 @@ export function checkCall(value: unknown, path = "value"): Call {
     arguments: (argumentsValue === null ? null : record(argumentsValue, `${path}.arguments`)) as JsonValue | null,
     state: enumValue(field(object, "state", path), CALL_STATES, `${path}.state`),
     output: output === null ? null : string(output, `${path}.output`),
+    details: field(object, "details", path) as JsonValue | null,
     startedAtMs: optionalNumber(object, "startedAtMs", path),
     endedAtMs: optionalNumber(object, "endedAtMs", path),
     throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),

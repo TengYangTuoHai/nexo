@@ -1499,6 +1499,20 @@ impl Service {
                 };
                 Ok(json!({ "threadId": thread_id, "jobId": job_id, "output": output }))
             }
+            Method::PiJobInput => {
+                let thread_id = thread_of(&request.payload)?;
+                let job_id = str_field(&request.payload, "jobId")?;
+                let input = str_field(&request.payload, "input")?;
+                let close = boolean_field(&request.payload, "close").unwrap_or(false);
+                let answer = self.ask_live_pi(
+                    &thread_id,
+                    json!({ "type": "job_input", "jobId": job_id, "input": input, "close": close }),
+                )?;
+                if answer.get("success").and_then(Value::as_bool) != Some(true) {
+                    return Err(ServiceError::Pi(pi_text(&answer)));
+                }
+                Ok(json!({ "threadId": thread_id, "jobId": job_id, "data": answer.get("data") }))
+            }
             Method::PiHarnessCredentials => {
                 /* The host's own settings name the providers and the references
                  * they read; the host's credential store says which are set.
@@ -1805,6 +1819,37 @@ impl Service {
                         )
                     })?;
                     json!({"type": "extension_ui_response", "id": dialog_id, "value": value})
+                }
+            }
+            DialogKind::Ask => {
+                if cancelled {
+                    json!({"type": "extension_ui_response", "id": dialog_id, "cancelled": true})
+                } else {
+                    // ei decodes a multi-question answer from the `value` string as
+                    // `{"answers":[{"id","answer"},...]}`. Send exactly that: every
+                    // question the client answered is matched back by its own id.
+                    let answers = request
+                        .payload
+                        .get("answers")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| {
+                            ServiceError::BadRequest(
+                                "the request carries no answers for this question".to_owned(),
+                            )
+                        })?
+                        .iter()
+                        .map(|answer| {
+                            Ok(json!({
+                                "id": str_field(answer, "id")?,
+                                "answer": payload_string(answer, "answer").unwrap_or_default(),
+                            }))
+                        })
+                        .collect::<Result<Vec<Value>, ServiceError>>()?;
+                    json!({
+                        "type": "extension_ui_response",
+                        "id": dialog_id,
+                        "value": json!({ "answers": answers }).to_string(),
+                    })
                 }
             }
         };

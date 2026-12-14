@@ -178,6 +178,7 @@ fn call(id: &str, message_id: &str) -> Call {
         arguments: Some(json!({"command": "ls"})),
         state: CallState::Running,
         output: None,
+        details: None,
         started_at_ms: Some(START),
         ended_at_ms: None,
         through_seq: Seq::ZERO,
@@ -1237,6 +1238,39 @@ fn a_transcript_page_carries_the_calls_its_messages_asked_for() {
     assert_eq!(page.calls[0].arguments, Some(json!({"command": "ls"})));
 }
 
+#[test]
+fn a_call_keeps_its_structured_details_across_a_store_roundtrip() {
+    let dir = TempDir::new("call-details");
+    let store = dir.open();
+    open_thread(&store, START);
+    let details = json!({"url": "https://example.test", "status": 200, "contentType": "text/plain"});
+    store
+        .append(Append::new(
+            THREAD,
+            START,
+            vec![
+                EventBody::MessageUpsert {
+                    message: message("m-1", "Fetching", START),
+                },
+                EventBody::CallUpsert {
+                    call: Call {
+                        name: "fetch".to_owned(),
+                        output: Some("body".to_owned()),
+                        state: CallState::Done,
+                        details: Some(details.clone()),
+                        ended_at_ms: Some(START + 1),
+                        ..call("c-1", "m-1")
+                    },
+                },
+            ],
+        ))
+        .expect("append");
+
+    let page = store.transcript_page(THREAD, page(10)).expect("page");
+    assert_eq!(page.calls.len(), 1);
+    assert_eq!(page.calls[0].details, Some(details));
+}
+
 /* ------------------------------------------------------------- snapshot and
 replay ---- */
 
@@ -1801,6 +1835,7 @@ fn a_question_does_not_outlive_the_process_that_asked_it() {
                         placeholder: None,
                         prefill: None,
                         options: Vec::new(),
+                        questions: Vec::new(),
                         timeout_ms: None,
                         asked_at_ms: START,
                     }),
@@ -2076,6 +2111,7 @@ fn a_dialog_round_trips_with_the_runtime_that_asked_it() {
                         placeholder: None,
                         prefill: None,
                         options: vec!["Allow".to_owned(), "Block".to_owned()],
+                        questions: Vec::new(),
                         timeout_ms: Some(10_000),
                         asked_at_ms: START,
                     }),

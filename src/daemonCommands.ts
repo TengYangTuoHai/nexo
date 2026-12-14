@@ -396,7 +396,7 @@ export class DaemonCommands {
   answerDialog(
     threadId: string,
     dialogId: string,
-    answer: { cancelled?: boolean; confirmed?: boolean; value?: string } = {},
+    answer: { cancelled?: boolean; confirmed?: boolean; value?: string; answers?: { id: string; answer: string }[] } = {},
   ): Promise<DialogAnswer> {
     return this.call("pi.answerDialog", { threadId, dialogId, ...answer }, readDialog);
   }
@@ -486,6 +486,12 @@ export class DaemonCommands {
    * ask again. */
   jobOutput(threadId: string, jobId: string): Promise<{ output: string | null }> {
     return this.call("pi.jobOutput", { threadId, jobId }, readJobOutput);
+  }
+
+  /** Writes a line to a running background job's stdin. The job's own roster
+   * reports the state after the write, so the row follows it. */
+  jobInput(threadId: string, jobId: string, input: string, close = false): Promise<ThreadAnswer> {
+    return this.call("pi.jobInput", { threadId, jobId, input, close }, readThread);
   }
 
   /** Stops one of the thread's background jobs. The row follows the agent's own

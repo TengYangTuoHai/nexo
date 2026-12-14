@@ -344,6 +344,11 @@ export type Dialog = {
    */
   options: Array<string>,
   /**
+   * The questions of a multi-question `ask`, empty for the single-question
+   * methods. Each is answered by `id`, not by position.
+   */
+  questions: Array<AskQuestion>,
+  /**
    * Pi's own deadline in milliseconds. The agent resolves the dialog itself
    * when it passes, so a client does not have to race it — it is here so the
    * UI can say "Pi will decide on its own in a moment".
@@ -355,7 +360,22 @@ export type Dialog = {
 export type DialogKind = "select"
   | "confirm"
   | "input"
-  | "editor";
+  | "editor"
+  | "ask";
+
+export type AskQuestion = {
+  id: string,
+  kind: AskQuestionKind,
+  prompt: string,
+  description: string | null,
+  options: Array<string>,
+  placeholder: string | null,
+  prefill: string | null,
+  optional: boolean,
+};
+
+export type AskQuestionKind = "select"
+  | "text";
 
 export type MessageRole = "user"
   | "assistant"
@@ -518,6 +538,12 @@ export type Call = {
    * Pi carries the same text in a `toolResult` block instead.
    */
   output: string | null,
+  /**
+   * The structured result ei reports for tools that return more than text
+   * (fetch, codemode, subagents, peers, diffs, exit codes). Kept whole so a
+   * client can draw a tool-specific card instead of flattening to text.
+   */
+  details: JsonValue | null,
   startedAtMs: number | null,
   endedAtMs: number | null,
   throughSeq: Seq,
@@ -993,7 +1019,7 @@ export type ServerFrame = {
 };
 
 export const PROTOCOL_VERSION = 2 as const;
-export const ACTION_METHODS: readonly Method[] = ["threads.submit", "pi.send", "pi.steer", "pi.followUp", "pi.queueSteer", "pi.clearQueue", "pi.answerDialog", "pi.abort", "pi.newSession", "pi.switchSession", "pi.setSessionName", "pi.setModel", "pi.setThinkingLevel", "pi.setAgentPreset", "pi.killJob", "pi.forkSession", "pi.setHarnessCredential", "pi.clearHarnessCredential", "pi.refreshState", "threads.create", "threads.rename", "threads.settle", "threads.unsettle", "threads.replaceQueue", "threads.archive", "threads.unarchive", "threads.delete", "threads.pin", "threads.setWorkMode", "projects.register", "projects.saveScripts", "projects.delete", "workspace.runScript", "workspace.commit", "workspace.push", "workspace.createWorktree", "workspace.removeWorktree", "workspace.attachWorktree", "environment.setPiProgram"];
+export const ACTION_METHODS: readonly Method[] = ["threads.submit", "pi.send", "pi.steer", "pi.followUp", "pi.queueSteer", "pi.clearQueue", "pi.answerDialog", "pi.abort", "pi.newSession", "pi.switchSession", "pi.setSessionName", "pi.setModel", "pi.setThinkingLevel", "pi.setAgentPreset", "pi.killJob", "pi.forkSession", "pi.jobInput", "pi.setHarnessCredential", "pi.clearHarnessCredential", "pi.refreshState", "threads.create", "threads.rename", "threads.settle", "threads.unsettle", "threads.replaceQueue", "threads.archive", "threads.unarchive", "threads.delete", "threads.pin", "threads.setWorkMode", "projects.register", "projects.saveScripts", "projects.delete", "workspace.runScript", "workspace.commit", "workspace.push", "workspace.createWorktree", "workspace.removeWorktree", "workspace.attachWorktree", "environment.setPiProgram"];
 
 /** Every method this protocol accepts. */
 export type Method =
@@ -1021,6 +1047,7 @@ export type Method =
   | "pi.availableSessions"
   | "pi.forkSession"
   | "pi.jobOutput"
+  | "pi.jobInput"
   | "pi.harnessCredentials"
   | "pi.setHarnessCredential"
   | "pi.clearHarnessCredential"

@@ -332,7 +332,9 @@
     "stop": "Stop",
     "stopLabel": "Stop %{label}",
     "reading": "Reading…",
-    "nothing": "This job has printed nothing yet."
+    "nothing": "This job has printed nothing yet.",
+    "inputPlaceholder": "Write to this job’s stdin…",
+    "send": "Send"
   },
   "composer": {
     "liveRate": "≈ %{rate}",

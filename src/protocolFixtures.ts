@@ -322,6 +322,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
             "arguments": {
               "command": "ls"
             },
+            "details": null,
             "endedAtMs": 1700000002600,
             "id": "toolu_01AbCdEf",
             "messageId": "m-2",
@@ -845,6 +846,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
                 ],
                 "placeholder": null,
                 "prefill": null,
+                "questions": [],
                 "timeoutMs": 10000,
                 "title": "Allow dangerous command?"
               },
@@ -992,6 +994,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "arguments": {
       "command": "ls"
     },
+    "details": null,
     "endedAtMs": null,
     "id": "toolu_01AbCdEf",
     "messageId": "m-2",
@@ -1006,6 +1009,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "arguments": {
       "command": "ls"
     },
+    "details": null,
     "endedAtMs": 1700000002600,
     "id": "toolu_01AbCdEf",
     "messageId": "m-2",
@@ -1020,6 +1024,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "arguments": {
       "command": "ls"
     },
+    "details": null,
     "endedAtMs": 1700000003000,
     "id": "toolu_02Failed",
     "messageId": "m-2",
@@ -1078,6 +1083,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
       ],
       "placeholder": null,
       "prefill": null,
+      "questions": [],
       "timeoutMs": 10000,
       "title": "Allow dangerous command?"
     },
@@ -1185,6 +1191,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "arguments": {
           "command": "ls"
         },
+        "details": null,
         "endedAtMs": 1700000002600,
         "id": "toolu_01AbCdEf",
         "messageId": "m-2",
@@ -1612,6 +1619,7 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "pi.availableSessions",
   "pi.forkSession",
   "pi.jobOutput",
+  "pi.jobInput",
   "pi.harnessCredentials",
   "pi.setHarnessCredential",
   "pi.clearHarnessCredential",

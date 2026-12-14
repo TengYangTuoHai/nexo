@@ -244,7 +244,9 @@ import {
   currentShell,
   dialogAnswer,
   dialogAnswerFor,
+  dialogAskAnswers,
   dialogBusy,
+  setDialogAskAnswer,
   dispatchPrompt,
   changeComposerDraft,
   composerModelName,
@@ -267,10 +269,13 @@ import {
   historyIndex,
   focusComposerRequest,
   isGitRepo,
+  jobInputs,
   jobLogBusy,
   jobLogs,
   killBackgroundJob,
   lastLine,
+  sendJobInput,
+  setJobInput,
   liveRow,
   composerThinkingLevel,
   modelControlHover,
@@ -666,6 +671,35 @@ export function Composer(props: { autoFocus?: boolean }) {
                           t("jobs.nothing")}
                       </Text>
                     </Scroll>
+                    <If when={job().status === "running"}>
+                      <View
+                        testID={`background-job-input-row-${job().id}`}
+                        style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, paddingBottom: 8 }}
+                      >
+                        <Input
+                          testID={`background-job-input-${job().id}`}
+                          value={jobInputs()[job().id] ?? ""}
+                          onChange={(event) => setJobInput(job().id, event.value)}
+                          onSubmit={() => {
+                            sendJobInput(job().id, jobInputs()[job().id] ?? "");
+                            setJobInput(job().id, "");
+                          }}
+                          placeholder={t("jobs.inputPlaceholder")}
+                          submitBehavior="submit"
+                          style={{ flex: 1, minWidth: 0, minHeight: 30, color: palette.foreground, caretColor: palette.primary, fontSize: 12, lineHeight: 18, backgroundColor: "transparent", borderWidth: 0, padding: 0 }}
+                        />
+                        <View
+                          testID={`background-job-input-send-${job().id}`}
+                          onPress={() => {
+                            sendJobInput(job().id, jobInputs()[job().id] ?? "");
+                            setJobInput(job().id, "");
+                          }}
+                          style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6, backgroundColor: palette.primary }}
+                        >
+                          <Text style={{ color: palette.background, fontSize: 11 }}>{t("jobs.send")}</Text>
+                        </View>
+                      </View>
+                    </If>
                   </View>
                 </If>
               </View>
@@ -1177,6 +1211,18 @@ export function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
    * `Allow once` — and the filled button, so the actions read right to left: the
    * answer, the alternatives, then the way out. */
   const answers = () => [...question().options].reverse();
+  /* ei's multi-question `ask`: one card holding every question, each answered by
+   * its id. The value of a text question falls back to its prefill, and a select
+   * keeps the first option as its default so every question has an answer. */
+  const askAnswer = (id: string, prefill: string | null, options: string[]) => {
+    const stored = dialogAskAnswers()[id];
+    return stored !== undefined ? stored : (prefill ?? options[0] ?? "");
+  };
+  const askQuestions = () => question().questions;
+  const submitAsk = () => {
+    const collected = askQuestions().map((q) => ({ id: q.id, answer: askAnswer(q.id, q.prefill, q.options) }));
+    answerDialog({ answers: collected });
+  };
   return (
     <View
       testID="runtime-dialog"
@@ -1215,6 +1261,47 @@ export function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
             {question().message}
           </Text>
         </Scroll>
+      </If>
+      <If when={question().kind === "ask"}>
+        <View class="w-full flex-col" style={{ gap: 10 }}>
+          <Each of={askQuestions()} key={(q) => q.id}>
+            {(q) => (
+              <View class="w-full flex-col" style={{ gap: 4 }}>
+                <Text style={{ color: palette.foreground, fontSize: 13, fontWeight: "500" }}>{q().prompt}</Text>
+                <If when={q().description !== null}>
+                  <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{q().description}</Text>
+                </If>
+                <If when={q().kind === "select"}>
+                  <View class="flex-row items-center" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                    <Each of={q().options} key={(option) => option}>
+                      {(option) => (
+                        <DialogAction
+                          label={option()}
+                          primary={askAnswer(q().id, q().prefill, q().options) === option()}
+                          disabled={() => dialogBusy()}
+                          onPress={() => setDialogAskAnswer(q().id, option())}
+                        />
+                      )}
+                    </Each>
+                  </View>
+                </If>
+                <If when={q().kind === "text"}>
+                  <View style={{ minHeight: 34, flexDirection: "row", alignItems: "center", paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.muted }}>
+                    <Input
+                      testID={`runtime-dialog-ask-${q().id}`}
+                      value={askAnswer(q().id, q().prefill, q().options)}
+                      onChange={(event) => setDialogAskAnswer(q().id, event.value)}
+                      onSubmit={submitAsk}
+                      placeholder={q().placeholder ?? ""}
+                      submitBehavior="submit"
+                      style={{ flex: 1, minWidth: 0, minHeight: 30, color: palette.foreground, caretColor: palette.primary, fontSize: 13, lineHeight: 19, backgroundColor: "transparent", borderWidth: 0, padding: 0 }}
+                    />
+                  </View>
+                </If>
+              </View>
+            )}
+          </Each>
+        </View>
       </If>
       <If when={needsText()}>
         <View
@@ -1270,6 +1357,9 @@ export function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
         </If>
         <If when={needsText()}>
           <DialogAction label={t("transcript.answer")} primary disabled={() => dialogBusy()} onPress={() => answerDialog({ value: typed() })} />
+        </If>
+        <If when={question().kind === "ask"}>
+          <DialogAction label={t("transcript.answer")} primary disabled={() => dialogBusy()} onPress={submitAsk} />
         </If>
       </View>
     </View>
