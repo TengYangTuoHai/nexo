@@ -62,7 +62,7 @@ export type ModelRef = {
 
 /** The order every agent's rows are shown in: the picker's rail, and the drafts
  * that offer every agent at once. */
-const AGENT_ORDER: AgentKind[] = ["pi", "dsh", "codex", "claude", "omp", "ei"];
+const AGENT_ORDER: AgentKind[] = ["pi", "ei", "dsh", "codex", "claude", "omp"];
 
 /** The empty catalog of each agent, so every reader sees the same shape. */
 const NONE: Record<AgentKind, CatalogModel[]> = { pi: [], dsh: [], codex: [], claude: [], omp: [], ei: [] };

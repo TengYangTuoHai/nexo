@@ -23,6 +23,9 @@ invalidation rule.
   change: one test filtered with `--filter`; a whole file only when several of its cases
   exercise it; every file only when the change crosses modules (wire protocol, store,
   daemon transport, shared state) or before a release.
+- Running the whole suite, or a UI test file beyond that smallest set, needs the person's
+  explicit permission first — propose the set and wait for the answer; never start one
+  on your own.
 - Reproduce a flaky case alone rather than rerunning its file. `NEXO_STATE_DIR` keeps
   that run's state for inspection.
 - Performance-critical paths: measure before and after, and report the numbers.

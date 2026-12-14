@@ -25,11 +25,11 @@ export type AgentChoice = {
 /** The agents this build can run, in the order the picker offers them. */
 export const AGENT_CHOICES: AgentChoice[] = [
   { id: "pi", icon: piMark },
+  { id: "ei", icon: eiMark },
   { id: "dsh", icon: dshMark },
   { id: "codex", icon: codexMark },
   { id: "claude", icon: claudeMark },
   { id: "omp", icon: ompMark },
-  { id: "ei", icon: eiMark },
 ];
 
 /** What an agent is called, read where it is shown so a language picked in settings
