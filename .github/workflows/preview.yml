@@ -15,6 +15,12 @@ on:
     branches:
       - main
 
+# The packer's version: the Linux install inside the container's image and the
+# macOS runner's own nsh both read it, and two pins drift — 1.0.9 shipped a
+# preview channel that needed a second commit to publish at all.
+env:
+  NSH_VERSION: v0.8.1
+
 # One commit's preview at a time. A second run must not replace the channel's
 # manifest with an older commit's, and a cancelled run leaves the channel holding
 # the preview it named — which a later run overwrites.
@@ -30,9 +36,13 @@ permissions:
 
 jobs:
   package:
-    # The runners mirror `release.yml`: each packaging script builds the daemon
-    # for the machine it runs on and starts it, so an emulated one would verify a
-    # machine the preview is not for.
+    # The runners mirror `release.yml`. Linux builds inside a container on
+    # GitHub's runners; macOS builds on the repository's own Mac, labelled
+    # `nexo-mac` — the Intel runner took 69 minutes for a build this machine
+    # does in 7, and the x86_64 bundle is a cross-build here, run under Rosetta
+    # by `test-release-macos.py`. What the machine has is what the build gets
+    # (no image, no reset), so it is checked below rather than assumed. A push
+    # while it is offline queues these two jobs; the publish job waits for them.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -45,12 +55,14 @@ jobs:
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
             arch: arm64
-          - runner: macos-15
+          - runner: nexo-mac
             platform: macos-arm64
             arch: arm64
-          - runner: macos-15-intel
+            target: aarch64-apple-darwin
+          - runner: nexo-mac
             platform: macos-x86_64
             arch: x86_64
+            target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,11 +81,45 @@ jobs:
             exit 1
           }
       - name: Install nsh
-        if: startsWith(matrix.platform, 'macos')
+        if: startsWith(matrix.platform, 'linux')
         run: |
           curl -fsSL https://nsh.dev/install.sh -o "$RUNNER_TEMP/nsh-install.sh"
-          NSH_VERSION=v0.8.1 sh "$RUNNER_TEMP/nsh-install.sh"
+          sh "$RUNNER_TEMP/nsh-install.sh"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # A self-hosted runner is not reset between jobs, so what the machine has is
+      # what the build gets: checked, not installed. nsh is the machine's own and
+      # is not reinstalled per job — its installer links into `~/.local/bin`, which
+      # belongs to the person at the keyboard, and a build must not repoint that at
+      # a temporary tree. The PATH lines do what the installer's advice would:
+      # launchd starts the runner with the system's PATH, and cargo, rustup and
+      # nsh live in this user's home.
+      - name: Check the macOS build machine
+        if: startsWith(matrix.platform, 'macos')
+        run: |
+          set -euo pipefail
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+          installed=$(nsh --version | head -1)
+          if [[ "$installed" != "nsh ${NSH_VERSION#v} "* ]]; then
+            echo "the runner needs nsh $NSH_VERSION, found: $installed" >&2
+            echo "install it with: curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=$NSH_VERSION sh" >&2
+            exit 1
+          fi
+          # `package-macos.sh` builds the daemon for the architecture the job
+          # asks for, so the runner needs that target beside the one it runs on.
+          if ! rustup target list --installed | grep -qx "${{ matrix.target }}"; then
+            echo "the runner cannot build ${{ matrix.target }}: rustup target add ${{ matrix.target }}" >&2
+            exit 1
+          fi
+          # `test-release-macos.py` starts the bundle through LaunchServices, the
+          # way Finder does, so the x86_64 build has to run here: on an Apple
+          # Silicon Mac that is Rosetta, and without it the build is complete and
+          # the app never starts.
+          if [[ "${{ matrix.target }}" == x86_64-apple-darwin ]] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo 'the runner cannot run x86_64: softwareupdate --install-rosetta --agree-to-license' >&2
+            exit 1
+          fi
       - name: Package the Linux release
         if: startsWith(matrix.platform, 'linux')
         run: scripts/package-linux-container.sh ${{ matrix.arch }}
@@ -170,7 +216,7 @@ jobs:
       - name: Install nsh
         run: |
           curl -fsSL https://nsh.dev/install.sh -o "$RUNNER_TEMP/nsh-install.sh"
-          NSH_VERSION=v0.8.1 sh "$RUNNER_TEMP/nsh-install.sh"
+          sh "$RUNNER_TEMP/nsh-install.sh"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Install Rust
         run: |

@@ -277,8 +277,9 @@ Retry the same command after a failure. Successful platform builds are reused,
 draft uploads resume, and published assets keep their original contents.
 
 `.github/workflows/release.yml` is the same release without that machine: a job
-per platform runs the packaging script above (Linux in its container, macOS on the
-runner), and a publish job downloads the four platforms' artifacts into
+per platform runs the packaging script above (Linux in its container, macOS on this
+repository's own Mac — see below), and a publish job downloads the four platforms'
+artifacts into
 `dist/releases/<commit>/<platform>/` and runs `scripts/release.py`, which reuses a
 platform directory that already exists and does everything else. It signs
 `latest.json` with the `UPDATE_SIGNING_KEY` secret, which is the only place the
@@ -295,6 +296,28 @@ it from the Actions tab on the commit to release: it refuses a version that is
 already published, exactly as `make release` does, and it keeps each platform's
 archives attached to the run, so a failed publish is retried with `make release`
 after unpacking them into `dist/releases/<commit>/`.
+
+### The macOS build machine
+
+macOS packages are built on this repository's own Mac, not on GitHub's runners. The
+Intel runner GitHub provides spent 69 minutes on the build and acceptance test this
+machine finishes in 9 — and the x86_64 bundle is a cross-build here, which
+`test-release-macos.py` runs under Rosetta the way Finder would start it. Both
+workflows ask for the `nexo-mac` label, which only that machine carries: register a
+runner from `actions/runner` with `./config.sh --labels nexo-mac`, install its
+launchd service, and leave it online. A push while the Mac is asleep queues the two
+macOS jobs, and the publish job waits for them.
+
+A self-hosted runner is a machine, not an image, so the workflow checks what it has
+instead of installing it: Xcode's command line tools, both macOS Rust targets,
+Rosetta, and `nsh` at the version the workflows pin. It deliberately does not
+reinstall `nsh` per job — the installer links into `~/.local/bin`, which belongs to
+the person at the keyboard, and a build must not repoint it at a temporary tree. One
+runner process runs one job at a time, so the two macOS jobs take turns.
+
+The runner runs repository code as that user, so no workflow a pull request can
+reach asks for its label: only a push to `main` (preview) and a manual dispatch
+(release) do.
 
 ### Updates
 
