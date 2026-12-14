@@ -159,10 +159,15 @@ def check_source(tag, head, daemon):
     return info
 
 
-def publish(tag, head, paths, daemon, notes, standalone=frozenset(), looks=None):
-    """Uploads `paths` to `tag` and publishes it. `standalone` names the assets no
-    `.sha256` file describes (the update manifest and its signature, which the
-    manifest's own signature covers).
+def publish(tag, head, paths, daemon, notes, looks=None):
+    """Uploads `paths` to `tag` and publishes it.
+
+    Every archive is published with a `.sha256` beside it, so each one is
+    downloaded again and verified as a pair. The channel release carries the
+    manifest and its signature and no checksum of either — the manifest's own
+    signature covers them — and which assets those are is read off `paths`
+    rather than passed in: a caller that forgot to name them published a channel
+    nobody could read, and failed afterwards, at the end of the release.
 
     `looks` says how a channel's release is published instead of how a version's is:
     `{"prerelease": True}` for a preview, whose tag only carries the last one. A
@@ -186,13 +191,15 @@ def publish(tag, head, paths, daemon, notes, standalone=frozenset(), looks=None)
     assets = {asset["name"]: asset["digest"] for asset in info["assets"]}
     if set(assets) != {path.name for path in paths}:
         raise ValueError(f"{tag} has an incomplete or unexpected asset list")
+    described = {path.name.removesuffix(".sha256") for path in paths
+                 if path.suffix == ".sha256"}
     with tempfile.TemporaryDirectory(dir=paths[0].parent) as scratch:
         run("gh", "release", "download", tag, "-R", REPO, "--dir", scratch)
         for path in paths:
             fetched = Path(scratch) / path.name
             if assets[path.name] != "sha256:" + digest(fetched):
                 raise ValueError(f"Download differs from GitHub digest for {path.name}")
-            if path.suffix != ".sha256" and path.name not in standalone:
+            if path.suffix != ".sha256" and path.name in described:
                 verified_pair(Path(scratch), path.name)
     if info["isDraft"]:
         flags = ["--draft=false"]
@@ -218,12 +225,18 @@ def republish(tag, head, paths, notes):
     """
     info = release_info(tag)
     if info is not None:
-        # A draft of this tag is a leftover from a run of this very release:
-        # `publish` resumes its uploads instead of deleting them.
-        if info["isDraft"]:
+        # A draft of this very build is a leftover from a run that stopped part
+        # way through, and `publish` resumes its uploads. A draft naming another
+        # commit is a leftover of a run that failed before it could replace the
+        # channel: it holds a manifest pointing at archives this build did not
+        # make, which `publish` refuses to mix, so leaving it would fail every
+        # later run the same way. It is deleted instead — without `--cleanup-tag`,
+        # which a draft has none of: its tag appears when it is published.
+        if info["isDraft"] and info["targetCommitish"] == head:
             return publish(tag, head, paths, False, notes,
                            looks={"prerelease": True, "latest": False})
-        run("gh", "release", "delete", tag, "-R", REPO, "--yes", "--cleanup-tag")
+        cleanup = () if info["isDraft"] else ("--cleanup-tag",)
+        run("gh", "release", "delete", tag, "-R", REPO, "--yes", *cleanup)
     run("gh", "release", "create", tag, "-R", REPO, "--target", head, "--draft",
         "--title", f"Nexo {tag}", "--notes", notes)
     publish(tag, head, paths, False, notes, looks={"prerelease": True, "latest": False})
@@ -288,7 +301,6 @@ def publish_preview(head, version, daemon_version, update_key, ssh_target):
     run(sys.executable, "scripts/test-release-ssh.py", ssh_target, daemon_version)
     unchanged_since(head)
     publish(app, head, app_assets, False, notes,
-            standalone={path.name for path in update_assets},
             looks={"prerelease": True, "latest": False})
     # The channel release last: it is what clients read, so it must point at
     # archives that are already published and verified.
@@ -349,8 +361,7 @@ def main():
         raise ValueError("Checkout changed during the SSH test")
     publish(app, head, app_assets, False,
             f"Desktop packages for macOS and Linux, and the manifest Nexo updates itself from. "
-            f"Required remote daemon: {daemon}.",
-            standalone={path.name for path in update_assets})
+            f"Required remote daemon: {daemon}.")
 
 
 if __name__ == "__main__":
