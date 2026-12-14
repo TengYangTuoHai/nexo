@@ -68,6 +68,11 @@ pub const RESUME_MAX_GAP: u64 = 1_000;
 pub const REPLAY_PAYLOAD_BUDGET: usize = 8 * 1024 * 1024;
 
 /// How long a live update may sit in the coalescing window before it is sent.
+///
+/// The window exists for a burst of text deltas against one row, which arrive
+/// faster than any write could keep up with. A status change is not such a burst
+/// and never joins one, so it leaves on the same pass it arrived on — see the
+/// coalescer's `coalescible` rule.
 pub const COALESCE_WINDOW_MS: u64 = 50;
 
 /// How many updates one subscription may hold waiting for that window.

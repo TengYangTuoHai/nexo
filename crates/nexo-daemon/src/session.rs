@@ -597,19 +597,39 @@ fn serialized_size(out: &Outbound) -> usize {
 /// client's own request for no reason. That is a fixed 50 ms on every click, and it
 /// is why a page the store reads in 4 ms took 75 ms to come back. A row a person's
 /// own action wrote is the same case: only Pi's records come in bursts.
+///
+/// The window is never *waited out* empty. Frames already queued are gathered at
+/// once; the wait happens only while another frame is still arriving, and the
+/// first arrival ends it. A lone status change therefore leaves on the same pass
+/// it arrived on, while a burst still coalesces to one write per row.
 fn coalesce(first: Outbound, queue: &Receiver<Outbound>) -> Vec<Outbound> {
     let mut frames = vec![first];
     if !coalescible(&frames[0]) {
         return frames;
     }
+    // Gather what is already queued, so a burst that arrived together is one batch
+    // without any waiting at all.
+    while frames.len() < MAX_PENDING_UPDATES {
+        match queue.try_recv() {
+            Ok(frame) => frames.push(frame),
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => break,
+        }
+    }
+    // Only a frame still arriving is worth holding for. The first one ends the
+    // wait: the frames after it join the same batch, and the next pass gathers
+    // them the same way.
     let deadline = Instant::now() + coalesce_window();
-    loop {
+    while frames.len() < MAX_PENDING_UPDATES {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() || frames.len() >= MAX_PENDING_UPDATES {
+        if remaining.is_zero() {
             break;
         }
         match queue.recv_timeout(remaining) {
-            Ok(frame) => frames.push(frame),
+            Ok(frame) => {
+                frames.push(frame);
+                break;
+            }
             Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => break,
         }
     }
@@ -926,6 +946,71 @@ mod tests {
             waited < coalesce_window(),
             "a send must not sit in the coalescing window: waited {waited:?}"
         );
+    }
+
+    #[test]
+    fn a_lone_status_change_is_written_without_waiting_out_the_window() {
+        // A status change arrives alone: nothing is queued behind it, so the window
+        // must not be waited out for one. A burst still coalesces, which the next
+        // case pins down; this is the frame that used to sit for the whole window.
+        let (sender, receiver) = sync_channel(8);
+        sender
+            .send(outbound("s-1", shell_event("t-1", "running", 1)))
+            .expect("queue");
+        // A frame of another entity is already queued, so a window that was entered
+        // would be filled rather than merely timed — and still must not be waited out.
+        sender
+            .send(outbound("s-1", shell_event("t-2", "two", 2)))
+            .expect("queue");
+        drop(sender);
+
+        let started = Instant::now();
+        let batch = coalesce(receiver.recv().expect("first"), &receiver);
+        let waited = started.elapsed();
+
+        assert_eq!(
+            batch.len(),
+            2,
+            "two distinct rows are both written, neither held for the window"
+        );
+        assert!(
+            waited < coalesce_window(),
+            "a lone status change must not sit in the coalescing window: waited {waited:?}"
+        );
+    }
+
+    #[test]
+    fn a_burst_that_arrives_apart_is_still_coalesced() {
+        // The window is not gone: a frame that is still arriving is worth holding
+        // for, and the frames after it join the same batch. Only the empty wait is
+        // gone — a frame already in the queue is gathered without any waiting.
+        let (sender, receiver) = sync_channel(8);
+        sender
+            .send(outbound("s-1", shell_event("t-1", "one", 1)))
+            .expect("queue");
+        // A frame of the same row arrives after the first is taken, so the window
+        // is entered and the late frame joins the batch instead of waiting for the
+        // next pass.
+        let late = thread::spawn({
+            let sender = sender.clone();
+            move || {
+                thread::sleep(Duration::from_millis(5));
+                sender
+                    .send(outbound("s-1", shell_event("t-1", "two", 2)))
+                    .expect("queue");
+            }
+        });
+
+        let batch = coalesce(receiver.recv().expect("first"), &receiver);
+        late.join().expect("late frame");
+        drop(sender);
+
+        assert_eq!(
+            batch.len(),
+            1,
+            "the late frame for the same row joined the batch"
+        );
+        assert_eq!(title_of(&batch[0].frame), "two", "the newest state is kept");
     }
 
     #[test]
