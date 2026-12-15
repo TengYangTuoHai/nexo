@@ -9,6 +9,7 @@ import dshChevronIcon from "../assets/icons/dsh-chevron-down.svg";
 import { CONTENT_MAX_WIDTH } from "./appModel";
 import { MarkdownBody } from "./markdownView";
 import { palette } from "./theme";
+import { EASE, MOTION, duration } from "./motion";
 import type { CompactionRow } from "./timeline";
 import { expandedCompactions, toggleOpen } from "./transcriptState";
 
@@ -19,7 +20,9 @@ const SEPARATOR_SIZE = 2;
 const SEPARATOR_MARGIN = 8;
 const BODY_INDENT = 22;
 const BODY_PADDING = 4;
-const COLOR_TRANSITION_MS = 100;
+/** What a row's hover and disclosure do: a color change and a glyph swap, at the
+ * pointer-feedback tempo. */
+const ROW_STATE_TRANSITION = MOTION.instant;
 
 const rowLayout = {
   width: "100%",
@@ -91,7 +94,8 @@ export function CompactionRowView(props: { row: () => CompactionRow }) {
               tintColor: color(),
               opacity: hover() && expandable() ? 0 : 1,
               transitionProperty: "opacity, colors",
-              transitionDuration: COLOR_TRANSITION_MS,
+              transitionDuration: duration(ROW_STATE_TRANSITION),
+              transitionTimingFunction: EASE.out,
             }}
           />
           <Image
@@ -106,7 +110,8 @@ export function CompactionRowView(props: { row: () => CompactionRow }) {
               opacity: hover() && expandable() ? 1 : 0,
               rotate: open() ? 0 : -90,
               transitionProperty: "opacity, rotate, colors",
-              transitionDuration: COLOR_TRANSITION_MS,
+              transitionDuration: duration(ROW_STATE_TRANSITION),
+              transitionTimingFunction: EASE.inOut,
             }}
           />
         </View>
@@ -117,7 +122,8 @@ export function CompactionRowView(props: { row: () => CompactionRow }) {
             fontSize: FONT_SIZE,
             lineHeight: ROW_HEIGHT,
             transitionProperty: "colors",
-            transitionDuration: COLOR_TRANSITION_MS,
+            transitionDuration: duration(ROW_STATE_TRANSITION),
+            transitionTimingFunction: EASE.out,
           }}
         >
           {title()}
@@ -142,7 +148,8 @@ export function CompactionRowView(props: { row: () => CompactionRow }) {
             numberOfLines: 1,
             textOverflow: "ellipsis",
             transitionProperty: "colors",
-            transitionDuration: COLOR_TRANSITION_MS,
+            transitionDuration: duration(ROW_STATE_TRANSITION),
+            transitionTimingFunction: EASE.out,
           }}
         >
           {detail()}

@@ -23,7 +23,9 @@ import type { ThreadShell } from "./threads";
 import { projectedMessages, projectedRun, projectedViewVersion } from "./daemonProjection";
 import type { StreamingRow } from "./daemonProjection";
 import { MarkdownBody, promptHasList, shouldCollapsePrompt } from "./markdownView";
+import { pointerHover } from "./platform";
 import { palette, withAlpha } from "./theme";
+import { EASE, MOTION, duration } from "./motion";
 import {
   formatMessageClock,
   showsSteerMarker,
@@ -197,7 +199,8 @@ function MessageActions(props: {
         paddingRight: 4,
         opacity: props.revealed() ? 1 : 0,
         transitionProperty: "opacity",
-        transitionDuration: 120,
+        transitionDuration: duration(MOTION.instant),
+        transitionTimingFunction: EASE.out,
       }}
     >
       <If when={props.at}>{(at) => (
@@ -222,7 +225,10 @@ function MessageActions(props: {
 function UserMessage(props: { row: () => UserMessageRow }) {
   const row = () => props.row();
   const hovered = () => hoveredRow() === row().id;
-  const revealed = () => !row().groupedWithNext || hovered() || copiedRow() === row().id;
+  /* A grouped bubble hides its actions until the pointer is on it, which keeps a
+   * run of prompts quiet. Where no pointer rests, the actions are there to press. */
+  const revealed = () =>
+    !pointerHover || !row().groupedWithNext || hovered() || copiedRow() === row().id;
   const fullWidth = computed(() => promptHasList(row().text));
   const collapsible = computed(() => shouldCollapsePrompt(row().text));
   const collapsed = () => collapsible() && !expandedUserMessages().includes(row().id);

@@ -11,7 +11,7 @@ on:
 # The packer's version: the Linux install inside the container's image and the
 # macOS runner's own nsh both read it, and two pins drift.
 env:
-  NSH_VERSION: v0.8.1
+  NSH_VERSION: v0.9.0
 
 # One commit's assets are published in one order; two runs would race for the same
 # tags. This is what `dist/releases/release.lock` is for on a single machine.

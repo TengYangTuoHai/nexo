@@ -56,6 +56,121 @@ IMPORT_FROM = re.compile(
 IMPORT_BARE = re.compile(r"""^\s*import\s*['"](\.[^'"]*)['"]""", re.M)
 PATH_EXTENSIONS = ("", ".ts", ".tsx", "/index.ts", "/index.tsx")
 
+# `transparent` is deliberately not here: naming no fill is not choosing a color, and
+# the app writes it where a control has a background in one state and none in another.
+COLOR_LITERAL = re.compile(r"""["'](?:#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(|color-mix\()""")
+DECLARATION = re.compile(r"^(?:const|let|var|export const|export let|type|export type)\b")
+
+# Where a transition's tempo or curve is set. The value is examined separately: a
+# duration is only right wrapped in `duration()`, which is what returns 0 under
+# reduced motion, and a curve is only right read from `EASE`.
+MOTION_DURATION = re.compile(r"\btransitionDuration\s*:\s*(.*)")
+MOTION_EASING = re.compile(r"\btransitionTimingFunction\s*:\s*(.*)")
+# A control's press answer. Written by hand it drifts control by control, and a
+# control that presses by a different amount reads as a different kind of control.
+PRESS_SCALE = re.compile(r'["\']scale\((0\.\d+|1\.0+\d*)\)["\']')
+
+
+def presentation_files() -> list[str]:
+    """The TypeScript that decides how something looks."""
+    found = glob.glob(os.path.join(ROOT, "src/**/*.ts"), recursive=True)
+    found += glob.glob(os.path.join(ROOT, "src/**/*.tsx"), recursive=True)
+    found.append(os.path.join(ROOT, "App.tsx"))
+    return sorted(os.path.relpath(path, ROOT) for path in found)
+
+
+def enclosing_style(lines: list[str], number: int) -> str:
+    """Which style the line at `number` (1-based) belongs to.
+
+    A control's styles are written over several lines, so the property that decides
+    whether a scale is a press or a hover shape sits above the line carrying it.
+    """
+    for index in range(number, max(0, number - 14), -1):
+        for name in ("activeStyle", "hoverStyle", "style"):
+            if re.search(rf"\b{name}\b\s*[:=]", lines[index - 1]):
+                return name
+    return ""
+
+
+def check_theme_tokens(problems: list[str]) -> None:
+    """Presentation code reads colors from the theme, and names one where it must.
+
+    The rule the check cannot state is which literals stay: a color that says
+    *which thing* (a settings section's hue, an agent's brand, a project's hashed
+    color) is data and belongs in the module that owns it, where it is named once.
+    A color that says *what state* something is in is a role and belongs in
+    `nsh.json`. So a file may declare one literal, at its top level, and a component
+    may only read a role.
+    """
+    for path in presentation_files():
+        lines = read(path).splitlines()
+        seen: dict[str, int] = {}
+        statement = ""
+        for number, line in enumerate(lines, start=1):
+            # The statement the line sits in is the last one that started at the
+            # file's own left margin; the repository indents every block by two.
+            if line[:1] not in ("", " ", "\t", "\n") and line.strip():
+                statement = line
+            match = COLOR_LITERAL.search(line)
+            if not match:
+                continue
+            if not DECLARATION.match(statement):
+                fail(
+                    problems,
+                    "theme-token",
+                    f"{path}:{number} paints a color inside a component; read a role "
+                    "from `src/theme.ts`'s `palette`, or name it in a module constant",
+                )
+            value = match.group(0)
+            if value in seen:
+                fail(
+                    problems,
+                    "theme-token",
+                    f"{path}:{number} names {value} again, first at line {seen[value]}; "
+                    "one value is one name",
+                )
+            seen.setdefault(value, number)
+
+
+def check_motion_tokens(problems: list[str]) -> None:
+    """A tempo, a curve and a press come from `src/motion.ts`, including under reduced motion.
+
+    The part a component must not decide is what happens when the user asked for
+    less motion: a literal number stays as long in that mode as in the other, and
+    the exception reads as a bug. A loop's own period is the one duration that does
+    not go through the helper — it changes the character of the loop, not the app's
+    tempo. A scale that only appears on hover is the exception on the other side: it
+    is the control's own shape, not the app's press, so it stays where it is drawn.
+    """
+    for path in presentation_files():
+        lines = read(path).splitlines()
+        for number, line in enumerate(lines, start=1):
+            duration_match = MOTION_DURATION.search(line)
+            if duration_match and not duration_match.group(1).startswith("duration("):
+                fail(
+                    problems,
+                    "motion-token",
+                    f"{path}:{number} gives a `transitionDuration` that does not pass "
+                    "through `duration()`, so it keeps its length under reduced motion",
+                )
+            easing_match = MOTION_EASING.search(line)
+            if easing_match and not easing_match.group(1).startswith("EASE."):
+                fail(
+                    problems,
+                    "motion-token",
+                    f"{path}:{number} writes a transition curve; read one from "
+                    "`src/motion.ts`'s `EASE`",
+                )
+            scale_match = PRESS_SCALE.search(line)
+            if scale_match and enclosing_style(lines, number) == "activeStyle":
+                fail(
+                    problems,
+                    "motion-token",
+                    f"{path}:{number} writes a scale of {scale_match.group(1)}; a press "
+                    "reads `SCALE.press` from `src/motion.ts`, and a hover shape belongs "
+                    "in the hover's own style",
+                )
+
 
 def fail(problems: list[str], rule: str, detail: str) -> None:
     problems.append(f"{rule}: {detail}")
@@ -235,19 +350,38 @@ def check_daemon_version(problems: list[str]) -> None:
     reuses a live daemon whose version equals its own without inspecting the
     binary, so new behavior under an old version never reaches an open window.
     Adding ``ei`` without a bump left ``nsh run`` talking to a daemon that did
-    not know the agent. release.py has the same rule at release time; here it
-    runs on every lint, where a missing bump is cheap to fix.
+    not know the agent. A published daemon's version is read from its tag's own
+    ``Cargo.toml``, and the newest published one is the highest of those rather
+    than the last tag in name order: a preview tag carries the *app's* version
+    and its build number (``daemon-v1.0.9-preview.271`` ran a daemon of
+    ``0.1.7``), so name order compares two previews and says nothing about the
+    release line. release.py has the same rule at release time; here it runs on
+    every lint, where a missing bump is cheap to fix.
     """
     tags = git_output("tag", "--list", "daemon-v*")
     if not tags:
         return
-    latest = max(tags.splitlines(), key=lambda tag: version_key(tag.removeprefix("daemon-v")))
-    published = latest.removeprefix("daemon-v")
-    tag_commit = git_output("rev-list", "-n", "1", latest)
-    if tag_commit is None:
+    published = ""
+    latest_tag = ""
+    latest_commit = ""
+    for tag in tags.splitlines():
+        commit = git_output("rev-list", "-n", "1", tag)
+        manifest = git_output("show", f"{commit}:crates/nexo-daemon/Cargo.toml") if commit else None
+        if manifest is None:
+            continue
+        version = tomllib.loads(manifest)["package"]["version"]
+        # The newest published daemon, highest first; two tags carrying the same
+        # daemon version are ordered by the tag itself, so the baseline for
+        # "changed since" is where that version was last published and a release
+        # does not trip its own rule the commit after it.
+        key = (version_key(version), version_key(tag.removeprefix("daemon-v")))
+        published_key = (version_key(published), version_key(latest_tag.removeprefix("daemon-v")))
+        if key > published_key:
+            published, latest_tag, latest_commit = version, tag, commit
+    if published == "":
         return
     changed = subprocess.run(
-        ["git", "diff", "--quiet", tag_commit, "HEAD", "--", *DAEMON_SOURCES],
+        ["git", "diff", "--quiet", latest_commit, "HEAD", "--", *DAEMON_SOURCES],
         cwd=ROOT,
     )
     if changed.returncode == 0:
@@ -257,9 +391,9 @@ def check_daemon_version(problems: list[str]) -> None:
         fail(
             problems,
             "daemon-version",
-            f"daemon sources changed since daemon-v{published}; bump "
-            f"crates/nexo-daemon/Cargo.toml above {published} so windows stop "
-            "reusing the old daemon",
+            f"daemon sources changed since the newest published daemon "
+            f"({published}, tagged {latest_tag}); bump crates/nexo-daemon/Cargo.toml "
+            "above it so windows stop reusing the old daemon",
         )
 
 
@@ -270,6 +404,8 @@ RULES = {
     "ts-layer": check_ts_layers,
     "native-boundary": check_native_boundary,
     "test-isolation": check_test_isolation,
+    "theme-token": check_theme_tokens,
+    "motion-token": check_motion_tokens,
 }
 
 

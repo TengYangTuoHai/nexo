@@ -5,7 +5,9 @@ import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { CONTENT_MAX_WIDTH } from "./appModel";
 import { MarkdownBody } from "./markdownView";
+import { pointerHover } from "./platform";
 import { palette } from "./theme";
+import { EASE, MOTION, duration } from "./motion";
 import { formatMessageClock, LIVE_ROW_ID, tokenRateLabel } from "./timeline";
 import type { AssistantActionsRow, AssistantImagesRow, AssistantMessageRow } from "./timeline";
 import { MessageImage } from "./transcriptImages";
@@ -16,7 +18,6 @@ const ROW_GAP = 16;
 const ROW_GAP_NO_META = 8;
 const ROW_PADDING_X = 4;
 const ROW_PADDING_Y = 2;
-const ACTIONS_REVEAL_MS = 200;
 
 export function AssistantTurn(props: { row: () => AssistantMessageRow }) {
   const row = () => props.row();
@@ -87,6 +88,10 @@ export function AssistantImages(props: { row: () => AssistantImagesRow }) {
 export function AssistantActions(props: { row: () => AssistantActionsRow }) {
   const row = props.row;
   const rate = () => tokenRateLabel(row().outputTokens, row().durationMs);
+  /* A finished reply's actions wait for the pointer, which is what keeps a long
+   * transcript from reading as a column of buttons. Where no pointer rests, they are
+   * drawn: the row's copy is the one action a person needs and cannot reach. */
+  const revealed = () => !pointerHover || row().alwaysVisible || hoveredRow() === row().replyId;
   return (
     <View
       style={{ width: "100%", alignItems: "center" }}
@@ -103,9 +108,12 @@ export function AssistantActions(props: { row: () => AssistantActionsRow }) {
         flexDirection: "row",
         alignItems: "center",
         gap: 8,
-        opacity: row().alwaysVisible || hoveredRow() === row().replyId ? 1 : 0,
+        opacity: revealed() ? 1 : 0,
         transitionProperty: "opacity",
-        transitionDuration: ACTIONS_REVEAL_MS,
+        /* The Design Guides reveal a finished reply's actions at the app's reveal
+         * tempo, faster than the eye leaves the pointer behind. */
+        transitionDuration: duration(MOTION.fast),
+        transitionTimingFunction: EASE.out,
       }}>
         <CopyButton id={row().replyId} text={row().text} label={t("transcript.copyReply")} />
         <If when={rate()}>{(label) => (

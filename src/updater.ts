@@ -31,6 +31,7 @@ export type UpdatePhase =
   | "current"
   | "available"
   | "downloading"
+  | "cancelled"
   | "ready"
   | "failed";
 
@@ -71,6 +72,10 @@ export function updateState(): UpdateState {
 let busy = false;
 /** The startup check is once per launch, however often the app re-renders. */
 let started = false;
+/** The download in flight, so the page can stop it. `nsh/updater` answers an abort
+ * with an `AbortError` and deletes the partial file, so the next check starts the
+ * transfer over rather than resuming a half-file the user asked to discard. */
+let download: AbortController | null = null;
 
 function note(next: Partial<UpdateState>): void {
   state.set({ ...state(), ...next });
@@ -97,6 +102,10 @@ function channelOptions(): { channel: string } | null {
 export async function checkForUpdates(): Promise<void> {
   if (UPDATES_UNAVAILABLE || busy) return;
   busy = true;
+  /* The download this run started, kept in a local as well as in `download`: the
+   * catch below asks it whether the stop came from this window, and the promise has
+   * no reason to still hold a controller by then. */
+  let started: AbortController | null = null;
   /* The channel is recorded with the check that used it: the page reports what
    * this state is about, and a check that ran before the person switched must not
    * be described as the new channel's. */
@@ -111,19 +120,43 @@ export async function checkForUpdates(): Promise<void> {
       note({ phase: "available", version: found.version, url: found.url });
       return;
     }
+    /* The controller is in place before the phase says a download is running: a
+     * stop asked as soon as it reads "downloading" has to find something to abort,
+     * and an ask that found nothing would be silently ignored. */
+    started = new AbortController();
+    download = started;
     note({ phase: "downloading", version: found.version, url: found.url, received: 0, total: null });
-    await downloadUpdate(({ received, total }) => {
-      note({ received, total: total ?? null });
-    });
+    await downloadUpdate(
+      ({ received, total }) => {
+        note({ received, total: total ?? null });
+      },
+      { signal: started.signal },
+    );
     // Staged now, swapped in when this process exits: a download that took a
     // minute must not ask the user to sit through it again.
     await installOnQuit();
     note({ phase: "ready", received: 0, total: null });
   } catch (error: unknown) {
-    note({ phase: "failed", message: messageOf(error) });
+    /* Stopping is an answer, not a fault, and the framework's error cannot say
+     * which it was: what comes back keeps its message and loses its name. The
+     * controller this run made is the one thing that knows. */
+    if (started?.signal.aborted === true) {
+      note({ phase: "cancelled", received: 0, total: null, message: null });
+    } else {
+      note({ phase: "failed", message: messageOf(error) });
+    }
   } finally {
+    download = null;
     busy = false;
   }
+}
+
+/** Stops the download in flight, if there is one. The framework winds the transfer
+ * down on its own, so this only asks; the state moves when the check's promise
+ * settles. */
+export function cancelUpdateDownload(): void {
+  if (state().phase !== "downloading") return;
+  download?.abort();
 }
 
 /** The channel this install follows, for the page's switch. */

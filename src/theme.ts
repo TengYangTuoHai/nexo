@@ -118,6 +118,26 @@ export const palette = {
   get shadow() { return token("shadow"); },
   get glass() { return token("glass"); },
   get glint() { return token("glint"); },
+
+  /* A control drawn on top of a picture (an attachment's remove chip) keeps the
+   * same fill in both appearances: it is read against the image, not the window.
+   * `nsh.json` says so by giving the two appearances the same value. */
+  get mediaOverlay() { return token("media-overlay"); },
+  get mediaOverlayHover() { return token("media-overlay-hover"); },
+  get mediaOverlayForeground() { return token("media-overlay-foreground"); },
+
+  /** A switch's knob and its edge, lifted above whichever track it rides. */
+  get switchThumb() { return token("switch-thumb"); },
+  get switchThumbShadow() { return token("switch-thumb-shadow"); },
+
+  /** Text over a color the app does not theme — an agent's brand mark, a
+   * selected tile filled with its own hue. */
+  get onData() { return token("on-data"); },
+
+  /** Which build this is. A channel's color, not a state's: a development build
+   * and a released one are the same app, so these say which package landed. */
+  get development() { return token("development"); },
+  get release() { return token("release"); },
 };
 
 /**

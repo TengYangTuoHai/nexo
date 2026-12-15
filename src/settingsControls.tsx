@@ -6,6 +6,7 @@ import { Image, Text, View } from "nsh";
 import type { ImageAsset, JSX } from "nsh";
 import { Input } from "nsh/base";
 import { palette, withAlpha } from "./theme";
+import { EASE, MOTION, SCALE, duration } from "./motion";
 
 /** The dialog's accent action: the one button that does the work, pressing down
  * on press, not on release. */
@@ -23,7 +24,7 @@ export function SettingsButton(props: {
       onPress={props.enabled ? props.onPress : undefined}
       disabled={!props.enabled}
       accessibilityLabel={props.label}
-      activeStyle={{ transform: "scale(0.97)", opacity: 0.92 }}
+      activeStyle={{ transform: `scale(${SCALE.press})`, opacity: 0.92 }}
       hoverStyle={
         props.enabled
           ? {
@@ -44,7 +45,8 @@ export function SettingsButton(props: {
         boxShadow: primary ? [{ x: 0, y: 3, blur: 8, color: withAlpha(palette.primary, 0.32) }] : undefined,
         opacity: props.enabled ? 1 : 0.45,
         transitionProperty: "opacity, transform, background-color",
-        transitionDuration: 130,
+        transitionDuration: duration(MOTION.instant),
+        transitionTimingFunction: EASE.settle,
         cursor: props.enabled ? "pointer" : "default",
       }}
     >
@@ -194,7 +196,7 @@ function SegmentOption(props: {
       accessibilityState={{ selected: props.chosen }}
       onPress={props.onPress}
       hoverStyle={{ backgroundColor: props.chosen ? palette.card : withAlpha(palette.foreground, 0.06) }}
-      activeStyle={{ opacity: 0.85, transform: "scale(0.97)" }}
+      activeStyle={{ opacity: 0.85, transform: `scale(${SCALE.press})` }}
       style={{
         flex: 1,
         height: 30,
@@ -206,7 +208,8 @@ function SegmentOption(props: {
         borderColor: props.chosen ? palette.border : "transparent",
         boxShadow: props.chosen ? [{ x: 0, y: 1, blur: 4, spread: 0, color: withAlpha(palette.shadow, 0.4) }] : undefined,
         transitionProperty: "opacity, transform, background-color, border-color",
-        transitionDuration: 140,
+        transitionDuration: duration(MOTION.instant),
+        transitionTimingFunction: EASE.settle,
         cursor: "pointer",
       }}
     >
@@ -288,7 +291,7 @@ export function IconTile(props: { icon: ImageAsset; color: string; size?: number
         style={{
           width: props.glyph ?? Math.round(size * 0.5),
           height: props.glyph ?? Math.round(size * 0.5),
-          tintColor: active ? "#ffffff" : props.color,
+          tintColor: active ? palette.onData : props.color,
         }}
       />
     </View>
@@ -343,7 +346,8 @@ export function SettingsField(props: {
         backgroundColor: palette.muted,
         opacity: props.disabled === true ? 0.5 : 1,
         transitionProperty: "border-color, box-shadow",
-        transitionDuration: 120,
+        transitionDuration: duration(MOTION.instant),
+        transitionTimingFunction: EASE.out,
       }}
     >
       <Input
@@ -381,7 +385,7 @@ export function RailEntry(props: {
       accessibilityState={{ selected: props.selected }}
       onPress={props.onPress}
       hoverStyle={{ backgroundColor: props.selected ? withAlpha(palette.foreground, 0.14) : withAlpha(palette.foreground, 0.05), transform: "translateX(2px)" }}
-      activeStyle={{ opacity: 0.85, transform: "scale(0.98)" }}
+      activeStyle={{ opacity: 0.85, transform: `scale(${SCALE.press})` }}
       style={{
         height: 38,
         flexDirection: "row",
@@ -391,7 +395,8 @@ export function RailEntry(props: {
         borderRadius: 11,
         backgroundColor: props.selected ? withAlpha(palette.foreground, 0.11) : "transparent",
         transitionProperty: "background-color, transform",
-        transitionDuration: 140,
+        transitionDuration: duration(MOTION.instant),
+        transitionTimingFunction: EASE.settle,
         cursor: "pointer",
       }}
     >

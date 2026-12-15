@@ -104,6 +104,7 @@ import { clearTranscriptDisclosure } from "./transcriptState";
 import { setLocale, t } from "nsh/i18n";
 import { randomUUID } from "crypto";
 import { restoreThemeAppearance, palette, withAlpha } from "./theme";
+import { MOTION, duration } from "./motion";
 import { appLanguage, restoreAppLanguage } from "./i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./modelPicker";
 import {
@@ -729,7 +730,7 @@ export const deletingThread = signal<string | null>(null);
 /** Slide the sidebar in and out, animating the frames the next commit moves. */
 export function toggleSidebar() {
   LayoutAnimation.configureNext({
-    duration: 260,
+    duration: duration(MOTION.base),
     update: { type: "easeInEaseOut" },
     create: { type: "easeOut", property: "opacity" },
     delete: { type: "easeIn", property: "opacity" },
@@ -740,7 +741,7 @@ export function toggleSidebar() {
 /** The same slide for the details panel. */
 export function toggleDetails() {
   LayoutAnimation.configureNext({
-    duration: 260,
+    duration: duration(MOTION.base),
     update: { type: "easeInEaseOut" },
     create: { type: "easeOut", property: "opacity" },
     delete: { type: "easeIn", property: "opacity" },

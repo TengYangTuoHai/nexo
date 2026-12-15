@@ -37,6 +37,7 @@ import {
   StatusPill,
 } from "./settingsControls";
 import { THEME_APPEARANCES, setThemeAppearance, palette, themeAppearance, withAlpha } from "./theme";
+import { EASE, MOTION, SCALE, duration } from "./motion";
 import { t } from "nsh/i18n";
 import { Application } from "nsh/desktop";
 import { LANGUAGE_CHOICES, appLanguage, languageName, setAppLanguage } from "./i18n";
@@ -51,7 +52,7 @@ import xIcon from "../assets/icons/x.svg";
 import type { PiProgram } from "./protocol";
 import type { StartupProblem } from "./startupProblem";
 import { projectMark } from "./projectIdentity";
-import { checkForUpdates, currentChannel, installUpdateNow, setChannel, updateState } from "./updater";
+import { cancelUpdateDownload, checkForUpdates, currentChannel, installUpdateNow, setChannel, updateState } from "./updater";
 import {
   LOCAL_ENVIRONMENT,
   addEnvironment,
@@ -78,13 +79,28 @@ const HEADER_HEIGHT = 60;
 
 type SettingsSectionId = "general" | "agents" | "projects" | "appearance" | "environments" | "about";
 
+/** The dialog's identity hues: which shelf a row is, which kind of machine a row
+ * names. These are deliberately not palette roles — a role says what state
+ * something is in (danger, selected, live), while these say which thing it is and
+ * stay the same in both appearances. Putting them in `nsh.json` would invite a
+ * future theme to restyle a section by accident, so they are named once here and
+ * every hue appears exactly once. */
+const HUES = {
+  gray: "#8e8e93",
+  cyan: "#64d2ff",
+  blue: "#0a84ff",
+  orange: "#ff9f0a",
+  green: "#30d158",
+  indigo: "#5e5ce6",
+} as const;
+
 const SECTIONS: ReadonlyArray<{ id: SettingsSectionId; icon: ImageAsset; hue: string }> = [
-  { id: "general", icon: settingsIcon as ImageAsset, hue: "#8e8e93" },
-  { id: "agents", icon: brainIcon as ImageAsset, hue: "#64d2ff" },
-  { id: "projects", icon: folderIcon as ImageAsset, hue: "#0a84ff" },
-  { id: "appearance", icon: monitorIcon as ImageAsset, hue: "#ff9f0a" },
-  { id: "environments", icon: serverIcon as ImageAsset, hue: "#30d158" },
-  { id: "about", icon: infoIcon as ImageAsset, hue: "#0a84ff" },
+  { id: "general", icon: settingsIcon as ImageAsset, hue: HUES.gray },
+  { id: "agents", icon: brainIcon as ImageAsset, hue: HUES.cyan },
+  { id: "projects", icon: folderIcon as ImageAsset, hue: HUES.blue },
+  { id: "appearance", icon: monitorIcon as ImageAsset, hue: HUES.orange },
+  { id: "environments", icon: serverIcon as ImageAsset, hue: HUES.green },
+  { id: "about", icon: infoIcon as ImageAsset, hue: HUES.blue },
 ];
 
 /** What this build is. The dialog's About rows never change while it is open. */
@@ -399,7 +415,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
               tooltip={t("common.close")}
               accessibilityLabel={t("settings.close")}
               hoverStyle={{ backgroundColor: palette.accent, borderColor: palette.ring }}
-              activeStyle={{ transform: "scale(0.92)" }}
+              activeStyle={{ transform: `scale(${SCALE.icon})` }}
               style={{
                 width: 32,
                 height: 32,
@@ -411,7 +427,8 @@ export function SettingsDialog(props: SettingsDialogProps) {
                 justifyContent: "center",
                 cursor: "pointer",
                 transitionProperty: "transform, background-color, border-color",
-                transitionDuration: 130,
+                transitionDuration: duration(MOTION.instant),
+                transitionTimingFunction: EASE.settle,
               }}
             >
               <Image src={xIcon} style={{ width: 16, height: 16, tintColor: palette.mutedForeground }} />
@@ -455,7 +472,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                         disabled={launchAtLogin() === null}
                         trackClass="flex h-6 w-11 items-center rounded-full p-0.5 bg-input checked:bg-primary transition-colors"
                         thumbClass="h-5 w-5 rounded-full transition-transform checked:translate-x-5"
-                        thumbStyle={{ backgroundColor: "#ffffff", boxShadow: [{ x: 0, y: 1, blur: 2, color: "rgba(0,0,0,0.35)" }] }}
+                        thumbStyle={{ backgroundColor: palette.switchThumb, boxShadow: [{ x: 0, y: 1, blur: 2, color: palette.switchThumbShadow }] }}
                         onChange={(event) => toggleLaunchAtLogin(event.checked)}
                       />
                     }
@@ -559,7 +576,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                     return (
                       <SettingsRow
                         first={local}
-                        icon={<IconTile icon={local ? monitorIcon : serverIcon} color={local ? "#5e5ce6" : "#0a84ff"} size={26} glyph={13} />}
+                        icon={<IconTile icon={local ? monitorIcon : serverIcon} color={local ? HUES.indigo : HUES.blue} size={26} glyph={13} />}
                         title={local ? t("environment.thisMac") : session.label}
                         description={
                           local
@@ -721,14 +738,14 @@ export function SettingsDialog(props: SettingsDialogProps) {
                           marginTop: 4,
                           borderRadius: 999,
                           borderWidth: 1,
-                          borderColor: withAlpha(build.development ? "#ff9f0a" : "#30d158", 0.40),
-                          backgroundColor: withAlpha(build.development ? "#ff9f0a" : "#30d158", 0.16),
+                          borderColor: withAlpha(build.development ? palette.development : palette.release, 0.4),
+                          backgroundColor: withAlpha(build.development ? palette.development : palette.release, 0.16),
                           paddingHorizontal: 10,
                           paddingTop: 4,
                           paddingBottom: 4,
                         }}
                       >
-                        <Text style={{ color: build.development ? "#ff9f0a" : "#30d158", fontSize: 11.5, fontWeight: "600", letterSpacing: -0.1 }}>
+                        <Text style={{ color: build.development ? palette.development : palette.release, fontSize: 11.5, fontWeight: "600", letterSpacing: -0.1 }}>
                           {build.development ? t("settings.development") : t("settings.release")}
                         </Text>
                       </View>
@@ -768,6 +785,14 @@ export function SettingsDialog(props: SettingsDialogProps) {
                             }}
                           />
                         </If>
+                        <If when={updateState().phase === "downloading"}>
+                          <SettingsButton
+                            testID="settings-update-cancel"
+                            label={t("settings.update.cancelDownload")}
+                            enabled
+                            onPress={() => cancelUpdateDownload()}
+                          />
+                        </If>
                         <If when={updateCanCheck()}>
                           <SettingsButton
                             testID="settings-update-check"
@@ -793,7 +818,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                         disabled={!updateCanCheck()}
                         trackClass="flex h-6 w-11 items-center rounded-full p-0.5 bg-input checked:bg-primary transition-colors"
                         thumbClass="h-5 w-5 rounded-full transition-transform checked:translate-x-5"
-                        thumbStyle={{ backgroundColor: "#ffffff", boxShadow: [{ x: 0, y: 1, blur: 2, color: "rgba(0,0,0,0.35)" }] }}
+                        thumbStyle={{ backgroundColor: palette.switchThumb, boxShadow: [{ x: 0, y: 1, blur: 2, color: palette.switchThumbShadow }] }}
                         onChange={(event) => setChannel(event.checked ? "preview" : "stable")}
                       />
                     }
@@ -848,6 +873,8 @@ function updateSummary(): string {
         version,
         percent: Math.min(100, Math.round((current.received / current.total) * 100)),
       });
+    case "cancelled":
+      return t("settings.update.cancelled");
     case "ready":
       return t("settings.update.ready", { version });
     case "failed":
@@ -856,10 +883,11 @@ function updateSummary(): string {
 }
 
 /** A check is worth offering when nothing is in flight: a download, a staged
- * release and a development build have nothing to ask. */
+ * release and a development build have nothing to ask. A cancelled download is not
+ * in flight — stopping it deleted the partial file, so asking again starts over. */
 function updateCanCheck(): boolean {
   const phase = updateState().phase;
-  return phase === "idle" || phase === "current" || phase === "failed";
+  return phase === "idle" || phase === "current" || phase === "cancelled" || phase === "failed";
 }
 
 /** The state text's colour: a failure is the one the reader must notice, and a

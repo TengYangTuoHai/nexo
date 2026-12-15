@@ -16,6 +16,27 @@ would make room for the feature; wait for agreement before either.
 One source of truth per value. Derive what can be derived; cache only with an explicit
 invalidation rule.
 
+## Look
+
+`DESIGN.md` carries the app's design decisions and each screen's motion inventory. A
+screen's motion inventory is written before its code and checked in the running app
+after, with its reduced-motion line.
+
+- **Color comes from the theme.** A presenter reads a role from `src/theme.ts`'s
+  `palette`; nothing else writes a hex, an `rgba()` or a `color-mix()`. The exceptions
+  are stated in `DESIGN.md` and held by `scripts/lint-architecture.py`: a value that
+  says *which thing* (a section's hue, an agent's brand, a project's hashed color) is
+  data, and is named once in the module that owns it; a `mask-image` gradient's
+  channels are coverage, not paint. A value that says *what state* something is in is
+  a role, and goes in `nsh.json` `"theme"` and `src/theme.ts`.
+- **Motion comes from `src/motion.ts`.** A `transitionDuration` is wrapped in
+  `duration()` — that is what returns 0 under `reduceMotion()` — and a curve is read
+  from `EASE`. A continuous loop is started only when `loops()` allows it, and its
+  state must still be understandable at rest.
+- A token added to `nsh.json` is read through `token()` only after nsh has generated
+  its declaration (`.nsh/types/nsh/tokens.d.ts`): run `nsh check`, which writes it.
+  Until then the code does not type-check, and hand-writing the declaration hides that.
+
 ## Validation
 
 - `scripts/test.sh` — never a bare `nsh test`, which connects to the daemon at `~/.nexo`

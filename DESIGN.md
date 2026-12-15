@@ -1,0 +1,187 @@
+# Design
+
+What the code cannot say about this app's interface: why the palette and the motion are
+shaped this way, what was rejected, and what breaks if it changes. The values themselves
+live in `nsh.json` `"theme"`, `src/theme.ts` and `src/motion.ts`; a check holds the docs
+to them (`make lint`), so nothing here repeats a number.
+
+## Design thesis
+
+Nexo is a window a person keeps open all day over work another machine is doing. It is
+read more than it is operated, so the interface is quiet by default: chrome recedes to a
+hairline and a muted label, and color is spent on meaning (an agent, a state, a diff)
+rather than on decoration. Feedback is at the pointer and no slower than the app's `instant` tempo, because a
+person who does this all day notices lag before they notice polish.
+
+The palette and the components follow T3 Code's, and the layout follows macOS: the app
+deliberately looks like a developer tool the person already reads, not like a new brand.
+Where it departs from T3 Code, that is noted below.
+
+## Establish the app's design system first
+
+**Color.** `nsh.json` `"theme.cssVars"` holds every value, with the same role names in
+both appearances, so a Tailwind class naming a role (`bg-message-surface`,
+`text-secondary-label`) and nsh's own components follow the appearance with no code of
+ours between them. `src/theme.ts` is the vocabulary the presenters read, one getter per
+role; the getters rather than constants because a `token()` read resolves the theme of
+the appearance *shown*, and a module-scope constant would freeze the palette the module
+loaded with, which is the bug that made an app window stop following a dark-mode switch.
+
+Presentation code has no color literals. The one exception the rule keeps is the mask:
+a `mask-image` gradient's channels are coverage, so black there is a shape's ink and a
+theme has no say in it; those uses say so where they are. `scripts/lint-architecture.py`
+holds the rest: a literal may be declared once at a module's top level, and a component
+may only read a role.
+
+Two kinds of color are deliberately **not** palette roles, and live as named values in
+the file that owns them:
+
+- **Identity hues** — a settings section's shelf, local machine versus remote, an agent's
+  brand mark, a project's hashed color. They say *which thing*, not *what state*, and stay
+  identical in both appearances. In `nsh.json` a future theme could restyle a section by
+  accident, which is why `src/settingsDialog.tsx` and `src/projectIdentity.ts` name them
+  instead. A role would also be wrong: `warning` and `success` describe how a thing is
+  going, and two settings sections are not going well or badly.
+- **A channel, not a state** — the development and release badge colors. They say which
+  package landed, so they are theme roles (a dark theme may want a brighter one) while
+  `success`/`warning` would have implied the build is good or bad.
+
+**The styled layer.** `nsh/base` supplies unstyled behavior; the app's styled controls are
+in `src/ui.tsx` and `src/settingsControls.tsx`. They are not yet one folder of their
+own, and they are the app's, not the engine's, because the shapes are T3 Code's (a rail entry, a
+segmented control that lifts the chosen segment onto a card, a status pill with its test
+id on the word). A community library was rejected for that reason: it would have meant
+restyling the app to look like the tool its users already read.
+
+**Motion.** `src/motion.ts` is the single set of tempos, curves and press scales, and it
+is TypeScript rather than `nsh.json` because that file carries color and font only, and
+a duration has to reach a `transitionDuration` or a `LayoutAnimation` as a number the app
+decides. Before it, each presenter carried its own tuned number, and the same gesture ran
+at four tempos across the window. The set is small on purpose: nothing in the app enters
+unhurriedly or slides a label, so the guides' longer tempos and travel distances are
+absent with a reason rather than defined and unused.
+
+**Targets.** Desktop (AppKit on macOS, GTK on Linux, Win32) is the primary surface and
+owns the sidebar, the composer and the details panel. The phone is a remote: it lists and
+drives machines over SSH and runs no agent, so it gets iOS grouped lists, sheets and a
+nav stack instead of a scaled-down desktop window — `src/mobile/`. Web and TUI are not
+shipped targets; a change must not assume `nsh/desktop` is present, which the
+native-boundary lint enforces.
+
+## Motion inventory
+
+Required by the Design Guides, written before the code and checked against the running
+app after. The tool and the token, not the number; `reduceMotion()` behavior is its own
+line. Where a screen's change has no motion, that is written with its reason.
+
+### Transcript (a conversation's timeline)
+
+| Change | Motion | Reduced motion |
+| --- | --- | --- |
+| Hover a process, think or group row | its text and glyph change color, `instant`, ease-out | instant |
+| Expand or fold a process group, a think block, a compaction row | disclosure glyph rotates and cross-fades with the title, `instant`, ease-in-out | instant, both glyphs at rest |
+| A turn's timestamp is revealed by the pointer | opacity, `instant`, ease-out | instant |
+| A finished reply's actions (copy, rate, time) | opacity, `fast`, ease-out | instant |
+| Reply arriving: the caret at the last block | a breathing pulse at its own period, linear, infinite | caret rests, still visible; the state is already said in words |
+| Live work: the think sweep, a running tool label's shimmer | a band swept across muted text, its own period, linear, infinite | the loop is never started; the text reads at rest |
+| Working spinner | NSH `createMotion` "spin", infinite | NSH's own: the arc still draws, the row says the state in words |
+| A row's running state changes (running → done) | color only, `instant` | instant |
+| A new message lands, the list scrolls | none of ours: the list keeps its distance from the end | same |
+| Details panel opens or closes | `LayoutAnimation` for that commit, `base`, ease-in-out both ways | `duration()` gives 0; the panel jumps |
+| A dialog opens (settings, add project, palette) | none of ours today — NSH's `Dialog` owns the sheet | same |
+| A diff line | color and a rule at its edge, set at once; no motion, a dense data cell read at a glance | same |
+
+### Sidebar
+
+| Change | Motion | Reduced motion |
+| --- | --- | --- |
+| Hover a thread row, a project shelf header | row wash, color only, `instant` | instant |
+| The current thread's row | one active surface, switched rather than slid; the row is already under the pointer | same |
+| Sidebar collapses or expands | `LayoutAnimation` for that commit, `base`, ease-in-out | jumps |
+| A shelf opens (Working, Settled, Archived) | the rows arrive with the layout commit; no per-row wave, a person opens a shelf to read, not to watch | same |
+| A thread's status word changes | color and words; no motion, a value that ticks with runs | same |
+| A thread's menu opens | none of ours — NSH's menu | same |
+
+### Composer
+
+| Change | Motion | Reduced motion |
+| --- | --- | --- |
+| Send button becomes ready, or changes glyph for queue/steer/stop | background color and glyph size, `instant`, a soft settle | instant |
+| Hover the send button | wash deepens and it grows past its size, `instant`, a soft settle; it does not move its neighbors | same |
+| The send button's press | none today: it changes glyph and fill with the draft's state, and the hover growth already answers the pointer | same |
+| An attachment chip's remove button is revealed by the pointer | opacity, `instant` | instant |
+| The model picker's trigger | color only, `instant` | instant |
+| A draft image arrives or leaves | none of ours | same |
+
+### Settings dialog
+
+| Change | Motion | Reduced motion |
+| --- | --- | --- |
+| The rail's selected section, and its hover | wash and a small shift inward, `instant`, a soft settle | instant |
+| A segmented control's chosen segment (appearance, mode) | the lifted card surface changes with color, `instant`, a soft settle; no sliding indicator, the segments are three wide choices read at a glance | instant |
+| A switch | NSH's `Switch`: track color and the knob's transform | same |
+| A button's press | it shrinks by the app's button scale and dims slightly, `instant`, a soft settle; a release returns it | instant |
+| A segmented control's press | the same shrink, so a segment answers like a button | instant |
+| A rail entry's press | the same shrink; the entry stays a control, not a nav link | instant |
+| A hover lifts a primary button out of the row | the button grows past its size and its fill deepens, `instant`, a soft settle; its neighbors do not move | instant |
+| A text field takes focus | border and ring color, `instant`, ease-out | instant |
+| The dialog's close button | hover wash and ring, and a press by the app's icon scale, `instant` | instant |
+
+### The phone
+
+The phone's state changes are the system's: iOS pushes and sheets, a nav stack that
+animates back when going back, grouped list rows whose press highlight the system draws.
+The app adds no motion there; the palette is the same roles, so both appearances stay one
+palette. This is deliberate — a motion of ours inside a system transition reads as a
+hitch, and the phone's interactions are the device's own.
+
+### What is deliberately not animated
+
+Token counts, working durations, model prices and any value that updates many times a
+second: animating them reads as flicker. A row's hover wash never grows a row or moves a
+neighbor. Cards do not lift. Nothing in the app slides as ambient decoration, and nothing
+plays on data arrival alone.
+
+## Motion policy
+
+`duration(ms)` returns 0 under `reduceMotion()`, so a transition or layout animation
+settles at once without each call site remembering; `loops()` says whether a continuous
+loop should be started at all. NSH covers the rest, and the split is deliberate: a
+`createMotion` entrance or exit already settles itself under reduced motion, while a
+driver the app started with `keyframes` or an animated value plays as written — so the
+three loops in the app (the caret, the think sweep, the label shimmer) are guarded here
+instead. A new continuous effect must be guarded the same way, and its state must remain
+understandable at rest: in all three cases the words already say what is live.
+
+Reduced motion is read through these helpers rather than `reduceMotion()` in a
+presenter, because a rule a call site can forget is a rule that will be forgotten, and a
+test of one helper covers every screen.
+
+## Interface language
+
+Copy follows the same restraint: a label names the thing (`Working`, `Settled`,
+`Archived`), a status says what is happening in words rather than by color alone, and a
+failure names what to do. Every string is in `locales/` with the app's three locales;
+nothing the person reads is written in a presenter.
+
+## Finishing checklist
+
+Before a UI change is called done, on screenshots of the affected states in light and
+dark:
+
+- **Color** — no literal in a component; each role names a state or a surface, and the
+  identity hues stayed out of the theme.
+- **Radius, typography, spacing** — the app's own scale; a new control reuses a neighbor's
+  rather than picking a number.
+- **Hover, pressed, disabled, selected** — each answers the pointer in layers, and press
+  feedback is the app's.
+- **Motion** — every line of the affected screen's inventory verified in the running app,
+  plus its reduced-motion line with `reducedMotion` set.
+- **Both appearances and both targets that ship** — desktop and the phone.
+
+What is not yet true, stated plainly: the settings dialog, the add-project dialog and the
+palette open without an entrance of ours (NSH's `Dialog` gives the sheet, and no popup
+grows from its trigger), the sidebar's selection switches rather than slides, and the
+transcript has no list entrance wave. Each is a gap against the guides' motion patterns,
+not a decision against them; the inventory above says which is which, so the next pass
+has a list to close.

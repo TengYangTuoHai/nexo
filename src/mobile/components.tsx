@@ -110,7 +110,7 @@ export function ButtonText(props: {
           fontFamily: "system-ui",
           fontSize: 17,
           fontWeight: props.primary ? 600 : 400,
-          color: props.primary ? "#ffffff" : props.danger ? c().failed : c().accent,
+          color: props.primary ? palette.onData : props.danger ? c().failed : c().accent,
         }}
       >
         {props.title}

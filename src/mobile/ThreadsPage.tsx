@@ -221,7 +221,7 @@ export function ThreadsPage(props: { onNewThread: () => void; onEnvironments: ()
                   onPress={props.onEnvironments}
                   style={{ marginTop: 6, minHeight: 44, paddingHorizontal: 20, borderRadius: 12, backgroundColor: c().accent, justifyContent: "center" }}
                 >
-                  <Text style={{ color: "#ffffff", fontSize: 16, fontWeight: "600" }}>Add a machine</Text>
+                  <Text style={{ color: palette.onData, fontSize: 16, fontWeight: "600" }}>Add a machine</Text>
                 </Button>
               </View>
             ) : null}

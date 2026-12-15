@@ -75,6 +75,7 @@ import type { CompletionRow } from "./composerCompletion";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
 import { setLocale, t } from "nsh/i18n";
 import { restoreThemeAppearance, palette, withAlpha } from "./theme";
+import { EASE, MOTION, duration } from "./motion";
 import { appLanguage, restoreAppLanguage } from "./i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./modelPicker";
 import {
@@ -347,8 +348,9 @@ export function DraftImage(props: { image: () => ComposerImage }) {
         accessibilityLabel={t("transcript.removeImage")}
         onPress={() => removeDraftImage(props.image().id)}
         /* A chip over an image keeps a dark fill in both appearances: it sits on
-         * the picture, not on a themed surface. */
-        hoverStyle={{ backgroundColor: "rgba(0,0,0,0.88)" }}
+         * the picture, not on a themed surface — which is what `nsh.json` says by
+         * giving `media-overlay` the same value in both. */
+        hoverStyle={{ backgroundColor: palette.mediaOverlayHover }}
         style={{
           position: "absolute",
           top: 3,
@@ -358,13 +360,13 @@ export function DraftImage(props: { image: () => ComposerImage }) {
           borderRadius: 9,
           alignItems: "center",
           justifyContent: "center",
-          backgroundColor: "rgba(0,0,0,0.62)",
+          backgroundColor: palette.mediaOverlay,
           opacity: hovered() ? 1 : 0,
           transitionProperty: "opacity",
-          transitionDuration: 120,
+          transitionDuration: duration(MOTION.instant),
         }}
       >
-        <Image src={xIcon} style={{ width: 9, height: 9, tintColor: "#ededee" }} />
+        <Image src={xIcon} style={{ width: 9, height: 9, tintColor: palette.mediaOverlayForeground }} />
       </View>
     </View>
   );
@@ -936,7 +938,8 @@ export function Composer(props: { autoFocus?: boolean }) {
                 borderRadius: 16,
                 backgroundColor: ready() && hasDraft() ? palette.primary : palette.muted,
                 transitionProperty: "background-color, transform",
-                transitionDuration: 150,
+                transitionDuration: duration(MOTION.instant),
+                transitionTimingFunction: EASE.settle,
                 boxShadow: [
                   { x: 0, y: 1, blur: 2, color: ready() && hasDraft() ? withAlpha(palette.primary, 0.24) : "transparent" },
                   { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },

@@ -2,7 +2,7 @@
   "name": "Nexo",
   "id": "dev.nexo.nsh",
   "version": "1.0.8",
-  "nsh": ">=0.8",
+  "nsh": ">=0.9",
   "application": {
     "quitMode": "lastWindowClosed"
   },
@@ -81,10 +81,18 @@
         "diff-addition-surface": "color-mix(in srgb, oklch(69.6% 0.17 162.48) 12%, transparent)",
         "diff-deletion-surface": "color-mix(in srgb, oklch(63.7% 0.237 25.331) 12%, transparent)",
         "scrim": "rgb(0 0 0 / 32%)",
+        "media-overlay": "rgb(0 0 0 / 62%)",
+        "media-overlay-hover": "rgb(0 0 0 / 88%)",
+        "media-overlay-foreground": "#ededee",
+        "switch-thumb": "#ffffff",
+        "switch-thumb-shadow": "rgb(0 0 0 / 35%)",
+        "on-data": "#ffffff",
         "shadow": "rgb(0 0 0 / 12%)",
         "glass": "rgb(252 252 252 / 82%)",
         "glint": "rgb(255 255 255 / 90%)",
-        "code-header": "oklch(96.7% 0.001 286.375)"
+        "code-header": "oklch(96.7% 0.001 286.375)",
+        "development": "#ff9f0a",
+        "release": "#30d158"
       },
       "dark": {
         "background": "#000000",
@@ -131,10 +139,18 @@
         "diff-addition-surface": "color-mix(in srgb, oklch(69.6% 0.17 162.48) 16%, transparent)",
         "diff-deletion-surface": "color-mix(in srgb, oklch(63.7% 0.237 25.331) 16%, transparent)",
         "scrim": "rgb(0 0 0 / 62%)",
+        "media-overlay": "rgb(0 0 0 / 62%)",
+        "media-overlay-hover": "rgb(0 0 0 / 88%)",
+        "media-overlay-foreground": "#ededee",
+        "switch-thumb": "#ffffff",
+        "switch-thumb-shadow": "rgb(0 0 0 / 35%)",
+        "on-data": "#ffffff",
         "shadow": "rgb(0 0 0 / 75%)",
         "glass": "rgb(12 12 12 / 82%)",
         "glint": "rgb(255 255 255 / 16%)",
-        "code-header": "rgb(255 255 255 / 8%)"
+        "code-header": "rgb(255 255 255 / 8%)",
+        "development": "#ff9f0a",
+        "release": "#30d158"
       }
     }
   },

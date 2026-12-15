@@ -75,6 +75,7 @@ import {
 } from "./src/terminalPanelState";
 import { setLocale, t } from "nsh/i18n";
 import { restoreThemeAppearance, palette, withAlpha } from "./src/theme";
+import { MOTION, duration } from "./src/motion";
 import { mobile } from "./src/platform";
 import { MobileShell } from "./src/mobile/Shell";
 import { appLanguage, restoreAppLanguage } from "./src/i18n";
@@ -1611,8 +1612,7 @@ function DeleteProjectDialog() {
 /** The row's surface and reveal, as T3 Code's `SidebarThreadRow` has them in its
  * card shape: `sidebar-row-hover` and `sidebar-row-active` are white at 8% and 11%
  * over black, its `secondary-label` is what the project, the branch and the time are
- * written in, and a revealed control fades in over 120ms. */
-const ROW_REVEAL_MS = 120;
+ * written in, and a revealed control fades in at the app's pointer tempo. */
 
 /** T3 Code's `text-foreground/75`: a settled row's title, unlit until the pointer
  * comes to it (`group-hover:` in the row). */
@@ -1697,12 +1697,12 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
             <Image
               src={pinIcon}
               class="group-hover:opacity-0"
-              style={{ width: 12, height: 12, tintColor: palette.updateForeground, transitionProperty: "opacity", transitionDuration: ROW_REVEAL_MS }}
+              style={{ width: 12, height: 12, tintColor: palette.updateForeground, transitionProperty: "opacity", transitionDuration: duration(MOTION.instant) }}
             />
             <Image
               src={pinOffIcon}
               class="opacity-0 group-hover:opacity-100"
-              style={{ position: "absolute", width: 12, height: 12, tintColor: palette.updateForeground, transitionProperty: "opacity", transitionDuration: ROW_REVEAL_MS }}
+              style={{ position: "absolute", width: 12, height: 12, tintColor: palette.updateForeground, transitionProperty: "opacity", transitionDuration: duration(MOTION.instant) }}
             />
           </View>
         </If>
@@ -1721,7 +1721,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
                 alignItems: "center",
                 gap: 3,
                 transitionProperty: "opacity",
-                transitionDuration: ROW_REVEAL_MS,
+                transitionDuration: duration(MOTION.instant),
                 ...(actionFocused() ? { opacity: 0 } : {}),
               }}
             >
@@ -1736,7 +1736,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
                 color: palette.sidebarMutedForeground,
                 fontSize: 12,
                 transitionProperty: "opacity",
-                transitionDuration: ROW_REVEAL_MS,
+                transitionDuration: duration(MOTION.instant),
                 ...(actionFocused() ? { opacity: 0 } : {}),
               }}
             >
@@ -1752,7 +1752,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
                 alignItems: "center",
                 gap: 4,
                 transitionProperty: "opacity",
-                transitionDuration: ROW_REVEAL_MS,
+                transitionDuration: duration(MOTION.instant),
                 ...(actionFocused() ? { opacity: 0 } : {}),
               }}
             >
@@ -1792,7 +1792,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
                 borderRadius: 4,
                 cursor: "pointer",
                 transitionProperty: "opacity",
-                transitionDuration: ROW_REVEAL_MS,
+                transitionDuration: duration(MOTION.instant),
               }}
             >
               <Image

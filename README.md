@@ -4,7 +4,7 @@ A T3 Code-inspired coding-agent UI in light and dark appearances and three langu
 
 ## Requirements
 
-- NSH CLI 0.8 or newer
+- NSH CLI 0.9 or newer
 - Node.js 22.19 or newer for the Pi CLI
 - Pi coding agent installed and authenticated on this machine
 - Optionally, DeepSeek Harness (`dsh`), Codex (`codex`), Claude Code (`claude`), omp (`omp`) and ei (`ei-agent`) — each is needed only for threads that run it
@@ -229,7 +229,7 @@ scripts/package-linux-container.sh arm64
 scripts/package-linux-container.sh x86_64
 ```
 
-The container builds with Ubuntu 24.04, Rust, NSH 0.8.1, GTK 4, GStreamer and
+The container builds with Ubuntu 24.04, Rust, NSH 0.9.0, GTK 4, GStreamer and
 WebKitGTK, checks the ELF architecture, exercises the daemon, and launches the
 extracted app under Xvfb using isolated state. On Apple Silicon, start Colima with
 `colima start --cpu 4 --memory 6 --disk 20 --vm-type vz --vz-rosetta` for the x86_64 build. Emulated builds can
@@ -359,6 +359,14 @@ downloads to replace itself — the same bundle, named as `nsh update-manifest`
 reads it. The About page reports the state: a check at startup, a release
 downloaded in the background, and its install when the app quits. The daemon
 moves to the new version on the next launch, as it does after `make install`.
+
+A download can be stopped while it runs. Two of its parts are not guessable from
+the code: the abort handle is made before the state says a download is running, so
+a stop asked the moment the page changes has something to stop; and the page tells
+a stop from a failure by that handle rather than by the error, because a rejected
+update comes back as a message with no kind attached to it. A stop is its own state,
+not a failure: the half-file is gone, so the next check starts the transfer over and
+the row offers the check again.
 
 The first release that can update itself is the first one installed by hand: an
 app built before `"updater"` existed has no manifest to read.
@@ -1535,9 +1543,11 @@ at 0.85em on white at 10%, links at `--info-foreground` `#60a5fa`, table cells a
   nsh's [control-flow semantics](https://nsh.dev/docs/jsx-and-components.md#control-flow)
   and [streaming TextView example](https://nsh.dev/elements/text-view.md#streaming-ai-replies).
 - **A prompt keeps its newlines** (T3 Code's `lineBreaks`). CommonMark joins a lone
-  newline to the next line, so `promptMarkdown` gives every prose line the two
-  trailing spaces CommonMark reads as a hard break, leaving fenced blocks alone
-  because their newlines belong to the code.
+  newline to the next line, so what decides this is the parser's own
+  `preserveLineBreaks`. An older NSH had no switch and needed the prompt rewritten
+  line by line, which meant a second copy of every prompt derived on each render and
+  its own rules about where prose ends: fenced blocks were skipped, indented code
+  blocks were not.
 - **A prompt with a list takes the lane's 80% outright.** A text view measures its
   own width, and measures a list by its markers alone — the items' text is left
   out — so a bubble hugging that width draws the items outside itself. Prose,

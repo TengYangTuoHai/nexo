@@ -18,3 +18,13 @@ export const mobile = !platform.desktop;
 
 /** Whether this device runs a daemon of its own. */
 export const localDaemon = !mobile;
+
+/** Whether a pointer stays where it was put, so a control can appear under it.
+ *
+ * The desktop's hover reveals — a message row's actions, a disclosure's glyph — are
+ * made only where that holds. A finger leaves no state behind it: a control shown
+ * only while the pointer rests there is one the person can neither find nor keep, and
+ * a tap that has to land on something invisible is worse than the same control always
+ * drawn. Mac Catalyst is the exception inside the mobile idiom: it runs the iOS
+ * backend with the Mac's pointer, so hover is real there. */
+export const pointerHover = platform.desktop || platform.catalyst;

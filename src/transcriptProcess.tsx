@@ -25,6 +25,7 @@ import dshSparkleIcon from "../assets/icons/dsh-sparkle.svg";
 import dshThinkIcon from "../assets/icons/dsh-think.svg";
 import { CONTENT_MAX_WIDTH, now, runningThoughtId, runStartedAt } from "./appModel";
 import { palette, withAlpha } from "./theme";
+import { EASE, MOTION, duration, loops } from "./motion";
 import {
   firstLine,
   formatRunDuration,
@@ -66,6 +67,9 @@ const THINK_DOT_MARGIN = 8;
 const THINK_FADE_WIDTH = 48;
 const THINK_BODY_INDENT = 24;
 const THINK_SWEEP_MS = 1500;
+/* A mask, not a paint: a mask-image gradient's channels say how much of the layer
+ * below shows through, so black here is a shape, not a color, and a theme has no
+ * say in it. The same is true of the group body's fade below. */
 const THINK_SWEEP_MASK =
   "linear-gradient(105deg, rgba(0,0,0,0) 0%, rgba(0,0,0,1) 40%, rgba(0,0,0,1) 60%, rgba(0,0,0,0) 100%)";
 const SHIMMER_BAND = 72;
@@ -80,7 +84,6 @@ const SHIMMER_MASK =
   " rgba(0,0,0,0.12) 61.2," +
   " rgba(0,0,0,0) 72," +
   " rgba(0,0,0,0) 100%)";
-const ROW_COLOR_MS = 100;
 const GROUP_TITLE_FONT_SIZE = 14;
 const GROUP_LEADING_BOX = 16;
 const GROUP_BODY_MAX_HEIGHT = 400;
@@ -192,7 +195,8 @@ export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
           fontWeight: "400",
           flexShrink: 0,
           transitionProperty: "colors",
-          transitionDuration: ROW_COLOR_MS,
+          transitionDuration: duration(MOTION.instant),
+          transitionTimingFunction: EASE.out,
         }}
       >
         {t("transcript.think")}
@@ -219,7 +223,8 @@ export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
               numberOfLines: 1,
               textOverflow: running() ? "clip" : "ellipsis",
               transitionProperty: "colors",
-              transitionDuration: ROW_COLOR_MS,
+              transitionDuration: duration(MOTION.instant),
+              transitionTimingFunction: EASE.out,
             }}
           >
             {summary()}
@@ -336,7 +341,7 @@ function ThinkSweep(props: { base: () => JSX.Element; copy: () => JSX.Element })
   const slide = createAnimatedValue(0);
   let sweeping = false;
   const sweep = (width: number) => {
-    if (sweeping || width <= 0) return;
+    if (sweeping || width <= 0 || !loops()) return;
     sweeping = true;
     void slide.keyframes([-width, width], {
       duration: THINK_SWEEP_MS,
@@ -404,7 +409,8 @@ function DisclosureLeading(props: {
           tintColor: props.color,
           opacity: shown() ? 0 : 1,
           transitionProperty: "opacity, colors",
-          transitionDuration: ROW_COLOR_MS,
+          transitionDuration: duration(MOTION.instant),
+          transitionTimingFunction: EASE.out,
         }}
       />
       <Image
@@ -419,7 +425,8 @@ function DisclosureLeading(props: {
           opacity: shown() ? 1 : 0,
           rotate: props.open() ? 180 : 0,
           transitionProperty: "opacity, colors",
-          transitionDuration: ROW_COLOR_MS,
+          transitionDuration: duration(MOTION.instant),
+          transitionTimingFunction: EASE.out,
         }}
       />
     </View>
@@ -458,8 +465,10 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
   const mask = computed(() => {
     if (!canUp() && !canDown()) return undefined;
     const height = bodyHeight();
-    const clear = "rgba(0,0,0,0)";
-    const solid = "rgb(0,0,0)";
+    /* A mask gradient's channels are coverage: black is the shape's ink here and
+     * carries no color meaning, which is why a theme has no say in it. */
+    const clear = "transparent";
+    const solid = "black";
     const top = canUp() ? `${clear} 0, ${solid} ${GROUP_BODY_FADE}` : `${solid} 0`;
     const bottom = canDown()
       ? `${solid} ${Math.max(GROUP_BODY_FADE, height - GROUP_BODY_FADE)}, ${clear} ${height}`
@@ -632,7 +641,8 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
           lineHeight: WORK_LINE_HEIGHT,
           flexShrink: 0,
           transitionProperty: "colors",
-          transitionDuration: ROW_COLOR_MS,
+          transitionDuration: duration(MOTION.instant),
+          transitionTimingFunction: EASE.out,
         }}
       >
         {row().durationMs === null ? title() : t("transcript.completedInPrefix")}
@@ -673,7 +683,8 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
             tintColor: color(),
             rotate: open() ? 180 : 0,
             transitionProperty: "colors",
-            transitionDuration: ROW_COLOR_MS,
+            transitionDuration: duration(MOTION.instant),
+            transitionTimingFunction: EASE.out,
           }}
         />
       </If>
@@ -704,7 +715,8 @@ export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean })
           lineHeight: WORK_LINE_HEIGHT,
           flexShrink: 0,
           transitionProperty: "colors",
-          transitionDuration: ROW_COLOR_MS,
+          transitionDuration: duration(MOTION.instant),
+          transitionTimingFunction: EASE.out,
         }}
       >
         {toolTitle(call().variant)}
@@ -1003,9 +1015,9 @@ function DiffContents(props: { path?: string; lines: CallDiff["lines"] }) {
                 paddingLeft: kind === "context" || kind === "gap" ? 22 : 19,
                 paddingRight: 22,
                 borderLeftWidth: tint === undefined ? 0 : 3,
-                borderLeftColor: tint ?? "rgba(0,0,0,0)",
+                borderLeftColor: tint ?? "transparent",
                 backgroundColor:
-                  kind === "add" ? palette.diffAdditionSurface : kind === "remove" ? palette.diffDeletionSurface : "rgba(0,0,0,0)",
+                  kind === "add" ? palette.diffAdditionSurface : kind === "remove" ? palette.diffDeletionSurface : "transparent",
               }}
             >
               <Text
@@ -1245,7 +1257,7 @@ function LiveLabel(props: { label: string; testId: string }) {
   const slide = createAnimatedValue(0);
   let sweeping = false;
   const sweep = (width: number) => {
-    if (sweeping || width <= 0) return;
+    if (sweeping || width <= 0 || !loops()) return;
     sweeping = true;
     void slide.keyframes([0, width + SHIMMER_BAND], {
       duration: SHIMMER_MS,

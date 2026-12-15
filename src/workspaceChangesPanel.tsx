@@ -2,6 +2,7 @@ import { computed, Image, List, Text, View, signal } from "nsh";
 import { t } from "nsh/i18n";
 import type { WorkspaceChange, WorkspaceChangePatch } from "./daemonCommands";
 import { palette } from "./theme";
+import { DiffView } from "nsh/base";
 import { IconButton } from "./ui";
 import { GitDeliveryPanel } from "./gitDeliveryPanel";
 import { createWorkspaceChanges, workspaceChangeKey } from "./workspaceChanges";
@@ -12,9 +13,11 @@ import refreshIcon from "../assets/icons/refresh.svg";
 import closeIcon from "../assets/icons/x.svg";
 import branchIcon from "../assets/icons/git-branch.svg";
 
-const PATCH_LINE_LIMIT = 2_500;
-const PATCH_LINE_WIDTH = 2_000;
 const MONO = "monospace";
+
+/** A patch row keeps the height the panel gave them, which is also the diff
+ * view's own default: only the font is the panel's. */
+const PATCH_LINE_HEIGHT = 20;
 
 type Row = { key: string; file: WorkspaceChange; section: boolean };
 
@@ -153,17 +156,7 @@ function Notice(props: { text: string; id?: string; error?: boolean }) {
   );
 }
 
-function PatchView(props: { result: WorkspaceRead<WorkspaceChangePatch> }) {
-  const preview = computed(() => {
-    const result = props.result;
-    if (result.status !== "ready") return { lines: [], truncated: false };
-    const lines = result.data.text === "" ? [] : result.data.text.replace(/\n$/, "").split("\n");
-    const truncated = result.data.truncated || lines.length > PATCH_LINE_LIMIT || lines.some((line) => line.length > PATCH_LINE_WIDTH);
-    return {
-      lines: lines.slice(0, PATCH_LINE_LIMIT).map((line, index) => ({ line, index })),
-      truncated,
-    };
-  });
+export function PatchView(props: { result: WorkspaceRead<WorkspaceChangePatch> }) {
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
       <If when={props.result.status === "loading"}>
@@ -172,30 +165,33 @@ function PatchView(props: { result: WorkspaceRead<WorkspaceChangePatch> }) {
       <If when={props.result.status === "error"}>
         <Notice id="workspace-change-error" text={props.result.status === "error" ? props.result.message : ""} error />
       </If>
-      <If when={preview().truncated}>
+      <If when={props.result.status === "ready" && props.result.data.truncated}>
         <Notice id="workspace-patch-truncated" text={t("changes.patchTruncated")} />
       </If>
-      <If when={props.result.status === "ready" && preview().lines.length === 0 && !preview().truncated}>
+      <If when={props.result.status === "ready" && props.result.data.text === ""}>
         <Notice text={t("changes.noPatch")} />
       </If>
-      <If when={preview().lines.length > 0}>
-        <List testID="workspace-change-patch" each={preview().lines} keyExtractor={(row) => String(row.index)} estimatedItemSize={20} style={{ flex: 1, minHeight: 0, backgroundColor: palette.codeBackground }}>
-          {(row) => {
-            const line = () => row().line;
-            const added = () => line().startsWith("+");
-            const removed = () => line().startsWith("-");
-            const hunk = () => line().startsWith("@@");
-            return (
-              <Text style={{
-                paddingHorizontal: 12, paddingVertical: 2, fontFamily: MONO, fontSize: 12, lineHeight: 16,
-                color: hunk() ? palette.infoForeground : palette.foreground,
-                backgroundColor: added() ? palette.diffAdditionSurface : removed() ? palette.diffDeletionSurface : "transparent",
-              }}>
-                {line().length > PATCH_LINE_WIDTH ? `${line().slice(0, PATCH_LINE_WIDTH)}…` : line() || " "}
-              </Text>
-            );
+      <If when={props.result.status === "ready" && props.result.data.text !== ""}>
+        <DiffView
+          testID="workspace-change-patch"
+          patch={props.result.status === "ready" ? props.result.data.text : ""}
+          layout="unified"
+          indicators="bars"
+          inline="word"
+          softWrap
+          expandAll
+          fontFamily={MONO}
+          fontSize={12}
+          lineHeight={PATCH_LINE_HEIGHT}
+          styles={{
+            side: { backgroundColor: palette.codeBackground },
+            lineNumber: { color: palette.mutedForeground },
+            separator: { color: palette.infoForeground },
+            lineAdded: { backgroundColor: palette.diffAdditionSurface },
+            lineDeleted: { backgroundColor: palette.diffDeletionSurface },
           }}
-        </List>
+          style={{ flex: 1, minHeight: 0, backgroundColor: palette.codeBackground }}
+        />
       </If>
     </View>
   );

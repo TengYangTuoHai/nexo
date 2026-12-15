@@ -22,7 +22,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The docs an agent or a maintainer is expected to read. `docs/archive` is left
 # out on purpose: it records decisions as they were made, and its own README says
 # the code wins where they disagree.
-DOCS = ["AGENTS.md", "README.md", "docs/agents.md"]
+# `DESIGN.md` is here because it names the modules that own the palette and the motion:
+# a rule pointing at a file that moved is a rule nobody follows.
+DOCS = ["AGENTS.md", "README.md", "docs/agents.md", "DESIGN.md"]
 
 CODE_PATH = re.compile(r"`((?:crates|src|tests|scripts|assets|locales)/[A-Za-z0-9_./@-]+)`")
 CARGO_TEST = re.compile(r"cargo test -p ([a-z-]+)(?: --test ([a-z_]+))?")

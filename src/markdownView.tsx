@@ -21,6 +21,7 @@ import { createAnimatedValue, Easing, effect, openUrl, View } from "nsh";
 import { TextView } from "nsh/base";
 import type { TextViewClasses, TextViewStyles } from "nsh/base";
 import { palette, withAlpha } from "./theme";
+import { EASE, loops } from "./motion";
 import { openImagePreview } from "./transcriptImages";
 
 /** T3 Code's `.chat-markdown` body: `text-sm leading-relaxed`, the foreground at
@@ -192,34 +193,6 @@ function closesFence(line: string, open: string): boolean {
   );
 }
 
-/** A prompt as T3 Code reads it, with `lineBreaks`: every newline is a line
- * break. nsh's parser follows CommonMark, where a lone newline joins the line to
- * the next, so a prompt's newlines are made hard with the two trailing spaces
- * CommonMark reads as a hard break — except inside a fenced block, where they
- * belong to the code and would be copied with it. Two spaces are the marker of
- * choice because a line that ends a block anyway drops them: unlike a trailing
- * backslash, they never reach the screen. */
-export function promptMarkdown(text: string): string {
-  if (!text.includes("\n")) return text;
-  let fence: string | null = null;
-  const lines = text.split("\n");
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    const opener = FENCE.exec(line)?.[1];
-    if (fence !== null) {
-      if (closesFence(line, fence)) fence = null;
-      continue;
-    }
-    if (opener !== undefined) {
-      fence = opener;
-      continue;
-    }
-    if (line.trim() === "" || line.endsWith("  ")) continue;
-    lines[index] = `${line}  `;
-  }
-  return lines.join("\n");
-}
-
 /** A list marker opening a line: `- x`, `* x`, `+ x`, `1. x`, `1) x`. */
 const LIST_ITEM = /^ {0,3}(?:[-*+]|\d+[.)]) /;
 const MARKDOWN_LINK = /!?\[([^\]\n]*)\]\((?:<[^>\n]*>|[^\s)]*)\)/g;
@@ -273,16 +246,25 @@ function openMarkdownLink(url: string): void {
 const LEADING_HEADING = /^ {0,3}#{1,6} /;
 
 /** nsh's streaming caret, with the app's own pulse: a quiet block at the end of
- * the last Markdown block while the reply is still arriving. */
+ * the last Markdown block while the reply is still arriving. It pulses forever
+ * while it exists, so a user who asked for less motion gets it still: the caret's
+ * presence already says the reply is arriving, its movement says nothing new. */
+/** The caret's own pulse rate. A loop's period belongs with its pattern rather
+ * than with the transition tempos in `motion.ts`: nothing else moves at 900ms, and
+ * changing it changes the character of the pulse, not the app's tempo. */
+const CARET_PULSE_MS = 900;
+
 function StreamingCaret() {
   const opacity = createAnimatedValue(1);
   effect(() => {
-    void opacity.keyframes([1, 1, 0.2, 0.2, 1], {
-      duration: 900,
-      easing: Easing.linear,
-      iterations: "infinite",
-      frameRate: 30,
-    });
+    if (loops()) {
+      void opacity.keyframes([1, 1, 0.2, 0.2, 1], {
+        duration: CARET_PULSE_MS,
+        easing: EASE.linear,
+        iterations: "infinite",
+        frameRate: 30,
+      });
+    }
     return () => void opacity.stop();
   });
   return (
@@ -322,8 +304,12 @@ export function MarkdownBody(props: {
   return (
     <TextView
       testID={props.testID}
-      markdown={props.breaks ? promptMarkdown(props.text) : props.text}
-      options={{ streaming: props.streaming ?? false, html: props.html ?? true }}
+      markdown={props.text}
+      options={{
+        streaming: props.streaming ?? false,
+        html: props.html ?? true,
+        preserveLineBreaks: props.breaks === true,
+      }}
       styles={markdownStyles()}
       classes={MARKDOWN_CLASSES}
       selectable
