@@ -7,6 +7,7 @@ import type { ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import { t } from "nsh/i18n";
 import { palette } from "./theme";
+import { EASE, MOTION, duration } from "./motion";
 import type { ProjectGroup } from "./projectGrouping";
 import { LOCAL_ENVIRONMENT } from "./environments";
 import serverIcon from "../assets/icons/server.svg";
@@ -24,6 +25,7 @@ export function SidebarProjectPanel(props: {
   onSelect: (id: string | null, multiple: boolean) => void;
   onAddProject: () => void;
   onClose: () => void;
+  closing?: () => boolean;
 }) {
   const query = signal("");
   const highlighted = signal(0);
@@ -51,7 +53,7 @@ export function SidebarProjectPanel(props: {
     if (row) props.onSelect(row.id, multiple);
   };
   effect(() => {
-    if (composing()) return;
+    if (composing() || props.closing?.() === true) return;
     const count = rows().length;
     return keymap.bind({
       up: () => highlighted.set(Math.max(0, highlighted() - 1)),
@@ -66,9 +68,23 @@ export function SidebarProjectPanel(props: {
       align="end"
       offset={8}
       margin={12}
+      closing={props.closing?.() ?? false}
       onPressOutside={props.onClose}
       testID="sidebar-project-panel"
-      style={{ width: 330, maxWidth: "100%", borderRadius: 12, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.popover, overflow: "hidden" }}
+      style={{
+        width: 330,
+        maxWidth: "100%",
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: palette.border,
+        backgroundColor: palette.popover,
+        overflow: "hidden",
+        opacity: props.closing?.() === true ? 0 : 1,
+        transform: props.closing?.() === true ? "scale(0.98)" : "scale(1)",
+        transitionProperty: "opacity, transform",
+        transitionDuration: duration(MOTION.instant),
+        transitionTimingFunction: EASE.out,
+      }}
     >
       <View style={{ padding: 14, gap: 10 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>

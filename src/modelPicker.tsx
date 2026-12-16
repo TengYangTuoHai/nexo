@@ -24,6 +24,8 @@ import { Icon, Menu } from "./ui";
 import type { ScrollRef, ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import { palette, withAlpha } from "./theme";
+import { EASE, MOTION, duration } from "./motion";
+import { ClosingPresence } from "./ui/presence";
 import { t } from "nsh/i18n";
 import type { ThreadModel } from "./threads";
 import { AGENT_CHOICES, agentMark, agentName } from "./agents";
@@ -171,6 +173,7 @@ export type ModelPickerProps = {
   workOptions: PermissionOption[];
   onPickWorkMode: (mode: PermissionMode) => void;
   onClose: () => void;
+  closing?: () => boolean;
 };
 
 /** What the thinking column draws: the levels to offer, and, when there are none
@@ -231,14 +234,14 @@ export function ModelPicker(props: ModelPickerProps) {
 
   /* The keystrokes the picker owns while it is open. `when: "always"` because
    * the search field has the keyboard: Return picks a row instead of submitting,
-   * the arrows move the highlight instead of the caret, and ⌘1…⌘9 pick a row the
-   * way T3 Code's jump keys do. Re-binding when the rows change keeps a press
+   * the arrows move the highlight instead of the caret, and mod+1…mod+9 pick a
+   * row the way T3 Code's jump keys do. Re-binding when the rows change keeps a press
    * from aiming at a row the search has filtered out. Escape is left to the
    * app's own binding, which closes a menu before it aborts a run. */
   effect(() => {
     /* While the footer's permission selector is open it owns Left, Right and
      * Return: a Return there must pick a mode, not the model row behind it. */
-    if (permissionsMenu() === "picker") return;
+    if (permissionsMenu() === "picker" || props.closing?.() === true) return;
     const shown = rows();
     if (shown.length === 0) return;
     const at = index();
@@ -268,6 +271,7 @@ export function ModelPicker(props: ModelPickerProps) {
       align="end"
       offset={8}
       margin={16}
+      closing={props.closing?.() ?? false}
       onPressOutside={props.onClose}
       testID="model-picker"
       style={{
@@ -278,6 +282,11 @@ export function ModelPicker(props: ModelPickerProps) {
         borderColor: palette.border,
         backgroundColor: palette.popover,
         overflow: "hidden",
+        opacity: props.closing?.() === true ? 0 : 1,
+        transform: props.closing?.() === true ? "scale(0.98)" : "scale(1)",
+        transitionProperty: "opacity, transform",
+        transitionDuration: duration(MOTION.instant),
+        transitionTimingFunction: EASE.out,
       }}
     >
       <View>
@@ -325,7 +334,7 @@ export function ModelPicker(props: ModelPickerProps) {
                       model={model}
                       selected={isCurrent(model, props.current)}
                       hot={at() === index()}
-                      jump={at() < 9 ? `⌘${at() + 1}` : null}
+                      jump={at() < 9 ? keymap.label(`mod+${at() + 1}`) : null}
                       favorite={isFavorite(model)}
                       onToggleFavorite={() => {
                         toggleFavorite(model);
@@ -367,14 +376,17 @@ export function ModelPicker(props: ModelPickerProps) {
             canChangeMode={() => props.hasThread}
           />
         </If>
-        <If when={agentPresetsMenu() === "picker"}>
-          <AgentPresetsPopover
-            anchor={presetTrigger()}
-            choice={props.agentPreset}
-            onPick={props.onPickAgentPreset}
-            onClose={closeAgentPresetsMenu}
-          />
-        </If>
+        <ClosingPresence when={() => agentPresetsMenu() === "picker"}>
+          {(closing) => (
+            <AgentPresetsPopover
+              anchor={presetTrigger()}
+              choice={props.agentPreset}
+              onPick={props.onPickAgentPreset}
+              onClose={closeAgentPresetsMenu}
+              closing={closing}
+            />
+          )}
+        </ClosingPresence>
       </View>
     </Overlay>
   );
@@ -569,7 +581,7 @@ function SearchRow() {
 }
 
 /** One model: the agent's mark, the name, the check it carries when the thread
- * already runs on it, the provider's name, and the ⌘N that picks it. */
+ * already runs on it, the provider's name, and the shortcut that picks it. */
 function ModelRow(props: {
   model: CatalogModel;
   selected: boolean;

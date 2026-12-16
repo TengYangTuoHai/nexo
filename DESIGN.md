@@ -88,6 +88,7 @@ line. Where a screen's change has no motion, that is written with its reason.
 | Working spinner | NSH `createMotion` "spin", infinite | NSH's own: the arc still draws, the row says the state in words |
 | A row's running state changes (running → done) | color only, `instant` | instant |
 | A new message lands, the list scrolls | none of ours: the list keeps its distance from the end | same |
+| Content passing an edge of the list | the edge fades over the list's fading edge, set by nsh; no time-based transition | same |
 | Details panel opens or closes | `LayoutAnimation` for that commit, `base`, ease-in-out both ways | `duration()` gives 0; the panel jumps |
 | A dialog opens (settings, add project, palette) | none of ours today — NSH's `Dialog` owns the sheet | same |
 | A diff line | color and a rule at its edge, set at once; no motion, a dense data cell read at a glance | same |
@@ -112,6 +113,7 @@ line. Where a screen's change has no motion, that is written with its reason.
 | The send button's press | none today: it changes glyph and fill with the draft's state, and the hover growth already answers the pointer | same |
 | An attachment chip's remove button is revealed by the pointer | opacity, `instant` | instant |
 | The model picker's trigger | color only, `instant` | instant |
+| The model picker, the project filter and the preset popover close | the surface fades and settles by the press scale, `instant`, ease-out; the overlay stops taking input as it leaves | `duration()` gives 0; the overlay is gone at once |
 | A draft image arrives or leaves | none of ours | same |
 
 ### Settings dialog

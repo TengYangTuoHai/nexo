@@ -407,6 +407,14 @@
       "light": "Light",
       "dark": "Dark"
     },
+    "textScale": {
+      "row": "Text size",
+      "description": "Scale text across Nexo. Following the system uses the system's text size; a choice here is kept for the next window.",
+      "system": "System",
+      "small": "Small",
+      "default": "Default",
+      "large": "Large"
+    },
     "pi": {
       "section": "Pi program",
       "program": "Pi program",

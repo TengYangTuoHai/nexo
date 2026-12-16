@@ -10,6 +10,7 @@ import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "n
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
+import { readFile, stat } from "fs/promises";
 import { localDaemon } from "./platform";
 import { DaemonCommands, DaemonFailure, submissionFailureDetails } from "./daemonCommands";
 import type { SubmitInput } from "./daemonCommands";
@@ -2221,6 +2222,81 @@ export function admitDraftFiles(files: readonly File[]) {
   ++composerRevision;
   draftFiles.set(intake.files);
   draftFileError.set(intake.error);
+}
+
+/** A dropped or pasted-from-the-file-manager file arrives as a `file:` URL on
+ * the desktops. The drop or paste grants that path to the app, so `fs` reads it
+ * without a broader grant; the web delivers read `File`s instead. */
+const DROPPED_FILE_TYPES: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  pdf: "application/pdf",
+  json: "application/json",
+  md: "text/markdown",
+  txt: "text/plain",
+};
+
+function droppedFileType(name: string, mime: string): string {
+  if (mime !== "") return mime;
+  const dot = name.lastIndexOf(".");
+  if (dot < 0) return "";
+  return DROPPED_FILE_TYPES[name.slice(dot + 1).toLowerCase()] ?? "";
+}
+
+function filePathFromUri(uri: string): string | null {
+  if (!uri.startsWith("file:")) return null;
+  try {
+    const path = decodeURIComponent(new URL(uri).pathname);
+    return /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path;
+  } catch {
+    return null;
+  }
+}
+
+export type DroppedAttachments = {
+  uris: readonly string[];
+  mimeTypes?: readonly string[];
+  files?: readonly { file: File | null; type: string; status: "read" | "tooLarge" }[];
+};
+
+/** Takes the files a drag from the file manager dropped on the composer (or a
+ * paste of copied files, which offers the same URLs): images keep their own
+ * intake and everything else becomes a file card. */
+export async function admitDroppedAttachments(dropped: DroppedAttachments): Promise<void> {
+  const files: File[] = [];
+  let error: string | null = null;
+  for (const entry of dropped.files ?? []) {
+    if (entry.status === "tooLarge") {
+      error = t("errors.fileTooLarge");
+    } else if (entry.file !== null) {
+      files.push(entry.file);
+    }
+  }
+  for (let index = 0; index < dropped.uris.length; index += 1) {
+    const path = filePathFromUri(dropped.uris[index]);
+    if (path === null) continue;
+    try {
+      const info = await stat(path);
+      if (!info.isFile()) continue;
+      if (info.size > MAX_DRAFT_FILE_BYTES) {
+        error = t("errors.fileTooLarge");
+        continue;
+      }
+      const name = path.split(/[\\/]/).filter((part) => part !== "").pop() ?? "file";
+      const bytes = await readFile(path);
+      files.push(new File([bytes], name, { type: droppedFileType(name, dropped.mimeTypes?.[index] ?? "") }));
+    } catch (failure) {
+      error = failure instanceof Error ? failure.message : String(failure);
+    }
+  }
+  if (files.length > 0) {
+    admitDraftImages(files);
+    admitDraftFiles(files);
+  }
+  if (error !== null) draftFileError.set(error);
 }
 
 /** The paperclip's way in for every file kind: images keep their own intake,

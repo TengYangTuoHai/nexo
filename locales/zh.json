@@ -407,6 +407,14 @@
       "light": "浅色",
       "dark": "深色"
     },
+    "textScale": {
+      "row": "文字大小",
+      "description": "调整 Nexo 全局文字大小。跟随系统时使用系统文字大小；此处选择会保留到下次打开窗口。",
+      "system": "跟随系统",
+      "small": "小",
+      "default": "默认",
+      "large": "大"
+    },
     "pi": {
       "section": "Pi 程序",
       "program": "Pi 程序",

@@ -42,6 +42,7 @@ import { EASE, MOTION, SCALE, duration } from "./motion";
 import { t } from "nsh/i18n";
 import { Application } from "nsh/desktop";
 import { LANGUAGE_CHOICES, appLanguage, languageName, setAppLanguage } from "./i18n";
+import { TEXT_SCALE_CHOICES, appTextScale, setAppTextScale } from "./textScale";
 import brainIcon from "../assets/icons/brain.svg";
 import folderIcon from "../assets/icons/folder.svg";
 import infoIcon from "../assets/icons/info.svg";
@@ -562,6 +563,20 @@ export function SettingsDialog(props: SettingsDialogProps) {
                       label: () => t(`settings.theme.${option}`),
                       chosen: () => themeAppearance() === option,
                       onPress: () => setThemeAppearance(option),
+                    }))}
+                  />
+                </SettingsRow>
+                <SettingsRow
+                  title={t("settings.textScale.row")}
+                  description={t("settings.textScale.description")}
+                >
+                  <SegmentedControl
+                    testIDPrefix="settings-text-scale"
+                    options={TEXT_SCALE_CHOICES.map((choice) => ({
+                      id: choice,
+                      label: () => t(`settings.textScale.${choice}`),
+                      chosen: () => appTextScale() === choice,
+                      onPress: () => setAppTextScale(choice),
                     }))}
                   />
                 </SettingsRow>

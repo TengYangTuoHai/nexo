@@ -20,7 +20,7 @@ on:
 # macOS runner's own nsh both read it, and two pins drift — 1.0.9 shipped a
 # preview channel that needed a second commit to publish at all.
 env:
-  NSH_VERSION: v0.9.0
+  NSH_VERSION: v0.10.0
 
 # One commit's preview at a time. A second run must not replace the channel's
 # manifest with an older commit's, and a cancelled run leaves the channel holding

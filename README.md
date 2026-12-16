@@ -4,7 +4,7 @@ A T3 Code-inspired coding-agent UI in light and dark appearances and three langu
 
 ## Requirements
 
-- NSH CLI 0.9 or newer
+- NSH CLI 0.10 or newer
 - Node.js 22.19 or newer for the Pi CLI
 - Pi coding agent installed and authenticated on this machine
 - Optionally, DeepSeek Harness (`dsh`), Codex (`codex`), Claude Code (`claude`), omp (`omp`) and ei (`ei`) — each is needed only for threads that run it
@@ -234,7 +234,7 @@ scripts/package-linux-container.sh arm64
 scripts/package-linux-container.sh x86_64
 ```
 
-The container builds with Ubuntu 24.04, Rust, NSH 0.9.0, GTK 4, GStreamer and
+The container builds with Ubuntu 24.04, Rust, NSH 0.10.0, GTK 4, GStreamer and
 WebKitGTK, checks the ELF architecture, exercises the daemon, and launches the
 extracted app under Xvfb using isolated state. On Apple Silicon, start Colima with
 `colima start --cpu 4 --memory 6 --disk 20 --vm-type vz --vz-rosetta` for the x86_64 build. Emulated builds can
@@ -754,6 +754,11 @@ the next window opens in it. `App.tsx` reads that value once at startup, beside 
 sidebar's width, and applies it with nsh's `setColorScheme`, which repaints the
 classes, the palette and the platform's own controls at once.
 
+The same page carries the app's text size (`src/textScale.ts`): System, Small,
+Default and Large, kept under `text_scale` and applied with nsh's `setFontScale`, so
+text reflows while lengths stay as they are. The steps are fixed rather than a slider
+because each one lays the transcript out again.
+
 The palettes are T3 Code's `apps/web/src/index.css` roles, written into `nsh.json`
 `"theme"`'s `cssVars`, light and dark: canvas, card, border, the muted and secondary
 labels, the sidebar's rows and control surface, the message bubble and code surfaces,
@@ -1232,6 +1237,10 @@ the dispatch rules in `src/composer.ts` so they are testable without a renderer:
   text the daemon hands back goes into the draft (it is the only place it can be had
   from), then `pi.abort`. A thread with no process refuses both, which is the same as
   having nothing to stop.
+- **Attachments**: the paperclip, a paste and a file-manager drop onto the composer all
+  admit images and files into the draft. Desktops offer dropped local files as `file:`
+  URLs, which the drop grants to the app; `admitDroppedAttachments` reads them and hands
+  them to the same image and file intakes a paste uses.
 - **Size**: the editor grows from two lines to T3 Code's `max-h-52` (208pt) and scrolls
   past that; the content lane is 736pt wide, the same `max-w-[46rem]` the web app uses.
 

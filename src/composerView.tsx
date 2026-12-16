@@ -255,6 +255,7 @@ import {
   composerModelTriggerName,
   submissionLocked,
   submissionPreparation,
+  admitDroppedAttachments,
   draft,
   draftEnvMode,
   draftImageError,
@@ -549,6 +550,7 @@ export function Composer(props: { autoFocus?: boolean }) {
     lastFocusRequest = request;
     input?.focus();
   });
+  const droppingFiles = signal(false);
   const ready = () => connection() === "ready";
   const running = () => runInFlight();
   const hasDraft = () => draft().trim() !== "" || draftTerminalContexts().length > 0;
@@ -744,11 +746,19 @@ export function Composer(props: { autoFocus?: boolean }) {
       <View
         testID="composer-card"
         class="w-full flex-col overflow-hidden"
+        onFileDragEnter={(event) => {
+          if (event.uris.length > 0 || event.mimeTypes.length > 0) droppingFiles.set(true);
+        }}
+        onFileDragLeave={() => droppingFiles.set(false)}
+        onFileDrop={(event) => {
+          droppingFiles.set(false);
+          void admitDroppedAttachments(event);
+        }}
         style={{
           width: "100%",
           borderRadius: 16,
           borderWidth: 1,
-          borderColor: palette.border,
+          borderColor: droppingFiles() ? palette.primary : palette.border,
           backgroundColor: palette.card,
           backdropFilter: "blur(16px) saturate(1.08)",
           boxShadow: [
@@ -814,6 +824,7 @@ export function Composer(props: { autoFocus?: boolean }) {
             onPaste={(event) => {
               admitDraftImages(event.files);
               admitDraftFiles(event.files);
+              if (event.uris.length > 0) void admitDroppedAttachments({ uris: event.uris });
             }}
             onSubmit={() => dispatchPrompt(false)}
             /* The text field is a native view that takes its own presses, so a tap

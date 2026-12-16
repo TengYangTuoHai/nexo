@@ -63,6 +63,7 @@ import { DraftSessionDialog } from "./src/draftSessionDialog";
 import { agentMark } from "./src/agents";
 import { completionToken } from "./src/composerCompletion";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
+import { ClosingPresence } from "./src/ui/presence";
 import { TerminalPanel } from "./src/terminalPanel";
 import type { TerminalShortcuts } from "./src/terminalPanel";
 import {
@@ -79,6 +80,7 @@ import { MOTION, duration } from "./src/motion";
 import { mobile } from "./src/platform";
 import { MobileShell } from "./src/mobile/Shell";
 import { appLanguage, restoreAppLanguage } from "./src/i18n";
+import { restoreAppTextScale } from "./src/textScale";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./src/modelPicker";
 import {
   availableWorkModes,
@@ -122,6 +124,7 @@ import {
   rememberThinkingLevel,
 } from "./src/sessionPreference";
 import { activeThreadId, dismissDoneMark, doneMarkVisible, hasRunInFlight, restoreDoneMarks, setActiveThread, sidebarRunStatus } from "./src/threads";
+import { dockMenuItems } from "./src/dockMenu";
 import {
   dismissThreadNotification,
   quietThreadNotification,
@@ -421,6 +424,21 @@ function DesktopShell() {
   const win = isAvailable ? currentWindow() : null;
   effect(() => {
     win?.set({ titleBar: { style: "hidden", height: BAR_HEIGHT } });
+  });
+  /* The Dock menu stays reachable while the window is out of the way. The
+   * labels follow the app's language, like the window's own. */
+  effect(() => {
+    if (!isAvailable) return;
+    Menu.setDockMenu(dockMenuItems(
+      { newThread: t("sidebar.newThread"), settings: t("settings.title") },
+      {
+        newThread: () => newThreadFromSidebar(),
+        openSettings: () => {
+          if (!settingsOpen()) openSettings();
+        },
+      },
+    ));
+    return () => Menu.setDockMenu(null);
   });
 
   startEnvironments();
@@ -792,19 +810,22 @@ function DesktopShell() {
           onClose={closeSidebarPanel}
         />
       </If>
-      <If when={sidebarPanel() === "filter"}>
-        <SidebarProjectPanel
-          anchor={projectFilterControlView()}
-          groups={() => projectGroups()}
-          environmentLabel={environmentLabel}
-          scope={() => selectedGroups().map((group) => group.id)}
-          busy={() => projectActionBusy()}
-          error={() => projectActionError()}
-          onSelect={selectSidebarProject}
-          onAddProject={() => openSidebarPanel("add")}
-          onClose={closeSidebarPanel}
-        />
-      </If>
+      <ClosingPresence when={() => sidebarPanel() === "filter"}>
+        {(closing) => (
+          <SidebarProjectPanel
+            closing={closing}
+            anchor={projectFilterControlView()}
+            groups={() => projectGroups()}
+            environmentLabel={environmentLabel}
+            scope={() => selectedGroups().map((group) => group.id)}
+            busy={() => projectActionBusy()}
+            error={() => projectActionError()}
+            onSelect={selectSidebarProject}
+            onAddProject={() => openSidebarPanel("add")}
+            onClose={closeSidebarPanel}
+          />
+        )}
+      </ClosingPresence>
       <If when={sessionPanel()}>
         <DraftSessionDialog
           sessions={hostSessions}
@@ -842,23 +863,26 @@ function DesktopShell() {
           onRemoveProject={askDeleteProject}
         />
       </If>
-      <If when={modelMenuOpen()}>
-        <ModelPicker
-          anchor={modelControlView()}
-          agent={currentShell()?.agent ?? preferredAgent(activeEnvironmentId())}
-          hasThread={currentShell() !== null}
-          current={currentShell()?.model ?? preferredModel(activeEnvironmentId())}
-          currentLevel={composerThinkingLevel()}
-          onPickModel={pickModel}
-          onPickLevel={pickThinkingLevel}
-          agentPreset={agentPresetChoice}
-          onPickAgentPreset={pickAgentPreset}
-          workMode={threadWorkMode}
-          workOptions={availableWorkModes()}
-          onPickWorkMode={pickWorkMode}
-          onClose={closeModelPicker}
-        />
-      </If>
+      <ClosingPresence when={() => modelMenuOpen()}>
+        {(closing) => (
+          <ModelPicker
+            closing={closing}
+            anchor={modelControlView()}
+            agent={currentShell()?.agent ?? preferredAgent(activeEnvironmentId())}
+            hasThread={currentShell() !== null}
+            current={currentShell()?.model ?? preferredModel(activeEnvironmentId())}
+            currentLevel={composerThinkingLevel()}
+            onPickModel={pickModel}
+            onPickLevel={pickThinkingLevel}
+            agentPreset={agentPresetChoice}
+            onPickAgentPreset={pickAgentPreset}
+            workMode={threadWorkMode}
+            workOptions={availableWorkModes()}
+            onPickWorkMode={pickWorkMode}
+            onClose={closeModelPicker}
+          />
+        )}
+      </ClosingPresence>
       <DeleteThreadDialog />
       <DeleteProjectDialog />
     </View>
@@ -1929,4 +1953,4 @@ function ThreadHoverCard(props: { shell: () => ThreadShell }) {
  * after it is what keeps a light window from painting itself dark for a frame;
  * until they land, `nsh.json` `"appearance"` and the system's language are what
  * a launch with nothing kept should follow. */
-void Promise.all([restoreThemeAppearance(), restoreAppLanguage(), restoreDoneMarks()]).finally(() => mount(App));
+void Promise.all([restoreThemeAppearance(), restoreAppLanguage(), restoreAppTextScale(), restoreDoneMarks()]).finally(() => mount(App));

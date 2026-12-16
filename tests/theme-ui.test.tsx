@@ -76,3 +76,34 @@ test("a kept pick outranks the system's appearance on the next launch", async ()
   expect(app.spanStyle(MUTED_LINE).color).toBe(DARK_MUTED);
   app.dispose();
 });
+
+test("the text size pick scales the window at once and is kept", async () => {
+  const app = await launch("light");
+  const base = app.spanStyle(MUTED_LINE).fontSize;
+  expect(base).toBeGreaterThan(0);
+
+  await app.press("id:sidebar-settings");
+  await app.wait(300);
+  await app.press("id:settings-nav-appearance");
+  await app.wait(300);
+  expect(app.shows("id:settings-text-scale-system")).toBe(true);
+  expect(app.viewStyle("id:settings-text-scale-system")?.backgroundColor).toBeTruthy();
+
+  await app.press("id:settings-text-scale-large");
+  await app.wait(400);
+  expect(app.viewStyle("id:settings-text-scale-large")?.backgroundColor).toBeTruthy();
+  expect(app.viewStyle("id:settings-text-scale-system")?.backgroundColor).toBeFalsy();
+  expect(app.spanStyle(MUTED_LINE).fontSize).toBeGreaterThan(base);
+  await app.screenshot("shots/theme-5-text-large.png");
+  await app.wait(200);
+  expect(app.storage()["text_scale"]).toBe("large");
+  app.dispose();
+
+  const kept = await launch("light", { text_scale: "large" });
+  expect(kept.spanStyle(MUTED_LINE).fontSize).toBeGreaterThan(base);
+  kept.dispose();
+
+  const small = await launch("light", { text_scale: "small" });
+  expect(small.spanStyle(MUTED_LINE).fontSize).toBeLessThan(base);
+  small.dispose();
+});

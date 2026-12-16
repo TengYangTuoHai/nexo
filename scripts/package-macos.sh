@@ -102,7 +102,9 @@ if [[ -z "$HELPER" ]]; then
 fi
 
 step "Packaging $APP"
-nsh package --target macos --arch "$ARCH" "$ENTRY" -o "$STAGING/out"
+# nsh 0.10 leaves a macOS package unsigned and writes no update archive without
+# `--sign`; the bundle is re-signed with the helper inside it a few steps below.
+nsh package --target macos --sign - --arch "$ARCH" "$ENTRY" -o "$STAGING/out"
 
 BUNDLE="$STAGING/out/$APP.app"
 if [[ ! -d "$BUNDLE" ]]; then

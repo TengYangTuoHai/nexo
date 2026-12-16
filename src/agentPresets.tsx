@@ -17,6 +17,7 @@ import { Overlay, Text, View, computed, effect, keymap, signal } from "nsh";
 import { Icon } from "./ui";
 import type { ViewRef } from "nsh";
 import { palette } from "./theme";
+import { EASE, MOTION, duration } from "./motion";
 import { t } from "nsh/i18n";
 import type { TranslationKey } from "nsh/i18n";
 
@@ -236,6 +237,7 @@ export function AgentPresetsPopover(props: {
   choice: () => AgentPresetChoice | null;
   onPick: (preset: string) => void;
   onClose: () => void;
+  closing?: () => boolean;
 }) {
   return (
     <Overlay
@@ -244,6 +246,7 @@ export function AgentPresetsPopover(props: {
       align="start"
       offset={8}
       margin={16}
+      closing={props.closing?.() ?? false}
       onPressOutside={props.onClose}
       testID="agent-presets-menu"
       style={{
@@ -254,9 +257,15 @@ export function AgentPresetsPopover(props: {
         borderColor: palette.border,
         backgroundColor: palette.popover,
         overflow: "hidden",
+        opacity: props.closing?.() === true ? 0 : 1,
+        transform: props.closing?.() === true ? "scale(0.98)" : "scale(1)",
+        transitionProperty: "opacity, transform",
+        transitionDuration: duration(MOTION.instant),
+        transitionTimingFunction: EASE.out,
       }}
     >
       <PresetRows
+        closing={props.closing}
         choice={props.choice}
         onPick={(preset) => {
           props.onClose();
@@ -267,7 +276,7 @@ export function AgentPresetsPopover(props: {
   );
 }
 
-function PresetRows(props: { choice: () => AgentPresetChoice | null; onPick: (preset: string) => void }) {
+function PresetRows(props: { choice: () => AgentPresetChoice | null; onPick: (preset: string) => void; closing?: () => boolean }) {
   const options = computed(() => props.choice()?.options ?? []);
   const current = computed(() => props.choice()?.current ?? null);
   /** The row the keys are on. A fresh open starts on the composition the session
@@ -285,6 +294,7 @@ function PresetRows(props: { choice: () => AgentPresetChoice | null; onPick: (pr
    * picks. A composition the host marked broken is shown with its reason but is
    * not a pick; the handlers read the row when they run. */
   effect(() => {
+    if (props.closing?.() === true) return;
     const shown = options();
     if (shown.length === 0) return;
     const offUp = keymap.bind("up", () => highlighted.set(Math.max(at() - 1, 0)), { when: "always" });
