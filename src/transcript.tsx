@@ -2,7 +2,8 @@
  * are Markdown on the canvas, and thinking/tool calls fold into process rows.
  * `src/timeline.ts` owns what a row is; this module only draws it. */
 
-import { cleanup, computed, Image, List, Text, View } from "nsh";
+import { cleanup, computed, List, Text, View } from "nsh";
+import { Icon } from "./ui";
 import type { ListRef } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
@@ -176,7 +177,7 @@ function SteerMarker() {
       tooltip={t("transcript.steered")}
       style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingRight: 4 }}
     >
-      <Image src={redo2Icon} style={{ width: 12, height: 12, tintColor: palette.mutedForeground }} />
+      <Icon src={redo2Icon} size={12} tint={palette.mutedForeground} />
       <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{t("transcript.steered")}</Text>
     </View>
   );

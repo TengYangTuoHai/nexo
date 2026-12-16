@@ -57,9 +57,12 @@ test("the thread menu, from the pointer and from a click", async () => {
   await app.wait(200);
   expect((app.menu() ?? []).map((item) => item.label)).toContain("Rename thread");
   await app.closeMenu();
+  await app.wait(300);
+  await app.hover("id:header-project");
+  await app.wait(100);
   /* A right click anywhere on the breadcrumb opens it at the pointer. */
   await app.rightClick("id:thread-title");
-  await app.wait(300);
+  await app.waitUntil(() => (app.menu()?.length ?? 0) > 0, { timeout: 5000 });
   expect((app.menu() ?? []).map((item) => item.label)).toEqual([
     "Rename thread",
     "Settle thread",
@@ -67,10 +70,13 @@ test("the thread menu, from the pointer and from a click", async () => {
   ]);
   await app.screenshot("shots/tb-3-menu.png");
   await app.closeMenu();
+  await app.wait(300);
 
   /* A single click opens the same menu, once the rename interval has passed. */
+  await app.hover("id:thread-title");
+  await app.wait(100);
   await app.press("id:thread-title");
-  await app.wait(900);
+  await app.waitUntil(() => (app.menu()?.length ?? 0) > 0, { timeout: 5000 });
   expect((app.menu() ?? []).map((item) => item.label)).toContain("Settle thread");
   await app.closeMenu();
 });

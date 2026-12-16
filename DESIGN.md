@@ -47,11 +47,12 @@ the file that owns them:
   `success`/`warning` would have implied the build is good or bad.
 
 **The styled layer.** `nsh/base` supplies unstyled behavior; the app's styled controls are
-in `src/ui.tsx` and `src/settingsControls.tsx`. They are not yet one folder of their
-own, and they are the app's, not the engine's, because the shapes are T3 Code's (a rail entry, a
-segmented control that lifts the chosen segment onto a card, a status pill with its test
-id on the word). A community library was rejected for that reason: it would have meant
-restyling the app to look like the tool its users already read.
+in `src/ui/` (one file per control or family, with the settings family in
+`src/ui/settings.tsx`). They are the app's, not the engine's, because the shapes are
+T3 Code's (a rail entry, a segmented control that lifts the chosen segment onto a
+card, a status pill with its test id on the word). A community library was rejected
+for that reason: it would have meant restyling the app to look like the tool its
+users already read.
 
 **Motion.** `src/motion.ts` is the single set of tempos, curves and press scales, and it
 is TypeScript rather than `nsh.json` because that file carries color and font only, and

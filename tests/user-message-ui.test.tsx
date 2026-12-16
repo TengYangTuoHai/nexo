@@ -54,6 +54,7 @@ test("a user message with an image draws it above the bubble", async () => {
   expect(app.menu()?.map((entry) => entry.label)).toContain("Open image");
   expect(app.menu()?.map((entry) => entry.label)).toContain("Copy image");
   await app.closeMenu();
+  await app.wait(400);
 
   await app.press("id:turn-image-0");
   await app.waitFor("id:image-lightbox", { timeout: 15000 });

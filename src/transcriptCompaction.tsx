@@ -2,7 +2,8 @@
  * compaction row: a quiet line with the event, what the agent said it replaced,
  * and the summary behind a disclosure when the agent shared one. */
 
-import { computed, Image, signal, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
+import { Icon } from "./ui";
 import { t } from "nsh/i18n";
 import dshApiIcon from "../assets/icons/dsh-api.svg";
 import dshChevronIcon from "../assets/icons/dsh-chevron-down.svg";
@@ -83,30 +84,28 @@ export function CompactionRowView(props: { row: () => CompactionRow }) {
         }}
       >
         <View style={{ width: 16, height: 16, marginRight: 6, position: "relative", flexShrink: 0 }}>
-          <Image
+          <Icon
             src={dshApiIcon}
+            size={GLYPH_SIZE}
+            tint={color()}
             style={{
               position: "absolute",
               top: 1,
               left: 1,
-              width: GLYPH_SIZE,
-              height: GLYPH_SIZE,
-              tintColor: color(),
               opacity: hover() && expandable() ? 0 : 1,
               transitionProperty: "opacity, colors",
               transitionDuration: duration(ROW_STATE_TRANSITION),
               transitionTimingFunction: EASE.out,
             }}
           />
-          <Image
+          <Icon
             src={dshChevronIcon}
+            size={GLYPH_SIZE}
+            tint={color()}
             style={{
               position: "absolute",
               top: 1,
               left: 1,
-              width: GLYPH_SIZE,
-              height: GLYPH_SIZE,
-              tintColor: color(),
               opacity: hover() && expandable() ? 1 : 0,
               rotate: open() ? 0 : -90,
               transitionProperty: "opacity, rotate, colors",

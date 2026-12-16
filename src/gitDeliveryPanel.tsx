@@ -4,6 +4,9 @@ import { t } from "nsh/i18n";
 import { createGitDelivery } from "./gitDelivery";
 import type { WorkspaceChange } from "./daemonCommands";
 import { palette } from "./theme";
+import { Icon } from "./ui";
+import squareIcon from "../assets/icons/square.svg";
+import squareCheckIcon from "../assets/icons/square-check.svg";
 
 export function GitDeliveryPanel(props: {
   threadId: string | null;
@@ -45,7 +48,7 @@ export function GitDeliveryPanel(props: {
                 selected={state.selected().has(row().path)} onPress={() => state.toggle(row().path)}
                 disabled={state.busy() !== null}
                 style={{ minHeight: 36, paddingHorizontal: 8, alignItems: "center", flexDirection: "row", gap: 8 }}>
-                <Text style={{ width: 16, color: palette.updateForeground, fontSize: 14 }}>{state.selected().has(row().path) ? "☑" : "☐"}</Text>
+                <Icon src={state.selected().has(row().path) ? squareCheckIcon : squareIcon} size={16} tint={palette.updateForeground} />
                 <Text style={{ flex: 1, minWidth: 0, color: palette.foreground, fontFamily: "monospace", fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>{row().path}</Text>
                 <If when={row().staged}>
                   <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>{t("changes.staged")}</Text>

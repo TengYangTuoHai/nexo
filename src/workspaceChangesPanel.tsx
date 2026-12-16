@@ -1,4 +1,5 @@
-import { computed, Image, List, Text, View, signal } from "nsh";
+import { computed, List, Text, View, signal } from "nsh";
+import { Icon } from "./ui";
 import { t } from "nsh/i18n";
 import type { WorkspaceChange, WorkspaceChangePatch } from "./daemonCommands";
 import { palette } from "./theme";
@@ -125,7 +126,7 @@ function FileRow(props: { row: () => Row; open: (file: WorkspaceChange) => void 
         activeStyle={{ backgroundColor: palette.accent }}
         style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16 }}
       >
-        <Image src={fileIcon} style={{ width: 15, height: 15, tintColor: palette.iconMuted }} />
+        <Icon src={fileIcon} size={15} tint={palette.iconMuted} />
         <Text style={{ flex: 1, minWidth: 0, color: palette.foreground, fontFamily: MONO, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>
           {file().path}
         </Text>

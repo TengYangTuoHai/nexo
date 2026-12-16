@@ -1,7 +1,8 @@
 /** One attached file, as dsh draws it: a 240×64 card with a type icon, name and
  * extension / size line. */
 
-import { Image, Text, View } from "nsh";
+import { Text, View } from "nsh";
+import { Icon } from "./ui";
 import { t } from "nsh/i18n";
 import fileTextIcon from "../assets/icons/file-text.svg";
 import xIcon from "../assets/icons/x.svg";
@@ -53,7 +54,7 @@ export function FileCard(props: {
         backgroundColor: palette.accent,
       }}
     >
-      <Image src={fileTextIcon} style={{ width: 28, height: 28, tintColor: palette.iconMuted }} />
+      <Icon src={fileTextIcon} size={28} tint={palette.iconMuted} />
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text
           testID={props.testID === undefined ? undefined : `${props.testID}-name`}
@@ -70,7 +71,7 @@ export function FileCard(props: {
           hoverStyle={{ backgroundColor: palette.accent }}
           style={{ width: 24, height: 24, alignItems: "center", justifyContent: "center", borderRadius: 6 }}
         >
-          <Image src={xIcon} style={{ width: 12, height: 12, tintColor: palette.mutedForeground }} />
+          <Icon src={xIcon} size={12} tint={palette.mutedForeground} />
         </View>
       </If>
     </View>

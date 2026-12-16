@@ -81,7 +81,6 @@ import { MobileShell } from "./src/mobile/Shell";
 import { appLanguage, restoreAppLanguage } from "./src/i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./src/modelPicker";
 import {
-  PermissionsPopover,
   availableWorkModes,
   closePermissionsMenu,
   defaultPermissionMode,
@@ -252,7 +251,6 @@ import {
   projectFilterControl,
   modelMenuOpen,
   modelControl,
-  permissionControl,
   settingsOpen,
   sidebarOpen,
   sidebarWidth,
@@ -358,10 +356,8 @@ import {
   copyStartupDetails,
   projectFilterControlView,
   modelControlView,
-  permissionControlView,
   setProjectFilterControl,
   setModelControl,
-  setPermissionControl,
   beginSettingsRead,
   settingsReadIsCurrent,
   invalidateSettingsReads,
@@ -861,15 +857,6 @@ function DesktopShell() {
           workOptions={availableWorkModes()}
           onPickWorkMode={pickWorkMode}
           onClose={closeModelPicker}
-        />
-      </If>
-      <If when={permissionsMenu() === "composer"}>
-        <PermissionsPopover
-          anchor={permissionControl ?? modelControl}
-          mode={threadWorkMode}
-          options={availableWorkModes()}
-          onPick={pickWorkMode}
-          onClose={closePermissionsMenu}
         />
       </If>
       <DeleteThreadDialog />

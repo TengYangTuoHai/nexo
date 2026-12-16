@@ -2,7 +2,8 @@
  * one searchable list, and the status strip under it. Each palette keeps its own rows
  * and what choosing one means; the sizing, the search field, the key hints and the
  * busy and error strips are said once here. */
-import { computed, Image, signal, Text, View, windowSize } from "nsh";
+import { computed, signal, Text, View, windowSize } from "nsh";
+import { Icon } from "./ui";
 import type { ImageAsset } from "nsh";
 import { Command, Dialog } from "nsh/base";
 import type { CommandRef } from "nsh/base";
@@ -85,7 +86,7 @@ export function PaletteDialog(props: {
         onCancel={() => { if (!busy()) props.onClose(); }}
         searchBarStyle={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 16, paddingVertical: 10, gap: 10, borderBottomWidth: 1, borderBottomColor: palette.border }}
         searchStyle={{ height: 34, color: palette.foreground, fontSize: 15, backgroundColor: "transparent" }}
-        searchPrefix={<Image src={props.prefixIcon} style={{ width: 17, height: 17, tintColor: palette.iconMuted }} />}
+        searchPrefix={<Icon src={props.prefixIcon} size={17} tint={palette.iconMuted} />}
         listStyle={{ maxHeight: 320, padding: 8 }}
         groupStyle={{ paddingHorizontal: 10, paddingVertical: 8, color: palette.mutedForeground, fontSize: 11 }}
         itemClass="group rounded-lg focus:bg-accent hover:bg-accent disabled:opacity-45"
@@ -94,13 +95,13 @@ export function PaletteDialog(props: {
           const row = rowsById().get(item.id);
           return (
             <View testID={`${props.rowTestIDPrefix}${item.id}`} style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-              <Image src={row?.icon ?? props.prefixIcon} style={{ width: 18, height: 18, tintColor: palette.iconMuted }} />
+              <Icon src={row?.icon ?? props.prefixIcon} size={18} tint={palette.iconMuted} />
               <View style={{ flex: 1, gap: 3 }}>
                 <Text style={{ color: palette.foreground, fontSize: 14 }}>{item.label}</Text>
                 <If when={(row?.subtitle ?? "") !== ""}>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
                     <If when={row?.subtitlePrefix !== undefined}><Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{row?.subtitlePrefix ?? ""}</Text></If>
-                    <If when={row?.subtitleIcon !== undefined}><Image src={row?.subtitleIcon ?? props.prefixIcon} style={{ width: 12, height: 12, tintColor: palette.mutedForeground }} /></If>
+                    <If when={row?.subtitleIcon !== undefined}><Icon src={row?.subtitleIcon ?? props.prefixIcon} size={12} tint={palette.mutedForeground} /></If>
                     <Text tooltip={row?.subtitle ?? ""} style={{ flex: 1, color: palette.mutedForeground, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>{row?.subtitle ?? ""}</Text>
                   </View>
                 </If>

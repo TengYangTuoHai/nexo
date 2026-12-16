@@ -1,12 +1,13 @@
 /** The settings dialog's own pieces: the buttons, rows, sections and the pickers
- * it draws. Kept beside the dialog rather than beside the app's shared components,
- * because they are the dialog's measure and rhythm, not a library's. */
+ * it draws. Kept in the ui layer with the app's other styled controls, because
+ * they are the settings family's measure and rhythm. */
 
-import { Image, Text, View } from "nsh";
+import { Text, View } from "nsh";
+import { Icon } from "./icon";
 import type { ImageAsset, JSX } from "nsh";
 import { Input } from "nsh/base";
-import { palette, withAlpha } from "./theme";
-import { EASE, MOTION, SCALE, duration } from "./motion";
+import { palette, withAlpha } from "../theme";
+import { EASE, MOTION, SCALE, duration } from "../motion";
 
 /** The dialog's accent action: the one button that does the work, pressing down
  * on press, not on release. */
@@ -286,13 +287,10 @@ export function IconTile(props: { icon: ImageAsset; color: string; size?: number
         borderColor: withAlpha(props.color, 0.28),
       }}
     >
-      <Image
+      <Icon
         src={props.icon}
-        style={{
-          width: props.glyph ?? Math.round(size * 0.5),
-          height: props.glyph ?? Math.round(size * 0.5),
-          tintColor: active ? palette.onData : props.color,
-        }}
+        size={props.glyph ?? Math.round(size * 0.5)}
+        tint={active ? palette.onData : props.color}
       />
     </View>
   );

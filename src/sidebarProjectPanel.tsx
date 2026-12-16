@@ -1,7 +1,8 @@
 /** Presentation of the sidebar's project scope picker, placed against the filter
  * control. Starting a session in a project is a palette of its own
  * (`src/newThreadDialog.tsx`), not a second mode of this panel. */
-import { computed, effect, Image, keymap, Overlay, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, keymap, Overlay, Scroll, signal, Text, View } from "nsh";
+import { Icon } from "./ui";
 import type { ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import { t } from "nsh/i18n";
@@ -9,6 +10,9 @@ import { palette } from "./theme";
 import type { ProjectGroup } from "./projectGrouping";
 import { LOCAL_ENVIRONMENT } from "./environments";
 import serverIcon from "../assets/icons/server.svg";
+import checkIcon from "../assets/icons/check.svg";
+import squareIcon from "../assets/icons/square.svg";
+import xIcon from "../assets/icons/x.svg";
 
 export function SidebarProjectPanel(props: {
   anchor: ViewRef | null;
@@ -70,7 +74,7 @@ export function SidebarProjectPanel(props: {
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
           <Text style={{ color: palette.foreground, fontSize: 14, fontWeight: "600" }}>{t("dialogs.projectPanel.filter")}</Text>
           <View testID="sidebar-panel-close" accessibilityLabel={t("dialogs.projectPanel.close")} onPress={props.onClose} style={{ paddingHorizontal: 6, paddingVertical: 3 }}>
-            <Text style={{ color: palette.mutedForeground, fontSize: 15 }}>×</Text>
+            <Icon src={xIcon} size={15} tint={palette.mutedForeground} />
           </View>
         </View>
         <Input
@@ -98,9 +102,14 @@ export function SidebarProjectPanel(props: {
               hoverStyle={{ backgroundColor: palette.accent }}
               style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: highlighted() === index() ? palette.accent : "transparent" }}
             >
-              <Text style={{ width: 16, color: palette.primary, fontSize: 14 }}>
-                {row().id === null ? (props.scope().length === 0 ? "✓" : "▱") : (props.scope().includes(row().id!) ? "✓" : "▱")}
-              </Text>
+              <View style={{ width: 16 }}>
+                <If
+                  when={row().id === null ? props.scope().length === 0 : props.scope().includes(row().id!)}
+                  else={<Icon src={squareIcon} size={14} tint={palette.primary} />}
+                >
+                  <Icon src={checkIcon} size={14} tint={palette.primary} />
+                </If>
+              </View>
               <View style={{ flex: 1, gap: 3 }}>
                 <Text style={{ color: palette.foreground, fontSize: 13, numberOfLines: 1 }}>{row().label}</Text>
                 <If when={row().path !== ""}>
@@ -108,7 +117,7 @@ export function SidebarProjectPanel(props: {
                 </If>
               </View>
               <If when={row().remoteLabels.length > 0}>
-                <Image src={serverIcon} accessibilityLabel={t("sidebar.onEnvironment", { environment: row().remoteLabels.join(", ") })} tooltip={row().remoteLabels.join(", ")} style={{ width: 14, height: 14, tintColor: palette.iconMuted }} />
+                <Icon src={serverIcon} size={14} tint={palette.iconMuted} accessibilityLabel={t("sidebar.onEnvironment", { environment: row().remoteLabels.join(", ") })} tooltip={row().remoteLabels.join(", ")} />
               </If>
             </View>
           )}

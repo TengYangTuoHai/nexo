@@ -5,6 +5,7 @@
 import { Clipboard, Image, signal, Text, View, windowSize } from "nsh";
 import { t } from "nsh/i18n";
 import { Dialog } from "nsh/base";
+import { Icon } from "./ui";
 import { Menu } from "nsh/desktop";
 import xIcon from "../assets/icons/x.svg";
 import { palette } from "./theme";
@@ -205,7 +206,7 @@ export function TranscriptImageLightbox() {
             backgroundColor: palette.scrim,
           }}
         >
-          <Image src={xIcon} style={{ width: 16, height: 16, tintColor: palette.foreground }} />
+          <Icon src={xIcon} size={16} tint={palette.foreground} />
         </View>
       </Dialog>
     )}</If>

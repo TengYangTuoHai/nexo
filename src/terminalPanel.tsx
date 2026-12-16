@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, Image, Scroll, signal, Text, View, windowSize } from "nsh";
+import { cleanup, computed, effect, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Dialog, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import type { TerminalScreenRef } from "nexo/native";
 import { randomUUID } from "crypto";
@@ -10,6 +10,7 @@ import { groupTerminals, selectedTerminalTab, selectTerminalTab } from "./termin
 import { TerminalPane } from "./terminalPane";
 import { DialogAction } from "./composerView";
 import { IconButton } from "./ui";
+import { Icon } from "./ui";
 import { palette } from "./theme";
 import terminalIcon from "../assets/icons/terminal.svg";
 import sideIcon from "../assets/icons/panel-right.svg";
@@ -180,7 +181,7 @@ export function TerminalPanel(props: {
                   tooltip={tab().panes[0].cwd}
                   style={{ paddingLeft: 8, paddingRight: 4, height: 28, flexDirection: "row", alignItems: "center", gap: 5 }}
                 >
-                  <Image src={terminalIcon} style={{ width: 13, height: 13, tintColor: palette.mutedForeground }} />
+                  <Icon src={terminalIcon} size={13} tint={palette.mutedForeground} />
                   <Text style={{ fontSize: 12, color: palette.foreground }}>
                     {t("terminal.label", { number: tab().panes[0].number })}
                   </Text>
@@ -193,7 +194,7 @@ export function TerminalPanel(props: {
                   onPress={() => confirmClose(tab().panes.map((pane) => pane.id))}
                   style={{ width: 22, height: 24, alignItems: "center", justifyContent: "center" }}
                 >
-                  <Image src={closeIcon} style={{ width: 13, height: 13, tintColor: palette.mutedForeground }} />
+                  <Icon src={closeIcon} size={13} tint={palette.mutedForeground} />
                 </View>
               </View>
             )}
@@ -232,7 +233,7 @@ export function TerminalPanel(props: {
               onPress={() => open()}
               style={{ alignItems: "center", flexDirection: "row", gap: 7, padding: 8, borderRadius: 6, backgroundColor: palette.accent }}
             >
-              <Image src={terminalIcon} style={{ width: 15, height: 15, tintColor: palette.foreground }} />
+              <Icon src={terminalIcon} size={15} tint={palette.foreground} />
               <Text style={{ fontSize: 13, color: palette.foreground }}>{t("terminal.new")}</Text>
             </View>
           </If>
@@ -270,7 +271,7 @@ export function TerminalPanel(props: {
                         onPress={() => confirmClose([id])}
                         style={{ width: 24, height: 24, alignItems: "center", justifyContent: "center" }}
                       >
-                        <Image src={closeIcon} style={{ width: 13, height: 13, tintColor: palette.mutedForeground }} />
+                        <Icon src={closeIcon} size={13} tint={palette.mutedForeground} />
                       </View>
                     </View>
                   </If>

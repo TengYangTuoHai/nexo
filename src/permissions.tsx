@@ -18,19 +18,19 @@
  * This module draws the control and reports what was picked; the caller owns where
  * that is written and which modes the thread's agent offers.
  *
- * Both triggers open the same popover, and a pick closes it before the mode
+ * Both triggers open the same menu, and a pick closes it before the mode
  * changes, so a chip that appears or goes with the new mode is never the anchor
  * the open selector is chasing.
  */
 
-import { Image, Overlay, Text, View, computed, effect, keymap, signal } from "nsh";
+import { Text, View, effect, signal } from "nsh";
 import type { ImageAsset, ViewRef } from "nsh";
+import { MenuItem } from "./ui";
 import { palette } from "./theme";
 import { t } from "nsh/i18n";
 import type { TranslationKey } from "nsh/i18n";
 import type { AgentKind, WorkMode } from "./protocol";
 
-import checkIcon from "../assets/icons/check.svg";
 import lockIcon from "../assets/icons/lock.svg";
 import penLineIcon from "../assets/icons/pen-line.svg";
 import shieldOffIcon from "../assets/icons/shield-off.svg";
@@ -188,94 +188,27 @@ export function closePermissionsMenu(): void {
 }
 
 /** The selector's sheet, the width the app's other menus use. */
-const WIDTH = 288;
-const RADIUS = 10;
+export const PERMISSIONS_MENU_WIDTH = 288;
 
-/** The selector, placed against the control that opened it. `onClose` is the
- * caller's way back to its closed state; the pick closes first, then writes. */
-export function PermissionsPopover(props: {
-  anchor: ViewRef | null;
-  onClose: () => void;
+/** The modes as a menu's radio items: the mode's mark, its name and what
+ * choosing it means, with the mode the thread runs checked. The checked item
+ * takes the keyboard focus when the menu opens, so the arrows start where the
+ * thread already is; a pick reports the mode and the menu closes natively. */
+export function PermissionsMenuItems(props: {
+  testID?: string;
   /** What this thread runs with now, as its row says. */
   mode: () => PermissionMode;
   /** Writes the pick where the caller keeps it. */
   onPick: (mode: PermissionMode) => void;
   /** The modes this thread's agent offers, left to right, as it named them. */
   options: PermissionOption[];
-  testID?: string;
 }) {
-  return (
-    <Overlay
-      anchor={props.anchor}
-      placement="top"
-      align="end"
-      offset={8}
-      margin={16}
-      onPressOutside={props.onClose}
-      testID={props.testID ?? "permissions-menu"}
-      style={{
-        width: WIDTH,
-        maxWidth: "100%",
-        borderRadius: RADIUS,
-        borderWidth: 1,
-        borderColor: palette.border,
-        backgroundColor: palette.popover,
-        overflow: "hidden",
-      }}
-    >
-      <PermissionsSection
-        mode={props.mode}
-        options={props.options}
-        onPick={(mode) => {
-          props.onClose();
-          props.onPick(mode);
-        }}
-      />
-    </Overlay>
-  );
-}
-
-/** The modes as the app's other menus draw their rows: the mode's mark, its name
- * and what choosing it means, and a check on the one the thread runs. The keys
- * walk the rows and Return takes the highlighted one; a press takes its own row. */
-function PermissionsSection(props: {
-  mode: () => PermissionMode;
-  options: PermissionOption[];
-  onPick: (mode: PermissionMode) => void;
-}) {
-  /* The row the keys are on. A fresh open starts on the mode the thread runs, so
-   * the arrows move from there; a catalog that arrives after the open leaves the
-   * cursor at the top until it has rows to point at. */
-  const highlighted = signal<number | null>(null);
-  const at = computed(() => {
-    const options = props.options;
-    const index = highlighted();
-    if (index !== null) return Math.min(index, Math.max(options.length - 1, 0));
-    const current = options.findIndex((option) => option.mode === props.mode());
-    return current >= 0 ? current : 0;
-  });
-
-  /* The same keys the picker and the composition menu take: Up and Down walk the
-   * rows without wrapping, Return picks the highlighted one. The handlers read
-   * the computed row when they run, so pressing after the catalog fills still
-   * aims at the row on screen. */
+  const checkedItem = signal<ViewRef | null>(null);
   effect(() => {
-    const shown = props.options;
-    if (shown.length === 0) return;
-    const offUp = keymap.bind("up", () => highlighted.set(Math.max(at() - 1, 0)), { when: "always" });
-    const offDown = keymap.bind("down", () => highlighted.set(Math.min(at() + 1, shown.length - 1)), {
-      when: "always",
-    });
-    const offPick = keymap.bind("enter", () => props.onPick(shown[at()].mode), { when: "always" });
-    return () => {
-      offUp();
-      offDown();
-      offPick();
-    };
+    checkedItem()?.focus();
   });
-
   return (
-    <View style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 2 }}>
+    <View testID={props.testID} style={{ gap: 2 }}>
       <Text
         style={{
           color: palette.mutedForeground,
@@ -288,55 +221,23 @@ function PermissionsSection(props: {
         {t("permissions.title")}
       </Text>
       <Each of={props.options} key={(option) => option.mode}>
-        {(entry, index) => {
+        {(entry) => {
           const option = entry();
           const checked = () => option.mode === props.mode();
-          const hot = () => at() === index();
           return (
-            <View
+            <MenuItem
               testID={`permission-option-${option.mode}`}
-              accessibilityLabel={modeLabel(option)}
-              onPress={() => props.onPick(option.mode)}
-              onMouseEnter={() => highlighted.set(index())}
-              hoverStyle={{ backgroundColor: palette.accent }}
-              style={{
-                minHeight: 34,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 8,
-                paddingHorizontal: 8,
-                paddingVertical: 5,
-                borderRadius: 6,
-                backgroundColor: hot() ? palette.accent : "transparent",
+              ref={(node) => {
+                if (checked()) checkedItem.set(node);
               }}
-            >
-              <Image
-                src={option.icon}
-                style={{
-                  width: 14,
-                  height: 14,
-                  flexShrink: 0,
-                  tintColor: checked() || hot() ? palette.foreground : palette.mutedForeground,
-                }}
-              />
-              <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                <Text style={{ color: palette.foreground, fontSize: 14, numberOfLines: 1 }}>
-                  {modeLabel(option)}
-                </Text>
-                <If when={modeDescription(option) !== ""}>
-                  <Text style={{ color: palette.mutedForeground, fontSize: 12, numberOfLines: 2 }}>
-                    {modeDescription(option)}
-                  </Text>
-                </If>
-              </View>
-              <If when={checked()}>
-                <Image
-                  accessibilityLabel={t("presets.current")}
-                  src={checkIcon}
-                  style={{ width: 14, height: 14, flexShrink: 0, tintColor: palette.foreground }}
-                />
-              </If>
-            </View>
+              role="menuitemradio"
+              checked={checked()}
+              icon={option.icon}
+              iconTint={checked() ? palette.foreground : palette.mutedForeground}
+              label={modeLabel(option)}
+              description={modeDescription(option)}
+              onSelect={() => props.onPick(option.mode)}
+            />
           );
         }}
       </Each>

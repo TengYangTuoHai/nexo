@@ -108,7 +108,6 @@ import { MOTION, duration } from "./motion";
 import { appLanguage, restoreAppLanguage } from "./i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./modelPicker";
 import {
-  PermissionsPopover,
   availableWorkModes,
   closePermissionsMenu,
   defaultWorkModeFor,
@@ -655,17 +654,6 @@ export function setModelControl(node: ViewRef | null): void {
 /** The view the shell last drew for it; popovers anchor to it. */
 export function modelControlView(): ViewRef | null {
   return modelControl;
-}
-
-/** The composer's permission chip, which its selector is placed against while it
- * is on screen (T3 Code's `ComposerFooterModeControls`). */
-export let permissionControl: ViewRef | null = null;
-export function setPermissionControl(node: ViewRef | null): void {
-  permissionControl = node;
-}
-/** The view the shell last drew for it; popovers anchor to it. */
-export function permissionControlView(): ViewRef | null {
-  return permissionControl;
 }
 
 /** Whether the pointer is over the model control. T3 Code brightens the trigger's

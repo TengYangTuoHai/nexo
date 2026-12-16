@@ -40,6 +40,10 @@ import {
 import { projectMark } from "../projectIdentity";
 import { palette } from "../theme";
 import { Page } from "./components";
+import { Icon } from "../ui";
+import chevronRightIcon from "../../assets/icons/chevron-right.svg";
+import searchIcon from "../../assets/icons/search.svg";
+import xIcon from "../../assets/icons/x.svg";
 import { c } from "./components";
 
 /** The run's four states, as a row's trailing slot says them. */
@@ -109,7 +113,7 @@ function ThreadListRow(props: { shell: ThreadShell; onPress: () => void; showEnv
           <Text style={{ color: c().muted, fontSize: 12, numberOfLines: 1 }}>{under()}</Text>
         </View>
         <RunBadge shell={props.shell} />
-        <Text style={{ color: c().dim, fontSize: 15, marginLeft: -2 }}>›</Text>
+        <Icon src={chevronRightIcon} size={15} tint={c().dim} style={{ marginLeft: -2 }} />
       </View>
       {props.last ? null : (
         <View style={{ position: "absolute", left: 56, right: 0, bottom: 0, height: 1, backgroundColor: c().separator }} />
@@ -192,7 +196,7 @@ export function ThreadsPage(props: { onNewThread: () => void; onEnvironments: ()
                 }}
               >
                 <Button testID="open-message-search" accessibilityLabel={t("messageSearch.title")} onPress={props.onSearchMessages} style={{ minWidth: 28, minHeight: 36, alignItems: "center", justifyContent: "center" }}>
-                  <Text style={{ color: c().dim, fontSize: 20 }}>⌕</Text>
+                  <Icon src={searchIcon} size={20} tint={c().dim} />
                 </Button>
                 <Input
                   testID="thread-search"
@@ -204,7 +208,7 @@ export function ThreadsPage(props: { onNewThread: () => void; onEnvironments: ()
                 />
                 {search().length > 0 ? (
                   <Button accessibilityLabel="Clear search" onPress={() => search.set("")} style={{ padding: 4 }}>
-                    <Text style={{ color: c().dim, fontSize: 15 }}>✕</Text>
+                    <Icon src={xIcon} size={15} tint={c().dim} />
                   </Button>
                 ) : null}
               </View>

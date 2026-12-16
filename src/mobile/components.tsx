@@ -13,6 +13,8 @@ import type { JSX, SheetDetent, TextStyle, ViewStyle } from "nsh";
 import { Button, Input, NavPage, Dialog, NavStack, createNavStack } from "nsh/base";
 import type { NavStackState } from "nsh/base";
 import { palette } from "../theme";
+import { Icon } from "../ui";
+import checkIcon from "../../assets/icons/check.svg";
 
 /** The roles the phone draws with, named once. */
 export function c() {
@@ -313,9 +315,7 @@ export function ChoiceRow(props: {
           </Label>
         ) : null}
         {props.selected ? (
-          <Label size={16} tone="accent">
-            ✓
-          </Label>
+          <Icon src={checkIcon} size={16} tint={c().accent} />
         ) : null}
       </Row>
     </Button>

@@ -19,7 +19,8 @@
  * here, and the thinking level the control carries while the popover is closed.
  */
 
-import { Image, Overlay, Scroll, Text, View, computed, effect, keymap, signal } from "nsh";
+import { Overlay, Scroll, Text, View, computed, effect, keymap, signal } from "nsh";
+import { Icon, Menu } from "./ui";
 import type { ScrollRef, ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import { palette, withAlpha } from "./theme";
@@ -52,8 +53,8 @@ import {
 } from "./modelCatalog";
 import { favoriteKey, isFavorite, toggleFavorite } from "./modelFavorites";
 import {
-  PermissionsPopover,
-  closePermissionsMenu,
+  PermissionsMenuItems,
+  PERMISSIONS_MENU_WIDTH,
   modeLabel,
   type PermissionMode,
   type PermissionOption,
@@ -221,10 +222,6 @@ export function ModelPicker(props: ModelPickerProps) {
   /* The list is eight rows tall, so a thread's model — or a row the arrows move
    * to — has to be brought into view: opening remembers it by showing it. */
   let listRef: ScrollRef | null = null;
-  /* The footer's permissions trigger, which the selector it opens is placed
-   * against. A signal rather than a plain variable: the selector mounts after
-   * the trigger has been laid out, and it has to read the ref that layout left. */
-  const footerTrigger = signal<ViewRef | null>(null);
   /* The composition control's own trigger, which its selector is placed against. */
   const presetTrigger = signal<ViewRef | null>(null);
   effect(() => {
@@ -360,13 +357,12 @@ export function ModelPicker(props: ModelPickerProps) {
          * that is exactly where a person picks it. */}
         <If when={props.hasThread || props.agentPreset() !== null}>
           <PickerFooter
-            anchor={(node) => {
-              footerTrigger.set(node);
-            }}
             presetAnchor={(node) => {
               presetTrigger.set(node);
             }}
             mode={props.workMode}
+            options={props.workOptions}
+            onPickWorkMode={props.onPickWorkMode}
             preset={props.agentPreset}
             canChangeMode={() => props.hasThread}
           />
@@ -379,16 +375,6 @@ export function ModelPicker(props: ModelPickerProps) {
             onClose={closeAgentPresetsMenu}
           />
         </If>
-        <If when={permissionsMenu() === "picker"}>
-          <PermissionsPopover
-            anchor={footerTrigger()}
-            onClose={closePermissionsMenu}
-            mode={props.workMode}
-            options={props.workOptions}
-            onPick={props.onPickWorkMode}
-            testID="picker-permissions-menu"
-          />
-        </If>
       </View>
     </Overlay>
   );
@@ -399,9 +385,10 @@ export function ModelPicker(props: ModelPickerProps) {
  * the mode rather than the word "Permissions", which is the tooltip's and the
  * selector's caption's; the chevron says it opens upward. */
 function PickerFooter(props: {
-  anchor: (node: ViewRef) => void;
   presetAnchor: (node: ViewRef) => void;
   mode: () => PermissionMode;
+  options: PermissionOption[];
+  onPickWorkMode: (mode: PermissionMode) => void;
   preset: () => AgentPresetChoice | null;
   /** Whether the thread exists to carry a permission mode; a draft has no row. */
   canChangeMode: () => boolean;
@@ -425,31 +412,57 @@ function PickerFooter(props: {
         </If>
       </View>
       <If when={props.canChangeMode()}>
-      <View
-        ref={props.anchor}
-        testID="picker-permissions"
-        accessibilityLabel={t("permissions.prefix", { label: modeLabel(workModeOption(props.mode())) })}
-        onPress={() => permissionsMenu.set(permissionsMenu() === "picker" ? null : "picker")}
-        hoverStyle={{ backgroundColor: palette.accent }}
-        style={{
-          height: 28,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 6,
-          paddingHorizontal: 8,
-          borderRadius: 6,
-        }}
-      >
-        <Image
-          src={workModeOption(props.mode()).icon}
-          style={{ width: 14, height: 14, flexShrink: 0, tintColor: palette.mutedForeground }}
-        />
-        <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{modeLabel(workModeOption(props.mode()))}</Text>
-        <Image
-          src={chevronDownIcon}
-          style={{ width: 12, height: 12, flexShrink: 0, tintColor: palette.mutedForeground, transform: "rotate(180deg)" }}
-        />
-      </View>
+        <Menu
+          open={permissionsMenu() === "picker"}
+          onOpenChange={(event) => {
+            if (event.open) {
+              permissionsMenu.set("picker");
+            } else if (permissionsMenu() === "picker") {
+              permissionsMenu.set(null);
+            }
+          }}
+          placement="top"
+          align="end"
+          offset={8}
+          margin={16}
+          style={{ width: PERMISSIONS_MENU_WIDTH, maxWidth: "100%" }}
+          trigger={
+            <View
+              testID="picker-permissions"
+              accessibilityLabel={t("permissions.prefix", { label: modeLabel(workModeOption(props.mode())) })}
+              hoverStyle={{ backgroundColor: palette.accent }}
+              style={{
+                height: 28,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                paddingHorizontal: 8,
+                borderRadius: 6,
+              }}
+            >
+              <Icon
+                src={workModeOption(props.mode()).icon}
+                size={14}
+                tint={palette.mutedForeground}
+                style={{ flexShrink: 0 }}
+              />
+              <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{modeLabel(workModeOption(props.mode()))}</Text>
+              <Icon
+                src={chevronDownIcon}
+                size={12}
+                tint={palette.mutedForeground}
+                style={{ flexShrink: 0, transform: "rotate(180deg)" }}
+              />
+            </View>
+          }
+        >
+          <PermissionsMenuItems
+            testID="picker-permissions-menu"
+            mode={props.mode}
+            options={props.options}
+            onPick={props.onPickWorkMode}
+          />
+        </Menu>
       </If>
     </View>
   );
@@ -487,14 +500,18 @@ function Rail(props: {
               }}
             >
               {source.agent === "favorites" ? (
-                <Image
+                <Icon
                   src={starIcon}
-                  style={{ width: 20, height: 20, opacity: marked() ? 1 : 0.6, tintColor: palette.foreground }}
+                  size={20}
+                  tint={palette.foreground}
+                  style={{ opacity: marked() ? 1 : 0.6 }}
                 />
               ) : (
-                <Image
+                <Icon
                   src={agentMark(source.agent).src}
-                  style={{ width: 20, height: 20, opacity: marked() ? 1 : 0.6, tintColor: agentMark(source.agent).tint }}
+                  size={20}
+                  tint={agentMark(source.agent).tint}
+                  style={{ opacity: marked() ? 1 : 0.6 }}
                 />
               )}
               <If when={marked()}>
@@ -532,7 +549,7 @@ function SearchRow() {
         borderBottomColor: palette.primary,
       }}
     >
-      <Image src={searchIcon} style={{ width: 16, height: 16, tintColor: palette.mutedForeground, flexShrink: 0 }} />
+      <Icon src={searchIcon} size={16} tint={palette.mutedForeground} style={{ flexShrink: 0 }} />
       <Input
         testID="model-search"
         /* The footer selector takes the keys that would edit this field; typing
@@ -575,9 +592,11 @@ function ModelRow(props: {
         backgroundColor: props.hot ? palette.accent : "transparent",
       }}
     >
-      <Image
+      <Icon
         src={agentMark(props.model.agent).src}
-        style={{ width: 16, height: 16, flexShrink: 0, tintColor: agentMark(props.model.agent).tint }}
+        size={16}
+        tint={agentMark(props.model.agent).tint}
+        style={{ flexShrink: 0 }}
       />
       <Text
         style={{
@@ -593,10 +612,12 @@ function ModelRow(props: {
         {props.model.name}
       </Text>
       <If when={props.selected}>
-        <Image
+        <Icon
           accessibilityLabel={t("model.current")}
           src={checkIcon}
-          style={{ width: 14, height: 14, tintColor: palette.foreground, flexShrink: 0 }}
+          size={14}
+          tint={palette.foreground}
+          style={{ flexShrink: 0 }}
         />
       </If>
       <View
@@ -607,14 +628,11 @@ function ModelRow(props: {
         hoverStyle={{ backgroundColor: palette.accent }}
         style={{ width: 18, height: 24, alignItems: "center", justifyContent: "center", borderRadius: 4 }}
       >
-        <Image
+        <Icon
           src={props.favorite ? starFilledIcon : starIcon}
-          style={{
-            width: 14,
-            height: 14,
-            tintColor: props.favorite ? palette.warning : palette.mutedForeground,
-            opacity: props.favorite ? 1 : 0.55,
-          }}
+          size={14}
+          tint={props.favorite ? palette.warning : palette.mutedForeground}
+          style={{ opacity: props.favorite ? 1 : 0.55 }}
         />
       </View>
       <Text
@@ -710,10 +728,12 @@ function ThinkingColumn(props: {
                 {thinkingLevelLabel(level)}
               </Text>
               <If when={selected()}>
-                <Image
+                <Icon
                   testID={`thinking-selected-${level}`}
                   src={checkIcon}
-                  style={{ width: 14, height: 14, tintColor: palette.foreground, flexShrink: 0 }}
+                  size={14}
+                  tint={palette.foreground}
+                  style={{ flexShrink: 0 }}
                 />
               </If>
             </View>

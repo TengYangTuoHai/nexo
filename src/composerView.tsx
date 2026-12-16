@@ -79,10 +79,9 @@ import { EASE, MOTION, duration } from "./motion";
 import { appLanguage, restoreAppLanguage } from "./i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./modelPicker";
 import {
-  PermissionsPopover,
+  PermissionsMenuItems,
+  PERMISSIONS_MENU_WIDTH,
   availableWorkModes,
-  closePermissionsMenu,
-  defaultPermissionMode,
   modeLabel,
   noteWorkModes,
   permissionsMenu,
@@ -184,6 +183,9 @@ import squarePenIcon from "../assets/icons/square-pen.svg";
 import activityIcon from "../assets/icons/activity.svg";
 import arrowUpIcon from "../assets/icons/arrow-up.svg";
 import arrowLeftIcon from "../assets/icons/arrow-left.svg";
+import circleAlertIcon from "../assets/icons/circle-alert.svg";
+import circleIcon from "../assets/icons/circle.svg";
+import minusIcon from "../assets/icons/minus.svg";
 import arrowRightIcon from "../assets/icons/arrow-right.svg";
 import calendarClockIcon from "../assets/icons/calendar-clock.svg";
 import chartIcon from "../assets/icons/chart.svg";
@@ -229,7 +231,6 @@ import xIcon from "../assets/icons/x.svg";
 
 import {
   setModelControl,
-  setPermissionControl,
   EDITOR_LINE_HEIGHT,
   MAX_EDITOR_HEIGHT,
   MIN_EDITOR_HEIGHT,
@@ -283,11 +284,11 @@ import {
   modelMenuOpen,
   now,
   openModelPicker,
-  openPermissionSelector,
   pendingDialog,
   pickDraftAttachments,
   projectActionBusy,
   projectDirectory,
+  pickWorkMode,
   removeActiveWorktree,
   removeDraftImage,
   removeDraftFile,
@@ -303,7 +304,7 @@ import {
   workspaceMenuOpen,
   activeEnvironmentId,
 } from "./appModel";
-import { MenuRow, PiMark, WorkingSpinner } from "./ui";
+import { Icon, Menu as PopupMenu, MenuItem as PopupMenuItem, MenuSeparator as PopupMenuSeparator, PiMark, WorkingSpinner } from "./ui";
 
 /** So a card whose snapshot has already been cleared still renders empty rows
  * rather than reading through a null. */
@@ -366,7 +367,7 @@ export function DraftImage(props: { image: () => ComposerImage }) {
           transitionDuration: duration(MOTION.instant),
         }}
       >
-        <Image src={xIcon} style={{ width: 9, height: 9, tintColor: palette.mediaOverlayForeground }} />
+        <Icon src={xIcon} size={9} tint={palette.mediaOverlayForeground} />
       </View>
     </View>
   );
@@ -523,7 +524,7 @@ function StatsReading(props: { testID: string; icon: ImageAsset; label: string; 
       tooltip={props.tooltip}
       style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}
     >
-      <Image src={props.icon} style={{ width: 13, height: 13, tintColor: palette.secondaryLabel }} />
+      <Icon src={props.icon} size={13} tint={palette.secondaryLabel} />
       <Text
         style={{
           color: palette.secondaryLabel,
@@ -773,7 +774,7 @@ export function Composer(props: { autoFocus?: boolean }) {
                       onPress={() => removeDraftTerminalContext(context().id)}
                       style={{ alignItems: "center", justifyContent: "center", width: 25, height: 26 }}
                     >
-                      <Image src={xIcon} style={{ width: 11, height: 11, tintColor: palette.mutedForeground }} />
+                      <Icon src={xIcon} size={11} tint={palette.mutedForeground} />
                     </View>
                   </View>
                 )}
@@ -851,7 +852,7 @@ export function Composer(props: { autoFocus?: boolean }) {
             activeStyle={{ backgroundColor: palette.accent }}
             style={{ width: 28, height: 28, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 8, marginRight: 8 }}
           >
-            <Image src={paperclipIcon} style={{ width: 16, height: 16, tintColor: palette.mutedForeground, transform: "translateY(1px)" }} />
+            <Icon src={paperclipIcon} size={16} tint={palette.mutedForeground} style={{ transform: "translateY(1px)" }} />
           </View>
 
           <If when={!ready()}>
@@ -915,7 +916,7 @@ export function Composer(props: { autoFocus?: boolean }) {
                 ],
               }}
             >
-              <Image src={stopIcon} style={{ width: 12, height: 12, tintColor: palette.primaryForeground }} />
+              <Icon src={stopIcon} size={12} tint={palette.primaryForeground} />
             </View>
           </If>
           <If when={!showStop() && !submissionLocked()}>
@@ -946,9 +947,10 @@ export function Composer(props: { autoFocus?: boolean }) {
                 ],
               }}
             >
-              <Image
+              <Icon
                 src={running() ? (mode() === "queue" ? listPlusIcon : cornerUpRightIcon) : arrowUpIcon}
-                style={{ width: running() ? 16 : 14, height: running() ? 16 : 14, tintColor: ready() && hasDraft() ? palette.primaryForeground : palette.mutedForeground }}
+                size={running() ? 16 : 14}
+                tint={ready() && hasDraft() ? palette.primaryForeground : palette.mutedForeground}
               />
             </View>
           </If>
@@ -973,28 +975,57 @@ export function Composer(props: { autoFocus?: boolean }) {
         </If>
         <ComposerStats />
         <View style={{ flex: 1, minWidth: 0 }} />
-        <ComposerControl
-          testID="permissions-control"
-          expanded={permissionsMenu() === "composer"}
-          disabled={submissionLocked()}
-          ref={(node) => {
-            setPermissionControl(node);
+        <PopupMenu
+          open={permissionsMenu() === "composer"}
+          onOpenChange={(event) => {
+            if (event.open) {
+              permissionsMenu.set("composer");
+            } else if (permissionsMenu() === "composer") {
+              permissionsMenu.set(null);
+            }
           }}
-          accessibilityLabel={t("permissions.prefix", { label: modeLabel(workModeOption(threadWorkMode())) })}
-          onPress={openPermissionSelector}
-          label={modeLabel(workModeOption(threadWorkMode()))}
-          icon={
-            <Image
-              src={workModeOption(threadWorkMode()).icon}
-              style={{ width: 12, height: 12, tintColor: palette.mutedForeground }}
-            />
+          placement="top"
+          align="end"
+          offset={8}
+          margin={16}
+          style={{ width: PERMISSIONS_MENU_WIDTH, maxWidth: "100%" }}
+          trigger={
+            <View
+              testID="permissions-control"
+              accessibilityLabel={t("permissions.prefix", { label: modeLabel(workModeOption(threadWorkMode())) })}
+              disabled={submissionLocked()}
+              hoverStyle={{ backgroundColor: palette.accent }}
+              style={{
+                height: 28,
+                flexShrink: 0,
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 6,
+                paddingHorizontal: 7,
+                borderRadius: 8,
+              }}
+            >
+              <Icon
+                src={workModeOption(threadWorkMode()).icon}
+                size={12}
+                tint={palette.mutedForeground}
+                style={{ flexShrink: 0 }}
+              />
+              <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>
+                {modeLabel(workModeOption(threadWorkMode()))}
+              </Text>
+            </View>
           }
-          small
-        />
+        >
+          <PermissionsMenuItems
+            testID="permissions-menu"
+            mode={threadWorkMode}
+            options={availableWorkModes()}
+            onPick={pickWorkMode}
+          />
+        </PopupMenu>
       </View>
-      <If when={workspaceMenuOpen()}>
-        <WorkspaceMenu />
-      </If>
     </View>
   );
 }
@@ -1027,31 +1058,92 @@ export function WorkspaceControl() {
         : resolveCurrentWorkspaceLabel(null);
   const interactive = () => isGitRepo() && worktreePath() === null && !submissionLocked();
   const tint = () => (worktreePath() !== null ? palette.secondaryLabel : palette.mutedForeground);
+  const current = () => currentShell()?.worktreePath ?? null;
+  const previous = () => resolvePreviousWorktreeSeed(allShells(), current());
+  const chosen = () => draftEnvMode() === "worktree";
+  const localChosen = () => draftEnvMode() === "local";
   return (
-    <View
-      onPress={() => {
-        if (!interactive()) return;
-        workspaceMenuOpen.set(!workspaceMenuOpen());
+    <PopupMenu
+      open={workspaceMenuOpen()}
+      onOpenChange={(event) => {
+        if (event.open && !interactive()) return;
+        workspaceMenuOpen.set(event.open);
       }}
-      accessibilityLabel={t("workspace.choose")}
-      accessibilityState={{ hasPopup: true, expanded: workspaceMenuOpen() }}
-      hoverStyle={{ backgroundColor: interactive() ? palette.accent : "transparent" }}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 6,
-        paddingHorizontal: 6,
-        paddingVertical: 4,
-        borderRadius: 6,
-        flexShrink: 0,
-      }}
+      placement="top"
+      align="start"
+      offset={6}
+      margin={12}
+      style={{ width: 300, maxWidth: "100%" }}
+      trigger={
+        <View
+          accessibilityLabel={t("workspace.choose")}
+          hoverStyle={{ backgroundColor: interactive() ? palette.accent : "transparent" }}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            paddingHorizontal: 6,
+            paddingVertical: 4,
+            borderRadius: 6,
+            flexShrink: 0,
+          }}
+        >
+          <Icon
+            src={worktreePath() !== null ? folderGitIcon : effective() === "worktree" ? folderGit2Icon : folderIcon}
+            size={12}
+            tint={tint()}
+            style={{ flexShrink: 0 }}
+          />
+          <Text style={{ color: tint(), fontSize: 12 }}>{label()}</Text>
+        </View>
+      }
     >
-      <Image
-        src={worktreePath() !== null ? folderGitIcon : effective() === "worktree" ? folderGit2Icon : folderIcon}
-        style={{ width: 12, height: 12, tintColor: tint(), flexShrink: 0 }}
-      />
-      <Text style={{ color: tint(), fontSize: 12 }}>{label()}</Text>
-    </View>
+      <View testID="workspace-menu" style={{ gap: 2 }}>
+        <Text style={{ color: palette.secondaryLabel, fontSize: 11, paddingHorizontal: 8, paddingTop: 4, paddingBottom: 6 }}>{t("workspace.header")}</Text>
+        <PopupMenuItem
+          icon={folderIcon}
+          iconTint={palette.mutedForeground}
+          role="menuitemradio"
+          checked={localChosen()}
+          label={resolveCurrentWorkspaceLabel(null)}
+          onSelect={() => draftEnvMode.set("local")}
+        />
+        <PopupMenuItem
+          icon={folderGit2Icon}
+          iconTint={palette.mutedForeground}
+          role="menuitemradio"
+          checked={chosen()}
+          label={resolveEnvModeLabel("worktree")}
+          onSelect={() => draftEnvMode.set("worktree")}
+        />
+        <If when={previous() !== null}>
+          <PopupMenuItem
+            icon={folderGitIcon}
+            iconTint={palette.mutedForeground}
+            label={resolvePreviousWorktreeLabel(previous()!)}
+            onSelect={() => usePreviousWorktree()}
+          />
+        </If>
+        <PopupMenuSeparator />
+        <PopupMenuItem
+          icon={refreshIcon}
+          iconTint={palette.mutedForeground}
+          label={t("workspace.startFromRemoteTip")}
+          trailing={startFromOrigin() ? t("workspace.on") : t("workspace.off")}
+          accessibilityDescription={startFromOrigin() ? t("workspace.on") : t("workspace.off")}
+          closeOnSelect={false}
+          onSelect={() => startFromOrigin.set(!startFromOrigin())}
+        />
+        <If when={current() !== null}>
+          <PopupMenuItem
+            icon={xIcon}
+            iconTint={palette.mutedForeground}
+            label={t("workspace.remove", { path: formatWorktreePathForDisplay(current()!) })}
+            onSelect={() => removeActiveWorktree()}
+          />
+        </If>
+      </View>
+    </PopupMenu>
   );
 }
 
@@ -1084,9 +1176,11 @@ export function SessionControl() {
           flexShrink: 0,
         }}
       >
-        <Image
+        <Icon
           src={chosen() === null ? squarePenIcon : folderIcon}
-          style={{ width: 12, height: 12, tintColor: palette.mutedForeground, flexShrink: 0 }}
+          size={12}
+          tint={palette.mutedForeground}
+          style={{ flexShrink: 0 }}
         />
         <Text style={{ color: palette.mutedForeground, fontSize: 12, maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", numberOfLines: 1 }}>
           {label()}
@@ -1096,71 +1190,6 @@ export function SessionControl() {
   );
 }
 
-/** The workspace menu: T3 Code's `Workspace` group, plus where a checkout starts from. */
-export function WorkspaceMenu() {
-  const shells = allShells();
-  const shell = currentShell();
-  const current = shell?.worktreePath ?? null;
-  const previous = resolvePreviousWorktreeSeed(shells, current);
-  const chosen = () => (draftEnvMode() === "worktree" ? "✓" : undefined);
-  const localChosen = () => (draftEnvMode() === "local" ? "✓" : undefined);
-  return (
-    <View
-      class="absolute z-20 rounded-2xl border border-border bg-card p-2"
-      style={{ position: "absolute", left: 8, bottom: 34, zIndex: 20, width: 300, borderRadius: 16, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.card, padding: 8 }}
-    >
-      <Text style={{ color: palette.secondaryLabel, fontSize: 11, paddingHorizontal: 8, paddingTop: 4, paddingBottom: 6 }}>{t("workspace.header")}</Text>
-      <MenuRow
-        iconSrc={folderIcon}
-        iconTint={palette.mutedForeground}
-        title={resolveCurrentWorkspaceLabel(null)}
-        trailing={localChosen()}
-        onPress={() => {
-          draftEnvMode.set("local");
-          workspaceMenuOpen.set(false);
-        }}
-      />
-      <MenuRow
-        iconSrc={folderGit2Icon}
-        iconTint={palette.mutedForeground}
-        title={resolveEnvModeLabel("worktree")}
-        trailing={chosen()}
-        onPress={() => {
-          draftEnvMode.set("worktree");
-          workspaceMenuOpen.set(false);
-        }}
-      />
-      <If when={previous !== null}>
-        <MenuRow
-          iconSrc={folderGitIcon}
-          iconTint={palette.mutedForeground}
-          title={resolvePreviousWorktreeLabel(previous!)}
-          onPress={() => {
-            workspaceMenuOpen.set(false);
-            usePreviousWorktree();
-          }}
-        />
-      </If>
-      <View style={{ height: 1, backgroundColor: palette.border, marginVertical: 8 }} />
-      <MenuRow
-        icon="↻"
-        title={t("workspace.startFromRemoteTip")}
-        trailing={startFromOrigin() ? t("workspace.on") : t("workspace.off")}
-        onPress={() => startFromOrigin.set(!startFromOrigin())}
-      />
-      <If when={current !== null}>
-        <MenuRow
-          icon={"✕"}
-          title={t("workspace.remove", { path: formatWorktreePathForDisplay(current!) })}
-          onPress={() => {
-            workspaceMenuOpen.set(false);
-            removeActiveWorktree();
-          }}
-        />
-      </If>
-    </View>
-  );
-}
 
 
 /**
@@ -1443,9 +1472,13 @@ export function WorktreeSetupCard() {
         <Text style={{ color: palette.secondaryLabel, fontSize: 12 }}>{elapsed()}</Text>
       </View>
       <If when={row().branch !== null}>
-        <Text style={{ color: palette.secondaryLabel, fontSize: 12, paddingTop: 2 }}>
-          {`${row().branch}${row().baseRef !== null ? ` ← ${row().baseRef}` : ""}`}
-        </Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingTop: 2 }}>
+          <Text style={{ color: palette.secondaryLabel, fontSize: 12 }}>{row().branch ?? ""}</Text>
+          <If when={row().baseRef !== null}>
+            <Icon src={arrowLeftIcon} size={10} tint={palette.secondaryLabel} />
+            <Text style={{ color: palette.secondaryLabel, fontSize: 12 }}>{row().baseRef ?? ""}</Text>
+          </If>
+        </View>
       </If>
       <View class="flex-col" style={{ paddingTop: 8, gap: 4 }}>
         <Each of={row().stages} key={(stage) => stage.id}>
@@ -1470,17 +1503,17 @@ export function SetupStageRow(props: { stage: () => SetupStage }) {
   const glyph = () => {
     switch (stage().status) {
       case "done":
-        return "✓";
+        return checkIcon;
       case "failed":
-        return "✕";
+        return xIcon;
       case "warning":
-        return "!";
+        return circleAlertIcon;
       case "skipped":
-        return "–";
+        return minusIcon;
       case "pending":
-        return "○";
+        return circleIcon;
       case "running":
-        return "";
+        return null;
     }
   };
   const color = () =>
@@ -1496,8 +1529,8 @@ export function SetupStageRow(props: { stage: () => SetupStage }) {
       <If when={stage().status === "running"}>
         <WorkingSpinner size={12} tint={palette.update} />
       </If>
-      <If when={stage().status !== "running"}>
-        <Text style={{ color: color(), fontSize: 12, width: 12, textAlign: "center" }}>{glyph()}</Text>
+      <If when={stage().status !== "running" && glyph() !== null}>
+        <Icon src={glyph()!} size={12} tint={color()} />
       </If>
       <Text style={{ color: color(), fontSize: 12 }}>{setupStageLabel(stage().id)}</Text>
       <If when={stage().detail !== null}>

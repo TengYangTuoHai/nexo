@@ -12,6 +12,8 @@ import { environmentSessions } from "../environments";
 import { projectActionBusy, projectActionError, projectGroups, startNewThread } from "../appModel";
 import { projectMark } from "../projectIdentity";
 import { c } from "./components";
+import { Icon } from "../ui";
+import chevronRightIcon from "../../assets/icons/chevron-right.svg";
 
 export function NewThreadSheet(props: { close: () => void }) {
   const groups = () => projectGroups();
@@ -61,7 +63,7 @@ export function NewThreadSheet(props: { close: () => void }) {
                       <Text style={{ color: c().text, fontSize: 16, fontWeight: "500", numberOfLines: 1 }}>{group().label}</Text>
                       <Text style={{ color: c().muted, fontSize: 12, numberOfLines: 1 }}>{group().representative.path}</Text>
                     </View>
-                    <Text style={{ color: c().dim, fontSize: 15 }}>›</Text>
+                    <Icon src={chevronRightIcon} size={15} tint={c().dim} />
                   </View>
                 </Button>
               );

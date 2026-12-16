@@ -1,9 +1,12 @@
 /** Project selection is window-local; directory listings come from the chosen daemon. */
-import { computed, effect, Image, keymap, Scroll, signal, Text, View, windowSize } from "nsh";
+import { computed, effect, keymap, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Dialog, Input } from "nsh/base";
 import { t } from "nsh/i18n";
 import { palette, withAlpha } from "./theme";
 import folderPlusIcon from "../assets/icons/folder-plus.svg";
+import folderIcon from "../assets/icons/folder.svg";
+import chevronRightIcon from "../assets/icons/chevron-right.svg";
+import { Icon } from "./ui";
 import monitorIcon from "../assets/icons/monitor.svg";
 import serverIcon from "../assets/icons/server.svg";
 import { LOCAL_ENVIRONMENT } from "./environments";
@@ -141,13 +144,13 @@ export function AddProjectDialog(props: {
       <View style={{ padding: 18, gap: 12 }}>
         <If when={stage() === "browse"}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <Image src={folderPlusIcon} style={{ width: 18, height: 18, tintColor: palette.iconMuted }} />
+            <Icon src={folderPlusIcon} size={18} tint={palette.iconMuted} />
             <Text style={{ color: palette.foreground, fontSize: 14, fontWeight: "600", flex: 1 }}>{t("dialogs.addProject.title")}</Text>
           </View>
         </If>
         <If when={stage() !== "browse"}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10, borderBottomWidth: 1, borderBottomColor: palette.border, paddingBottom: 10 }}>
-            <Image src={folderPlusIcon} style={{ width: 17, height: 17, tintColor: palette.iconMuted }} />
+            <Icon src={folderPlusIcon} size={17} tint={palette.iconMuted} />
             <Input testID="add-project-search" accessibilityLabel={stage() === "environment" ? t("dialogs.addProject.searchEnvironments") : t("dialogs.addProject.searchSources")}
               autoFocus value={query()} placeholder={t("dialogs.addProject.searchPlaceholder")} onChange={(event) => { query.set(event.value); highlighted.set(0); }}
               onCompositionChange={(event) => composing.set(event.composing)}
@@ -164,7 +167,7 @@ export function AddProjectDialog(props: {
             {(item, index) => <View testID={`add-project-environment-${item().id}`} accessibilityLabel={item().label}
               onMouseEnter={() => highlighted.set(index())} onPress={() => chooseEnvironment(item().id)}
               hoverStyle={{ backgroundColor: palette.accent }} style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 10, paddingVertical: 10, borderRadius: 8, backgroundColor: highlighted() === index() ? palette.accent : "transparent" }}>
-              <Image testID={`add-project-environment-icon-${item().id}`} src={item().id === LOCAL_ENVIRONMENT ? monitorIcon : serverIcon} style={{ width: 16, height: 16, tintColor: palette.iconMuted }} />
+              <Icon testID={`add-project-environment-icon-${item().id}`} src={item().id === LOCAL_ENVIRONMENT ? monitorIcon : serverIcon} size={16} tint={palette.iconMuted} />
               <View style={{ flex: 1, gap: 3 }}>
                 <Text style={{ color: palette.foreground, fontSize: 14, numberOfLines: 1 }}>{item().label}</Text>
                 <Text style={{ color: palette.mutedForeground, fontSize: 12, numberOfLines: 1 }}>{item().id === LOCAL_ENVIRONMENT ? t("environment.thisDevice") : item().id}</Text>
@@ -180,7 +183,7 @@ export function AddProjectDialog(props: {
           <View testID="add-project-local-folder" accessibilityLabel={t("dialogs.addProject.localFolder")} disabled={!(chosen()?.ready ?? false)}
             onPress={chosen()?.ready ? () => { query.set(""); stage.set("browse"); } : undefined} hoverStyle={{ backgroundColor: palette.accent }}
             style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 10, paddingVertical: 10, borderRadius: 8, backgroundColor: palette.accent, opacity: chosen()?.ready ? 1 : 0.45 }}>
-            <Image src={folderPlusIcon} style={{ width: 16, height: 16, tintColor: palette.iconMuted }} />
+            <Icon src={folderPlusIcon} size={16} tint={palette.iconMuted} />
             <View style={{ flex: 1, gap: 3 }}>
               <Text style={{ color: palette.foreground, fontSize: 14 }}>{t("dialogs.addProject.localFolder")}</Text>
               <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{chosen()?.ready ? t("dialogs.addProject.browseFolder") : t("dialogs.addProject.environmentDisconnected")}</Text>
@@ -210,9 +213,9 @@ export function AddProjectDialog(props: {
             <View testID={`add-project-folder-${item()}`} accessibilityLabel={t("dialogs.addProject.openFolder", { name: item() })} onMouseEnter={() => highlighted.set(index())}
               onPress={() => enter(item())} hoverStyle={{ backgroundColor: palette.accent }}
               style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 7, backgroundColor: highlighted() === index() ? palette.accent : "transparent" }}>
-              <Text style={{ color: palette.updateForeground, fontSize: 14 }}>▱</Text>
+              <Icon src={folderIcon} size={14} tint={palette.updateForeground} />
               <Text style={{ flex: 1, color: palette.foreground, fontSize: 13, numberOfLines: 1 }}>{item()}</Text>
-              <Text style={{ color: palette.mutedForeground, fontSize: 13 }}>›</Text>
+              <Icon src={chevronRightIcon} size={13} tint={palette.mutedForeground} />
             </View>
           )}
         </Each>

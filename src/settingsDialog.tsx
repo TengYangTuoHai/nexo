@@ -22,6 +22,7 @@
  */
 
 import { appInfo, effect, Image, openUrl, Scroll, signal, Text, View, windowSize } from "nsh";
+import { Icon } from "./ui";
 import type { ImageAsset } from "nsh";
 import { Dialog, Switch } from "nsh/base";
 import {
@@ -35,7 +36,7 @@ import {
   SettingsSection,
   SettingsValue,
   StatusPill,
-} from "./settingsControls";
+} from "./ui";
 import { THEME_APPEARANCES, setThemeAppearance, palette, themeAppearance, withAlpha } from "./theme";
 import { EASE, MOTION, SCALE, duration } from "./motion";
 import { t } from "nsh/i18n";
@@ -431,7 +432,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                 transitionTimingFunction: EASE.settle,
               }}
             >
-              <Image src={xIcon} style={{ width: 16, height: 16, tintColor: palette.mutedForeground }} />
+              <Icon src={xIcon} size={16} tint={palette.mutedForeground} />
             </View>
           </View>
 
@@ -677,7 +678,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
                               opacity: added ? 0.55 : 1,
                             }}
                           >
-                            <Image src={serverIcon} style={{ width: 13, height: 13, flexShrink: 0, tintColor: palette.mutedForeground }} />
+                            <Icon src={serverIcon} size={13} tint={palette.mutedForeground} style={{ flexShrink: 0 }} />
                             <Text style={{ color: palette.foreground, fontSize: 13, fontWeight: "500", letterSpacing: -0.1 }}>{host.alias}</Text>
                             <Text style={{ color: palette.mutedForeground, fontSize: 12, flex: 1, minWidth: 0 }}>{hostDetail(host)}</Text>
                             <Text style={{ color: palette.secondaryLabel, fontSize: 12 }}>
@@ -968,7 +969,7 @@ function ProjectsSection(props: {
               </View>
               <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 8 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                  <Image src={remote ? serverIcon : monitorIcon} style={{ width: 13, height: 13, tintColor: palette.mutedForeground }} />
+                  <Icon src={remote ? serverIcon : monitorIcon} size={13} tint={palette.mutedForeground} />
                   <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>{label(row.environmentId)}</Text>
                 </View>
                 <If when={!implicit}>

@@ -2,7 +2,8 @@
  * The prompts waiting behind the running turn, drawn above the composer.
  */
 
-import { Image, Text, View } from "nsh";
+import { Text, View } from "nsh";
+import { Icon } from "./ui";
 import type { ImageAsset } from "nsh";
 import { t } from "nsh/i18n";
 import {
@@ -164,7 +165,7 @@ export function QueueAction(props: {
       }}
     >
       <If when={props.icon !== undefined}>
-        <Image src={props.icon!} style={{ width: 12, height: 12, tintColor: tint() }} />
+        <Icon src={props.icon!} size={12} tint={tint()} />
       </If>
       <If when={props.label !== undefined}>
         <Text style={{ color: tint(), fontSize: 12 }}>{props.label}</Text>

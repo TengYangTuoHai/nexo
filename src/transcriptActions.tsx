@@ -1,6 +1,7 @@
 /** Small transcript actions shared by user and assistant rows. */
 
-import { Image, Text, View } from "nsh";
+import { Text, View } from "nsh";
+import { Icon } from "./ui";
 import { t } from "nsh/i18n";
 import checkIcon from "../assets/icons/check.svg";
 import copyIcon from "../assets/icons/copy.svg";
@@ -27,13 +28,10 @@ export function CopyButton(props: { id: string; text: string; testID?: string; l
         cursor: "pointer",
       }}
     >
-      <Image
+      <Icon
         src={copied() ? checkIcon : copyIcon}
-        style={{
-          width: 13,
-          height: 13,
-          tintColor: copied() ? palette.foreground : palette.mutedForeground,
-        }}
+        size={13}
+        tint={copied() ? palette.foreground : palette.mutedForeground}
       />
     </View>
   );

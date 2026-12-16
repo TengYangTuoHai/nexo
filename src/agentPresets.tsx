@@ -13,7 +13,8 @@
  * would disagree with the session the moment another one changed it.
  */
 
-import { Image, Overlay, Text, View, computed, effect, keymap, signal } from "nsh";
+import { Overlay, Text, View, computed, effect, keymap, signal } from "nsh";
+import { Icon } from "./ui";
 import type { ViewRef } from "nsh";
 import { palette } from "./theme";
 import { t } from "nsh/i18n";
@@ -213,15 +214,11 @@ export function AgentPresetControl(props: {
         {presetLabel(props.choice()?.current ?? null) || t("presets.title")}
       </Text>
       <If when={props.choice()?.editable}>
-        <Image
+        <Icon
           src={chevronDownIcon}
-          style={{
-            width: 12,
-            height: 12,
-            flexShrink: 0,
-            tintColor: palette.mutedForeground,
-            transform: "rotate(180deg)",
-          }}
+          size={12}
+          tint={palette.mutedForeground}
+          style={{ flexShrink: 0, transform: "rotate(180deg)" }}
         />
       </If>
     </View>
@@ -367,10 +364,12 @@ function PresetRows(props: { choice: () => AgentPresetChoice | null; onPick: (pr
                 </If>
               </View>
               <If when={chosen()}>
-                <Image
+                <Icon
                   accessibilityLabel={t("presets.current")}
                   src={checkIcon}
-                  style={{ width: 14, height: 14, tintColor: palette.foreground, flexShrink: 0 }}
+                  size={14}
+                  tint={palette.foreground}
+                  style={{ flexShrink: 0 }}
                 />
               </If>
             </View>

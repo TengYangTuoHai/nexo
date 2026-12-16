@@ -8,7 +8,6 @@ import {
   createAnimatedValue,
   Easing,
   effect,
-  Image,
   Scroll,
   signal,
   Text,
@@ -17,6 +16,8 @@ import {
 import type { ImageAsset, JSX, ScrollRef } from "nsh";
 import { t } from "nsh/i18n";
 import dshApiIcon from "../assets/icons/dsh-api.svg";
+import ellipsisIcon from "../assets/icons/ellipsis.svg";
+import { Icon } from "./ui";
 import dshBrowseIcon from "../assets/icons/dsh-browse.svg";
 import dshChevronIcon from "../assets/icons/dsh-chevron-down.svg";
 import dshEditIcon from "../assets/icons/dsh-edit.svg";
@@ -398,30 +399,28 @@ function DisclosureLeading(props: {
         justifyContent: "center",
       }}
     >
-      <Image
+      <Icon
         src={props.icon}
+        size={props.glyph}
+        tint={props.color}
         style={{
           position: "absolute",
           top: 1,
           left: 1,
-          width: props.glyph,
-          height: props.glyph,
-          tintColor: props.color,
           opacity: shown() ? 0 : 1,
           transitionProperty: "opacity, colors",
           transitionDuration: duration(MOTION.instant),
           transitionTimingFunction: EASE.out,
         }}
       />
-      <Image
+      <Icon
         src={dshChevronIcon}
+        size={14}
+        tint={props.color}
         style={{
           position: "absolute",
           top: 1,
           left: 1,
-          width: 14,
-          height: 14,
-          tintColor: props.color,
           opacity: shown() ? 1 : 0,
           rotate: props.open() ? 180 : 0,
           transitionProperty: "opacity, colors",
@@ -674,13 +673,12 @@ export function TurnFoldRowView(props: { row: () => TurnFoldRow }) {
         </Text>
       )}</If>
       <If when={row().collapsible}>
-        <Image
+        <Icon
           src={dshChevronIcon}
+          size={14}
+          tint={color()}
           style={{
-            width: 14,
-            height: 14,
             flexShrink: 0,
-            tintColor: color(),
             rotate: open() ? 180 : 0,
             transitionProperty: "colors",
             transitionDuration: duration(MOTION.instant),
@@ -1002,7 +1000,7 @@ function DiffContents(props: { path?: string; lines: CallDiff["lines"] }) {
           {props.path}
         </Text>
       </If>
-      <Each of={shown().lines}>
+      <Each of={shown().lines} key={(line, index) => `${line.kind}-${index}`}>
         {(line) => {
           const kind = line().kind;
           const tint = kind === "add" ? palette.success : kind === "remove" ? palette.error : undefined;
@@ -1020,24 +1018,29 @@ function DiffContents(props: { path?: string; lines: CallDiff["lines"] }) {
                   kind === "add" ? palette.diffAdditionSurface : kind === "remove" ? palette.diffDeletionSurface : "transparent",
               }}
             >
-              <Text
-                style={{
-                  color:
-                    kind === "add"
-                      ? palette.success
-                      : kind === "remove"
-                        ? palette.error
-                        : kind === "gap"
-                          ? palette.mutedForeground
-                          : palette.foreground,
-                  fontFamily: "monospace",
-                  fontSize: CARD_FONT_SIZE,
-                  lineHeight: DIFF_LINE_HEIGHT,
-                }}
+              <If
+                when={kind === "gap"}
+                else={
+                  <Text
+                    style={{
+                      color:
+                        kind === "add"
+                          ? palette.success
+                          : kind === "remove"
+                            ? palette.error
+                            : palette.foreground,
+                      fontFamily: "monospace",
+                      fontSize: CARD_FONT_SIZE,
+                      lineHeight: DIFF_LINE_HEIGHT,
+                    }}
+                  >
+                    {kind === "add" ? "+ " : kind === "remove" ? "- " : "  "}
+                    {line().text}
+                  </Text>
+                }
               >
-                {kind === "add" ? "+ " : kind === "remove" ? "- " : kind === "gap" ? "⋯" : "  "}
-                {line().text}
-              </Text>
+                <Icon src={ellipsisIcon} size={12} tint={palette.mutedForeground} style={{ marginTop: 3 }} />
+              </If>
             </View>
           );
         }}
@@ -1096,23 +1099,32 @@ function ReadCard(props: { call: () => CallRow }) {
           </Text>
         </If>
       </View>
-      <Each of={shown().lines}>
+      <Each of={shown().lines} key={(line, index) => (shown().gapAt === index ? "gap" : String(offset() + index))}>
         {(line, index) => (
           <View style={{ flexDirection: "row", minHeight: CARD_LINE_HEIGHT, paddingLeft: 22, paddingRight: 22 }}>
-            <Text
-              style={{
-                color: palette.mutedForeground,
-                fontFamily: "monospace",
-                fontSize: CARD_FONT_SIZE,
-                lineHeight: CARD_LINE_HEIGHT,
-                width: gutterWidth(),
-                marginRight: 12,
-                textAlign: "right",
-                flexShrink: 0,
-              }}
+            <If
+              when={shown().gapAt === index()}
+              else={
+                <Text
+                  style={{
+                    color: palette.mutedForeground,
+                    fontFamily: "monospace",
+                    fontSize: CARD_FONT_SIZE,
+                    lineHeight: CARD_LINE_HEIGHT,
+                    width: gutterWidth(),
+                    marginRight: 12,
+                    textAlign: "right",
+                    flexShrink: 0,
+                  }}
+                >
+                  {String(offset() + index())}
+                </Text>
+              }
             >
-              {shown().gapAt === index() ? "⋯" : String(offset() + index())}
-            </Text>
+              <View style={{ width: gutterWidth(), marginRight: 12, alignItems: "flex-end", flexShrink: 0 }}>
+                <Icon src={ellipsisIcon} size={12} tint={palette.mutedForeground} style={{ marginTop: Math.max(0, (CARD_LINE_HEIGHT - 12) / 2) }} />
+              </View>
+            </If>
             <Text
               style={{
                 color: palette.foreground,
@@ -1153,11 +1165,15 @@ function SearchCard(props: { call: () => CallRow }) {
   });
   const shown = computed(() => {
     const all = lines();
-    if (expanded() || all.length <= SEARCH_MAX_LINES) return { lines: all, hidden: 0 };
+    if (expanded() || all.length <= SEARCH_MAX_LINES) return { lines: all.map((text) => ({ text, gap: false })), hidden: 0 };
     const head = Math.ceil(SEARCH_MAX_LINES / 2);
     const tail = SEARCH_MAX_LINES - head;
     return {
-      lines: [...all.slice(0, head), "⋯", ...all.slice(all.length - tail)],
+      lines: [
+        ...all.slice(0, head).map((text) => ({ text, gap: false })),
+        { text: "", gap: true },
+        ...all.slice(all.length - tail).map((text) => ({ text, gap: false })),
+      ],
       hidden: all.length - SEARCH_MAX_LINES,
     };
   });
@@ -1178,20 +1194,29 @@ function SearchCard(props: { call: () => CallRow }) {
           {call().pattern} · {lines().length} {lines().length === 1 ? "line" : "lines"}
         </Text>
       </View>
-      <Each of={shown().lines}>
+      <Each of={shown().lines} key={(line, index) => (line.gap ? "gap" : index)}>
         {(line) => (
-          <Text
-            style={{
-              color: palette.foreground,
-              fontFamily: "monospace",
-              fontSize: CARD_FONT_SIZE,
-              lineHeight: SEARCH_LINE_HEIGHT,
-              paddingLeft: 14,
-              paddingRight: 14,
-            }}
+          <If
+            when={line().gap}
+            else={
+              <Text
+                style={{
+                  color: palette.foreground,
+                  fontFamily: "monospace",
+                  fontSize: CARD_FONT_SIZE,
+                  lineHeight: SEARCH_LINE_HEIGHT,
+                  paddingLeft: 14,
+                  paddingRight: 14,
+                }}
+              >
+                {line().text}
+              </Text>
+            }
           >
-            {line()}
-          </Text>
+            <View style={{ paddingLeft: 14, paddingRight: 14, paddingVertical: Math.max(0, (SEARCH_LINE_HEIGHT - 12) / 2) }}>
+              <Icon src={ellipsisIcon} size={12} tint={palette.mutedForeground} />
+            </View>
+          </If>
         )}
       </Each>
       <If when={shown().hidden > 0}>
