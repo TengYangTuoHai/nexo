@@ -272,14 +272,70 @@ fn remember_commands(state: &State, data: Option<&Value>) {
     *state.commands.lock().expect("commands") = commands;
 }
 
+/// The uncached share of a prompt count ei received from its provider.
+///
+/// ei keeps the provider's own `usage` figures. OpenAI's chat and responses APIs
+/// count cached tokens inside `prompt_tokens`/`input_tokens`; Anthropic's
+/// `input_tokens` is the uncached part alone. The daemon's `inputTokens` is the
+/// uncached part (see `nexo-proto`), so an inclusive figure is reduced here, at
+/// the one place ei's records enter the stream; counting it whole would bill the
+/// cached tokens twice and halve the cache share the composer states.
+///
+/// A record whose API ei does not name follows ei's own reading in
+/// `ui/context_bar.rs`: a cache bucket that does not fit inside the input, or a
+/// write to the cache, means the input is exclusive; anything else is taken as
+/// inclusive. That keeps this adapter's share equal to the one ei shows.
+fn uncached_input(api: &str, input: u64, cache_read: u64, cache_write: u64) -> u64 {
+    let inclusive = match api {
+        "anthropic-messages" => false,
+        "openai-completions" | "openai-responses" => true,
+        _ => cache_write == 0 && cache_read <= input,
+    };
+    if inclusive {
+        input.saturating_sub(cache_read)
+    } else {
+        input
+    }
+}
+
+/// Rewrites an assistant message's usage so its `input` is the uncached part.
+fn normalize_message_usage(record: &mut Value) {
+    let Some(message) = record.get_mut("message") else {
+        return;
+    };
+    if message.get("role").and_then(Value::as_str) != Some("assistant") {
+        return;
+    }
+    let api = message
+        .get("api")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let Some(usage) = message.get_mut("usage").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let Some(input) = usage.get("input").and_then(Value::as_u64) else {
+        return;
+    };
+    let cache_read = usage.get("cacheRead").and_then(Value::as_u64).unwrap_or(0);
+    let cache_write = usage.get("cacheWrite").and_then(Value::as_u64).unwrap_or(0);
+    usage.insert(
+        "input".to_owned(),
+        json!(uncached_input(&api, input, cache_read, cache_write)),
+    );
+}
+
 fn usage_from_stats(data: Option<&Value>) -> Option<Value> {
     let data = data?;
     let context = data.get("contextUsage")?;
     let tokens = data.get("tokens")?;
+    let input = tokens.get("input").and_then(Value::as_u64);
+    let cache_read = tokens.get("cacheRead").and_then(Value::as_u64).unwrap_or(0);
+    let cache_write = tokens.get("cacheWrite").and_then(Value::as_u64).unwrap_or(0);
     Some(json!({
         "contextUsed": context.get("tokens"),
         "contextSize": context.get("contextWindow"),
-        "inputTokens": tokens.get("input"),
+        "inputTokens": input.map(|input| uncached_input("", input, cache_read, cache_write)),
         "outputTokens": tokens.get("output"),
         "cacheReadTokens": tokens.get("cacheRead"),
         "cacheWriteTokens": tokens.get("cacheWrite"),
@@ -333,6 +389,7 @@ fn translate(mut record: Value) -> Option<Value> {
                     .unwrap_or("Retrying the model call")
             );
         }
+        "message_end" => normalize_message_usage(&mut record),
         "entry_appended" => return None,
         _ => {}
     }
@@ -375,5 +432,61 @@ mod tests {
         assert_eq!(translated["type"], json!("job_update"));
         assert_eq!(translated["status"], json!("completed"));
         assert_eq!(translated["label"], json!("sleep 1"));
+    }
+
+    #[test]
+    fn cached_tokens_leave_the_input_bucket_an_openai_provider_counted_them_in() {
+        let message_end = |api: &str, input: u64, cache_read: u64, cache_write: u64| {
+            translate(json!({
+                "type": "message_end",
+                "message": {
+                    "role": "assistant",
+                    "api": api,
+                    "usage": {
+                        "input": input,
+                        "output": 300,
+                        "cacheRead": cache_read,
+                        "cacheWrite": cache_write,
+                    },
+                },
+            }))
+            .unwrap()
+        };
+
+        let chat = message_end("openai-completions", 9_000, 4_000, 0);
+        assert_eq!(chat["message"]["usage"]["input"], json!(5_000));
+        assert_eq!(chat["message"]["usage"]["cacheRead"], json!(4_000));
+
+        let responses = message_end("openai-responses", 9_000, 4_000, 0);
+        assert_eq!(responses["message"]["usage"]["input"], json!(5_000));
+
+        let anthropic = message_end("anthropic-messages", 5_000, 4_000, 1_000);
+        assert_eq!(anthropic["message"]["usage"]["input"], json!(5_000));
+    }
+
+    #[test]
+    fn session_stats_report_the_uncached_input_ei_counted() {
+        let record = json!({
+            "type": "response",
+            "command": "get_session_stats",
+            "data": {
+                "contextUsage": {"tokens": 200, "contextWindow": 1_000},
+                "tokens": {"input": 9_000, "output": 300, "cacheRead": 4_000, "cacheWrite": 0},
+            },
+        });
+        let update = translate(record).unwrap();
+        assert_eq!(update["inputTokens"], json!(5_000));
+        assert_eq!(update["cacheReadTokens"], json!(4_000));
+
+        /* A session that wrote to the cache is Anthropic-shaped: exclusive. */
+        let exclusive = json!({
+            "type": "response",
+            "command": "get_session_stats",
+            "data": {
+                "contextUsage": {"tokens": 200, "contextWindow": 1_000},
+                "tokens": {"input": 5_000, "output": 300, "cacheRead": 4_000, "cacheWrite": 1_000},
+            },
+        });
+        assert_eq!(translate(exclusive).unwrap()["inputTokens"], json!(5_000));
     }
 }
