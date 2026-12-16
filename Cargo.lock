@@ -1932,7 +1932,7 @@ dependencies = [
 
 [[package]]
 name = "nexo-daemon"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "libc",
  "nexo-core",
