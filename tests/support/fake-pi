@@ -29,6 +29,35 @@ answer() {
     printf '{"id":"%s","type":"response","command":"%s","success":true%s}\n' "$id" "$1" "$2"
 }
 
+# One line per queued prompt: `s<TAB>text` for steering and `f<TAB>text` for
+# follow-up. A turn that stays open lets the daemon queue prompts and rewrite
+# them, so the script keeps reading stdin while the turn finishes in the
+# background.
+tab=$(printf '\t')
+queue_file=$(mktemp "${TMPDIR:-/tmp}/nexo-fake-pi-queue.XXXXXX")
+trap 'rm -f "$queue_file"' 0
+
+queue_array() {
+    kind="$1"
+    first=1
+    printf '['
+    while IFS="$tab" read -r queued_kind text; do
+        [ "$queued_kind" = "$kind" ] || continue
+        [ "$first" = 1 ] || printf ','
+        first=0
+        printf '"%s"' "$text"
+    done < "$queue_file"
+    printf ']'
+}
+
+emit_queue() {
+    printf '{"type":"queue_update","steering":'
+    queue_array s
+    printf ',"followUp":'
+    queue_array f
+    printf '}\n'
+}
+
 # Pi announces its slash commands once its process is up, rather than answering for
 # them, and the composer's `/` and `$` lists are read from this push. One of them is
 # a skill: `$` narrows the list to those, and a pick writes the `/skill:...` line
@@ -164,15 +193,25 @@ while IFS= read -r line; do
                     ;;
                 *)
                     # A turn lasts long enough to see it running: the stop control, a
-                    # steer into it, or a queue in front of it. `sleep` keeps it open
-                    # far longer, which is what the queue tests ask for.
+                    # steer into it, or a queue in front of it. A sleep prompt finishes
+                    # in the background so stdin stays readable while it runs, as a
+                    # real Pi's RPC loop does; a short turn keeps its reply inline.
                     case "$message" in
-                        *sleep*) sleep 8 ;;
-                        *) sleep 1 ;;
+                        *sleep*)
+                            (
+                                sleep 20
+                                printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Scripted reply"}}\n'
+                                printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Scripted reply"}],"usage":{"input":10,"output":100,"cacheRead":0,"cacheWrite":0,"totalTokens":110},"durationMs":10000}}\n'
+                                printf '{"type":"agent_settled"}\n'
+                            ) &
+                            ;;
+                        *)
+                            sleep 1
+                            printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Scripted reply"}}\n'
+                            printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Scripted reply"}],"usage":{"input":10,"output":100,"cacheRead":0,"cacheWrite":0,"totalTokens":110},"durationMs":10000}}\n'
+                            printf '{"type":"agent_settled"}\n'
+                            ;;
                     esac
-                    printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Scripted reply"}}\n'
-                    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Scripted reply"}],"usage":{"input":10,"output":100,"cacheRead":0,"cacheWrite":0,"totalTokens":110},"durationMs":10000}}\n'
-                    printf '{"type":"agent_settled"}\n'
                     ;;
             esac
             ;;
@@ -191,15 +230,18 @@ while IFS= read -r line; do
                 printf '{"type":"agent_settled"}\n'
                 continue
             fi
-            printf '{"type":"message_end","message":{"role":"user","content":"%s"}}\n' "$message"
+            printf 's\t%s\n' "$message" >> "$queue_file"
+            emit_queue
             answer steer ',"data":{"disposition":"queued"}'
             ;;
         follow_up)
-            printf '{"type":"message_end","message":{"role":"user","content":"%s"}}\n' "$message"
+            printf 'f\t%s\n' "$message" >> "$queue_file"
+            emit_queue
             answer follow_up ',"data":{"disposition":"queued"}'
             ;;
         clear_queue)
-            printf '{"type":"queue_update","steering":[],"followUp":[]}\n'
+            : > "$queue_file"
+            emit_queue
             answer clear_queue ""
             ;;
         abort)

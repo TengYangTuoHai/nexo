@@ -47,6 +47,16 @@ while IFS= read -r line; do
           continue
           ;;
       esac
+      # A deferred prompt is released by the next control request once the test
+      # has asked for it. The result line is what makes the daemon drain its
+      # queue, so it is written while the CLI still holds its control answer.
+      if [ -f .defer_turn ] && [ -f .release_turn ]; then
+        rm -f .defer_turn .release_turn .deferred_prompt
+        printf '{"type":"stream_event","event":{"type":"message_start"}}\n'
+        printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}}\n'
+        printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Hi"}],"stop_reason":"end_turn"}}\n'
+        result
+      fi
       ;;
   esac
   case "$line" in
@@ -70,6 +80,10 @@ while IFS= read -r line; do
     *'"subtype":"set_permission_mode"'*) control '{"mode":"acceptEdits"}' ;;
     *'"subtype":"apply_flag_settings"'*|*'"subtype":"rename_session"'*) control '{}' ;;
     *'"type":"user"'*)
+      if [ -f .defer_turn ]; then
+        printf '%s\n' "$line" > "$PWD/.deferred_prompt"
+        continue
+      fi
       hold=
       [ ! -f .hold_prompt ] || IFS= read -r hold < .hold_prompt
       if [ "$hold" = yes ]; then continue; fi
@@ -502,6 +516,220 @@ fn an_interrupt_refusal_releases_a_result_that_arrived_before_its_answer() {
         seen.iter().any(|record| record["type"] == "agent_settled"),
         "{seen:?}"
     );
+}
+
+#[test]
+fn a_prompt_while_a_turn_runs_is_queued_and_projected() {
+    let scratch = Scratch::new("claude-queue");
+    let fake = RunningFake::start(&scratch, &[(".defer_turn", "yes")]);
+
+    let first = fake
+        .session
+        .request(
+            json!({ "type": "prompt", "message": "first prompt" }),
+            Duration::from_secs(1),
+        )
+        .expect("first prompt");
+    assert_eq!(first["data"]["disposition"], json!("started"), "{first}");
+
+    let follow = fake
+        .session
+        .request(
+            json!({ "type": "follow_up", "message": "follow-up prompt" }),
+            Duration::from_secs(1),
+        )
+        .expect("follow up");
+    assert_eq!(follow["data"]["disposition"], json!("queued"), "{follow}");
+    let steer = fake
+        .session
+        .request(
+            json!({ "type": "steer", "message": "steer prompt" }),
+            Duration::from_secs(1),
+        )
+        .expect("steer");
+    assert_eq!(steer["data"]["disposition"], json!("queued"), "{steer}");
+
+    let seen = until(&fake.records, |record| {
+        record["type"] == json!("queue_update")
+            && record["steering"].as_array().is_some_and(|items| !items.is_empty())
+    });
+    let update = seen
+        .iter()
+        .rev()
+        .find(|record| record["type"] == json!("queue_update"))
+        .expect("queue snapshot");
+    assert_eq!(update["steering"][0]["text"], json!("steer prompt"));
+    assert_eq!(update["followUp"][0]["text"], json!("follow-up prompt"));
+    assert!(update["steering"][0]["id"].as_str().is_some_and(|id| !id.is_empty()));
+    assert!(update["followUp"][0]["id"].as_str().is_some_and(|id| !id.is_empty()));
+
+    // The daemon owns the queue: neither queued prompt reached the CLI while the
+    // first turn is still open. A control round trip orders the CLI's log after
+    // the first prompt it already read.
+    fake.session
+        .request(
+            json!({ "type": "set_model", "provider": "claude", "modelId": "opus" }),
+            Duration::from_secs(1),
+        )
+        .expect("barrier");
+    let log = std::fs::read_to_string(fake.cwd.join(".control.log")).expect("control log");
+    assert!(log.contains("first prompt"), "{log}");
+    assert!(!log.contains("follow-up prompt"), "{log}");
+    assert!(!log.contains("steer prompt"), "{log}");
+
+    // Releasing the first turn drains steering before follow-up, one result at a
+    // time, and every snapshot is emitted before the next prompt is written.
+    std::fs::write(fake.cwd.join(".release_turn"), "yes").expect("release");
+    fake.session
+        .request(
+            json!({ "type": "set_model", "provider": "claude", "modelId": "opus" }),
+            Duration::from_secs(1),
+        )
+        .expect("flush deferred turn");
+    let settled_once = until(&fake.records, |record| record["type"] == json!("agent_settled"));
+    assert!(
+        settled_once.iter().any(|record| record["type"] == json!("agent_settled")),
+        "{settled_once:?}"
+    );
+    let settled_twice = until(&fake.records, |record| record["type"] == json!("agent_settled"));
+    assert!(
+        settled_twice.iter().any(|record| record["type"] == json!("agent_settled")),
+        "{settled_twice:?}"
+    );
+    let settled_thrice = until(&fake.records, |record| record["type"] == json!("agent_settled"));
+    assert!(
+        settled_thrice.iter().any(|record| record["type"] == json!("agent_settled")),
+        "{settled_thrice:?}"
+    );
+    assert!(
+        settled_thrice.iter().any(|record| {
+            record["type"] == json!("queue_update")
+                && record["steering"] == json!([])
+                && record["followUp"] == json!([])
+        }),
+        "the last queued prompt left the snapshot empty: {settled_thrice:?}"
+    );
+
+    let log = std::fs::read_to_string(fake.cwd.join(".control.log")).expect("control log");
+    let steer_at = log.find("steer prompt").expect("steer reached the CLI");
+    let follow_at = log.find("follow-up prompt").expect("follow-up reached the CLI");
+    assert!(steer_at < follow_at, "steering runs before follow-up:\n{log}");
+}
+
+#[test]
+fn a_queued_prompt_can_be_cleared() {
+    let scratch = Scratch::new("claude-queue-clear");
+    let fake = RunningFake::start(&scratch, &[(".defer_turn", "yes")]);
+    fake.session
+        .request(
+            json!({ "type": "prompt", "message": "first prompt" }),
+            Duration::from_secs(1),
+        )
+        .expect("first prompt");
+    let queued = fake
+        .session
+        .request(
+            json!({ "type": "follow_up", "message": "never sent" }),
+            Duration::from_secs(1),
+        )
+        .expect("queue");
+    assert_eq!(queued["data"]["disposition"], json!("queued"), "{queued}");
+    let cleared = fake
+        .session
+        .request(json!({ "type": "clear_queue" }), Duration::from_secs(1))
+        .expect("clear");
+    assert_eq!(cleared["success"], json!(true), "{cleared}");
+    let seen = until(&fake.records, |record| {
+        record["type"] == json!("queue_update") && record["followUp"] == json!([])
+    });
+    assert!(
+        seen.iter().any(|record| record["type"] == json!("queue_update")
+            && record["followUp"] == json!([])),
+        "{seen:?}"
+    );
+
+    std::fs::write(fake.cwd.join(".release_turn"), "yes").expect("release");
+    fake.session
+        .request(
+            json!({ "type": "set_model", "provider": "claude", "modelId": "opus" }),
+            Duration::from_secs(1),
+        )
+        .expect("release first turn");
+    let settled = until(&fake.records, |record| record["type"] == json!("agent_settled"));
+    assert!(
+        settled.iter().any(|record| record["type"] == json!("agent_settled")),
+        "{settled:?}"
+    );
+    // The next prompt starts directly, which proves the cleared one did not keep
+    // a turn open.
+    let next = fake
+        .session
+        .request(
+            json!({ "type": "prompt", "message": "after clear" }),
+            Duration::from_secs(1),
+        )
+        .expect("next prompt");
+    assert_eq!(next["data"]["disposition"], json!("started"), "{next}");
+    // A control round trip makes the CLI read the prompt before the log is read.
+    fake.session
+        .request(
+            json!({ "type": "set_model", "provider": "claude", "modelId": "opus" }),
+            Duration::from_secs(1),
+        )
+        .expect("barrier");
+    let log = std::fs::read_to_string(fake.cwd.join(".control.log")).expect("control log");
+    assert!(!log.contains("never sent"), "{log}");
+    assert!(log.contains("after clear"), "{log}");
+}
+
+#[test]
+fn an_aborted_turn_frees_the_queue_when_its_result_arrives() {
+    let scratch = Scratch::new("claude-queue-abort");
+    let fake = RunningFake::start(
+        &scratch,
+        &[(".hold_prompt", "yes"), (".interrupt_order", "after")],
+    );
+    fake.session
+        .request(
+            json!({ "type": "prompt", "message": "first prompt" }),
+            Duration::from_secs(1),
+        )
+        .expect("first prompt");
+    let queued = fake
+        .session
+        .request(
+            json!({ "type": "follow_up", "message": "after abort" }),
+            Duration::from_secs(1),
+        )
+        .expect("queue");
+    assert_eq!(queued["data"]["disposition"], json!("queued"), "{queued}");
+    let aborted = fake
+        .session
+        .request(json!({ "type": "abort" }), Duration::from_secs(1))
+        .expect("abort");
+    assert_eq!(aborted["aborted"], json!(true), "{aborted}");
+    assert!(
+        !std::fs::read_to_string(fake.cwd.join(".control.log"))
+            .expect("control log")
+            .contains("after abort"),
+        "a queued prompt must wait for the interrupted turn's result"
+    );
+    // The fake emits the interrupted turn's late result on the next control
+    // request; release the next prompt so it can finish normally.
+    std::fs::write(fake.cwd.join(".hold_prompt"), "no").expect("release");
+    fake.session
+        .request(
+            json!({ "type": "set_model", "provider": "claude", "modelId": "opus" }),
+            Duration::from_secs(1),
+        )
+        .expect("flush late result");
+    let seen = until(&fake.records, |record| record["type"] == json!("agent_settled"));
+    assert!(
+        seen.iter().any(|record| record["type"] == json!("agent_settled")),
+        "{seen:?}"
+    );
+    let log = std::fs::read_to_string(fake.cwd.join(".control.log")).expect("control log");
+    assert!(log.contains("after abort"), "{log}");
 }
 
 #[test]

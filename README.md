@@ -129,10 +129,14 @@ back to the CLI unchanged. The picker also offers `acceptEdits`, `plan`,
 `set_permission_mode`. Thinking effort is the model's own (`low` … `max`), changed
 through Claude Code's flag-settings layer.
 
-The CLI keeps its prompts and its transcript. This daemon therefore refuses to
-clear its queue or replay a session, does not offer forks or a stored-conversation
-list, and lists no background jobs — the same rule as the harness: what the route
-does not expose is refused rather than faked.
+The CLI keeps its transcript. This daemon therefore refuses to replay a session,
+does not offer forks or a stored-conversation list, and lists no background jobs —
+the same rule as the harness: what the route does not expose is refused rather
+than faked. Prompts sent while a turn runs are held by the daemon and written to
+the CLI when the current turn's `result` arrives, so the composer's queue shows
+them and can remove, edit or promote them. Claude Code's stream-json input has no
+mid-turn injection, so a steer or promoted prompt still runs after the current
+turn ends rather than inside it.
 
 ### omp
 

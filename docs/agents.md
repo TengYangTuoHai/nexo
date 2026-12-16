@@ -59,6 +59,11 @@ as the projection. Nothing stores it twice.
 
 Every agent's queue rewrite is **clear and re-send**: there is no primitive for
 reordering in place, and every client sees the host's next projection either way.
+Claude Code's stream-json input exposes no queue of its own, so the transport
+holds prompts sent while a turn runs and writes the next one only when the turn's
+`result` arrives; the `queue_update` snapshot it reports is the daemon's own. A
+`steer` waits in the steering list for the same reason — the CLI has no mid-turn
+injection, so it runs when the current turn ends.
 
 - A queued prompt keeps three things: the words its card shows, the prompt text the
   agent was sent, and the file references it carried — a rewrite re-sends the text and

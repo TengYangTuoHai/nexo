@@ -22,6 +22,11 @@
 //! * **A turn is not a session.** Closing stdin ends the session; a `result`
 //!   message ends a turn. The process stays up for the next one, so a thread pays
 //!   for its CLI start once.
+//! * **The queue is this session's.** The CLI's stream-json input has no call
+//!   that lists, edits or clears the prompts it queues while a turn runs, so a
+//!   prompt sent while a turn is open is held here and written to the CLI when
+//!   the turn's `result` arrives. The queue is reported as the fold's
+//!   `queue_update` snapshot, which is what makes it visible and editable.
 
 pub mod translate;
 
@@ -132,6 +137,21 @@ struct PendingAbort {
     terminal: Option<Value>,
 }
 
+/// One prompt the daemon holds for the next turn.
+#[derive(Debug, Clone)]
+struct QueuedPrompt {
+    id: String,
+    text: String,
+    images: Vec<Value>,
+}
+
+/// Which of the two queues a prompt waits in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueueKind {
+    Steering,
+    FollowUp,
+}
+
 /// The session the reader thread and the commands share.
 #[derive(Debug, Default)]
 pub struct State {
@@ -157,10 +177,18 @@ pub struct State {
     /// not leak into the next turn, so the durable assistant message drops it.
     pub thinking_open: Option<(u32, String)>,
     /// Accepted prompts, including one whose first output has not arrived. The
-    /// CLI consumes these in order; each result retires one identity.
+    /// daemon writes one prompt at a time, so its front is the turn the CLI is
+    /// running; each result retires one identity.
     pending_turns: VecDeque<u64>,
     next_turn: u64,
     pending_abort: Option<PendingAbort>,
+    /// Prompts the daemon holds while a turn is open. Steering and follow-up are
+    /// kept apart because the composer draws a pending steer in the transcript
+    /// and a follow-up in the queue card; steering is written first when the turn
+    /// ends.
+    queued_steering: VecDeque<QueuedPrompt>,
+    queued_follow_up: VecDeque<QueuedPrompt>,
+    next_queue: u64,
 }
 
 impl State {
@@ -242,6 +270,79 @@ impl State {
         self.next_turn += 1;
         self.pending_turns.push_back(self.next_turn);
         self.next_turn
+    }
+
+    /// Whether a prompt sent now has to wait: a turn is open or accepted, or
+    /// queued prompts already have not started.
+    fn busy(&self) -> bool {
+        self.turn_open
+            || !self.pending_turns.is_empty()
+            || !self.queued_steering.is_empty()
+            || !self.queued_follow_up.is_empty()
+    }
+
+    fn enqueue(&mut self, kind: QueueKind, text: &str, images: &[Value]) -> Value {
+        self.next_queue += 1;
+        let prompt = QueuedPrompt {
+            id: format!("claude-q{}", self.next_queue),
+            text: text.to_owned(),
+            images: images.to_vec(),
+        };
+        match kind {
+            QueueKind::Steering => self.queued_steering.push_back(prompt),
+            QueueKind::FollowUp => self.queued_follow_up.push_back(prompt),
+        }
+        self.queue_record()
+    }
+
+    fn dequeue(&mut self) -> Option<QueuedPrompt> {
+        self.queued_steering
+            .pop_front()
+            .or_else(|| self.queued_follow_up.pop_front())
+    }
+
+    fn queue_record(&self) -> Value {
+        let items = |queue: &VecDeque<QueuedPrompt>| -> Vec<Value> {
+            queue
+                .iter()
+                .map(|prompt| json!({ "id": prompt.id, "text": prompt.text }))
+                .collect()
+        };
+        json!({
+            "type": "queue_update",
+            "steering": items(&self.queued_steering),
+            "followUp": items(&self.queued_follow_up),
+        })
+    }
+
+    fn clear_queue(&mut self) -> Value {
+        self.queued_steering.clear();
+        self.queued_follow_up.clear();
+        self.queue_record()
+    }
+
+    /// The stream-json user frame for one prompt.
+    fn prompt_frame(&self, text: &str, images: &[Value]) -> Value {
+        let mut content = Vec::with_capacity(images.len() + 1);
+        if !text.trim().is_empty() {
+            content.push(json!({ "type": "text", "text": text }));
+        }
+        for image in images {
+            content.push(json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image.get("mimeType").and_then(Value::as_str).unwrap_or(""),
+                    "data": image.get("data").and_then(Value::as_str).unwrap_or(""),
+                },
+            }));
+        }
+        json!({
+            "type": "user",
+            "session_id": self.session_id.clone().unwrap_or_default(),
+            "message": { "role": "user", "content": content },
+            "parent_tool_use_id": Value::Null,
+        })
     }
 
     /// Resolves an interrupt without letting its late answer attach to a later
@@ -410,6 +511,40 @@ impl Inner {
         let waiters = std::mem::take(&mut *self.waiting.lock().expect("waiting lock"));
         for (_, waiter) in waiters {
             let _ = waiter.send(Err(BridgeError::Gone(reason.to_owned())));
+        }
+    }
+
+    /// Starts the next queued prompt once the running turn has ended and no
+    /// interrupt is waiting on its answer. It is called from the reader after a
+    /// `result` and from an interrupt that finished a turn, so the queue drains
+    /// without treating the reader as a request lock: the CLI answers nothing
+    /// here, the prompt is only written.
+    fn drain_queued(&self) {
+        let (turn, frame, update) = {
+            let mut state = self.state.lock().expect("session state");
+            if state.pending_abort.is_some() || state.turn_open || !state.pending_turns.is_empty() {
+                return;
+            }
+            let Some(prompt) = state.dequeue() else {
+                return;
+            };
+            let turn = state.reserve_turn();
+            let frame = state.prompt_frame(&prompt.text, &prompt.images);
+            let update = state.queue_record();
+            (turn, frame, update)
+        };
+        self.emit(update);
+        if let Err(error) = self.write_value(&frame) {
+            let update = {
+                let mut state = self.state.lock().expect("session state");
+                state.pending_turns.retain(|pending| *pending != turn);
+                state.clear_queue()
+            };
+            self.emit(update);
+            self.emit(json!({
+                "type": "agent_failed",
+                "error": format!("{DISPLAY_NAME} could not start a queued prompt: {error}"),
+            }));
         }
     }
 }
@@ -668,9 +803,11 @@ impl ClaudeSession {
         }
     }
 
-    /// One prompt into the CLI's input. The CLI queues it while a turn runs and
-    /// runs it after, and the replay of the same message is its transcript row.
-    fn prompt(&self, record: &Value) -> Result<Value, BridgeError> {
+    /// One prompt: starts the turn when the session is idle, or joins the
+    /// daemon's queue when a turn is open. A queued prompt is written to the CLI
+    /// only when the result of the turn before it arrives, which is what keeps
+    /// the CLI's hidden queue empty and the snapshot this daemon reports true.
+    fn prompt(&self, record: &Value, kind: QueueKind) -> Result<Value, BridgeError> {
         let text = record.get("message").and_then(Value::as_str).unwrap_or("");
         let images = record
             .get("images")
@@ -680,41 +817,25 @@ impl ClaudeSession {
         if text.trim().is_empty() && images.is_empty() {
             return Ok(json!({ "success": false, "error": "there is nothing to send" }));
         }
-        let mut content = Vec::with_capacity(images.len() + 1);
-        if !text.trim().is_empty() {
-            content.push(json!({ "type": "text", "text": text }));
-        }
-        for image in images {
-            content.push(json!({
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": image.get("mimeType").and_then(Value::as_str).unwrap_or(""),
-                    "data": image.get("data").and_then(Value::as_str).unwrap_or(""),
-                },
-            }));
-        }
-        let session_id = self
-            .inner
-            .state
-            .lock()
-            .expect("session state")
-            .session_id
-            .clone()
-            .unwrap_or_default();
-        let frame = json!({
-            "type": "user",
-            "session_id": session_id,
-            "message": { "role": "user", "content": content },
-            "parent_tool_use_id": Value::Null,
-        });
-        // Register before writing: a fast CLI can finish the turn before its
-        // write acknowledgement is mirrored into the fold.
-        let (turn, queued) = {
+        let (turn, frame, queued) = {
             let mut state = self.inner.state.lock().expect("session state");
-            let queued = !state.pending_turns.is_empty();
-            (state.reserve_turn(), queued)
+            if state.busy() {
+                let update = state.enqueue(kind, text, images);
+                (None, None, Some(update))
+            } else {
+                // Register before writing: a fast CLI can finish the turn before
+                // its write acknowledgement is mirrored into the fold.
+                let turn = state.reserve_turn();
+                let frame = state.prompt_frame(text, images);
+                (Some(turn), Some(frame), None)
+            }
         };
+        if let Some(update) = queued {
+            self.inner.emit(update);
+            return Ok(json!({ "success": true, "data": { "disposition": "queued" } }));
+        }
+        let turn = turn.expect("an idle session reserves a turn");
+        let frame = frame.expect("an idle session builds a prompt frame");
         if let Err(error) = self.inner.write_value(&frame) {
             self.inner
                 .state
@@ -724,9 +845,7 @@ impl ClaudeSession {
                 .retain(|pending| *pending != turn);
             return Err(error);
         }
-        Ok(json!({ "success": true, "data": {
-            "disposition": if queued { "queued" } else { "started" },
-        } }))
+        Ok(json!({ "success": true, "data": { "disposition": "started" } }))
     }
 
     /// Stops the accepted turn, including the wait before its first output. The
@@ -760,21 +879,29 @@ impl ClaudeSession {
         if let Some(terminal) = released {
             self.inner.emit(terminal);
         }
+        if answer.is_ok() {
+            let dialogs = {
+                let mut state = self.inner.state.lock().expect("session state");
+                state.take_dialogs()
+            };
+            for id in dialogs {
+                // A question no process is waiting on any more: the projection clears
+                // its dialog rather than leaving the composer paused forever.
+                self.inner.emit(json!({
+                    "type": "extension_ui_response",
+                    "id": id,
+                    "cancelled": true,
+                }));
+            }
+        }
+        // A result that raced the interrupt may already have ended the turn and
+        // freed the queue; this starts its next prompt. While the turn is still
+        // active, or the process is gone, it does nothing.
+        if !matches!(answer, Err(ControlFailure::Transport(_))) {
+            self.inner.drain_queued();
+        }
         if let Err(failure) = answer {
             return failure.into_answer();
-        }
-        let dialogs = {
-            let mut state = self.inner.state.lock().expect("session state");
-            state.take_dialogs()
-        };
-        for id in dialogs {
-            // A question no process is waiting on any more: the projection clears
-            // its dialog rather than leaving the composer paused forever.
-            self.inner.emit(json!({
-                "type": "extension_ui_response",
-                "id": id,
-                "cancelled": true,
-            }));
         }
         Ok(json!({ "success": true, "aborted": true }))
     }
@@ -901,7 +1028,10 @@ impl ClaudeSession {
     fn command(&self, record: &Value, timeout: Duration) -> Result<(Value, bool), BridgeError> {
         let command = record.get("type").and_then(Value::as_str).unwrap_or("");
         let (answer, mirrored) = match command {
-            "prompt" | "steer" | "follow_up" => (self.prompt(record)?, true),
+            "prompt" | "follow_up" => (self.prompt(record, QueueKind::FollowUp)?, true),
+            // Claude Code's stream-json input has no mid-turn injection; a steer
+            // waits in the steering list and runs when the current turn ends.
+            "steer" => (self.prompt(record, QueueKind::Steering)?, true),
             "abort" => (self.abort(timeout)?, true),
             "get_state" => {
                 let answer = {
@@ -970,18 +1100,16 @@ impl ClaudeSession {
                 }),
                 false,
             ),
-            // The CLI holds its own prompt queue and does not expose it; clearing
-            // one prompt at a time would need ids this daemon never sees. Saying so
-            // is better than reporting a queue that is still there.
-            "clear_queue" => (
-                json!({
-                    "success": false,
-                    "error": format!(
-                        "{DISPLAY_NAME} keeps its own prompt queue; this daemon cannot clear it"
-                    ),
-                }),
-                false,
-            ),
+            "clear_queue" => {
+                let update = self
+                    .inner
+                    .state
+                    .lock()
+                    .expect("session state")
+                    .clear_queue();
+                self.inner.emit(update);
+                (json!({ "success": true }), false)
+            }
             "new_session" | "switch_session" | "fork_session" => (
                 json!({
                     "success": false,
@@ -1130,6 +1258,8 @@ fn read_stdout(inner: Arc<Inner>, stdout: impl Read) {
         }
     }
     let stopped = inner.stopped.load(Ordering::SeqCst);
+    let update = inner.state.lock().expect("session state").clear_queue();
+    inner.emit(update);
     inner.emit(json!({
         "type": "process_exit",
         "epoch": inner.epoch,
@@ -1154,12 +1284,16 @@ fn handle_frame(inner: &Arc<Inner>, frame: Value) {
         }
         "control_request" => handle_control_request(inner, &frame),
         _ => {
+            let ended_turn = frame.get("type").and_then(Value::as_str) == Some("result");
             let records = {
                 let mut state = inner.state.lock().expect("session state");
                 translate::message(&mut state, &frame)
             };
             for record in records {
                 inner.emit(record);
+            }
+            if ended_turn {
+                inner.drain_queued();
             }
         }
     }
