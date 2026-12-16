@@ -129,6 +129,17 @@ def update_manifest(directory, version, key, archive_tag=None):
     return [out / "latest.json", signature]
 
 
+def daemon_release_tag(daemon_version):
+    """The release an app fetches for a daemon version.
+
+    A client downloads `daemon-v<version>` where the version is the daemon's own
+    protocol identity embedded in the app, never the app's release version. Both
+    release paths tag by this version; previews share the release until the
+    daemon version changes.
+    """
+    return "daemon-v" + daemon_version
+
+
 def release_info(tag):
     result = subprocess.run(["gh", "release", "view", tag, "-R", REPO, "--json",
                              "isDraft,targetCommitish,assets"], capture_output=True, text=True)
@@ -263,39 +274,49 @@ def unchanged_since(head):
         raise ValueError(f"Checkout changed during the build: {unexpected or 'HEAD moved'}")
 
 
-def publish_preview(head, version, daemon_version, update_key, ssh_target):
-    """Publishes this commit as the preview channel: a version-tagged release that
-    holds the archives, and a `preview` release whose manifest points at them.
+def publish_preview(head, app_version, daemon_version, update_key, ssh_target):
+    """Publishes this commit as the preview channel: an app release under its own
+    version, a daemon release under the daemon's version, and a `preview` release
+    whose manifest points at them.
 
-    Two releases, because the two have different lifetimes. `v<version>` is
-    immutable — the manifest names archives that stay exactly the bytes they were
-    — and `preview` is replaced on every push, holding only the manifest and its
-    signature, so the window in which a client can read a half-replaced channel is
-    the time it takes to upload two small files.
+    The app release `v<app_version>` is immutable — the manifest names archives
+    that stay exactly the bytes they were — and `preview` is replaced on every
+    push, holding only the manifest and its signature, so the window in which a
+    client can read a half-replaced channel is the time it takes to upload two
+    small files. The daemon release is `daemon-v<daemon_version>`, the tag a
+    connecting app downloads from GitHub for a remote host on another platform:
+    it is shared by every preview of the same daemon version and reused unchanged
+    when the daemon sources and version did not move, so a preview never locks a
+    remote machine out of the release it asks for.
 
-    `version` arrives here already rewritten to `<release>-preview.<n>` by
+    `app_version` arrives here already rewritten to `<release>-preview.<n>` by
     `scripts/preview-version.py`, which the workflow runs before this one: it writes
     the number into `nsh.json` in this checkout, because that is where
     `nsh update-manifest` reads it, and leaves it uncommitted — the number names a
     build, not the commit, and the four runners have to agree on it before this job
     produces the manifest.
     """
-    app = "v" + version
-    daemon = "daemon-v" + version
-    # A preview's tags are new every run, so they are never compared against a
-    # published release: the check exists to stop one version being published twice.
+    app = "v" + app_version
+    daemon = daemon_release_tag(daemon_version)
     directory = ROOT / "dist/releases" / head
     directory.mkdir(parents=True, exist_ok=True)
     lock = (directory.parent / "release.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    built = [build_platform(platform, directory, head, version, from_worktree=True)
+    built = [build_platform(platform, directory, head, app_version, from_worktree=True)
              for platform in PLATFORMS]
     unchanged_since(head)
-    update_assets = update_manifest(directory, version, update_key, archive_tag=app)
+    update_assets = update_manifest(directory, app_version, update_key, archive_tag=app)
     daemon_assets = [path for pair, _ in built for path in pair]
     app_assets = [path for _, pair in built for path in pair] + update_assets
-    notes = (f"Preview of {version}, built from {head}. macOS and Linux, arm64 and x86_64. "
+    notes = (f"Preview of {app_version}, built from {head}. macOS and Linux, arm64 and x86_64. "
              f"Required remote daemon: {daemon}.")
+    # A failed earlier preview can leave a draft under this shared daemon tag; a
+    # draft has no git tag, so replace it at another commit instead of blocking
+    # every later preview of the same daemon version. A draft at this commit is
+    # resumed by `publish`.
+    existing = release_info(daemon)
+    if existing is not None and existing["isDraft"] and existing["targetCommitish"] != head:
+        run("gh", "release", "delete", daemon, "-R", REPO, "--yes")
     publish(daemon, head, daemon_assets, True, notes,
             looks={"prerelease": True})
     run(sys.executable, "scripts/test-release-ssh.py", ssh_target, daemon_version)
@@ -313,8 +334,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ssh-target", required=True, help="Linux SSH host for the isolated cold-install test")
     parser.add_argument("--preview", action="store_true",
-                        help="Publish this commit as the preview channel: the archives under "
-                             "v<version> and the channel's manifest under the channel's tag")
+                        help="Publish this commit as the preview channel: the app archives "
+                             "under v<version>, the daemon archives under "
+                             "daemon-v<daemon version>, and the manifest under the channel's tag")
     parser.add_argument("--update-key", default=str(ROOT / "keys/update.secret"),
                         help="The update manifest's signing key (`nsh keygen keys/update`); "
                              "nsh.json's updater.publicKey is its pair")
@@ -333,16 +355,17 @@ def main():
     release_version = json.loads(Path("nsh.json").read_text())["version"]
     version = tomllib.loads(Path("crates/nexo-daemon/Cargo.toml").read_text())["package"]["version"]
     if args.preview:
-        # A preview is one build per commit, published under tags nobody holds on to:
-        # the archives under this preview version's own, the channel's manifest under
-        # one that always names the newest. The checkout carries the version in
-        # `nsh.json`, written by `scripts/preview-version.py` on the branch this runs
-        # on, so it is deliberately not clean here.
+        # A preview publishes the app archives under this preview version's own tag
+        # and the channel's manifest under one that always names the newest; the
+        # daemon archives go under the daemon's own version tag, shared with other
+        # previews and with releases. The checkout carries the version in `nsh.json`,
+        # written by `scripts/preview-version.py` on the branch this runs on, so it
+        # is deliberately not clean here.
         return publish_preview(head, release_version, version, update_key, args.ssh_target)
     if output("git", "status", "--porcelain"):
         raise ValueError("Commit the release sources before building")
     app = "v" + release_version
-    daemon = "daemon-v" + version
+    daemon = daemon_release_tag(version)
     check_source(app, head, False)
     check_source(daemon, head, True)
     directory = ROOT / "dist/releases" / head

@@ -4,7 +4,8 @@
 #
 # It reuses `release.yml` rather than describing a second release: the same
 # per-platform packaging, the same `scripts/release.py --preview`, which publishes
-# the archives under `v<version>` and the channel's manifest under `preview`. What
+# the app archives under `v<version>`, the daemon archives under
+# `daemon-v<daemon version>`, and the channel's manifest under `preview`. What
 # is new here is only where the version comes from — `scripts/preview-version.py`
 # writes `<next patch>-preview.<commit count>` into a branch of its own, because
 # `nsh update-manifest` reads the version from `nsh.json` and refuses an archive

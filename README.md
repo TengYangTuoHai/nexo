@@ -399,13 +399,17 @@ a commit — and `main` never carries it: each runner runs the script on its own
 checkout after settling which commit is being built, and the publishing job checks
 that all four wrote the same number.
 
-Two tags come out of a run. The archives go under the preview version's own tag
-(`v1.0.9-preview.270`), which never changes again; the channel's manifest and its
-signature go under `preview`, which every run replaces. The split keeps the window a
-client can read a half-replaced channel down to the two small files, while the
-archives a manifest names stay exactly the bytes it describes. Both tags are
-published as prereleases, so `releases/latest/download/latest.json` — what an
-install on the release channel reads — never points at one.
+Three tags can come out of a run. The app archives go under the preview version's
+own tag (`v1.0.9-preview.270`), which never changes again. The daemon archives go
+under the daemon's own version tag (`daemon-v0.1.10`) — the tag a connecting app
+asks GitHub for when it upgrades a remote host — and are published only when that
+daemon version is new; later previews reuse the same release until the daemon
+version changes. The channel's manifest and its signature go under `preview`, which
+every run replaces. The split keeps the window a client can read a half-replaced
+channel down to the two small files, while the archives a manifest names stay
+exactly the bytes it describes. Preview releases are published as prereleases, so
+`releases/latest/download/latest.json` — what an install on the release channel
+reads — never points at one.
 
 The channel is `nsh.json`'s `"updater": { "channels": { "preview": … } }` and the
 About page's switch writes `update_channel` beside the session preference. A build
