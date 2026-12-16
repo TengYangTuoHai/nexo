@@ -1380,6 +1380,14 @@ function loadThreadThinkingLevels(
     .then((answer) => {
       if (!catalogScopeIsCurrent(scope, generation)) return false;
       noteThinkingLevels(answer.data);
+      /* A route with no model yet (a thread between creation and its session's
+       * first answer) or a catalog that could not be read is not "this route has
+       * no levels": the next read retries once the shell carries its model. */
+      const problem =
+        typeof answer.data === "object" && answer.data !== null
+          ? (answer.data as { problem?: unknown }).problem
+          : undefined;
+      if (typeof problem === "string") return false;
       catalogLevelsLoaded = true;
       return true;
     })

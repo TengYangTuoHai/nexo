@@ -48,7 +48,10 @@ impl Service {
         // A thread that has never selected or reported a model has no route to ask
         // about yet. Probing an agent would only tell us its unrelated default.
         if shell.model.is_none() {
-            return Ok(json!({ "threadId": thread_id, "data": { "levels": [] } }));
+            return Ok(json!({
+                "threadId": thread_id,
+                "data": { "levels": [], "problem": "the thread has no selected model yet" },
+            }));
         }
         let catalog = self.catalog_for_thread(&shell, false)?;
         if let Some(problem) = catalog.get("problem") {
@@ -61,7 +64,10 @@ impl Service {
         // choose from the model committed now, not the one from before the read.
         let shell = self.catalog_thread(&thread_id)?;
         let Some(model) = &shell.model else {
-            return Ok(json!({ "threadId": thread_id, "data": { "levels": [] } }));
+            return Ok(json!({
+                "threadId": thread_id,
+                "data": { "levels": [], "problem": "the thread has no selected model yet" },
+            }));
         };
         let row = catalog
             .get("models")
