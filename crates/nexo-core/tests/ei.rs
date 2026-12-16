@@ -195,9 +195,9 @@ fn usage_comes_from_eis_session_stats() {
 }
 
 #[test]
-#[ignore = "needs an installed ei-agent with a working profile"]
+#[ignore = "needs an installed ei with a working profile"]
 fn a_real_ei_turn_settles_the_thread() {
-    let program = std::env::var("EI_BINARY").unwrap_or_else(|_| "ei-agent".to_owned());
+    let program = std::env::var("EI_BINARY").unwrap_or_else(|_| "ei".to_owned());
     let scratch = Scratch::new("ei-real");
     let config = EiConfig {
         program: program.into(),

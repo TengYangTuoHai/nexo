@@ -1,13 +1,13 @@
 # Nexo
 
-A T3 Code-inspired coding-agent UI in light and dark appearances and three languages, built with NSH TSX and Tailwind classes. Each thread runs an agent — Pi as a per-thread subprocess in RPC mode (`pi --mode rpc`), DeepSeek Harness as a session on its resident web host (`dsh web`), OpenAI Codex as a thread on its resident app server (`codex app-server`), Claude Code as a per-thread stream-json process (`claude -p`), omp as another per-thread RPC process (`omp --mode rpc`), or ei as a per-thread JSONL RPC process (`ei-agent`) — but the window never talks to any of them: a per-machine **daemon** owns the agent processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
+A T3 Code-inspired coding-agent UI in light and dark appearances and three languages, built with NSH TSX and Tailwind classes. Each thread runs an agent — Pi as a per-thread subprocess in RPC mode (`pi --mode rpc`), DeepSeek Harness as a session on its resident web host (`dsh web`), OpenAI Codex as a thread on its resident app server (`codex app-server`), Claude Code as a per-thread stream-json process (`claude -p`), omp as another per-thread RPC process (`omp --mode rpc`), or ei as a per-thread JSONL RPC process (`ei --rpc`) — but the window never talks to any of them: a per-machine **daemon** owns the agent processes, the event log, and the projection of every thread, and the window is one of its subscribers. The window connects to its local daemon and to any saved SSH environments at the same time; a project or thread belongs to the environment whose daemon owns it. `src/lib.rs` bootstraps the local daemon, opens SSH forwards to remote ones, and exposes the window's native folder chooser.
 
 ## Requirements
 
 - NSH CLI 0.9 or newer
 - Node.js 22.19 or newer for the Pi CLI
 - Pi coding agent installed and authenticated on this machine
-- Optionally, DeepSeek Harness (`dsh`), Codex (`codex`), Claude Code (`claude`), omp (`omp`) and ei (`ei-agent`) — each is needed only for threads that run it
+- Optionally, DeepSeek Harness (`dsh`), Codex (`codex`), Claude Code (`claude`), omp (`omp`) and ei (`ei`) — each is needed only for threads that run it
 
 Install Pi and sign in once:
 
@@ -164,11 +164,12 @@ command — which the window does not use — reaches that limit rather than a r
 ### ei
 
 A thread can also run ei, chosen by its model in the composer. Nexo starts
-`ei-agent` in the thread's checkout and translates its Pi-shaped JSONL records
+`ei --rpc` in the thread's checkout and translates its Pi-shaped JSONL records
 into the same transcript as every other agent. Model and thinking-level catalogs
 come from ei's own configuration; Nexo passes a temporary `EI_SETTINGS_FILE`, so a
 thread's choices do not rewrite the interactive ei client's settings. Use
-`EI_BINARY` when `ei-agent` is not on the daemon's PATH.
+`EI_BINARY` when `ei` is not on the daemon's PATH; an older standalone
+`ei-agent` is still found.
 
 ei keeps its own tool rules. Like Pi, an ei thread runs with full access and Nexo
 does not install approval rules on the user's behalf. The transport owns session

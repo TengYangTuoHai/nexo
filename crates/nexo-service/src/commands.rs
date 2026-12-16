@@ -1988,7 +1988,7 @@ impl Service {
                     program: launch.program.clone(),
                     path: launch.path.clone(),
                     cwd: cwd.clone(),
-                    args: vec!["--no-session".to_owned()],
+                    args: vec!["--rpc".to_owned(), "--no-session".to_owned()],
                     extra_env: vec![(
                         "EI_SETTINGS_FILE".to_owned(),
                         settings.to_string_lossy().into_owned(),

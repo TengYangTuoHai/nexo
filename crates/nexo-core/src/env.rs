@@ -220,7 +220,8 @@ impl Environment {
     /// Pi follows the user's setting, then an inherited `PI_BINARY`, then `pi` on
     /// the PATH. DeepSeek Harness has no setting yet, so it follows `DSH_BINARY`
     /// and then `dsh`; Codex follows `CODEX_BINARY`/`codex`, Claude Code follows
-    /// `CLAUDE_BINARY`/`claude`, and omp follows `OMP_BINARY`/`omp`. Each resolves
+    /// `CLAUDE_BINARY`/`claude`, omp follows `OMP_BINARY`/`omp`, and ei follows
+    /// `EI_BINARY`/`ei` (or the older standalone `ei-agent`). Each resolves
     /// against the child PATH and checks the interpreter named by its shebang.
     pub fn resolve_agent(
         &self,
@@ -400,10 +401,12 @@ impl Environment {
                 return self.with_interpreter(candidate.to_path_buf(), path);
             }
         }
-        match find_in_path("ei-agent", &path) {
+        // ei now ships as one `ei` binary; an older install may still carry the
+        // standalone `ei-agent` and speaks the same RPC protocol.
+        match find_in_path("ei", &path).or_else(|| find_in_path("ei-agent", &path)) {
             Some(found) => self.with_interpreter(found, path),
             None => Err(LaunchError::NotFound {
-                program: "ei-agent".to_owned(),
+                program: "ei".to_owned(),
                 path,
             }),
         }
@@ -788,6 +791,29 @@ mod tests {
             .resolve_claude()
             .expect("resolve");
         assert_eq!(resolved.program, claude);
+    }
+
+    #[test]
+    fn ei_is_found_under_its_current_and_legacy_names() {
+        let scratch = Scratch::new("ei");
+        let path = scratch.path().to_string_lossy().into_owned();
+        let error = environment(path.clone(), None)
+            .resolve_ei()
+            .expect_err("nothing named ei is there");
+        assert!(
+            matches!(error, LaunchError::NotFound { ref program, .. } if program == "ei"),
+            "{error}"
+        );
+
+        let legacy = scratch.write_script("ei-agent", "#!/bin/sh\necho hi\n");
+        let resolved = environment(path.clone(), None)
+            .resolve_ei()
+            .expect("the older standalone name still resolves");
+        assert_eq!(resolved.program, legacy);
+
+        let current = scratch.write_script("ei", "#!/bin/sh\necho hi\n");
+        let resolved = environment(path, None).resolve_ei().expect("resolve");
+        assert_eq!(resolved.program, current, "the current binary wins");
     }
 
     #[test]

@@ -3,6 +3,10 @@ import json
 import os
 import sys
 
+if "--rpc" not in sys.argv:
+    print("ei: --rpc is required for JSONL RPC mode", file=sys.stderr)
+    sys.exit(2)
+
 models = [
     {
         "id": "fake",

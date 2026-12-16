@@ -109,7 +109,7 @@ impl EiSession {
 
 fn bridge_config(config: &EiConfig) -> Result<(BridgeConfig, SettingsFile), BridgeError> {
     let settings = SettingsFile::new(config.settings_file.clone())?;
-    let mut args = Vec::new();
+    let mut args = vec!["--rpc".to_owned()];
     if config.no_session {
         args.push("--no-session".to_owned());
     }
