@@ -407,6 +407,15 @@ export function doneMarkVisible(shell: ThreadShell): boolean {
   return isDone(shell) && doneMarkDismissed()[shell.id] !== shell.latestRunCompletedAt;
 }
 
+/** A done mark on the thread the active window is looking at is already read:
+ * the completion happened in front of the person, or the window came back to
+ * it while that thread was on screen. */
+export function dismissWatchedDoneMark(shell: ThreadShell | null, active: boolean): void {
+  if (!active || shell === null || shell.id !== activeThreadId()) return;
+  if (!doneMarkVisible(shell)) return;
+  dismissDoneMark(shell);
+}
+
 /** The dismissals a previous window kept, applied once per launch. A read that
  * fails, or holds something that is not a completion word, leaves the marks
  * visible, which is the safe default. */

@@ -908,8 +908,8 @@ project-scope combobox, and `handleNewThreadClick` (reference checkout:
   preserves the current composer draft.
 
 The sidebar merges threads from all environments into the same shelves, as T3
-Code does. A remote row has a server icon; its hover card shows its device name.
-Row actions use that thread's connection, and **Load more threads** appears when
+Code does. A remote row has a server icon; the row's bottom-left names its device,
+and its hover card also shows that name. Row actions use that thread's connection, and **Load more threads** appears when
 any environment has another page. Checkouts with the same network Git remote are
 one project group, including across devices; filtering a group includes every
 member. Each daemon resolves repository identity in the background, with bounded
@@ -977,7 +977,7 @@ updating before it can cover this flow.
 
 The row is T3 Code's `SidebarThreadRow` in its card shape, which its Active, Pinned
 and Working shelves use: the project and the row's state on the top line, the title
-under it, the branch or the run's status last. Its surface is T3 Code's
+under it, and the device it runs on last. Its surface is T3 Code's
 `sidebar-row-hover` and `sidebar-row-active` (white at 8% and 11% over this window's
 black), its title is 14pt medium, and the project, the branch and the time are the
 12pt `secondary-label` grey a step below it.

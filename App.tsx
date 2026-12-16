@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
+import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, lifecycle, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
@@ -123,7 +123,7 @@ import {
   rememberModel,
   rememberThinkingLevel,
 } from "./src/sessionPreference";
-import { activeThreadId, dismissDoneMark, doneMarkVisible, hasRunInFlight, restoreDoneMarks, setActiveThread, sidebarRunStatus } from "./src/threads";
+import { activeThreadId, dismissDoneMark, dismissWatchedDoneMark, doneMarkVisible, hasRunInFlight, restoreDoneMarks, setActiveThread, sidebarRunStatus } from "./src/threads";
 import { dockMenuItems } from "./src/dockMenu";
 import {
   dismissThreadNotification,
@@ -472,6 +472,15 @@ function DesktopShell() {
    * with the presets that agent is known to ship. */
   effect(() => {
     refreshWorkModes();
+  });
+
+  /* The thread on screen in an active window has been read: a run that ends
+   * while the person is looking at it leaves no Done mark, and bringing the
+   * window back to that thread reads a completion they missed while away. */
+  effect(() => {
+    if (lifecycle() !== "active") return;
+    const id = activeThreadId();
+    dismissWatchedDoneMark(id === null ? null : projectedShell(id), true);
   });
 
   /* The composer's completion list: the agent's catalog is asked for when a word
@@ -1840,8 +1849,11 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
         </If>
       </View>
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingTop: 2 }}>
-        <Text style={{ flex: 1, minWidth: 0, color: palette.sidebarMutedForeground, fontSize: 12, numberOfLines: 1 }}>
-          {shell().branch ?? shell().status}
+        <Text
+          testID={`sidebar-thread-device-${shell().id}`}
+          style={{ flex: 1, minWidth: 0, color: palette.sidebarMutedForeground, fontSize: 12, numberOfLines: 1 }}
+        >
+          {environmentLabel(shell().environmentId)}
         </Text>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 0 }}>
           {/* A local write in flight, not the run: the run is already the row's

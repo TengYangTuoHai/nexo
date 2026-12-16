@@ -4,6 +4,7 @@ import {
   activeThreadId,
   archivedFrom,
   dismissDoneMark,
+  dismissWatchedDoneMark,
   doneMarkVisible,
   isDone,
   isSettled,
@@ -282,4 +283,29 @@ test("a completed run leaves the done mark, and clicking the session dismisses i
   expect(isDone(shell({ status: "completed", latestRunCompletedAt: null }))).toBe(false);
   expect(isDone(shell({ status: "completed", latestRunCompletedAt: new Date(T0).toISOString(), settledOverride: "settled" }))).toBe(false);
   expect(isDone(shell({ status: "completed", latestRunCompletedAt: new Date(T0).toISOString(), archivedAt: new Date(T0).toISOString() }))).toBe(false);
+});
+
+test("a done mark on the thread the active window is looking at is read", () => {
+  const watched = shell({
+    id: "t-watched",
+    status: "completed",
+    latestRunCompletedAt: new Date(T0).toISOString(),
+  });
+  const other = shell({
+    id: "t-other",
+    status: "completed",
+    latestRunCompletedAt: new Date(T0).toISOString(),
+  });
+  setActiveThread("t-watched");
+
+  /* A background window, or a thread that is not on screen, keeps the mark. */
+  dismissWatchedDoneMark(watched, false);
+  dismissWatchedDoneMark(other, true);
+  expect(doneMarkVisible(watched)).toBe(true);
+  expect(doneMarkVisible(other)).toBe(true);
+
+  /* The active window looking at the completed thread reads it at once. */
+  dismissWatchedDoneMark(watched, true);
+  expect(doneMarkVisible(watched)).toBe(false);
+  setActiveThread(null);
 });

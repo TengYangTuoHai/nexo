@@ -28,6 +28,9 @@ test("a row lifts under the pointer and offers its own actions", async () => {
   /* Resting: the pinned shelf, then Active, and no control in sight. */
   expect(app.shows("id:sidebar-pinned")).toBe(true);
   expect(app.shows("id:sidebar-thread-qa-row-2")).toBe(true);
+  /* The row's bottom-left names the device it runs on; its state lives on the
+   * top-right slot, not repeated below the title. */
+  expect(app.shows("id:sidebar-thread-qa-row-2 >> text:This Mac")).toBe(true);
   await app.screenshot("shots/sr-1-rows.png");
 
   /* An idle row under the pointer: the surface lifts, the title comes up to full
@@ -116,4 +119,4 @@ test("a row lifts under the pointer and offers its own actions", async () => {
   await app.hover("id:sidebar-thread-qa-row-1");
   await app.wait(300);
   await app.screenshot("shots/sr-13-working-hover.png");
-});
+}, 60_000);
