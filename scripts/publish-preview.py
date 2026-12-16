@@ -37,7 +37,9 @@ def main() -> int:
         sys.exit(f"Previews publish from main, not {branch}; switch to main first.")
     # Published daemons are known from tags the workflow created on origin; a
     # checkout that never fetched them cannot see which version is already out.
-    run("fetch", "origin", "main", "--tags")
+    # Only the daemon tags are fetched: the `preview` channel tag moves on every
+    # run, and `--tags` refuses to move a local tag it already has.
+    run("fetch", "origin", "main", "+refs/tags/daemon-v*:refs/tags/daemon-v*")
     if subprocess.run(
         ["git", "merge-base", "--is-ancestor", "origin/main", "HEAD"], cwd=ROOT
     ).returncode != 0:
