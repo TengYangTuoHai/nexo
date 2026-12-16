@@ -15,6 +15,8 @@ test("an ei model can be picked and completes a full-access thread", async () =>
 
   await app.press("id:model-control");
   await app.waitFor("id:model-picker");
+  /* A draft opens on Pi; the rail switches to ei so its catalog is listed. */
+  await app.press("id:model-source-ei");
   await app.waitFor("text:Fake ei", { timeout: 20000 });
   await app.screenshot("shots/ei-1-picker.png");
   await app.type("id:model-search", "Fake ei");

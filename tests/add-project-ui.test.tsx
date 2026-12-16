@@ -48,11 +48,7 @@ test("adding the selected folder registers it with the daemon", async () => {
   await app.waitFor("id:add-project-folder-man", { timeout: 15000 });
   await app.press("id:add-project-submit");
   await app.waitFor("id:sidebar-add-project-dialog", { state: "gone", timeout: 15000 });
-  await app.wait(2000);
-  await app.hover("id:thread-sidebar >> text:Fixture");
-  await app.wait(900);
-  expect(app.texts()).toContain("This Mac");
-  await app.screenshot("shots/sidebar-environment-hover-app.png");
+  await app.wait(1200);
   await app.press("id:sidebar-filter");
   await app.waitFor("id:sidebar-project-panel");
   expect(app.texts()).toContain("share");

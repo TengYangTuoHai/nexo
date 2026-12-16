@@ -15,6 +15,7 @@ async function launch() {
     width: 1280,
     height: 820,
     network: "live",
+    storage: { theme_appearance: "dark" },
   });
   await app.waitFor("id:thread-sidebar");
   await app.wait(700);
@@ -100,19 +101,19 @@ test("a row lifts under the pointer and offers its own actions", async () => {
   /* A run in flight leads its row with its state and how long it has been at it,
    * where an idle row shows the time it was last touched. The fixture's fake Pi
    * streams its turn slowly, so the row stays working long enough to read. */
-  await app.press("id:sidebar-thread-qa-row-2");
+  await app.press("id:sidebar-thread-qa-row-1");
   await app.wait(600);
   await app.type("id:composer-input", "Paint the sidebar row");
   await app.keyboard.press("enter");
-  await app.waitFor("id:sidebar-thread-run-qa-row-2");
+  await app.waitFor("id:sidebar-thread-run-qa-row-1");
   await app.wait(300);
   /* The state is the row's own, in the palette's `--update` blue. */
-  expect(app.spanStyle("id:sidebar-thread-run-qa-row-2 >> text:Working").color).toBe("#366bf1ff");
+  expect(app.spanStyle("id:sidebar-thread-run-qa-row-1 >> text:Working").color).toBe("#366bf1ff");
   await app.screenshot("shots/sr-12-working.png");
 
   /* Under the pointer the state gives way to the row's own action, as the time
    * does on an idle row. */
-  await app.hover("id:sidebar-thread-qa-row-2");
+  await app.hover("id:sidebar-thread-qa-row-1");
   await app.wait(300);
   await app.screenshot("shots/sr-13-working-hover.png");
 });

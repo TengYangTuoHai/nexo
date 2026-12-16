@@ -11,6 +11,7 @@
  *   scripts/test.sh tests/workmode-ui.test.tsx --target macos
  */
 import { expect, open, test } from "nsh/test";
+import { chooseFreshHarnessSession, openLocalDraft, pointDraftAtDsh } from "./support/test-new-thread";
 
 test("a harness thread shows and switches its work mode", async () => {
   const app = await open("../App.tsx", {
@@ -27,27 +28,11 @@ test("a harness thread shows and switches its work mode", async () => {
    * scratch state directory starts one from nothing. The press is retried rather
    * than raced against "Connecting" disappearing. */
   await app.waitFor("id:sidebar-new-thread", { timeout: 90_000 });
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await app.press("id:sidebar-new-thread");
-      break;
-    } catch (error: unknown) {
-      if (attempt > 60) throw error;
-      await app.wait(1000);
-    }
-  }
-  await app.waitFor("id:sidebar-new-thread-environment-local", { timeout: 20000 });
-  await app.press("id:sidebar-new-thread-environment-local");
-  await app.waitFor("id:sidebar-new-thread-agent-dsh", { timeout: 15000 });
-  await app.press("id:sidebar-new-thread-agent-dsh");
-  await app.waitFor("label:Search projects to start a thread in", { timeout: 15000 });
-  await app.keyboard.press("enter");
-  /* A harness thread asks which conversation: a new one here. */
-  await app.waitFor("id:sidebar-new-thread-session-fresh", { timeout: 90_000 });
-  await app.press("id:sidebar-new-thread-session-fresh");
-  /* A cold state directory boots the harness host for the first time, which is
-   * seconds of node before the thread exists. */
-  await app.waitFor("id:sidebar-new-thread-dialog", { state: "gone", timeout: 90_000 });
+  await openLocalDraft(app);
+  /* The agent is one of the model picker's choices now: point the draft at the
+   * harness, then choose a fresh conversation for it. */
+  await pointDraftAtDsh(app);
+  await chooseFreshHarnessSession(app);
   await app.waitFor("id:permissions-control", { timeout: 30_000 });
   /* The chip labels itself from the catalog the agent reports, so it fills a
    * moment after the row does. The host's own names are the preset ids. */

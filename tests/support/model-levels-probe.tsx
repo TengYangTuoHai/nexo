@@ -36,7 +36,7 @@ function Probe() {
   return (
     <View testID="probe">
       <Text testID="level">{level() ?? "none"}</Text>
-      <View style={{ width: 240, height: 40, marginTop: 380 }}>
+      <View style={{ width: 240, height: 40, marginTop: 380, marginLeft: 620 }}>
         <View
           ref={(node) => {
             anchor.set(node);

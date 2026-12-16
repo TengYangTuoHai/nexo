@@ -62,7 +62,7 @@ test("typing after selecting transcript text lands in the composer", async () =>
   /* Select the user bubble's text, so a non-input view inside the chat screen
    * holds the keyboard. Every message the file left behind shows a bubble of
    * its own, so the drag targets this bubble by its text. */
-  await app.drag("text:Select my bubble.", { x: 80 });
+  await app.drag("id:transcript >> text:Select my bubble.", { x: 80 });
   await app.keyboard.press("a");
   expect(app.value("id:composer-input")).toContain("a");
 }, 120_000);

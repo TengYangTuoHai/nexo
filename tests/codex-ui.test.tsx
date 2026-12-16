@@ -20,8 +20,9 @@ test("a Codex model can be picked from the same rail as Pi and Harness", async (
 
   await app.press("id:model-control");
   await app.waitFor("id:model-picker");
-  /* Every agent's catalog arrives behind the panel; Codex's row is the one this
-   * test is about. */
+  /* A draft opens on its preferred agent; the rail switches to Codex so its
+   * catalog is the one the panel lists. */
+  await app.press("id:model-source-codex");
   await app.waitFor("text:Codex One", { timeout: 20000 });
   await app.screenshot("shots/codex-1-picker.png");
 
@@ -65,9 +66,13 @@ test("a Codex model can be picked from the same rail as Pi and Harness", async (
    * still inside that call's step. */
   await app.type("id:composer-input", "reasoning please");
   await app.keyboard.press("enter");
-  await app.waitFor("text:Then reply.", { timeout: 60000 });
   await app.waitUntil(() => !app.shows("id:composer-stop"), { timeout: 60000 });
-  await app.press("text:Ran commands >> nth=0");
+  /* A completed turn folds its process rows; open the second turn's fold to
+   * read the two reasoning rows and the call between them. */
+  await app.waitFor("text:Completed in", { timeout: 15000 });
+  await app.press("text:Completed in");
+  await app.press("text:Ran 1 command >> nth=0");
+  await app.waitFor("text:Then reply.", { timeout: 10000 });
   await app.waitFor("text:First look.", { timeout: 10000 });
   await app.screenshot("shots/codex-3-reasoning.png");
   await app.wait(2600);

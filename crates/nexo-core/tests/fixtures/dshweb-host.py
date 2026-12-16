@@ -97,6 +97,14 @@ class Handler(BaseHTTPRequestHandler):
             result["value"] = {"presets": [{"id": "standard", "name": "Standard", "isDefault": True}]}
         elif method == "commands/list":
             result["value"] = [{"name": "fixture", "description": "Fixture command"}]
+        elif method == "session/list":
+            result["value"] = {"items": [{
+                "sessionId": "fixture-stored-session",
+                "cwd": "/tmp/nexo-fixture-project",
+                "projections": {"values": {"title": "Fixture conversation"}},
+                "updatedAt": 1700000000000,
+                "running": False,
+            }]}
         body = json.dumps({"result": result}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

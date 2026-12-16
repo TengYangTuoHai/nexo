@@ -18,6 +18,8 @@ test("a long approval scrolls inside its card", async () => {
 
   await app.press("id:model-control");
   await app.waitFor("id:model-picker");
+  /* A draft opens on Pi; the rail switches to Codex for this test's model. */
+  await app.press("id:model-source-codex");
   await app.waitFor("text:Codex One", { timeout: 20000 });
   await app.type("id:model-search", "Codex One");
   await app.wait(300);
