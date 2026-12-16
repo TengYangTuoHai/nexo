@@ -33,6 +33,8 @@ export interface DaemonClientOptions {
   onResync?: DaemonResync;
   onState?: DaemonStateChange;
   requestTimeoutMs?: number;
+  heartbeatIntervalMs?: number;
+  heartbeatTimeoutMs?: number;
   reconnectBaseMs?: number;
   reconnectMaxMs?: number;
 }
@@ -82,6 +84,16 @@ type Subscription = {
 };
 const asError = (error: unknown): Error => error instanceof Error ? error : new Error(String(error));
 
+/** How often a live socket proves both directions still reach the other side.
+ * The daemon's own WebSocket ping is answered by the native client without the
+ * window, so it cannot show that this window's read loop and write chain still
+ * move; a protocol ping comes through both and is answered by the window. */
+const HEARTBEAT_INTERVAL_MS = 30_000;
+/** How long a heartbeat may go unanswered before its socket is replaced. A
+ * request timeout alone cannot tell a slow daemon from a wedged connection: a
+ * daemon busy with a query still answers pings, a wedged socket does not. */
+const HEARTBEAT_TIMEOUT_MS = 10_000;
+
 /** Whether a payload names a thread. The agent catalog is the one method whose
  * payload either names one or asks about an agent that has none. */
 function namesThread(payload: JsonValue): boolean {
@@ -102,6 +114,9 @@ export class DaemonClient {
   private writeTail: Promise<void> = Promise.resolve();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private receiptTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatDeadline: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatAtMs: number | null = null;
   private welcome: { resolve: (value: Welcome) => void; reject: (error: Error) => void } | null = null;
 
   constructor(private readonly options: DaemonClientOptions) {}
@@ -119,6 +134,7 @@ export class DaemonClient {
     ++this.generation;
     if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
     if (this.receiptTimer !== null) clearTimeout(this.receiptTimer);
+    this.stopHeartbeat();
     this.welcome?.reject(new Error("the connection was stopped"));
     this.welcome = null;
     for (const pending of this.requests.values()) this.finish(pending, this.lost(pending, "the connection was stopped"));
@@ -182,9 +198,16 @@ export class DaemonClient {
       const pending: Pending = {
         requestId, commandId, method, payload, mutation: ACTION_METHODS.includes(method),
         sent: false, storeId: this.storeId!, accepted: false, onAccepted: options.onAccepted, resolve, reject,
-        timer: setTimeout(() => this.finish(pending, pending.mutation && pending.sent
-          ? new DaemonTimeout(`no answer to ${method} within ${timeoutMs} ms`, commandId)
-          : new Error(`no answer to ${method} within ${timeoutMs} ms`)), timeoutMs),
+        timer: setTimeout(() => {
+          this.finish(pending, pending.mutation && pending.sent
+            ? new DaemonTimeout(`no answer to ${method} within ${timeoutMs} ms`, commandId)
+            : new Error(`no answer to ${method} within ${timeoutMs} ms`));
+          /* A timeout may mean this socket stopped moving frames while its
+           * native pings still flow. Ask it to prove itself now rather than
+           * waiting for the next scheduled heartbeat; a healthy daemon answers
+           * in milliseconds and a wedged one is replaced. */
+          this.probeHeartbeat();
+        }, timeoutMs),
       };
       this.requests.set(requestId, pending);
       this.sendAttempt(pending);
@@ -192,16 +215,20 @@ export class DaemonClient {
   }
 
   private sendAttempt(pending: Pending): void {
+    const connection = this.connection;
     void this.write({ kind: "request", request: {
       requestId: pending.requestId, commandId: pending.commandId, method: pending.method, payload: pending.payload,
     } }, () => {
       if (this.requests.get(pending.requestId) !== pending) throw new Error("request already ended");
       pending.sent = true;
     }).catch(error => {
+      // A rejection from a socket this connection replaced belongs to the old
+      // socket: tearing down the replacement would turn one failure into a loop.
+      if (this.connection !== connection) return;
       // A transport rejection after entering write is ambiguous. Keep the action
       // pending for receipt reconciliation; never turn it into a fresh action.
       if (!pending.sent || !pending.mutation) this.finish(pending, asError(error));
-      else this.connection?.dispose();
+      else if (connection !== null) this.dropConnection(connection, asError(error).message);
     });
   }
 
@@ -233,6 +260,65 @@ export class DaemonClient {
     this.options.onState?.(state, detail);
   }
 
+  /** Arms the next proof that this socket still moves a frame each way. */
+  private startHeartbeat(connection: WebSocketConnection): void {
+    this.stopHeartbeat();
+    if (this.connection !== connection || this.state !== "live") return;
+    this.scheduleHeartbeat(connection);
+  }
+
+  private scheduleHeartbeat(connection: WebSocketConnection): void {
+    this.heartbeatTimer = setTimeout(
+      () => this.sendHeartbeat(connection),
+      this.options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS,
+    );
+  }
+
+  private sendHeartbeat(connection: WebSocketConnection): void {
+    this.heartbeatTimer = null;
+    if (this.connection !== connection || this.state !== "live" || this.heartbeatAtMs !== null) return;
+    const atMs = Date.now();
+    const timeoutMs = this.options.heartbeatTimeoutMs ?? HEARTBEAT_TIMEOUT_MS;
+    this.heartbeatAtMs = atMs;
+    this.heartbeatDeadline = setTimeout(() => {
+      this.heartbeatDeadline = null;
+      if (this.heartbeatAtMs !== atMs) return;
+      this.heartbeatAtMs = null;
+      if (this.connection !== connection || this.state !== "live") return;
+      this.dropConnection(connection, `the daemon did not answer a heartbeat within ${timeoutMs} ms`);
+    }, timeoutMs);
+    /* The probe shares the serialized write path with every request. Its write
+     * settling is not the answer — a pong through the read loop is — so a stuck
+     * write chain still expires this deadline. */
+    void this.write({ kind: "ping", atMs }).catch(() => undefined);
+  }
+
+  /** Probes immediately when a request times out and no heartbeat is in flight,
+   * so a wedged socket is replaced without waiting a whole interval. */
+  private probeHeartbeat(): void {
+    const connection = this.connection;
+    if (connection === null || this.state !== "live" || this.heartbeatAtMs !== null) return;
+    if (this.heartbeatTimer !== null) clearTimeout(this.heartbeatTimer);
+    this.sendHeartbeat(connection);
+  }
+
+  private notePong(atMs: number): void {
+    if (this.heartbeatAtMs !== atMs) return;
+    this.heartbeatAtMs = null;
+    if (this.heartbeatDeadline !== null) clearTimeout(this.heartbeatDeadline);
+    this.heartbeatDeadline = null;
+    const connection = this.connection;
+    if (connection !== null && this.state === "live") this.scheduleHeartbeat(connection);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer !== null) clearTimeout(this.heartbeatTimer);
+    if (this.heartbeatDeadline !== null) clearTimeout(this.heartbeatDeadline);
+    this.heartbeatTimer = null;
+    this.heartbeatDeadline = null;
+    this.heartbeatAtMs = null;
+  }
+
   private write(frame: ClientFrame, starting?: () => void): Promise<void> {
     const connection = this.connection;
     if (!connection) return Promise.reject(new Error("the daemon is not connected"));
@@ -247,6 +333,7 @@ export class DaemonClient {
   }
 
   private async open(generation: number): Promise<Welcome> {
+    this.stopHeartbeat();
     this.setState("connecting", "asking for a ticket");
     const { endpoint, ticket } = await this.options.ticket();
     if (generation !== this.generation) throw new Error("connection cancelled while obtaining a ticket");
@@ -282,6 +369,7 @@ export class DaemonClient {
       this.storeId = welcome.store.storeId;
       this.capabilities = welcome.capabilities;
       this.setState("live", endpoint);
+      this.startHeartbeat(connection);
       return welcome;
     } catch (error) {
       if (this.connection === connection) this.connection = null;
@@ -304,15 +392,24 @@ export class DaemonClient {
         this.handle(decodeServerFrame(message));
       }
     } catch (error) { detail = asError(error).message; }
-    if (this.connection !== connection || generation !== this.generation) return;
+    if (generation !== this.generation) return;
+    this.dropConnection(connection, detail);
+  }
+
+  /** Ends one live socket and starts the reconnect, whether the read loop
+   * failed or a heartbeat went unanswered. The old read loop may never settle;
+   * this is what replaces a connection whose socket is silently stuck. */
+  private dropConnection(connection: WebSocketConnection, detail: string): void {
+    if (this.connection !== connection) return;
     this.connection = null;
+    this.stopHeartbeat();
     connection.dispose();
     if (this.welcome) { this.welcome.reject(new Error(detail)); return; }
     for (const pending of this.requests.values()) {
       if (!pending.mutation || !pending.sent) this.finish(pending, this.lost(pending, detail));
     }
     for (const subscription of this.subscriptions.values()) subscription.synchronized = false;
-    this.scheduleReconnect(generation, 0, detail);
+    this.scheduleReconnect(this.generation, 0, detail);
   }
 
   private scheduleReconnect(generation: number, attempt: number, detail: string): void {
@@ -369,7 +466,7 @@ export class DaemonClient {
         if (pending && pending.commandId === frame.response.commandId) this.finish(pending, frame.response);
         return;
       }
-      case "pong": return;
+      case "pong": this.notePong(frame.atMs); return;
     }
     const view = frame.kind === "snapshot" ? frame.snapshot : frame.kind === "replay" ? frame.replay
       : frame.kind === "update" ? frame.update : frame.kind === "synchronized" ? frame.synchronized : frame.resyncRequired;

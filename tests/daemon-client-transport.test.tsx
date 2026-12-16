@@ -76,6 +76,21 @@ class FakeSocket {
   }
 }
 
+/** A socket whose next write hangs, the way a wedged WebSocket client write
+ * promise hangs while its socket's ping/pong keeps moving. */
+class StallingSocket extends FakeSocket {
+  stall = false;
+  held: { reject: (error: Error) => void } | null = null;
+
+  override write(data: string): Promise<void> {
+    if (!this.stall) return super.write(data);
+    this.stall = false;
+    return new Promise<void>((_resolve, reject) => {
+      this.held = { reject };
+    });
+  }
+}
+
 const baseWelcome = PROTOCOL_FIXTURES["welcome"] as Welcome;
 const welcome = { ...baseWelcome, capabilities: [...baseWelcome.capabilities, "submissionProgress"] };
 const shellSnapshot = (PROTOCOL_FIXTURES["frame-snapshot-shell"] as { snapshot: Snapshot }).snapshot;
@@ -110,6 +125,17 @@ function makeClient(options: Record<string, unknown> = {}): {
 /** Lets the client's read loop take whatever is queued. */
 async function flush(): Promise<void> {
   for (let index = 0; index < 4; index += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/** Polls a short-lived condition so a real timer has its chance without a fixed
+ * sleep long enough to hide a race. */
+async function waitUntil(ready: () => boolean, limitMs = 500): Promise<boolean> {
+  const until = Date.now() + limitMs;
+  while (Date.now() < until) {
+    if (ready()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  return ready();
 }
 
 describe("the connection layer over an injected transport", () => {
@@ -578,5 +604,118 @@ describe("recovery boundaries", () => {
     expect(error instanceof DaemonOutcomeUnknown).toBe(true);
     const sent = socket.sent.find(frame => frame.kind === "request");
     expect(error.commandId).toBe(sent?.kind === "request" ? sent.request.commandId : "missing");
+  });
+});
+
+describe("heartbeat self-healing", () => {
+  test("an unanswered heartbeat replaces the socket and resubscribes", async () => {
+    const states: [string, string][] = [];
+    const { client, sockets } = await reconnecting({
+      heartbeatIntervalMs: 25,
+      heartbeatTimeoutMs: 10,
+      onState: (state: string, detail: string) => states.push([state, detail]),
+    });
+    const ready = client.subscribe("shell", { kind: "shell", projectId: null });
+    await flush();
+    initialize(sockets[0], { ...shellSnapshot, throughSeq: 12 }, lastSubscription(sockets[0]));
+    await ready;
+    expect(await waitUntil(() => sockets[0].sent.some(frame => frame.kind === "ping"), 300)).toBe(true);
+    expect(await waitUntil(() => sockets.length === 2 && client.connectionState === "live", 400)).toBe(true);
+    expect(sockets[0].closed).toBe(true);
+    const resumed = sockets[1].sent.find(frame => frame.kind === "subscribe");
+    expect(resumed?.kind === "subscribe" ? resumed.subscribe.cursor : "missing").toBe(12);
+    expect(states.some(([state, detail]) => state === "reconnecting" && detail.includes("heartbeat"))).toBe(true);
+    await client.stop();
+  });
+
+  test("a timed-out request probes the socket and replaces it when no pong comes", async () => {
+    const { client, sockets } = await reconnecting({
+      requestTimeoutMs: 10,
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 15,
+    });
+    const failure = await client.request("threads.list", {}).catch(error => error);
+    expect(failure instanceof Error && failure.message.includes("no answer to threads.list within 10 ms")).toBe(true);
+    expect(await waitUntil(() => sockets[0].sent.some(frame => frame.kind === "ping"), 200)).toBe(true);
+    expect(await waitUntil(() => sockets.length === 2 && client.connectionState === "live", 400)).toBe(true);
+    await client.stop();
+  });
+
+  test("an answered probe keeps a connection whose request was only slow", async () => {
+    const { client, sockets } = await reconnecting({
+      requestTimeoutMs: 10,
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 80,
+    });
+    const failure = await client.request("threads.list", {}).catch(error => error);
+    expect(failure instanceof Error && failure.message.includes("no answer to threads.list within 10 ms")).toBe(true);
+    expect(await waitUntil(() => sockets[0].sent.some(frame => frame.kind === "ping"), 200)).toBe(true);
+    const ping = sockets[0].sent.find(frame => frame.kind === "ping");
+    if (ping?.kind !== "ping") throw new Error("no heartbeat ping");
+    sockets[0].give({ kind: "pong", atMs: ping.atMs });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(sockets.length).toBe(1);
+    expect(client.connectionState).toBe("live");
+    await client.stop();
+  });
+
+  test("a write that never settles expires its heartbeat and reconnects", async () => {
+    const sockets: StallingSocket[] = [];
+    const client = new DaemonClient({
+      ticket: async () => ({ endpoint: "127.0.0.1:1", ticket: "t" }),
+      open: async () => {
+        const socket = new StallingSocket();
+        sockets.push(socket);
+        socket.give({ kind: "welcome", welcome });
+        return socket as never;
+      },
+      reconnectBaseMs: 0, reconnectMaxMs: 0,
+      heartbeatIntervalMs: 15, heartbeatTimeoutMs: 15,
+    });
+    await client.start();
+    sockets[0].stall = true;
+    const failure = await client.request("threads.list", {}).catch(error => error);
+    expect(failure instanceof Error && failure.message.includes("did not answer a heartbeat")).toBe(true);
+    expect(await waitUntil(() => sockets.length === 2 && client.connectionState === "live", 400)).toBe(true);
+    /* The replacement socket carries a request; the stuck write chain is gone. */
+    const listed = client.request("threads.list", {});
+    await flush();
+    const after = sockets[1].sent.find(frame => frame.kind === "request");
+    if (after?.kind !== "request") throw new Error("no request on the replacement socket");
+    sockets[1].give({ kind: "response", response: {
+      requestId: after.request.requestId, commandId: after.request.commandId, ok: true, data: "ok", error: null,
+    } });
+    expect((await listed).data).toBe("ok");
+    await client.stop();
+  });
+
+  test("an old socket's late write failure does not tear down its replacement", async () => {
+    const sockets: StallingSocket[] = [];
+    const client = new DaemonClient({
+      ticket: async () => ({ endpoint: "127.0.0.1:1", ticket: "t" }),
+      open: async () => {
+        const socket = new StallingSocket();
+        sockets.push(socket);
+        socket.give({ kind: "welcome", welcome });
+        return socket as never;
+      },
+      reconnectBaseMs: 0, reconnectMaxMs: 0,
+    });
+    await client.start();
+    sockets[0].stall = true;
+    const pending = client.request("threads.create", { title: "once" }).catch(error => error);
+    await flush();
+    expect(sockets[0].held).not.toBe(null);
+    sockets[0].fail("reply lost");
+    await flush(); await flush();
+    expect(sockets.length).toBe(2);
+    expect(client.connectionState).toBe("live");
+    sockets[0].held?.reject(new Error("the old socket write failed"));
+    await flush(); await flush();
+    expect(sockets[1].closed).toBe(false);
+    expect(sockets.length).toBe(2);
+    expect(client.connectionState).toBe("live");
+    await client.stop();
+    await pending;
   });
 });

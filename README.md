@@ -543,8 +543,12 @@ environment row for retry.
 
 The remote daemon has its own store, projects and Pi sessions; nothing is copied
 from this computer. The daemon sends a WebSocket ping every 30 seconds even while
-a thread is streaming output. An unreachable environment stays in the list with its error,
-and its Retry button reconnects only that environment.
+a thread is streaming output. The window answers with a protocol heartbeat of its
+own through the normal read and write paths; a socket that stops returning its
+pong is replaced and its subscriptions resubscribed, so a silently wedged
+connection heals instead of timing out every later request. An unreachable
+environment stays in the list with its error, and its Retry button reconnects
+only that environment.
 
 ## iPhone and iPad
 
