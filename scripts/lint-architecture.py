@@ -14,9 +14,15 @@ from __future__ import annotations
 import glob
 import os
 import re
-import subprocess
 import sys
 import tomllib
+
+from daemon_version import (
+    daemon_changed_since,
+    manifest_version,
+    published_daemon,
+    version_key,
+)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -325,23 +331,6 @@ def check_test_isolation(problems: list[str]) -> None:
             fail(problems, "test-isolation", f"{name} does not import nsh/test, so nsh test would not run it")
 
 
-def git_output(*args: str) -> str | None:
-    """A local git answer, or None where git has none (no tags, no repository)."""
-    result = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
-    return result.stdout.strip() if result.returncode == 0 else None
-
-
-def version_key(version: str) -> tuple[int, ...]:
-    """Numbers of a daemon version, so 0.1.7 sorts below 0.1.8."""
-    key = []
-    for part in version.split("-", 1)[0].split("."):
-        try:
-            key.append(int(part))
-        except ValueError:
-            break
-    return tuple(key)
-
-
 def check_daemon_version(problems: list[str]) -> None:
     """A daemon whose sources changed must carry a newer version than the last
     published one.
@@ -350,57 +339,25 @@ def check_daemon_version(problems: list[str]) -> None:
     reuses a live daemon whose version equals its own without inspecting the
     binary, so new behavior under an old version never reaches an open window.
     Adding ``ei`` without a bump left ``nsh run`` talking to a daemon that did
-    not know the agent. A published daemon's version is read from its tag's own
-    ``Cargo.toml``, and the newest published one is the highest of those rather
-    than the last tag in name order: older preview tags carried the *app's*
-    version and its build number (``daemon-v1.0.9-preview.271`` ran a daemon of
-    ``0.1.7``), so tag name order compares two lines and says nothing about the
-    daemon. Among tags naming the same daemon version, the baseline for "changed
-    since" is the newest commit, not the highest tag name: a mislabelled old
-    preview must not hide a later daemon release of the same version.
+    not know the agent. The tag rule lives in `scripts/daemon_version.py`,
+    shared with `scripts/publish-preview.py`, which bumps the version before a
+    push so a preview fails here rather than after four platform builds.
     release.py has the same rule at release time; here it runs on every lint,
     where a missing bump is cheap to fix.
     """
-    tags = git_output("tag", "--list", "daemon-v*")
-    if not tags:
+    published = published_daemon(ROOT)
+    if published is None:
         return
-    published = ""
-    latest_tag = ""
-    latest_commit = ""
-    latest_time = -1
-    latest_count = -1
-    for tag in tags.splitlines():
-        commit = git_output("rev-list", "-n", "1", tag)
-        manifest = git_output("show", f"{commit}:crates/nexo-daemon/Cargo.toml") if commit else None
-        if manifest is None:
-            continue
-        version = tomllib.loads(manifest)["package"]["version"]
-        # Highest daemon version, then newest commit: the same version can be
-        # tagged more than once (a preview once, then a release, or a legacy
-        # preview tag), and the diff for "changed since" must start at the most
-        # recent publication of that version.
-        stamp = int(git_output("show", "-s", "--format=%ct", commit) or "0")
-        count = int(git_output("rev-list", "--count", commit) or "0")
-        key = (version_key(version), stamp, count)
-        published_key = (version_key(published), latest_time, latest_count)
-        if key > published_key:
-            published, latest_tag, latest_commit = version, tag, commit
-            latest_time, latest_count = stamp, count
-    if published == "":
+    version, latest_tag, latest_commit = published
+    if not daemon_changed_since(ROOT, latest_commit):
         return
-    changed = subprocess.run(
-        ["git", "diff", "--quiet", latest_commit, "HEAD", "--", *DAEMON_SOURCES],
-        cwd=ROOT,
-    )
-    if changed.returncode == 0:
-        return
-    current = tomllib.loads(read("crates/nexo-daemon/Cargo.toml"))["package"]["version"]
-    if version_key(current) <= version_key(published):
+    current = manifest_version(ROOT)
+    if version_key(current) <= version_key(version):
         fail(
             problems,
             "daemon-version",
             f"daemon sources changed since the newest published daemon "
-            f"({published}, tagged {latest_tag}); bump crates/nexo-daemon/Cargo.toml "
+            f"({version}, tagged {latest_tag}); bump crates/nexo-daemon/Cargo.toml "
             "above it so windows stop reusing the old daemon",
         )
 

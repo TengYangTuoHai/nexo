@@ -10,6 +10,7 @@ help:
 	@printf 'make verify-release  Exercise the release ZIP with isolated state and a fake Pi\n'
 	@printf 'make release SSH_TARGET=host  Build all desktop packages locally, verify SSH and publish\n'
 	@printf 'make preview SSH_TARGET=host  Publish this commit as the preview channel\n'
+	@printf 'make preview-push   Bump the daemon version if needed and push main to publish a preview\n'
 	@printf '  UPDATE_KEY=path             Sign the manifest with this key instead of keys/update.secret\n'
 
 test:
@@ -43,3 +44,6 @@ release:
 
 preview:
 	python3 scripts/release.py --preview --ssh-target "$(SSH_TARGET)" $(if $(UPDATE_KEY),--update-key "$(UPDATE_KEY)")
+
+preview-push:
+	./scripts/publish-preview.py

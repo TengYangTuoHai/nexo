@@ -36,7 +36,20 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    # The publish job refuses a reused daemon version after all four platforms
+    # have built. The same lint runs here first, so a missing bump fails in
+    # seconds and no package job starts.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 scripts/lint-architecture.py
   package:
+    needs: check
     # The runners mirror `release.yml`. Linux builds inside a container on
     # GitHub's runners; macOS builds on the repository's own Mac, labelled
     # `nexo-mac` — the Intel runner took 69 minutes for a build this machine

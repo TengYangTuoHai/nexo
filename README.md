@@ -376,7 +376,12 @@ app built before `"updater"` existed has no manifest to read.
 
 Every push to `main` publishes a preview, and `.github/workflows/preview.yml` is the
 whole of it: the same per-platform packaging and the same `scripts/release.py`, with
-`--preview` deciding the two things a preview does differently.
+`--preview` deciding the two things a preview does differently. A preview cannot
+reuse a daemon version whose `daemon-v*` release already exists, so commit on `main`
+and run `scripts/publish-preview.py` (or `make preview-push`): it fetches the
+published tags, bumps `crates/nexo-daemon/Cargo.toml` and `Cargo.lock` in their own
+commit when daemon sources changed since the newest published daemon, and pushes
+`main`. The workflow's check job fails fast if that bump is missing.
 
 A preview needs a version that sorts above every published release and below the one
 it is on the way to. Above, or a preview install is never offered another; below, or
