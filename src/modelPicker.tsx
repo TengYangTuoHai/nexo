@@ -522,7 +522,9 @@ function Rail(props: {
                 <Icon
                   src={agentMark(source.agent).src}
                   size={20}
-                  tint={agentMark(source.agent).tint}
+                  /* A mark that carries its own colours says `null`, not
+                   * `undefined`, or Icon's default icon tint flattens it. */
+                  tint={agentMark(source.agent).tint ?? null}
                   style={{ opacity: marked() ? 1 : 0.6 }}
                 />
               )}
@@ -607,7 +609,7 @@ function ModelRow(props: {
       <Icon
         src={agentMark(props.model.agent).src}
         size={16}
-        tint={agentMark(props.model.agent).tint}
+        tint={agentMark(props.model.agent).tint ?? null}
         style={{ flexShrink: 0 }}
       />
       <Text
