@@ -474,9 +474,10 @@ function DesktopShell() {
     refreshWorkModes();
   });
 
-  /* The composer's completion list: the agent's catalog is asked for the first
-   * time a draft starts naming a command, the checkout's paths the first time it
-   * names one, and hidden-again is forgotten as the word changes. */
+  /* The composer's completion list: the agent's catalog is asked for when a word
+   * starts naming a command (again for each open, and when the thread's process
+   * appears or restarts), the checkout's paths the first time it names one, and
+   * hidden-again is forgotten as the word changes. */
   effect(() => {
     const token = completionToken(draft());
     const word = token === null ? "" : `${token.kind}:${token.query}`;

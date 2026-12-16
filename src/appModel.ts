@@ -54,6 +54,7 @@ import {
   projectedMessagePaging,
   projectedHasMessage,
   projectedSetup,
+  projectedRuntime,
   projectedShell,
   projectedStreaming,
   projectedThreadIds,
@@ -2627,9 +2628,20 @@ export function sendMessage(
 export const composerCompletionHidden = signal(false);
 export const composerCompletionKey = signal("");
 
-/** The thread whose command catalog the composer last asked for. A `/` list is the
- * agent's, so switching threads has to ask again rather than show the old one. */
+/** The thread and process generation whose command catalog the composer last
+ * asked for. A `/` list is the agent's, so switching threads has to ask again
+ * rather than show the old one; and because a thread with no live process answers
+ * empty, the process generation is part of the key so the ask happens again once
+ * one is up and after a restart. */
 export let commandsFetchedFor: string | null = null;
+
+/** Orders command-catalog answers, so one that arrives after a newer ask, or for
+ * a thread no longer on screen, is dropped instead of overwriting the rows. */
+let commandsRequest = 0;
+
+/** The command word whose list is open; a new word re-reads the catalog so a push
+ * the agent made since the last open is picked up. */
+let commandsWord: CompletionKind | null = null;
 
 /** The checkout whose paths the open `@` list has asked for, so typing inside one
  * word does not spawn Git per keystroke. It is forgotten when the word stops being
@@ -2663,18 +2675,52 @@ function checkoutFilesForActiveThread(): readonly CheckoutPath[] | null {
   return checkout === null ? null : filesFor(checkout);
 }
 
-/** Asks the thread's agent what commands it has, once per thread. */
-export function refreshCommands(): void {
+/** The process a thread's command catalog belongs to: its live generation, or
+ * the runtime's state while there is none. Opening and closing a dialog changes
+ * the row to `waiting` and back without replacing the process, so both live
+ * states share one key. */
+function commandRuntimeKey(id: string): string {
+  const runtime = projectedRuntime(id);
+  if (runtime === null) return "absent";
+  if (runtime.state === "running" || runtime.state === "waiting") {
+    return `live:${runtime.epoch ?? ""}`;
+  }
+  return runtime.state;
+}
+
+/** Asks the thread's agent what commands it has.
+ *
+ * The key includes the live process, so the catalog is asked for again when the
+ * process appears, dies or restarts. `force` asks again for the same process,
+ * which is what a reopened list does: Pi and omp push catalog updates rather than
+ * answering for them, and the daemon's cache may already hold a newer list. A
+ * failed ask is forgotten so the next word or keystroke retries. */
+export function refreshCommands(force = false): void {
   const id = activeThreadId();
-  if (id === null || commandsFetchedFor === id) return;
+  if (id === null) {
+    commandsFetchedFor = null;
+    commandsRequest += 1;
+    return;
+  }
   const daemon = commandsForThread(id);
   if (daemon === null) return;
-  commandsFetchedFor = id;
-  clearCommands();
+  const key = `${id}:${commandRuntimeKey(id)}`;
+  if (!force && commandsFetchedFor === key) return;
+  const sameCatalog = commandsFetchedFor === key;
+  commandsFetchedFor = key;
+  if (!sameCatalog) clearCommands();
+  const request = ++commandsRequest;
   void daemon
     .availableCommands(id)
-    .then((answer) => noteCommands(answer.data))
-    .catch((error: unknown) => reportFailure("pi.availableCommands", error));
+    .then((answer) => {
+      if (request !== commandsRequest || activeThreadId() !== id) return;
+      noteCommands(answer.data);
+    })
+    .catch((error: unknown) => {
+      if (request !== commandsRequest || activeThreadId() !== id) return;
+      if (commandsFetchedFor === key) commandsFetchedFor = null;
+      reportFailure("pi.availableCommands", error);
+    });
 }
 
 /** Reads the `@` list's paths the first time the word being typed becomes a path,
@@ -2684,6 +2730,14 @@ export function refreshCommands(): void {
  * that is already being filtered stays as it is, and the next `@` starts from
  * what the checkout holds then. */
 export function noteCompletionWord(kind: CompletionKind | null): void {
+  if (kind === "command" || kind === "skill") {
+    if (commandsWord !== kind) {
+      commandsWord = kind;
+      refreshCommands(true);
+    }
+  } else {
+    commandsWord = null;
+  }
   if (kind !== "file") {
     filesAskedFor = null;
     return;

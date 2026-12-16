@@ -1225,9 +1225,11 @@ the dispatch rules in `src/composer.ts` so they are testable without a renderer:
   are only live while the draft is empty or is itself a recall, so an arrow key still
   moves the caret inside a typed prompt; editing a recalled prompt drops the recall.
 - **Completion** (`src/composerCompletion.ts`): a word being typed offers its list above
-  the card. `/` is the agent's command catalog (`pi.availableCommands`, per thread), `$`
-  narrows that catalog to the commands the agent calls skills (`source: "skill"`), and
-  `@` is the checkout's paths (`workspace.files`: `git ls-files --cached --others
+  the card. `/` is the agent's command catalog (`pi.availableCommands`, asked again when
+  the thread's process appears or restarts and each time the list opens, because a thread
+  with no live process answers empty and Pi/omp push catalog updates), `$` narrows that
+  catalog to the commands the agent calls skills (`source: "skill"`), and `@` is the
+  checkout's paths (`workspace.files`: `git ls-files --cached --others
   --exclude-standard`, capped, read once each time the list opens for a checkout). A pick
   replaces just that word — `/name `, `/skill:name `, `@path ` — so a mention is usable
   inside a sentence, and Return takes the top row while the word is still being typed.

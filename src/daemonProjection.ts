@@ -1013,6 +1013,14 @@ export function projectedShell(id: string): ThreadShell | null {
   return row === undefined ? null : shellOf(row);
 }
 
+/** The runtime row for a thread, or `null` while the daemon has none. Read by the
+ * composer's command catalog so it re-asks when a process appears or restarts. */
+export function projectedRuntime(id: string): Runtime | null {
+  revision();
+  const row = rows.get(id);
+  return row === undefined ? null : row.runtime;
+}
+
 /** The finished rows of a thread's transcript.
  *
  * The row Pi is still writing is deliberately not among them. It is not a turn
