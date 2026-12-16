@@ -195,7 +195,7 @@ impl State {
     /// Takes the models, slash commands and account from the `initialize` answer.
     fn adopt_initialize(&mut self, response: &Value) {
         if let Some(models) = response.get("models").and_then(Value::as_array) {
-            self.models = models
+            let mut rows: Vec<ModelRow> = models
                 .iter()
                 .filter_map(|model| {
                     let id = model.get("value").and_then(Value::as_str)?.to_owned();
@@ -235,6 +235,23 @@ impl State {
                     })
                 })
                 .collect();
+            /* An alias the CLI resolves to a model configured under its own id
+             * can report that id as its display name. The catalog lists the route
+             * itself under that id with the readable name, so the alias row shows
+             * the same name instead of the id in the picker and the composer. A
+             * route with no separate row (or no readable name) keeps what the CLI
+             * gave it. */
+            let readable: HashMap<String, String> = rows
+                .iter()
+                .filter(|row| row.name != row.id)
+                .map(|row| (row.id.clone(), row.name.clone()))
+                .collect();
+            for row in &mut rows {
+                if let Some(name) = readable.get(&row.name) {
+                    row.name.clone_from(name);
+                }
+            }
+            self.models = rows;
         }
         if let Some(commands) = response.get("commands").and_then(Value::as_array) {
             self.commands = commands
@@ -1498,5 +1515,38 @@ mod tests {
     fn a_frame_past_the_limit_is_refused_rather_than_allocated() {
         let mut reader = std::io::Cursor::new(vec![b'x'; 32]);
         assert!(read_bounded_line(&mut reader, 8).is_err());
+    }
+
+    #[test]
+    fn an_alias_named_by_its_resolved_model_id_shows_the_routes_readable_name() {
+        let mut state = State::default();
+        state.adopt_initialize(&json!({
+            "models": [
+                {
+                    "value": "sonnet",
+                    "displayName": "workbuddy/deepseek-v4.1-flash[1m]",
+                    "resolvedModel": "workbuddy/deepseek-v4.1-flash[1m]",
+                    "supportedEffortLevels": ["low", "high"],
+                },
+                {
+                    "value": "workbuddy/deepseek-v4.1-flash[1m]",
+                    "displayName": "DeepSeek V4.1 Flash · WorkBuddy",
+                    "supportedEffortLevels": ["low", "high"],
+                },
+                {
+                    "value": "opus",
+                    "displayName": "opus-without-a-readable-row",
+                },
+                {
+                    "value": "missing",
+                    "displayName": "no-such-route",
+                },
+            ],
+        }));
+        assert_eq!(state.models[0].id, "sonnet");
+        assert_eq!(state.models[0].name, "DeepSeek V4.1 Flash · WorkBuddy");
+        assert_eq!(state.models[1].name, "DeepSeek V4.1 Flash · WorkBuddy");
+        assert_eq!(state.models[2].name, "opus-without-a-readable-row");
+        assert_eq!(state.models[3].name, "no-such-route");
     }
 }
