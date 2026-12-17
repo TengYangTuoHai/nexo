@@ -1541,7 +1541,7 @@ export function openModelPicker() {
     }
   }
   if (id !== null) {
-    refreshWorkModes();
+    refreshWorkModes(true);
   }
   void prefetchModelCatalogForPicker();
 }
@@ -1601,10 +1601,25 @@ export function threadWorkMode(): PermissionMode {
   return currentShell()?.workMode ?? preferredWorkMode(agent) ?? defaultWorkModeFor(agent);
 }
 
+/** The thread and process generation the work-mode catalog was last asked for.
+ * A thread's modes come from its live process when it has one and from the
+ * agent's shipped list before that, so the process generation is part of the
+ * key: the ask happens again once a process appears, restarts or retires. */
+let workModesFetchedFor: string | null = null;
+
+/** Orders work-mode answers, so one that arrives after a newer ask or for a
+ * thread no longer on screen is dropped instead of overwriting the catalog. */
+let workModesRequest = 0;
+
 /** Asks the thread's agent which modes it offers, and keeps the answer for the
  * control. The ids are the agent's: Pi answers with this app's three words, a
- * harness host with its own presets. */
-export function refreshWorkModes(): void {
+ * harness host with its own presets.
+ *
+ * The App's effect re-runs with every projection revision (a running turn
+ * produces many), so the same thread and process is asked once. `force` asks
+ * again for an explicitly opened selector, and a failed ask is forgotten so
+ * the next trigger retries. */
+export function refreshWorkModes(force = false): void {
   const id = activeThreadId();
   const shell = currentShell();
   const environment = shell?.environmentId ?? draftEnvironment();
@@ -1612,10 +1627,25 @@ export function refreshWorkModes(): void {
   if (id === null && workModeCatalogAgent() === agent && availableWorkModes().length > 0) return;
   const daemon = id === null ? commandsForEnvironment(environment) : commandsForThread(id);
   if (daemon === null) return;
+  const key = id === null
+    ? `draft:${environment}:${agent}`
+    : `thread:${id}:${commandRuntimeKey(id)}`;
+  if (!force && workModesFetchedFor === key) return;
+  workModesFetchedFor = key;
+  const request = ++workModesRequest;
+  const current = () => activeThreadId() === id
+    && (id !== null || draftEnvironment() === environment);
   void daemon
     .availableWorkModes(id, id === null ? agent : undefined)
-    .then((answer) => noteWorkModes(answer.data, agent))
-    .catch((error: unknown) => reportFailure("pi.availableWorkModes", error));
+    .then((answer) => {
+      if (request !== workModesRequest || !current()) return;
+      noteWorkModes(answer.data, agent);
+    })
+    .catch((error: unknown) => {
+      if (request !== workModesRequest || !current()) return;
+      if (workModesFetchedFor === key) workModesFetchedFor = null;
+      reportFailure("pi.availableWorkModes", error);
+    });
 }
 
 /** Writes the mode where both the row and the running agent follow it. */
@@ -1650,7 +1680,7 @@ export function openPermissionSelector(): void {
     return;
   }
   if (sidebarPanel() !== null || settingsOpen()) return;
-  refreshWorkModes();
+  refreshWorkModes(true);
   if (modelMenuOpen()) {
     permissionsMenu.set("picker");
     return;

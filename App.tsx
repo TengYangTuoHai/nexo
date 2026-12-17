@@ -466,8 +466,8 @@ function DesktopShell() {
 
   /* The work-mode chip labels itself from the agent's catalog, not from the id on
    * the row, so the catalog is read as soon as the composer names an agent. It
-   * costs one command and starts nothing: without a live agent the daemon answers
-   * with the presets that agent is known to ship. */
+   * costs one command per thread and live process and starts nothing: without a
+   * live agent the daemon answers with the presets that agent is known to ship. */
   effect(() => {
     refreshWorkModes();
   });
