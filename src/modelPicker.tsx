@@ -46,6 +46,7 @@ import {
   catalogProblem,
   declaredLevels,
   filterModels,
+  providerLabelsShown,
   railModels,
   sourceKey,
   thinkingLevelLabel,
@@ -336,6 +337,7 @@ export function ModelPicker(props: ModelPickerProps) {
                       hot={at() === index()}
                       jump={at() < 9 ? keymap.label(`mod+${at() + 1}`) : null}
                       favorite={isFavorite(model)}
+                      showProvider={() => providerLabelsShown(model.agent)}
                       onToggleFavorite={() => {
                         toggleFavorite(model);
                         if (railFilter() === "favorites") highlighted.set(0);
@@ -583,13 +585,17 @@ function SearchRow() {
 }
 
 /** One model: the agent's mark, the name, the check it carries when the thread
- * already runs on it, the provider's name, and the shortcut that picks it. */
+ * already runs on it, the provider's name when its agent's rows name more than
+ * one, and the shortcut that picks it. */
 function ModelRow(props: {
   model: CatalogModel;
   selected: boolean;
   hot: boolean;
   jump: string | null;
   favorite: boolean;
+  /** Whether the agent's catalog names more than one provider, so the row's
+   * provider distinguishes it from its neighbors. */
+  showProvider: () => boolean;
   onToggleFavorite: () => void;
   onPress: () => void;
 }) {
@@ -649,18 +655,20 @@ function ModelRow(props: {
           style={{ opacity: props.favorite ? 1 : 0.55 }}
         />
       </View>
-      <Text
-        style={{
-          color: palette.mutedForeground,
-          fontSize: 12,
-          maxWidth: 72,
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          numberOfLines: 1,
-        }}
-      >
-        {props.model.provider}
-      </Text>
+      <If when={props.showProvider()}>
+        <Text
+          style={{
+            color: palette.mutedForeground,
+            fontSize: 12,
+            maxWidth: 72,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            numberOfLines: 1,
+          }}
+        >
+          {props.model.provider}
+        </Text>
+      </If>
       <If when={props.jump !== null}>
         <View style={{ backgroundColor: palette.muted, borderRadius: 6, paddingHorizontal: 5, paddingVertical: 2 }}>
           <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>{props.jump}</Text>

@@ -11,6 +11,7 @@ import {
   modelTriggerName,
   noteAvailableModels,
   noteCachedModels,
+  providerLabelsShown,
   setCatalogFetching,
   noteThinkingLevels,
   resetCatalogs,
@@ -87,6 +88,33 @@ describe("The agents' model catalogs", () => {
     expect(catalogSources(catalogModels("dsh")).map(sourceKey)).toEqual(["dsh"]);
     /* A draft's rail offers the agents, in the order their models first appear. */
     expect(catalogSources(catalogModels(null)).map(sourceKey)).toEqual(["pi", "dsh"]);
+  });
+
+  test("a provider label is drawn only when its agent's rows name more than one", () => {
+    noteAvailableModels("claude", {
+      models: [
+        { id: "sonnet", provider: "claude", name: "Sonnet" },
+        { id: "opus", provider: "claude", name: "Opus" },
+      ],
+    });
+    noteAvailableModels("codex", {
+      models: [{ id: "gpt", provider: "codex", name: "GPT" }],
+    });
+    noteAvailableModels("dsh", {
+      models: [{ id: "flash", provider: "magpie", name: "Flash" }],
+    });
+    noteAvailableModels("pi", {
+      models: [
+        { id: "one", provider: "alpha", name: "One" },
+        { id: "two", provider: "beta", name: "Two" },
+      ],
+    });
+    /* One provider across a rail says nothing the agent mark does not. */
+    expect(providerLabelsShown("claude")).toBe(false);
+    expect(providerLabelsShown("codex")).toBe(false);
+    expect(providerLabelsShown("dsh")).toBe(false);
+    /* Pi names two providers, so its rows keep the word. */
+    expect(providerLabelsShown("pi")).toBe(true);
   });
 });
 

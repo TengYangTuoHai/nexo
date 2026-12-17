@@ -258,6 +258,16 @@ export function sourceKey(source: CatalogSource): string {
   return source.agent;
 }
 
+/** Whether a row's provider label tells the person anything the rail does not:
+ * only when the agent's catalog names more than one provider. Claude Code has
+ * one provider for every row and Codex attributes every row to its host's
+ * default, so both would say the same word down the list. */
+export function providerLabelsShown(agent: AgentKind): boolean {
+  const models = catalogModels(agent);
+  const first = models[0];
+  return first !== undefined && models.some((model) => model.provider !== first.provider);
+}
+
 /** T3 Code's search rule, kept simple: every token has to appear somewhere in the
  * model's own names, and an exact name match leads the list. */
 export function filterModels(models: CatalogModel[], query: string): CatalogModel[] {
