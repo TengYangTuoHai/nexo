@@ -250,7 +250,7 @@ fn seed_sidebar_rows(store: &Store, project: &nexo_proto::entities::Project, now
 fn seed_mobile_states(store: &Store, project: &nexo_proto::entities::Project, now: i64) {
     let rows: [(&str, &str, i64); 4] = [
         ("qa-state-working", "Plan the sidebar hover", now - 42_000),
-        ("qa-state-queued", "Check the settle swap", now - 6_000),
+        ("qa-state-waiting", "Check the settle swap", now - 6_000),
         ("qa-state-input", "Answer the release question", now - 90_000),
         ("qa-state-idle", "Settled when it is done", now - 200_000),
     ];
@@ -277,7 +277,7 @@ fn seed_mobile_states(store: &Store, project: &nexo_proto::entities::Project, no
         // The row carries the run it is about: that is what the badges read.
         match id {
             "qa-state-working" => row.run = Some(run(RunStatus::Running, Some(now - 42_000), Some(now - 41_000))),
-            "qa-state-queued" => row.run = Some(run(RunStatus::Queued, Some(now - 6_000), None)),
+            "qa-state-waiting" => row.run = Some(run(RunStatus::Waiting, Some(now - 6_000), Some(now - 5_000))),
             "qa-state-input" => row.run = Some(run(RunStatus::Waiting, Some(now - 90_000), Some(now - 89_000))),
             _ => {}
         }

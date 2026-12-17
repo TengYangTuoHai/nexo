@@ -5,8 +5,8 @@
  * same `sidebarThreads`, so a thread is in the same place on both. What a row
  * says about its run is `sidebarRunStatus` — the four states a session can be in:
  *
- * * **Working** — a run is going (setting up, starting, running);
- * * **Queued** or **Waiting** — accepted, but waiting on the machine;
+ * * **Working** — a run is going (setting up, queued, starting, running);
+ * * **Waiting** — a run paused on the machine;
  * * **Input** — the run is blocked on the person;
  * * **idle** — no run, so the row shows when it was last touched.
  *

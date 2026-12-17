@@ -322,7 +322,6 @@
     },
     "run": {
       "preparing": "Setting up",
-      "queued": "Queued",
       "working": "Working",
       "waiting": "Waiting",
       "input": "Input"

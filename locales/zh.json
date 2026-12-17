@@ -322,7 +322,6 @@
     },
     "run": {
       "preparing": "正在准备",
-      "queued": "排队中",
       "working": "运行中",
       "waiting": "等待中",
       "input": "待输入"

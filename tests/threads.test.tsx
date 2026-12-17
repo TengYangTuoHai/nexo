@@ -112,10 +112,12 @@ test("a row leads with the run it has in flight, and the time otherwise", () => 
   const running = shell({ activityRunStatus: "running", activityRunStartedAt: started });
   expect(sidebarRunStatus(running, T0)).toEqual({ label: "working", tone: "working", startedAtMs: T0 - 65_000 });
 
-  /* Each state says which it is, and which of them the person has to answer. */
+  /* Each state says which it is, and which of them the person has to answer. A
+   * prompt accepted before the agent's `agent_start` reads as working, not as a
+   * second waiting state after a send. */
   expect(sidebarRunStatus(shell({ activityRunStatus: "preparing" }), T0)?.label).toBe("preparing");
   expect(sidebarRunStatus(shell({ activityRunStatus: "queued" }), T0)).toEqual({
-    label: "queued", tone: "waiting", startedAtMs: null,
+    label: "working", tone: "working", startedAtMs: null,
   });
   expect(sidebarRunStatus(shell({ activityRunStatus: "waiting" }), T0)?.tone).toBe("waiting");
 
