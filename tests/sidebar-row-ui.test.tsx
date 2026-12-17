@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 
 /** The sidebar row: T3 Code's card row under the pointer — the surface lifting, the
- * run's state or the time giving its place to settle/un-settle, the title coming up
+ * run's state giving its place to settle/un-settle, the title coming up
  * to full strength, and a pin turning into unpin.
  *
  * Five threads are seeded first, in a state directory of their own, so the rows and
@@ -34,7 +34,7 @@ test("a row lifts under the pointer and offers its own actions", async () => {
   await app.screenshot("shots/sr-1-rows.png");
 
   /* An idle row under the pointer: the surface lifts, the title comes up to full
-   * strength, and the settle control takes the time's place. */
+   * strength, and the settle control appears in the top-right slot. */
   await app.hover("id:sidebar-thread-qa-row-2");
   await app.wait(300);
   await app.screenshot("shots/sr-2-hover.png");
@@ -114,8 +114,7 @@ test("a row lifts under the pointer and offers its own actions", async () => {
   expect(app.spanStyle("id:sidebar-thread-run-qa-row-1 >> text:Working").color).toBe("#366bf1ff");
   await app.screenshot("shots/sr-12-working.png");
 
-  /* Under the pointer the state gives way to the row's own action, as the time
-   * does on an idle row. */
+  /* Under the pointer the state gives way to the row's own action. */
   await app.hover("id:sidebar-thread-qa-row-1");
   await app.wait(300);
   await app.screenshot("shots/sr-13-working-hover.png");

@@ -1646,7 +1646,7 @@ function DeleteProjectDialog() {
  * last.
  *
  * The pointer does what it does in T3 Code: it lifts the surface, brings a settled
- * row's title back to full strength, turns a pin into unpin, and takes the time's
+ * row's title back to full strength, turns a pin into unpin, and takes the state's
  * place with the row's own action — settle, or un-settle on the Settled shelf — so
  * a run can be put away from the row itself rather than only from the menu. The
  * `group-hover:` classes do all of it natively: the pointer draws again without a
@@ -1660,11 +1660,11 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
   /** Where the row shows, not what its last run ended as: an archived row is put
    * away on purpose, so it keeps its time and leaves unarchive to the menu. */
   const archived = () => shell().archivedAt !== null;
-  /** The run it has in flight, which leads the row instead of its time: T3 Code's
+  /** The run it has in flight, which holds the row's top-right slot: T3 Code's
    * `topStatus`. Null when there is nothing going on. */
   const run = () => sidebarRunStatus(shell(), now());
   /** A run that ended as completed, whose mark the person has not dismissed: it
-   * takes the corner the time normally holds. */
+   * holds the row's top-right slot. */
   const done = () => doneMarkVisible(shell());
   const runTint = () => {
     const tone = run()?.tone;
@@ -1678,7 +1678,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
   /** One local write at a time, the same gate the row's menu is built with. */
   const canAct = () => environmentReady(shell().environmentId) && !pendingThreadActions().includes(shell().id);
   /** The row's own action holds the keyboard focus. The pointer gives it the slot by
-   * hovering the row; a keyboard gives it the slot by reaching it, and the time has
+   * hovering the row; a keyboard gives it the slot by reaching it, and the state has
    * to leave for it then too, or the two are drawn over each other. */
   const actionFocused = signal(false);
   const row = (
@@ -1703,7 +1703,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 20 }}>
         <ProjectMark name={projectName(shell().project)} size={14} />
-        {/* T3 Code keeps the pin left of the status slot: the time gives its place
+        {/* T3 Code keeps the pin left of the status slot: the state gives its place
          * to a wider control under the pointer, and nothing before it moves. */}
         <If when={shell().pinnedAt !== null}>
           <View
@@ -1731,8 +1731,8 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
           {projectName(shell().project)}
         </Text>
         <View style={{ position: "relative", height: 20, flexDirection: "row", alignItems: "center", justifyContent: "flex-end" }}>
-          {/* The mark a completed run leaves, or the time: T3 Code gives the row's
-           * state this slot and the time only when there is nothing to report. */}
+          {/* The mark a completed run leaves, or the run in flight: the row's
+           * state holds this slot while the time sits beside the agent's mark. */}
           <If when={run() === null && done()}>
             <View
               testID={`sidebar-thread-done-${shell().id}`}
@@ -1749,20 +1749,6 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
               <Image src={checkIcon} style={{ width: 11, height: 11, tintColor: palette.success }} />
               <Text style={{ color: palette.success, fontSize: 11, fontWeight: "600" }}>{t("sidebar.done")}</Text>
             </View>
-          </If>
-          <If when={run() === null && !done()}>
-            <Text
-              class="group-hover:opacity-0 group-focus-visible:opacity-0"
-              style={{
-                color: palette.sidebarMutedForeground,
-                fontSize: 12,
-                transitionProperty: "opacity",
-                transitionDuration: duration(MOTION.instant),
-                ...(actionFocused() ? { opacity: 0 } : {}),
-              }}
-            >
-              {relativeTime(lastActivityMs(shell()))}
-            </Text>
           </If>
           <If when={run() !== null}>
             <View
@@ -1849,22 +1835,30 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
         </If>
       </View>
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingTop: 2 }}>
-        <Text
-          testID={`sidebar-thread-device-${shell().id}`}
-          style={{ flex: 1, minWidth: 0, color: palette.sidebarMutedForeground, fontSize: 12, numberOfLines: 1 }}
-        >
-          {environmentLabel(shell().environmentId)}
-        </Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flex: 1, minWidth: 0 }}>
+          <If when={shell().environmentId !== LOCAL_ENVIRONMENT}>
+            <Image testID={`sidebar-thread-environment-${shell().id}`} src={serverIcon} accessibilityLabel={t("sidebar.onEnvironment", { environment: environmentLabel(shell().environmentId) })}
+              tooltip={environmentLabel(shell().environmentId)} style={{ width: 12, height: 12, flexShrink: 0, tintColor: palette.sidebarMutedForeground }} />
+          </If>
+          <Text
+            testID={`sidebar-thread-device-${shell().id}`}
+            style={{ flex: 1, minWidth: 0, color: palette.sidebarMutedForeground, fontSize: 12, numberOfLines: 1 }}
+          >
+            {environmentLabel(shell().environmentId)}
+          </Text>
+        </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 0 }}>
           {/* A local write in flight, not the run: the run is already the row's
            * top line, and one row does not need to say "busy" twice. */}
           <If when={pendingThreadActions().includes(shell().id)}>
             <WorkingSpinner testID={`sidebar-thread-busy-${shell().id}`} size={12} tint={palette.update} />
           </If>
-          <If when={shell().environmentId !== LOCAL_ENVIRONMENT}>
-            <Image testID={`sidebar-thread-environment-${shell().id}`} src={serverIcon} accessibilityLabel={t("sidebar.onEnvironment", { environment: environmentLabel(shell().environmentId) })}
-              tooltip={environmentLabel(shell().environmentId)} style={{ width: 14, height: 14, tintColor: palette.sidebarMutedForeground }} />
-          </If>
+          <Text
+            testID={`sidebar-thread-time-${shell().id}`}
+            style={{ color: palette.sidebarMutedForeground, fontSize: 12, numberOfLines: 1 }}
+          >
+            {relativeTime(lastActivityMs(shell()))}
+          </Text>
           <PiMark size={13} {...agentMark(shell().agent)} />
         </View>
       </View>
