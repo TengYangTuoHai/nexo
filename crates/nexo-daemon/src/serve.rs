@@ -292,6 +292,14 @@ const LOCK_CHECK: Duration = Duration::from_millis(500);
 /// nothing worth measuring.
 const IDLE_SWEEP: Duration = Duration::from_secs(60);
 
+/// How long an idle thread keeps its agent process before the sweep retires it.
+///
+/// The process is kept after a turn so the next prompt skips the agent's cold
+/// start, but an idle Claude Code or Codex process is hundreds of megabytes.
+/// Retiring it leaves the session on the row, and the next prompt resumes it;
+/// the window is minutes so a conversation being worked in stays warm.
+const IDLE_RUNTIME_GRACE: Duration = Duration::from_secs(10 * 60);
+
 fn spawn_idle_sweep(service: Arc<Service>, stop: std::sync::mpsc::Receiver<()>) -> JoinHandle<()> {
     thread::spawn(move || {
         loop {
@@ -306,6 +314,10 @@ fn spawn_idle_sweep(service: Arc<Service>, stop: std::sync::mpsc::Receiver<()>) 
                 // A store problem is worth saying out loud, and the next pass tries
                 // again; nothing about a sweep is worth stopping a daemon for.
                 log(&format!("auto-settle: {error}"));
+            }
+            let retired = service.retire_idle_runtimes(IDLE_RUNTIME_GRACE.as_millis() as i64);
+            if retired > 0 {
+                log(&format!("retired {retired} idle runtime(s)"));
             }
             let now_ms = instance::now_ms() as i64;
             for _ in 0..32 {

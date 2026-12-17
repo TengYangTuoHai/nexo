@@ -28,7 +28,7 @@ mod terminal;
 mod workspace_delivery;
 
 use nexo_core::bridge::{REQUEST_TIMEOUT, Record};
-use nexo_core::projection::{MessageDelta, Projector, ThreadState};
+use nexo_core::projection::{MessageDelta, Projector, ThreadState, last_activity_ms};
 use nexo_core::runtime::{RuntimeError, RuntimeHandle, RuntimeManager, RuntimeSpec};
 use nexo_proto::entities::{AgentKind, PiProgram, ThreadShell, WorkMode};
 use nexo_proto::envelope::{Request, Response};
@@ -333,6 +333,43 @@ impl Service {
         };
         self.close_runtime(candidate);
         true
+    }
+
+    /// Retires processes that have had nothing to do for longer than `grace_ms`.
+    ///
+    /// A finished thread keeps its process so its next prompt skips an agent's
+    /// cold start. Left alone, every thread visited since the daemon started
+    /// holds one — up to the process ceiling — and an agent like Claude Code or
+    /// Codex is hundreds of megabytes while idle. The rule is the narrow one
+    /// [`Service::make_room`] uses, plus no background job the process still
+    /// lists. The session stays on the row, so the next command resumes it.
+    pub fn retire_idle_runtimes(&self, grace_ms: i64) -> usize {
+        let cutoff = self.now().saturating_sub(grace_ms);
+        let live = self.runtimes.live_threads();
+        let candidates: Vec<String> = {
+            let projector = self.projector_lock();
+            live.into_iter()
+                .filter(|thread_id| {
+                    projector.thread(thread_id).is_some_and(|state| {
+                        projected_idle(state)
+                            && state.jobs.is_empty()
+                            && last_activity_ms(state) <= cutoff
+                    })
+                })
+                .collect()
+        };
+        // The store is asked outside the projector lock, for the reason
+        // `make_room` gives, and per thread so one busy thread does not spare
+        // the others.
+        let mut retired = 0;
+        for thread_id in candidates {
+            if self.store.open_commands(&thread_id).unwrap_or(usize::MAX) != 0 {
+                continue;
+            }
+            self.close_runtime(&thread_id);
+            retired += 1;
+        }
+        retired
     }
 
     /// Whether this thread has work that retiring its process would interrupt.

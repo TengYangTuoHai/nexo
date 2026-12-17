@@ -862,7 +862,7 @@ fn is_auto_settle_candidate(state: &ThreadState, cutoff: i64) -> bool {
 /// requested, started, or finished. The row's own timestamp covers most of it,
 /// because a fold touches it; the run timestamps are read too so the rule does not
 /// depend on every fold remembering to touch the row.
-fn last_activity_ms(state: &ThreadState) -> i64 {
+pub fn last_activity_ms(state: &ThreadState) -> i64 {
     let mut at_ms = state.shell.created_at_ms.max(state.shell.updated_at_ms);
     if let Some(run) = state.shell.run.as_ref() {
         at_ms = at_ms
