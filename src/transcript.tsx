@@ -69,9 +69,6 @@ const ROW_GAP = 16;
 const ROW_JOINT_GAP = 4;
 const COLLAPSED_PROMPT_HEIGHT = 176;
 const FOLLOW_END_THRESHOLD = 120;
-/* Content scrolling past the list's top or bottom edge fades instead of cutting
- * against the top bar and composer. */
-const LIST_EDGE_FADE = 24;
 /* Every event in the projection re-runs this computed — the projection is
  * shared by every thread's sidebar row, not just the one on screen. Without
  * the memo, an event that touched none of what the transcript reads (a job
@@ -388,7 +385,6 @@ export function Transcript(props: { compact?: boolean }) {
             keyExtractor={(row) => row.id}
             estimatedItemSize={96}
             smoothWheel
-            fadingEdgeLength={LIST_EDGE_FADE}
             initialScrollAtEnd
             maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW_END_THRESHOLD }}
             alignment="bottom"
