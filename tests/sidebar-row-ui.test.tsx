@@ -101,9 +101,10 @@ test("a row lifts under the pointer and offers its own actions", async () => {
   expect(app.shows("id:sidebar-thread-qa-row-3")).toBe(true);
   await app.screenshot("shots/sr-11-unsettled.png");
 
-  /* A run in flight leads its row with its state and how long it has been at it,
-   * where an idle row shows the time it was last touched. The fixture's fake Pi
-   * streams its turn slowly, so the row stays working long enough to read. */
+  /* A run in flight leads its row with its state; how long it has been at it
+   * sits beside the agent's mark, where an idle row shows the time it was last
+   * touched. The fixture's fake Pi streams its turn slowly, so the row stays
+   * working long enough to read. */
   await app.press("id:sidebar-thread-qa-row-1");
   await app.wait(600);
   await app.type("id:composer-input", "Paint the sidebar row");

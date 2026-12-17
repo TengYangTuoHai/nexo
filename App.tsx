@@ -1677,6 +1677,15 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
   const runIcon = () => (run()?.tone === "input" ? messageSquareIcon : clockIcon);
   /** One local write at a time, the same gate the row's menu is built with. */
   const canAct = () => environmentReady(shell().environmentId) && !pendingThreadActions().includes(shell().id);
+  /** The row's time, always before the agent's mark: a run in flight shows how
+   * long it has been going, otherwise when the thread was last touched. */
+  const activityLabel = () => {
+    const current = run();
+    if (current !== null && current.tone !== "input" && current.startedAtMs !== null) {
+      return formatWorkingDuration(now() - current.startedAtMs);
+    }
+    return relativeTime(lastActivityMs(shell()));
+  };
   /** The row's own action holds the keyboard focus. The pointer gives it the slot by
    * hovering the row; a keyboard gives it the slot by reaching it, and the state has
    * to leave for it then too, or the two are drawn over each other. */
@@ -1732,7 +1741,8 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
         </Text>
         <View style={{ position: "relative", height: 20, flexDirection: "row", alignItems: "center", justifyContent: "flex-end" }}>
           {/* The mark a completed run leaves, or the run in flight: the row's
-           * state holds this slot while the time sits beside the agent's mark. */}
+           * state holds this slot as a word, while its time sits beside the
+           * agent's mark. */}
           <If when={run() === null && done()}>
             <View
               testID={`sidebar-thread-done-${shell().id}`}
@@ -1770,11 +1780,6 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
                 <Image src={runIcon()} style={{ width: 12, height: 12, tintColor: runTint() }} />
               </If>
               <Text style={{ color: runTint(), fontSize: 12, fontWeight: "500" }}>{run() === null ? "" : t(`transcript.run.${run()!.label}`)}</Text>
-              <If when={run()?.startedAtMs !== null && run()?.tone !== "input"}>
-                <Text style={{ color: palette.sidebarMutedForeground, fontSize: 12 }}>
-                  {formatWorkingDuration(now() - (run()?.startedAtMs ?? now()))}
-                </Text>
-              </If>
             </View>
           </If>
           <If when={!archived()}>
@@ -1857,7 +1862,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
             testID={`sidebar-thread-time-${shell().id}`}
             style={{ color: palette.sidebarMutedForeground, fontSize: 12, numberOfLines: 1 }}
           >
-            {relativeTime(lastActivityMs(shell()))}
+            {activityLabel()}
           </Text>
           <PiMark size={13} {...agentMark(shell().agent)} />
         </View>
