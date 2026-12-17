@@ -9,11 +9,9 @@ import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import redo2Icon from "../assets/icons/redo-2.svg";
 import {
-  canLoadOlderMessages,
   CONTENT_MAX_WIDTH,
   currentShell,
   liveRow,
-  loadingOlderMessages,
   loadOlderMessages,
   pendingSteers,
   pendingSubmissionEcho,
@@ -360,19 +358,6 @@ export function Transcript(props: { compact?: boolean }) {
   });
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
-      <If when={canLoadOlderMessages()}>
-        <Button
-          testID="load-older-messages"
-          accessibilityLabel={t("header.loadOlder")}
-          disabled={loadingOlderMessages()}
-          onPress={load}
-          style={{ minHeight: props.compact ? 44 : 36, alignItems: "center", justifyContent: "center" }}
-        >
-          <Text style={{ color: palette.mutedForeground, fontSize: 13 }}>
-            {loadingOlderMessages() ? t("header.loadingEarlier") : t("header.loadOlder")}
-          </Text>
-        </Button>
-      </If>
       <Each of={[activeThreadId() ?? "draft"]} key={(id) => id}>
         {() => (
           <List

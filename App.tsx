@@ -1,5 +1,5 @@
 import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, lifecycle, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
-import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
+import type { ImageAsset, JSX, ListRef, PressEvent, ScrollEvent, ScrollRef, ViewRef } from "nsh";
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
@@ -27,7 +27,6 @@ import {
   applyEvents,
   applyThreadPage,
   clearProjection,
-  projectedThreadPaging,
   applySnapshot,
   isSettled,
   isThreadWorking,
@@ -298,8 +297,7 @@ import {
   selectSidebarProject,
   newThreadFromSidebar,
   registerSidebarProject,
-  loadingThreads,
-  loadMoreThreads,
+  loadMoreThreadsNearEnd,
   CONTENT_MAX_WIDTH,
   LANE_MIN_INSET,
   relativeTime,
@@ -958,6 +956,9 @@ function Sidebar(props: { openMessageSearch: () => void }) {
     const share = Math.round((sidebarHeight() * 0.45) / Math.max(1, openShelves()));
     return Math.max(SHELF_ROWS_MIN, Math.min(SHELF_ROWS_MAX, share));
   };
+  const loadMoreOnScroll = (event: ScrollEvent) => {
+    loadMoreThreadsNearEnd(event.contentSize.height - event.size.height - event.offset.y);
+  };
 
   return (
     <View
@@ -994,7 +995,7 @@ function Sidebar(props: { openMessageSearch: () => void }) {
           </View>
         </View>
       </If>
-      <Scroll testID="thread-sidebar" smoothWheel class="flex-1" style={{ flex: 1, minHeight: 0 }}>
+      <Scroll testID="thread-sidebar" smoothWheel class="flex-1" style={{ flex: 1, minHeight: 0 }} onScroll={loadMoreOnScroll}>
         <View class="gap-1 px-3" style={{ gap: 4, paddingHorizontal: 12 }}>
           <If when={pinned().length > 0}>
             <View testID="sidebar-pinned">
@@ -1009,11 +1010,6 @@ function Sidebar(props: { openMessageSearch: () => void }) {
             <Each of={idle()} key={(shell) => shell.id}>
               {(shell) => <ThreadRow shell={shell} />}
             </Each>
-          </If>
-          <If when={environmentSessions().some((session) => projectedThreadPaging(session.id).cursor !== null)}>
-            <View testID="load-more-threads" accessibilityLabel={t("sidebar.loadMore")} onPress={() => { void loadMoreThreads(); }} style={{ paddingVertical: 12, paddingHorizontal: 10 }}>
-              <Text style={{ color: palette.mutedForeground, fontSize: 13 }}>{loadingThreads() ? t("sidebar.loading") : t("sidebar.loadMore")}</Text>
-            </View>
           </If>
           <If when={connection() === "ready" && view().total === 0}>
             <Text style={{ color: palette.mutedForeground, fontSize: 13, paddingHorizontal: 10, paddingTop: 14, lineHeight: 20 }}>
@@ -1036,7 +1032,7 @@ function Sidebar(props: { openMessageSearch: () => void }) {
               expanded={workingOpen()}
               onToggle={() => workingShelfUserClosed.set(workingOpen())}
             />
-            <Scroll testID="sidebar-working-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }}>
+            <Scroll testID="sidebar-working-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }} onScroll={loadMoreOnScroll}>
               <Each of={workingRows()} key={(shell) => shell.id}>
                 {(shell) => <ThreadRow shell={shell} />}
               </Each>
@@ -1050,7 +1046,7 @@ function Sidebar(props: { openMessageSearch: () => void }) {
               expanded={settledShelfOpen()}
               onToggle={() => settledShelfOpen.set(!settledShelfOpen())}
             />
-            <Scroll testID="sidebar-settled-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }}>
+            <Scroll testID="sidebar-settled-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }} onScroll={loadMoreOnScroll}>
               <Each of={settledRows()} key={(shell) => shell.id}>
                 {(shell) => <ThreadRow shell={shell} />}
               </Each>
@@ -1073,7 +1069,7 @@ function Sidebar(props: { openMessageSearch: () => void }) {
               expanded={archivedShelfOpen()}
               onToggle={() => archivedShelfOpen.set(!archivedShelfOpen())}
             />
-            <Scroll testID="sidebar-archived-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }}>
+            <Scroll testID="sidebar-archived-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }} onScroll={loadMoreOnScroll}>
               <Each of={archivedRows()} key={(shell) => shell.id}>
                 {(shell) => <ThreadRow shell={shell} />}
               </Each>

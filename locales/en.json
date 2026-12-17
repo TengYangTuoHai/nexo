@@ -133,8 +133,6 @@
     "settled": "Settled",
     "done": "Done",
     "archived": "Archived",
-    "loadMore": "Load more threads",
-    "loading": "Loading threads…",
     "empty": "No threads yet. Create a thread or send a prompt.",
     "noMatching": "No threads match the current filters.",
     "olderSettled": {
@@ -172,8 +170,6 @@
     "threadDetails": "Thread details",
     "unavailable": "%{label} is unavailable",
     "newThreadIn": "New thread in %{project}",
-    "loadOlder": "Load older messages",
-    "loadingEarlier": "Loading earlier messages…",
     "status": "Status",
     "messages": "Messages",
     "lastActivity": "Last activity",

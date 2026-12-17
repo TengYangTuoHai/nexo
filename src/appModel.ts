@@ -1017,6 +1017,14 @@ export async function registerSidebarProject(environmentId: EnvironmentId, path:
 }
 
 export const loadingThreads = signal(false);
+export const canLoadMoreThreads = computed(() =>
+  environmentSessions().some((session) =>
+    session.status === "live" && projectedThreadPaging(session.id).cursor !== null));
+/** How close to a thread list's end a scroll must get before the next page loads. */
+const THREAD_LIST_LOAD_AHEAD = 160;
+export function loadMoreThreadsNearEnd(remaining: number): void {
+  if (remaining <= THREAD_LIST_LOAD_AHEAD && canLoadMoreThreads()) void loadMoreThreads();
+}
 export async function loadMoreThreads(): Promise<void> {
   if (loadingThreads()) return;
   const work: Array<Promise<void>> = [];

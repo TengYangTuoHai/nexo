@@ -133,8 +133,6 @@
     "settled": "已结束",
     "done": "完成",
     "archived": "已归档",
-    "loadMore": "加载更多线程",
-    "loading": "正在加载线程…",
     "empty": "还没有线程。新建一个线程或发送一条提示。",
     "noMatching": "没有符合当前筛选条件的线程。",
     "olderSettled": {
@@ -172,8 +170,6 @@
     "threadDetails": "线程详情",
     "unavailable": "%{label} 不可用",
     "newThreadIn": "在 %{project} 中新建线程",
-    "loadOlder": "加载更早的消息",
-    "loadingEarlier": "正在加载更早的消息…",
     "status": "状态",
     "messages": "消息数",
     "lastActivity": "最后活动",

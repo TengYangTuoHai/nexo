@@ -26,7 +26,7 @@ import {
   allShells,
   environmentLabel,
   expandedProjectScope,
-  loadMoreThreads,
+  loadMoreThreadsNearEnd,
   loadingThreads,
   now,
   openThread,
@@ -178,7 +178,11 @@ export function ThreadsPage(props: { onNewThread: () => void; onEnvironments: ()
       right={<HeaderSlot testID="new-thread" onPress={props.onNewThread} label="New thread" />}
     >
       <View style={{ flex: 1, minHeight: 0 }}>
-        <Scroll keyboardShouldPersistTaps="handled" style={{ flex: 1, minHeight: 0 }}>
+        <Scroll
+          keyboardShouldPersistTaps="handled"
+          style={{ flex: 1, minHeight: 0 }}
+          onScroll={(event) => loadMoreThreadsNearEnd(event.contentSize.height - event.size.height - event.offset.y)}
+        >
           <View style={{ paddingBottom: Math.max(24, insets().bottom + 16), gap: 14 }}>
             <View style={{ flexDirection: "row", gap: 8, paddingHorizontal: 16, paddingTop: 4, alignItems: "center" }}>
               <View
@@ -303,9 +307,6 @@ export function ThreadsPage(props: { onNewThread: () => void; onEnvironments: ()
 
             {environmentSessions().length > 0 ? (
               <View style={{ paddingHorizontal: 16, flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <Button accessibilityLabel="Load more threads" onPress={() => void loadMoreThreads()} style={{ minHeight: 32, justifyContent: "center" }}>
-                  <Text style={{ color: c().muted, fontSize: 13 }}>{loadingThreads() ? "Loading threads…" : "Load more threads"}</Text>
-                </Button>
                 <View style={{ flex: 1 }} />
                 <Button accessibilityLabel="Machines" onPress={props.onEnvironments} style={{ minHeight: 32, justifyContent: "center" }}>
                   <Text style={{ color: c().accent, fontSize: 13 }}>Machines ({environmentSessions().length})</Text>

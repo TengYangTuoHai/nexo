@@ -915,8 +915,9 @@ project-scope combobox, and `handleNewThreadClick` (reference checkout:
 
 The sidebar merges threads from all environments into the same shelves, as T3
 Code does. A remote row has a server icon; the row's bottom-left names its device,
-and its hover card also shows that name. Row actions use that thread's connection, and **Load more threads** appears when
-any environment has another page. Checkouts with the same network Git remote are
+and its hover card also shows that name. Row actions use that thread's connection, and
+scrolling a thread list to its end loads the next page from an environment that has one.
+Checkouts with the same network Git remote are
 one project group, including across devices; filtering a group includes every
 member. Each daemon resolves repository identity in the background, with bounded
 serial probes and cached results. An older daemon that lacks `projectRepository`
@@ -935,8 +936,8 @@ for project selection. `src/addProjectDialog.tsx` owns directory browsing UI;
 `crates/nexo-service/src/project_browser.rs` reads directories on the daemon's
 machine, and `App.tsx` wires the selection to `DaemonCommands`. The shelf definitions and ordering
 stay in `src/threads.ts`. Scope and title search apply before the Settled shelf's
-25-row limit and count. They operate on loaded shell pages; **Load more threads**
-remains available to bring older sessions into the list. They never load
+25-row limit and count. They operate on loaded shell pages; scrolling a thread list
+to its end brings older sessions into the list. They never load
 transcripts to filter rows.
 
 Verification:
@@ -1518,8 +1519,8 @@ process groups, and turn disclosures.
   view. Acceptance binds the preview to the daemon's thread, run, and message IDs.
   A persisted message can also take over by command ID if its event arrives first.
   Acceptance and navigation remove the submitted input from its original editor.
-- A thread snapshot supplies the newest page. Scroll toward the beginning or use
-  **Load older messages** to request the next page. The cursor and subscription
+- A thread snapshot supplies the newest page. Scrolling toward the beginning
+  requests the next page as the list nears its start. The cursor and subscription
   generation guard each prepend. The list preserves the visible row when reading
   history and follows the newest content when near the bottom.
 - A user bubble renders Markdown with hard line breaks. Over 600 visible

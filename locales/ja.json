@@ -133,8 +133,6 @@
     "settled": "完了",
     "done": "完了",
     "archived": "アーカイブ",
-    "loadMore": "さらにスレッドを読み込む",
-    "loading": "スレッドを読み込んでいます…",
     "empty": "スレッドはまだありません。スレッドを作成するかプロンプトを送信してください。",
     "noMatching": "現在のフィルターに一致するスレッドはありません。",
     "olderSettled": {
@@ -172,8 +170,6 @@
     "threadDetails": "スレッドの詳細",
     "unavailable": "%{label} は利用できません",
     "newThreadIn": "%{project} で新しいスレッド",
-    "loadOlder": "以前のメッセージを読み込む",
-    "loadingEarlier": "以前のメッセージを読み込んでいます…",
     "status": "ステータス",
     "messages": "メッセージ数",
     "lastActivity": "最終アクティビティ",

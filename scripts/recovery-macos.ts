@@ -6,19 +6,21 @@ export async function verifyRecovery(entry: string): Promise<void> {
   const first = await open(entry, { platform: "macos", width: 1280, height: 820, network: "live" });
   console.log("native: opened first window");
   await first.screenshot("shots/daemon-r3-00-connecting.png");
-  await first.waitFor("id:load-older-messages", { timeout: 15000 });
+  await first.waitFor("text:Latest message 450", { timeout: 15000 });
   console.log("native: initial page arrived");
-  await first.waitFor("text:Latest message 450");
   await first.screenshot("shots/daemon-r3-01-latest.png");
 
-  await first.press("id:load-older-messages");
-  await first.wait(350);
-  await first.press("id:load-older-messages");
-  await first.waitFor("id:load-older-messages", { state: "gone" });
-  await first.scroll("id:transcript", -1000);
+  await first.press("text:Completed in");
+  for (let attempt = 0; attempt < 16 && !first.shows("text:History message 001"); attempt += 1) {
+    const history = first.texts().filter((text) => /^History message \d+$/.test(text));
+    if (history.length <= 2) await first.press("text:Completed in");
+    await first.scroll("id:transcript", -4000);
+    await first.wait(200);
+  }
+  await first.waitFor("text:History message 001", { timeout: 15000 });
+  await first.scroll("id:thread-sidebar", 16000);
+  await first.waitFor("text:Older thread 204", { timeout: 15000 });
   await first.type("id:thread-search", "Recovery QA");
-  await first.press("id:load-more-threads");
-  await first.waitFor("id:load-more-threads", { state: "gone" });
   await first.screenshot("shots/daemon-r3-02-older.png");
 
   const second = await open(entry, { platform: "macos", width: 1280, height: 820, network: "live" });

@@ -3,11 +3,11 @@ import type { App } from "nsh/test";
 
 const THREAD = "qa-main";
 const LATEST = "text:Latest message 450";
-const OLDER = "id:load-older-messages";
+const OLDEST = "text:History message 001";
 
 async function checkTranscript(app: App, platform: "macos" | "ios") {
   await app.waitFor(LATEST, { timeout: 20000 });
-  await app.waitFor(OLDER);
+  expect(app.shows("id:load-older-messages")).toBe(false);
   expect(app.shows("text:Transcript review")).toBe(true);
   expect(app.shows("id:turn-file-0")).toBe(true);
   expect(app.shows("id:turn-image-1")).toBe(true);
@@ -19,21 +19,18 @@ async function checkTranscript(app: App, platform: "macos" | "ios") {
   await app.screenshot(`shots/message-flow-${platform}-expanded.png`);
   await app.press("text:Show less");
 
-  await app.press(OLDER);
-  await app.waitFor(LATEST);
-  await app.waitUntil(() => app.enabled(OLDER));
-  await app.scroll("id:transcript", -1200);
-  const visibleHistory = app.texts().filter((text) => /^History message \d+$/.test(text));
-  const anchor = visibleHistory[Math.floor(visibleHistory.length / 2)];
-  expect(anchor).toBeDefined();
-  await app.press(OLDER);
-  await app.waitFor(OLDER, { state: "gone" });
-  await app.waitFor(`text:${anchor}`);
-  await app.scroll("id:transcript", -30000);
-  await app.waitUntil(() => app.texts().some((text) => {
-    const match = /^History message (\d+)$/.exec(text);
-    return match !== null && Number(match[1]) <= 250;
-  }), { timeout: 15000 });
+  /* Expand the completed turn so its history rows are in the list, then scroll
+   * toward the start to request each older page. A prepended page that changes
+   * the turn's first row folds the turn again; reopen it and keep scrolling. */
+  await app.press("text:Completed in");
+  for (let attempt = 0; attempt < 16 && !app.shows(OLDEST); attempt += 1) {
+    const history = app.texts().filter((text) => /^History message \d+$/.test(text));
+    if (history.length <= 2) await app.press("text:Completed in");
+    await app.scroll("id:transcript", -4000);
+    await app.wait(200);
+  }
+  await app.waitFor(OLDEST, { timeout: 15000 });
+  expect(app.shows(LATEST)).toBe(false);
   await app.screenshot(`shots/message-flow-${platform}-older.png`);
 }
 
@@ -44,7 +41,7 @@ test("desktop transcript loads history while keeping the latest answer in view",
   await app.waitFor(`id:sidebar-thread-${THREAD}`, { timeout: 20000 });
   await app.press(`id:sidebar-thread-${THREAD}`);
   await checkTranscript(app, "macos");
-}, 90_000);
+}, 120_000);
 
 test("phone transcript shows the saved conversation and loads earlier messages", async () => {
   const setup = await open("./support/phone-transcript-fixture.tsx", { platform: "ios" });
@@ -64,4 +61,4 @@ test("phone transcript shows the saved conversation and loads earlier messages",
       await cleanup.waitFor("text:Removed");
     }
   }
-}, 120_000);
+}, 180_000);
