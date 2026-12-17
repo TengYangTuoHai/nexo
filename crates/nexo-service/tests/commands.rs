@@ -3332,6 +3332,105 @@ fn a_thread_with_work_queued_is_not_reclaimed() {
 }
 
 #[test]
+fn an_idle_runtime_is_retired_after_its_grace_period() {
+    let mut harness = Harness::new("idle-retire");
+    let thread_id = harness.open_thread("Idle");
+    let sent = harness.request(
+        "cmd-send-1",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "hello" }),
+    );
+    assert!(sent.ok, "{sent:?}");
+    assert!(
+        harness.wait_for(|| harness
+            .store
+            .thread(&thread_id)
+            .expect("store")
+            .is_some_and(|shell| shell
+                .run
+                .as_ref()
+                .is_some_and(|run| !run.is_open()))),
+        "the turn never settled"
+    );
+
+    let grace = 60_000;
+    assert_eq!(
+        harness.service.retire_idle_runtimes(grace),
+        0,
+        "a fresh process was retired before its grace period"
+    );
+
+    harness.advance(grace + 1_000);
+    assert_eq!(harness.service.retire_idle_runtimes(grace), 1);
+    assert!(
+        harness.wait_for(|| harness
+            .store
+            .runtime(&thread_id)
+            .expect("store")
+            .is_some_and(|runtime| runtime.state == nexo_proto::entities::RuntimeState::Absent)),
+        "the retired runtime was never reported absent"
+    );
+    // The session stays on the row for the next prompt to resume, and a second
+    // sweep has nothing left to retire.
+    let shell = harness
+        .store
+        .thread(&thread_id)
+        .expect("store")
+        .expect("a thread");
+    assert!(shell.session_file.is_some(), "{shell:?}");
+    assert_eq!(harness.service.retire_idle_runtimes(grace), 0);
+}
+
+#[test]
+fn a_runtime_with_work_queued_is_not_retired_for_idleness() {
+    let mut harness = Harness::new("idle-keep");
+    let thread_id = harness.open_thread("Queued");
+    let sent = harness.request(
+        "cmd-send-1",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "hello" }),
+    );
+    assert!(sent.ok, "{sent:?}");
+    assert!(
+        harness.wait_for(|| harness
+            .store
+            .runtime(&thread_id)
+            .expect("store")
+            .is_some_and(|runtime| runtime.state == nexo_proto::entities::RuntimeState::Running)),
+        "the thread never reported a running process"
+    );
+    let queued = harness.request(
+        "cmd-queue",
+        Method::PiFollowUp,
+        json!({ "threadId": thread_id, "text": "and then this" }),
+    );
+    assert!(queued.ok, "{queued:?}");
+    assert!(
+        harness.wait_for(|| harness
+            .store
+            .queue(&thread_id)
+            .expect("store")
+            .is_some_and(|queue| !queue.follow_up.is_empty())),
+        "the queued prompt never reached the projection"
+    );
+
+    harness.advance(86_400_000);
+    assert_eq!(
+        harness.service.retire_idle_runtimes(60_000),
+        0,
+        "a runtime with a prompt queued was retired"
+    );
+    assert!(
+        harness
+            .store
+            .runtime(&thread_id)
+            .expect("store")
+            .is_some_and(|runtime| runtime.state == nexo_proto::entities::RuntimeState::Running),
+        "the runtime with work queued was retired"
+    );
+}
+
+#[test]
 fn clearing_a_queue_hands_back_the_prompts_it_removed() {
     // Esc means "put those words back where I was typing", and only Pi was holding
     // them. An answer of "cleared" with no text loses them.

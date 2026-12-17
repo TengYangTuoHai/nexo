@@ -297,6 +297,9 @@
     "piAsking": "Pi 正在询问",
     "answeringIn": "%{seconds} 秒后自动选择",
     "answer": "回答",
+    "otherAnswer": "其他答案",
+    "selectMore": "可多选",
+    "subagent": "子代理",
     "stop": "停止生成",
     "queueMessage": "加入队列",
     "steerMessage": "插入当前回合",
@@ -322,7 +325,6 @@
     },
     "run": {
       "preparing": "正在准备",
-      "queued": "排队中",
       "working": "运行中",
       "waiting": "等待中",
       "input": "待输入"

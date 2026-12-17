@@ -23,6 +23,8 @@ done
 
 model=sonnet
 level=high
+pending_ask=
+pending_permission=
 
 control() {
     # $1: the request id, $2: the success payload.
@@ -55,6 +57,14 @@ while IFS= read -r line; do
                 interrupt)
                     control "$request_id" '{"still_queued":[]}'
                     ;;
+                stop_task)
+                    task_id=$(field "$line" task_id)
+                    control "$request_id" '{}'
+                    printf '{"type":"system","subtype":"task_notification","task_id":"%s","status":"stopped","summary":"stopped by person"}\n' "$task_id"
+                    ;;
+                get_task_output)
+                    control "$request_id" '{"output":"line one\nline two\n","total_bytes":20,"truncated":false,"task_id":"task-1"}'
+                    ;;
                 *)
                     control "$request_id" '{}'
                     ;;
@@ -76,9 +86,45 @@ while IFS= read -r line; do
                 printf '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":12,"output_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{},"permission_denials":[],"session_id":"%s"}\n' "$session"
                 continue
             fi
+            if printf '%s' "$line" | grep -q 'ask question'; then
+                # The CLI parks the turn on AskUserQuestion until the host
+                # answers its can_use_tool control request.
+                pending_ask=ask-1
+                printf '{"type":"control_request","request_id":"ask-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which approach should we use?","header":"Approach","multiSelect":false,"options":[{"label":"Fast","description":"Smaller change."},{"label":"Thorough","description":"More complete."}]},{"question":"Which extras?","header":"Extras","multiSelect":true,"options":[{"label":"Tests","description":"Add coverage."},{"label":"Docs","description":"Update docs."}]}]}}}\n'
+                continue
+            fi
+            if printf '%s' "$line" | grep -q 'permission bash'; then
+                pending_permission=perm-1
+                printf '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm -rf build"},"description":"Remove the build output","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"rm -rf build"}],"behavior":"allow","destination":"session"}]}}\n'
+                continue
+            fi
+            if printf '%s' "$line" | grep -q 'background task'; then
+                printf '{"type":"system","subtype":"task_started","task_id":"task-1","description":"npm run dev","task_type":"local_bash"}\n'
+                printf '{"type":"system","subtype":"task_progress","task_id":"task-1","description":"npm run dev","summary":"compiling","last_tool_name":"Bash"}\n'
+            fi
+            if printf '%s' "$line" | grep -q 'tool showcase'; then
+                printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"call-task","name":"Task","input":{"description":"Inspect the files","prompt":"look around"}}],"stop_reason":"tool_use"},"parent_tool_use_id":null,"session_id":"%s"}\n' "$session"
+                printf '{"type":"assistant","parent_tool_use_id":"call-task","message":{"role":"assistant","content":[{"type":"text","text":"Reading the project files."},{"type":"tool_use","id":"sub-1","name":"Grep","input":{"pattern":"needle"}}],"stop_reason":"tool_use"}}\n'
+                printf '{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-task","content":[{"type":"text","text":"Task done."},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lz3y5QAAAABJRU5ErkJggg=="}}]}]}}\n'
+                printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Showcase done."}],"stop_reason":"end_turn"},"parent_tool_use_id":null,"session_id":"%s"}\n' "$session"
+                printf '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":12,"output_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{},"permission_denials":[],"session_id":"%s"}\n' "$session"
+                continue
+            fi
             printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Scripted reply"}},"parent_tool_use_id":null}\n'
             printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Scripted reply"}],"stop_reason":"end_turn"},"parent_tool_use_id":null,"session_id":"%s"}\n' "$session"
             printf '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":12,"output_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{},"permission_denials":[],"session_id":"%s"}\n' "$session"
+            ;;
+        *'"type":"control_response"'*)
+            if [ -n "$pending_ask" ]; then
+                pending_ask=
+                printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Questions answered."}],"stop_reason":"end_turn"},"parent_tool_use_id":null,"session_id":"%s"}\n' "$session"
+                printf '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":12,"output_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{},"permission_denials":[],"session_id":"%s"}\n' "$session"
+            fi
+            if [ -n "$pending_permission" ]; then
+                pending_permission=
+                printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Permission allowed."}],"stop_reason":"end_turn"},"parent_tool_use_id":null,"session_id":"%s"}\n' "$session"
+                printf '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":12,"output_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{},"permission_denials":[],"session_id":"%s"}\n' "$session"
+            fi
             ;;
     esac
 done

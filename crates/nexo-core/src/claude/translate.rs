@@ -13,11 +13,14 @@
 //! tool call's output, and a `user` message the CLI injects for its own notices
 //! ("[Request interrupted by user]") is not something the person typed.
 
-use super::{ModelRow, State};
+use super::{ModelRow, State, TaskState};
 use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The options a permission dialog offers. The daemon's answer is the label.
 pub const ALLOW_LABEL: &str = "Allow once";
+pub const ALLOW_ALWAYS_LABEL: &str = "Always allow";
 pub const DENY_LABEL: &str = "Deny";
 
 /// One message from the CLI's stdout, as the records the fold reads.
@@ -79,6 +82,9 @@ fn system(state: &mut State, message: &Value) -> Vec<Value> {
                 "tokensBefore": tokens_before,
             })];
         }
+        "task_started" | "task_progress" | "task_updated" | "task_notification" => {
+            return task(state, message);
+        }
         _ => return Vec::new(),
     }
     if let Some(id) = message.get("session_id").and_then(Value::as_str) {
@@ -119,13 +125,176 @@ fn system(state: &mut State, message: &Value) -> Vec<Value> {
     records
 }
 
+/// One background task as Claude Code reports it: `task_started` opens a job,
+/// `task_progress` updates its detail, `task_updated` carries status patches,
+/// and `task_notification` closes it with the output file's path. The task id is
+/// the job id; a task that was never started still appears when a progress or
+/// notification names it.
+fn task(state: &mut State, message: &Value) -> Vec<Value> {
+    let subtype = message.get("subtype").and_then(Value::as_str).unwrap_or("");
+    let Some(id) = message
+        .get("task_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+    else {
+        return Vec::new();
+    };
+    let now = now_ms();
+    if !state.tasks.contains_key(id) {
+        let label = task_label(message)
+            .or_else(|| text_field(message, "summary"))
+            .unwrap_or_else(|| id.to_owned());
+        let kind = text_field(message, "task_type").unwrap_or_else(|| "task".to_owned());
+        state.tasks.insert(
+            id.to_owned(),
+            TaskState {
+                label,
+                kind,
+                status: "running".to_owned(),
+                started_at_ms: now,
+                ..TaskState::default()
+            },
+        );
+    }
+    if let Some(task) = state.tasks.get_mut(id) {
+        if let Some(label) = task_label(message) {
+            task.label = label;
+        }
+        if let Some(kind) = text_field(message, "task_type") {
+            task.kind = kind;
+        }
+        if let Some(file) = message
+            .get("output_file")
+            .and_then(Value::as_str)
+            .or_else(|| message.get("outputFile").and_then(Value::as_str))
+            .filter(|file| !file.trim().is_empty())
+        {
+            task.output_file = Some(PathBuf::from(file));
+        }
+        match subtype {
+            "task_started" => task.status = "running".to_owned(),
+            "task_progress" => {
+                task.status = "running".to_owned();
+                if let Some(detail) =
+                    text_field(message, "summary").or_else(|| text_field(message, "last_tool_name"))
+                {
+                    task.detail = Some(detail);
+                }
+            }
+            "task_updated" => {
+                let patch = message.get("patch").unwrap_or(&Value::Null);
+                if let Some(description) = text_field(patch, "description") {
+                    task.label = description;
+                }
+                if let Some(error) = text_field(patch, "error") {
+                    task.detail = Some(error);
+                }
+                if let Some(status) = patch
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .and_then(job_status)
+                {
+                    task.status = status.to_owned();
+                    if !matches!(status, "running" | "stopping") && task.completed_at_ms.is_none() {
+                        task.completed_at_ms = patch
+                            .get("end_time")
+                            .and_then(Value::as_i64)
+                            .filter(|time| *time > 0)
+                            .or(Some(now));
+                    }
+                }
+            }
+            "task_notification" => {
+                if let Some(status) = message
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .and_then(job_status)
+                {
+                    task.status = status.to_owned();
+                } else if task.status == "running" {
+                    task.status = "completed".to_owned();
+                }
+                if let Some(summary) = text_field(message, "summary") {
+                    task.detail = Some(summary);
+                }
+                if task.completed_at_ms.is_none() {
+                    task.completed_at_ms = Some(now);
+                }
+            }
+            _ => {}
+        }
+        return vec![json!({
+            "type": "job_update",
+            "id": id,
+            "label": task.label,
+            "kind": task.kind,
+            "status": task.status,
+            "detail": task.detail,
+            "startedAt": task.started_at_ms,
+            "completedAt": task.completed_at_ms,
+        })];
+    }
+    Vec::new()
+}
+
+/// A task's human label: Claude's description, else a workflow's name or the
+/// first line of a prompt.
+fn task_label(message: &Value) -> Option<String> {
+    text_field(message, "description")
+        .or_else(|| text_field(message, "workflow_name"))
+        .or_else(|| {
+            text_field(message, "prompt").map(|prompt| {
+                prompt
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(120)
+                    .collect()
+            })
+        })
+        .filter(|label| !label.is_empty())
+}
+
+/// A non-empty string field, trimmed.
+fn text_field(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+/// The daemon's job status for Claude's task status word.
+fn job_status(raw: &str) -> Option<&'static str> {
+    match raw {
+        "pending" | "running" => Some("running"),
+        "stopping" => Some("stopping"),
+        "completed" => Some("completed"),
+        "failed" => Some("failed"),
+        "killed" | "stopped" => Some("killed"),
+        _ => None,
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 /// One assistant step. Its content is the whole step — text, thoughts and the
 /// calls it asked for — and it closes whatever the streamed deltas opened.
 fn assistant(state: &mut State, message: &Value) -> Vec<Value> {
-    if message
+    if let Some(parent) = message
         .get("parent_tool_use_id")
-        .is_some_and(Value::is_string)
+        .and_then(Value::as_str)
+        .filter(|parent| !parent.is_empty())
     {
+        capture_subagent(state, parent, message);
         return Vec::new();
     }
     // The durable message is the authority on this step: a block still open on
@@ -185,10 +354,11 @@ fn assistant(state: &mut State, message: &Value) -> Vec<Value> {
 /// to tool calls, which close their calls, and the replay of a prompt this daemon
 /// wrote, which is the transcript row for a queued prompt. The CLI's own notices
 /// arrive as plain text and are dropped.
-fn user(_state: &mut State, message: &Value) -> Vec<Value> {
+fn user(state: &mut State, message: &Value) -> Vec<Value> {
     if message
         .get("parent_tool_use_id")
-        .is_some_and(Value::is_string)
+        .and_then(Value::as_str)
+        .is_some_and(|parent| !parent.is_empty())
     {
         return Vec::new();
     }
@@ -205,11 +375,26 @@ fn user(_state: &mut State, message: &Value) -> Vec<Value> {
         let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else {
             continue;
         };
+        let raw = block.get("content").cloned().unwrap_or(Value::Null);
+        let images = tool_result_images(&raw);
+        let subagent = state.subagents.remove(id).filter(|steps| !steps.is_empty());
+        let result = if images.is_empty() && subagent.is_none() {
+            raw
+        } else {
+            let mut details = serde_json::Map::new();
+            if !images.is_empty() {
+                details.insert("images".to_owned(), Value::Array(images));
+            }
+            if let Some(steps) = subagent {
+                details.insert("subagent".to_owned(), json!({ "steps": steps }));
+            }
+            json!({ "content": raw, "details": Value::Object(details) })
+        };
         results.push(json!({
             "type": "tool_execution_end",
             "toolCallId": id,
             "isError": block.get("is_error").and_then(Value::as_bool).unwrap_or(false),
-            "result": block.get("content").cloned().unwrap_or(Value::Null),
+            "result": result,
         }));
     }
     if !results.is_empty() {
@@ -223,6 +408,108 @@ fn user(_state: &mut State, message: &Value) -> Vec<Value> {
         "type": "message_end",
         "message": { "role": "user", "content": replay_content(content) },
     })]
+}
+
+/// Keeps one subagent assistant step for the call that spawned it. Claude tags
+/// every message inside a subagent with the parent `Task` / `Agent` tool call's
+/// id; those steps belong to that call's transcript, not to the main reply, so
+/// they are held until its tool result arrives and then attached as details.
+fn capture_subagent(state: &mut State, parent: &str, message: &Value) {
+    let body = message.get("message").unwrap_or(&Value::Null);
+    let Some(content) = body.get("content").and_then(Value::as_array) else {
+        return;
+    };
+    let mut steps = Vec::new();
+    for block in content {
+        match block.get("type").and_then(Value::as_str).unwrap_or("") {
+            "text" => {
+                let text = block.get("text").and_then(Value::as_str).unwrap_or("");
+                if !text.trim().is_empty() {
+                    steps.push(json!({ "kind": "text", "text": text.trim() }));
+                }
+            }
+            "tool_use" => {
+                let Some(name) = block.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let summary = block
+                    .get("input")
+                    .and_then(tool_step_summary)
+                    .map_or(Value::Null, |summary| json!(summary));
+                steps.push(json!({ "kind": "call", "name": name, "text": summary }));
+            }
+            _ => {}
+        }
+    }
+    if !steps.is_empty() {
+        state
+            .subagents
+            .entry(parent.to_owned())
+            .or_default()
+            .extend(steps);
+    }
+}
+
+/// One short line naming what a subagent tool call asked for, from the first
+/// useful argument it carries.
+fn tool_step_summary(input: &Value) -> Option<String> {
+    const KEYS: [&str; 9] = [
+        "command",
+        "file_path",
+        "notebook_path",
+        "path",
+        "pattern",
+        "query",
+        "url",
+        "description",
+        "prompt",
+    ];
+    for key in KEYS {
+        let Some(text) = input
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+        else {
+            continue;
+        };
+        let line = text.lines().next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        return Some(line.chars().take(120).collect());
+    }
+    if input.as_object().is_some_and(|object| !object.is_empty()) {
+        return serde_json::to_string(input).ok();
+    }
+    None
+}
+
+/// The image blocks a tool result carries, in the base64 shape the UI draws.
+fn tool_result_images(content: &Value) -> Vec<Value> {
+    let Some(blocks) = content.as_array() else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .filter_map(|block| {
+            if block.get("type").and_then(Value::as_str) != Some("image") {
+                return None;
+            }
+            let source = block.get("source")?;
+            if source.get("type").and_then(Value::as_str) != Some("base64") {
+                return None;
+            }
+            let data = source
+                .get("data")
+                .and_then(Value::as_str)
+                .filter(|data| !data.is_empty())?;
+            let mime_type = source
+                .get("media_type")
+                .and_then(Value::as_str)
+                .filter(|mime_type| !mime_type.is_empty())?;
+            Some(json!({ "data": data, "mimeType": mime_type }))
+        })
+        .collect()
 }
 
 /// The replay's content in the shape a prompt row uses: text as it was written,
@@ -253,7 +540,8 @@ fn replay_content(content: &[Value]) -> Vec<Value> {
 fn stream_event(state: &mut State, message: &Value) -> Vec<Value> {
     if message
         .get("parent_tool_use_id")
-        .is_some_and(Value::is_string)
+        .and_then(Value::as_str)
+        .is_some_and(|parent| !parent.is_empty())
     {
         return Vec::new();
     }
@@ -493,10 +781,17 @@ pub fn catalog_row(row: &ModelRow) -> Value {
     })
 }
 
-/// The options one permission dialog offers.
+/// The options one permission dialog offers. Claude's `permission_suggestions`
+/// are the updates an "always allow" answer adds, so the option is offered only
+/// when the CLI sent some.
 #[must_use]
-pub fn permission_options() -> Vec<Value> {
-    vec![json!(ALLOW_LABEL), json!(DENY_LABEL)]
+pub fn permission_options(allow_always: bool) -> Vec<Value> {
+    let mut options = vec![json!(ALLOW_LABEL)];
+    if allow_always {
+        options.push(json!(ALLOW_ALWAYS_LABEL));
+    }
+    options.push(json!(DENY_LABEL));
+    options
 }
 
 #[cfg(test)]
@@ -913,6 +1208,151 @@ mod tests {
             }),
         );
         assert!(records.iter().any(|record| record["assistantMessageEvent"]["type"] == json!("thinking_delta")));
+    }
+
+    #[test]
+    fn a_subagent_s_steps_travel_with_the_call_that_spawned_it() {
+        let mut state = state();
+        let ignored = message(
+            &mut state,
+            &json!({
+                "type": "assistant",
+                "parent_tool_use_id": "task-1",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        { "type": "text", "text": "Looking through the files." },
+                        { "type": "tool_use", "id": "sub-call", "name": "Grep", "input": { "pattern": "needle" } }
+                    ],
+                },
+            }),
+        );
+        assert!(ignored.is_empty());
+        let records = message(
+            &mut state,
+            &json!({
+                "type": "user",
+                "parent_tool_use_id": null,
+                "message": {
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": "task-1",
+                        "content": [{ "type": "text", "text": "done" }],
+                    }],
+                },
+            }),
+        );
+        assert_eq!(records[0]["type"], json!("tool_execution_end"));
+        assert_eq!(records[0]["result"]["details"]["subagent"]["steps"][0]["kind"], json!("text"));
+        assert_eq!(
+            records[0]["result"]["details"]["subagent"]["steps"][0]["text"],
+            json!("Looking through the files.")
+        );
+        assert_eq!(
+            records[0]["result"]["details"]["subagent"]["steps"][1],
+            json!({ "kind": "call", "name": "Grep", "text": "needle" })
+        );
+        assert!(state.subagents.is_empty());
+    }
+
+    #[test]
+    fn a_tool_result_s_images_are_kept_beside_its_text() {
+        let mut state = state();
+        let records = message(
+            &mut state,
+            &json!({
+                "type": "user",
+                "parent_tool_use_id": null,
+                "message": {
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": "read-1",
+                        "content": [
+                            { "type": "text", "text": "the diagram" },
+                            {
+                                "type": "image",
+                                "source": { "type": "base64", "media_type": "image/png", "data": "aGVsbG8=" }
+                            }
+                        ],
+                    }],
+                },
+            }),
+        );
+        assert_eq!(records[0]["result"]["content"][0]["text"], json!("the diagram"));
+        assert_eq!(
+            records[0]["result"]["details"]["images"],
+            json!([{ "data": "aGVsbG8=", "mimeType": "image/png" }])
+        );
+    }
+
+    #[test]
+    fn background_task_messages_become_job_updates() {
+        let mut state = state();
+        let started = message(
+            &mut state,
+            &json!({
+                "type": "system",
+                "subtype": "task_started",
+                "task_id": "task-1",
+                "description": "npm run dev",
+                "task_type": "local_bash",
+                "output_file": "/tmp/task-1.log",
+            }),
+        );
+        assert_eq!(started[0]["type"], json!("job_update"));
+        assert_eq!(started[0]["id"], json!("task-1"));
+        assert_eq!(started[0]["label"], json!("npm run dev"));
+        assert_eq!(started[0]["kind"], json!("local_bash"));
+        assert_eq!(started[0]["status"], json!("running"));
+        assert!(started[0]["startedAt"].as_i64().is_some());
+
+        let progress = message(
+            &mut state,
+            &json!({
+                "type": "system",
+                "subtype": "task_progress",
+                "task_id": "task-1",
+                "description": "npm run dev",
+                "summary": "compiling",
+                "last_tool_name": "Bash",
+            }),
+        );
+        assert_eq!(progress[0]["status"], json!("running"));
+        assert_eq!(progress[0]["detail"], json!("compiling"));
+
+        let notified = message(
+            &mut state,
+            &json!({
+                "type": "system",
+                "subtype": "task_notification",
+                "task_id": "task-1",
+                "status": "completed",
+                "summary": "exit code: 0",
+                "output_file": "/tmp/task-1.log",
+            }),
+        );
+        assert_eq!(notified[0]["status"], json!("completed"));
+        assert_eq!(notified[0]["detail"], json!("exit code: 0"));
+        assert!(notified[0]["completedAt"].as_i64().is_some());
+        assert_eq!(
+            state.tasks.get("task-1").and_then(|task| task.output_file.as_deref()),
+            Some(std::path::Path::new("/tmp/task-1.log"))
+        );
+
+        let killed = message(
+            &mut state,
+            &json!({
+                "type": "system",
+                "subtype": "task_updated",
+                "task_id": "task-2",
+                "patch": { "status": "killed", "error": "stopped by person" },
+            }),
+        );
+        assert_eq!(killed[0]["id"], json!("task-2"));
+        assert_eq!(killed[0]["status"], json!("killed"));
+        assert_eq!(killed[0]["detail"], json!("stopped by person"));
     }
 
     #[test]

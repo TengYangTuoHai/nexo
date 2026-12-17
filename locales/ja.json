@@ -297,6 +297,9 @@
     "piAsking": "Pi が確認しています",
     "answeringIn": "%{seconds} 秒後に自動で選択します",
     "answer": "回答",
+    "otherAnswer": "その他",
+    "selectMore": "複数選択可",
+    "subagent": "サブエージェント",
     "stop": "生成を停止",
     "queueMessage": "キューに追加",
     "steerMessage": "実行中のターンに挿入",
@@ -322,7 +325,6 @@
     },
     "run": {
       "preparing": "準備中",
-      "queued": "待機中",
       "working": "実行中",
       "waiting": "待機中",
       "input": "入力待ち"

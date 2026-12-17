@@ -799,8 +799,12 @@ pub enum DialogKind {
     Ask,
 }
 
-/// One question in a multi-question `ask`. Kept as ei sends it — the answer is
-/// matched back by `id`, and a client draws a `select` or a text box by `kind`.
+/// One question in a multi-question `ask`. The answer is matched back by `id`,
+/// and a client draws a `select` or a text box by `kind`. The shape is the
+/// daemon's own so every agent that asks lands in the same dialog: ei sends one
+/// question per `select`/`input`, while Claude's `AskUserQuestion` carries
+/// headers, described choices, multi-select and a free-text answer as fields
+/// here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AskQuestion {
@@ -809,14 +813,63 @@ pub struct AskQuestion {
     pub prompt: String,
     #[serde(default)]
     pub description: Option<String>,
+    /// A short label above the question, when the agent gives one (Claude's
+    /// `header`). Absent for ei's questions, which have only the prompt.
     #[serde(default)]
-    pub options: Vec<String>,
+    pub header: Option<String>,
+    /// The choices a `select` offers, empty for a text question.
+    #[serde(default)]
+    pub options: Vec<AskOption>,
+    /// Whether the person may choose more than one option. An answer joins the
+    /// chosen labels with `, `, which is the shape Claude's tool result reads.
+    #[serde(default)]
+    pub multi_select: bool,
+    /// Whether the person may type an answer instead of choosing one. Claude's
+    /// `AskUserQuestion` always offers the free-text escape; ei's ask does not.
+    #[serde(default)]
+    pub freeform: bool,
     #[serde(default)]
     pub placeholder: Option<String>,
     #[serde(default)]
     pub prefill: Option<String>,
     #[serde(default)]
     pub optional: bool,
+}
+
+/// One choice a `select` question offers. ei names choices with bare strings;
+/// Claude's `AskUserQuestion` gives each a label and a description. Both land
+/// here so the UI draws one kind of option.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AskOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for AskOption {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Label(String),
+            Detail {
+                label: String,
+                #[serde(default)]
+                description: Option<String>,
+            },
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Label(label) => Ok(AskOption {
+                label,
+                description: None,
+            }),
+            Raw::Detail { label, description } => Ok(AskOption { label, description }),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1030,9 +1083,10 @@ pub struct Call {
     /// What the tool printed. Kept for the live view; a transcript read back from
     /// Pi carries the same text in a `toolResult` block instead.
     pub output: Option<String>,
-    /// The structured result ei reports for tools that return more than text
-    /// (fetch, codemode, subagents, peers, diffs, exit codes). Kept whole so a
-    /// client can draw a tool-specific card instead of flattening to text.
+    /// The structured result an agent reports for tools that answer with more
+    /// than text (ei's fetch, codemode, subagents and detail payloads; Claude's
+    /// tool-result images and subagent steps). Kept whole so a client can draw a
+    /// tool-specific card instead of flattening to text.
     #[serde(default)]
     pub details: Option<Value>,
     #[ts(type = "number | null")]

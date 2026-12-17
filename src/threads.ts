@@ -126,7 +126,8 @@ export type ToolCallRow = {
    * hands the same text back in the `toolResult` message when the thread is read
    * again, so it is not worth writing to disk. */
   output?: string;
-  /** ei's structured result for tools that answer in more than text. */
+  /** A structured result for tools that answer in more than text — ei's
+   * details, or Claude's tool-result images and subagent steps. */
   details?: Record<string, unknown> | null;
 };
 
@@ -274,7 +275,7 @@ export function hasRunInFlight(shell: ThreadShell): boolean {
  * a run is in before it ends rather than the time the row was last touched. */
 export type SidebarRunStatus = {
   /** Which state the run is in; the row reads its words (`transcript.run.*`). */
-  label: "preparing" | "queued" | "working" | "waiting" | "input";
+  label: "preparing" | "working" | "waiting" | "input";
   /** A run going, one waiting on the machine, or one waiting on the person. */
   tone: "working" | "waiting" | "input";
   /** When this run began, for the elapsed time beside the label. Null when the
@@ -290,9 +291,11 @@ export function sidebarRunStatus(shell: ThreadShell, nowMs: number): SidebarRunS
   const startedAtMs = Number.isFinite(parsed) ? parsed : null;
   if (shell.pendingRuntimeRequest !== null) return { label: "input", tone: "input", startedAtMs };
   if (!isThreadWorking(shell, nowMs)) return null;
+  /* A `queued` run is a prompt the daemon accepted but the agent has not started
+   * yet; it reads as working so a send does not flash a separate status before
+   * `agent_start`. */
   switch (shell.activityRunStatus) {
     case "preparing": return { label: "preparing", tone: "working", startedAtMs };
-    case "queued": return { label: "queued", tone: "waiting", startedAtMs };
     case "waiting": return { label: "waiting", tone: "waiting", startedAtMs };
     default: return { label: "working", tone: "working", startedAtMs };
   }

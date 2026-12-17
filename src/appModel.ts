@@ -3100,11 +3100,15 @@ export function sendQueuedNow(row: QueuedPrompt) {
  * sent again. */
 export const dialogAnswer = signal("");
 export const dialogAnswerFor = signal<string | null>(null);
-/** Answers typed into an ei multi-question `ask`, keyed by question id. The
- * card owns this state; it is replaced for every new question the thread asks. */
-export const dialogAskAnswers = signal<Record<string, string>>({});
-export function setDialogAskAnswer(id: string, value: string): void {
-  dialogAskAnswers.set({ ...dialogAskAnswers(), [id]: value });
+/** One question's draft in an `ask` card: the chosen option labels — several
+ * when the question is multi-select — and the text typed in its other/text
+ * field. The card owns this state. */
+export type DialogAskDraft = { choices: string[]; text: string };
+/** Drafts in an `ask`, keyed by the dialog and the question's own id so a new
+ * question starts blank rather than keeping an old answer. */
+export const dialogAskAnswers = signal<Record<string, DialogAskDraft>>({});
+export function setDialogAskAnswer(id: string, draft: DialogAskDraft): void {
+  dialogAskAnswers.set({ ...dialogAskAnswers(), [id]: draft });
 }
 /** An answer is on its way to the daemon. The question leaves the row when the
  * daemon takes it, so this only covers the stretch before that. */

@@ -79,6 +79,8 @@ while IFS= read -r line; do
       ;;
     *'"subtype":"set_permission_mode"'*) control '{"mode":"acceptEdits"}' ;;
     *'"subtype":"apply_flag_settings"'*|*'"subtype":"rename_session"'*) control '{}' ;;
+    *'"subtype":"get_task_output"'*) control '{"output":"line one\nline two\n","total_bytes":20,"truncated":false,"task_id":"task-1"}' ;;
+    *'"type":"control_request"'*) control '{}' ;;
     *'"type":"user"'*)
       if [ -f .defer_turn ]; then
         printf '%s\n' "$line" > "$PWD/.deferred_prompt"
@@ -87,6 +89,18 @@ while IFS= read -r line; do
       hold=
       [ ! -f .hold_prompt ] || IFS= read -r hold < .hold_prompt
       if [ "$hold" = yes ]; then continue; fi
+      if [ -f .ask_question ]; then
+        printf '{"type":"control_request","request_id":"ask-1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"title":"Plan the change","questions":[{"question":"Which approach should we use?","header":"Approach","multiSelect":false,"options":[{"label":"Fast","description":"Smaller change."},{"label":"Thorough","description":"More complete."}]},{"question":"Which extras?","header":"Extras","multiSelect":true,"options":[{"label":"Tests","description":"Add coverage."},{"label":"Docs","description":"Update docs."}]}]}}}\n'
+        continue
+      fi
+      if [ -f .permission_ask ]; then
+        printf '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls -la"},"description":"List files","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"ls:*"}],"behavior":"allow","destination":"session"}]}}\n'
+        continue
+      fi
+      if [ -f .background_task ]; then
+        printf '{"type":"system","subtype":"task_started","task_id":"task-1","description":"npm run dev","task_type":"local_bash"}\n'
+        printf '{"type":"system","subtype":"task_progress","task_id":"task-1","description":"npm run dev","summary":"compiling","last_tool_name":"Bash"}\n'
+      fi
       printf '{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"Hello"}]}}\n'
       printf '{"type":"stream_event","event":{"type":"message_start"}}\n'
       printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}}\n'
@@ -198,6 +212,231 @@ fn the_handshake_is_the_catalog_and_the_thread_state() {
 
     session.close();
     session.join();
+}
+
+#[test]
+fn an_ask_user_question_becomes_the_ask_dialog_and_answers_by_question_text() {
+    let scratch = Scratch::new("claude-ask");
+    let fake = RunningFake::start(&scratch, &[(".ask_question", "yes")]);
+    fake.session
+        .request(
+            json!({ "type": "prompt", "message": "Hello" }),
+            Duration::from_secs(1),
+        )
+        .expect("prompt");
+    let seen = until(&fake.records, |record| {
+        record["type"] == json!("extension_ui_request")
+    });
+    let asked = seen
+        .iter()
+        .find(|record| record["type"] == json!("extension_ui_request"))
+        .expect("a question");
+    assert_eq!(asked["method"], json!("ask"));
+    assert_eq!(asked["title"], json!("Plan the change"));
+    let questions = asked["questions"].as_array().expect("questions");
+    assert_eq!(questions.len(), 2);
+    assert_eq!(questions[0]["id"], json!("q1"));
+    assert_eq!(questions[0]["kind"], json!("select"));
+    assert_eq!(questions[0]["header"], json!("Approach"));
+    assert_eq!(questions[0]["freeform"], json!(true));
+    assert_eq!(questions[0]["options"][1]["label"], json!("Thorough"));
+    assert_eq!(
+        questions[0]["options"][1]["description"],
+        json!("More complete.")
+    );
+    assert_eq!(questions[1]["multiSelect"], json!(true));
+    assert_eq!(questions[1]["options"][0]["label"], json!("Tests"));
+    let dialog_id = asked["id"].as_str().expect("dialog id");
+    fake.session
+        .write(json!({
+            "type": "extension_ui_response",
+            "id": dialog_id,
+            "value": json!({
+                "answers": [
+                    { "id": "q1", "answer": "Thorough" },
+                    { "id": "q2", "answer": "Tests, Docs" }
+                ]
+            })
+            .to_string(),
+        }))
+        .expect("answer");
+    fake.session
+        .request(
+            json!({ "type": "set_model", "modelId": "opus" }),
+            Duration::from_secs(1),
+        )
+        .expect("barrier");
+
+    let log = std::fs::read_to_string(fake.cwd.join(".control.log")).expect("control log");
+    let reply = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|value| {
+            value["type"] == json!("control_response")
+                && value["response"]["request_id"] == json!("ask-1")
+        })
+        .expect("the ask response");
+    let response = &reply["response"]["response"];
+    assert_eq!(response["behavior"], json!("allow"));
+    assert_eq!(
+        response["updatedInput"]["questions"][0]["question"],
+        json!("Which approach should we use?")
+    );
+    assert_eq!(
+        response["updatedInput"]["answers"]["Which approach should we use?"],
+        json!("Thorough")
+    );
+    assert_eq!(
+        response["updatedInput"]["answers"]["Which extras?"],
+        json!("Tests, Docs")
+    );
+}
+
+#[test]
+fn a_declined_ask_user_question_denies_the_tool() {
+    let scratch = Scratch::new("claude-ask-cancel");
+    let fake = RunningFake::start(&scratch, &[(".ask_question", "yes")]);
+    fake.session
+        .request(
+            json!({ "type": "prompt", "message": "Hello" }),
+            Duration::from_secs(1),
+        )
+        .expect("prompt");
+    let seen = until(&fake.records, |record| {
+        record["type"] == json!("extension_ui_request")
+    });
+    let dialog_id = seen
+        .iter()
+        .find(|record| record["type"] == json!("extension_ui_request"))
+        .expect("a question")["id"]
+        .as_str()
+        .expect("dialog id")
+        .to_owned();
+    fake.session
+        .write(json!({
+            "type": "extension_ui_response",
+            "id": dialog_id,
+            "cancelled": true,
+        }))
+        .expect("decline");
+    fake.session
+        .request(
+            json!({ "type": "set_model", "modelId": "opus" }),
+            Duration::from_secs(1),
+        )
+        .expect("barrier");
+    let log = std::fs::read_to_string(fake.cwd.join(".control.log")).expect("control log");
+    let reply = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|value| {
+            value["type"] == json!("control_response")
+                && value["response"]["request_id"] == json!("ask-1")
+        })
+        .expect("the ask response");
+    assert_eq!(reply["response"]["response"]["behavior"], json!("deny"));
+}
+
+#[test]
+fn a_permission_ask_shows_the_input_and_returns_always_allow_updates() {
+    let scratch = Scratch::new("claude-permission");
+    let fake = RunningFake::start(&scratch, &[(".permission_ask", "yes")]);
+    fake.session
+        .request(
+            json!({ "type": "prompt", "message": "Hello" }),
+            Duration::from_secs(1),
+        )
+        .expect("prompt");
+    let seen = until(&fake.records, |record| {
+        record["type"] == json!("extension_ui_request")
+    });
+    let asked = seen
+        .iter()
+        .find(|record| record["type"] == json!("extension_ui_request"))
+        .expect("a permission dialog");
+    assert_eq!(asked["method"], json!("select"));
+    assert_eq!(asked["title"], json!("Allow Bash?"));
+    let message = asked["message"].as_str().expect("the message");
+    assert!(message.contains("List files"), "{message}");
+    assert!(message.contains("ls -la"), "{message}");
+    assert_eq!(
+        asked["options"],
+        json!(["Allow once", "Always allow", "Deny"])
+    );
+    fake.session
+        .write(json!({
+            "type": "extension_ui_response",
+            "id": asked["id"],
+            "value": "Always allow",
+        }))
+        .expect("answer");
+    fake.session
+        .request(
+            json!({ "type": "set_model", "modelId": "opus" }),
+            Duration::from_secs(1),
+        )
+        .expect("barrier");
+    let log = std::fs::read_to_string(fake.cwd.join(".control.log")).expect("control log");
+    let reply = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|value| {
+            value["type"] == json!("control_response")
+                && value["response"]["request_id"] == json!("perm-1")
+        })
+        .expect("the permission response");
+    let response = &reply["response"]["response"];
+    assert_eq!(response["behavior"], json!("allow"));
+    assert_eq!(response["updatedInput"]["command"], json!("ls -la"));
+    assert_eq!(
+        response["updatedPermissions"],
+        json!([{
+            "type": "addRules",
+            "rules": [{ "toolName": "Bash", "ruleContent": "ls:*" }],
+            "behavior": "allow",
+            "destination": "session",
+        }])
+    );
+}
+
+#[test]
+fn background_tasks_become_jobs_with_their_live_output_and_a_stop() {
+    let scratch = Scratch::new("claude-background");
+    let fake = RunningFake::start(&scratch, &[(".background_task", "yes")]);
+    fake.session
+        .request(
+            json!({ "type": "prompt", "message": "Hello" }),
+            Duration::from_secs(1),
+        )
+        .expect("prompt");
+    let seen = until(&fake.records, |record| {
+        record["type"] == json!("job_update") && record["detail"] == json!("compiling")
+    });
+    let job = seen
+        .iter()
+        .find(|record| record["type"] == json!("job_update") && record["detail"] == json!("compiling"))
+        .expect("the progress update");
+    assert_eq!(job["id"], json!("task-1"));
+    assert_eq!(job["label"], json!("npm run dev"));
+    assert_eq!(job["kind"], json!("local_bash"));
+    assert_eq!(job["status"], json!("running"));
+    let output = fake
+        .session
+        .job_output("task-1")
+        .expect("the task's output file");
+    assert_eq!(output, "line one\nline two\n");
+
+    let killed = fake
+        .session
+        .request(
+            json!({ "type": "kill_job", "jobId": "task-1" }),
+            Duration::from_secs(1),
+        )
+        .expect("stop task");
+    assert_eq!(killed["success"], json!(true));
+    let log = std::fs::read_to_string(fake.cwd.join(".control.log")).expect("control log");
+    assert!(log.contains("\"subtype\":\"stop_task\""), "{log}");
+    assert!(log.contains("\"task_id\":\"task-1\""), "{log}");
 }
 
 #[test]

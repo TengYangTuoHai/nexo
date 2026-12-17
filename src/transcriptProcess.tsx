@@ -40,10 +40,12 @@ import type {
   CallRow,
   ProcessActivity,
   ProcessRow,
+  SubagentStep,
   ThoughtRow,
   ToolVariant,
   TurnFoldRow,
 } from "./timeline";
+import { MessageImage } from "./transcriptImages";
 import {
   expandedCalls,
   expandedProcessGroups,
@@ -840,6 +842,7 @@ function ToolCard(props: { call: () => CallRow }) {
   const call = () => props.call();
   const variant = () => {
     const row = call();
+    if ((row.images?.length ?? 0) > 0) return "io";
     if (row.variant === "bash" && row.command !== undefined) return "terminal";
     if (row.diff !== undefined) return "diff";
     if (row.variant === "read" && row.path !== undefined) return "read";
@@ -1232,8 +1235,19 @@ function SearchCard(props: { call: () => CallRow }) {
   );
 }
 
+function subagentStepIsCall(step: SubagentStep): boolean {
+  return step.kind === "call";
+}
+
+function subagentStepText(step: SubagentStep): string {
+  if (step.kind === "text") return step.text;
+  return step.text === null ? step.name : `${step.name} · ${step.text}`;
+}
+
 function IoCard(props: { call: () => CallRow }) {
   const call = () => props.call();
+  const hasImages = () => (call().images?.length ?? 0) > 0;
+  const hasOutput = () => call().output !== undefined && call().output !== "";
   return (
     <View
       testID={`tool-card-${call().id}`}
@@ -1252,28 +1266,82 @@ function IoCard(props: { call: () => CallRow }) {
         </View>
         <View style={{ height: 0.5, backgroundColor: palette.border }} />
       </If>
+      <If when={call().subagent !== undefined && call().subagent!.length > 0}>
+        <View
+          testID={`tool-subagent-${call().id}`}
+          style={{ paddingHorizontal: 12, paddingVertical: 10, gap: 4 }}
+        >
+          <Text style={{ color: palette.mutedForeground, fontSize: 11, fontWeight: "600" }}>
+            {t("transcript.subagent")}
+          </Text>
+          <Scroll scrollsToTop={false} style={{ maxHeight: 150 }}>
+            <View style={{ gap: 3 }}>
+              <Each of={call().subagent!} key={(_, index) => String(index)}>
+                {(step, index) => (
+                  <Text
+                    testID={`tool-subagent-step-${call().id}-${index()}`}
+                    style={{
+                      color: subagentStepIsCall(step()) ? palette.foreground : palette.mutedForeground,
+                      fontFamily: subagentStepIsCall(step()) ? "monospace" : undefined,
+                      fontSize: CARD_FONT_SIZE,
+                      lineHeight: IO_LINE_HEIGHT,
+                    }}
+                  >
+                    {subagentStepText(step())}
+                  </Text>
+                )}
+              </Each>
+            </View>
+          </Scroll>
+        </View>
+      </If>
       <If when={call().detail !== undefined}>
         <View style={{ paddingHorizontal: 12, paddingTop: 10 }}>
           <Text style={{ color: palette.primary, fontSize: CARD_FONT_SIZE, lineHeight: IO_LINE_HEIGHT }}>{call().detail}</Text>
         </View>
       </If>
-      <View style={{ flexDirection: "row", gap: 14, padding: 12, alignItems: "flex-start" }}>
-        <Text style={{ color: palette.mutedForeground, fontFamily: "monospace", fontSize: CARD_FONT_SIZE, lineHeight: IO_LINE_HEIGHT, flexShrink: 0 }}>
-          OUT
-        </Text>
-        <Scroll scrollsToTop={false} style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
-          <Text
-            style={{
-              color: call().failed ? palette.error : palette.foreground,
-              fontFamily: "monospace",
-              fontSize: CARD_FONT_SIZE,
-              lineHeight: IO_LINE_HEIGHT,
-            }}
-          >
-            {call().output ?? (call().running ? t("transcript.running") : t("transcript.noOutput"))}
+      <If when={hasImages()}>
+        <View
+          testID={`tool-images-${call().id}`}
+          style={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "flex-start",
+            gap: 8,
+            padding: 12,
+          }}
+        >
+          <Each of={call().images!} key={(_, index) => String(index)}>
+            {(src, index) => (
+              <MessageImage
+                src={src()}
+                index={index()}
+                compact={call().images!.length > 1}
+                prefix={`tool-${call().id}`}
+              />
+            )}
+          </Each>
+        </View>
+      </If>
+      <If when={hasOutput() || !hasImages()}>
+        <View style={{ flexDirection: "row", gap: 14, padding: 12, alignItems: "flex-start" }}>
+          <Text style={{ color: palette.mutedForeground, fontFamily: "monospace", fontSize: CARD_FONT_SIZE, lineHeight: IO_LINE_HEIGHT, flexShrink: 0 }}>
+            OUT
           </Text>
-        </Scroll>
-      </View>
+          <Scroll scrollsToTop={false} style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
+            <Text
+              style={{
+                color: call().failed ? palette.error : palette.foreground,
+                fontFamily: "monospace",
+                fontSize: CARD_FONT_SIZE,
+                lineHeight: IO_LINE_HEIGHT,
+              }}
+            >
+              {call().output ?? (call().running ? t("transcript.running") : t("transcript.noOutput"))}
+            </Text>
+          </Scroll>
+        </View>
+      </If>
     </View>
   );
 }

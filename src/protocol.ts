@@ -368,10 +368,33 @@ export type AskQuestion = {
   kind: AskQuestionKind,
   prompt: string,
   description: string | null,
-  options: Array<string>,
+  /**
+   * A short label above the question, when the agent gives one (Claude's
+   * `header`). Absent for ei's questions, which have only the prompt.
+   */
+  header: string | null,
+  /**
+   * The choices a `select` offers, empty for a text question.
+   */
+  options: Array<AskOption>,
+  /**
+   * Whether the person may choose more than one option. An answer joins the
+   * chosen labels with `, `, which is the shape Claude's tool result reads.
+   */
+  multiSelect: boolean,
+  /**
+   * Whether the person may type an answer instead of choosing one. Claude's
+   * `AskUserQuestion` always offers the free-text escape; ei's ask does not.
+   */
+  freeform: boolean,
   placeholder: string | null,
   prefill: string | null,
   optional: boolean,
+};
+
+export type AskOption = {
+  label: string,
+  description: string | null,
 };
 
 export type AskQuestionKind = "select"
@@ -539,9 +562,10 @@ export type Call = {
    */
   output: string | null,
   /**
-   * The structured result ei reports for tools that return more than text
-   * (fetch, codemode, subagents, peers, diffs, exit codes). Kept whole so a
-   * client can draw a tool-specific card instead of flattening to text.
+   * The structured result an agent reports for tools that answer with more
+   * than text (ei's fetch, codemode, subagents and detail payloads; Claude's
+   * tool-result images and subagent steps). Kept whole so a client can draw a
+   * tool-specific card instead of flattening to text.
    */
   details: JsonValue | null,
   startedAtMs: number | null,

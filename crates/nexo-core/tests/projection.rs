@@ -9,8 +9,8 @@
 
 use nexo_core::projection::{MESSAGES_PER_THREAD, Projector, raw};
 use nexo_proto::entities::{
-    AgentKind, AskQuestionKind, CallState, ContentBlock, DialogKind, JobStatus, MessageContent,
-    PromptImage, PromptIntent, RunStatus, RuntimeState, StoredFile, ThreadStatus,
+    AgentKind, AskOption, AskQuestionKind, CallState, ContentBlock, DialogKind, JobStatus,
+    MessageContent, PromptImage, PromptIntent, RunStatus, RuntimeState, StoredFile, ThreadStatus,
 };
 use nexo_proto::events::EventBody;
 use serde_json::{Value, json};
@@ -1635,10 +1635,61 @@ fn a_multi_question_ask_is_kept_as_questions_answered_by_id() {
     assert_eq!(dialog.questions.len(), 2);
     assert_eq!(dialog.questions[0].id, "choice");
     assert_eq!(dialog.questions[0].kind, AskQuestionKind::Select);
-    assert_eq!(dialog.questions[0].options, vec!["one".to_owned(), "two".to_owned()]);
+    assert_eq!(
+        dialog.questions[0].options,
+        vec![
+            AskOption {
+                label: "one".to_owned(),
+                description: None,
+            },
+            AskOption {
+                label: "two".to_owned(),
+                description: None,
+            },
+        ]
+    );
     assert_eq!(dialog.questions[1].id, "note");
     assert_eq!(dialog.questions[1].kind, AskQuestionKind::Text);
     assert_eq!(dialog.questions[1].placeholder.as_deref(), Some("a reason"));
+}
+
+#[test]
+fn an_ask_keeps_described_choices_headers_and_multi_select() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "extension_ui_request",
+            "id": "d-rich",
+            "method": "ask",
+            "title": "Claude Code is asking",
+            "questions": [{
+                "id": "q1",
+                "kind": "select",
+                "prompt": "Which features?",
+                "header": "Features",
+                "description": "Pick everything you want.",
+                "options": [
+                    {"label": "Alpha", "description": "The first one."},
+                    {"label": "Beta", "description": "The second one."}
+                ],
+                "multiSelect": true,
+                "freeform": true
+            }]
+        }),
+    );
+
+    let dialog = projector.thread(T1).expect("thread").runtime.dialog.clone().expect("a dialog");
+    let question = &dialog.questions[0];
+    assert_eq!(question.header.as_deref(), Some("Features"));
+    assert_eq!(question.description.as_deref(), Some("Pick everything you want."));
+    assert!(question.multi_select);
+    assert!(question.freeform);
+    assert_eq!(question.options[0].label, "Alpha");
+    assert_eq!(question.options[0].description.as_deref(), Some("The first one."));
 }
 
 #[test]

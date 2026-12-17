@@ -297,6 +297,9 @@
     "piAsking": "Pi is asking",
     "answeringIn": "answering itself in %{seconds}s",
     "answer": "Answer",
+    "otherAnswer": "Something else",
+    "selectMore": "Select one or more",
+    "subagent": "Subagent",
     "stop": "Stop generation",
     "queueMessage": "Queue message",
     "steerMessage": "Steer message",
@@ -322,7 +325,6 @@
     },
     "run": {
       "preparing": "Setting up",
-      "queued": "Queued",
       "working": "Working",
       "waiting": "Waiting",
       "input": "Input"
