@@ -123,16 +123,22 @@ stays in Claude Code's own store, not in this app.
 The model list and the slash-command list come from the CLI's `initialize`
 handshake, so the picker offers what that installation actually has. A thread
 starts on the `default` permission mode, which asks before tools that would change
-something: an ask becomes the composer's permission dialog, and Allow or Deny goes
-back to the CLI unchanged. The picker also offers `acceptEdits`, `plan`,
+something: an ask becomes the composer's permission dialog with the tool input
+previewed, and Allow once (or Always allow when Claude suggested permission
+updates) or Deny goes back to the CLI; `AskUserQuestion` becomes the question
+card, and its answers go back under `updatedInput.answers`, keyed by question
+text. A subagent's steps and a tool result's images travel on the spawning call's
+details. The picker also offers `acceptEdits`, `plan`,
 `dontAsk`, `auto` and `bypassPermissions`, and switching one runs the CLI's own
 `set_permission_mode`. Thinking effort is the model's own (`low` … `max`), changed
 through Claude Code's flag-settings layer.
 
-The CLI keeps its transcript. This daemon therefore refuses to replay a session,
-does not offer forks or a stored-conversation list, and lists no background jobs —
-the same rule as the harness: what the route does not expose is refused rather
-than faked. Prompts sent while a turn runs are held by the daemon and written to
+The CLI keeps its transcript. This daemon therefore refuses to replay a session
+and does not offer forks or a stored-conversation list — the same rule as the
+harness: what the route does not expose is refused rather than faked. Claude
+Code's background tasks appear in the composer's background strip while running,
+their logs come from the CLI's `get_task_output` (with its output file as a
+fallback), and Stop sends the CLI's own `stop_task`. Prompts sent while a turn runs are held by the daemon and written to
 the CLI when the current turn's `result` arrives, so the composer's queue shows
 them and can remove, edit or promote them. Claude Code's stream-json input has no
 mid-turn injection, so a steer or promoted prompt still runs after the current

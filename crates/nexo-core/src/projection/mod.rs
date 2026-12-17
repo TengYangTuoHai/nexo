@@ -26,9 +26,9 @@ mod submission;
 
 use nexo_proto::AUTO_SETTLE_AFTER_DAYS;
 use nexo_proto::entities::{
-    AgentKind, AskQuestion, AskQuestionKind, Call, CallState, ContentBlock, Dialog, DialogKind,
-    IdCounters, Job, JobStatus, LatestMessage, Message, MessageContent, MessageRole, Model,
-    PromptImage, PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState,
+    AgentKind, AskOption, AskQuestion, AskQuestionKind, Call, CallState, ContentBlock, Dialog,
+    DialogKind, IdCounters, Job, JobStatus, LatestMessage, Message, MessageContent, MessageRole,
+    Model, PromptImage, PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState,
     StoredFile, ThreadShell, ThreadStatus, Usage, WorkMode, work_mode_for_agent,
 };
 use nexo_proto::events::EventBody;
@@ -70,8 +70,10 @@ fn dialog_kind(method: &str) -> Option<DialogKind> {
     }
 }
 
-/// The questions of an ei `ask`, read from the wire shape ei sends. Kept whole
-/// so the UI can draw each by its kind and answer by its id.
+/// The questions of an `ask`, read from the record the transport emits. ei
+/// sends its own shape and Claude's transport normalizes `AskUserQuestion`
+/// into the same one; both are kept whole so the UI draws each by kind and
+/// answers by id.
 fn ask_questions(record: &Value) -> Vec<AskQuestion> {
     record
         .get("questions")
@@ -85,6 +87,29 @@ fn ask_questions(record: &Value) -> Vec<AskQuestion> {
                         Some("text") => AskQuestionKind::Text,
                         _ => return None,
                     };
+                    let options = question
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .map(|options| {
+                            options
+                                .iter()
+                                .filter_map(|option| match option {
+                                    Value::String(label) => Some(AskOption {
+                                        label: label.clone(),
+                                        description: None,
+                                    }),
+                                    Value::Object(detail) => Some(AskOption {
+                                        label: detail.get("label")?.as_str()?.to_owned(),
+                                        description: detail
+                                            .get("description")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_owned),
+                                    }),
+                                    _ => None,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     Some(AskQuestion {
                         id: question.get("id")?.as_str()?.to_owned(),
                         kind,
@@ -93,17 +118,19 @@ fn ask_questions(record: &Value) -> Vec<AskQuestion> {
                             .get("description")
                             .and_then(Value::as_str)
                             .map(str::to_owned),
-                        options: question
-                            .get("options")
-                            .and_then(Value::as_array)
-                            .map(|options| {
-                                options
-                                    .iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::to_owned)
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
+                        header: question
+                            .get("header")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        options,
+                        multi_select: question
+                            .get("multiSelect")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        freeform: question
+                            .get("freeform")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                         placeholder: question
                             .get("placeholder")
                             .and_then(Value::as_str)

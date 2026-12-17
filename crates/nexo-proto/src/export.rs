@@ -202,6 +202,7 @@ pub fn typescript_types() -> String {
         decl::<entities::Dialog>(),
         decl::<entities::DialogKind>(),
         decl::<entities::AskQuestion>(),
+        decl::<entities::AskOption>(),
         decl::<entities::AskQuestionKind>(),
         decl::<entities::MessageRole>(),
         decl::<entities::ContentBlock>(),

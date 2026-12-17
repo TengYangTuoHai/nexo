@@ -27,10 +27,14 @@
 //!   prompt sent while a turn is open is held here and written to the CLI when
 //!   the turn's `result` arrives. The queue is reported as the fold's
 //!   `queue_update` snapshot, which is what makes it visible and editable.
+//! * **Background tasks are jobs.** The CLI's `system` task messages become the
+//!   daemon's `job_update` rows; a task's log is read through the CLI's
+//!   `get_task_output` (with its output file as a fallback), and Stop sends the
+//!   CLI's `stop_task` control request.
 
 pub mod translate;
 
-pub use translate::{ALLOW_LABEL, DENY_LABEL};
+pub use translate::{ALLOW_ALWAYS_LABEL, ALLOW_LABEL, DENY_LABEL};
 
 use crate::bridge::{
     BridgeError, MAX_BUFFERED_RECORDS, MAX_RECORD_BYTES, REQUEST_TIMEOUT, Record,
@@ -41,7 +45,7 @@ use crate::runtime::Transport;
 use nexo_proto::entities::WorkModeOption;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -103,12 +107,34 @@ pub struct ModelRow {
     pub resolved_model: Option<String>,
 }
 
-/// A permission request the CLI is blocked on.
+/// One background task Claude Code reported through its `system` task messages.
+/// The CLI names a task by `task_id`; the last state it described is what
+/// `job_update` carried, and the output file is what `job_output` reads.
+#[derive(Debug, Clone, Default)]
+struct TaskState {
+    label: String,
+    kind: String,
+    status: String,
+    detail: Option<String>,
+    output_file: Option<PathBuf>,
+    started_at_ms: i64,
+    completed_at_ms: Option<i64>,
+}
+
+/// A control request the CLI is blocked on.
 #[derive(Debug, Clone)]
 struct DialogWait {
     request_id: String,
-    /// The input as the CLI sent it. An allow has to hand it back unchanged.
+    /// The input as the CLI sent it. An allow has to hand it back unchanged
+    /// (and for `AskUserQuestion`, with the answers added).
     input: Value,
+    /// The `AskUserQuestion` questions as (dialog id, the text the CLI keys its
+    /// answer by). Empty for an ordinary tool permission ask.
+    questions: Vec<(String, String)>,
+    /// Permission updates Claude suggested for an "always allow" answer. Empty
+    /// when the CLI offered none; a suggestion is returned unchanged as the
+    /// answer's `updatedPermissions`.
+    suggestions: Vec<Value>,
 }
 
 /// Why a control request had no success payload.
@@ -189,6 +215,12 @@ pub struct State {
     queued_steering: VecDeque<QueuedPrompt>,
     queued_follow_up: VecDeque<QueuedPrompt>,
     next_queue: u64,
+    /// A subagent's assistant steps, keyed by the `Tool` call that spawned it
+    /// (`parent_tool_use_id`). Attached to that call's details when its result
+    /// arrives so the transcript can show what the subagent did.
+    pub subagents: HashMap<String, Vec<Value>>,
+    /// Claude Code's background tasks, by the id its `task_*` messages use.
+    tasks: HashMap<String, TaskState>,
 }
 
 impl State {
@@ -1000,7 +1032,27 @@ impl ClaudeSession {
         }
     }
 
-    /// Answers one permission request with the same input the CLI sent.
+    /// Stops one background task through the CLI's own `stop_task` control
+    /// request. The task's `task_notification` reports the outcome separately.
+    fn stop_task(&self, job_id: &str, timeout: Duration) -> Result<Value, BridgeError> {
+        if job_id.trim().is_empty() {
+            return Ok(json!({ "success": false, "error": "the request names no job" }));
+        }
+        match self.control_call(
+            json!({ "subtype": "stop_task", "task_id": job_id.trim() }),
+            timeout,
+        ) {
+            Ok(_) => Ok(json!({ "success": true, "data": { "id": job_id.trim() } })),
+            Err(ControlFailure::Refused(problem)) => {
+                Ok(json!({ "success": false, "error": problem }))
+            }
+            Err(ControlFailure::Transport(error)) => Err(error),
+        }
+    }
+
+    /// Answers one permission request: a plain tool allow hands back its input
+    /// unchanged, while an `AskUserQuestion` hands it back with the person's
+    /// answers under `answers`, keyed by the question text the CLI asked.
     fn answer_dialog(&self, record: &Value) -> Result<Value, String> {
         let dialog_id = record.get("id").and_then(Value::as_str).unwrap_or_default();
         let cancelled = record
@@ -1008,8 +1060,6 @@ impl ClaudeSession {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let value = record.get("value").and_then(Value::as_str);
-        let allowed =
-            !cancelled && value.is_some_and(|label| label.eq_ignore_ascii_case(ALLOW_LABEL));
         let wait = self
             .inner
             .state
@@ -1018,13 +1068,39 @@ impl ClaudeSession {
             .dialogs
             .remove(dialog_id)
             .ok_or_else(|| "that question has already been answered or replaced".to_owned())?;
-        let permission = if allowed {
-            json!({ "behavior": "allow", "updatedInput": wait.input })
-        } else {
+        let permission = if wait.questions.is_empty() {
+            let allow_always = !cancelled
+                && !wait.suggestions.is_empty()
+                && value.is_some_and(|label| label.eq_ignore_ascii_case(ALLOW_ALWAYS_LABEL));
+            let allow_once =
+                !cancelled && value.is_some_and(|label| label.eq_ignore_ascii_case(ALLOW_LABEL));
+            if allow_always {
+                json!({
+                    "behavior": "allow",
+                    "updatedInput": wait.input,
+                    "updatedPermissions": wait.suggestions,
+                })
+            } else if allow_once {
+                json!({ "behavior": "allow", "updatedInput": wait.input })
+            } else {
+                json!({
+                    "behavior": "deny",
+                    "message": "The person declined this tool call.",
+                })
+            }
+        } else if cancelled {
             json!({
                 "behavior": "deny",
-                "message": "The person declined this tool call.",
+                "message": "The person declined to answer the questions.",
             })
+        } else {
+            let answers = claude_answers(value, &wait.questions)?;
+            let mut input = match wait.input {
+                Value::Object(input) => input,
+                _ => return Err("Claude Code asked a question with no input object".to_owned()),
+            };
+            input.insert("answers".to_owned(), Value::Object(answers));
+            json!({ "behavior": "allow", "updatedInput": Value::Object(input) })
         };
         self.inner
             .write_value(&json!({
@@ -1143,10 +1219,17 @@ impl ClaudeSession {
                 }),
                 false,
             ),
-            "kill_job" | "job_output" => (
+            "kill_job" => (
+                self.stop_task(
+                    record.get("jobId").and_then(Value::as_str).unwrap_or(""),
+                    timeout,
+                )?,
+                false,
+            ),
+            "job_output" => (
                 json!({
                     "success": false,
-                    "error": format!("{DISPLAY_NAME} does not report background jobs to this daemon"),
+                    "error": format!("{DISPLAY_NAME} exposes a background task's log through `pi.jobOutput`, not this command"),
                 }),
                 false,
             ),
@@ -1210,6 +1293,43 @@ impl Transport for ClaudeSession {
             Some("extension_ui_response") => self.command(&record, REQUEST_TIMEOUT).map(|_| ()),
             _ => Ok(()),
         }
+    }
+
+    fn job_output(&self, job_id: &str) -> Option<String> {
+        if job_id.trim().is_empty() {
+            return None;
+        }
+        let from_cli = self
+            .control_call(
+                json!({ "subtype": "get_task_output", "task_id": job_id.trim() }),
+                REQUEST_TIMEOUT,
+            )
+            .ok()
+            .and_then(|answer| {
+                answer
+                    .get("output")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+        if let Some(output) = from_cli.as_deref().filter(|output| !output.is_empty()) {
+            return Some(output.to_owned());
+        }
+        let output_file = self
+            .inner
+            .state
+            .lock()
+            .expect("session state")
+            .tasks
+            .get(job_id)
+            .and_then(|task| task.output_file.clone());
+        if let Some(output) = output_file
+            .as_deref()
+            .and_then(read_output_tail)
+            .filter(|text| !text.is_empty())
+        {
+            return Some(output);
+        }
+        from_cli
     }
 
     fn close(&self) {
@@ -1316,9 +1436,173 @@ fn handle_frame(inner: &Arc<Inner>, frame: Value) {
     }
 }
 
+/// One `AskUserQuestion` question, normalized to the daemon's `ask` dialog
+/// record plus the question text the CLI keys its answer by.
+struct ClaudeQuestion {
+    /// The id the daemon's dialog answers by.
+    id: String,
+    /// The question text, which is the key in Claude's `updatedInput.answers`.
+    prompt: String,
+    /// The entry the daemon's projection reads.
+    record: Value,
+}
+
+/// Reads Claude's `AskUserQuestion` input into the daemon's question records.
+/// The CLI sends each question with a `header`, 2-4 described options and
+/// `multiSelect`; a newer shape may mark `kind` as `text` or `number`, which
+/// becomes a text question here. Anything without a question is skipped rather
+/// than shown as an empty card.
+fn claude_questions(input: &Value) -> Vec<ClaudeQuestion> {
+    let Some(questions) = input.get("questions").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    questions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, question)| {
+            let prompt = question
+                .get("question")
+                .and_then(Value::as_str)
+                .or_else(|| question.get("prompt").and_then(Value::as_str))
+                .filter(|prompt| !prompt.trim().is_empty())?
+                .to_owned();
+            let mut options = Vec::new();
+            if let Some(entries) = question.get("options").and_then(Value::as_array) {
+                for entry in entries {
+                    let (label, description) = match entry {
+                        Value::String(label) => (label.as_str(), None),
+                        Value::Object(detail) => {
+                            let Some(label) = detail.get("label").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            (label, detail.get("description").and_then(Value::as_str))
+                        }
+                        _ => continue,
+                    };
+                    if label.trim().is_empty() {
+                        continue;
+                    }
+                    let mut option = serde_json::Map::new();
+                    option.insert("label".to_owned(), json!(label));
+                    if let Some(description) = description.filter(|text| !text.trim().is_empty()) {
+                        option.insert("description".to_owned(), json!(description));
+                    }
+                    options.push(Value::Object(option));
+                }
+            }
+            let declared_kind = question.get("kind").and_then(Value::as_str);
+            let text_question =
+                matches!(declared_kind, Some("text" | "number")) || options.is_empty();
+            let kind = if text_question { "text" } else { "select" };
+            if text_question {
+                options.clear();
+            }
+            let id = format!("q{}", index + 1);
+            let mut record = serde_json::Map::new();
+            record.insert("id".to_owned(), json!(id.clone()));
+            record.insert("kind".to_owned(), json!(kind));
+            record.insert("prompt".to_owned(), json!(prompt.clone()));
+            if let Some(description) = question
+                .get("description")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+            {
+                record.insert("description".to_owned(), json!(description));
+            }
+            if let Some(header) = question
+                .get("header")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+            {
+                record.insert("header".to_owned(), json!(header));
+            }
+            if !options.is_empty() {
+                record.insert("options".to_owned(), Value::Array(options));
+            }
+            if question
+                .get("multiSelect")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                record.insert("multiSelect".to_owned(), json!(true));
+            }
+            // Claude always lets the person type a custom answer for a choice
+            // question; the UI draws an extra text field for it.
+            record.insert("freeform".to_owned(), json!(!text_question));
+            let placeholder = question
+                .get("placeholder")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    if declared_kind != Some("number") {
+                        return None;
+                    }
+                    match (
+                        question.get("min").and_then(Value::as_f64),
+                        question.get("max").and_then(Value::as_f64),
+                    ) {
+                        (Some(min), Some(max)) => Some(format!("{min}–{max}")),
+                        _ => None,
+                    }
+                });
+            if let Some(placeholder) = placeholder {
+                record.insert("placeholder".to_owned(), json!(placeholder));
+            }
+            if let Some(prefill) = question.get("defaultValue").and_then(|value| match value {
+                Value::String(text) => Some(text.clone()),
+                Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            }) {
+                record.insert("prefill".to_owned(), json!(prefill));
+            }
+            if let Some(optional) = question.get("optional").and_then(Value::as_bool) {
+                record.insert("optional".to_owned(), json!(optional));
+            }
+            Some(ClaudeQuestion {
+                id,
+                prompt,
+                record: Value::Object(record),
+            })
+        })
+        .collect()
+}
+
+/// The `answers` map for an `AskUserQuestion` allow, keyed by question text.
+/// The daemon's dialog answers by question id, so each id is mapped back to the
+/// prompt Claude keys its result by.
+fn claude_answers(
+    value: Option<&str>,
+    questions: &[(String, String)],
+) -> Result<serde_json::Map<String, Value>, String> {
+    let value = value.ok_or_else(|| "the question was answered without a value".to_owned())?;
+    let parsed: Value = serde_json::from_str(value)
+        .map_err(|error| format!("the answer was not the expected JSON: {error}"))?;
+    let answers = parsed
+        .get("answers")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "the answer carried no answers array".to_owned())?;
+    let mut by_id = HashMap::new();
+    for answer in answers {
+        let Some(id) = answer.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let text = answer.get("answer").and_then(Value::as_str).unwrap_or("");
+        by_id.insert(id, text);
+    }
+    let mut answers = serde_json::Map::new();
+    for (id, prompt) in questions {
+        let answer = by_id.get(id.as_str()).copied().unwrap_or("");
+        answers.insert(prompt.clone(), json!(answer));
+    }
+    Ok(answers)
+}
+
 /// A request the CLI makes of this host. A permission ask becomes the daemon's
-/// dialog; anything this host has no surface for is refused, so a turn is not left
-/// blocked on a question nobody was shown.
+/// dialog; `AskUserQuestion` becomes the question card so the person answers
+/// Claude's own questions through the dialog, and anything this host has no
+/// surface for is refused so a turn is not left blocked on a question nobody
+/// was shown.
 fn handle_control_request(inner: &Arc<Inner>, frame: &Value) {
     let request_id = frame
         .get("request_id")
@@ -1328,6 +1612,28 @@ fn handle_control_request(inner: &Arc<Inner>, frame: &Value) {
     let request = frame.get("request").unwrap_or(&Value::Null);
     match request.get("subtype").and_then(Value::as_str).unwrap_or("") {
         "can_use_tool" => {
+            let tool_name = request
+                .get("tool_name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let input = request.get("input").cloned().unwrap_or(Value::Null);
+            let questions = if tool_name == "AskUserQuestion" {
+                claude_questions(&input)
+            } else {
+                Vec::new()
+            };
+            let suggestions: Vec<Value> = request
+                .get("permission_suggestions")
+                .and_then(Value::as_array)
+                .map(|suggestions| {
+                    suggestions
+                        .iter()
+                        .filter(|suggestion| suggestion.is_object())
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let has_suggestions = !suggestions.is_empty();
             let dialog_id = {
                 let mut state = inner.state.lock().expect("session state");
                 state.next_question += 1;
@@ -1336,34 +1642,66 @@ fn handle_control_request(inner: &Arc<Inner>, frame: &Value) {
                     dialog_id.clone(),
                     DialogWait {
                         request_id,
-                        input: request.get("input").cloned().unwrap_or(Value::Null),
+                        input: input.clone(),
+                        questions: questions
+                            .iter()
+                            .map(|question| (question.id.clone(), question.prompt.clone()))
+                            .collect(),
+                        suggestions,
                     },
                 );
                 dialog_id
             };
-            let tool = request
-                .get("tool_name")
-                .and_then(Value::as_str)
-                .filter(|name| !name.is_empty())
-                .unwrap_or("a tool");
+            if !questions.is_empty() {
+                let title = input
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .or_else(|| request.get("title").and_then(Value::as_str))
+                    .filter(|title| !title.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{DISPLAY_NAME} is asking"));
+                inner.emit(json!({
+                    "type": "extension_ui_request",
+                    "id": dialog_id,
+                    "method": "ask",
+                    "title": title,
+                    "questions": questions.into_iter().map(|question| question.record).collect::<Vec<_>>(),
+                }));
+                return;
+            }
+            let tool = if tool_name.is_empty() {
+                "a tool"
+            } else {
+                tool_name
+            };
             let title = request
                 .get("title")
                 .and_then(Value::as_str)
                 .filter(|title| !title.trim().is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("Allow {tool}?"));
-            let message = request
+            let mut message_parts = Vec::new();
+            if let Some(description) = request
                 .get("description")
                 .and_then(Value::as_str)
                 .or_else(|| request.get("decision_reason").and_then(Value::as_str))
-                .map(str::to_owned);
+                .filter(|text| !text.trim().is_empty())
+            {
+                message_parts.push(description.trim().to_owned());
+            }
+            if let Some(preview) = tool_input_preview(tool_name, &input) {
+                if !message_parts.iter().any(|part| part.contains(&preview)) {
+                    message_parts.push(preview);
+                }
+            }
+            let message = (!message_parts.is_empty()).then(|| message_parts.join("\n\n"));
             inner.emit(json!({
                 "type": "extension_ui_request",
                 "id": dialog_id,
                 "method": "select",
                 "title": title,
                 "message": message,
-                "options": translate::permission_options(),
+                "options": translate::permission_options(has_suggestions),
             }));
         }
         other => {
@@ -1378,6 +1716,105 @@ fn handle_control_request(inner: &Arc<Inner>, frame: &Value) {
             }));
         }
     }
+}
+
+/// How much of a tool input the permission dialog shows. Enough to recognise
+/// a command or edit; a very large write or plan keeps its opening lines.
+const TOOL_PREVIEW_MAX_CHARS: usize = 2_000;
+
+fn nonempty_field<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
+    input
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+}
+
+fn clamp_preview(text: String) -> String {
+    if text.chars().count() <= TOOL_PREVIEW_MAX_CHARS {
+        return text;
+    }
+    let mut clipped: String = text.chars().take(TOOL_PREVIEW_MAX_CHARS).collect();
+    clipped.push('…');
+    clipped
+}
+
+/// The tool input as the person approving the call should read it. Common
+/// tools get their own shape — a command, a file and its edit lines — and the
+/// rest fall back to the formatted arguments rather than hiding what runs.
+fn tool_input_preview(tool: &str, input: &Value) -> Option<String> {
+    if input.as_object().is_none_or(|object| object.is_empty()) {
+        return None;
+    }
+    let preview = match tool.to_ascii_lowercase().as_str() {
+        "bash" => nonempty_field(input, "command").map(str::to_owned),
+        "read" => nonempty_field(input, "file_path").map(|path| {
+            let offset = input.get("offset").and_then(Value::as_u64);
+            let limit = input.get("limit").and_then(Value::as_u64);
+            match (offset, limit) {
+                (Some(offset), Some(limit)) => format!(
+                    "{path} (lines {offset}–{})",
+                    offset.saturating_add(limit.saturating_sub(1))
+                ),
+                (Some(offset), None) => format!("{path} (from line {offset})"),
+                (None, Some(limit)) => format!("{path} (first {limit} lines)"),
+                (None, None) => path.to_owned(),
+            }
+        }),
+        "edit" => match nonempty_field(input, "file_path") {
+            Some(path) => {
+                let mut lines = vec![path.to_owned()];
+                if let Some(old) = nonempty_field(input, "old_string") {
+                    for line in old.lines() {
+                        lines.push(format!("- {line}"));
+                    }
+                }
+                if let Some(new) = nonempty_field(input, "new_string") {
+                    for line in new.lines() {
+                        lines.push(format!("+ {line}"));
+                    }
+                }
+                Some(lines.join("\n"))
+            }
+            None => serde_json::to_string_pretty(input).ok(),
+        },
+        "write" => nonempty_field(input, "file_path").map(|path| {
+            nonempty_field(input, "content")
+                .map_or_else(|| path.to_owned(), |content| format!("{path}\n{content}"))
+        }),
+        "notebookedit" => nonempty_field(input, "notebook_path").map(str::to_owned),
+        "webfetch" => match (
+            nonempty_field(input, "url"),
+            nonempty_field(input, "prompt"),
+        ) {
+            (Some(url), Some(prompt)) => Some(format!("{url}\n{prompt}")),
+            (Some(url), None) => Some(url.to_owned()),
+            _ => serde_json::to_string_pretty(input).ok(),
+        },
+        "websearch" => nonempty_field(input, "query").map(str::to_owned),
+        _ => serde_json::to_string_pretty(input).ok(),
+    };
+    preview
+        .filter(|text| !text.trim().is_empty())
+        .map(clamp_preview)
+}
+
+/// How much of a background task's output file a log read returns.
+const TASK_LOG_CHARS: usize = 16_000;
+
+/// Reads the tail of Claude Code's output file for a background task. The file
+/// is the CLI's own log; a read takes the last `TASK_LOG_CHARS` bytes.
+fn read_output_tail(path: &std::path::Path) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    let start = length.saturating_sub(TASK_LOG_CHARS as u64);
+    if start > 0 {
+        file.seek(SeekFrom::Start(start)).ok()?;
+    }
+    let mut bytes = Vec::new();
+    file.take((TASK_LOG_CHARS + 4) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Reads one line without letting a runaway or corrupted stream allocate without
@@ -1515,6 +1952,40 @@ mod tests {
     fn a_frame_past_the_limit_is_refused_rather_than_allocated() {
         let mut reader = std::io::Cursor::new(vec![b'x'; 32]);
         assert!(read_bounded_line(&mut reader, 8).is_err());
+    }
+
+    #[test]
+    fn a_permission_preview_shows_what_the_tool_will_do() {
+        assert_eq!(
+            tool_input_preview("Bash", &json!({ "command": "ls -la" })).as_deref(),
+            Some("ls -la")
+        );
+        assert_eq!(
+            tool_input_preview(
+                "Edit",
+                &json!({
+                    "file_path": "/repo/a.ts",
+                    "old_string": "old",
+                    "new_string": "new",
+                })
+            )
+            .as_deref(),
+            Some("/repo/a.ts\n- old\n+ new")
+        );
+        assert_eq!(
+            tool_input_preview(
+                "Write",
+                &json!({ "file_path": "/repo/a.ts", "content": "x" })
+            )
+            .as_deref(),
+            Some("/repo/a.ts\nx")
+        );
+        assert!(
+            tool_input_preview("ExitPlanMode", &json!({ "allowedPrompts": [] }))
+                .as_deref()
+                .is_some_and(|preview| preview.contains("allowedPrompts"))
+        );
+        assert_eq!(tool_input_preview("Bash", &json!({})), None);
     }
 
     #[test]

@@ -11,7 +11,7 @@ import { Bootstrap } from "nexo/native";
 import { DaemonCommands, DaemonFailure } from "./daemonCommands";
 import type { HarnessCredential } from "./daemonCommands";
 import { DEFAULT_PROJECT_ID } from "./protocol";
-import type { AgentKind, Project, PromptImage } from "./protocol";
+import type { AgentKind, AskQuestion, Project, PromptImage } from "./protocol";
 import { promptWithTerminalContext } from "./terminalContext";
 import { tokenRateLabel } from "./timeline";
 
@@ -305,6 +305,7 @@ import {
   workspaceMenuOpen,
   activeEnvironmentId,
 } from "./appModel";
+import type { DialogAskDraft } from "./appModel";
 import { Icon, Menu as PopupMenu, MenuItem as PopupMenuItem, MenuSeparator as PopupMenuSeparator, PiMark, WorkingSpinner } from "./ui";
 
 /** So a card whose snapshot has already been cleared still renders empty rows
@@ -1254,16 +1255,55 @@ export function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
    * `Allow once` — and the filled button, so the actions read right to left: the
    * answer, the alternatives, then the way out. */
   const answers = () => [...question().options].reverse();
-  /* ei's multi-question `ask`: one card holding every question, each answered by
-   * its id. The value of a text question falls back to its prefill, and a select
-   * keeps the first option as its default so every question has an answer. */
-  const askAnswer = (id: string, prefill: string | null, options: string[]) => {
-    const stored = dialogAskAnswers()[id];
-    return stored !== undefined ? stored : (prefill ?? options[0] ?? "");
+  /* The multi-question `ask`: one card holding every question, each answered by
+   * its id. A draft belongs to one dialog and question, so a new question starts
+   * blank rather than keeping the last answer; a text question falls back to its
+   * prefill, and a single select keeps the first option as its default so it
+   * always has an answer. A multi-select starts with nothing chosen so the person
+   * picks what they mean; typed text is the free-form "other" answer and wins
+   * over a chosen label until an option is picked again. */
+  const askKey = (id: string) => `${question().id}:${id}`;
+  const askDraft = (q: AskQuestion): DialogAskDraft => {
+    const stored = dialogAskAnswers()[askKey(q.id)];
+    if (stored !== undefined) return stored;
+    if (q.kind === "text") return { choices: [], text: q.prefill ?? "" };
+    if (q.multiSelect) return { choices: [], text: "" };
+    const first = q.options[0]?.label ?? "";
+    return { choices: first === "" ? [] : [first], text: "" };
   };
+  const setAskDraft = (q: AskQuestion, draft: DialogAskDraft) => {
+    setDialogAskAnswer(askKey(q.id), draft);
+  };
+  const askAnswer = (q: AskQuestion): string => {
+    const draft = askDraft(q);
+    if (q.kind === "text") return draft.text;
+    if (draft.text.trim() !== "") return draft.text;
+    return draft.choices.join(", ");
+  };
+  const askOptionChosen = (q: AskQuestion, label: string) => {
+    const draft = askDraft(q);
+    return draft.text.trim() === "" && draft.choices.includes(label);
+  };
+  const chooseAskOption = (q: AskQuestion, label: string) => {
+    const draft = askDraft(q);
+    if (q.multiSelect) {
+      const choices = draft.choices.includes(label)
+        ? draft.choices.filter((choice) => choice !== label)
+        : [...draft.choices, label];
+      setAskDraft(q, { choices, text: "" });
+    } else {
+      setAskDraft(q, { choices: [label], text: "" });
+    }
+  };
+  const setAskText = (q: AskQuestion, text: string) => {
+    const draft = askDraft(q);
+    setAskDraft(q, { choices: draft.choices, text });
+  };
+  const optionDetails = (q: AskQuestion) =>
+    q.options.some((option) => option.description !== null);
   const askQuestions = () => question().questions;
   const submitAsk = () => {
-    const collected = askQuestions().map((q) => ({ id: q.id, answer: askAnswer(q.id, q.prefill, q.options) }));
+    const collected = askQuestions().map((q) => ({ id: q.id, answer: askAnswer(q) }));
     answerDialog({ answers: collected });
   };
   return (
@@ -1310,30 +1350,74 @@ export function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
           <Each of={askQuestions()} key={(q) => q.id}>
             {(q) => (
               <View class="w-full flex-col" style={{ gap: 4 }}>
+                <If when={q().header !== null}>
+                  <Text style={{ color: palette.mutedForeground, fontSize: 11, fontWeight: "600" }}>{q().header}</Text>
+                </If>
                 <Text style={{ color: palette.foreground, fontSize: 13, fontWeight: "500" }}>{q().prompt}</Text>
                 <If when={q().description !== null}>
                   <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{q().description}</Text>
                 </If>
+                <If when={q().multiSelect}>
+                  <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{t("transcript.selectMore")}</Text>
+                </If>
                 <If when={q().kind === "select"}>
-                  <View class="flex-row items-center" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                    <Each of={q().options} key={(option) => option}>
-                      {(option) => (
-                        <DialogAction
-                          label={option()}
-                          primary={askAnswer(q().id, q().prefill, q().options) === option()}
-                          disabled={() => dialogBusy()}
-                          onPress={() => setDialogAskAnswer(q().id, option())}
-                        />
-                      )}
-                    </Each>
-                  </View>
+                  <If when={optionDetails(q())}>
+                    <View class="w-full flex-col" style={{ gap: 6 }}>
+                      <Each of={q().options} key={(option) => option.label}>
+                        {(option) => (
+                          <View class="flex-col" style={{ gap: 2 }}>
+                            <View class="flex-row" style={{ flexDirection: "row", flexWrap: "wrap" }}>
+                              <DialogAction
+                                testID={`runtime-dialog-ask-${q().id}-${option().label}`}
+                                label={option().label}
+                                primary={askOptionChosen(q(), option().label)}
+                                disabled={() => dialogBusy()}
+                                onPress={() => chooseAskOption(q(), option().label)}
+                              />
+                            </View>
+                            <If when={option().description !== null}>
+                              <Text style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17 }}>{option().description}</Text>
+                            </If>
+                          </View>
+                        )}
+                      </Each>
+                    </View>
+                  </If>
+                  <If when={!optionDetails(q())}>
+                    <View class="flex-row items-center" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                      <Each of={q().options} key={(option) => option.label}>
+                        {(option) => (
+                          <DialogAction
+                            testID={`runtime-dialog-ask-${q().id}-${option().label}`}
+                            label={option().label}
+                            primary={askOptionChosen(q(), option().label)}
+                            disabled={() => dialogBusy()}
+                            onPress={() => chooseAskOption(q(), option().label)}
+                          />
+                        )}
+                      </Each>
+                    </View>
+                  </If>
+                  <If when={q().freeform}>
+                    <View style={{ minHeight: 34, flexDirection: "row", alignItems: "center", paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.muted }}>
+                      <Input
+                        testID={`runtime-dialog-ask-${q().id}-other`}
+                        value={askDraft(q()).text}
+                        onChange={(event) => setAskText(q(), event.value)}
+                        onSubmit={submitAsk}
+                        placeholder={q().placeholder ?? t("transcript.otherAnswer")}
+                        submitBehavior="submit"
+                        style={{ flex: 1, minWidth: 0, minHeight: 30, color: palette.foreground, caretColor: palette.primary, fontSize: 13, lineHeight: 19, backgroundColor: "transparent", borderWidth: 0, padding: 0 }}
+                      />
+                    </View>
+                  </If>
                 </If>
                 <If when={q().kind === "text"}>
                   <View style={{ minHeight: 34, flexDirection: "row", alignItems: "center", paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.muted }}>
                     <Input
                       testID={`runtime-dialog-ask-${q().id}`}
-                      value={askAnswer(q().id, q().prefill, q().options)}
-                      onChange={(event) => setDialogAskAnswer(q().id, event.value)}
+                      value={askDraft(q()).text}
+                      onChange={(event) => setAskText(q(), event.value)}
                       onSubmit={submitAsk}
                       placeholder={q().placeholder ?? ""}
                       submitBehavior="submit"

@@ -4,6 +4,7 @@
 
 import { t } from "nsh/i18n";
 import type { RunStatus } from "./protocol";
+import { imageSource } from "./promptImages";
 import type {
   ChatMessage,
   MessageAttachment,
@@ -85,6 +86,7 @@ export function toolVariant(name: string): ToolVariant {
     case "find":
     case "glob":
     case "ls":
+    case "websearch":
       return "search";
     case "bash":
       return "bash";
@@ -93,7 +95,10 @@ export function toolVariant(name: string): ToolVariant {
     case "edit":
     case "multiedit":
     case "filechange":
+    case "notebookedit":
       return "edit";
+    case "webfetch":
+      return "read";
     default:
       return "others";
   }
@@ -131,6 +136,11 @@ export type CallDiff = {
   files?: { path: string; lines: DiffLine[] }[];
 };
 
+/** One step a subagent took, folded into the call that spawned it. */
+export type SubagentStep =
+  | { kind: "text"; text: string }
+  | { kind: "call"; name: string; text: string | null };
+
 /** One tool call as the transcript draws it. */
 export type CallRow = {
   kind: "call";
@@ -150,6 +160,10 @@ export type CallRow = {
   diff?: CallDiff;
   /** A short, tool-specific line drawn from ei's structured result. */
   detail?: string;
+  /** Pictures a tool result carried, as data URIs. */
+  images?: readonly string[];
+  /** The steps a subagent took while its parent call ran. */
+  subagent?: readonly SubagentStep[];
 };
 
 /** One reasoning block in a step-process group. */
@@ -448,6 +462,45 @@ function detailOf(name: string, details: Record<string, unknown> | null | undefi
   return undefined;
 }
 
+/** The images a tool result carried, as data URIs the transcript can draw. */
+function imagesOf(details: Record<string, unknown> | null | undefined): string[] {
+  const images = details?.images;
+  if (!Array.isArray(images)) return [];
+  const out: string[] = [];
+  for (const image of images) {
+    if (!image || typeof image !== "object") continue;
+    const data = "data" in image ? (image as { data: unknown }).data : undefined;
+    const mimeType = "mimeType" in image ? (image as { mimeType: unknown }).mimeType : undefined;
+    if (typeof data !== "string" || data === "" || typeof mimeType !== "string" || mimeType === "") continue;
+    out.push(imageSource({ data, mimeType }));
+  }
+  return out;
+}
+
+/** The steps a subagent took while the call that spawned it ran. */
+function subagentOf(details: Record<string, unknown> | null | undefined): SubagentStep[] {
+  const subagent = details?.subagent;
+  if (!subagent || typeof subagent !== "object" || Array.isArray(subagent)) return [];
+  const raw = "steps" in subagent ? (subagent as { steps: unknown }).steps : undefined;
+  if (!Array.isArray(raw)) return [];
+  const steps: SubagentStep[] = [];
+  for (const step of raw) {
+    if (!step || typeof step !== "object") continue;
+    const kind = "kind" in step ? (step as { kind: unknown }).kind : undefined;
+    if (kind === "text") {
+      const text = "text" in step ? (step as { text: unknown }).text : undefined;
+      if (typeof text === "string" && text.trim() !== "") steps.push({ kind: "text", text });
+    } else if (kind === "call") {
+      const name = "name" in step ? (step as { name: unknown }).name : undefined;
+      const text = "text" in step ? (step as { text: unknown }).text : undefined;
+      if (typeof name === "string" && name !== "") {
+        steps.push({ kind: "call", name, text: typeof text === "string" && text !== "" ? text : null });
+      }
+    }
+  }
+  return steps;
+}
+
 export function callRow(call: CallSource, at: number | null = null): CallRow {
   const cached = renderedCalls.get(call);
   if (cached !== undefined && cached.at === at) return cached;
@@ -456,10 +509,13 @@ export function callRow(call: CallSource, at: number | null = null): CallRow {
   const command = variant === "bash" ? arg(args, "command") : "";
   const changes = variant === "edit" ? changeRecords(args) : [];
   const path = variant === "read" || variant === "write" || variant === "edit"
-    ? arg(args, "path") || arg(args, "file_path") || arg(changes[0] ?? null, "path")
+    ? arg(args, "path") || arg(args, "file_path") || arg(args, "notebook_path") || arg(args, "url")
+      || arg(changes[0] ?? null, "path")
     : "";
-  const pattern = variant === "search" ? arg(args, "pattern") || arg(args, "path") : "";
+  const pattern = variant === "search" ? arg(args, "pattern") || arg(args, "path") || arg(args, "query") : "";
   const offset = variant === "read" ? args?.offset : undefined;
+  const images = imagesOf(call.details);
+  const subagent = subagentOf(call.details);
   let input: string | undefined;
   let diff: CallDiff | null | undefined;
   const row: CallRow = {
@@ -486,6 +542,8 @@ export function callRow(call: CallSource, at: number | null = null): CallRow {
     ...(pattern !== "" ? { pattern } : {}),
     ...(detailOf(call.name, call.details) ? { detail: detailOf(call.name, call.details) } : {}),
     ...(typeof offset === "number" && Number.isInteger(offset) && offset >= 1 ? { offset } : {}),
+    ...(images.length > 0 ? { images } : {}),
+    ...(subagent.length > 0 ? { subagent } : {}),
   };
   renderedCalls.set(call, row);
   return row;

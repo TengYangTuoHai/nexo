@@ -17,6 +17,7 @@ import type {
   CallState,
   ClientFrame,
   CommandReceipt,
+  AskOption,
   AskQuestion,
   ContentBlock,
   Dialog,
@@ -511,6 +512,16 @@ export function checkRuntime(value: unknown, path = "value"): Runtime {
 /** A question Pi is blocked on. Every kind carries the keys; the ones that do
  * not apply to a kind are `null` rather than absent, which is what lets a client
  * draw all four from one row. */
+/** One choice of a `select` question: ei sends a bare label, Claude adds the
+ * explanation that sits under it. */
+function checkAskOption(value: unknown, path: string): AskOption {
+  const object = record(value, path);
+  return {
+    label: requiredString(object, "label", path),
+    description: optionalString(object, "description", path),
+  };
+}
+
 function checkAskQuestion(value: unknown, path: string): AskQuestion {
   const object = record(value, path);
   return {
@@ -518,7 +529,10 @@ function checkAskQuestion(value: unknown, path: string): AskQuestion {
     kind: enumValue(field(object, "kind", path), ASK_KINDS, `${path}.kind`),
     prompt: requiredString(object, "prompt", path),
     description: optionalString(object, "description", path),
-    options: list(field(object, "options", path), `${path}.options`, string),
+    header: optionalString(object, "header", path),
+    options: list(field(object, "options", path), `${path}.options`, checkAskOption),
+    multiSelect: optionalBoolean(object, "multiSelect", path, false),
+    freeform: optionalBoolean(object, "freeform", path, false),
     placeholder: optionalString(object, "placeholder", path),
     prefill: optionalString(object, "prefill", path),
     optional: optionalBoolean(object, "optional", path, false),

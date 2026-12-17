@@ -126,7 +126,8 @@ export type ToolCallRow = {
    * hands the same text back in the `toolResult` message when the thread is read
    * again, so it is not worth writing to disk. */
   output?: string;
-  /** ei's structured result for tools that answer in more than text. */
+  /** A structured result for tools that answer in more than text — ei's
+   * details, or Claude's tool-result images and subagent steps. */
   details?: Record<string, unknown> | null;
 };
 
