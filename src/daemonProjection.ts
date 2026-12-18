@@ -1013,6 +1013,13 @@ export function projectedShell(id: string): ThreadShell | null {
   return row === undefined ? null : shellOf(row);
 }
 
+/** Whether a thread's own snapshot has been applied: a shell row describes its
+ * sidebar entry only, never its transcript. */
+export function projectedThreadLoaded(id: string): boolean {
+  revision();
+  return (rows.get(id)?.snapshotSeq ?? -1) >= 0;
+}
+
 /** The runtime row for a thread, or `null` while the daemon has none. Read by the
  * composer's command catalog so it re-asks when a process appears or restarts. */
 export function projectedRuntime(id: string): Runtime | null {

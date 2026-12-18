@@ -306,6 +306,7 @@ import {
   canLoadOlderMessages,
   liveRow,
   pendingSubmissionEcho,
+  threadLoading,
   openThread,
   closeModelPicker,
   prefetchModelCatalog,
@@ -397,7 +398,8 @@ function DesktopShell() {
   const messageSearchOpen = signal(false);
   const terminalShortcuts = signal<TerminalShortcuts | null>(null);
   const showTranscript = computed(() =>
-    pendingSubmissionEcho() !== null || liveRow() !== null || canLoadOlderMessages() || transcript().length > 0);
+    threadLoading() || pendingSubmissionEcho() !== null || liveRow() !== null
+    || canLoadOlderMessages() || transcript().length > 0);
   const terminalOpen = () => workspacePanel() === null && terminalPanelOpen(terminalThreadKey());
   const toggleTerminal = () => {
     const key = terminalThreadKey();

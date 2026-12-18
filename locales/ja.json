@@ -247,6 +247,7 @@
     "fullAccessDescription": "確認なしでコマンドと編集を許可します。"
   },
   "transcript": {
+    "loading": "会話を読み込み中…",
     "copyMessage": "メッセージをコピー",
     "copyReply": "返信をコピー",
     "copied": "コピーしました",

@@ -247,6 +247,7 @@
     "fullAccessDescription": "Allow commands and edits without prompts."
   },
   "transcript": {
+    "loading": "Loading conversation…",
     "copyMessage": "Copy message",
     "copyReply": "Copy reply",
     "copied": "Copied",

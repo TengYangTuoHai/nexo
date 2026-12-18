@@ -88,6 +88,8 @@ line. Where a screen's change has no motion, that is written with its reason.
 | Working spinner | NSH `createMotion` "spin", infinite | NSH's own: the arc still draws, the row says the state in words |
 | A row's running state changes (running → done) | color only, `instant` | instant |
 | A new message lands, the list scrolls | none of ours: the list keeps its distance from the end | same |
+| A prompt is sent | the list jumps to its end at once; none of ours, the person just acted and waits for the row they sent | same |
+| Switching to a thread not yet read in this window | its placeholder rows breathe in opacity at their own period, ease-in-out, infinite, and the label says the state | the pulse is never started; the rows and label rest still |
 | Details panel opens or closes | `LayoutAnimation` for that commit, `base`, ease-in-out both ways | `duration()` gives 0; the panel jumps |
 | A dialog opens (settings, add project, palette) | none of ours today — NSH's `Dialog` owns the sheet | same |
 | A diff line | color and a rule at its edge, set at once; no motion, a dense data cell read at a glance | same |

@@ -2,7 +2,7 @@
  * are Markdown on the canvas, and thinking/tool calls fold into process rows.
  * `src/timeline.ts` owns what a row is; this module only draws it. */
 
-import { cleanup, computed, List, Text, View } from "nsh";
+import { cleanup, computed, effect, List, Text, View } from "nsh";
 import { Icon } from "./ui";
 import type { ListRef } from "nsh";
 import { Button } from "nsh/base";
@@ -16,6 +16,8 @@ import {
   pendingSteers,
   pendingSubmissionEcho,
   runInFlight,
+  threadLoading,
+  transcriptFollowRequest,
 } from "./appModel";
 import { activeThreadId } from "./threads";
 import type { ThreadShell } from "./threads";
@@ -45,6 +47,7 @@ import type {
 import { CopyButton } from "./transcriptActions";
 import { AssistantActions, AssistantImages, AssistantTurn } from "./transcriptAssistant";
 import { TranscriptImageLightbox, MessageImage } from "./transcriptImages";
+import { TranscriptLoading } from "./transcriptLoading";
 import { FileCard } from "./fileCard";
 import type { MessageAttachment } from "./threads";
 import { StepProcessGroup, TurnFoldRowView, WorkingRow } from "./transcriptProcess";
@@ -339,6 +342,17 @@ function UserMessage(props: { row: () => UserMessageRow }) {
 export function Transcript(props: { compact?: boolean }) {
   let list: ListRef | null = null;
   let followingEnd = true;
+  let lastFollowRequest = transcriptFollowRequest();
+  effect(() => {
+    if (threadLoading()) list = null;
+  });
+  effect(() => {
+    const request = transcriptFollowRequest();
+    if (request === lastFollowRequest) return;
+    lastFollowRequest = request;
+    followingEnd = true;
+    list?.scrollToEnd({ animated: false });
+  });
   const load = () => void loadOlderMessages(async () => {
     const node = list;
     if (node === null || followingEnd) return;
@@ -347,7 +361,7 @@ export function Transcript(props: { compact?: boolean }) {
     const id = rows()[anchor.index]?.id;
     if (id === undefined) return;
     return () => {
-      if (list !== node) return;
+      if (list !== node || followingEnd) return;
       const index = rows().findIndex((row) => row.id === id);
       if (index >= 0) node.scrollToIndex({ index, viewOffset: -anchor.offset, animated: false });
     };
@@ -358,33 +372,38 @@ export function Transcript(props: { compact?: boolean }) {
   });
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
-      <Each of={[activeThreadId() ?? "draft"]} key={(id) => id}>
-        {() => (
-          <List
-            testID="transcript"
-            ref={(node) => {
-              list = node;
-              followingEnd = true;
-            }}
-            each={rows()}
-            keyExtractor={(row) => row.id}
-            estimatedItemSize={96}
-            smoothWheel
-            initialScrollAtEnd
-            maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW_END_THRESHOLD }}
-            alignment="bottom"
-            style={{ flex: 1, minHeight: 0 }}
-            contentStyle={{ paddingHorizontal: props.compact ? 12 : 24, paddingVertical: 16 }}
-            onScroll={(event) => {
-              followingEnd = event.contentSize.height - event.size.height - event.offset.y <= FOLLOW_END_THRESHOLD;
-            }}
-            onLoadMoreAtStart={load}
-            loadMoreAtStartThreshold={0.25}
-          >
-            {(row) => <TranscriptCell row={() => row()} />}
-          </List>
-        )}
-      </Each>
+      <If when={threadLoading()}>
+        <TranscriptLoading compact={props.compact} />
+      </If>
+      <If when={!threadLoading()}>
+        <Each of={[activeThreadId() ?? "draft"]} key={(id) => id}>
+          {() => (
+            <List
+              testID="transcript"
+              ref={(node) => {
+                list = node;
+                followingEnd = true;
+              }}
+              each={rows()}
+              keyExtractor={(row) => row.id}
+              estimatedItemSize={96}
+              smoothWheel
+              initialScrollAtEnd
+              maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW_END_THRESHOLD }}
+              alignment="bottom"
+              style={{ flex: 1, minHeight: 0 }}
+              contentStyle={{ paddingHorizontal: props.compact ? 12 : 24, paddingVertical: 16 }}
+              onScroll={(event) => {
+                followingEnd = event.contentSize.height - event.size.height - event.offset.y <= FOLLOW_END_THRESHOLD;
+              }}
+              onLoadMoreAtStart={load}
+              loadMoreAtStartThreshold={0.25}
+            >
+              {(row) => <TranscriptCell row={() => row()} />}
+            </List>
+          )}
+        </Each>
+      </If>
       <TranscriptImageLightbox />
     </View>
   );

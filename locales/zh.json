@@ -247,6 +247,7 @@
     "fullAccessDescription": "执行命令和编辑时不再询问。"
   },
   "transcript": {
+    "loading": "正在加载对话…",
     "copyMessage": "复制消息",
     "copyReply": "复制回复",
     "copied": "已复制",

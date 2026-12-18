@@ -42,6 +42,7 @@ import {
   applyThreadPage,
   clearProjection,
   projectedThreadPaging,
+  projectedThreadLoaded,
   applySnapshot,
   isSettled,
   isThreadWorking,
@@ -418,6 +419,10 @@ export const draftTerminalContexts = computed(() => {
 });
 export const draftTerminalContextText = computed(() => formatTerminalContexts(draftTerminalContexts()));
 export const focusComposerRequest = signal(0);
+/** Bumped when a prompt is sent: the transcript jumps to its end so the sent row
+ * is in view whatever the reader had scrolled to. A request rather than a flag,
+ * so every send is seen, and one send's jump is not repeated on a later mount. */
+export const transcriptFollowRequest = signal(0);
 let nextTerminalContext = 0;
 
 function setTerminalDraft(key: string | null, contexts: readonly TerminalContext[]): void {
@@ -1154,6 +1159,38 @@ export const SHELL_SUBSCRIPTION = "s-shell";
  * moment ago has no row yet, and a deleted one has none any more. */
 const threadSubscription = new ThreadSubscription(THREAD_SUBSCRIPTION);
 
+/** The thread read this window is waiting on: which thread, and the request that
+ * opened it, so a superseded open cannot clear a newer read. */
+const readingThread = signal<{ id: string; request: number } | null>(null);
+let threadReadRequest = 0;
+
+/** Whether the thread on screen is still waiting for its own snapshot. A thread
+ * already read in this window keeps its transcript while the fresh read runs. */
+export const threadLoading = computed(() => {
+  const id = activeThreadId();
+  const read = readingThread();
+  if (id === null || read === null || read.id !== id) return false;
+  /* The prompt just sent is already on screen as its echo: it stays visible
+   * while the new thread's own snapshot is read. */
+  const echo = pendingSubmissionEcho();
+  if (echo !== null && echo.threadId === id) return false;
+  return !projectedThreadLoaded(id);
+});
+
+/** Starts tracking one thread subscription's read, and returns the request that
+ * owns it. */
+function beginThreadRead(id: string): number {
+  const request = ++threadReadRequest;
+  readingThread.set({ id, request });
+  return request;
+}
+
+/** Ends the read on screen, whether it finished, failed or was replaced. */
+function endThreadRead(): void {
+  ++threadReadRequest;
+  readingThread.set(null);
+}
+
 export function openThread(id: string, environmentId?: EnvironmentId) {
   // A newly created id can arrive in its response before the shell subscription.
   // Its thread snapshot supplies the row, just as it supplies the transcript, so
@@ -1191,11 +1228,17 @@ export function openThread(id: string, environmentId?: EnvironmentId) {
    * would both be handed transcripts. With no daemon to open on, the old one still
    * has to end: nothing would ever close it. */
   threadSubscription.close();
+  endThreadRead();
   if (daemon === null) return;
+  const request = beginThreadRead(id);
   void threadSubscription
     .open(daemon, { kind: "thread", threadId: id })
+    .then(() => {
+      if (readingThread()?.request === request) readingThread.set(null);
+    })
     .catch((error: unknown) => {
-      connectionError.set(error instanceof Error ? error.message : String(error));
+      if (readingThread()?.request === request) readingThread.set(null);
+      if (request === threadReadRequest) connectionError.set(error instanceof Error ? error.message : String(error));
     });
 }
 
@@ -1204,6 +1247,7 @@ export function dismissThread(id: string): void {
   saveComposerDraft(composerSessionKey(activeThreadId()));
   leaveSubmissionComposer();
   threadSubscription.close();
+  endThreadRead();
   setActiveThread(null);
   loadComposerDraft();
   clearTranscriptDisclosure();
@@ -2535,6 +2579,7 @@ function beginComposerSubmission(prompt: string, images: readonly ComposerImage[
   // A file read can fail before the registration promise is awaited.
   void attempt.project.catch(() => undefined);
   submissionTransport.set({ token: attempt.token, view: snapshot.view, accepted: null, input, originThread: id });
+  transcriptFollowRequest.set(transcriptFollowRequest() + 1);
   workspaceMenuOpen.set(false);
   closeModelPicker();
   closePermissionsMenu();
@@ -3120,6 +3165,7 @@ export function sendQueuedNow(row: QueuedPrompt) {
   if (id === null || daemon === null) return;
   if (runInFlight()) {
     queueBusy.set(true);
+    transcriptFollowRequest.set(transcriptFollowRequest() + 1);
     void daemon
       .queueSteer(id, row.id)
       .catch((error: unknown) => reportFailure("pi.queueSteer", error))
@@ -3203,6 +3249,7 @@ export function forgetEnvironmentState(environmentId: EnvironmentId): void {
      * subscription has nothing left to read. Closing it here is what lets the
      * snapshot that follows open a thread instead of being refused as a duplicate. */
     threadSubscription.close();
+    endThreadRead();
     setActiveThread(null);
     loadComposerDraft();
     projectScope.set([]);
