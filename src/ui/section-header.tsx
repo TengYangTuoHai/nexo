@@ -20,8 +20,10 @@ export function SectionHeader(props: { id: string; label: string; count: number;
         alignItems: "center",
         justifyContent: "space-between",
         paddingHorizontal: 10,
-        paddingTop: 14,
-        paddingBottom: 6,
+        paddingVertical: 6,
+        // The gap above the section sits outside the pill so the hover surface
+        // wraps the label with equal padding on both sides.
+        marginTop: 8,
         borderRadius: 8,
       }}
     >
