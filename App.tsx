@@ -1686,6 +1686,12 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
    * blocked on the person, a clock while it waits. The working arc is the spinner. */
   const runIcon = () => (run()?.tone === "input" ? messageSquareIcon : clockIcon);
   /** One local write at a time, the same gate the row's menu is built with. */
+  const offline = () => !environmentReady(shell().environmentId);
+  const envStatus = () => environmentSession(shell().environmentId)?.status ?? "down";
+  const offlineLabel = () =>
+    envStatus() === "reconnecting" || envStatus() === "connecting"
+      ? t("environment.reconnecting")
+      : t("environment.disconnected");
   const canAct = () => environmentReady(shell().environmentId) && !pendingThreadActions().includes(shell().id);
   /** The row's time, always before the agent's mark: a run in flight shows how
    * long it has been going, otherwise when the thread was last touched. */
@@ -1713,6 +1719,9 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
         paddingHorizontal: 10,
         paddingVertical: 8,
         backgroundColor: selected() ? palette.sidebarRowActive : "transparent",
+        opacity: offline() ? 0.58 : 1,
+        transitionProperty: "opacity",
+        transitionDuration: duration(MOTION.fast),
         cursor: "pointer",
       }}
       /* The row on screen keeps its surface under the pointer; a hovered row does
@@ -1792,7 +1801,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
               <Text style={{ color: runTint(), fontSize: 12, fontWeight: "500" }}>{run() === null ? "" : t(`transcript.run.${run()!.label}`)}</Text>
             </View>
           </If>
-          <If when={!archived()}>
+          <If when={!archived() && !offline()}>
             <View
               testID={`sidebar-thread-action-${shell().id}`}
               accessibilityLabel={settled() ? t("threadMenu.unsettle") : t("threadMenu.settle")}
@@ -1857,10 +1866,34 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
           </If>
           <Text
             testID={`sidebar-thread-device-${shell().id}`}
-            style={{ flex: 1, minWidth: 0, color: palette.sidebarMutedForeground, fontSize: 12, numberOfLines: 1 }}
+            style={{ flexShrink: 1, minWidth: 0, color: palette.sidebarMutedForeground, fontSize: 12, numberOfLines: 1 }}
           >
             {environmentLabel(shell().environmentId)}
           </Text>
+          <If when={offline()}>
+            <View
+              testID={`sidebar-thread-offline-${shell().id}`}
+              style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}
+            >
+              <View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: envStatus() === "reconnecting" || envStatus() === "connecting" ? palette.warning : palette.error,
+                }}
+              />
+              <Text
+                style={{
+                  color: envStatus() === "reconnecting" || envStatus() === "connecting" ? palette.warning : palette.errorForeground,
+                  fontSize: 11,
+                  numberOfLines: 1,
+                }}
+              >
+                {offlineLabel()}
+              </Text>
+            </View>
+          </If>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 0 }}>
           {/* A local write in flight, not the run: the run is already the row's

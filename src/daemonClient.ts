@@ -37,6 +37,8 @@ export interface DaemonClientOptions {
   heartbeatTimeoutMs?: number;
   reconnectBaseMs?: number;
   reconnectMaxMs?: number;
+  /** Whether a failed reconnect attempt should keep retrying. Defaults to true. */
+  shouldReconnect?: (error: Error) => boolean;
 }
 
 export class DaemonCallError extends Error {
@@ -132,7 +134,10 @@ export class DaemonClient {
 
   async stop(): Promise<void> {
     ++this.generation;
-    if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.receiptTimer !== null) clearTimeout(this.receiptTimer);
     this.stopHeartbeat();
     this.welcome?.reject(new Error("the connection was stopped"));
@@ -412,18 +417,26 @@ export class DaemonClient {
     this.scheduleReconnect(this.generation, 0, detail);
   }
 
-  private scheduleReconnect(generation: number, attempt: number, detail: string): void {
+  private scheduleReconnect(generation: number, attempt: number, detail: string, failure?: Error): void {
     if (generation !== this.generation) return;
-    const wait = Math.min((this.options.reconnectBaseMs ?? 250) * 2 ** Math.min(attempt, 20), this.options.reconnectMaxMs ?? 4_000);
+    if (failure !== undefined && this.options.shouldReconnect !== undefined && !this.options.shouldReconnect(failure)) {
+      this.setState("down", failure.message);
+      return;
+    }
+    const wait = Math.min((this.options.reconnectBaseMs ?? 250) * 2 ** Math.min(attempt, 20), this.options.reconnectMaxMs ?? 30_000);
     this.setState("reconnecting", `${detail}; retrying in ${wait} ms`);
     this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
       if (generation !== this.generation) return;
       void this.open(generation).then(() => {
         for (const subscription of this.subscriptions.values()) {
           void this.sendSubscribe(subscription).catch(error => subscription.reject(asError(error)));
         }
         void this.reconcile(generation);
-      }).catch(error => this.scheduleReconnect(generation, attempt + 1, asError(error).message));
+      }).catch(error => {
+        const nextError = asError(error);
+        this.scheduleReconnect(generation, attempt + 1, nextError.message, nextError);
+      });
     }, wait);
   }
 

@@ -21,7 +21,7 @@ import { t } from "nsh/i18n";
 import type { ThreadShell } from "../threads";
 import { lastActivityMs, sidebarRunStatus } from "../threads";
 import { sidebarThreads } from "../sidebar";
-import { environmentSessions } from "../environments";
+import { environmentReady, environmentSession, environmentSessions } from "../environments";
 import {
   allShells,
   environmentLabel,
@@ -81,10 +81,19 @@ function RunBadge(props: { shell: ThreadShell }) {
 
 function ThreadListRow(props: { shell: ThreadShell; onPress: () => void; showEnvironment: boolean; last: boolean }) {
   const mark = () => projectMark(projectName(props.shell.project));
+  const offline = () => !environmentReady(props.shell.environmentId);
+  const envStatus = () => environmentSession(props.shell.environmentId)?.status ?? "down";
   const under = () => {
     const parts: string[] = [projectName(props.shell.project)];
     if (props.shell.branch !== null && props.shell.branch !== "") parts.push(props.shell.branch);
     if (props.showEnvironment) parts.push(environmentLabel(props.shell.environmentId));
+    if (offline()) {
+      parts.push(
+        envStatus() === "reconnecting" || envStatus() === "connecting"
+          ? t("environment.reconnecting")
+          : t("environment.disconnected"),
+      );
+    }
     return parts.join("  ·  ");
   };
   return (
@@ -92,7 +101,7 @@ function ThreadListRow(props: { shell: ThreadShell; onPress: () => void; showEnv
       accessibilityLabel={props.shell.title}
       onPress={props.onPress}
       activeStyle={{ backgroundColor: palette.accent }}
-      style={{ width: "100%", justifyContent: "center", minHeight: 62, paddingHorizontal: 14, paddingVertical: 10 }}
+      style={{ width: "100%", justifyContent: "center", minHeight: 62, paddingHorizontal: 14, paddingVertical: 10, opacity: offline() ? 0.58 : 1 }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 12, width: "100%" }}>
         <View

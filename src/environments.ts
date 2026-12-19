@@ -147,6 +147,71 @@ const draft = signal("");
 let hooks: EnvironmentHooks = {};
 const clients = new Map<EnvironmentId, DaemonClient>();
 const generations = new Map<EnvironmentId, number>();
+const retryTimers = new Map<EnvironmentId, ReturnType<typeof setTimeout>>();
+
+/** Reconnect backoff bounds for remote environments (startup and post-live). */
+export const ENVIRONMENT_RECONNECT_BASE_MS = 250;
+export const ENVIRONMENT_RECONNECT_MAX_MS = 30_000;
+
+/** Error codes that require user action rather than automatic retrying. */
+const NON_RETRYABLE_CODES = new Set([
+  "AUTH_REFUSED",
+  "HOST_KEY_CHANGED",
+  "HOST_KEY_REFUSED",
+  "CANCELLED",
+  "UNSUPPORTED",
+  "ENVIRONMENT_REFUSED",
+  "KEY_REFUSED",
+  "BAD_STATE_DIR",
+  "ENVIRONMENTS_UNREADABLE",
+]);
+
+/** OpenSSH stderr and protocol-version messages that will keep failing until fixed. */
+const NON_RETRYABLE_MESSAGE_PATTERNS: ReadonlyArray<RegExp> = [
+  /permission denied/i,
+  /host key verification failed/i,
+  /remote host identification has changed/i,
+  /authentication failed/i,
+  /bad configuration option/i,
+  /no such identity/i,
+  /unsupported daemon protocol/i,
+];
+
+/** A connection error carrying the native error code when one was reported. */
+export class EnvironmentConnectError extends Error {
+  readonly code: string;
+  constructor(message: string, code = "REMOTE_FAILED") {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** Whether a failed connection attempt is likely transient (network/tunnel/daemon)
+ * and worth retrying automatically, as opposed to an auth, host-key or config refusal. */
+export function isRetryableEnvironmentError(error: unknown): boolean {
+  if (error instanceof EnvironmentConnectError && NON_RETRYABLE_CODES.has(error.code)) {
+    return false;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return !NON_RETRYABLE_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+/** Exponential backoff capped at `maxMs`, shared by startup and live reconnects. */
+export function environmentReconnectDelayMs(
+  attempt: number,
+  baseMs = ENVIRONMENT_RECONNECT_BASE_MS,
+  maxMs = ENVIRONMENT_RECONNECT_MAX_MS,
+): number {
+  return Math.min(baseMs * 2 ** Math.min(Math.max(0, attempt), 20), maxMs);
+}
+
+function clearRetryTimer(id: EnvironmentId): void {
+  const timer = retryTimers.get(id);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    retryTimers.delete(id);
+  }
+}
 
 /** The app registers what it wants to do when an environment answers. */
 export function setEnvironmentHooks(next: EnvironmentHooks): void {
@@ -482,7 +547,7 @@ function ticketFor(id: EnvironmentId, target: string | null): () => Promise<Tick
     }
     const answer = parse(await native.ticket(target));
     if (!answer.ok || typeof answer.endpoint !== "string" || typeof answer.ticket !== "string") {
-      throw new Error(answer.message ?? t("errors.noTicket", { target }));
+      throw new EnvironmentConnectError(answer.message ?? t("errors.noTicket", { target }), answer.code ?? "REMOTE_FAILED");
     }
     return { endpoint: answer.endpoint, ticket: answer.ticket };
   };
@@ -496,10 +561,24 @@ async function ticketFromBootstrap(): Promise<Ticket> {
   return { endpoint: answer.endpoint, ticket: answer.ticket };
 }
 
+function scheduleStartupReconnect(id: EnvironmentId, generation: number, attempt: number, detail: string): void {
+  if (generation !== generations.get(id) || sessions()[id] === undefined) return;
+  clearRetryTimer(id);
+  const wait = environmentReconnectDelayMs(attempt);
+  setState(id, "reconnecting", `${detail}; retrying in ${wait} ms`);
+  const timer = setTimeout(() => {
+    retryTimers.delete(id);
+    if (generation !== generations.get(id) || sessions()[id] === undefined) return;
+    void startEnvironment(id, attempt + 1);
+  }, wait);
+  retryTimers.set(id, timer);
+}
+
 /** Starts (or restarts) one environment's connection. Failures belong to that
  * environment: the others keep working, and the settings row shows its words. */
-export async function startEnvironment(id: EnvironmentId): Promise<void> {
+export async function startEnvironment(id: EnvironmentId, attempt = 0): Promise<void> {
   const target = id === LOCAL_ENVIRONMENT ? null : id;
+  clearRetryTimer(id);
   const generation = (generations.get(id) ?? 0) + 1;
   generations.set(id, generation);
   await stopClient(id);
@@ -521,7 +600,15 @@ export async function startEnvironment(id: EnvironmentId): Promise<void> {
         );
   if (generation !== generations.get(id)) return;
   if (!ensure.ok) {
-    setState(id, "down", ensure.message ?? t("errors.couldNotReach", { label: existing.label }));
+    const failure = new EnvironmentConnectError(
+      ensure.message ?? t("errors.couldNotReach", { label: existing.label }),
+      ensure.code ?? "REMOTE_FAILED",
+    );
+    if (target !== null && isRetryableEnvironmentError(failure)) {
+      scheduleStartupReconnect(id, generation, attempt, failure.message);
+    } else {
+      setState(id, "down", failure.message);
+    }
     return;
   }
 
@@ -532,6 +619,9 @@ export async function startEnvironment(id: EnvironmentId): Promise<void> {
   let commands: DaemonCommands | null = null;
   const client = new DaemonClient({
     ticket: ticketFor(id, target),
+    reconnectBaseMs: ENVIRONMENT_RECONNECT_BASE_MS,
+    reconnectMaxMs: ENVIRONMENT_RECONNECT_MAX_MS,
+    shouldReconnect: target === null ? undefined : isRetryableEnvironmentError,
     onSnapshot: (snapshot) => {
       applySnapshot(snapshot, id);
       hooks.onSnapshot?.(id, snapshot);
@@ -565,7 +655,13 @@ export async function startEnvironment(id: EnvironmentId): Promise<void> {
     await client.subscribe(`shell:${id}`, { kind: "shell", projectId: null });
   } catch (failure: unknown) {
     if (generation !== generations.get(id)) return;
-    setState(id, "down", failure instanceof Error ? failure.message : String(failure));
+    await stopClient(id);
+    const message = failure instanceof Error ? failure.message : String(failure);
+    if (target !== null && isRetryableEnvironmentError(failure)) {
+      scheduleStartupReconnect(id, generation, attempt, message);
+    } else {
+      setState(id, "down", message);
+    }
   }
 }
 
@@ -590,6 +686,7 @@ async function stopClient(id: EnvironmentId): Promise<void> {
 
 /** Stops one environment and forgets what it showed. */
 export async function stopEnvironment(id: EnvironmentId): Promise<void> {
+  clearRetryTimer(id);
   generations.set(id, (generations.get(id) ?? 0) + 1);
   await stopClient(id);
   if (id !== LOCAL_ENVIRONMENT) {
@@ -599,11 +696,11 @@ export async function stopEnvironment(id: EnvironmentId): Promise<void> {
   setState(id, "idle");
 }
 
-/** Asks an environment that went down to come back. */
+/** Asks an environment that went down (or is waiting to retry) to reconnect now. */
 export async function retryEnvironment(id: EnvironmentId): Promise<void> {
   const session = sessions()[id];
   if (session === undefined) return;
-  await startEnvironment(id);
+  await startEnvironment(id, 0);
 }
 
 /** Closes every socket and every SSH forward this process owns, for window cleanup. */

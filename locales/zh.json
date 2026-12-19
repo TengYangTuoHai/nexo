@@ -102,9 +102,13 @@
     "thisComputer": "这台电脑",
     "connected": "已连接",
     "connecting": "连接中",
+    "reconnecting": "正在重连…",
     "disconnected": "未连接",
     "unavailable": "环境不可用",
     "connectingToNexo": "正在连接 Nexo…",
+    "reconnectNow": "立即重连",
+    "offlineHistoryUnavailable": "此设备已断开连接，恢复连接后将自动加载消息。",
+    "reconnectingHistoryUnavailable": "正在重新连接此设备… 恢复后将自动加载消息。",
     "isDisconnected": "此环境未连接。",
     "chooseAnother": "此环境未连接。请返回选择其他环境。",
     "stage": {

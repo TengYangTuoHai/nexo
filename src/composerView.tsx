@@ -651,6 +651,79 @@ export function Composer(props: { autoFocus?: boolean }) {
           ],
         }}
       >
+        <If when={!ready()}>
+          <View
+            testID="composer-offline-status"
+            style={{
+              width: "100%",
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              paddingHorizontal: 14,
+              paddingVertical: 8,
+              borderBottomWidth: 1,
+              borderBottomColor: palette.border,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
+              <View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  flexShrink: 0,
+                  backgroundColor:
+                    connection() === "disconnected"
+                      ? palette.error
+                      : environmentSession(activeEnvironmentId())?.status === "reconnecting"
+                        ? palette.warning
+                        : palette.secondaryLabel,
+                }}
+              />
+              <Text
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  numberOfLines: 1,
+                  color:
+                    connection() === "disconnected"
+                      ? palette.errorForeground
+                      : environmentSession(activeEnvironmentId())?.status === "reconnecting"
+                        ? palette.warning
+                        : palette.mutedForeground,
+                  fontSize: 12,
+                }}
+              >
+                {connection() === "disconnected"
+                  ? t("environment.unavailable")
+                  : environmentSession(activeEnvironmentId())?.status === "reconnecting"
+                    ? t("environment.reconnecting")
+                    : t("environment.connectingToNexo")}
+              </Text>
+            </View>
+            <If
+              when={
+                (environmentSession(activeEnvironmentId())?.status ?? "down") === "reconnecting" ||
+                (environmentSession(activeEnvironmentId())?.status ?? "down") === "down"
+              }
+            >
+              <View
+                testID="composer-reconnect"
+                accessibilityLabel={t("environment.reconnectNow")}
+                onPress={() => {
+                  void retryEnvironment(activeEnvironmentId());
+                }}
+                hoverStyle={{ backgroundColor: palette.accent }}
+                style={{ flexShrink: 0, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, cursor: "pointer" }}
+              >
+                <Text style={{ color: palette.foreground, fontSize: 12, fontWeight: "500" }}>
+                  {t("environment.reconnectNow")}
+                </Text>
+              </View>
+            </If>
+          </View>
+        </If>
         <View class="w-full" style={{ width: "100%", paddingHorizontal: 16, paddingTop: 14, paddingBottom: 8 }}>
           <If when={draftTerminalContexts().length > 0}>
             <View testID="composer-terminal-contexts" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingBottom: 8 }}>
@@ -747,12 +820,6 @@ export function Composer(props: { autoFocus?: boolean }) {
           >
             <Icon src={paperclipIcon} size={16} tint={palette.mutedForeground} style={{ transform: "translateY(1px)" }} />
           </View>
-
-          <If when={!ready()}>
-            <Text style={{ color: connection() === "disconnected" ? palette.error : palette.mutedForeground, fontSize: 12, marginRight: 8 }}>
-              {connection() === "disconnected" ? t("environment.unavailable") : t("environment.connectingToNexo")}
-            </Text>
-          </If>
 
           <View class="flex-1 flex-row items-center justify-end" style={{ flexDirection: "row", alignItems: "center", flex: 1, minWidth: 0, justifyContent: "flex-end", gap: 2 }}>
             <ComposerControl

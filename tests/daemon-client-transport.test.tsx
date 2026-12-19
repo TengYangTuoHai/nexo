@@ -10,6 +10,11 @@
  */
 import { describe, expect, test } from "nsh/test";
 import { DaemonClient, DaemonOutcomeUnknown } from "../src/daemonClient";
+import {
+  EnvironmentConnectError,
+  environmentReconnectDelayMs,
+  isRetryableEnvironmentError,
+} from "../src/environments";
 import type { ClientFrame, JsonValue, ServerFrame, Snapshot, Welcome } from "../src/protocol";
 import { PROTOCOL_FIXTURES } from "../src/protocolFixtures";
 
@@ -717,5 +722,49 @@ describe("heartbeat self-healing", () => {
     expect(client.connectionState).toBe("live");
     await client.stop();
     await pending;
+  });
+
+  test("shouldReconnect stops retrying and enters down on a non-retryable failure", async () => {
+    let tickets = 0;
+    const states: Array<[string, string]> = [];
+    const socket = new FakeSocket();
+    socket.give({ kind: "welcome", welcome });
+    const client = new DaemonClient({
+      ticket: async () => {
+        tickets += 1;
+        if (tickets === 1) return { endpoint: "127.0.0.1:1", ticket: "t" };
+        throw new EnvironmentConnectError("the host refused the password", "AUTH_REFUSED");
+      },
+      open: async () => socket as never,
+      shouldReconnect: isRetryableEnvironmentError,
+      onState: (state, detail) => states.push([state, detail]),
+      reconnectBaseMs: 0, reconnectMaxMs: 0,
+    });
+    await client.start();
+    socket.fail("connection dropped");
+    await flush(); await flush(); await flush();
+    expect(tickets).toBe(2);
+    expect(client.connectionState).toBe("down");
+    expect(states[states.length - 1]?.[0]).toBe("down");
+    expect(states[states.length - 1]?.[1]).toContain("refused the password");
+    await client.stop();
+  });
+
+  test("environment error classification and reconnect backoff cap", () => {
+    expect(isRetryableEnvironmentError(new EnvironmentConnectError("bad password", "AUTH_REFUSED"))).toBe(false);
+    expect(isRetryableEnvironmentError(new EnvironmentConnectError("key changed", "HOST_KEY_CHANGED"))).toBe(false);
+    expect(isRetryableEnvironmentError(new EnvironmentConnectError("untrusted", "HOST_KEY_REFUSED"))).toBe(false);
+    expect(isRetryableEnvironmentError(new EnvironmentConnectError("cancelled", "CANCELLED"))).toBe(false);
+    expect(isRetryableEnvironmentError(new Error("Permission denied (publickey)."))).toBe(false);
+    expect(isRetryableEnvironmentError(new Error("Host key verification failed."))).toBe(false);
+    expect(isRetryableEnvironmentError(new Error("unsupported daemon protocol"))).toBe(false);
+
+    expect(isRetryableEnvironmentError(new EnvironmentConnectError("connection timed out", "REMOTE_FAILED"))).toBe(true);
+    expect(isRetryableEnvironmentError(new Error("ssh: connect to host box port 22: Network is unreachable"))).toBe(true);
+    expect(isRetryableEnvironmentError(new Error("the daemon at box refused its ticket: connection refused"))).toBe(true);
+
+    expect(environmentReconnectDelayMs(0)).toBe(250);
+    expect(environmentReconnectDelayMs(3)).toBe(2_000);
+    expect(environmentReconnectDelayMs(10)).toBe(30_000);
   });
 });

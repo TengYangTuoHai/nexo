@@ -102,9 +102,13 @@
     "thisComputer": "this computer",
     "connected": "Connected",
     "connecting": "Connecting",
+    "reconnecting": "Reconnecting…",
     "disconnected": "Disconnected",
     "unavailable": "Environment unavailable",
     "connectingToNexo": "Connecting to Nexo…",
+    "reconnectNow": "Reconnect now",
+    "offlineHistoryUnavailable": "This device is offline. Messages will load once it reconnects.",
+    "reconnectingHistoryUnavailable": "Reconnecting to this device… Messages will load automatically.",
     "isDisconnected": "This environment is disconnected.",
     "chooseAnother": "This environment is disconnected. Go back to choose another.",
     "stage": {

@@ -21,6 +21,7 @@ import {
 } from "./appModel";
 import { activeThreadId } from "./threads";
 import type { ThreadShell } from "./threads";
+import { environmentReady, environmentSession, retryEnvironment } from "./environments";
 import { projectedMessages, projectedRun, projectedViewVersion } from "./daemonProjection";
 import type { StreamingRow } from "./daemonProjection";
 import { MarkdownBody, promptHasList, shouldCollapsePrompt } from "./markdownView";
@@ -380,12 +381,60 @@ export function Transcript(props: { compact?: boolean }) {
     list = null;
     clearTranscriptTimers();
   });
+  const offlineEmpty = () => {
+    const shell = currentShell();
+    return (
+      !threadLoading() &&
+      shell !== null &&
+      rows().length === 0 &&
+      !environmentReady(shell.environmentId)
+    );
+  };
+  const offlineEnvStatus = () => {
+    const shell = currentShell();
+    return shell === null ? "down" : (environmentSession(shell.environmentId)?.status ?? "down");
+  };
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
       <If when={threadLoading()}>
         <TranscriptLoading compact={props.compact} />
       </If>
-      <If when={!threadLoading()}>
+      <If when={offlineEmpty()}>
+        <View
+          testID="transcript-offline-empty"
+          style={{ flex: 1, minHeight: 0, alignItems: "center", justifyContent: "center", paddingHorizontal: 24, gap: 10 }}
+        >
+          <Text style={{ color: palette.mutedForeground, fontSize: 13, textAlign: "center" }}>
+            {offlineEnvStatus() === "reconnecting" || offlineEnvStatus() === "connecting"
+              ? t("environment.reconnectingHistoryUnavailable")
+              : t("environment.offlineHistoryUnavailable")}
+          </Text>
+          <If when={offlineEnvStatus() === "reconnecting" || offlineEnvStatus() === "down"}>
+            <Button
+              testID="transcript-reconnect"
+              accessibilityLabel={t("environment.reconnectNow")}
+              onPress={() => {
+                const shell = currentShell();
+                if (shell !== null) void retryEnvironment(shell.environmentId);
+              }}
+              hoverStyle={{ backgroundColor: palette.accent }}
+              style={{
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: palette.border,
+                cursor: "pointer",
+              }}
+            >
+              <Text style={{ color: palette.foreground, fontSize: 12, fontWeight: "500" }}>
+                {t("environment.reconnectNow")}
+              </Text>
+            </Button>
+          </If>
+        </View>
+      </If>
+      <If when={!threadLoading() && !offlineEmpty()}>
         <Each of={[activeThreadId() ?? "draft"]} key={(id) => id}>
           {() => (
             <List

@@ -3316,6 +3316,10 @@ export function startEnvironments(): void {
           connectionError.set("");
           probeWorkspace();
         }
+        const current = activeThreadId();
+        if (current !== null && projectedShell(current)?.environmentId === environmentId) {
+          openThread(current, environmentId);
+        }
       }
     },
     onStoreChanged: (environmentId) => {

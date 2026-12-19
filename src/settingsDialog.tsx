@@ -288,13 +288,27 @@ export function SettingsDialog(props: SettingsDialogProps) {
       ? t("environment.connected")
       : session.status === "down"
         ? t("environment.disconnected")
-        : session.stage === ""
-          ? t("environment.connecting")
-          : t(`environment.stage.${session.stage}`);
+        : session.status === "reconnecting"
+          ? t("environment.reconnecting")
+          : session.stage === ""
+            ? t("environment.connecting")
+            : t(`environment.stage.${session.stage}`);
   const statusColor = (session: EnvironmentSession) =>
-    session.status === "live" ? palette.updateForeground : session.status === "down" ? palette.errorForeground : palette.mutedForeground;
+    session.status === "live"
+      ? palette.updateForeground
+      : session.status === "down"
+        ? palette.errorForeground
+        : session.status === "reconnecting"
+          ? palette.warning
+          : palette.mutedForeground;
   const statusDot = (session: EnvironmentSession) =>
-    session.status === "live" ? palette.update : session.status === "down" ? palette.error : palette.secondaryLabel;
+    session.status === "live"
+      ? palette.update
+      : session.status === "down"
+        ? palette.error
+        : session.status === "reconnecting"
+          ? palette.warning
+          : palette.secondaryLabel;
 
   return (
     <Dialog
