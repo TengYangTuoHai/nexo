@@ -119,8 +119,9 @@ jobs:
         if: startsWith(matrix.platform, 'linux')
         env:
           # The script's default of 4 matched GitHub's 4-vCPU runner; the WSL
-          # runner has 24 CPUs and 48 GB, and each emulated rustc is single-threaded.
-          CARGO_BUILD_JOBS: 12
+          # runner has 24 CPUs and 48 GB. 12 used about half the CPU and 4.5 GB,
+          # so 20 leaves headroom for QEMU and the runner while using the rest.
+          CARGO_BUILD_JOBS: 20
         run: scripts/package-linux-container.sh ${{ matrix.arch }}
       - name: Package the macOS release
         if: startsWith(matrix.platform, 'macos')
