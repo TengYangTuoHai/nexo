@@ -31,19 +31,37 @@ test("Claude's AskUserQuestion is drawn as the question card and sends the answe
   await app.waitFor("id:runtime-dialog", { timeout: 60000 });
   await app.waitFor("text:Which approach should we use?", { timeout: 10000 });
   await app.waitFor("text:Smaller change.", { timeout: 10000 });
-  expect(app.shows("text:Select one or more")).toBe(true);
+  expect(app.shows("text:1 / 2")).toBe(true);
+  expect(app.shows("text:Which extras?")).toBe(false);
   await app.wait(400);
-  await app.screenshot("shots/claude-ask-1-questions.png");
+  await app.screenshot("shots/claude-ask-1-question.png");
 
   await app.press("id:runtime-dialog-ask-q1-Thorough");
+  await app.wait(300);
+  await app.screenshot("shots/claude-ask-2-first-chosen.png");
+
+  await app.press("id:runtime-dialog-ask-next");
+  await app.waitFor("text:Which extras?", { timeout: 10000 });
+  expect(app.shows("text:2 / 2")).toBe(true);
+  expect(app.shows("text:Select one or more")).toBe(true);
+  expect(app.shows("text:Which approach should we use?")).toBe(false);
+  await app.wait(300);
+  await app.screenshot("shots/claude-ask-3-second.png");
+
   await app.press("id:runtime-dialog-ask-q2-Tests");
   await app.press("id:runtime-dialog-ask-q2-Docs");
   await app.wait(300);
-  await app.screenshot("shots/claude-ask-2-chosen.png");
+  await app.screenshot("shots/claude-ask-4-second-chosen.png");
+
+  /* Going back keeps the first answer and returning keeps the second. */
+  await app.press("id:runtime-dialog-ask-back");
+  await app.waitFor("text:Which approach should we use?", { timeout: 10000 });
+  await app.press("id:runtime-dialog-ask-next");
+  await app.waitFor("text:Which extras?", { timeout: 10000 });
 
   await app.press("id:runtime-dialog-answer");
   await app.waitFor("id:runtime-dialog", { state: "gone", timeout: 30000 });
   await app.waitFor("text:Questions answered.", { timeout: 30000 });
   await app.wait(400);
-  await app.screenshot("shots/claude-ask-3-answered.png");
+  await app.screenshot("shots/claude-ask-5-answered.png");
 }, 150_000);
