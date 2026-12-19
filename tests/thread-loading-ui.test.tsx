@@ -30,3 +30,22 @@ test("the loading placeholder rests still under reduced motion, in the dark appe
   expect(app.viewStyle("id:transcript-loading-placeholder")?.opacity).toBe(1);
   await app.screenshot("shots/thread-loading-dark-reduced.png");
 }, 60_000);
+
+test("switching back to a loaded conversation waits for its fresh snapshot", async () => {
+  const app = await open("./support/thread-switch-loading-probe.tsx", {
+    platform: "macos", width: 1100, height: 640, network: "live",
+  });
+  await app.waitFor("id:transcript >> text:Loaded second", { timeout: 15000 });
+  await app.press("id:probe-switch-back");
+  await app.waitFor("id:transcript-loading", { timeout: 15000 });
+  expect(app.shows("id:transcript")).toBe(false);
+  expect(app.shows("text:Cached first")).toBe(false);
+  await app.screenshot("shots/thread-switch-loading.png");
+
+  await app.press("id:probe-arrive-fresh");
+  await app.waitFor("id:transcript >> text:Fresh first", { timeout: 15000 });
+  expect(app.shows("id:transcript-loading")).toBe(false);
+  expect(app.shows("text:Cached first")).toBe(true);
+  expect(app.shows("text:Fresh first")).toBe(true);
+  await app.screenshot("shots/thread-switch-loaded.png");
+}, 60_000);

@@ -89,9 +89,13 @@ type RowsMemo = {
   rows: TranscriptRow[];
 };
 let lastRowsMemo: RowsMemo | null = null;
+const NO_ROWS: TranscriptRow[] = [];
 
 const rows = computed(() => {
   const threadId = activeThreadId();
+  /* A fresh snapshot is still on its way: build nothing from the cached copy
+   * while the loading placeholder stands in for it. */
+  if (threadLoading()) return NO_ROWS;
   const shell = currentShell();
   const inFlight = runInFlight();
   const pending = pendingSteers();

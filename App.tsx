@@ -1291,7 +1291,7 @@ function ThreadDetailsCard(props: { openScripts: () => void }) {
    * the rows simply are not there. */
   const usage = () => {
     const s = shell();
-    return s === null ? null : projectedUsage(s.id);
+    return s === null || threadLoading() ? null : projectedUsage(s.id);
   };
   const contextLabel = () => {
     const report = usage();

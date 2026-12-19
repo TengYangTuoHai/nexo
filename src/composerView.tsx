@@ -290,6 +290,7 @@ import {
   setup,
   startFromOrigin,
   stopRun,
+  threadLoading,
   threadWorkMode,
   usePreviousWorktree,
   workspaceMenuOpen,
@@ -451,7 +452,7 @@ function ComposerStats() {
     const threadId = activeThreadId();
     /* Read where the rate is used: the row changes per delta, the clock per
      * second, and the reading follows both. */
-    if (liveRow() === null || threadId === null) return null;
+    if (liveRow() === null || threadId === null || threadLoading()) return null;
     const output = liveOutput(threadId, now());
     if (output === null) return null;
     const label = tokenRateLabel(output.tokens, output.elapsedMs);
@@ -459,14 +460,14 @@ function ComposerStats() {
   };
   const settledRate = () => {
     const threadId = activeThreadId();
-    if (threadId === null) return null;
+    if (threadId === null || threadLoading()) return null;
     const reported = projectedReportedOutput(threadId);
     const label = tokenRateLabel(reported.tokens, reported.durationMs);
     return label === null ? null : { label, reported };
   };
   const cacheHit = () => {
     const threadId = activeThreadId();
-    return threadId === null ? null : cacheHitPercent(projectedUsage(threadId));
+    return threadId === null || threadLoading() ? null : cacheHitPercent(projectedUsage(threadId));
   };
   const speed = () => liveRate() ?? settledRate();
   return (

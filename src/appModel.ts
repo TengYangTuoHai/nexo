@@ -42,7 +42,7 @@ import {
   applyThreadPage,
   clearProjection,
   projectedThreadPaging,
-  projectedThreadLoaded,
+  projectedThreadSnapshotEpoch,
   applySnapshot,
   isSettled,
   isThreadWorking,
@@ -525,6 +525,42 @@ export const pendingSubmissionEcho = computed(() => {
   return null;
 });
 
+/** The thread read this window is waiting on: which thread, the request that
+ * opened it so a superseded open cannot clear a newer read, and the snapshot
+ * epoch that read started from. */
+const readingThread = signal<{ id: string; request: number; epoch: number } | null>(null);
+let threadReadRequest = 0;
+
+/** Whether the thread on screen is still waiting for its own snapshot. A fresh
+ * read gates the thread's whole snapshot state: a thread read earlier keeps its
+ * cached transcript, queue, jobs and usage in the projection, but showing that
+ * stale copy while the new snapshot is in flight would put old and new content
+ * on screen at different times. It waits instead, and everything lands together. */
+export const threadLoading = computed(() => {
+  const id = activeThreadId();
+  const read = readingThread();
+  if (id === null || read === null || read.id !== id) return false;
+  /* The prompt just sent is already on screen as its echo: it stays visible
+   * while the new thread's own snapshot is read. */
+  const echo = pendingSubmissionEcho();
+  if (echo !== null && echo.threadId === id) return false;
+  return projectedThreadSnapshotEpoch(id) === read.epoch;
+});
+
+/** Starts tracking one thread subscription's read, and returns the request that
+ * owns it. */
+function beginThreadRead(id: string): number {
+  const request = ++threadReadRequest;
+  readingThread.set({ id, request, epoch: projectedThreadSnapshotEpoch(id) });
+  return request;
+}
+
+/** Ends the read on screen, whether it finished, failed or was replaced. */
+function endThreadRead(): void {
+  ++threadReadRequest;
+  readingThread.set(null);
+}
+
 export function changeComposerDraft(value: string): void {
   ++composerRevision;
   draft.set(value);
@@ -596,7 +632,7 @@ export const historyIndex = signal<number | null>(null);
  * "Send now" addresses a row by. */
 export const queue = computed(() => {
   const id = activeThreadId();
-  return id === null ? [] : projectedQueue(id);
+  return id === null || threadLoading() ? [] : projectedQueue(id);
 });
 /** The prompts Pi holds for the running turn: already the user's words, so the
  * transcript draws them where they were said. */
@@ -628,7 +664,7 @@ export const workspaceMenuOpen = signal(false);
  * the daemon's answer that the thread never asked for a checkout. */
 export const setup = computed(() => {
   const id = activeThreadId();
-  return id === null ? null : projectedSetup(id);
+  return id === null || threadLoading() ? null : projectedSetup(id);
 });
 /** Which of the sidebar's project pickers this window has open: the scope panel
  * against the filter control, or one of the two centered palettes. */
@@ -1113,14 +1149,14 @@ export function currentShell(): ThreadShell | null {
 /** The conversation on screen: the thread's stored messages. */
 export function transcript(): ChatMessage[] {
   const id = activeThreadId();
-  return id === null ? [] : projectedMessages(id);
+  return id === null || threadLoading() ? [] : projectedMessages(id);
 }
 
 /** The reply still being written, kept apart from the stored rows until it
  * settles under the same id. */
 export const liveRow = computed(() => {
   const id = activeThreadId();
-  return id === null ? null : projectedStreaming(id);
+  return id === null || threadLoading() ? null : projectedStreaming(id);
 });
 
 /** The one Think row still moving: the last thinking block of the live row,
@@ -1158,38 +1194,6 @@ export const SHELL_SUBSCRIPTION = "s-shell";
  * not read back from the row of the thread that is leaving: a thread created a
  * moment ago has no row yet, and a deleted one has none any more. */
 const threadSubscription = new ThreadSubscription(THREAD_SUBSCRIPTION);
-
-/** The thread read this window is waiting on: which thread, and the request that
- * opened it, so a superseded open cannot clear a newer read. */
-const readingThread = signal<{ id: string; request: number } | null>(null);
-let threadReadRequest = 0;
-
-/** Whether the thread on screen is still waiting for its own snapshot. A thread
- * already read in this window keeps its transcript while the fresh read runs. */
-export const threadLoading = computed(() => {
-  const id = activeThreadId();
-  const read = readingThread();
-  if (id === null || read === null || read.id !== id) return false;
-  /* The prompt just sent is already on screen as its echo: it stays visible
-   * while the new thread's own snapshot is read. */
-  const echo = pendingSubmissionEcho();
-  if (echo !== null && echo.threadId === id) return false;
-  return !projectedThreadLoaded(id);
-});
-
-/** Starts tracking one thread subscription's read, and returns the request that
- * owns it. */
-function beginThreadRead(id: string): number {
-  const request = ++threadReadRequest;
-  readingThread.set({ id, request });
-  return request;
-}
-
-/** Ends the read on screen, whether it finished, failed or was replaced. */
-function endThreadRead(): void {
-  ++threadReadRequest;
-  readingThread.set(null);
-}
 
 export function openThread(id: string, environmentId?: EnvironmentId) {
   // A newly created id can arrive in its response before the shell subscription.
@@ -2890,7 +2894,7 @@ export function agentPresetChoice(): AgentPresetChoice | null {
   if (id === null) {
     return { current: draftAgentPreset() ?? defaultAgentPreset(), options, editable: true };
   }
-  return { current: selectedAgentPreset(), options, editable: projectedMessages(id).length === 0 };
+  return { current: selectedAgentPreset(), options, editable: !threadLoading() && projectedMessages(id).length === 0 };
 }
 
 /** Keeps the composition a draft would be built with, or asks the session to
@@ -2988,7 +2992,7 @@ export function toggleJobLog(jobId: string): void {
  * `liveBackgroundJobs`. */
 export function backgroundJobs(): ReturnType<typeof projectedJobs> {
   const id = activeThreadId();
-  return id === null ? [] : liveBackgroundJobs(projectedJobs(id));
+  return id === null || threadLoading() ? [] : liveBackgroundJobs(projectedJobs(id));
 }
 
 /** Answers a background job that is waiting on stdin. The job keeps running
@@ -3041,7 +3045,7 @@ export function sessionNeedsPreference(threadId: string): boolean {
 /** ArrowUp/ArrowDown through the prompts already sent. */
 export function recallPrompt(direction: "backward" | "forward") {
   const id = activeThreadId();
-  const entries = promptHistoryEntries(id === null ? [] : projectedMessages(id));
+  const entries = promptHistoryEntries(id === null || threadLoading() ? [] : projectedMessages(id));
   const step = stepPromptHistory({
     direction,
     entries,
@@ -3191,7 +3195,8 @@ export const dialogBusy = signal(false);
 /** The question the thread on screen is blocked on, `null` when it is not blocked.
  * The runtime row owns it, so there is nothing here to clear: answering it, Pi
  * resolving its own timeout, and the process dying all take it away. */
-export const pendingDialog = computed(() => currentShell()?.pendingRuntimeRequest ?? null);
+export const pendingDialog = computed(() =>
+  threadLoading() ? null : currentShell()?.pendingRuntimeRequest ?? null);
 
 /** Answers the question Pi is blocked on, and lets the runtime row say it is gone.
  *
