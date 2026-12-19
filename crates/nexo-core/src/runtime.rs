@@ -834,6 +834,23 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
                         (transport, records, None)
                     })
             }
+            AgentKind::Agy => {
+                // Google Antigravity runs its unmodified `agy acp --stdio` server
+                // per thread using the user's own stored sign-in.
+                let agy_config = crate::agy::AgyConfig {
+                    program: ticket.launch.program.clone(),
+                    path: ticket.launch.path.clone(),
+                    cwd: spec.workspace.clone(),
+                    work_mode: spec.work_mode.clone(),
+                    resume_session: spec.resume_session.clone(),
+                };
+                crate::agy::AgySession::start(&agy_config, generation)
+                    .map_err(RuntimeError::Startup)
+                    .map(|(session, records)| {
+                        let transport: Arc<dyn Transport> = Arc::new(session);
+                        (transport, records, None)
+                    })
+            }
         };
     let (transport, records, session_file) = started?;
 

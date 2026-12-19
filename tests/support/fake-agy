@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Minimal scripted ACP server standing in for `agy acp --stdio` during tests."""
+
+import json
+import sys
+
+
+def send(payload: dict) -> None:
+    sys.stdout.write(json.dumps(payload) + "\n")
+    sys.stdout.flush()
+
+
+MODELS = [
+    {"modelId": "gemini-4-neon-high", "name": "Gemini Neon (High)"},
+    {"modelId": "gemini-4-neon-low", "name": "Gemini Neon (Low)"},
+    {"modelId": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+]
+
+MODES = [
+    {"id": "default", "name": "Default", "description": "Ask before edits and commands."},
+    {"id": "accept-edits", "name": "Accept edits", "description": "Approve file edits."},
+    {"id": "auto", "name": "Auto", "description": "Approve edits and safe commands."},
+    {"id": "plan", "name": "Plan", "description": "Plan before executing."},
+]
+
+CONFIG_OPTIONS = [
+    {
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "currentValue": "gemini-4-neon",
+        "options": [
+            {"value": "gemini-4-neon", "name": "Gemini Neon"},
+            {"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+        ],
+    },
+    {
+        "id": "thought_level",
+        "name": "Thinking Level",
+        "category": "thought_level",
+        "type": "select",
+        "currentValue": "high",
+        "options": [
+            {"value": "low", "name": "Low"},
+            {"value": "high", "name": "High"},
+        ],
+    },
+    {
+        "id": "mode",
+        "name": "Mode",
+        "category": "mode",
+        "type": "select",
+        "currentValue": "default",
+        "options": [
+            {"value": m["id"], "name": m["name"], "description": m["description"]}
+            for m in MODES
+        ],
+    },
+]
+
+
+def session_payload(session_id: str, mode_id: str) -> dict:
+    return {
+        "sessionId": session_id,
+        "models": {"availableModels": MODELS, "currentModelId": "gemini-4-neon-high"},
+        "modes": {"currentModeId": mode_id, "availableModes": MODES},
+        "configOptions": CONFIG_OPTIONS,
+    }
+
+
+def prompt_text(params: dict) -> str:
+    parts = []
+    for block in params.get("prompt") or []:
+        if block.get("type") == "text":
+            parts.append(block.get("text", ""))
+    return "".join(parts)
+
+
+def read_response(expected_id):
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        if msg.get("id") == expected_id and "result" in msg:
+            return msg["result"]
+    return None
+
+
+def main() -> None:
+    if sys.argv[1:] != ["acp", "--stdio"]:
+        sys.stderr.write(f"unexpected args: {sys.argv[1:]}\n")
+        sys.exit(2)
+
+    session_id = "fake-agy-session"
+    mode_id = "default"
+    model_id = "gemini-4-neon"
+    thought_level = "high"
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        req_id = msg.get("id")
+        method = msg.get("method", "")
+        params = msg.get("params") or {}
+        if method == "initialize":
+            send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "loadSession": True,
+                        "sessionCapabilities": {"resume": {}, "close": {}, "load": {}},
+                    },
+                    "agentInfo": {"name": "Fake Antigravity ACP", "version": "0.0.0"},
+                },
+            })
+        elif method in ("session/new", "session/resume"):
+            session_id = params.get("sessionId") or session_id
+            send({"jsonrpc": "2.0", "id": req_id, "result": session_payload(session_id, mode_id)})
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [
+                            {"name": "usage", "description": "Show session usage"}
+                        ],
+                    },
+                },
+            })
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": 128,
+                        "size": 1048576,
+                    },
+                },
+            })
+        elif method == "session/set_mode":
+            mode_id = params.get("modeId") or mode_id
+            send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+        elif method == "session/set_config_option":
+            cid = params.get("configId")
+            val = params.get("value")
+            if cid == "model" and val:
+                model_id = val
+            elif cid == "thought_level" and val:
+                thought_level = val
+            elif cid == "mode" and val:
+                mode_id = val
+            updated = []
+            for opt in CONFIG_OPTIONS:
+                copy = dict(opt)
+                if copy["id"] == "model":
+                    copy["currentValue"] = model_id
+                elif copy["id"] == "thought_level":
+                    copy["currentValue"] = thought_level
+                elif copy["id"] == "mode":
+                    copy["currentValue"] = mode_id
+                updated.append(copy)
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": updated}})
+        elif method == "session/prompt":
+            text = prompt_text(params)
+            if "ask permission" in text:
+                perm_id = 9001
+                send({
+                    "jsonrpc": "2.0",
+                    "id": perm_id,
+                    "method": "session/request_permission",
+                    "params": {
+                        "sessionId": session_id,
+                        "toolCall": {
+                            "title": "run_command",
+                            "kind": "execute",
+                            "rawInput": {"command": "echo ok"},
+                        },
+                        "options": [
+                            {"optionId": "allow-once-id", "name": "Allow once", "kind": "allow_once"},
+                            {"optionId": "deny-once-id", "name": "Deny", "kind": "reject_once"},
+                        ],
+                    },
+                })
+                reply = read_response(perm_id) or {}
+                outcome = (reply.get("outcome") or {}).get("optionId", "cancelled")
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": f"permission:{outcome}"},
+                        },
+                    },
+                })
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+            else:
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "agent_thought_chunk",
+                            "content": {"type": "text", "text": "Thinking"},
+                        },
+                    },
+                })
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": "tc-fake-1",
+                            "title": "run_command",
+                            "kind": "execute",
+                            "status": "in_progress",
+                            "rawInput": {"command": "ls"},
+                        },
+                    },
+                })
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": "tc-fake-1",
+                            "status": "completed",
+                            "content": [
+                                {"type": "content", "content": {"type": "text", "text": "ok"}}
+                            ],
+                        },
+                    },
+                })
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {
+                                "type": "text",
+                                "text": f"Fake Antigravity reply ({model_id}/{thought_level}/{mode_id})",
+                            },
+                        },
+                    },
+                })
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        elif method == "session/close":
+            send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+        elif method == "session/cancel":
+            continue
+        elif req_id is not None:
+            send({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": f"unsupported method: {method}"},
+            })
+
+
+if __name__ == "__main__":
+    main()

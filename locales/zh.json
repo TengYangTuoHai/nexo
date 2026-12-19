@@ -224,7 +224,8 @@
     "codexName": "Codex",
     "claudeName": "Claude Code",
     "ompName": "omp",
-    "eiName": "ei"
+    "eiName": "ei",
+    "agyName": "Antigravity"
   },
   "sessions": {
     "group": "对话",

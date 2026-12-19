@@ -234,6 +234,7 @@ impl Environment {
             nexo_proto::entities::AgentKind::Claude => self.resolve_claude(),
             nexo_proto::entities::AgentKind::Omp => self.resolve_omp(),
             nexo_proto::entities::AgentKind::Ei => self.resolve_ei(),
+            nexo_proto::entities::AgentKind::Agy => self.resolve_agy(),
         }
     }
 
@@ -354,6 +355,31 @@ impl Environment {
             Some(found) => self.with_interpreter(found, path),
             None => Err(LaunchError::NotFound {
                 program: "claude".to_owned(),
+                path,
+            }),
+        }
+    }
+
+    /// Finds the Google Antigravity CLI program to exec: an inherited `AGY_BINARY`,
+    /// then `agy` on the PATH.
+    pub fn resolve_agy(&self) -> Result<AgentLaunch, LaunchError> {
+        let path = self.path.path.clone();
+        if let Some(inherited) = std::env::var_os("AGY_BINARY") {
+            let inherited = inherited.to_string_lossy().into_owned();
+            if !inherited.trim().is_empty() {
+                let candidate = Path::new(inherited.trim());
+                if !is_executable(candidate) {
+                    return Err(LaunchError::ConfiguredPathUnusable(
+                        inherited.trim().to_owned(),
+                    ));
+                }
+                return self.with_interpreter(candidate.to_path_buf(), path);
+            }
+        }
+        match find_in_path("agy", &path) {
+            Some(found) => self.with_interpreter(found, path),
+            None => Err(LaunchError::NotFound {
+                program: "agy".to_owned(),
                 path,
             }),
         }

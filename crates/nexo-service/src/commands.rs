@@ -922,7 +922,7 @@ impl Service {
             AgentKind::Pi => {}
             AgentKind::Omp => self.retire_for_approval_mode(&thread_id, &mode)?,
             AgentKind::Ei => {}
-            AgentKind::Dsh | AgentKind::Codex | AgentKind::Claude => {
+            AgentKind::Dsh | AgentKind::Codex | AgentKind::Claude | AgentKind::Agy => {
                 if let Some(handle) = self.live_runtime(&thread_id) {
                     let answer = self.ask_handle(
                         &handle,
@@ -969,6 +969,7 @@ impl Service {
             AgentKind::Codex => WorkModeOption::codex_catalog(),
             AgentKind::Claude => WorkModeOption::claude_catalog(),
             AgentKind::Ei => return Ok(WorkModeOption::pi_catalog()),
+            AgentKind::Agy => WorkModeOption::agy_catalog(),
         };
         match self.live_runtime(thread_id) {
             Some(handle) => {
@@ -2026,6 +2027,17 @@ impl Service {
                 resume_session: None,
                 // A catalog read must leave no session behind.
                 persist_session: false,
+            })
+            .map(|models| nexo_core::catalog_cache::Catalog {
+                models,
+                presets: None,
+            }),
+            AgentKind::Agy => nexo_core::agy::models(&nexo_core::agy::AgyConfig {
+                program: launch.program.clone(),
+                path: launch.path.clone(),
+                cwd: cwd.clone(),
+                work_mode: work_mode_for_agent(AgentKind::Agy),
+                resume_session: None,
             })
             .map(|models| nexo_core::catalog_cache::Catalog {
                 models,

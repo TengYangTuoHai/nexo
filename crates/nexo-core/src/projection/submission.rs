@@ -70,7 +70,7 @@ impl Projector {
         };
         match state.shell.agent {
             AgentKind::Pi | AgentKind::Omp | AgentKind::Ei => state.shell.session_file = Some(resume.to_owned()),
-            AgentKind::Dsh | AgentKind::Codex | AgentKind::Claude => state.shell.session_id = Some(resume.to_owned()),
+            AgentKind::Dsh | AgentKind::Codex | AgentKind::Claude | AgentKind::Agy => state.shell.session_id = Some(resume.to_owned()),
         }
         touch(state, at_ms);
         vec![thread_upsert(state)]

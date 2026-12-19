@@ -101,7 +101,8 @@ export type AgentKind = "pi"
   | "codex"
   | "claude"
   | "omp"
-  | "ei";
+  | "ei"
+  | "agy";
 
 /** What a thread may do without asking, as its agent's catalog names it. */
 export type WorkMode = string;

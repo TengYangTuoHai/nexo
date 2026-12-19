@@ -21,7 +21,7 @@ export type ModelFavorite = {
 const favorites = signal<ModelFavorite[]>([]);
 
 function isAgent(raw: unknown): raw is AgentKind {
-  return raw === "pi" || raw === "dsh" || raw === "codex" || raw === "claude" || raw === "omp";
+  return raw === "pi" || raw === "dsh" || raw === "codex" || raw === "claude" || raw === "omp" || raw === "agy";
 }
 
 export function favoriteKey(model: ModelFavorite): string {
