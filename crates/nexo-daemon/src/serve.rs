@@ -16,9 +16,9 @@ use crate::hub::Hub;
 use crate::instance;
 use crate::session::{self, Context};
 use crate::tickets::Tickets;
-use nexo_core::env::{
-    CACHE_SCHEMA_VERSION, Environment, EnvironmentCache, read_cache, write_cache,
-};
+use nexo_core::env::{CACHE_SCHEMA_VERSION, Environment, read_cache};
+#[cfg(unix)]
+use nexo_core::env::{EnvironmentCache, write_cache};
 use nexo_core::runtime::{MAX_CONCURRENT_RUNTIMES, RuntimeManager};
 use nexo_proto::PROTOCOL_VERSION;
 use nexo_proto::events::ThreadEvent;
@@ -105,6 +105,7 @@ pub struct Daemon {
     idle_sweep: JoinHandle<()>,
     stop_sweep: std::sync::mpsc::Sender<()>,
     state_dir: PathBuf,
+    stop_listener: nexo_core::platform::StopListener,
 }
 
 impl Daemon {
@@ -124,12 +125,13 @@ impl Daemon {
         let _ = self.stop_sweep.send(());
         let _ = self.idle_sweep.join();
         let _ = self.lock_guard.join();
-        // The accept loop blocks in `accept`; a connection is what wakes it, and
-        // the loop closes that connection without handling it.
-        let _ = TcpStream::connect(self.endpoint);
+        // The accept loop polls its listener so it notices `stopping` on its own;
+        // no wake-up connection is needed, and on Windows a connect to the closed
+        // port would stall before failing.
         let _ = self.accept.join();
         self.service.shutdown();
         instance::clear_descriptor(&self.state_dir, &self.instance_id);
+        self.stop_listener.close();
     }
 }
 
@@ -193,6 +195,14 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
     let endpoint = listener.local_addr().map_err(StartError::Io)?;
 
     let instance_id = instance::hex_random(12);
+    let stopping = Arc::new(AtomicBool::new(false));
+    // On Windows this is how `nexo-daemon stop` and a GUI reach a daemon with no
+    // console; on Unix it is empty and `SIGTERM` does the same job.
+    let stop_listener = nexo_core::platform::listen_for_daemon_stop(
+        &state_dir,
+        Arc::clone(&stopping),
+    )
+    .map_err(StartError::Io)?;
     let environment_id = instance::ensure_environment_id(&state_dir).map_err(StartError::Io)?;
     let readiness = Arc::new(json!({
         "ok": true,
@@ -231,16 +241,19 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
         nexo_proto::TICKET_TTL_SECONDS,
     )));
     let token = instance::ensure_token(&state_dir).map_err(StartError::Io)?;
-    let stopping = Arc::new(AtomicBool::new(false));
 
     // The login-shell PATH probe can take seconds. It runs after readiness so a
     // window opening does not wait on a profile it does not control; the runtime
-    // manager gets the better answer as soon as it arrives.
+    // manager gets the better answer as soon as it arrives. Windows has no login
+    // shell startup file to ask, so the inherited PATH stays.
+    #[cfg(unix)]
     if config.probe_login_shell {
         let service = Arc::clone(&service);
         let directory = state_dir.clone();
         thread::spawn(move || refresh_environment(&service, &directory));
     }
+    #[cfg(not(unix))]
+    let _ = config.probe_login_shell;
 
     let accept = spawn_accept_loop(
         listener,
@@ -270,6 +283,7 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
         idle_sweep,
         stop_sweep,
         state_dir,
+        stop_listener,
     })
 }
 
@@ -378,12 +392,14 @@ fn spawn_lock_guard(
                 "the instance lock no longer names this process; stopping so one daemon owns the store",
             );
             stopping.store(true, Ordering::SeqCst);
-            // Same wake-up as `shutdown`: the accept loop is parked in `accept`.
-            let _ = TcpStream::connect(endpoint);
             return;
         }
     })
 }
+
+/// How often the non-blocking accept loop looks for a connection and re-checks
+/// whether the daemon is stopping.
+const ACCEPT_POLL: Duration = Duration::from_millis(25);
 
 fn spawn_accept_loop(
     listener: TcpListener,
@@ -394,15 +410,21 @@ fn spawn_accept_loop(
     stopping: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        // A blocking accept, woken by a connection from `shutdown`. Polling a
-        // non-blocking listener instead would make every accepted socket
-        // non-blocking as well — Rust propagates that flag — and each read would
-        // come back EAGAIN instead of waiting for the client's request.
+        // Poll a non-blocking listener so shutdown does not need a wake-up
+        // connection (which Windows can drop before `accept` runs). Accepted
+        // sockets are switched back to blocking before anything reads them.
+        if listener.set_nonblocking(true).is_err() {
+            log("could not set the listener non-blocking");
+            return;
+        }
         loop {
+            if stopping.load(Ordering::SeqCst) {
+                break;
+            }
             match listener.accept() {
                 Ok((stream, peer)) => {
+                    let _ = stream.set_nonblocking(false);
                     if stopping.load(Ordering::SeqCst) {
-                        // The wake-up connection. Nobody is behind it.
                         let _ = stream.shutdown(std::net::Shutdown::Both);
                         break;
                     }
@@ -428,6 +450,9 @@ fn spawn_accept_loop(
                     });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(ACCEPT_POLL);
+                }
                 Err(error) => {
                     log(&format!("accept failed: {error}"));
                     break;
@@ -484,6 +509,7 @@ fn resolve_environment(
 }
 
 /// Asks the login shell for its PATH and hands the result to the runtime manager.
+#[cfg(unix)]
 fn refresh_environment(service: &Arc<Service>, state_dir: &Path) {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_owned());
     let mut environment = service.environment();
@@ -557,18 +583,21 @@ pub fn stop_instance(state_dir: &Path, expected: Option<&str>) -> Result<(), Str
     let pid = descriptor
         .get("pid")
         .and_then(Value::as_u64)
-        .ok_or("descriptor has no pid")? as i32;
-    if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
-        return Err(format!("no process {pid} to signal"));
-    }
+        .ok_or("descriptor has no pid")?;
+    let stop_pid =
+        u32::try_from(pid).map_err(|_| format!("no process {pid} to signal"))?;
+    nexo_core::platform::signal_daemon_stop(state_dir, stop_pid)?;
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
-        if probe(state_dir).is_none() {
+        // Wait for the process itself, not only its readiness port: on Windows a
+        // connect to a port the shutdown already closed can stall for seconds, and
+        // a caller may start the successor as soon as `stop` returns.
+        if !nexo_core::platform::process_alive(stop_pid) {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(50));
     }
-    Err(format!("daemon {pid} still answers readiness after 5 s"))
+    Err(format!("daemon {pid} still running after 5 s"))
 }
 
 /// The daemon's log line. stdout is redirected to a file in the state directory

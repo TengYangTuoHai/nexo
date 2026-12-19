@@ -345,7 +345,6 @@ mod tests {
 
     use russh::keys::ssh_key::LineEnding;
     use russh::keys::{Algorithm, PrivateKey};
-    use std::os::unix::fs::PermissionsExt;
 
     fn temp_dir(name: &str) -> PathBuf {
         let directory = std::env::temp_dir().join(format!(
@@ -425,8 +424,12 @@ mod tests {
         assert_eq!(saved[0].name, "home");
         assert_eq!(saved[0].added_at_ms, key.added_at_ms);
         // The file is not readable by anyone else.
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o077, 0, "the keys file is 0600");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "the keys file is 0600");
+        }
 
         remove_key(&path, &key.id).unwrap();
         assert!(read_keys(&path).unwrap().is_empty());

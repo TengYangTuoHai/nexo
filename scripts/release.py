@@ -14,7 +14,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "TengYangTuoHai/nexo"
-PLATFORMS = ("macos-arm64", "macos-x86_64", "linux-arm64", "linux-x86_64")
+PLATFORMS = ("macos-arm64", "macos-x86_64", "linux-arm64", "linux-x86_64", "windows-x86_64")
 # The tag a preview rebuilds on every push. It holds the channel's manifest and
 # nothing else, so replacing it replaces two small files rather than four
 # platforms' archives. `nsh.json`'s `updater.channels.preview` names it.
@@ -26,6 +26,7 @@ UPDATER_PLATFORMS = {
     "macos-x86_64": "macos-x86_64",
     "linux-arm64": "linux-aarch64",
     "linux-x86_64": "linux-x86_64",
+    "windows-x86_64": "windows-x86_64",
 }
 
 
@@ -44,14 +45,17 @@ def digest(path):
 
 def archive_name(platform, daemon):
     if daemon:
-        return f"nexo-daemon-{platform}.tar.gz"
-    return f"Nexo-{platform}." + ("zip" if platform.startswith("macos") else "tar.gz")
+        extension = "zip" if platform.startswith("windows") else "tar.gz"
+        return f"nexo-daemon-{platform}.{extension}"
+    extension = "tar.gz" if platform.startswith("linux") else "zip"
+    return f"Nexo-{platform}.{extension}"
 
 
 def updater_archive(platform, version):
     """What a running app downloads to replace itself: the app alone, named as
-    `nsh update-manifest` reads it (`<name>-<version>-<os>-<arch>.tar.gz`)."""
-    return f"Nexo-{version}-{UPDATER_PLATFORMS[platform]}.tar.gz"
+    `nsh update-manifest` reads it (`<name>-<version>-<os>-<arch>.<ext>`)."""
+    extension = "zip" if platform.startswith("windows") else "tar.gz"
+    return f"Nexo-{version}-{UPDATER_PLATFORMS[platform]}.{extension}"
 
 
 def verified_pair(directory, name):
@@ -81,6 +85,10 @@ def build_platform(platform, directory, head, version, from_worktree=False):
             if system == "macos":
                 run("scripts/package-macos.sh", "--arch", arch, "-o", artifacts)
                 run(sys.executable, "scripts/test-release-macos.py", artifacts / archive_name(platform, False))
+            elif system == "windows":
+                raise ValueError(
+                    "windows-x86_64 is packaged on Windows: run scripts/package-windows.ps1 "
+                    f"and place its archives in {destination}")
             elif from_worktree:
                 # `package-linux-container.sh` takes a commit as its third argument
                 # and packages that instead: without one it copies the working
@@ -100,7 +108,7 @@ def build_platform(platform, directory, head, version, from_worktree=False):
 
 
 def update_manifest(directory, version, key, archive_tag=None):
-    """Writes the release's update manifest from the four platforms' archives of
+    """Writes the release's update manifest from every platform's archives of
     `version`, then checks it offers every platform that was built.
 
     `archive_tag` is where the archives really live, when it is not `v<version>`'s
@@ -111,6 +119,9 @@ def update_manifest(directory, version, key, archive_tag=None):
     """
     archives = [directory / platform / updater_archive(platform, version) for platform in PLATFORMS]
     out = directory / "update"
+    for archive in archives:
+        if not archive.is_file():
+            raise ValueError(f"no self-update archive at {archive}: every platform's archive is needed for latest.json")
     run("nsh", "update-manifest", *(str(archive) for archive in archives),
         # An asset's URL must name this release: `releases/latest/download/` moves
         # to the next one, and would break an update checked before it landed.
@@ -293,7 +304,7 @@ def publish_preview(head, app_version, daemon_version, update_key, ssh_target):
     `scripts/preview-version.py`, which the workflow runs before this one: it writes
     the number into `nsh.json` in this checkout, because that is where
     `nsh update-manifest` reads it, and leaves it uncommitted — the number names a
-    build, not the commit, and the four runners have to agree on it before this job
+    build, not the commit, and every runner has to agree on it before this job
     produces the manifest.
     """
     app = "v" + app_version
@@ -308,7 +319,7 @@ def publish_preview(head, app_version, daemon_version, update_key, ssh_target):
     update_assets = update_manifest(directory, app_version, update_key, archive_tag=app)
     daemon_assets = [path for pair, _ in built for path in pair]
     app_assets = [path for _, pair in built for path in pair] + update_assets
-    notes = (f"Preview of {app_version}, built from {head}. macOS and Linux, arm64 and x86_64. "
+    notes = (f"Preview of {app_version}, built from {head}. macOS, Linux and Windows, arm64 and x86_64. "
              f"Required remote daemon: {daemon}.")
     # A failed earlier preview can leave a draft under this shared daemon tag; a
     # draft has no git tag, so replace it at another commit instead of blocking
@@ -378,12 +389,12 @@ def main():
     update_assets = update_manifest(directory, release_version, update_key)
     daemon_assets = [path for pair, _ in built for path in pair]
     app_assets = [path for _, pair in built for path in pair] + update_assets
-    publish(daemon, head, daemon_assets, True, f"SSH daemon required by Nexo {app}. macOS and Linux, arm64 and x86_64.")
+    publish(daemon, head, daemon_assets, True, f"SSH daemon required by Nexo {app}. macOS, Linux and Windows, arm64 and x86_64.")
     run(sys.executable, "scripts/test-release-ssh.py", args.ssh_target, version)
     if clean_head() != head:
         raise ValueError("Checkout changed during the SSH test")
     publish(app, head, app_assets, False,
-            f"Desktop packages for macOS and Linux, and the manifest Nexo updates itself from. "
+            f"Desktop packages for macOS, Linux and Windows, and the manifest Nexo updates itself from. "
             f"Required remote daemon: {daemon}.")
 
 

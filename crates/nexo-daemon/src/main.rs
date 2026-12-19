@@ -12,14 +12,27 @@ use serde_json::json;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
+#[cfg(unix)]
 static TERMINATING: AtomicBool = AtomicBool::new(false);
 
+#[cfg(unix)]
 extern "C" fn on_signal(_: i32) {
     TERMINATING.store(true, Ordering::SeqCst);
+}
+
+#[cfg(unix)]
+fn termination_requested() -> bool {
+    TERMINATING.load(Ordering::SeqCst)
+}
+
+#[cfg(not(unix))]
+fn termination_requested() -> bool {
+    false
 }
 
 fn main() {
@@ -66,20 +79,22 @@ fn run(state_dir: &Path, pi_binary: Option<&str>) -> ! {
         Err(error) => fail("START", &error.to_string(), 1),
     };
 
+    #[cfg(unix)]
     install_signal_handlers();
     serve::log(&format!(
         "started pid={} instance={} endpoint={} ppid={}",
         process::id(),
         daemon.instance_id,
         daemon.endpoint,
-        unsafe { libc::getppid() }
+        nexo_core::platform::parent_pid()
     ));
 
     // A signal handler cannot unwind or clean up, so it only raises the flag and
     // this loop does the shutdown: Pi processes stopped, descriptor removed, lock
     // released. The daemon can also decide to stop by itself — the lock guard does
-    // that when the state directory stops naming this instance.
-    while !TERMINATING.load(Ordering::SeqCst) && !daemon.is_stopping() {
+    // that when the state directory stops naming this instance, and on Windows the
+    // stop-event listener does it when `nexo-daemon stop` asks.
+    while !termination_requested() && !daemon.is_stopping() {
         thread::sleep(Duration::from_millis(50));
     }
     serve::log(if daemon.is_stopping() { "shutting down" } else { "signalled; shutting down" });
@@ -95,6 +110,7 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
+#[cfg(unix)]
 fn install_signal_handlers() {
     unsafe {
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);

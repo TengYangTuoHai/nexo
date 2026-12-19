@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
@@ -272,9 +274,14 @@ pub(crate) fn repository_root(
         return Ok(None);
     }
     let bytes = output.data(false)?;
-    let path = PathBuf::from(OsString::from_vec(
-        bytes.strip_suffix(b"\n").unwrap_or(&bytes).to_vec(),
-    ));
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    // Git prints repository-relative paths as bytes; Unix keeps them as bytes so a
+    // path that is not UTF-8 still names the same file, while Windows paths come to
+    // Git as UTF-8 text.
+    #[cfg(unix)]
+    let path = PathBuf::from(OsString::from_vec(bytes.to_vec()));
+    #[cfg(not(unix))]
+    let path = PathBuf::from(String::from_utf8_lossy(bytes).into_owned());
     path.canonicalize().map(Some).map_err(git_error)
 }
 

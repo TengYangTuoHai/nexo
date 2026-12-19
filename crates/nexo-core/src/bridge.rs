@@ -215,6 +215,7 @@ impl Bridge {
         let mut child = command
             .spawn()
             .map_err(|error| BridgeError::Spawn(error.to_string()))?;
+        crate::process::track_child(&child);
         let stdin = child
             .stdin
             .take()

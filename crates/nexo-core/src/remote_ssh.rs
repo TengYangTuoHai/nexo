@@ -1432,7 +1432,6 @@ mod tests {
     use russh::ChannelId;
     use russh::server::{Auth, Msg, Server as _, Session};
     use std::io::{Read, Write};
-    use std::os::unix::fs::PermissionsExt;
 
     const DESCRIPTOR: &str =
         r#"{"ok":true,"endpoint":"127.0.0.1:1","daemonInstanceId":"inst-1","workingDirectory":"/srv/checkout"}"#;
@@ -1815,8 +1814,12 @@ mod tests {
         assert_eq!(saved[0].host_key, "SHA256:abc");
         assert_eq!(saved[0].added_at_ms, account.added_at_ms);
         // The file is not readable by anyone else.
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o077, 0, "the account file is 0600");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "the account file is 0600");
+        }
         remove_account(&path, &account.target()).unwrap();
         assert!(read_accounts(&path).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());

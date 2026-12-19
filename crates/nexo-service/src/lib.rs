@@ -23,7 +23,6 @@ mod mutation;
 mod project_browser;
 mod project_repository;
 mod project_scripts;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod terminal;
 mod workspace_delivery;
 
@@ -104,7 +103,6 @@ pub struct Service {
     workspace_changes: nexo_core::workspace_changes::WorkspaceChanges,
     script_runner: nexo_core::project_scripts::ScriptRunner,
     git_delivery: nexo_core::workspace_delivery::GitDelivery,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     terminals: Mutex<terminal::Terminals>,
     clock: Clock,
     /// How long a command waits for Pi before the outcome is called unknown.
@@ -140,7 +138,6 @@ impl Service {
                     eprintln!("a worktree setup snapshot was not recorded: {error}");
                 }
             }));
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let terminals = terminal::Terminals::new(store.path().parent().expect("store directory"));
         Service {
             state_dir,
@@ -151,7 +148,6 @@ impl Service {
             workspace_changes: nexo_core::workspace_changes::WorkspaceChanges::default(),
             script_runner: nexo_core::project_scripts::ScriptRunner::default(),
             git_delivery: nexo_core::workspace_delivery::GitDelivery::default(),
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
             terminals: Mutex::new(terminals),
             clock,
             request_timeout: REQUEST_TIMEOUT,
@@ -211,7 +207,6 @@ impl Service {
             projector.hydrate(shell.clone(), counters);
         }
         drop(projector);
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.terminals.lock().unwrap().restore(&shells);
         Ok(shells.len())
     }
@@ -443,7 +438,6 @@ impl Service {
     /// Stops every Pi process. Called on the way out, so a daemon that is
     /// shutting down does not leave children behind.
     pub fn shutdown(&self) {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.shutdown_terminals();
         self.runtimes.shutdown();
     }

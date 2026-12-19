@@ -15,11 +15,10 @@
 //! and only its *location* is the caller's decision.
 
 use crate::now_ms;
+use crate::platform;
 use serde_json::{Value, json};
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -265,7 +264,7 @@ impl Bootstrap {
         let Some(pid) = descriptor.get("pid").and_then(Value::as_u64) else {
             return log_failure(&state, "BAD_DESCRIPTOR", "the descriptor has no pid");
         };
-        let sent = unsafe { libc::kill(pid as i32, libc::SIGTERM) } == 0;
+        let sent = platform::signal_daemon_stop(&state, pid as u32).is_ok();
         let outcome = json!({ "ok": sent, "stopped": sent, "pid": pid, "stateDir": state });
         log(&state, &format!("stop {}", compact(&outcome)));
         outcome
@@ -287,13 +286,13 @@ fn stop_local(state: &Path) {
     }) else {
         return;
     };
-    if unsafe { libc::kill(pid as i32, libc::SIGTERM) } != 0 {
+    if platform::signal_daemon_stop(state, pid as u32).is_err() {
         return;
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         // A signal asks; a process that still exists has not let the lock go.
-        if unsafe { libc::kill(pid as i32, 0) } != 0 {
+        if !platform::process_alive(pid as u32) {
             return;
         }
         thread::sleep(Duration::from_millis(25));
@@ -307,12 +306,12 @@ fn start_detached(state: &Path, helper: &Path) -> Result<(), String> {
     let log_directory = state.join("logs");
     std::fs::create_dir_all(&log_directory)
         .map_err(|error| format!("could not create {}: {error}", log_directory.display()))?;
-    std::fs::set_permissions(&log_directory, std::fs::Permissions::from_mode(0o700))
+    platform::restrict_dir(&log_directory)
         .map_err(|error| format!("could not protect {}: {error}", log_directory.display()))?;
-    let log_file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
+    let mut log_options = OpenOptions::new();
+    log_options.create(true).append(true);
+    platform::private_mode(&mut log_options, 0o600);
+    let log_file = log_options
         .open(log_directory.join("daemon.log"))
         .map_err(|error| format!("could not open the daemon log: {error}"))?;
 
@@ -328,19 +327,7 @@ fn start_detached(state: &Path, helper: &Path) -> Result<(), String> {
                 .map_err(|error| format!("log pipe: {error}"))?,
         ))
         .stderr(Stdio::from(log_file));
-    // A new session: no controlling terminal, so a closed terminal or a killed
-    // GUI cannot signal it. `setsid` is async-signal-safe, which `pre_exec` needs.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-
-    let mut child = command
-        .spawn()
+    let mut child = platform::spawn_detached(&mut command)
         .map_err(|error| format!("could not start {}: {error}", helper.display()))?;
     let state = state.to_path_buf();
     thread::spawn(move || {
@@ -453,14 +440,14 @@ fn read_descriptor(state: &Path) -> Option<Value> {
 
 /// The state directory, 0700: it holds the token and the descriptor.
 pub fn state_dir() -> Result<PathBuf, String> {
-    let home = std::env::var("HOME").ok();
+    let home = platform::home_dir().map(|path| path.to_string_lossy().into_owned());
     let state = state_dir_from(
         home.as_deref(),
         std::env::var("NEXO_STATE_DIR").ok().as_deref(),
     )?;
     std::fs::create_dir_all(&state)
         .map_err(|error| format!("could not create {}: {error}", state.display()))?;
-    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700))
+    platform::restrict_dir(&state)
         .map_err(|error| format!("could not protect {}: {error}", state.display()))?;
     Ok(state)
 }
@@ -551,14 +538,25 @@ fn helper_candidates_for(executable: &Path) -> Vec<PathBuf> {
     let Some(directory) = executable.parent() else {
         return Vec::new();
     };
+    let helper = helper_file_name();
     vec![
-        directory.join("nexo-daemon"),
+        directory.join(helper),
         // A macOS `.app`: Contents/MacOS/<host> beside Contents/Resources/.
-        directory.join("../Resources/nexo-daemon"),
+        directory.join(format!("../Resources/{helper}")),
         // Also accept an asset supplied by a custom packager.
-        directory.join("../Resources/nsh/assets/nexo-daemon"),
-        directory.join("../../nexo-daemon"),
+        directory.join(format!("../Resources/nsh/assets/{helper}")),
+        directory.join(format!("../../{helper}")),
     ]
+}
+
+#[cfg(windows)]
+fn helper_file_name() -> &'static str {
+    "nexo-daemon.exe"
+}
+
+#[cfg(not(windows))]
+fn helper_file_name() -> &'static str {
+    "nexo-daemon"
 }
 
 /// Runs the helper where it is when it can execute; otherwise stages it into the
@@ -571,14 +569,15 @@ fn stage_helper(state: &Path, source: &Path) -> Result<PathBuf, String> {
     let directory = state.join("bin");
     std::fs::create_dir_all(&directory)
         .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
-    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+    platform::restrict_dir(&directory)
         .map_err(|error| format!("could not protect {}: {error}", directory.display()))?;
-    let staged = directory.join("nexo-daemon");
-    let temp = directory.join(format!("nexo-daemon.tmp.{}", std::process::id()));
+    let helper = helper_file_name();
+    let staged = directory.join(helper);
+    let temp = directory.join(format!("{helper}.tmp.{}", std::process::id()));
     let result = (|| {
         std::fs::copy(source, &temp)
             .map_err(|error| format!("could not stage {}: {error}", source.display()))?;
-        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o700))
+        platform::make_executable(&temp)
             .map_err(|error| format!("could not protect {}: {error}", temp.display()))?;
         std::fs::rename(&temp, &staged)
             .map_err(|error| format!("could not publish {}: {error}", staged.display()))?;
@@ -590,9 +589,18 @@ fn stage_helper(state: &Path, source: &Path) -> Result<PathBuf, String> {
     result
 }
 
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path)
         .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|metadata| metadata.is_file())
         .unwrap_or(false)
 }
 
@@ -614,27 +622,20 @@ fn acquire_spawn_lock(state: &Path) -> Option<std::fs::File> {
 }
 
 fn lock_exclusive(path: &Path) -> Option<std::fs::File> {
-    use std::os::unix::io::AsRawFd;
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)
-        .ok()?;
-    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(file)
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    platform::private_mode(&mut options, 0o600);
+    let file = options.open(path).ok()?;
+    platform::lock_file_exclusive(&file).ok()?.then_some(file)
 }
 
 /// Every bootstrap call leaves one line, so a hot reload or a reopened window
 /// leaves evidence of which instance it found.
 pub(crate) fn log(state: &Path, line: &str) {
-    if let Ok(mut file) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(state.join("bootstrap.log"))
-    {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    platform::private_mode(&mut options, 0o600);
+    if let Ok(mut file) = options.open(state.join("bootstrap.log")) {
         let _ = writeln!(file, "{} pid={} {line}", now_ms(), std::process::id());
     }
 }
@@ -667,6 +668,8 @@ fn compact(payload: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn a_state_dir_override_beats_home() {
@@ -685,6 +688,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_packaged_app_finds_its_helper_beside_its_resources() {
         let app = Path::new("/tmp/nexo-t0-pkg/Nexo.app/Contents/MacOS/Nexo");
         let candidates = helper_candidates_for(app)
@@ -706,14 +710,37 @@ mod tests {
 
     #[test]
     fn a_plain_binary_looks_next_to_itself() {
-        let candidates = helper_candidates_for(Path::new("/usr/local/bin/nexo-nsh"));
+        let executable = if cfg!(windows) {
+            Path::new(r"C:\bin\nexo-nsh.exe")
+        } else {
+            Path::new("/usr/local/bin/nexo-nsh")
+        };
+        let candidates = helper_candidates_for(executable);
+        let first = candidates.first().unwrap();
         assert_eq!(
-            candidates.first().unwrap().to_string_lossy(),
-            "/usr/local/bin/nexo-daemon"
+            first.file_name().unwrap().to_string_lossy(),
+            if cfg!(windows) { "nexo-daemon.exe" } else { "nexo-daemon" }
+        );
+        assert_eq!(
+            first.parent().unwrap(),
+            if cfg!(windows) { Path::new(r"C:\bin") } else { Path::new("/usr/local/bin") }
         );
     }
 
     #[test]
+    #[cfg(windows)]
+    fn a_windows_package_finds_its_helper_next_to_the_runner() {
+        let app = Path::new(r"C:\nexo-pkg\Nexo\Nexo.exe");
+        let candidates = helper_candidates_for(app);
+        assert_eq!(
+            candidates.first().unwrap(),
+            Path::new(r"C:\nexo-pkg\Nexo\nexo-daemon.exe"),
+            "the daemon sits beside Nexo.exe, the first place the bootstrap looks"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn a_nonexecutable_bundled_helper_is_found_and_staged_without_changing_the_bundle() {
         let scratch = scratch_dir("stage");
         let state = scratch.join("state");
@@ -787,6 +814,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn failed_staging_does_not_leave_a_partial_binary() {
         let scratch = scratch_dir("stage-failure");
         let source = scratch.join("helper");

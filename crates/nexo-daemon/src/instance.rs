@@ -9,11 +9,9 @@
 //! Every file here is 0600 in a 0700 directory, written by rename so a reader
 //! never sees half a token.
 
+use nexo_core::platform;
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
-use std::io::Read;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -33,55 +31,36 @@ pub const DESCRIPTOR_VERSION: u32 = 1;
 /// bearer token and a transcript of everything the user has asked Pi to do.
 pub fn prepare_state_dir(state_dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(state_dir)?;
-    fs::set_permissions(state_dir, fs::Permissions::from_mode(0o700))
+    platform::restrict_dir(state_dir)
 }
 
 /// Takes the instance lock, or reports that another daemon holds it.
 ///
-/// The file is opened close-on-exec on purpose. A daemon starts children — Pi,
-/// git, a login shell — and an inherited lock descriptor would keep the lock held
-/// by a process that has no idea it exists. The child does not have to be a
-/// daemon-aware process for this to matter: any `exec` is the moment the flag is
-/// applied.
+/// The file is opened non-inheritable on purpose (close-on-exec on Unix, and
+/// non-inheritable handles on Windows are the std default). A daemon starts
+/// children — Pi, git, a login shell — and an inherited lock handle would keep the
+/// lock held by a process that has no idea it exists. The child does not have to
+/// be a daemon-aware process for this to matter: any spawn is the moment the flag
+/// is applied.
 pub fn acquire_lock(state_dir: &Path) -> std::io::Result<Option<File>> {
-    let file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_CLOEXEC)
-        .open(state_dir.join(LOCK_FILE))?;
-    let held = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    Ok((held == 0).then_some(file))
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).write(true);
+    platform::private_mode(&mut options, 0o600);
+    let file = options.open(state_dir.join(LOCK_FILE))?;
+    Ok(platform::lock_file_exclusive(&file)?.then_some(file))
 }
 
 /// Whether the lock we hold still describes the file at that name.
 ///
-/// `flock` guards an open file, not a name. If the state directory is deleted and
-/// recreated, a second daemon opens a new file, flocks it successfully, and the
-/// first daemon's lock — still held on an unlinked inode — stops meaning
-/// anything: both then write to the same store. That is not hypothetical, it is
-/// what "I deleted ~/.nexo to start over" does. Comparing the inode behind the
-/// name with the inode behind our descriptor is the only way to notice.
+/// A lock guards an open file, not a name. If the state directory is deleted and
+/// recreated, a second daemon opens a new file and locks it successfully, while the
+/// first daemon's lock — on the old inode or file index — stops meaning anything:
+/// both then write to the same store. That is not hypothetical, it is what "I
+/// deleted ~/.nexo to start over" does. Comparing the file behind the name with the
+/// file behind our handle is the only way to notice.
 #[must_use]
 pub fn lock_is_current(held: &File, state_dir: &Path) -> bool {
-    let path = state_dir.join(LOCK_FILE);
-    let Ok(c_path) = std::ffi::CString::new(path.to_string_lossy().as_bytes()) else {
-        return false;
-    };
-    // `stat` structures carry padding and OS-specific fields; zero them and let
-    // the call fill what it knows.
-    let mut ours: libc::stat = unsafe { std::mem::zeroed() };
-    let mut on_disk: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(held.as_raw_fd(), &mut ours) } != 0 {
-        // Our own descriptor is gone: nothing about this lock can be trusted.
-        return false;
-    }
-    if unsafe { libc::stat(c_path.as_ptr(), &mut on_disk) } != 0 {
-        // The name is gone, so the next daemon to ask will get a fresh lock.
-        return false;
-    }
-    on_disk.st_ino == ours.st_ino && on_disk.st_dev == ours.st_dev
+    platform::lock_file_is_current(held, &state_dir.join(LOCK_FILE))
 }
 
 /// Reads the token, minting one the first time. A token that survives a restart
@@ -146,25 +125,19 @@ pub fn clear_descriptor(state_dir: &Path, instance_id: &str) {
 /// or descriptor.
 pub fn write_private(state_dir: &Path, name: &str, value: &str) -> std::io::Result<()> {
     let temp = state_dir.join(format!("{name}.tmp.{}", std::process::id()));
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&temp)?;
+    let mut options = OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    platform::private_mode(&mut options, 0o600);
+    let mut file = options.open(&temp)?;
     std::io::Write::write_all(&mut file, value.as_bytes())?;
     std::io::Write::flush(&mut file)?;
     fs::rename(&temp, state_dir.join(name))
 }
 
-/// Reads `bytes` of randomness. `/dev/urandom` is the source; the fallback exists
-/// only so a machine with no entropy device fails loudly at the token rather than
-/// silently reusing one.
+/// Reads `bytes` of randomness from the operating system.
 pub fn hex_random(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
-    if let Ok(mut file) = File::open("/dev/urandom") {
-        let _ = file.read_exact(&mut buffer);
-    }
+    platform::random_bytes(&mut buffer).expect("system randomness is unavailable");
     buffer.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -179,6 +152,10 @@ pub fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
+    use std::os::unix::io::AsRawFd;
     use std::path::PathBuf;
 
     struct TempDir(PathBuf);
@@ -252,6 +229,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_lock_descriptor_is_close_on_exec() {
         let dir = TempDir::new("cloexec");
         prepare_state_dir(dir.path()).expect("state dir");
@@ -262,6 +240,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn spawning_a_child_while_holding_the_lock_does_not_lose_it() {
         // T4 found the window: between fork and exec a child briefly holds copies
         // of the parent's descriptors, so a lock taken right after a spawn can
@@ -301,8 +280,11 @@ mod tests {
         assert_eq!(first, second, "a restart must not re-authorise everyone");
         assert_eq!(first.len(), 48);
 
-        let metadata = fs::metadata(dir.path().join(TOKEN_FILE)).expect("stat");
-        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            let metadata = fs::metadata(dir.path().join(TOKEN_FILE)).expect("stat");
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        }
     }
 
     #[test]
@@ -314,8 +296,11 @@ mod tests {
         assert_eq!(first, second, "one environment keeps one id across restarts");
         assert_eq!(first.len(), 24);
 
-        let metadata = fs::metadata(dir.path().join(ENVIRONMENT_ID_FILE)).expect("stat");
-        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            let metadata = fs::metadata(dir.path().join(ENVIRONMENT_ID_FILE)).expect("stat");
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        }
     }
 
     #[test]

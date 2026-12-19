@@ -762,7 +762,7 @@ fn a_restarted_daemon_answers_readiness_and_keeps_the_store() {
     let _ = std::fs::remove_dir_all(&state_dir);
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[test]
 fn terminal_panes_and_output_survive_daemon_restart_and_are_deleted_with_the_thread() {
     let harness = Harness::new("terminal-restart");
@@ -802,12 +802,19 @@ fn terminal_panes_and_output_survive_daemon_restart_and_are_deleted_with_the_thr
             .ok
         );
     }
+    let command = if cfg!(windows) {
+        // One command per line works in both PowerShell and cmd.exe, whichever
+        // `SHELL`/`COMSPEC` the daemon picked for the terminal.
+        "echo retained=42\rexit 7\r"
+    } else {
+        "printf 'retained=%s\\n' 42; exit 7\r"
+    };
     let write = request(
         &mut client,
         "write-terminal",
         Method::TerminalWrite,
         json!({
-            "threadId": thread, "terminalId": first, "data": "printf 'retained=%s\\n' 42; exit 7\r",
+            "threadId": thread, "terminalId": first, "data": command,
         }),
     );
     assert!(write.ok, "{write:?}");
@@ -825,6 +832,23 @@ fn terminal_panes_and_output_survive_daemon_restart_and_are_deleted_with_the_thr
         );
         assert!(read.ok, "{read:?}");
         let page = read.data.unwrap();
+        // A real terminal emulator answers the cursor-position query PowerShell
+        // sends before its first prompt; this test has no window, so it does.
+        #[cfg(windows)]
+        if page["data"]
+            .as_str()
+            .is_some_and(|data| data.contains("\u{1b}[6n"))
+        {
+            let reply = request(
+                &mut client,
+                "answer-cursor-query",
+                Method::TerminalWrite,
+                json!({
+                    "threadId": thread, "terminalId": first, "data": "\u{1b}[1;1R",
+                }),
+            );
+            assert!(reply.ok, "{reply:?}");
+        }
         history.push_str(page["data"].as_str().unwrap());
         cursor = page["cursor"].clone();
         if page["exitCode"] == 7 {

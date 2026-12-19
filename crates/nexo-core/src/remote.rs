@@ -18,13 +18,12 @@
 //! outlive the app.
 
 use crate::daemon_version::is_older;
-use crate::{bootstrap, now_ms, remote_release};
+use crate::{bootstrap, now_ms, platform, remote_release};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -203,16 +202,15 @@ pub fn write_environments(path: &Path, environments: &[Environment]) -> Result<(
     if let Some(directory) = path.parent() {
         fs::create_dir_all(directory)
             .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
+        platform::restrict_dir(directory)
             .map_err(|error| format!("could not protect {}: {error}", directory.display()))?;
     }
     let temp = path.with_extension(format!("json.tmp.{}", std::process::id()));
     let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
+        let mut options = fs::OpenOptions::new();
+        options.create(true).write(true).truncate(true);
+        platform::private_mode(&mut options, 0o600);
+        let mut file = options
             .open(&temp)
             .map_err(|error| format!("could not write {}: {error}", temp.display()))?;
         file.write_all(payload.to_string().as_bytes())
@@ -328,10 +326,10 @@ pub fn parse_ssh_config(text: &str) -> Vec<SshHost> {
 
 /// Reads `~/.ssh/config`, or an empty list when there is none.
 pub fn read_ssh_hosts() -> Vec<SshHost> {
-    let Some(home) = std::env::var_os("HOME") else {
+    let Some(home) = platform::home_dir() else {
         return Vec::new();
     };
-    let text = fs::read_to_string(PathBuf::from(home).join(".ssh").join("config"));
+    let text = fs::read_to_string(home.join(".ssh").join("config"));
     text.map(|text| parse_ssh_config(&text)).unwrap_or_default()
 }
 
@@ -1335,7 +1333,7 @@ esac
         let path = home.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, FAKE_DAEMON.replace("@VERSION@", version)).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::platform::make_executable(&path).unwrap();
     }
 
     /// Runs the ensure script against a fake home, with a daemon that is either down

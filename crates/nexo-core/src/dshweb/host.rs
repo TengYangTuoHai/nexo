@@ -164,6 +164,7 @@ impl Host {
         let mut child = command
             .spawn()
             .map_err(|error| format!("the harness could not be started: {error}"))?;
+        crate::process::track_child(&child);
         // The pid alone repeats across reboots and process-id wraparound; the boot
         // time is what makes two hosts ever namesakes of nothing.
         let boot_id = format!(

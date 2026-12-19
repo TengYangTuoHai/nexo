@@ -90,10 +90,12 @@ pub mod testkit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod process;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod platform;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod project_scripts;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod projection;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub mod terminal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod wsclient;

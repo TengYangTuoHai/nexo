@@ -689,6 +689,7 @@ impl ClaudeSession {
         let mut child = command
             .spawn()
             .map_err(|error| format!("{DISPLAY_NAME} could not be started: {error}"))?;
+        crate::process::track_child(&child);
         let stdin = child
             .stdin
             .take()

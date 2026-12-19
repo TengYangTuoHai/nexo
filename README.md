@@ -209,7 +209,7 @@ scripts/test.sh                                   # every test file
 scripts/test.sh tests/topbar-ui.test.tsx --target macos --display 2
 ```
 
-Arguments reach `nsh test` unchanged. Screenshot tests need a real platform (`--target macos --display 2`). The wrapper defaults all five agents to local protocol fixtures, so remembered model choices stay local. Explicit `PI_BINARY`, `DSH_BINARY`, `CODEX_BINARY`, `CLAUDE_BINARY` and `OMP_BINARY` values override their respective fixtures.
+Arguments reach `nsh test` unchanged. Screenshot tests need a real platform (`--target macos --display 2`). The wrapper defaults all five agents to local protocol fixtures, so remembered model choices stay local. Explicit `PI_BINARY`, `DSH_BINARY`, `CODEX_BINARY`, `CLAUDE_BINARY` and `OMP_BINARY` values override their respective fixtures. On Windows, `scripts/test.ps1` is the same wrapper and points at the `tests/support/fake-*.cmd` launchers (Git for Windows provides `sh`, and Python 3 comes from `py -3`).
 
 To iterate against a window that is already open, start it with `nsh run` and pass `--attach` to `nsh test`; the test drives that development session's host instead of opening another. It uses the session's own daemon and state, so point it at a checkout whose sessions you can discard.
 
@@ -217,7 +217,7 @@ To iterate against a window that is already open, start it with `nsh run` and pa
 
 The native pagination tests use `cargo run -p nexo-daemon --example recovery-fixture -- "$state" --transcript` to seed 450 messages in an isolated `nexo-r3-qa-*` directory. Pass that directory as `NEXO_STATE_DIR` for the macOS test. For iOS, seed the loopback server's `$home/.nexo` and run `tests/support/ssh-server.py` on port 2226 with the checkout's daemon on its `--path-prefix`.
 
-## Build macOS and Linux releases
+## Build desktop releases
 
 On macOS, build and verify each architecture separately:
 
@@ -253,13 +253,24 @@ the name shown by `docker context ls`. An explicit `DOCKER_CONTEXT` or
 `DOCKER_HOST` takes precedence. A Linux machine
 with the same build dependencies can run `scripts/package-linux.sh` directly.
 
-Each build produces a complete application archive, a separate
-`nexo-daemon-<platform>-<architecture>.tar.gz`, and SHA-256 files in `dist/`.
-The daemon archive extracts to an executable named `nexo-daemon` suitable for
-`~/.nexo/bin/` or a directory on `PATH`; it holds that file and nothing else,
+On Windows, with Rust, MSVC build tools and NSH installed on `PATH`:
+
+```powershell
+scripts\package-windows.ps1 -Out dist
+scripts\test-release-windows.ps1 dist\Nexo-windows-x86_64.zip
+```
+
+The Windows packer checks the x64 PE format of both executables, verifies the
+runner carries the native bootstrap, checks the bundle grants loopback, starts
+the packaged daemon with isolated state and checks the app and daemon versions,
+then writes the archives and their checksums.
+
+Each build produces a complete application archive, a separate daemon archive
+(`nexo-daemon-<platform>-<architecture>.tar.gz`, or `.zip` on Windows), and
+SHA-256 files in `dist/`. The daemon archive holds the daemon executable alone,
 because the app refuses any archive with another entry. It is also included in
 every application archive. `dist/Nexo.app` is the last macOS bundle built; use
-the architecture-named ZIPs for distribution. The app and standalone daemon
+the architecture-named archives for distribution. The app and standalone daemon
 packages come from the same build; keep matching versions together.
 
 For a desktop release, bump `version` and `build` in `nsh.json` and bump the daemon
@@ -284,11 +295,15 @@ authenticated to this repository:
 make release SSH_TARGET=wsl
 ```
 
-The command builds and tests all four platforms on this Mac, one at a time.
-It packages both macOS architectures directly and builds both Linux packages
-from the release commit in local Ubuntu containers. It collects the results in `dist/releases/<commit>/`,
-checks the embedded app and running daemon versions, then uploads the four
-daemon archives and checksums to `daemon-v<daemon version>`. It downloads the
+The command builds and tests the macOS and Linux platforms on this Mac, one at
+a time. It packages both macOS architectures directly and builds both Linux
+packages from the release commit in local Ubuntu containers. Windows is packaged
+on Windows with `scripts/package-windows.ps1`; place its `windows-x86_64`
+directory under `dist/releases/<commit>/` before `make release` (the release
+workflow uploads it as an artifact and the publish job finds it there). It
+collects the results in `dist/releases/<commit>/`, checks the embedded app and
+running daemon versions, then uploads every platform's daemon archive and
+checksum to `daemon-v<daemon version>`. It downloads the
 draft assets and verifies them before publication. The SSH test uses an empty
 local cache, a temporary Linux home on `SSH_TARGET` and a scripted Pi. It installs
 through the native client, sends a prompt, reads the answer and deletes the test
@@ -298,8 +313,8 @@ draft uploads resume, and published assets keep their original contents.
 
 `.github/workflows/release.yml` is the same release without that machine: a job
 per platform runs the packaging script above (Linux in its container on the WSL
-machine, macOS on this repository's own Mac — see below), and a publish job
-downloads the four platforms' artifacts into
+machine, macOS on this repository's own Mac, Windows on the Windows machine — see
+below), and a publish job downloads every platform's artifacts into
 `dist/releases/<commit>/<platform>/` and runs `scripts/release.py`, which reuses a
 platform directory that already exists and does everything else. It signs
 `latest.json` with the `UPDATE_SIGNING_KEY` secret, which is the only place the
@@ -352,6 +367,13 @@ Linux arm64 runs the same `scripts/package-linux-container.sh` on GitHub's nativ
 `ubuntu-24.04-arm` runner: emulating it under QEMU on the x86_64 WSL host took far
 longer than the native build.
 
+Windows packages are built on the runner labelled `nexo-windows`: register one
+from `actions/runner` on Windows with `./config.sh --labels nexo-windows` and
+leave it online. It needs Rust with edition-2024 support (`1.85` or newer) and
+`nsh` at the version the workflows pin, both on the runner user's `PATH`, plus
+Python 3.11+ behind the `py` launcher for `scripts/preview-version.py`. The
+workflow checks these rather than installing them, like the macOS machine.
+
 One runner process runs one job at a time, so the two macOS jobs on the Mac take
 turns. A runner runs repository code as that user, so no workflow a pull request
 can reach asks for its label: only a push to `main` (preview) and a manual dispatch
@@ -361,7 +383,7 @@ can reach asks for its label: only a push to `main` (preview) and a manual dispa
 
 An installed app updates itself. `nsh.json`'s `"updater"` names this repository
 as the source and holds the manifest's public key; `make release` writes
-`latest.json` and `latest.json.sig` from the four platforms' self-update archives
+`latest.json` and `latest.json.sig` from every platform's self-update archives
 with `nsh update-manifest`, so a running Nexo finds them at
 `releases/latest/download/latest.json` of the newest release.
 
@@ -384,9 +406,9 @@ installed app refuses the manifest. Losing the secret means publishing a new
 update normally afterwards, which is what `dd1f09a` did.
 
 Each release therefore carries two kinds of app archive: the ZIP a person
-downloads, and `Nexo-<version>-<os>-<arch>.tar.gz`, which is what a running app
-downloads to replace itself — the same bundle, named as `nsh update-manifest`
-reads it. The About page reports the state: a check at startup, a release
+downloads, and `Nexo-<version>-<os>-<arch>.tar.gz` (`.zip` on Windows), which is
+what a running app downloads to replace itself — the same bundle, named as `nsh
+update-manifest` reads it. The About page reports the state: a check at startup, a release
 downloaded in the background, and its install when the app quits. The daemon
 moves to the new version on the next launch, as it does after `make install`.
 
@@ -432,7 +454,7 @@ version has to come from: `nsh update-manifest` reads it there and refuses an ar
 named for another version. The write is uncommitted on purpose — it names a build, not
 a commit — and `main` never carries it: each runner runs the script on its own
 checkout after settling which commit is being built, and the publishing job checks
-that all four wrote the same number.
+that every runner wrote the same number.
 
 Three tags can come out of a run. The app archives go under the preview version's
 own tag (`v1.0.9-preview.270`), which never changes again. The daemon archives go
@@ -1167,14 +1189,17 @@ beside the sidebar.
 ### Right-panel terminals
 
 Open an existing conversation, then press `⌘J` or `⌘⌥B` (`Ctrl+J` or
-`Ctrl+Alt+B` on Linux). **New terminal** starts an interactive shell in the
+`Ctrl+Alt+B` on Linux and Windows). **New terminal** starts an interactive shell in the
 conversation's worktree, or its project directory when it uses the main
 checkout. Each tab can hold up to four panes. Split side by side or top and
 bottom from the toolbar, and drag the divider to resize the panel or a pane.
 Closing a pane or tab asks for confirmation before stopping its processes.
-While the terminal has keyboard focus, `⌘N` opens a tab, `⌘D` splits side by
-side, `⌘⇧D` splits top and bottom, and `⌘W` closes the focused pane. Use Ctrl in
-place of Command on Linux. Select output and choose **Add to chat** from the
+While the terminal has keyboard focus on macOS, `⌘N` opens a tab, `⌘D` splits
+side by side, `⌘⇧D` splits top and bottom, and `⌘W` closes the focused pane.
+On Windows and Linux, where Ctrl+letter belongs to the shell, those shortcuts
+use `Ctrl+Shift+T`, `Ctrl+Shift+D`, `Ctrl+Shift+Alt+D` and `Ctrl+Shift+W`, and
+`Ctrl+Alt+B` toggles the panel while the terminal has focus. Select output and
+choose **Add to chat** from the
 selection menu to attach the excerpt to the current conversation's draft.
 
 Switching threads, hiding the panel, or reconnecting the window leaves the
@@ -1184,8 +1209,10 @@ records output and PTY dimensions in its private state directory. After a
 daemon restart, tabs and panes reopen with the previous output and a stopped
 process status. Open a new terminal to run a shell again. Closing a terminal
 or deleting its conversation clears that history.
-The `terminal` capability is available on macOS and Linux daemons. A remote
-environment must be running a daemon with that capability.
+The `terminal` capability is available on macOS, Linux and Windows daemons. A remote
+environment must be running a daemon with that capability. On Windows the daemon runs
+the shell under ConPTY: an absolute `SHELL` path wins, otherwise `COMSPEC` (`cmd.exe`),
+with PowerShell started without its logo banner.
 
 The environment daemon owns PTYs, their workspace, and the tab and pane
 roster. The native NSH terminal renders only the visible panes and pulls

@@ -3,10 +3,10 @@ import { expect, open, test } from "nsh/test";
 const wait = { timeout: 15000 };
 
 test("the right panel runs and retains interactive terminals per thread", async () => {
-  const fixture = await open("./support/terminal-panel-fixture.tsx", { platform: "macos", width: 340, height: 180, network: "live" });
+  const fixture = await open("./support/terminal-panel-fixture.tsx", { platform: "macos", localeSettings: { languages: ["en-US"] }, width: 340, height: 180, network: "live" });
   try {
     await fixture.waitFor("text:Terminal fixtures ready", wait);
-    const app = await open("../App.tsx", { platform: "macos", width: 1280, height: 820, network: "live" });
+    const app = await open("../App.tsx", { platform: "macos", localeSettings: { languages: ["en-US"] }, width: 1280, height: 820, network: "live" });
     const first = "id:sidebar-panel >> text:Terminal QA A";
     const second = "id:sidebar-panel >> text:Terminal QA B";
     await app.waitFor(first, wait);

@@ -19,6 +19,12 @@ export const mobile = !platform.desktop;
 /** Whether this device runs a daemon of its own. */
 export const localDaemon = !mobile;
 
+/** Whether shortcuts follow Apple's conventions: Command is the primary
+ * modifier, and Control stays free for the terminal's own keys. Elsewhere
+ * Control is the primary modifier and the terminal consumes Ctrl+letter,
+ * so shortcuts that must work while a terminal has focus use Ctrl+Shift. */
+export const apple = platform.os === "macos";
+
 /** Whether a pointer stays where it was put, so a control can appear under it.
  *
  * The desktop's hover reveals — a message row's actions, a disclosure's glyph — are
