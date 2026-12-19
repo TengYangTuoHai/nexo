@@ -973,7 +973,7 @@ export function Composer(props: { autoFocus?: boolean }) {
           project and branch, then permissions at the right edge. */}
       <View
         class="flex-row items-center w-full"
-        style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: 8, paddingTop: 8, gap: 8 }}
+        style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: 8, paddingTop: 8, paddingBottom: 8, gap: 8 }}
       >
         <WorkspaceControl />
         <SessionControl />
