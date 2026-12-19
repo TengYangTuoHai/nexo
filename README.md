@@ -1606,15 +1606,18 @@ at 0.85em on white at 10%, links at `--info-foreground` `#60a5fa`, table cells a
   line by line, which meant a second copy of every prompt derived on each render and
   its own rules about where prose ends: fenced blocks were skipped, indented code
   blocks were not.
-- **A prompt with a list takes the lane's 80% outright.** A text view measures its
-  own width, and measures a list by its markers alone — the items' text is left
-  out — so a bubble hugging that width draws the items outside itself. Prose,
+- **A prompt with a list takes the stack's width outright.** A text view measures
+  its own width, and measures a list by its markers alone — the items' text is
+  left out — so a bubble hugging that width draws the items outside itself. Prose,
   headings, quotations, code and tables measure honestly and keep the hug
   (`promptHasList`).
-- **A folded prompt is cut as text, not as a box.** `maxHeight` and `overflow:
-  hidden` do not clip a text view's blocks — they draw past the ceiling — so
-  `foldedPrompt` shows the first eight lines, the height T3 Code's `max-h-44` was
-  sized for, with the same fade and `Show full message` over them.
+- **The user bubble's stack has a definite width.** A percentage `maxWidth` on a
+  shrink-to-fit stack leaves the text view to measure its lines at their natural
+  width; a long unbreakable token (a URL, a hex string) that wraps at the bubble's
+  edge then leaves the row's ancestors sized by the unwrapped height, so the
+  bubble draws over the row below. The stack therefore takes the lane's width and
+  the bubble keeps its hug inside it. A folded prompt clips at T3 Code's
+  `max-h-44`, fades its last line, and puts `Show full message` under it.
 - **Links go outside the app** only for `http`, `https`, `mailto` and `tel`; a
   relative path in a reply is not a URL. `nsh.json` carries the `openUrl`
   capability for them. T3 Code's file links and context chips wait on a cwd and a

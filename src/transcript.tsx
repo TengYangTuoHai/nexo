@@ -196,6 +196,7 @@ function MessageActions(props: {
 }) {
   return (
     <View
+      testID={`turn-actions-${props.id}`}
       style={{
         height: 28,
         flexDirection: "row",
@@ -228,7 +229,7 @@ function MessageActions(props: {
   );
 }
 
-function UserMessage(props: { row: () => UserMessageRow }) {
+export function UserMessage(props: { row: () => UserMessageRow }) {
   const row = () => props.row();
   const hovered = () => hoveredRow() === row().id;
   /* A grouped bubble hides its actions until the pointer is on it, which keeps a
@@ -242,6 +243,12 @@ function UserMessage(props: { row: () => UserMessageRow }) {
     ...row().images.map((src) => ({ kind: "image" as const, src })),
     ...row().files.map((file) => ({ kind: "file" as const, file })),
   ]);
+  /* The stack keeps the lane's 82% as a definite width, not only a percentage
+   * `maxWidth`: nsh's text view measures a wrapped line against this width only
+   * when the stack has one, so a long unbreakable token (a URL, a hex string)
+   * that wraps makes the row's ancestors size by the unwrapped height while the
+   * bubble draws taller and the next row overlaps it. The bubble still hugs its
+   * prose within that width. */
   return (
     <View
       style={{ width: "100%", alignItems: "center" }}
@@ -266,8 +273,7 @@ function UserMessage(props: { row: () => UserMessageRow }) {
         </If>
         <View
           style={{
-            width: fullWidth() ? USER_STACK_MAX_WIDTH : undefined,
-            maxWidth: USER_STACK_MAX_WIDTH,
+            width: USER_STACK_MAX_WIDTH,
             flexDirection: "column",
             alignItems: "flex-end",
             gap: 8,
