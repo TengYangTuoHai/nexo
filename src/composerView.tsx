@@ -744,6 +744,34 @@ export function Composer(props: { autoFocus?: boolean }) {
           </Scroll>
         </View>
       </If>
+      {/* What the draft refuses sits above the card, as T3 Code's composer banners
+       * do: the notice is about the whole draft, not the input row, so it stays
+       * out of the editor and the toolbar's way. */}
+      <If when={notice() !== null}>
+        <View
+          testID="composer-notice"
+          role="alert"
+          class="w-full flex-row"
+          style={{
+            width: "100%",
+            flexDirection: "row",
+            alignItems: "flex-start",
+            gap: 8,
+            marginBottom: 8,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            borderRadius: 12,
+            borderWidth: 1,
+            borderColor: withAlpha(palette.error, 0.32),
+            backgroundColor: palette.errorSurface,
+          }}
+        >
+          <Icon src={circleAlertIcon} size={14} tint={palette.errorForeground} style={{ marginTop: 1, flexShrink: 0 }} />
+          <Text style={{ flex: 1, minWidth: 0, color: palette.errorForeground, fontSize: 12, lineHeight: 17 }}>
+            {notice()}
+          </Text>
+        </View>
+      </If>
       <View
         testID="composer-card"
         class="w-full flex-col overflow-hidden"
@@ -849,9 +877,6 @@ export function Composer(props: { autoFocus?: boolean }) {
               borderWidth: 0,
             }}
           />
-          <If when={notice() !== null}>
-            <Text testID="composer-notice" style={{ color: palette.error, fontSize: 12, paddingHorizontal: 12, paddingBottom: 8 }}>{notice()}</Text>
-          </If>
         </View>
 
         <View class="flex-row items-center w-full" style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: 8, paddingBottom: 8 }}>
