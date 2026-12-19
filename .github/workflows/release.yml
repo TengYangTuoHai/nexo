@@ -26,21 +26,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux builds inside a container on GitHub's runners; macOS builds on
-          # the repository's own Mac, labelled `nexo-mac`, where x86_64 is a
-          # cross-build that `test-release-macos.py` runs under Rosetta. Each
-          # packaging script builds the daemon for the architecture it is asked
-          # for and starts it, so an emulated one would verify a machine the
-          # release is not for — which is why Linux is native per job and macOS
-          # is not emulated at all.
-          - runner: ubuntu-24.04
+          # Linux builds inside an Ubuntu 24.04 container on the WSL machine,
+          # labelled `nexo-linux`: x86_64 natively and arm64 through Docker
+          # Desktop's emulation. macOS builds on the repository's own Mac,
+          # labelled `nexo-mac`, where x86_64 is a cross-build that
+          # `test-release-macos.py` runs under Rosetta. One runner process runs
+          # one job at a time, so each machine's two jobs take turns.
+          - runner: nexo-linux
             platform: linux-x86_64
             arch: x86_64
-          - runner: ubuntu-24.04-arm
+          - runner: nexo-linux
             platform: linux-arm64
             arch: arm64
-          # A push- or dispatch-time build needs the Mac online: a job whose label
-          # no runner carries waits, and the run reports it queued.
+          # A push- or dispatch-time build needs the build machines online: a job
+          # whose label no runner carries waits, and the run reports it queued.
           - runner: nexo-mac
             platform: macos-arm64
             arch: arm64
@@ -50,20 +49,45 @@ jobs:
             arch: x86_64
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    # The emulated arm64 Linux build is the slow one; the rest finish far sooner.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # The Linux builds bring their own nsh inside the container image; macOS has
-      # no image here and uses the runner's Xcode, Rust and Python.
-      - name: Install nsh
+      # Linux builds run on the WSL machine labelled `nexo-linux`; nsh lives in
+      # the container image, so the host only needs Docker and the tools
+      # `package-linux-container.sh` uses. The machine is checked, not configured:
+      # Docker Desktop runs the engine on Windows, reachable as `docker` through
+      # its WSL integration or a shim in `~/.local/bin` that execs `docker.exe`.
+      - name: Check the Linux build machine
         if: startsWith(matrix.platform, 'linux')
         run: |
-          curl -fsSL https://nsh.dev/install.sh -o "$RUNNER_TEMP/nsh-install.sh"
-          sh "$RUNNER_TEMP/nsh-install.sh"
+          set -euo pipefail
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      # The runner is the machine it is, not an image: checked, not installed. nsh
+          export PATH="$HOME/.local/bin:$PATH"
+          for tool in docker git rsync shasum; do
+            if ! command -v "$tool" >/dev/null; then
+              echo "the runner needs $tool on PATH" >&2
+              exit 1
+            fi
+          done
+          engine=$(docker info --format '{{.OSType}}/{{.Architecture}}')
+          if [[ "$engine" != "linux/x86_64" && "$engine" != "linux/amd64" ]]; then
+            echo "the runner needs a linux/x86_64 Docker engine, found $engine" >&2
+            exit 1
+          fi
+          # The arm64 job builds and smoke-tests inside `linux/arm64`, which
+          # Docker Desktop emulates on this x86_64 host. Fail here rather than
+          # after a long build if the emulation is unavailable.
+          if [[ "${{ matrix.arch }}" == arm64 ]]; then
+            emulated=$(docker run --rm --platform linux/arm64 ubuntu:24.04 uname -m)
+            if [[ "$emulated" != aarch64 ]]; then
+              echo "the runner cannot run linux/arm64 containers: got $emulated" >&2
+              exit 1
+            fi
+          fi
+      # The macOS runner is a machine, not an image: checked, not installed. nsh
       # is the machine's own — its installer links into `~/.local/bin`, which
       # belongs to the person at the keyboard — and cargo, rustup and nsh are in
       # that home while launchd starts the runner with the system's PATH.

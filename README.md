@@ -296,9 +296,9 @@ Retry the same command after a failure. Successful platform builds are reused,
 draft uploads resume, and published assets keep their original contents.
 
 `.github/workflows/release.yml` is the same release without that machine: a job
-per platform runs the packaging script above (Linux in its container, macOS on this
-repository's own Mac — see below), and a publish job downloads the four platforms'
-artifacts into
+per platform runs the packaging script above (Linux in its container on the WSL
+machine, macOS on this repository's own Mac — see below), and a publish job
+downloads the four platforms' artifacts into
 `dist/releases/<commit>/<platform>/` and runs `scripts/release.py`, which reuses a
 platform directory that already exists and does everything else. It signs
 `latest.json` with the `UPDATE_SIGNING_KEY` secret, which is the only place the
@@ -316,7 +316,10 @@ already published, exactly as `make release` does, and it keeps each platform's
 archives attached to the run, so a failed publish is retried with `make release`
 after unpacking them into `dist/releases/<commit>/`.
 
-### The macOS build machine
+### The build machines
+
+Both workflows build on self-hosted runners, one per OS group, and publish on a
+GitHub-hosted `ubuntu-24.04` runner.
 
 macOS packages are built on this repository's own Mac, not on GitHub's runners. The
 Intel runner GitHub provides spent 69 minutes on the build and acceptance test this
@@ -331,11 +334,23 @@ A self-hosted runner is a machine, not an image, so the workflow checks what it 
 instead of installing it: Xcode's command line tools, both macOS Rust targets,
 Rosetta, and `nsh` at the version the workflows pin. It deliberately does not
 reinstall `nsh` per job — the installer links into `~/.local/bin`, which belongs to
-the person at the keyboard, and a build must not repoint it at a temporary tree. One
-runner process runs one job at a time, so the two macOS jobs take turns.
+the person at the keyboard, and a build must not repoint it at a temporary tree.
 
-The runner runs repository code as that user, so no workflow a pull request can
-reach asks for its label: only a push to `main` (preview) and a manual dispatch
+Linux packages are built in WSL on the runner labelled `nexo-linux`, still through
+`scripts/package-linux-container.sh` so the release keeps the Ubuntu 24.04 glibc
+floor. Register a runner from `actions/runner` in the WSL distribution with
+`./config.sh --labels nexo-linux` and leave it running. Both Linux matrix jobs use
+that label, so they take turns on the one runner: x86_64 builds natively, while
+arm64 builds and smoke-tests through Docker Desktop's QEMU emulation on the x86_64
+host. The workflow checks the host instead of configuring it: `git`, `rsync`,
+`shasum`, arm64 container execution, and a `docker` command reaching Docker
+Desktop's Linux engine — either Docker Desktop's WSL integration or a shim in
+`~/.local/bin/docker` that execs `docker.exe`. That engine must be running; the
+workflow does not install `nsh` on the host because the container image carries it.
+
+One runner process runs one job at a time, so the two jobs on each machine take
+turns. A runner runs repository code as that user, so no workflow a pull request
+can reach asks for its label: only a push to `main` (preview) and a manual dispatch
 (release) do.
 
 ### Updates
