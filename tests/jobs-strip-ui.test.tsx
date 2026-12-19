@@ -1,4 +1,5 @@
-/** The background-work strip above the composer, on a DeepSeek Harness thread.
+/** The background-work control at the header's right end, on a DeepSeek Harness
+ * thread.
  *
  * Harness keeps every job its owner ever started on its roster, so a thread there
  * would stack one card per command it has run unless the strip asks for the work
@@ -54,23 +55,28 @@ test("a background job leaves the strip once it settles", async () => {
     "Start `for i in 1 2 3 4 5 6; do echo tick-$i; sleep 1; done` as a background job with the bash tool, then tell me its job id. Do not wait for it.",
   );
   await app.keyboard.press("enter");
-  /* While it prints, the strip carries it, with the action a person can take on it. */
+  /* While it prints, the header carries it with a count badge, and pressing it
+   * opens the panel with the action a person can take on it. */
   const showed = await app
     .waitFor("id:background-jobs", { timeout: 180_000 })
     .then(() => true)
     .catch(() => false);
-  console.log(`running: strip shown = ${showed}`);
+  console.log(`running: control shown = ${showed}`);
+  if (showed) {
+    await app.press("id:background-jobs");
+    await app.waitFor("id:background-jobs-panel", { timeout: 10_000 });
+  }
   await app.wait(3000);
   await app.screenshot("shots/jobs-1-running.png");
   expect(showed).toBe(true);
 
-  /* And once the host settles it, it is no longer work in progress: it keeps no
-   * card, and nothing spins on its behalf. */
+  /* And once the host settles it, it is no longer work in progress: the control
+   * goes with it, and nothing spins on its behalf. */
   const left = await app
     .waitFor("id:background-jobs", { state: "gone", timeout: 120_000 })
     .then(() => true)
     .catch(() => false);
-  console.log(`settled: strip gone = ${left}`);
+  console.log(`settled: control gone = ${left}`);
   /* The host tells the model its job finished, which is a turn of its own: the
    * shot is taken with the whole conversation at rest. */
   await app.waitFor("id:composer-send", { timeout: 180_000 }).catch(() => {});

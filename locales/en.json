@@ -216,7 +216,13 @@
     "removeFavorite": "Remove from favorites",
     "thinking": "Thinking",
     "levelsAfterFirstTurn": "Available after the first message",
-    "noLevels": "This model offers no thinking levels"
+    "noLevels": "This model offers no thinking levels",
+    "infoAgent": "Agent",
+    "infoProvider": "Provider",
+    "infoId": "Model ID",
+    "infoLevels": "Thinking levels",
+    "levelsNone": "None",
+    "levelsUnknown": "Not reported"
   },
   "agents": {
     "piName": "Pi",
@@ -332,6 +338,8 @@
     }
   },
   "jobs": {
+    "title": "Background tasks",
+    "toggle": "Background tasks (%{count})",
     "stop": "Stop",
     "stopLabel": "Stop %{label}",
     "reading": "Reading…",

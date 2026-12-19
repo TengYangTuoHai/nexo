@@ -47,8 +47,9 @@ tools through `run_code` programs — and fixed once its first turn has run. Ste
 into a running turn and the prompt queue both work through the host's own
 inbox (`pi.steer` is `session/prompt` with `mode: "steer"`), and the thread details
 card shows the host's own usage meter (context and tokens), the composer's `/` list
-offers the host's own commands, a background job the agent started appears
-above the input with its last line of output, a Stop button and its log, a new
+offers the host's own commands, a background job the agent started appears as a
+badged control at the header's right end and opens a panel with its last line of
+output, a Stop button and its log, a new
 thread can continue one of the conversations the harness already holds, and a
 harness thread can be forked into another one — see [docs/agents.md](docs/agents.md).
 
@@ -136,8 +137,8 @@ through Claude Code's flag-settings layer.
 The CLI keeps its transcript. This daemon therefore refuses to replay a session
 and does not offer forks or a stored-conversation list — the same rule as the
 harness: what the route does not expose is refused rather than faked. Claude
-Code's background tasks appear in the composer's background strip while running,
-their logs come from the CLI's `get_task_output` (with its output file as a
+Code's background tasks appear in the header's background-tasks control while
+running, their logs come from the CLI's `get_task_output` (with its output file as a
 fallback), and Stop sends the CLI's own `stop_task`. Prompts sent while a turn runs are held by the daemon and written to
 the CLI when the current turn's `result` arrives, so the composer's queue shows
 them and can remove, edit or promote them. Claude Code's stream-json input has no
@@ -1339,6 +1340,12 @@ the catalog says it declares. The sheet is `--popover` (#111) with a 1pt
 A star begins T3 Code's Favorites rail and keeps models across launches in
 `model_favorites`. The rail collects starred models from every agent in star order;
 selecting one of those rows still picks a model the way selecting any other row does.
+
+Resting the pointer on a model row floats a `HoverCard` beside it with the catalog's
+whole row: the untruncated name, the agent, the provider, the model id and the
+thinking levels the route declares. The row itself still shows only the name,
+provider and shortcut, so the card carries what its one line and the thinking column
+of the model on screen cannot.
 
 Closed, the control still names the level the thread runs with — T3 Code's
 `describeComposerEffort` suffix, drawn by `ModelEffort` in the same module: the

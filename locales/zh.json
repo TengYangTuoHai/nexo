@@ -216,7 +216,13 @@
     "removeFavorite": "取消收藏",
     "thinking": "思考",
     "levelsAfterFirstTurn": "发送第一条消息后可选",
-    "noLevels": "这个模型没有思考强度可选"
+    "noLevels": "这个模型没有思考强度可选",
+    "infoAgent": "智能体",
+    "infoProvider": "提供商",
+    "infoId": "模型 ID",
+    "infoLevels": "思考强度",
+    "levelsNone": "无",
+    "levelsUnknown": "未提供"
   },
   "agents": {
     "piName": "Pi",
@@ -332,6 +338,8 @@
     }
   },
   "jobs": {
+    "title": "后台任务",
+    "toggle": "后台任务（%{count}）",
     "stop": "停止",
     "stopLabel": "停止 %{label}",
     "reading": "读取中…",

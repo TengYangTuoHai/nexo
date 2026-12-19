@@ -2984,21 +2984,11 @@ export function toggleJobLog(jobId: string): void {
 
 /** The background work the thread on screen is running now, newest first: the
  * jobs still doing something. A settled job is history, not work in progress, so
- * it does not get a card above the composer — see `liveBackgroundJobs`. */
+ * it does not appear in the header's background-tasks control — see
+ * `liveBackgroundJobs`. */
 export function backgroundJobs(): ReturnType<typeof projectedJobs> {
   const id = activeThreadId();
   return id === null ? [] : liveBackgroundJobs(projectedJobs(id));
-}
-
-/** The last line a job printed, for the one-line status strip: what it is doing
- * now is the tail, not the head. */
-export function lastLine(output: string | null): string {
-  if (output === null || output === undefined) return "";
-  const lines = output.trimEnd().split("\n");
-  const last = (lines[lines.length - 1] ?? "").trim();
-  if (last === "") return "";
-  const clipped = last.length > 60 ? `${last.slice(0, 60)}…` : last;
-  return ` · ${clipped}`;
 }
 
 /** Answers a background job that is waiting on stdin. The job keeps running

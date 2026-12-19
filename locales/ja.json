@@ -216,7 +216,13 @@
     "removeFavorite": "お気に入りから削除",
     "thinking": "思考",
     "levelsAfterFirstTurn": "最初のメッセージの後に選択できます",
-    "noLevels": "このモデルには思考レベルがありません"
+    "noLevels": "このモデルには思考レベルがありません",
+    "infoAgent": "エージェント",
+    "infoProvider": "プロバイダー",
+    "infoId": "モデル ID",
+    "infoLevels": "思考レベル",
+    "levelsNone": "なし",
+    "levelsUnknown": "未提供"
   },
   "agents": {
     "piName": "Pi",
@@ -332,6 +338,8 @@
     }
   },
   "jobs": {
+    "title": "バックグラウンドタスク",
+    "toggle": "バックグラウンドタスク（%{count}）",
     "stop": "停止",
     "stopLabel": "%{label} を停止",
     "reading": "読み込み中…",

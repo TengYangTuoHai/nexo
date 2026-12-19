@@ -90,16 +90,19 @@ test("Claude's Task card shows subagent steps and a tool result's image", async 
   await app.wait(600);
 }, 150_000);
 
-/** Claude's background task messages feed the composer's background strip; its
- * log is read from the CLI's output file and Stop sends `stop_task`.
+/** Claude's background task messages feed the header's background-tasks control:
+ * its badge counts the live jobs, and pressing it opens the panel with the job's
+ * log read from the CLI's output file and Stop sending `stop_task`.
  *
  * Run with `scripts/test.sh tests/claude-tools-ui.test.tsx --target macos --display 2`. */
-test("Claude's background task appears in the strip with its log and stop", async () => {
+test("Claude's background task appears in the header control with its log and stop", async () => {
   const app = await openClaudeThread();
 
   await app.type("id:composer-input", "background task");
   await app.keyboard.press("enter");
   await app.waitFor("id:background-jobs", { timeout: 60000 });
+  /* The header carries the count; the row is inside the panel it opens. */
+  await app.press("id:background-jobs");
   await app.waitFor("id:background-job-task-1", { timeout: 10000 });
   await app.waitUntil(
     () => app.texts().some((text) => text.includes("npm run dev")),

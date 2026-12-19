@@ -373,6 +373,7 @@ import {
   SectionHeader,
 } from "./src/ui";
 import { QueuedRuns } from "./src/queuedRuns";
+import { BackgroundTasks } from "./src/backgroundTasks";
 import { Transcript } from "./src/transcript";
 import {
   Composer,
@@ -1249,6 +1250,7 @@ function TopBar(props: { changesOpen: boolean; toggleChanges: () => void }) {
         class="flex-row items-center"
         style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}
       >
+        <BackgroundTasks />
         <HeaderToggle
           id="thread-details"
           src={squareMenuIcon}

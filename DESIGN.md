@@ -115,6 +115,8 @@ line. Where a screen's change has no motion, that is written with its reason.
 | An attachment chip's remove button is revealed by the pointer | opacity, `instant` | instant |
 | The model picker's trigger | color only, `instant` | instant |
 | The model picker, the project filter and the preset popover close | the surface fades and settles by the press scale, `instant`, ease-out; the overlay stops taking input as it leaves | `duration()` gives 0; the overlay is gone at once |
+| Hover a model row | the model's full info card fades and settles by the press scale, `instant`, ease-out | `duration()` gives 0; the card appears and disappears at once |
+| The background-tasks control appears, and its panel opens or closes | none when the control appears; the panel fades and settles by the press scale, `instant`, ease-out | `duration()` gives 0; the panel appears and disappears at once |
 | A draft image arrives or leaves | none of ours | same |
 | A question in an `ask` card is answered | the next question replaces it in place and the header's count says where the person is; no slide or fade, the card stays under the pointer | same |
 
