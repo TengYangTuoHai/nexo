@@ -678,6 +678,25 @@ fn result(state: &mut State, message: &Value) -> Vec<Value> {
     records
 }
 
+/// The uncached share of the prompt a Claude Code result reports.
+///
+/// Anthropic's `input_tokens` is the uncached part alone, but relays in front
+/// of an OpenAI-style provider sometimes pass the inclusive prompt count there
+/// and the cached share beside it. Counting that whole would bill the cached
+/// tokens twice and halve the cache share the composer states. A cache write,
+/// or a cache read larger than the input, says the input is exclusive; anything
+/// else is taken as inclusive — the same rule ei's adapter applies.
+fn uncached_input(input: Option<u64>, cache_read: Option<u64>, cache_write: Option<u64>) -> Option<u64> {
+    let input = input?;
+    let read = cache_read.unwrap_or(0);
+    let write = cache_write.unwrap_or(0);
+    if write == 0 && read <= input {
+        Some(input.saturating_sub(read))
+    } else {
+        Some(input)
+    }
+}
+
 /// The session's spend, as the turn's result reports it. The buckets are
 /// cumulative for the session; the CLI does not name the next prompt's cost, so
 /// the context figures stay absent rather than guessed at.
@@ -686,12 +705,14 @@ fn usage(raw: Option<&Value>) -> Vec<Value> {
         return Vec::new();
     };
     let count = |key: &str| usage.get(key).and_then(Value::as_u64);
+    let cache_read = count("cache_read_input_tokens");
+    let cache_write = count("cache_creation_input_tokens");
     let record = json!({
         "type": "usage_update",
-        "inputTokens": count("input_tokens"),
+        "inputTokens": uncached_input(count("input_tokens"), cache_read, cache_write),
         "outputTokens": count("output_tokens"),
-        "cacheReadTokens": count("cache_read_input_tokens"),
-        "cacheWriteTokens": count("cache_creation_input_tokens"),
+        "cacheReadTokens": cache_read,
+        "cacheWriteTokens": cache_write,
     });
     vec![record]
 }
@@ -1097,6 +1118,39 @@ mod tests {
         assert_eq!(records[0]["cacheReadTokens"], json!(11));
         assert_eq!(records[1]["type"], json!("agent_settled"));
         assert!(!state.turn_open);
+    }
+
+    #[test]
+    fn an_inclusive_prompt_count_is_reduced_to_its_uncached_share() {
+        /* A relay in front of an OpenAI-style provider reports the whole prompt
+         * in `input_tokens`, with the cache read counted inside it; counting it
+         * whole would read the share as about half. */
+        let records = usage(Some(&json!({
+            "input_tokens": 15_101,
+            "output_tokens": 251,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 14_033,
+        })));
+        assert_eq!(records[0]["inputTokens"], json!(1_068));
+        assert_eq!(records[0]["cacheReadTokens"], json!(14_033));
+        assert_eq!(records[0]["cacheWriteTokens"], json!(0));
+
+        /* A cache write, or a cache read larger than the input, says the count
+         * is Anthropic's exclusive one and leaves it alone. */
+        let exclusive = usage(Some(&json!({
+            "input_tokens": 609,
+            "output_tokens": 293,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 21_248,
+        })));
+        assert_eq!(exclusive[0]["inputTokens"], json!(609));
+        let writing = usage(Some(&json!({
+            "input_tokens": 2_000,
+            "output_tokens": 100,
+            "cache_creation_input_tokens": 500,
+            "cache_read_input_tokens": 1_000,
+        })));
+        assert_eq!(writing[0]["inputTokens"], json!(2_000));
     }
 
     #[test]

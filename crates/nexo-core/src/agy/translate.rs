@@ -1,0 +1,1335 @@
+//! Pure translation between Google Antigravity's Agent Client Protocol (ACP)
+//! frames and the daemon's single record vocabulary.
+//!
+//! Keeping every wire translation here — with zero subprocess or I/O ownership —
+//! lets the tests exercise session metadata, model/effort derivation, streaming
+//! text/thought chunks, tool lifecycles, permission requests, usage updates and
+//! turn completion directly against real `agy acp --stdio` shapes.
+
+use crate::bridge::SlashCommand;
+use crate::dialogs::{ALLOW_LABEL, DENY_LABEL};
+use nexo_proto::entities::{AGY_DEFAULT, WorkModeOption};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+/// The single fixed provider name attributed to Antigravity catalog rows.
+pub const PROVIDER: &str = "agy";
+/// Maximum characters retained per tool call output payload.
+pub const TOOL_OUTPUT_CHARS: usize = 16_000;
+
+/// A JSON-RPC id echoed verbatim on responses to agent requests.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RequestId {
+    Number(i64),
+    String(String),
+}
+
+impl RequestId {
+    #[must_use]
+    pub fn from_value(value: &Value) -> Option<RequestId> {
+        match value {
+            Value::Number(number) => number.as_i64().map(RequestId::Number),
+            Value::String(text) => Some(RequestId::String(text.clone())),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn value(&self) -> Value {
+        match self {
+            RequestId::Number(number) => json!(number),
+            RequestId::String(text) => json!(text),
+        }
+    }
+}
+
+/// One model entry offered by Antigravity, with its supported effort levels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRow {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+    pub efforts: Vec<String>,
+}
+
+impl ModelRow {
+    #[must_use]
+    pub fn value(&self) -> Value {
+        json!({
+            "provider": self.provider,
+            "id": self.id,
+            "name": self.name,
+            "levels": self.efforts,
+        })
+    }
+}
+
+/// One option offered by an ACP `session/request_permission` request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionOption {
+    pub option_id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+/// A pending ACP permission request waiting for a user decision.
+#[derive(Debug, Clone)]
+pub struct PendingPermission {
+    pub rpc_id: RequestId,
+    pub options: Vec<PermissionOption>,
+}
+
+/// One queued user prompt waiting for the active turn to finish.
+#[derive(Debug, Clone)]
+pub struct QueuedPrompt {
+    pub id: String,
+    pub text: String,
+    pub images: Vec<Value>,
+}
+
+/// Current context window usage reported via `usage_update`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Meter {
+    pub context_used: Option<u64>,
+    pub context_size: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+enum StepBlock {
+    Thinking(String),
+    Text(String),
+}
+
+impl StepBlock {
+    fn into_value(self) -> Value {
+        match self {
+            StepBlock::Thinking(thinking) => json!({ "type": "thinking", "thinking": thinking }),
+            StepBlock::Text(text) => json!({ "type": "text", "text": text }),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ToolState {
+    name: String,
+    args: Value,
+    output: String,
+    started: bool,
+    finished: bool,
+}
+
+/// Records and pending-permission side effects produced by one ACP frame.
+#[derive(Debug, Default)]
+pub struct Translated {
+    pub records: Vec<Value>,
+    /// Permission requests that should be answered with `cancelled` because the
+    /// turn or session ended before the person answered.
+    pub abandoned: Vec<PendingPermission>,
+    /// Answer to send back immediately to an agent-initiated JSON-RPC request.
+    pub answer: Option<(RequestId, Value)>,
+    /// Method-not-found error to send back for unsupported agent requests.
+    pub refuse: Option<(RequestId, String)>,
+}
+
+/// Mutable state for one `agy acp` session.
+#[derive(Debug)]
+pub struct Session {
+    pub session_id: String,
+    pub model: Option<ModelRow>,
+    pub effort: Option<String>,
+    pub work_mode: String,
+    pub catalog: Vec<ModelRow>,
+    pub work_modes: Vec<WorkModeOption>,
+    pub commands: Vec<SlashCommand>,
+    pub meter: Meter,
+    pub turn_active: bool,
+    pub aborted: bool,
+    pub closed: bool,
+    pub queue: VecDeque<QueuedPrompt>,
+    next_queue: u64,
+    /// Open assistant thinking/text blocks for the current step.
+    blocks: Vec<StepBlock>,
+    /// Tool call state keyed by ACP `toolCallId`.
+    tools: HashMap<String, ToolState>,
+    /// Pending permission dialogs keyed by the daemon dialog id.
+    permissions: HashMap<String, PendingPermission>,
+    next_permission: u64,
+    /// Base model ids whose `configOptions` entry was seen.
+    has_model_config: bool,
+    has_effort_config: bool,
+}
+
+impl Session {
+    #[must_use]
+    pub fn new(work_mode: String) -> Session {
+        let mode = if work_mode.trim().is_empty() {
+            AGY_DEFAULT.to_owned()
+        } else {
+            work_mode
+        };
+        Session {
+            session_id: String::new(),
+            model: None,
+            effort: None,
+            work_mode: mode,
+            catalog: Vec::new(),
+            work_modes: WorkModeOption::agy_catalog(),
+            commands: Vec::new(),
+            meter: Meter::default(),
+            turn_active: false,
+            aborted: false,
+            closed: false,
+            queue: VecDeque::new(),
+            next_queue: 0,
+            blocks: Vec::new(),
+            tools: HashMap::new(),
+            permissions: HashMap::new(),
+            next_permission: 0,
+            has_model_config: false,
+            has_effort_config: false,
+        }
+    }
+
+    /// Reads `session/new` or `session/resume` response metadata.
+    pub fn adopt_session(&mut self, result: &Value) {
+        if let Some(id) = result.get("sessionId").and_then(Value::as_str)
+            && !id.trim().is_empty()
+        {
+            self.session_id = id.to_owned();
+        }
+        if let Some(modes) = result.get("modes") {
+            let parsed_modes = parse_modes(modes);
+            if !parsed_modes.is_empty() {
+                self.work_modes = parsed_modes;
+            }
+            if let Some(current) = modes.get("currentModeId").and_then(Value::as_str)
+                && !current.trim().is_empty()
+            {
+                self.work_mode = current.to_owned();
+            }
+        }
+        self.adopt_catalog_and_selection(result);
+    }
+
+    /// Updates catalog, current model, effort and modes from either a session
+    /// open response or a `config_option_update` notification.
+    pub fn adopt_catalog_and_selection(&mut self, payload: &Value) {
+        let catalog = parse_catalog(payload);
+        if !catalog.is_empty() {
+            self.catalog = catalog;
+        }
+        if let Some(options) = payload.get("configOptions").and_then(Value::as_array) {
+            for option in options {
+                let id = option.get("id").and_then(Value::as_str).unwrap_or("");
+                let current = option
+                    .get("currentValue")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty());
+                match id {
+                    "model" => {
+                        self.has_model_config = true;
+                        if let Some(model_id) = current {
+                            self.set_current_model_by_id(model_id);
+                        }
+                    }
+                    "thought_level" => {
+                        self.has_effort_config = true;
+                        if let Some(level) = current {
+                            self.effort = Some(level.to_owned());
+                        }
+                    }
+                    "mode" => {
+                        if let Some(mode_id) = current {
+                            self.work_mode = mode_id.to_owned();
+                        }
+                        let mode_rows = parse_option_list(option.get("options"));
+                        if !mode_rows.is_empty() {
+                            self.work_modes = mode_rows;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Fallback when configOptions omits `model` or `thought_level`.
+        if self.model.is_none()
+            && let Some(current_model_id) = payload
+                .get("models")
+                .and_then(|models| models.get("currentModelId"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+        {
+            self.set_current_model_by_id(current_model_id);
+        }
+    }
+
+    pub fn set_current_model_by_id(&mut self, model_id: &str) {
+        if let Some(row) = self.catalog.iter().find(|row| row.id == model_id) {
+            self.model = Some(row.clone());
+            return;
+        }
+        // Handle combined `<base>-<effort>` ids reported by `models.currentModelId`.
+        for row in &self.catalog {
+            for effort in &row.efforts {
+                if model_id == format!("{}-{effort}", row.id) {
+                    self.model = Some(row.clone());
+                    if self.effort.is_none() {
+                        self.effort = Some(effort.clone());
+                    }
+                    return;
+                }
+            }
+        }
+        self.model = Some(ModelRow {
+            provider: PROVIDER.to_owned(),
+            id: model_id.to_owned(),
+            name: model_id.to_owned(),
+            efforts: Vec::new(),
+        });
+    }
+
+    #[must_use]
+    pub fn has_model_config(&self) -> bool {
+        self.has_model_config
+    }
+
+    #[must_use]
+    pub fn has_effort_config(&self) -> bool {
+        self.has_effort_config
+    }
+
+    #[must_use]
+    pub fn catalog_row(&self, model_id: &str) -> Option<&ModelRow> {
+        self.catalog.iter().find(|row| row.id == model_id)
+    }
+
+    #[must_use]
+    pub fn models_value(&self) -> Vec<Value> {
+        self.catalog.iter().map(ModelRow::value).collect()
+    }
+
+    #[must_use]
+    pub fn efforts(&self) -> Vec<String> {
+        self.model
+            .as_ref()
+            .map(|model| {
+                self.catalog_row(&model.id)
+                    .map(|row| row.efforts.clone())
+                    .unwrap_or_else(|| model.efforts.clone())
+            })
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn model_value(&self) -> Value {
+        match &self.model {
+            Some(model) => model.value(),
+            None => Value::Null,
+        }
+    }
+
+    #[must_use]
+    pub fn state_value(&self) -> Value {
+        json!({
+            "sessionId": (!self.session_id.is_empty()).then_some(&self.session_id),
+            "model": self.model_value(),
+            "thinkingLevel": self.effort,
+            "isStreaming": self.turn_active,
+        })
+    }
+
+    #[must_use]
+    pub fn state_record(&self) -> Value {
+        json!({
+            "type": "response",
+            "command": "get_state",
+            "success": true,
+            "data": self.state_value(),
+        })
+    }
+
+    pub fn enqueue(&mut self, text: &str, images: &[Value]) -> Value {
+        self.next_queue += 1;
+        self.queue.push_back(QueuedPrompt {
+            id: format!("agy-q{}", self.next_queue),
+            text: text.to_owned(),
+            images: images.to_vec(),
+        });
+        self.queue_record()
+    }
+
+    pub fn pop_next(&mut self) -> Option<(QueuedPrompt, Value)> {
+        let prompt = self.queue.pop_front()?;
+        let record = self.queue_record();
+        Some((prompt, record))
+    }
+
+    pub fn clear_queue(&mut self) -> Value {
+        self.queue.clear();
+        self.queue_record()
+    }
+
+    #[must_use]
+    pub fn queue_record(&self) -> Value {
+        let items: Vec<Value> = self
+            .queue
+            .iter()
+            .map(|item| json!({ "id": item.id, "text": item.text }))
+            .collect();
+        json!({ "type": "queue_update", "items": items })
+    }
+
+    pub fn take_permission(&mut self, dialog_id: &str) -> Option<PendingPermission> {
+        self.permissions.remove(dialog_id)
+    }
+
+    pub fn drain_permissions(&mut self) -> Vec<PendingPermission> {
+        self.permissions.drain().map(|(_, entry)| entry).collect()
+    }
+
+    /// Marks a prompt turn as started and emits the daemon's `agent_start` plus
+    /// the echoed user message row.
+    pub fn start_turn(&mut self, text: &str, images: &[Value]) -> Vec<Value> {
+        self.turn_active = true;
+        self.aborted = false;
+        self.blocks.clear();
+        self.tools.clear();
+        let mut records = vec![json!({ "type": "agent_start" })];
+        let mut content = Vec::new();
+        if !text.is_empty() {
+            content.push(json!({ "type": "text", "text": text }));
+        }
+        for image in images {
+            content.push(image.clone());
+        }
+        if !content.is_empty() {
+            records.push(json!({
+                "type": "message_end",
+                "message": { "role": "user", "content": content },
+            }));
+        }
+        records
+    }
+
+    /// Completes the active turn from a `session/prompt` response result.
+    pub fn finish_turn(&mut self, result: &Value) -> Translated {
+        let mut out = Translated::default();
+        self.flush_blocks(&mut out.records);
+        out.abandoned = self.drain_permissions();
+        self.turn_active = false;
+        let stop_reason = result
+            .get("stopReason")
+            .and_then(Value::as_str)
+            .unwrap_or("end_turn");
+        let was_aborted = self.aborted || stop_reason == "cancelled";
+        self.aborted = false;
+        if was_aborted {
+            out.records.push(json!({
+                "type": "agent_failed",
+                "error": "the turn was interrupted",
+            }));
+        } else {
+            out.records.push(json!({ "type": "agent_settled" }));
+        }
+        out
+    }
+
+    /// Fails the active turn when `session/prompt` returns an RPC error or the
+    /// transport closes unexpectedly.
+    pub fn fail_turn(&mut self, message: &str) -> Translated {
+        let mut out = Translated::default();
+        self.flush_blocks(&mut out.records);
+        out.abandoned = self.drain_permissions();
+        self.turn_active = false;
+        self.aborted = false;
+        out.records.push(json!({
+            "type": "agent_failed",
+            "error": message,
+        }));
+        out
+    }
+
+    fn flush_blocks(&mut self, records: &mut Vec<Value>) {
+        if self.blocks.is_empty() {
+            return;
+        }
+        let content: Vec<Value> = self.blocks.drain(..).map(StepBlock::into_value).collect();
+        records.push(json!({
+            "type": "message_end",
+            "message": { "role": "assistant", "content": content },
+        }));
+    }
+}
+
+/// Parses ACP `session/update` notifications into daemon records.
+#[must_use]
+pub fn notification(state: &mut Session, method: &str, params: &Value) -> Translated {
+    let mut out = Translated::default();
+    if method != "session/update" {
+        return out;
+    }
+    let update = &params["update"];
+    let kind = update
+        .get("sessionUpdate")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    match kind {
+        "agent_message_chunk" => {
+            let text = chunk_text(&update["content"]);
+            if !text.is_empty() {
+                if let Some(StepBlock::Text(buf)) = state.blocks.last_mut() {
+                    buf.push_str(&text);
+                } else {
+                    state.blocks.push(StepBlock::Text(text.clone()));
+                }
+                out.records.push(json!({
+                    "type": "message_update",
+                    "assistantMessageEvent": { "type": "text_delta", "delta": text },
+                }));
+            }
+        }
+        "agent_thought_chunk" => {
+            let text = chunk_text(&update["content"]);
+            if !text.is_empty() {
+                if let Some(StepBlock::Thinking(buf)) = state.blocks.last_mut() {
+                    buf.push_str(&text);
+                } else {
+                    state.blocks.push(StepBlock::Thinking(text.clone()));
+                }
+                out.records.push(json!({
+                    "type": "message_update",
+                    "assistantMessageEvent": { "type": "thinking_delta", "delta": text },
+                }));
+            }
+        }
+        // User echoes are written by `start_turn` when a prompt is delivered;
+        // dropping `user_message_chunk` also prevents history snapshots from
+        // duplicating transcript rows.
+        "user_message_chunk" => {}
+        "tool_call" => {
+            state.flush_blocks(&mut out.records);
+            handle_tool_update(state, update, &mut out.records);
+        }
+        "tool_call_update" => {
+            handle_tool_update(state, update, &mut out.records);
+        }
+        "available_commands_update" => {
+            state.commands = parse_commands(update);
+        }
+        "current_mode_update" => {
+            if let Some(mode_id) = update
+                .get("currentModeId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+            {
+                state.work_mode = mode_id.to_owned();
+                out.records
+                    .push(json!({ "type": "work_mode_update", "mode": mode_id }));
+            }
+        }
+        "config_option_update" => {
+            let prev_mode = state.work_mode.clone();
+            let prev_effort = state.effort.clone();
+            let prev_model = state.model.as_ref().map(|model| model.id.clone());
+            state.adopt_catalog_and_selection(update);
+            if state.work_mode != prev_mode {
+                out.records
+                    .push(json!({ "type": "work_mode_update", "mode": state.work_mode }));
+            }
+            if state.effort != prev_effort
+                && let Some(level) = &state.effort
+            {
+                out.records
+                    .push(json!({ "type": "thinking_level_changed", "level": level }));
+            }
+            if state.model.as_ref().map(|model| model.id.as_str()) != prev_model.as_deref() {
+                out.records.push(state.state_record());
+            }
+        }
+        "usage_update" => {
+            let used = update.get("used").and_then(Value::as_u64);
+            let size = update.get("size").and_then(Value::as_u64);
+            if used.is_some() || size.is_some() {
+                if used.is_some() {
+                    state.meter.context_used = used;
+                }
+                if size.is_some() {
+                    state.meter.context_size = size;
+                }
+                out.records.push(json!({
+                    "type": "usage_update",
+                    "contextUsed": state.meter.context_used,
+                    "contextSize": state.meter.context_size,
+                }));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Parses an agent-initiated JSON-RPC request (`session/request_permission`, etc.).
+#[must_use]
+pub fn server_request(state: &mut Session, id: RequestId, method: &str, params: &Value) -> Translated {
+    let mut out = Translated::default();
+    if method != "session/request_permission" {
+        out.refuse = Some((id, format!("unsupported ACP client method: {method}")));
+        return out;
+    }
+    let options = parse_permission_options(params.get("options"));
+    if options.is_empty() {
+        out.answer = Some((id, cancelled_permission_answer()));
+        return out;
+    }
+    state.next_permission += 1;
+    let dialog_id = format!("agy-p{}", state.next_permission);
+    let title = params
+        .get("toolCall")
+        .and_then(|tool| tool.get("title"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or("Antigravity requests permission");
+    let message = permission_message(&params["toolCall"]);
+    let labels: Vec<String> = options
+        .iter()
+        .map(|option| display_permission_label(option))
+        .collect();
+    state.permissions.insert(
+        dialog_id.clone(),
+        PendingPermission {
+            rpc_id: id,
+            options,
+        },
+    );
+    out.records.push(json!({
+        "type": "extension_ui_request",
+        "id": dialog_id,
+        "method": "select",
+        "title": title,
+        "message": message,
+        "options": labels,
+    }));
+    out
+}
+
+/// Turns a user's dialog answer back into an ACP `RequestPermissionResponse`.
+#[must_use]
+pub fn permission_answer(pending: &PendingPermission, label: Option<&str>, cancelled: bool) -> Value {
+    if cancelled {
+        return cancelled_permission_answer();
+    }
+    let Some(label) = label else {
+        return cancelled_permission_answer();
+    };
+    let chosen = pending
+        .options
+        .iter()
+        .find(|option| display_permission_label(option).eq_ignore_ascii_case(label))
+        .or_else(|| {
+            pending
+                .options
+                .iter()
+                .find(|option| option.name.eq_ignore_ascii_case(label))
+        })
+        .or_else(|| {
+            if label.eq_ignore_ascii_case(ALLOW_LABEL) {
+                pending
+                    .options
+                    .iter()
+                    .find(|option| option.kind == "allow_once")
+            } else if label.eq_ignore_ascii_case(DENY_LABEL) {
+                pending
+                    .options
+                    .iter()
+                    .find(|option| option.kind == "reject_once")
+            } else {
+                None
+            }
+        });
+    match chosen {
+        Some(option) => json!({
+            "outcome": {
+                "outcome": "selected",
+                "optionId": option.option_id,
+            }
+        }),
+        None => cancelled_permission_answer(),
+    }
+}
+
+#[must_use]
+pub fn cancelled_permission_answer() -> Value {
+    json!({
+        "outcome": {
+            "outcome": "cancelled",
+        }
+    })
+}
+
+/// Formats an ACP prompt content array from daemon text and image blocks.
+#[must_use]
+pub fn prompt_blocks(text: &str, images: &[Value]) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    if !text.is_empty() {
+        blocks.push(json!({ "type": "text", "text": text }));
+    }
+    for image in images {
+        let data = image
+            .get("data")
+            .or_else(|| image.get("source").and_then(|src| src.get("data")))
+            .and_then(Value::as_str);
+        let mime = image
+            .get("mimeType")
+            .or_else(|| image.get("mediaType"))
+            .or_else(|| image.get("source").and_then(|src| src.get("media_type")))
+            .and_then(Value::as_str)
+            .unwrap_or("image/png");
+        if let Some(data) = data.filter(|raw| !raw.is_empty()) {
+            blocks.push(json!({
+                "type": "image",
+                "data": data,
+                "mimeType": mime,
+            }));
+        }
+    }
+    blocks
+}
+
+/// Derives the model catalog from an ACP session response or `config_option_update`.
+///
+/// When `configOptions` exposes separate `model` and `thought_level` selectors
+/// (as `agy acp` 1.6+ does), each base model gets the exact effort suffixes
+/// present in `models.availableModels` so models without variants (such as
+/// orchestrators) report no fake thinking levels.
+#[must_use]
+pub fn parse_catalog(payload: &Value) -> Vec<ModelRow> {
+    let available_ids: HashSet<&str> = payload
+        .get("models")
+        .and_then(|models| models.get("availableModels"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("modelId").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let options = payload.get("configOptions").and_then(Value::as_array);
+    let model_opt = options.and_then(|list| {
+        list.iter()
+            .find(|opt| opt.get("id").and_then(Value::as_str) == Some("model"))
+    });
+    let effort_opt = options.and_then(|list| {
+        list.iter()
+            .find(|opt| opt.get("id").and_then(Value::as_str) == Some("thought_level"))
+    });
+    let effort_order: Vec<String> = effort_opt
+        .and_then(|opt| opt.get("options"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("value").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if let Some(base_models) = model_opt
+        .and_then(|opt| opt.get("options"))
+        .and_then(Value::as_array)
+        && !base_models.is_empty()
+    {
+        return base_models
+            .iter()
+            .filter_map(|item| {
+                let id = item.get("value").and_then(Value::as_str)?.trim();
+                if id.is_empty() {
+                    return None;
+                }
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or(id)
+                    .to_owned();
+                let efforts = if available_ids.is_empty() {
+                    effort_order.clone()
+                } else {
+                    effort_order
+                        .iter()
+                        .filter(|level| available_ids.contains(format!("{id}-{level}").as_str()))
+                        .cloned()
+                        .collect()
+                };
+                Some(ModelRow {
+                    provider: PROVIDER.to_owned(),
+                    id: id.to_owned(),
+                    name,
+                    efforts,
+                })
+            })
+            .collect();
+    }
+
+    payload
+        .get("models")
+        .and_then(|models| models.get("availableModels"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = item.get("modelId").and_then(Value::as_str)?.trim();
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or(id)
+                        .to_owned();
+                    Some(ModelRow {
+                        provider: PROVIDER.to_owned(),
+                        id: id.to_owned(),
+                        name,
+                        efforts: Vec::new(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Appends a sign-in hint when an ACP error indicates missing authentication.
+#[must_use]
+pub fn format_rpc_error(message: &str) -> String {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("not authenticated")
+        || lower.contains("unauthenticated")
+        || lower.contains("login")
+        || lower.contains("sign in")
+        || lower.contains("auth")
+    {
+        format!("{message} (run `agy login` or `agy acp --login` in a terminal to sign in)")
+    } else {
+        message.to_owned()
+    }
+}
+
+fn handle_tool_update(state: &mut Session, update: &Value, records: &mut Vec<Value>) {
+    let Some(id) = update
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+    else {
+        return;
+    };
+    let tool = state.tools.entry(id.to_owned()).or_default();
+    if let Some(title) = update
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+    {
+        tool.name = title.to_owned();
+    } else if tool.name.is_empty()
+        && let Some(kind) = update.get("kind").and_then(Value::as_str)
+    {
+        tool.name = kind.to_owned();
+    }
+    if let Some(raw_input) = update.get("rawInput")
+        && !raw_input.is_null()
+    {
+        tool.args = raw_input.clone();
+    }
+    if !tool.started {
+        tool.started = true;
+        let name = if tool.name.is_empty() {
+            "tool".to_owned()
+        } else {
+            tool.name.clone()
+        };
+        let args = if tool.args.is_null() {
+            json!({})
+        } else {
+            tool.args.clone()
+        };
+        records.push(json!({
+            "type": "tool_execution_start",
+            "toolCallId": id,
+            "toolName": name,
+            "args": args,
+        }));
+    }
+    if let Some(output) = tool_output_text(update)
+        && !output.is_empty()
+    {
+        push_bounded(&mut tool.output, &output, TOOL_OUTPUT_CHARS);
+    }
+    let status = update.get("status").and_then(Value::as_str).unwrap_or("");
+    if matches!(status, "completed" | "failed") && !tool.finished {
+        tool.finished = true;
+        records.push(json!({
+            "type": "tool_execution_end",
+            "toolCallId": id,
+            "isError": status == "failed",
+            "result": {
+                "content": [{ "type": "text", "text": tool.output }],
+            },
+        }));
+    }
+}
+
+fn chunk_text(content: &Value) -> String {
+    if content.is_object() {
+        return content
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+    }
+    if let Some(parts) = content.as_array() {
+        return parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<&str>>()
+            .join("");
+    }
+    String::new()
+}
+
+fn tool_output_text(update: &Value) -> Option<String> {
+    if let Some(items) = update.get("content").and_then(Value::as_array) {
+        let mut chunks = Vec::new();
+        for item in items {
+            if let Some(text) = item
+                .get("content")
+                .and_then(|inner| inner.get("text"))
+                .and_then(Value::as_str)
+            {
+                chunks.push(text.to_owned());
+            } else if let Some(text) = item.get("text").and_then(Value::as_str) {
+                chunks.push(text.to_owned());
+            } else if item.get("type").and_then(Value::as_str) == Some("diff")
+                && let Some(path) = item.get("path").and_then(Value::as_str)
+            {
+                chunks.push(format!("modified {path}"));
+            }
+        }
+        if !chunks.is_empty() {
+            return Some(chunks.join("\n"));
+        }
+    }
+    if let Some(raw) = update.get("rawOutput")
+        && !raw.is_null()
+    {
+        return raw
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| serde_json::to_string(raw).ok());
+    }
+    None
+}
+
+fn parse_modes(modes: &Value) -> Vec<WorkModeOption> {
+    modes
+        .get("availableModes")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = item.get("id").and_then(Value::as_str)?.trim();
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or(id)
+                        .to_owned();
+                    let description = item
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    Some(WorkModeOption {
+                        id: id.to_owned(),
+                        name,
+                        description,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_option_list(options: Option<&Value>) -> Vec<WorkModeOption> {
+    options
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = item.get("value").and_then(Value::as_str)?.trim();
+                    if id.is_empty() {
+                        return None;
+                    }
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or(id)
+                        .to_owned();
+                    let description = item
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    Some(WorkModeOption {
+                        id: id.to_owned(),
+                        name,
+                        description,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_commands(update: &Value) -> Vec<SlashCommand> {
+    update
+        .get("availableCommands")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let name = item.get("name").and_then(Value::as_str)?.trim();
+                    if name.is_empty() {
+                        return None;
+                    }
+                    let description = item
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    Some(SlashCommand {
+                        name: name.to_owned(),
+                        description,
+                        source: None,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_permission_options(options: Option<&Value>) -> Vec<PermissionOption> {
+    options
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let option_id = item.get("optionId").and_then(Value::as_str)?.trim();
+                    if option_id.is_empty() {
+                        return None;
+                    }
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or(option_id)
+                        .to_owned();
+                    let kind = item
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    Some(PermissionOption {
+                        option_id: option_id.to_owned(),
+                        name,
+                        kind,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn display_permission_label(option: &PermissionOption) -> String {
+    match option.kind.as_str() {
+        "allow_once" => ALLOW_LABEL.to_owned(),
+        "reject_once" => DENY_LABEL.to_owned(),
+        _ => option.name.clone(),
+    }
+}
+
+fn permission_message(tool_call: &Value) -> String {
+    if let Some(raw_input) = tool_call.get("rawInput")
+        && !raw_input.is_null()
+    {
+        if let Some(command) = raw_input.get("command").and_then(Value::as_str) {
+            return command.to_owned();
+        }
+        if let Some(path) = raw_input.get("path").and_then(Value::as_str) {
+            return path.to_owned();
+        }
+        if let Ok(text) = serde_json::to_string_pretty(raw_input) {
+            return text;
+        }
+    }
+    tool_call
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn push_bounded(buf: &mut String, extra: &str, max_chars: usize) {
+    let remaining = max_chars.saturating_sub(buf.chars().count());
+    if remaining == 0 {
+        return;
+    }
+    if extra.chars().count() <= remaining {
+        buf.push_str(extra);
+    } else {
+        buf.extend(extra.chars().take(remaining));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_session_response() -> Value {
+        json!({
+            "sessionId": "e00217c1-feaa-4898-a87e-2795ff8e5ba4",
+            "models": {
+                "availableModels": [
+                    { "modelId": "gemini-4-neon-high", "name": "Gemini Neon (High)" },
+                    { "modelId": "gemini-4-neon-xhigh", "name": "Gemini Neon (XHigh)" },
+                    { "modelId": "gemini-4-neon-low", "name": "Gemini Neon (Low)" },
+                    { "modelId": "gemini-4-carbon-high", "name": "Gemini Carbon (High)" },
+                    { "modelId": "gemini-4-carbon-low", "name": "Gemini Carbon (Low)" },
+                    { "modelId": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)" }
+                ],
+                "currentModelId": "gemini-4-neon-high"
+            },
+            "modes": {
+                "currentModeId": "default",
+                "availableModes": [
+                    { "id": "default", "name": "Default", "description": "Ask before edits and commands." },
+                    { "id": "accept-edits", "name": "Accept edits", "description": "Approve edits." },
+                    { "id": "auto", "name": "Auto", "description": "Approve safe commands." },
+                    { "id": "plan", "name": "Plan", "description": "Plan first." }
+                ]
+            },
+            "configOptions": [
+                {
+                    "id": "model",
+                    "name": "Model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "gemini-4-neon",
+                    "options": [
+                        { "value": "gemini-4-neon", "name": "Gemini Neon" },
+                        { "value": "gemini-4-carbon", "name": "Gemini Carbon" },
+                        { "value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)" }
+                    ]
+                },
+                {
+                    "id": "thought_level",
+                    "name": "Thinking Level",
+                    "category": "thought_level",
+                    "type": "select",
+                    "currentValue": "high",
+                    "options": [
+                        { "value": "low", "name": "Low" },
+                        { "value": "medium", "name": "Medium" },
+                        { "value": "high", "name": "High" },
+                        { "value": "xhigh", "name": "Extra" }
+                    ]
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn adopts_session_models_efforts_and_modes() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        session.adopt_session(&sample_session_response());
+
+        assert_eq!(session.session_id, "e00217c1-feaa-4898-a87e-2795ff8e5ba4");
+        assert_eq!(session.work_mode, "default");
+        assert_eq!(session.work_modes.len(), 4);
+        assert_eq!(session.model.as_ref().unwrap().id, "gemini-4-neon");
+        assert_eq!(session.effort.as_deref(), Some("high"));
+
+        let neon = session.catalog_row("gemini-4-neon").unwrap();
+        assert_eq!(neon.efforts, vec!["low", "high", "xhigh"]);
+        let orchestrator = session.catalog_row("gemini-pro-orchestrator-neon").unwrap();
+        assert!(orchestrator.efforts.is_empty());
+    }
+
+    #[test]
+    fn translates_streaming_thoughts_text_and_tools() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        let start = session.start_turn("List files", &[]);
+        assert_eq!(start[0]["type"], "agent_start");
+        assert_eq!(start[1]["message"]["role"], "user");
+
+        let thought = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": { "type": "text", "text": "Checking workspace" }
+                }
+            }),
+        );
+        assert_eq!(
+            thought.records[0]["assistantMessageEvent"]["type"],
+            "thinking_delta"
+        );
+
+        let tool_start = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-1",
+                    "title": "run_command",
+                    "kind": "execute",
+                    "status": "in_progress",
+                    "rawInput": { "command": "ls" }
+                }
+            }),
+        );
+        assert_eq!(tool_start.records[0]["type"], "message_end");
+        assert_eq!(tool_start.records[1]["type"], "tool_execution_start");
+        assert_eq!(tool_start.records[1]["toolName"], "run_command");
+
+        let tool_end = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-1",
+                    "status": "completed",
+                    "content": [{ "type": "content", "content": { "type": "text", "text": "README.md" } }]
+                }
+            }),
+        );
+        assert_eq!(tool_end.records[0]["type"], "tool_execution_end");
+        assert_eq!(tool_end.records[0]["isError"], false);
+        assert_eq!(
+            tool_end.records[0]["result"]["content"][0]["text"],
+            "README.md"
+        );
+
+        let text = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "Done." }
+                }
+            }),
+        );
+        assert_eq!(text.records[0]["assistantMessageEvent"]["type"], "text_delta");
+
+        let settled = session.finish_turn(&json!({ "stopReason": "end_turn" }));
+        assert_eq!(settled.records[0]["type"], "message_end");
+        assert_eq!(settled.records[1], json!({ "type": "agent_settled" }));
+    }
+
+    #[test]
+    fn maps_permission_request_and_answer_roundtrip() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        let req = server_request(
+            &mut session,
+            RequestId::Number(7),
+            "session/request_permission",
+            &json!({
+                "toolCall": { "title": "Run ls", "rawInput": { "command": "ls -la" } },
+                "options": [
+                    { "optionId": "allow-1", "name": "Allow once", "kind": "allow_once" },
+                    { "optionId": "allow-all", "name": "Always allow", "kind": "allow_always" },
+                    { "optionId": "deny-1", "name": "Deny", "kind": "reject_once" }
+                ]
+            }),
+        );
+        assert_eq!(req.records[0]["type"], "extension_ui_request");
+        let dialog_id = req.records[0]["id"].as_str().unwrap().to_owned();
+        let pending = session.take_permission(&dialog_id).unwrap();
+        assert_eq!(
+            permission_answer(&pending, Some(ALLOW_LABEL), false),
+            json!({ "outcome": { "outcome": "selected", "optionId": "allow-1" } })
+        );
+        assert_eq!(
+            permission_answer(&pending, Some("Always allow"), false),
+            json!({ "outcome": { "outcome": "selected", "optionId": "allow-all" } })
+        );
+        assert_eq!(
+            permission_answer(&pending, Some(DENY_LABEL), false),
+            json!({ "outcome": { "outcome": "selected", "optionId": "deny-1" } })
+        );
+        assert_eq!(
+            permission_answer(&pending, None, true),
+            json!({ "outcome": { "outcome": "cancelled" } })
+        );
+    }
+
+    #[test]
+    fn drops_user_message_chunks_to_avoid_replay_duplicates() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        let out = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "content": { "type": "text", "text": "replayed" }
+                }
+            }),
+        );
+        assert!(out.records.is_empty());
+    }
+
+    #[test]
+    fn translates_usage_updates() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        let out = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "usage_update",
+                    "used": 1024,
+                    "size": 1048576
+                }
+            }),
+        );
+        assert_eq!(
+            out.records[0],
+            json!({
+                "type": "usage_update",
+                "contextUsed": 1024,
+                "contextSize": 1048576,
+            })
+        );
+    }
+
+    #[test]
+    fn adds_login_hint_on_auth_errors() {
+        let formatted = format_rpc_error("User is not authenticated");
+        assert!(formatted.contains("agy login"));
+        assert!(formatted.contains("agy acp --login"));
+    }
+}

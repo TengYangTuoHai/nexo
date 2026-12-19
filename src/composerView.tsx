@@ -239,7 +239,6 @@ import {
   allShells,
   alternateModifier,
   answerDialog,
-  backgroundJobs,
   composerCompletionHidden,
   composerRows,
   connection,
@@ -268,17 +267,9 @@ import {
   writingInComposer,
   hostSessions,
   openDraftSessions,
-  expandedJob,
   historyIndex,
   focusComposerRequest,
   isGitRepo,
-  jobInputs,
-  jobLogBusy,
-  jobLogs,
-  killBackgroundJob,
-  lastLine,
-  sendJobInput,
-  setJobInput,
   liveRow,
   composerThinkingLevel,
   modelControlHover,
@@ -299,8 +290,8 @@ import {
   setup,
   startFromOrigin,
   stopRun,
+  threadLoading,
   threadWorkMode,
-  toggleJobLog,
   usePreviousWorktree,
   workspaceMenuOpen,
   activeEnvironmentId,
@@ -435,9 +426,9 @@ export function CompletionRowView(props: { row: () => CompletionRow }) {
 }
 
 /* DSH's two composer readings: how fast the thread's agent generates, and how much
- * of the prompt its provider served from cache. They sit in T3 Code's context strip
- * under the composer card, with the checkout, the branch and the permissions, and
- * read at the same weight as those.
+ * of the prompt its provider served from cache. They sit above the input inside
+ * the composer card, right-aligned, and read at the same muted weight as the rest
+ * of the composer's secondary lines.
  *
  * The speed is the response being written while one is being written, and the
  * settled sum of what the agent reported once nothing is. The live one is timed
@@ -461,7 +452,7 @@ function ComposerStats() {
     const threadId = activeThreadId();
     /* Read where the rate is used: the row changes per delta, the clock per
      * second, and the reading follows both. */
-    if (liveRow() === null || threadId === null) return null;
+    if (liveRow() === null || threadId === null || threadLoading()) return null;
     const output = liveOutput(threadId, now());
     if (output === null) return null;
     const label = tokenRateLabel(output.tokens, output.elapsedMs);
@@ -469,14 +460,14 @@ function ComposerStats() {
   };
   const settledRate = () => {
     const threadId = activeThreadId();
-    if (threadId === null) return null;
+    if (threadId === null || threadLoading()) return null;
     const reported = projectedReportedOutput(threadId);
     const label = tokenRateLabel(reported.tokens, reported.durationMs);
     return label === null ? null : { label, reported };
   };
   const cacheHit = () => {
     const threadId = activeThreadId();
-    return threadId === null ? null : cacheHitPercent(projectedUsage(threadId));
+    return threadId === null || threadLoading() ? null : cacheHitPercent(projectedUsage(threadId));
   };
   const speed = () => liveRate() ?? settledRate();
   return (
@@ -484,7 +475,7 @@ function ComposerStats() {
       <View
         testID="composer-stats"
         class="flex-row items-center"
-        style={{ flexDirection: "row", alignItems: "center", gap: 12, flexShrink: 0 }}
+        style={{ flexDirection: "row", alignItems: "center", gap: 12, flexShrink: 0, alignSelf: "flex-end", marginBottom: 6 }}
       >
         <If when={liveRate()}>{(reading) => (
           <StatsReading
@@ -578,146 +569,6 @@ export function Composer(props: { autoFocus?: boolean }) {
       <If when={setupCardVisible()}>
         <WorktreeSetupCard />
       </If>
-      {/* Background work: what the agent started that outlives the call which
-       * started it, while it is still going — with the one action a person can take
-       * on it. A job the host has settled is history and keeps no card here, which
-       * is what `backgroundJobs` decides. */}
-      <If when={backgroundJobs().length > 0}>
-        <View
-          testID="background-jobs"
-          class="w-full flex-col"
-          style={{ width: "100%", flexDirection: "column", gap: 6, paddingBottom: 8 }}
-        >
-          <Each of={backgroundJobs()} key={(job) => job.id}>
-            {(job) => (
-              <View
-                testID={`background-job-${job().id}`}
-                class="w-full flex-col"
-                style={{
-                  width: "100%",
-                  flexDirection: "column",
-                  borderRadius: 10,
-                  borderWidth: 1,
-                  borderColor: withAlpha(palette.border, 0.7),
-                  backgroundColor: withAlpha(palette.muted, 0.45),
-                  overflow: "hidden",
-                }}
-              >
-                <View
-                  class="w-full flex-row items-center"
-                  style={{
-                    width: "100%",
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: 10,
-                    paddingHorizontal: 10,
-                    paddingVertical: 6,
-                  }}
-                >
-                  <WorkingSpinner
-                    testID={`background-job-spinner-${job().id}`}
-                    size={10}
-                    tint={job().status === "running" ? palette.update : palette.mutedForeground}
-                  />
-                  <Text
-                    style={{
-                      color: palette.foreground,
-                      fontSize: 12,
-                      flexShrink: 1,
-                      minWidth: 0,
-                      numberOfLines: 1,
-                      textOverflow: "ellipsis",
-                    }}
-                  >
-                    {job().label}
-                  </Text>
-                  {/* The line opens the log: a job is a status line until someone
-                   * wants to read what it printed. */}
-                  <View
-                    testID={`background-job-toggle-${job().id}`}
-                    onPress={() => toggleJobLog(job().id)}
-                    hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.05) }}
-                    style={{ flex: 1, minWidth: 0, borderRadius: 6, paddingHorizontal: 4, paddingVertical: 2 }}
-                  >
-                    <Text
-                      testID={`background-job-line-${job().id}`}
-                      style={{ color: palette.mutedForeground, fontSize: 11, minWidth: 0, numberOfLines: 1 }}
-                    >
-                      {`${job().status}${job().detail === null ? "" : ` · ${job().detail}`}${lastLine(job().output)}`}
-                    </Text>
-                  </View>
-                  <If when={job().status === "running" || job().status === "stopping"}>
-                    <View
-                      testID={`background-job-kill-${job().id}`}
-                      accessibilityLabel={t("jobs.stopLabel", { label: job().label })}
-                      onPress={() => killBackgroundJob(job().id)}
-                      hoverStyle={{ backgroundColor: withAlpha(palette.foreground, 0.08) }}
-                      style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 }}
-                    >
-                      <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>{t("jobs.stop")}</Text>
-                    </View>
-                  </If>
-                </View>
-                <If when={expandedJob() === job().id}>
-                  <View
-                    testID={`background-job-log-${job().id}`}
-                    style={{
-                      borderTopWidth: 1,
-                      borderTopColor: withAlpha(palette.border, 0.5),
-                      backgroundColor: withAlpha(palette.background, 0.6),
-                    }}
-                  >
-                    <Scroll scrollsToTop={false} style={{ maxHeight: 200, paddingHorizontal: 10, paddingVertical: 8 }}>
-                      <Text
-                        style={{
-                          color: palette.foreground,
-                          fontSize: 11,
-                          lineHeight: 16,
-                          fontFamily: "monospace",
-                        }}
-                      >
-                        {(jobLogs()[job().id] ?? (jobLogBusy() ? t("jobs.reading") : "")).trim() ||
-                          (job().output ?? "").trim() ||
-                          t("jobs.nothing")}
-                      </Text>
-                    </Scroll>
-                    <If when={job().status === "running"}>
-                      <View
-                        testID={`background-job-input-row-${job().id}`}
-                        style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, paddingBottom: 8 }}
-                      >
-                        <Input
-                          testID={`background-job-input-${job().id}`}
-                          value={jobInputs()[job().id] ?? ""}
-                          onChange={(event) => setJobInput(job().id, event.value)}
-                          onSubmit={() => {
-                            sendJobInput(job().id, jobInputs()[job().id] ?? "");
-                            setJobInput(job().id, "");
-                          }}
-                          placeholder={t("jobs.inputPlaceholder")}
-                          submitBehavior="submit"
-                          style={{ flex: 1, minWidth: 0, minHeight: 30, color: palette.foreground, caretColor: palette.primary, fontSize: 12, lineHeight: 18, backgroundColor: "transparent", borderWidth: 0, padding: 0 }}
-                        />
-                        <View
-                          testID={`background-job-input-send-${job().id}`}
-                          onPress={() => {
-                            sendJobInput(job().id, jobInputs()[job().id] ?? "");
-                            setJobInput(job().id, "");
-                          }}
-                          style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6, backgroundColor: palette.primary }}
-                        >
-                          <Text style={{ color: palette.background, fontSize: 11 }}>{t("jobs.send")}</Text>
-                        </View>
-                      </View>
-                    </If>
-                  </View>
-                </If>
-              </View>
-            )}
-          </Each>
-        </View>
-      </If>
-
       {/* The completion list sits on the composer's own card, where T3 Code puts
        * its command menu: the rows the typed word offers — the agent's commands
        * after `/`, its skills after `$`, the checkout's paths after `@`. A pick
@@ -844,6 +695,7 @@ export function Composer(props: { autoFocus?: boolean }) {
               </Each>
             </View>
           </If>
+          <ComposerStats />
           <Input
             testID="composer-input"
             ref={(node) => { input = node; }}
@@ -1014,7 +866,6 @@ export function Composer(props: { autoFocus?: boolean }) {
             {`· ${currentShell()!.branch ?? formatWorktreePathForDisplay(currentShell()!.worktreePath!)}`}
           </Text>
         </If>
-        <ComposerStats />
         <View style={{ flex: 1, minWidth: 0 }} />
         <PopupMenu
           open={permissionsMenu() === "composer"}

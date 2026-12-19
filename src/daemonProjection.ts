@@ -79,6 +79,10 @@ type Row = {
   nextCursor: string | null;
   snapshotSeq: number;
   generation: number;
+  /** Bumped each time this thread's own snapshot replaces its transcript state.
+   *  Unlike `generation`, shell rows and events never move it: it is how a read
+   *  knows its fresh snapshot has landed. */
+  snapshotEpoch: number;
   /** The row Pi is still writing, as it arrived; `null` when nothing is being
    * written. It stays in `messages` — its tool calls are their own entities and
    * attach to the message they belong to — and this is a reference to the same
@@ -535,7 +539,7 @@ function rowFor(threadId: string, environmentId: EnvironmentId = "local"): Row {
       messages: [],
       messageIndex: new Map(),
       runs: new Map(),
-      nextCursor: null, snapshotSeq: -1, generation: ++nextGeneration,
+      nextCursor: null, snapshotSeq: -1, generation: ++nextGeneration, snapshotEpoch: 0,
       streaming: null,
       waitingCalls: new Map(),
       setup: null,
@@ -687,6 +691,7 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
     }
     row.snapshotSeq = snapshot.throughSeq;
     row.generation = ++nextGeneration;
+    row.snapshotEpoch += 1;
     row.nextCursor = snapshot.transcript?.nextCursor ?? null;
     if (accept(id, "shell", snapshot.throughSeq)) replaceShell(row, shell, scoped, snapshot.throughSeq);
     // The runtime row is part of a thread scope's answer, and so is the question
@@ -1013,11 +1018,13 @@ export function projectedShell(id: string): ThreadShell | null {
   return row === undefined ? null : shellOf(row);
 }
 
-/** Whether a thread's own snapshot has been applied: a shell row describes its
- * sidebar entry only, never its transcript. */
-export function projectedThreadLoaded(id: string): boolean {
+/** How many snapshots of this thread have landed. A shell row describes its
+ * sidebar entry only, never its transcript; a read captures the epoch when it
+ * opens and its loading state ends when the epoch moves, so a thread read before
+ * still has its transcript cached but it is not this read's answer. */
+export function projectedThreadSnapshotEpoch(id: string): number {
   revision();
-  return (rows.get(id)?.snapshotSeq ?? -1) >= 0;
+  return rows.get(id)?.snapshotEpoch ?? 0;
 }
 
 /** The runtime row for a thread, or `null` while the daemon has none. Read by the

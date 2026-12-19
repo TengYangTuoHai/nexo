@@ -1,0 +1,981 @@
+//! Google Antigravity over its official Agent Client Protocol (ACP) stdio server
+//! (`agy acp --stdio`).
+//!
+//! This transport runs the unmodified `agy` binary as one subprocess per thread
+//! and talks standard JSON-RPC 2.0 over stdin/stdout:
+//!
+//! * **No credential extraction or proxying.** It relies on the user's own
+//!   `agy login` / `agy acp --login` state and never reads `~/.gemini` tokens.
+//! * **No override or bypass flags.** It passes only `acp --stdio` (never
+//!   `--dangerously-skip-permissions`, `--override_user_agent_name` or custom
+//!   endpoints). Permission requests are surfaced as `extension_ui_request`
+//!   dialogs so the person decides.
+//! * **One queue worker per session.** `session/prompt` blocks until the turn
+//!   settles, so running it on a dedicated worker keeps the stdout reader free
+//!   to stream `session/update` notifications and answer permission requests.
+
+mod translate;
+
+use crate::bridge::{BridgeError, Record, SlashCommand};
+use crate::records::{RecordSink, record_stream};
+use crate::runtime::Transport;
+use nexo_proto::entities::{WorkMode, WorkModeOption};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+use translate::{RequestId, Session};
+
+const INIT_TIMEOUT: Duration = Duration::from_secs(30);
+const START_TIMEOUT: Duration = Duration::from_secs(90);
+const SETTINGS_TIMEOUT: Duration = Duration::from_secs(30);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+const STDERR_TAIL_BYTES: usize = 4096;
+
+/// How to spawn `agy acp --stdio`.
+#[derive(Debug, Clone)]
+pub struct AgyConfig {
+    pub program: PathBuf,
+    pub path: String,
+    pub cwd: PathBuf,
+    pub work_mode: WorkMode,
+    pub resume_session: Option<String>,
+}
+
+/// One queued turn dispatched on the session worker thread.
+enum TurnJob {
+    Prompt {
+        text: String,
+        images: Vec<Value>,
+    },
+    Stop,
+}
+
+type PendingMap = HashMap<i64, Sender<Result<Value, String>>>;
+
+struct RpcClient {
+    stdin: Mutex<ChildStdin>,
+    pending: Mutex<PendingMap>,
+    next_id: AtomicI64,
+    stderr_tail: Mutex<String>,
+    closed: AtomicBool,
+}
+
+impl RpcClient {
+    fn send_raw(&self, payload: &Value) -> Result<(), String> {
+        let mut line = serde_json::to_string(payload).map_err(|err| err.to_string())?;
+        line.push('\n');
+        let mut stdin = self.stdin.lock().expect("agy stdin");
+        stdin
+            .write_all(line.as_bytes())
+            .and_then(|()| stdin.flush())
+            .map_err(|err| err.to_string())
+    }
+
+    fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err("Antigravity ACP server is closed".to_owned());
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = channel();
+        self.pending.lock().expect("agy pending").insert(id, tx);
+        if let Err(err) = self.send_raw(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        })) {
+            self.pending.lock().expect("agy pending").remove(&id);
+            return Err(err);
+        }
+        match rx.recv_timeout(timeout) {
+            Ok(result) => result.map_err(|msg| translate::format_rpc_error(&msg)),
+            Err(_) => {
+                self.pending.lock().expect("agy pending").remove(&id);
+                Err(format!(
+                    "Antigravity did not answer `{method}` in time"
+                ))
+            }
+        }
+    }
+
+    fn notify(&self, method: &str, params: Value) -> Result<(), String> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err("Antigravity ACP server is closed".to_owned());
+        }
+        self.send_raw(&json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+        }))
+    }
+
+    fn respond(&self, id: &RequestId, result: Value) -> Result<(), String> {
+        self.send_raw(&json!({
+            "jsonrpc": "2.0",
+            "id": id.value(),
+            "result": result,
+        }))
+    }
+
+    fn respond_error(&self, id: &RequestId, code: i64, message: &str) -> Result<(), String> {
+        self.send_raw(&json!({
+            "jsonrpc": "2.0",
+            "id": id.value(),
+            "error": { "code": code, "message": message },
+        }))
+    }
+
+    fn fail_all(&self, reason: &str) {
+        self.closed.store(true, Ordering::SeqCst);
+        let mut pending = self.pending.lock().expect("agy pending");
+        for (_, tx) in pending.drain() {
+            let _ = tx.send(Err(reason.to_owned()));
+        }
+    }
+
+    fn stderr_tail(&self) -> String {
+        self.stderr_tail.lock().expect("agy stderr").clone()
+    }
+}
+
+/// One live `agy acp --stdio` session backing a single daemon thread.
+pub struct AgySession {
+    epoch: String,
+    rpc: Arc<RpcClient>,
+    state: Arc<Mutex<Session>>,
+    records: RecordSink,
+    jobs: Sender<TurnJob>,
+    closed: Arc<AtomicBool>,
+    child: Mutex<Option<Child>>,
+    reader: Mutex<Option<JoinHandle<()>>>,
+    stderr_reader: Mutex<Option<JoinHandle<()>>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl AgySession {
+    /// Spawns `agy acp --stdio`, runs `initialize`, opens or resumes the session,
+    /// and starts streaming records.
+    pub fn start(config: &AgyConfig, generation: u64) -> Result<(AgySession, Receiver<Record>), String> {
+        let mut command = Command::new(&config.program);
+        command
+            .arg("acp")
+            .arg("--stdio")
+            .current_dir(&config.cwd)
+            .env("PATH", &config.path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command
+            .spawn()
+            .map_err(|err| format!("failed to start `{}`: {err}", config.program.display()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "agy acp stdin was not piped".to_owned())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "agy acp stdout was not piped".to_owned())?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| "agy acp stderr was not piped".to_owned())?;
+
+        let epoch = format!("agy-{}-{generation}", std::process::id());
+        let (records, record_rx) = record_stream(epoch.clone());
+        let rpc = Arc::new(RpcClient {
+            stdin: Mutex::new(stdin),
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicI64::new(1),
+            stderr_tail: Mutex::new(String::new()),
+            closed: AtomicBool::new(false),
+        });
+        let state = Arc::new(Mutex::new(Session::new(config.work_mode.clone())));
+        let closed = Arc::new(AtomicBool::new(false));
+        let (job_tx, job_rx) = channel();
+
+        let stderr_reader = spawn_stderr_reader(stderr, Arc::clone(&rpc));
+        let reader = spawn_stdout_reader(
+            stdout,
+            Arc::clone(&rpc),
+            Arc::clone(&state),
+            Arc::clone(&records),
+            Arc::clone(&closed),
+        );
+
+        let init_result = rpc.request(
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {},
+                "clientInfo": {
+                    "name": "nexo-nsh",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+            }),
+            INIT_TIMEOUT,
+        );
+        if let Err(err) = init_result {
+            terminate_child(&rpc, &mut child, &closed);
+            let _ = reader.join();
+            let _ = stderr_reader.join();
+            return Err(err);
+        }
+
+        let cwd_str = config.cwd.to_string_lossy().into_owned();
+        let open_result = match config.resume_session.as_deref().filter(|id| !id.is_empty()) {
+            Some(session_id) => rpc.request(
+                "session/resume",
+                json!({
+                    "sessionId": session_id,
+                    "cwd": cwd_str,
+                    "mcpServers": [],
+                }),
+                START_TIMEOUT,
+            ),
+            None => rpc.request(
+                "session/new",
+                json!({
+                    "cwd": cwd_str,
+                    "mcpServers": [],
+                }),
+                START_TIMEOUT,
+            ),
+        };
+        let open_value = match open_result {
+            Ok(value) => value,
+            Err(err) => {
+                terminate_child(&rpc, &mut child, &closed);
+                let _ = reader.join();
+                let _ = stderr_reader.join();
+                return Err(err);
+            }
+        };
+
+        let (session_id, requested_mode, current_mode) = {
+            let mut session = state.lock().expect("agy state");
+            let requested = session.work_mode.clone();
+            session.adopt_session(&open_value);
+            if session.session_id.is_empty() {
+                drop(session);
+                terminate_child(&rpc, &mut child, &closed);
+                let _ = reader.join();
+                let _ = stderr_reader.join();
+                return Err("Antigravity opened a session without returning a sessionId".to_owned());
+            }
+            (session.session_id.clone(), requested, session.work_mode.clone())
+        };
+
+        if !requested_mode.is_empty() && requested_mode != current_mode {
+            let _ = rpc.request(
+                "session/set_mode",
+                json!({
+                    "sessionId": session_id,
+                    "modeId": requested_mode,
+                }),
+                SETTINGS_TIMEOUT,
+            );
+            state.lock().expect("agy state").work_mode = requested_mode;
+        }
+
+        let worker = spawn_worker(
+            job_rx,
+            Arc::clone(&rpc),
+            Arc::clone(&state),
+            Arc::clone(&records),
+            Arc::clone(&closed),
+        );
+
+        let session = AgySession {
+            epoch,
+            rpc,
+            state,
+            records,
+            jobs: job_tx,
+            closed,
+            child: Mutex::new(Some(child)),
+            reader: Mutex::new(Some(reader)),
+            stderr_reader: Mutex::new(Some(stderr_reader)),
+            worker: Mutex::new(Some(worker)),
+        };
+        session.emit_state();
+        let mode = session.state.lock().expect("agy state").work_mode.clone();
+        session.emit(json!({ "type": "work_mode_update", "mode": mode }));
+        Ok((session, record_rx))
+    }
+
+    fn emit(&self, record: Value) {
+        (self.records)(record);
+    }
+
+    fn emit_state(&self) {
+        let record = self.state.lock().expect("agy state").state_record();
+        self.emit(record);
+    }
+
+    fn emit_response(&self, command: &str, answer: &Value, id: Option<&Value>) {
+        let mut record = answer.clone();
+        if let Value::Object(ref mut object) = record {
+            object.insert("type".to_owned(), json!("response"));
+            object.insert("command".to_owned(), json!(command));
+            if let Some(id) = id {
+                object.insert("id".to_owned(), id.clone());
+            }
+        }
+        self.emit(record);
+    }
+
+    fn command(&self, record: &Value, _timeout: Duration) -> Result<Value, BridgeError> {
+        let command = record.get("type").and_then(Value::as_str).unwrap_or("");
+        let answer = match command {
+            "prompt" | "follow_up" | "steer" => self.submit_prompt(record),
+            "abort" => self.abort(),
+            "get_state" => Ok(json!({
+                "success": true,
+                "data": self.state.lock().expect("agy state").state_value(),
+            })),
+            "get_commands" => Ok(json!({
+                "success": true,
+                "data": { "commands": self.commands_value() },
+            })),
+            "set_model" => self.set_model(
+                record.get("modelId").and_then(Value::as_str).unwrap_or(""),
+            ),
+            "set_thinking_level" => self.set_thinking_level(
+                record.get("level").and_then(Value::as_str).unwrap_or(""),
+            ),
+            "get_available_models" => Ok(json!({
+                "success": true,
+                "data": { "models": self.state.lock().expect("agy state").models_value() },
+            })),
+            "get_available_thinking_levels" => Ok(json!({
+                "success": true,
+                "data": { "levels": self.state.lock().expect("agy state").efforts() },
+            })),
+            "available_work_modes" => Ok(json!({
+                "success": true,
+                "data": { "modes": self.state.lock().expect("agy state").work_modes.clone() },
+            })),
+            "available_agent_presets" => Ok(json!({
+                "success": true,
+                "data": { "presets": [], "selected": Value::Null },
+            })),
+            "set_agent_preset" => Ok(json!({
+                "success": false,
+                "error": "Antigravity ACP threads do not use agent presets",
+            })),
+            "set_work_mode" => self.set_work_mode(
+                record.get("mode").and_then(Value::as_str).unwrap_or(""),
+            ),
+            "extension_ui_response" => self.answer_permission(record),
+            "clear_queue" => {
+                let queue = self.state.lock().expect("agy state").clear_queue();
+                self.emit(queue);
+                Ok(json!({ "success": true }))
+            }
+            "get_messages" => Ok(json!({
+                "success": false,
+                "error": "Antigravity does not replay a session's transcript; this daemon's store is the transcript",
+            })),
+            "fork_session" | "new_session" | "switch_session" => Ok(json!({
+                "success": false,
+                "error": "Antigravity keeps one conversation per thread",
+            })),
+            "job_output" | "kill_job" => Ok(json!({
+                "success": false,
+                "error": "Antigravity ACP has no separate background job channel",
+            })),
+            other => Ok(json!({
+                "success": false,
+                "error": format!("Antigravity has no answer for `{other}`"),
+            })),
+        }?;
+        if matches!(
+            command,
+            "prompt" | "steer" | "follow_up" | "abort" | "get_state" | "set_model"
+        ) {
+            self.emit_response(command, &answer, record.get("id"));
+        }
+        Ok(answer)
+    }
+
+    fn commands_value(&self) -> Vec<Value> {
+        self.state
+            .lock()
+            .expect("agy state")
+            .commands
+            .iter()
+            .map(|cmd| {
+                json!({
+                    "name": cmd.name,
+                    "description": cmd.description,
+                })
+            })
+            .collect()
+    }
+
+    fn submit_prompt(&self, record: &Value) -> Result<Value, BridgeError> {
+        let text = record
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let images = record
+            .get("images")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if text.trim().is_empty() && images.is_empty() {
+            return Ok(json!({ "success": false, "error": "there is nothing to send" }));
+        }
+        let queued = {
+            let mut state = self.state.lock().expect("agy state");
+            if state.turn_active {
+                Some(state.enqueue(&text, &images))
+            } else {
+                state.turn_active = true;
+                None
+            }
+        };
+        if let Some(queue_record) = queued {
+            self.emit(queue_record);
+            return Ok(json!({ "success": true, "data": { "disposition": "queued" } }));
+        }
+        self.jobs
+            .send(TurnJob::Prompt { text, images })
+            .map_err(|_| BridgeError::Gone("Antigravity session worker stopped".to_owned()))?;
+        Ok(json!({ "success": true, "data": { "disposition": "started" } }))
+    }
+
+    fn abort(&self) -> Result<Value, BridgeError> {
+        let (session_id, abandoned) = {
+            let mut state = self.state.lock().expect("agy state");
+            if !state.turn_active {
+                return Ok(json!({ "success": true, "aborted": false }));
+            }
+            state.aborted = true;
+            (state.session_id.clone(), state.drain_permissions())
+        };
+        for pending in abandoned {
+            let _ = self
+                .rpc
+                .respond(&pending.rpc_id, translate::cancelled_permission_answer());
+        }
+        let _ = self
+            .rpc
+            .notify("session/cancel", json!({ "sessionId": session_id }));
+        Ok(json!({ "success": true, "aborted": true }))
+    }
+
+    fn set_model(&self, model_id: &str) -> Result<Value, BridgeError> {
+        if model_id.trim().is_empty() {
+            return Ok(json!({ "success": false, "error": "that model carries no id to send" }));
+        }
+        let (session_id, has_config) = {
+            let state = self.state.lock().expect("agy state");
+            (state.session_id.clone(), state.has_model_config())
+        };
+        let result = if has_config {
+            self.rpc.request(
+                "session/set_config_option",
+                json!({
+                    "sessionId": session_id,
+                    "configId": "model",
+                    "value": model_id,
+                }),
+                SETTINGS_TIMEOUT,
+            )
+        } else {
+            self.rpc.request(
+                "session/set_model",
+                json!({
+                    "sessionId": session_id,
+                    "modelId": model_id,
+                }),
+                SETTINGS_TIMEOUT,
+            )
+        };
+        match result {
+            Ok(value) => {
+                let model = {
+                    let mut state = self.state.lock().expect("agy state");
+                    state.adopt_catalog_and_selection(&value);
+                    state.set_current_model_by_id(model_id);
+                    state.model_value()
+                };
+                self.emit_state();
+                Ok(json!({ "success": true, "data": { "model": model } }))
+            }
+            Err(err) => Ok(json!({ "success": false, "error": err })),
+        }
+    }
+
+    fn set_thinking_level(&self, level: &str) -> Result<Value, BridgeError> {
+        if level.trim().is_empty() {
+            return Ok(json!({ "success": false, "error": "that is not a thinking level" }));
+        }
+        let (session_id, has_config) = {
+            let state = self.state.lock().expect("agy state");
+            (state.session_id.clone(), state.has_effort_config())
+        };
+        if !has_config {
+            return Ok(json!({
+                "success": false,
+                "error": "this Antigravity session does not advertise a thinking level option",
+            }));
+        }
+        match self.rpc.request(
+            "session/set_config_option",
+            json!({
+                "sessionId": session_id,
+                "configId": "thought_level",
+                "value": level,
+            }),
+            SETTINGS_TIMEOUT,
+        ) {
+            Ok(value) => {
+                {
+                    let mut state = self.state.lock().expect("agy state");
+                    state.adopt_catalog_and_selection(&value);
+                    state.effort = Some(level.to_owned());
+                }
+                self.emit(json!({ "type": "thinking_level_changed", "level": level }));
+                Ok(json!({ "success": true }))
+            }
+            Err(err) => Ok(json!({ "success": false, "error": err })),
+        }
+    }
+
+    fn set_work_mode(&self, mode: &str) -> Result<Value, BridgeError> {
+        if mode.trim().is_empty() {
+            return Ok(json!({ "success": false, "error": "that is not a work mode" }));
+        }
+        let session_id = self.state.lock().expect("agy state").session_id.clone();
+        match self.rpc.request(
+            "session/set_mode",
+            json!({
+                "sessionId": session_id,
+                "modeId": mode,
+            }),
+            SETTINGS_TIMEOUT,
+        ) {
+            Ok(_) => {
+                self.state.lock().expect("agy state").work_mode = mode.to_owned();
+                self.emit(json!({ "type": "work_mode_update", "mode": mode }));
+                Ok(json!({ "success": true }))
+            }
+            Err(err) => Ok(json!({ "success": false, "error": err })),
+        }
+    }
+
+    fn answer_permission(&self, record: &Value) -> Result<Value, BridgeError> {
+        let dialog_id = record.get("id").and_then(Value::as_str).unwrap_or("");
+        let cancelled = record
+            .get("cancelled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let label = record.get("value").and_then(Value::as_str);
+        let pending = self
+            .state
+            .lock()
+            .expect("agy state")
+            .take_permission(dialog_id);
+        let Some(pending) = pending else {
+            return Ok(json!({
+                "success": false,
+                "error": "that permission request has already been answered or cancelled",
+            }));
+        };
+        let answer = translate::permission_answer(&pending, label, cancelled);
+        self.rpc
+            .respond(&pending.rpc_id, answer)
+            .map_err(BridgeError::Gone)?;
+        Ok(json!({ "success": true }))
+    }
+}
+
+impl Transport for AgySession {
+    fn epoch(&self) -> &str {
+        &self.epoch
+    }
+
+    fn is_alive(&self) -> bool {
+        !self.closed.load(Ordering::SeqCst)
+            && !self.rpc.closed.load(Ordering::SeqCst)
+            && !self.state.lock().expect("agy state").closed
+    }
+
+    fn stderr_tail(&self) -> String {
+        self.rpc.stderr_tail()
+    }
+
+    fn request(&self, record: Value, timeout: Duration) -> Result<Value, BridgeError> {
+        if !self.is_alive() {
+            return Err(BridgeError::Gone("the Antigravity session is closed".to_owned()));
+        }
+        self.command(&record, timeout)
+    }
+
+    fn write(&self, record: Value) -> Result<(), BridgeError> {
+        let _ = self.request(record, SETTINGS_TIMEOUT)?;
+        Ok(())
+    }
+
+    fn work_modes(&self) -> Vec<WorkModeOption> {
+        self.state.lock().expect("agy state").work_modes.clone()
+    }
+
+    fn commands(&self) -> Vec<SlashCommand> {
+        self.state.lock().expect("agy state").commands.clone()
+    }
+
+    fn close(&self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (session_id, abandoned) = {
+            let mut state = self.state.lock().expect("agy state");
+            state.closed = true;
+            (state.session_id.clone(), state.drain_permissions())
+        };
+        for pending in abandoned {
+            let _ = self
+                .rpc
+                .respond(&pending.rpc_id, translate::cancelled_permission_answer());
+        }
+        let _ = self.jobs.send(TurnJob::Stop);
+        if !session_id.is_empty() {
+            let _ = self.rpc.request(
+                "session/close",
+                json!({ "sessionId": session_id }),
+                CLOSE_TIMEOUT,
+            );
+        }
+        if let Some(mut child) = self.child.lock().expect("agy child").take() {
+            terminate_child(&self.rpc, &mut child, &self.closed);
+        }
+    }
+
+    fn join(&self) {
+        self.close();
+        if let Some(handle) = self.worker.lock().expect("agy worker").take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.reader.lock().expect("agy reader").take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.stderr_reader.lock().expect("agy stderr").take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for AgySession {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Probes the models Antigravity currently offers by opening and immediately
+/// closing a temporary ACP session (no prompt is sent and no credentials are
+/// extracted).
+pub fn models(config: &AgyConfig) -> Result<Vec<Value>, String> {
+    let mut command = Command::new(&config.program);
+    command
+        .arg("acp")
+        .arg("--stdio")
+        .current_dir(&config.cwd)
+        .env("PATH", &config.path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("failed to start `{}`: {err}", config.program.display()))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "agy acp stdin was not piped".to_owned())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "agy acp stdout was not piped".to_owned())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "agy acp stderr was not piped".to_owned())?;
+
+    let rpc = Arc::new(RpcClient {
+        stdin: Mutex::new(stdin),
+        pending: Mutex::new(HashMap::new()),
+        next_id: AtomicI64::new(1),
+        stderr_tail: Mutex::new(String::new()),
+        closed: AtomicBool::new(false),
+    });
+    let closed = Arc::new(AtomicBool::new(false));
+    let state = Arc::new(Mutex::new(Session::new(config.work_mode.clone())));
+    let (records, _rx) = record_stream("agy-catalog".to_owned());
+
+    let stderr_reader = spawn_stderr_reader(stderr, Arc::clone(&rpc));
+    let reader = spawn_stdout_reader(
+        stdout,
+        Arc::clone(&rpc),
+        Arc::clone(&state),
+        records,
+        Arc::clone(&closed),
+    );
+
+    let result = (|| {
+        rpc.request(
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {},
+                "clientInfo": {
+                    "name": "nexo-nsh",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+            }),
+            INIT_TIMEOUT,
+        )?;
+        let opened = rpc.request(
+            "session/new",
+            json!({
+                "cwd": config.cwd.to_string_lossy(),
+                "mcpServers": [],
+            }),
+            START_TIMEOUT,
+        )?;
+        if let Some(session_id) = opened.get("sessionId").and_then(Value::as_str) {
+            let _ = rpc.request(
+                "session/close",
+                json!({ "sessionId": session_id }),
+                CLOSE_TIMEOUT,
+            );
+        }
+        let catalog: Vec<Value> = translate::parse_catalog(&opened)
+            .into_iter()
+            .map(|row| row.value())
+            .collect();
+        Ok(catalog)
+    })();
+
+    terminate_child(&rpc, &mut child, &closed);
+    let _ = reader.join();
+    let _ = stderr_reader.join();
+    result
+}
+
+fn spawn_worker(
+    jobs: Receiver<TurnJob>,
+    rpc: Arc<RpcClient>,
+    state: Arc<Mutex<Session>>,
+    records: RecordSink,
+    closed: Arc<AtomicBool>,
+) -> JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("nexo-agy-worker".to_owned())
+        .spawn(move || {
+            while let Ok(job) = jobs.recv() {
+                match job {
+                    TurnJob::Stop => break,
+                    TurnJob::Prompt { text, images } => {
+                        run_turn(&rpc, &state, &records, &closed, text, images);
+                    }
+                }
+            }
+        })
+        .expect("spawn agy worker")
+}
+
+fn run_turn(
+    rpc: &RpcClient,
+    state: &Arc<Mutex<Session>>,
+    records: &RecordSink,
+    closed: &AtomicBool,
+    mut text: String,
+    mut images: Vec<Value>,
+) {
+    loop {
+        if closed.load(Ordering::SeqCst) {
+            break;
+        }
+        let (session_id, started_records) = {
+            let mut session = state.lock().expect("agy state");
+            let started = session.start_turn(&text, &images);
+            (session.session_id.clone(), started)
+        };
+        for record in started_records {
+            records(record);
+        }
+        let blocks = translate::prompt_blocks(&text, &images);
+        // `session/prompt` runs synchronously until the turn completes; keep a
+        // generous ceiling so long coding turns are not cut off prematurely.
+        let outcome = rpc.request(
+            "session/prompt",
+            json!({
+                "sessionId": session_id,
+                "prompt": blocks,
+            }),
+            Duration::from_secs(3600),
+        );
+        let translated = {
+            let mut session = state.lock().expect("agy state");
+            match outcome {
+                Ok(result) => session.finish_turn(&result),
+                Err(error) => session.fail_turn(&error),
+            }
+        };
+        for record in translated.records {
+            records(record);
+        }
+        for pending in translated.abandoned {
+            let _ = rpc.respond(&pending.rpc_id, translate::cancelled_permission_answer());
+        }
+        let next = {
+            let mut session = state.lock().expect("agy state");
+            if closed.load(Ordering::SeqCst) {
+                None
+            } else {
+                session.pop_next()
+            }
+        };
+        match next {
+            Some((queued, queue_record)) => {
+                records(queue_record);
+                text = queued.text;
+                images = queued.images;
+            }
+            None => break,
+        }
+    }
+}
+
+fn spawn_stdout_reader<R: Read + Send + 'static>(
+    stdout: R,
+    rpc: Arc<RpcClient>,
+    state: Arc<Mutex<Session>>,
+    records: RecordSink,
+    closed: Arc<AtomicBool>,
+) -> JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("nexo-agy-stdout".to_owned())
+        .spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let method = value.get("method").and_then(Value::as_str);
+                let id = value.get("id").and_then(RequestId::from_value);
+                match (method, id) {
+                    (None, Some(RequestId::Number(num))) => {
+                        let result = match value.get("error") {
+                            Some(error) if !error.is_null() => {
+                                let msg = error
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .filter(|text| !text.is_empty())
+                                    .unwrap_or("Antigravity refused the request")
+                                    .to_owned();
+                                Err(msg)
+                            }
+                            _ => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
+                        };
+                        if let Some(tx) = rpc.pending.lock().expect("agy pending").remove(&num) {
+                            let _ = tx.send(result);
+                        }
+                    }
+                    (Some(method), None) => {
+                        let params = value.get("params").cloned().unwrap_or(Value::Null);
+                        let translated = {
+                            let mut session = state.lock().expect("agy state");
+                            translate::notification(&mut session, method, &params)
+                        };
+                        for record in translated.records {
+                            records(record);
+                        }
+                    }
+                    (Some(method), Some(req_id)) => {
+                        let params = value.get("params").cloned().unwrap_or(Value::Null);
+                        let translated = {
+                            let mut session = state.lock().expect("agy state");
+                            translate::server_request(&mut session, req_id, method, &params)
+                        };
+                        for record in translated.records {
+                            records(record);
+                        }
+                        if let Some((reply_id, answer)) = translated.answer {
+                            let _ = rpc.respond(&reply_id, answer);
+                        }
+                        if let Some((reply_id, message)) = translated.refuse {
+                            let _ = rpc.respond_error(&reply_id, -32601, &message);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let was_closed = closed.swap(true, Ordering::SeqCst);
+            rpc.fail_all("Antigravity ACP server exited");
+            let abandoned = {
+                let mut session = state.lock().expect("agy state");
+                session.closed = true;
+                session.drain_permissions()
+            };
+            for pending in abandoned {
+                let _ = rpc.respond(&pending.rpc_id, translate::cancelled_permission_answer());
+            }
+            if !was_closed {
+                records(json!({
+                    "type": "process_exit",
+                    "code": Value::Null,
+                    "stderr": rpc.stderr_tail(),
+                }));
+            }
+        })
+        .expect("spawn agy stdout reader")
+}
+
+fn spawn_stderr_reader<R: Read + Send + 'static>(stderr: R, rpc: Arc<RpcClient>) -> JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("nexo-agy-stderr".to_owned())
+        .spawn(move || {
+            let mut reader = stderr;
+            let mut buf = [0u8; 2048];
+            while let Ok(read) = reader.read(&mut buf) {
+                if read == 0 {
+                    break;
+                }
+                let text = String::from_utf8_lossy(&buf[..read]);
+                let mut tail = rpc.stderr_tail.lock().expect("agy stderr");
+                tail.push_str(&text);
+                if tail.len() > STDERR_TAIL_BYTES {
+                    let drop_bytes = tail.len() - STDERR_TAIL_BYTES;
+                    let mut start = drop_bytes;
+                    while start < tail.len() && !tail.is_char_boundary(start) {
+                        start += 1;
+                    }
+                    tail.drain(..start);
+                }
+            }
+        })
+        .expect("spawn agy stderr reader")
+}
+
+fn terminate_child(rpc: &RpcClient, child: &mut Child, closed: &AtomicBool) {
+    closed.store(true, Ordering::SeqCst);
+    rpc.fail_all("Antigravity ACP server closed");
+    let _ = child.kill();
+    let _ = child.wait();
+}

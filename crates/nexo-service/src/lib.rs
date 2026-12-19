@@ -59,7 +59,7 @@ pub enum ServiceProgress {
 pub(crate) fn resume_of(shell: &ThreadShell) -> Option<String> {
     match shell.agent {
         AgentKind::Pi | AgentKind::Omp | AgentKind::Ei => shell.session_file.clone(),
-        AgentKind::Dsh | AgentKind::Codex | AgentKind::Claude => shell.session_id.clone(),
+        AgentKind::Dsh | AgentKind::Codex | AgentKind::Claude | AgentKind::Agy => shell.session_id.clone(),
     }
 }
 

@@ -47,8 +47,9 @@ tools through `run_code` programs — and fixed once its first turn has run. Ste
 into a running turn and the prompt queue both work through the host's own
 inbox (`pi.steer` is `session/prompt` with `mode: "steer"`), and the thread details
 card shows the host's own usage meter (context and tokens), the composer's `/` list
-offers the host's own commands, a background job the agent started appears
-above the input with its last line of output, a Stop button and its log, a new
+offers the host's own commands, a background job the agent started appears as a
+badged control at the header's right end and opens a panel with its last line of
+output, a Stop button and its log, a new
 thread can continue one of the conversations the harness already holds, and a
 harness thread can be forked into another one — see [docs/agents.md](docs/agents.md).
 
@@ -136,8 +137,8 @@ through Claude Code's flag-settings layer.
 The CLI keeps its transcript. This daemon therefore refuses to replay a session
 and does not offer forks or a stored-conversation list — the same rule as the
 harness: what the route does not expose is refused rather than faked. Claude
-Code's background tasks appear in the composer's background strip while running,
-their logs come from the CLI's `get_task_output` (with its output file as a
+Code's background tasks appear in the header's background-tasks control while
+running, their logs come from the CLI's `get_task_output` (with its output file as a
 fallback), and Stop sends the CLI's own `stop_task`. Prompts sent while a turn runs are held by the daemon and written to
 the CLI when the current turn's `result` arrives, so the composer's queue shows
 them and can remove, edit or promote them. Claude Code's stream-json input has no
@@ -333,8 +334,9 @@ after unpacking them into `dist/releases/<commit>/`.
 
 ### The build machines
 
-Both workflows build on self-hosted runners, one per OS group, and publish on a
-GitHub-hosted `ubuntu-24.04` runner.
+Both workflows build macOS and Linux x86_64 on self-hosted runners, build Linux
+arm64 on GitHub's native arm runner, and publish on a GitHub-hosted `ubuntu-24.04`
+runner.
 
 macOS packages are built on this repository's own Mac, not on GitHub's runners. The
 Intel runner GitHub provides spent 69 minutes on the build and acceptance test this
@@ -351,17 +353,19 @@ Rosetta, and `nsh` at the version the workflows pin. It deliberately does not
 reinstall `nsh` per job — the installer links into `~/.local/bin`, which belongs to
 the person at the keyboard, and a build must not repoint it at a temporary tree.
 
-Linux packages are built in WSL on the runner labelled `nexo-linux`, still through
-`scripts/package-linux-container.sh` so the release keeps the Ubuntu 24.04 glibc
-floor. Register a runner from `actions/runner` in the WSL distribution with
-`./config.sh --labels nexo-linux` and leave it running. Both Linux matrix jobs use
-that label, so they take turns on the one runner: x86_64 builds natively, while
-arm64 builds and smoke-tests through Docker Desktop's QEMU emulation on the x86_64
-host. The workflow checks the host instead of configuring it: `git`, `rsync`,
-`shasum`, arm64 container execution, and a `docker` command reaching Docker
-Desktop's Linux engine — either Docker Desktop's WSL integration or a shim in
-`~/.local/bin/docker` that execs `docker.exe`. That engine must be running; the
-workflow does not install `nsh` on the host because the container image carries it.
+Linux x86_64 packages are built in WSL on the runner labelled `nexo-linux`, still
+through `scripts/package-linux-container.sh` so the release keeps the Ubuntu 24.04
+glibc floor. Register a runner from `actions/runner` in the WSL distribution with
+`./config.sh --labels nexo-linux` and leave it running. The workflow checks the
+host instead of configuring it: `git`, `rsync`, `shasum`, and a `docker` command
+reaching Docker Desktop's Linux engine — either Docker Desktop's WSL integration or
+a shim in `~/.local/bin/docker` that execs `docker.exe`. That engine must be
+running; the workflow does not install `nsh` on the host because the container
+image carries it.
+
+Linux arm64 runs the same `scripts/package-linux-container.sh` on GitHub's native
+`ubuntu-24.04-arm` runner: emulating it under QEMU on the x86_64 WSL host took far
+longer than the native build.
 
 Windows packages are built on the runner labelled `nexo-windows`: register one
 from `actions/runner` on Windows with `./config.sh --labels nexo-windows` and
@@ -370,7 +374,7 @@ leave it online. It needs Rust with edition-2024 support (`1.85` or newer) and
 Python 3.11+ behind the `py` launcher for `scripts/preview-version.py`. The
 workflow checks these rather than installing them, like the macOS machine.
 
-One runner process runs one job at a time, so the two jobs on each machine take
+One runner process runs one job at a time, so the two macOS jobs on the Mac take
 turns. A runner runs repository code as that user, so no workflow a pull request
 can reach asks for its label: only a push to `main` (preview) and a manual dispatch
 (release) do.
@@ -1367,6 +1371,12 @@ A star begins T3 Code's Favorites rail and keeps models across launches in
 `model_favorites`. The rail collects starred models from every agent in star order;
 selecting one of those rows still picks a model the way selecting any other row does.
 
+Resting the pointer on a model row floats a `HoverCard` beside it with the catalog's
+whole row: the untruncated name, the agent, the provider, the model id and the
+thinking levels the route declares. The row itself still shows only the name,
+provider and shortcut, so the card carries what its one line and the thinking column
+of the model on screen cannot.
+
 Closed, the control still names the level the thread runs with — T3 Code's
 `describeComposerEffort` suffix, drawn by `ModelEffort` in the same module: the
 level's word after the model's name, in `text-muted-foreground` at `max-w-24
@@ -1626,15 +1636,18 @@ at 0.85em on white at 10%, links at `--info-foreground` `#60a5fa`, table cells a
   line by line, which meant a second copy of every prompt derived on each render and
   its own rules about where prose ends: fenced blocks were skipped, indented code
   blocks were not.
-- **A prompt with a list takes the lane's 80% outright.** A text view measures its
-  own width, and measures a list by its markers alone — the items' text is left
-  out — so a bubble hugging that width draws the items outside itself. Prose,
+- **A prompt with a list takes the stack's width outright.** A text view measures
+  its own width, and measures a list by its markers alone — the items' text is
+  left out — so a bubble hugging that width draws the items outside itself. Prose,
   headings, quotations, code and tables measure honestly and keep the hug
   (`promptHasList`).
-- **A folded prompt is cut as text, not as a box.** `maxHeight` and `overflow:
-  hidden` do not clip a text view's blocks — they draw past the ceiling — so
-  `foldedPrompt` shows the first eight lines, the height T3 Code's `max-h-44` was
-  sized for, with the same fade and `Show full message` over them.
+- **The user bubble's stack has a definite width.** A percentage `maxWidth` on a
+  shrink-to-fit stack leaves the text view to measure its lines at their natural
+  width; a long unbreakable token (a URL, a hex string) that wraps at the bubble's
+  edge then leaves the row's ancestors sized by the unwrapped height, so the
+  bubble draws over the row below. The stack therefore takes the lane's width and
+  the bubble keeps its hug inside it. A folded prompt clips at T3 Code's
+  `max-h-44`, fades its last line, and puts `Show full message` under it.
 - **Links go outside the app** only for `http`, `https`, `mailto` and `tel`; a
   relative path in a reply is not a URL. `nsh.json` carries the `openUrl`
   capability for them. T3 Code's file links and context chips wait on a cwd and a

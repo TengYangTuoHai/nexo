@@ -69,6 +69,8 @@ pub enum AgentKind {
     Omp,
     /// ei, over its Pi-shaped JSONL RPC protocol.
     Ei,
+    /// Google Antigravity, over its official ACP stdio server (`agy acp --stdio`).
+    Agy,
 }
 
 impl AgentKind {
@@ -82,6 +84,7 @@ impl AgentKind {
             AgentKind::Claude => "claude",
             AgentKind::Omp => "omp",
             AgentKind::Ei => "ei",
+            AgentKind::Agy => "agy",
         }
     }
 
@@ -95,6 +98,7 @@ impl AgentKind {
             "claude" => Some(AgentKind::Claude),
             "omp" => Some(AgentKind::Omp),
             "ei" => Some(AgentKind::Ei),
+            "agy" => Some(AgentKind::Agy),
             _ => None,
         }
     }
@@ -132,6 +136,9 @@ pub const CLAUDE_ASK: &str = "default";
 /// What an omp thread starts on: reads and writes run, commands ask. omp owns the
 /// id (`tools.approvalMode`) and enforces it when its process starts.
 pub const OMP_APPROVAL_WRITE: &str = "write";
+/// What a Google Antigravity ACP thread starts on: ask before edits and commands,
+/// following the user's own Antigravity permission settings.
+pub const AGY_DEFAULT: &str = "default";
 
 /// What a freshly created thread of this agent runs with: T3 Code's default for an
 /// agent that cannot ask, the host's own default preset for one that can, and
@@ -145,6 +152,7 @@ pub fn work_mode_for_agent(agent: AgentKind) -> WorkMode {
         AgentKind::Claude => CLAUDE_ASK.to_owned(),
         AgentKind::Omp => OMP_APPROVAL_WRITE.to_owned(),
         AgentKind::Ei => PI_FULL_ACCESS.to_owned(),
+        AgentKind::Agy => AGY_DEFAULT.to_owned(),
     }
 }
 
@@ -319,6 +327,39 @@ impl WorkModeOption {
                 id: "yolo".to_owned(),
                 name: "Yolo".to_owned(),
                 description: Some("Auto-approve reads, writes and commands.".to_owned()),
+            },
+        ]
+    }
+
+    /// The modes a Google Antigravity ACP session offers before a live process
+    /// answers with its own `modes.availableModes`. No bypass mode is offered:
+    /// Antigravity starts on `default` and obeys the user's own permission rules.
+    #[must_use]
+    pub fn agy_catalog() -> Vec<WorkModeOption> {
+        vec![
+            WorkModeOption {
+                id: AGY_DEFAULT.to_owned(),
+                name: "Default".to_owned(),
+                description: Some(
+                    "Ask before edits and commands, per your permission settings.".to_owned(),
+                ),
+            },
+            WorkModeOption {
+                id: "accept-edits".to_owned(),
+                name: "Accept edits".to_owned(),
+                description: Some("Approve file edits in the workspace without asking.".to_owned()),
+            },
+            WorkModeOption {
+                id: "auto".to_owned(),
+                name: "Auto".to_owned(),
+                description: Some(
+                    "Approve edits and safe commands; ask before irreversible actions.".to_owned(),
+                ),
+            },
+            WorkModeOption {
+                id: "plan".to_owned(),
+                name: "Plan".to_owned(),
+                description: Some("Plan carefully before executing a task.".to_owned()),
             },
         ]
     }

@@ -22,8 +22,9 @@
 import { Overlay, Scroll, Text, View, computed, effect, keymap, signal } from "nsh";
 import { Icon, Menu } from "./ui";
 import type { ScrollRef, ViewRef } from "nsh";
-import { Input } from "nsh/base";
+import { Input, HoverCard } from "nsh/base";
 import { palette, withAlpha } from "./theme";
+import { popupSurface } from "./ui/popover";
 import { EASE, MOTION, duration } from "./motion";
 import { ClosingPresence } from "./ui/presence";
 import { t } from "nsh/i18n";
@@ -90,6 +91,11 @@ const FOOTER_HEIGHT = 44;
 /** `rounded-xl border`, on the popover's own `--popover` sheet. */
 const RADIUS = 12;
 const EFFORT_MAX_WIDTH = 96;
+/** The info card a hovered row floats: T3 Code's thread card's width, with room
+ * for the label column and a model id that wraps. */
+const INFO_WIDTH = 300;
+const INFO_LABEL_WIDTH = 88;
+const INFO_DELAY = 300;
 
 /** The thinking level the composer's model control shows while the picker is
  * closed — T3 Code's `describeComposerEffort` suffix: the level's word after the
@@ -586,7 +592,9 @@ function SearchRow() {
 
 /** One model: the agent's mark, the name, the check it carries when the thread
  * already runs on it, the provider's name when its agent's rows name more than
- * one, and the shortcut that picks it. */
+ * one, and the shortcut that picks it. Resting the pointer on the row floats the
+ * model's whole catalog row beside it: the full name, the agent, the provider,
+ * the id and the thinking levels it declares. */
 function ModelRow(props: {
   model: CatalogModel;
   selected: boolean;
@@ -599,81 +607,153 @@ function ModelRow(props: {
   onToggleFavorite: () => void;
   onPress: () => void;
 }) {
+  const mark = agentMark(props.model.agent);
   return (
-    <View
-      onPress={props.onPress}
-      hoverStyle={{ backgroundColor: palette.accent }}
-      style={{
-        height: ROW_HEIGHT,
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 8,
-        paddingHorizontal: 12,
-        backgroundColor: props.hot ? palette.accent : "transparent",
-      }}
-    >
-      <Icon
-        src={agentMark(props.model.agent).src}
-        size={16}
-        tint={agentMark(props.model.agent).tint ?? null}
-        style={{ flexShrink: 0 }}
-      />
-      <Text
-        style={{
-          flex: 1,
-          minWidth: 0,
-          color: props.selected ? palette.foreground : withAlpha(palette.foreground, 0.85),
-          fontSize: 14,
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          numberOfLines: 1,
-        }}
-      >
-        {props.model.name}
-      </Text>
-      <If when={props.selected}>
-        <Icon
-          accessibilityLabel={t("model.current")}
-          src={checkIcon}
-          size={14}
-          tint={palette.foreground}
-          style={{ flexShrink: 0 }}
-        />
-      </If>
-      <View
-        testID={`model-favorite-${props.model.agent}-${props.model.provider}-${props.model.id}`}
-        onPress={props.onToggleFavorite}
-        focusable={true}
-        accessibilityLabel={props.favorite ? t("model.removeFavorite") : t("model.addFavorite")}
-        hoverStyle={{ backgroundColor: palette.accent }}
-        style={{ width: 18, height: 24, alignItems: "center", justifyContent: "center", borderRadius: 4 }}
-      >
-        <Icon
-          src={props.favorite ? starFilledIcon : starIcon}
-          size={14}
-          tint={props.favorite ? palette.warning : palette.mutedForeground}
-          style={{ opacity: props.favorite ? 1 : 0.55 }}
-        />
-      </View>
-      <If when={props.showProvider()}>
-        <Text
+    <HoverCard
+      placement="right"
+      align="start"
+      offset={8}
+      margin={16}
+      openDelay={INFO_DELAY}
+      closeDelay={MOTION.instant}
+      popupStyle={[popupSurface(), { width: INFO_WIDTH, padding: 12 }]}
+      popupStartingStyle={{ opacity: 0, transform: "scale(0.98)" }}
+      popupEndingStyle={{ opacity: 0, transform: "scale(0.98)" }}
+      trigger={
+        <View
+          testID={`model-row-${props.model.agent}-${props.model.provider}-${props.model.id}`}
+          onPress={props.onPress}
+          hoverStyle={{ backgroundColor: palette.accent }}
           style={{
-            color: palette.mutedForeground,
-            fontSize: 12,
-            maxWidth: 72,
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            numberOfLines: 1,
+            height: ROW_HEIGHT,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingHorizontal: 12,
+            backgroundColor: props.hot ? palette.accent : "transparent",
           }}
         >
-          {props.model.provider}
-        </Text>
-      </If>
-      <If when={props.jump !== null}>
-        <View style={{ backgroundColor: palette.muted, borderRadius: 6, paddingHorizontal: 5, paddingVertical: 2 }}>
-          <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>{props.jump}</Text>
+          <Icon
+            src={mark.src}
+            size={16}
+            tint={mark.tint ?? null}
+            style={{ flexShrink: 0 }}
+          />
+          <Text
+            style={{
+              flex: 1,
+              minWidth: 0,
+              color: props.selected ? palette.foreground : withAlpha(palette.foreground, 0.85),
+              fontSize: 14,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              numberOfLines: 1,
+            }}
+          >
+            {props.model.name}
+          </Text>
+          <If when={props.selected}>
+            <Icon
+              accessibilityLabel={t("model.current")}
+              src={checkIcon}
+              size={14}
+              tint={palette.foreground}
+              style={{ flexShrink: 0 }}
+            />
+          </If>
+          <View
+            testID={`model-favorite-${props.model.agent}-${props.model.provider}-${props.model.id}`}
+            onPress={props.onToggleFavorite}
+            focusable={true}
+            accessibilityLabel={props.favorite ? t("model.removeFavorite") : t("model.addFavorite")}
+            hoverStyle={{ backgroundColor: palette.accent }}
+            style={{ width: 18, height: 24, alignItems: "center", justifyContent: "center", borderRadius: 4 }}
+          >
+            <Icon
+              src={props.favorite ? starFilledIcon : starIcon}
+              size={14}
+              tint={props.favorite ? palette.warning : palette.mutedForeground}
+              style={{ opacity: props.favorite ? 1 : 0.55 }}
+            />
+          </View>
+          <If when={props.showProvider()}>
+            <Text
+              style={{
+                color: palette.mutedForeground,
+                fontSize: 12,
+                maxWidth: 72,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                numberOfLines: 1,
+              }}
+            >
+              {props.model.provider}
+            </Text>
+          </If>
+          <If when={props.jump !== null}>
+            <View style={{ backgroundColor: palette.muted, borderRadius: 6, paddingHorizontal: 5, paddingVertical: 2 }}>
+              <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>{props.jump}</Text>
+            </View>
+          </If>
         </View>
-      </If>
+      }
+    >
+      <ModelInfo model={props.model} selected={props.selected} />
+    </HoverCard>
+  );
+}
+
+/** The full catalog row of a hovered model, in the floating card beside its row:
+ * what the row's one line and the thinking column cannot say. */
+function ModelInfo(props: { model: CatalogModel; selected: boolean }) {
+  const mark = agentMark(props.model.agent);
+  const levels = (): string => {
+    if (props.model.levels === null) return t("model.levelsUnknown");
+    if (props.model.levels.length === 0) return t("model.levelsNone");
+    return props.model.levels.map(thinkingLevelLabel).join(" · ");
+  };
+  return (
+    <View testID="model-info" style={{ gap: 10 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Icon src={mark.src} size={18} tint={mark.tint ?? null} style={{ flexShrink: 0 }} />
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <Text testID="model-info-name" style={{ color: palette.foreground, fontSize: 14, fontWeight: "600" }}>
+            {props.model.name}
+          </Text>
+          <If when={props.selected}>
+            <Text style={{ color: palette.mutedForeground, fontSize: 11 }}>{t("model.current")}</Text>
+          </If>
+        </View>
+      </View>
+      <View style={{ height: 1, backgroundColor: palette.border }} />
+      <View style={{ gap: 6 }}>
+        <InfoField label={t("model.infoAgent")} value={agentName(props.model.agent)} />
+        <InfoField label={t("model.infoProvider")} value={props.model.provider} />
+        <InfoField label={t("model.infoId")} value={props.model.id} mono />
+        <InfoField label={t("model.infoLevels")} value={levels()} />
+      </View>
+    </View>
+  );
+}
+
+/** A label and its value in the model info card. */
+function InfoField(props: { label: string; value: string; mono?: boolean }) {
+  return (
+    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+      <Text style={{ color: palette.mutedForeground, fontSize: 12, width: INFO_LABEL_WIDTH, flexShrink: 0 }}>
+        {props.label}
+      </Text>
+      <Text
+        style={{
+          color: palette.foreground,
+          fontSize: 12,
+          flex: 1,
+          minWidth: 0,
+          fontFamily: props.mono === true ? "monospace" : undefined,
+        }}
+      >
+        {props.value}
+      </Text>
     </View>
   );
 }

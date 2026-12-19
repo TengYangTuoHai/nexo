@@ -89,7 +89,7 @@ line. Where a screen's change has no motion, that is written with its reason.
 | A row's running state changes (running → done) | color only, `instant` | instant |
 | A new message lands, the list scrolls | none of ours: the list keeps its distance from the end | same |
 | A prompt is sent | the list jumps to its end at once; none of ours, the person just acted and waits for the row they sent | same |
-| Switching to a thread not yet read in this window | its placeholder rows breathe in opacity at their own period, ease-in-out, infinite, and the label says the state | the pulse is never started; the rows and label rest still |
+| Switching to a thread while its fresh snapshot is read | the cached transcript is held back; placeholder rows breathe in opacity at their own period, ease-in-out, infinite, and the label says the state | the pulse is never started; the rows and label rest still |
 | Details panel opens or closes | `LayoutAnimation` for that commit, `base`, ease-in-out both ways | `duration()` gives 0; the panel jumps |
 | A dialog opens (settings, add project, palette) | none of ours today — NSH's `Dialog` owns the sheet | same |
 | A diff line | color and a rule at its edge, set at once; no motion, a dense data cell read at a glance | same |
@@ -115,6 +115,8 @@ line. Where a screen's change has no motion, that is written with its reason.
 | An attachment chip's remove button is revealed by the pointer | opacity, `instant` | instant |
 | The model picker's trigger | color only, `instant` | instant |
 | The model picker, the project filter and the preset popover close | the surface fades and settles by the press scale, `instant`, ease-out; the overlay stops taking input as it leaves | `duration()` gives 0; the overlay is gone at once |
+| Hover a model row | the model's full info card fades and settles by the press scale, `instant`, ease-out | `duration()` gives 0; the card appears and disappears at once |
+| The background-tasks control appears, and its panel opens or closes | none when the control appears; the panel fades and settles by the press scale, `instant`, ease-out | `duration()` gives 0; the panel appears and disappears at once |
 | A draft image arrives or leaves | none of ours | same |
 | A question in an `ask` card is answered | the next question replaces it in place and the header's count says where the person is; no slide or fade, the card stays under the pointer | same |
 

@@ -84,9 +84,9 @@ test("a harness thread shows and switches its work mode", async () => {
   await app.screenshot("shots/workmode-6-command-ran.png");
 
   /* Background work: a job the agent started outlives the call that started it,
-   * and shows above the input with the one action a person can take. Starting one
-   * is the model's choice, so the shot is taken when it happens rather than
-   * asserted — this is the only way to photograph the strip. */
+   * and appears as a badged control at the header's right end; pressing it opens
+   * the panel with the job and the action a person can take. Starting one is the
+   * model's choice, so the shot is taken when it happens rather than asserted. */
   await app.type(
     "id:composer-input",
     "Start `for i in 1 2 3 4 5; do echo tick-$i; sleep 1; done` as a background job with the bash tool, then tell me its job id. Do not wait for it.",
@@ -98,6 +98,8 @@ test("a harness thread shows and switches its work mode", async () => {
     .catch(() => false);
   console.log(`background job shown: ${sawJob}`);
   if (sawJob) {
+    await app.press("id:background-jobs");
+    await app.waitFor("id:background-jobs-panel", { timeout: 10_000 });
     /* The row carries the tail of what the job printed, once its output stream has
      * been read. */
     await app.wait(4000);

@@ -82,7 +82,7 @@ impl Service {
         };
         let resume_key = match agent {
             AgentKind::Pi | AgentKind::Omp | AgentKind::Ei => "sessionFile",
-            AgentKind::Dsh | AgentKind::Codex | AgentKind::Claude => "sessionId",
+            AgentKind::Dsh | AgentKind::Codex | AgentKind::Claude | AgentKind::Agy => "sessionId",
         };
         Ok(ThreadPlan {
             id: format!("t{}", uuid::Uuid::new_v4()),

@@ -26,18 +26,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux builds inside an Ubuntu 24.04 container on the WSL machine,
-          # labelled `nexo-linux`: x86_64 natively and arm64 through Docker
-          # Desktop's emulation. macOS builds on the repository's own Mac,
-          # labelled `nexo-mac`, where x86_64 is a cross-build that
-          # `test-release-macos.py` runs under Rosetta. One runner process runs
-          # one job at a time, so each machine's two jobs take turns.
+          # Linux x86_64 builds inside an Ubuntu 24.04 container on the WSL
+          # machine, labelled `nexo-linux`. Linux arm64 builds inside the same
+          # container on GitHub's native arm runner; emulating it on the x86_64
+          # WSL host took far longer than the native build. macOS builds on the
+          # repository's own Mac, labelled `nexo-mac`, where x86_64 is a
+          # cross-build that `test-release-macos.py` runs under Rosetta. One
+          # runner process runs one job at a time, so the two macOS jobs take
+          # turns.
           - runner: nexo-linux
             platform: linux-x86_64
             arch: x86_64
-          - runner: nexo-linux
+            cargo_jobs: 20
+          - runner: ubuntu-24.04-arm
             platform: linux-arm64
             arch: arm64
+            cargo_jobs: 4
           # A push- or dispatch-time build needs the build machines online: a job
           # whose label no runner carries waits, and the run reports it queued.
           - runner: nexo-mac
@@ -49,19 +53,19 @@ jobs:
             arch: x86_64
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
-    # The emulated arm64 Linux build is the slow one; the rest finish far sooner.
-    timeout-minutes: 180
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # Linux builds run on the WSL machine labelled `nexo-linux`; nsh lives in
-      # the container image, so the host only needs Docker and the tools
-      # `package-linux-container.sh` uses. The machine is checked, not configured:
-      # Docker Desktop runs the engine on Windows, reachable as `docker` through
-      # its WSL integration or a shim in `~/.local/bin` that execs `docker.exe`.
+      # The x86_64 Linux build runs on the WSL machine labelled `nexo-linux`;
+      # nsh lives in the container image, so the host only needs Docker and the
+      # tools `package-linux-container.sh` uses. The machine is checked, not
+      # configured: Docker Desktop runs the engine on Windows, reachable as
+      # `docker` through its WSL integration or a shim in `~/.local/bin` that
+      # execs `docker.exe`. The GitHub-hosted arm64 runner needs no check.
       - name: Check the Linux build machine
-        if: startsWith(matrix.platform, 'linux')
+        if: matrix.runner == 'nexo-linux'
         run: |
           set -euo pipefail
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -76,16 +80,6 @@ jobs:
           if [[ "$engine" != "linux/x86_64" && "$engine" != "linux/amd64" ]]; then
             echo "the runner needs a linux/x86_64 Docker engine, found $engine" >&2
             exit 1
-          fi
-          # The arm64 job builds and smoke-tests inside `linux/arm64`, which
-          # Docker Desktop emulates on this x86_64 host. Fail here rather than
-          # after a long build if the emulation is unavailable.
-          if [[ "${{ matrix.arch }}" == arm64 ]]; then
-            emulated=$(docker run --rm --platform linux/arm64 ubuntu:24.04 uname -m)
-            if [[ "$emulated" != aarch64 ]]; then
-              echo "the runner cannot run linux/arm64 containers: got $emulated" >&2
-              exit 1
-            fi
           fi
       # The macOS runner is a machine, not an image: checked, not installed. nsh
       # is the machine's own — its installer links into `~/.local/bin`, which
@@ -117,6 +111,10 @@ jobs:
           fi
       - name: Package the Linux release
         if: startsWith(matrix.platform, 'linux')
+        env:
+          # The WSL x86_64 runner has 24 CPUs and 48 GB; GitHub's arm64 runner
+          # has 4 vCPUs.
+          CARGO_BUILD_JOBS: ${{ matrix.cargo_jobs }}
         run: scripts/package-linux-container.sh ${{ matrix.arch }}
       - name: Package the macOS release
         if: startsWith(matrix.platform, 'macos')

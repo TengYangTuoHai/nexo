@@ -562,12 +562,18 @@ pub fn notification(state: &mut Session, method: &str, params: &Value) -> Transl
         "thread/tokenUsage/updated" => {
             let usage = &params["tokenUsage"];
             let total = &usage["total"];
+            let input = total["inputTokens"].as_u64();
+            let cached = total["cachedInputTokens"].as_u64();
+            /* Codex's `inputTokens` is OpenAI's inclusive prompt count: the
+             * cached tokens are already inside it, while the daemon's
+             * `inputTokens` is the uncached part. Leaving them in bills the
+             * cached tokens twice and halves the cache share. */
             state.meter = Meter {
                 context_used: usage["last"]["totalTokens"].as_u64(),
                 context_size: usage["modelContextWindow"].as_u64(),
-                input_tokens: total["inputTokens"].as_u64(),
+                input_tokens: input.map(|input| input.saturating_sub(cached.unwrap_or(0))),
                 output_tokens: total["outputTokens"].as_u64(),
-                cache_read_tokens: total["cachedInputTokens"].as_u64(),
+                cache_read_tokens: cached,
                 cache_write_tokens: total["cacheWriteInputTokens"].as_u64(),
             };
             if !state.meter.is_empty() {
@@ -1788,7 +1794,9 @@ mod tests {
         assert_eq!(out.records[0]["type"], json!("usage_update"));
         assert_eq!(out.records[0]["contextUsed"], json!(1200));
         assert_eq!(out.records[0]["contextSize"], json!(200000));
-        assert_eq!(out.records[0]["inputTokens"], json!(9000));
+        /* The cached share is inside Codex's input total, so the uncached part
+         * is 9000 - 4000. */
+        assert_eq!(out.records[0]["inputTokens"], json!(5000));
         assert_eq!(out.records[0]["cacheReadTokens"], json!(4000));
     }
 
