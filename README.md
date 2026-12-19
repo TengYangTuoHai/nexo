@@ -319,8 +319,9 @@ after unpacking them into `dist/releases/<commit>/`.
 
 ### The build machines
 
-Both workflows build on self-hosted runners, one per OS group, and publish on a
-GitHub-hosted `ubuntu-24.04` runner.
+Both workflows build macOS and Linux x86_64 on self-hosted runners, build Linux
+arm64 on GitHub's native arm runner, and publish on a GitHub-hosted `ubuntu-24.04`
+runner.
 
 macOS packages are built on this repository's own Mac, not on GitHub's runners. The
 Intel runner GitHub provides spent 69 minutes on the build and acceptance test this
@@ -337,19 +338,21 @@ Rosetta, and `nsh` at the version the workflows pin. It deliberately does not
 reinstall `nsh` per job — the installer links into `~/.local/bin`, which belongs to
 the person at the keyboard, and a build must not repoint it at a temporary tree.
 
-Linux packages are built in WSL on the runner labelled `nexo-linux`, still through
-`scripts/package-linux-container.sh` so the release keeps the Ubuntu 24.04 glibc
-floor. Register a runner from `actions/runner` in the WSL distribution with
-`./config.sh --labels nexo-linux` and leave it running. Both Linux matrix jobs use
-that label, so they take turns on the one runner: x86_64 builds natively, while
-arm64 builds and smoke-tests through Docker Desktop's QEMU emulation on the x86_64
-host. The workflow checks the host instead of configuring it: `git`, `rsync`,
-`shasum`, arm64 container execution, and a `docker` command reaching Docker
-Desktop's Linux engine — either Docker Desktop's WSL integration or a shim in
-`~/.local/bin/docker` that execs `docker.exe`. That engine must be running; the
-workflow does not install `nsh` on the host because the container image carries it.
+Linux x86_64 packages are built in WSL on the runner labelled `nexo-linux`, still
+through `scripts/package-linux-container.sh` so the release keeps the Ubuntu 24.04
+glibc floor. Register a runner from `actions/runner` in the WSL distribution with
+`./config.sh --labels nexo-linux` and leave it running. The workflow checks the
+host instead of configuring it: `git`, `rsync`, `shasum`, and a `docker` command
+reaching Docker Desktop's Linux engine — either Docker Desktop's WSL integration or
+a shim in `~/.local/bin/docker` that execs `docker.exe`. That engine must be
+running; the workflow does not install `nsh` on the host because the container
+image carries it.
 
-One runner process runs one job at a time, so the two jobs on each machine take
+Linux arm64 runs the same `scripts/package-linux-container.sh` on GitHub's native
+`ubuntu-24.04-arm` runner: emulating it under QEMU on the x86_64 WSL host took far
+longer than the native build.
+
+One runner process runs one job at a time, so the two macOS jobs on the Mac take
 turns. A runner runs repository code as that user, so no workflow a pull request
 can reach asks for its label: only a push to `main` (preview) and a manual dispatch
 (release) do.
