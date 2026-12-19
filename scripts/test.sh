@@ -94,4 +94,10 @@ if [[ -z "${EI_BINARY:-}" ]]; then
   export EI_BINARY="$PWD/tests/support/fake-ei"
 fi
 
+# And Antigravity: keep draft catalog probes and ACP sessions off the person's
+# installed `agy` binary and Google account.
+if [[ -z "${AGY_BINARY:-}" ]]; then
+  export AGY_BINARY="$PWD/tests/support/fake-agy"
+fi
+
 NEXO_STATE_DIR="$STATE" NEXO_HELPER_PATH="$HELPER" nsh test "$@"

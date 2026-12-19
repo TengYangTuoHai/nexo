@@ -1,0 +1,169 @@
+use nexo_core::agy::{self, AgyConfig, AgySession};
+use nexo_core::bridge::Record;
+use nexo_core::runtime::Transport;
+use nexo_core::testkit::Scratch;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+fn repo() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("the checkout")
+}
+
+fn fake(scratch: &Scratch, resume_session: Option<String>) -> AgyConfig {
+    AgyConfig {
+        program: repo().join("tests/support/fake-agy"),
+        path: std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()),
+        cwd: scratch.path().to_path_buf(),
+        work_mode: "default".to_owned(),
+        resume_session,
+    }
+}
+
+fn until(records: &Receiver<Record>, done: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seen = Vec::new();
+    while Instant::now() < deadline {
+        match records.recv_timeout(Duration::from_millis(500)) {
+            Ok(record) => {
+                let finished = done(&record.value);
+                seen.push(record.value);
+                if finished {
+                    return seen;
+                }
+            }
+            Err(_) => continue,
+        }
+    }
+    panic!("the scripted ACP turn never reached target state: {seen:?}");
+}
+
+#[test]
+fn probes_models_with_exact_effort_levels() {
+    let scratch = Scratch::new("agy-models");
+    let models = agy::models(&fake(&scratch, None)).expect("models");
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0]["id"], json!("gemini-4-neon"));
+    assert_eq!(models[0]["levels"], json!(["low", "high"]));
+    assert_eq!(models[1]["id"], json!("gemini-pro-orchestrator-neon"));
+    assert_eq!(models[1]["levels"], json!([]));
+}
+
+#[test]
+fn streams_turn_and_updates_settings_over_acp() {
+    let scratch = Scratch::new("agy-turn");
+    let (session, records) = AgySession::start(&fake(&scratch, None), 1).expect("start");
+
+    let state = session
+        .request(json!({ "type": "get_state" }), Duration::from_secs(5))
+        .expect("get_state");
+    assert_eq!(state["data"]["sessionId"], json!("fake-agy-session"));
+    assert_eq!(state["data"]["model"]["id"], json!("gemini-4-neon"));
+
+    let _ = until(&records, |r| r["type"] == json!("usage_update"));
+    assert_eq!(session.commands().len(), 1);
+    assert_eq!(session.commands()[0].name, "usage");
+
+    let mode_ans = session
+        .request(
+            json!({ "type": "set_work_mode", "mode": "accept-edits" }),
+            Duration::from_secs(5),
+        )
+        .expect("set_work_mode");
+    assert_eq!(mode_ans["success"], json!(true));
+
+    let effort_ans = session
+        .request(
+            json!({ "type": "set_thinking_level", "level": "low" }),
+            Duration::from_secs(5),
+        )
+        .expect("set_thinking_level");
+    assert_eq!(effort_ans["success"], json!(true));
+
+    let model_ans = session
+        .request(
+            json!({ "type": "set_model", "provider": "agy", "modelId": "gemini-pro-orchestrator-neon" }),
+            Duration::from_secs(5),
+        )
+        .expect("set_model");
+    assert_eq!(model_ans["success"], json!(true));
+
+    let prompt_ans = session
+        .request(
+            json!({ "type": "prompt", "message": "Hello" }),
+            Duration::from_secs(5),
+        )
+        .expect("prompt");
+    assert_eq!(prompt_ans["success"], json!(true));
+
+    let seen = until(&records, |r| r["type"] == json!("agent_settled"));
+    assert!(seen.iter().any(|r| r["type"] == json!("agent_start")));
+    assert!(seen.iter().any(|r| r["type"] == json!("tool_execution_start")));
+    assert!(seen.iter().any(|r| r["type"] == json!("tool_execution_end")));
+    assert!(seen.iter().any(|r| {
+        r["type"] == json!("message_update")
+            && r["assistantMessageEvent"]["type"] == json!("thinking_delta")
+    }));
+    assert!(seen.iter().any(|r| {
+        r["type"] == json!("message_update")
+            && r["assistantMessageEvent"]["type"] == json!("text_delta")
+            && r["assistantMessageEvent"]["delta"]
+                .as_str()
+                .is_some_and(|t| t.contains("gemini-pro-orchestrator-neon/low/accept-edits"))
+    }));
+
+    session.join();
+}
+
+#[test]
+fn answers_permission_requests_and_resumes_sessions() {
+    let scratch = Scratch::new("agy-perm");
+    let (session, records) =
+        AgySession::start(&fake(&scratch, Some("resumed-session-42".to_owned())), 2)
+            .expect("start resumed");
+
+    let state = session
+        .request(json!({ "type": "get_state" }), Duration::from_secs(5))
+        .expect("get_state");
+    assert_eq!(state["data"]["sessionId"], json!("resumed-session-42"));
+
+    let prompt_ans = session
+        .request(
+            json!({ "type": "prompt", "message": "ask permission please" }),
+            Duration::from_secs(5),
+        )
+        .expect("prompt");
+    assert_eq!(prompt_ans["success"], json!(true));
+
+    let asked = until(&records, |r| r["type"] == json!("extension_ui_request"));
+    let req = asked
+        .iter()
+        .find(|r| r["type"] == json!("extension_ui_request"))
+        .expect("dialog request");
+    let dialog_id = req["id"].as_str().expect("dialog id").to_owned();
+
+    let answer = session
+        .request(
+            json!({
+                "type": "extension_ui_response",
+                "id": dialog_id,
+                "value": "Allow once",
+                "cancelled": false,
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("answer permission");
+    assert_eq!(answer["success"], json!(true));
+
+    let settled = until(&records, |r| r["type"] == json!("agent_settled"));
+    assert!(settled.iter().any(|r| {
+        r["type"] == json!("message_update")
+            && r["assistantMessageEvent"]["delta"] == json!("permission:allow-once-id")
+    }));
+
+    session.join();
+}

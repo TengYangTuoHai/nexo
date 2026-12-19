@@ -343,7 +343,7 @@ const THREAD_STATUSES = [
 ] as const;
 
 const RUNTIME_STATES = ["absent", "starting", "running", "waiting", "stopping", "gone"] as const;
-const AGENT_KINDS = ["pi", "dsh", "codex", "claude", "omp", "ei"] as const;
+const AGENT_KINDS = ["pi", "dsh", "codex", "claude", "omp", "ei", "agy"] as const;
 const JOB_STATUSES = ["running", "stopping", "completed", "killed", "failed"] as const;
 const DIALOG_KINDS = ["select", "confirm", "input", "editor", "ask"] as const;
 const ASK_KINDS = ["select", "text"] as const;

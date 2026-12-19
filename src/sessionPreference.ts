@@ -90,7 +90,9 @@ export function preferredWorkMode(agent: AgentKind): WorkMode | null {
 /** The agent a remembered value names. A word this build does not know reads as
  * Pi, which is what every older preference was. */
 function agentFrom(raw: unknown): AgentKind {
-  return raw === "dsh" || raw === "codex" || raw === "claude" || raw === "omp" ? raw : "pi";
+  return raw === "dsh" || raw === "codex" || raw === "claude" || raw === "omp" || raw === "agy"
+    ? raw
+    : "pi";
 }
 
 function modelFrom(raw: unknown): CatalogModel | null {
@@ -137,7 +139,7 @@ function workModesFrom(raw: unknown): Partial<Record<AgentKind, WorkMode>> {
   if (typeof raw !== "object" || raw === null) return {};
   const stored = raw as Record<string, unknown>;
   const modes: Partial<Record<AgentKind, WorkMode>> = {};
-  for (const agent of ["pi", "dsh", "codex", "claude", "omp", "ei"] as const) {
+  for (const agent of ["pi", "dsh", "codex", "claude", "omp", "ei", "agy"] as const) {
     const mode = stored[agent];
     if (typeof mode === "string" && mode.trim() !== "") modes[agent] = mode;
   }

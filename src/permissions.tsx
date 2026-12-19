@@ -54,7 +54,7 @@ export const defaultPermissionMode: PermissionMode = "fullAccess";
  * catalog. A draft has no row to ask, so its control still needs a true label. */
 export function defaultWorkModeFor(agent: AgentKind): PermissionMode {
   if (agent === "dsh" || agent === "codex") return "workspace-write";
-  if (agent === "claude") return "default";
+  if (agent === "claude" || agent === "agy") return "default";
   if (agent === "omp") return "write";
   return defaultPermissionMode;
 }
@@ -76,6 +76,7 @@ const ICONS: Record<string, ImageAsset> = {
   // reported them; only the glyph is this side's.
   default: lockIcon,
   acceptEdits: penLineIcon,
+  "accept-edits": penLineIcon,
   plan: lockIcon,
   dontAsk: lockIcon,
   auto: penLineIcon,

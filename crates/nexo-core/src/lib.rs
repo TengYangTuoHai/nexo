@@ -28,6 +28,8 @@ pub fn now_ms() -> f64 {
 // Everything below is native-only: the crate is empty on the web target, where the
 // app keeps its placeholder classes instead.
 #[cfg(not(target_arch = "wasm32"))]
+pub mod agy;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod bootstrap;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod codec;
