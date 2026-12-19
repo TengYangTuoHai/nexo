@@ -1,7 +1,7 @@
 /** Small transcript actions shared by user and assistant rows. */
 
 import { Text, View } from "nsh";
-import { Icon } from "./ui";
+import { Icon, tip } from "./ui";
 import { t } from "nsh/i18n";
 import checkIcon from "../assets/icons/check.svg";
 import copyIcon from "../assets/icons/copy.svg";
@@ -15,7 +15,7 @@ export function CopyButton(props: { id: string; text: string; testID?: string; l
     <View
       testID={props.testID ?? `turn-copy-${props.id}`}
       accessibilityLabel={copied() ? t("transcript.copied") : label()}
-      tooltip={copied() ? t("transcript.copied") : label()}
+      tooltip={tip(copied() ? t("transcript.copied") : label())}
       onPress={() => copyTranscriptText(props.id, props.text)}
       hoverStyle={{ backgroundColor: palette.accent }}
       style={{
@@ -46,10 +46,10 @@ export function TokenRate(props: {
   return (
     <Text
       testID={`turn-rate-${props.id}`}
-      tooltip={t("transcript.tokenRateTooltip", {
+      tooltip={tip(t("transcript.tokenRateTooltip", {
         tokens: props.outputTokens ?? 0,
         seconds: ((props.durationMs ?? 0) / 1000).toFixed(1),
-      })}
+      }))}
       style={{ color: palette.mutedForeground, fontSize: 12, fontVariant: ["tabular-nums"] }}
     >
       {props.label}

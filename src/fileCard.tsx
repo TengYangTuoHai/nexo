@@ -2,7 +2,7 @@
  * extension / size line. */
 
 import { Text, View } from "nsh";
-import { Icon } from "./ui";
+import { Icon, tip } from "./ui";
 import { t } from "nsh/i18n";
 import fileTextIcon from "../assets/icons/file-text.svg";
 import xIcon from "../assets/icons/x.svg";
@@ -37,7 +37,7 @@ export function FileCard(props: {
   return (
     <View
       testID={props.testID}
-      tooltip={props.tooltip}
+      tooltip={tip(props.tooltip)}
       style={{
         width: 240,
         maxWidth: "100%",

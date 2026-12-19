@@ -9,8 +9,7 @@ import type { EnvironmentId } from "./threads";
 import { groupTerminals, selectedTerminalTab, selectTerminalTab } from "./terminalPanelState";
 import { TerminalPane } from "./terminalPane";
 import { DialogAction } from "./composerView";
-import { IconButton } from "./ui";
-import { Icon } from "./ui";
+import { Icon, IconButton, tip } from "./ui";
 import { palette } from "./theme";
 import terminalIcon from "../assets/icons/terminal.svg";
 import sideIcon from "../assets/icons/panel-right.svg";
@@ -178,7 +177,7 @@ export function TerminalPanel(props: {
                   testID={`terminal-tab-${tab().panes[0].number}`}
                   onPress={() => select(tab().id, tab().panes[0].id)}
                   accessibilityState={{ selected: current()?.id === tab().id }}
-                  tooltip={tab().panes[0].cwd}
+                  tooltip={tip(tab().panes[0].cwd)}
                   style={{ paddingLeft: 8, paddingRight: 4, height: 28, flexDirection: "row", alignItems: "center", gap: 5 }}
                 >
                   <Icon src={terminalIcon} size={13} tint={palette.mutedForeground} />
@@ -189,7 +188,7 @@ export function TerminalPanel(props: {
                 <View
                   testID={`terminal-close-tab-${tab().panes[0].number}`}
                   accessibilityLabel={t("terminal.closeTab")}
-                  tooltip={t("terminal.closeTab")}
+                  tooltip={tip(t("terminal.closeTab"))}
                   disabled={disabled()}
                   onPress={() => confirmClose(tab().panes.map((pane) => pane.id))}
                   style={{ width: 22, height: 24, alignItems: "center", justifyContent: "center" }}
@@ -203,7 +202,7 @@ export function TerminalPanel(props: {
         <View
           testID="terminal-new"
           accessibilityLabel={t("terminal.new")}
-          tooltip={t("terminal.new")}
+          tooltip={tip(t("terminal.new"))}
           disabled={disabled()}
           onPress={() => open()}
           hoverStyle={{ backgroundColor: palette.accent }}
@@ -266,7 +265,7 @@ export function TerminalPanel(props: {
                       <View
                         testID={`terminal-close-pane-${pane().number}`}
                         accessibilityLabel={t("terminal.closePane")}
-                        tooltip={t("terminal.closePane")}
+                        tooltip={tip(t("terminal.closePane"))}
                         disabled={disabled()}
                         onPress={() => confirmClose([id])}
                         style={{ width: 24, height: 24, alignItems: "center", justifyContent: "center" }}

@@ -22,7 +22,7 @@
  */
 
 import { appInfo, effect, Image, openUrl, Scroll, signal, Text, View, windowSize } from "nsh";
-import { Icon } from "./ui";
+import { Icon, tip } from "./ui";
 import type { ImageAsset } from "nsh";
 import { Dialog, Switch } from "nsh/base";
 import {
@@ -414,7 +414,7 @@ export function SettingsDialog(props: SettingsDialogProps) {
             <View
               testID="settings-close"
               onPress={props.onClose}
-              tooltip={t("common.close")}
+              tooltip={tip(t("common.close"))}
               accessibilityLabel={t("settings.close")}
               hoverStyle={{ backgroundColor: palette.accent, borderColor: palette.ring }}
               activeStyle={{ transform: `scale(${SCALE.icon})` }}
@@ -978,7 +978,7 @@ function ProjectsSection(props: {
               </View>
               <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                 <Text style={{ color: palette.foreground, fontSize: 13, fontWeight: "500" }}>{row.label}</Text>
-                <Text tooltip={row.path} style={{ color: palette.mutedForeground, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>
+                <Text tooltip={tip(row.path)} style={{ color: palette.mutedForeground, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>
                   {row.path}
                 </Text>
               </View>

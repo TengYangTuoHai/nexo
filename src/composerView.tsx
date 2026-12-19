@@ -297,7 +297,7 @@ import {
   activeEnvironmentId,
 } from "./appModel";
 import type { DialogAskDraft } from "./appModel";
-import { Icon, Menu as PopupMenu, MenuItem as PopupMenuItem, MenuSeparator as PopupMenuSeparator, PiMark, WorkingSpinner } from "./ui";
+import { Icon, Menu as PopupMenu, MenuItem as PopupMenuItem, MenuSeparator as PopupMenuSeparator, PiMark, WorkingSpinner, tip } from "./ui";
 
 /** So a card whose snapshot has already been cleared still renders empty rows
  * rather than reading through a null. */
@@ -518,7 +518,7 @@ function StatsReading(props: { testID: string; icon: ImageAsset; label: string; 
     <View
       testID={props.testID}
       class="flex-row items-center"
-      tooltip={props.tooltip}
+      tooltip={tip(props.tooltip)}
       style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}
     >
       <Icon src={props.icon} size={13} tint={palette.secondaryLabel} />
@@ -657,7 +657,7 @@ export function Composer(props: { autoFocus?: boolean }) {
               <Each of={draftTerminalContexts()} key={(context) => context.id}>
                 {(context) => (
                   <View
-                    tooltip={context().text.slice(0, 600)}
+                    tooltip={tip(context().text.slice(0, 600))}
                     style={{ flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 6,
                       paddingLeft: 8, paddingRight: 4, backgroundColor: palette.accent }}
                   >

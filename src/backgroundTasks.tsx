@@ -15,7 +15,7 @@ import { Input } from "nsh/base";
 import { t } from "nsh/i18n";
 import { palette, withAlpha } from "./theme";
 import { ClosingPresence } from "./ui/presence";
-import { Icon, WorkingSpinner } from "./ui";
+import { Icon, WorkingSpinner, tip } from "./ui";
 import { popupSurface } from "./ui/popover";
 import { activeThreadId } from "./threads";
 import type { Job } from "./protocol";
@@ -81,7 +81,7 @@ function BackgroundTasksControl() {
         role="button"
         accessibilityLabel={label()}
         accessibilityState={{ hasPopup: true, expanded: open() }}
-        tooltip={label()}
+        tooltip={tip(label())}
         onPress={() => open.set(!open())}
         hoverStyle={{ backgroundColor: palette.accent }}
         style={{

@@ -3,7 +3,7 @@
  * and what choosing one means; the sizing, the search field, the key hints and the
  * busy and error strips are said once here. */
 import { computed, signal, Text, View, windowSize } from "nsh";
-import { Icon } from "./ui";
+import { Icon, tip } from "./ui";
 import type { ImageAsset } from "nsh";
 import { Command, Dialog } from "nsh/base";
 import type { CommandRef } from "nsh/base";
@@ -102,7 +102,7 @@ export function PaletteDialog(props: {
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
                     <If when={row?.subtitlePrefix !== undefined}><Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{row?.subtitlePrefix ?? ""}</Text></If>
                     <If when={row?.subtitleIcon !== undefined}><Icon src={row?.subtitleIcon ?? props.prefixIcon} size={12} tint={palette.mutedForeground} /></If>
-                    <Text tooltip={row?.subtitle ?? ""} style={{ flex: 1, color: palette.mutedForeground, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>{row?.subtitle ?? ""}</Text>
+                    <Text tooltip={tip(row?.subtitle ?? "")} style={{ flex: 1, color: palette.mutedForeground, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>{row?.subtitle ?? ""}</Text>
                   </View>
                 </If>
               </View>

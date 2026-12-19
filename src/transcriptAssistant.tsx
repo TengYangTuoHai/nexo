@@ -3,6 +3,7 @@
 
 import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
+import { tip } from "./ui";
 import { CONTENT_MAX_WIDTH } from "./appModel";
 import { MarkdownBody } from "./markdownView";
 import { pointerHover } from "./platform";
@@ -122,7 +123,7 @@ export function AssistantActions(props: { row: () => AssistantActionsRow }) {
         <If when={row().at}>{(at) => (
           <Text
             testID={`turn-time-${row().replyId}`}
-            tooltip={new Date(at()).toLocaleString()}
+            tooltip={tip(new Date(at()).toLocaleString())}
             style={{ color: palette.mutedForeground, fontSize: 12, fontVariant: ["tabular-nums"] }}
           >
             {formatMessageClock(at())}

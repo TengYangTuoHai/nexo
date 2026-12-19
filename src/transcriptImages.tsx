@@ -5,7 +5,7 @@
 import { Clipboard, Image, signal, Text, View, windowSize } from "nsh";
 import { t } from "nsh/i18n";
 import { Dialog } from "nsh/base";
-import { Icon } from "./ui";
+import { Icon, tip } from "./ui";
 import { Menu } from "nsh/desktop";
 import xIcon from "../assets/icons/x.svg";
 import { palette } from "./theme";
@@ -111,7 +111,7 @@ export function MessageImage(props: { src: string; index: number; compact: boole
     <View
       testID={`${props.prefix ?? "turn"}-image-${props.index}`}
       accessibilityLabel={failed() ? t("transcript.image.failed") : t("transcript.image.open")}
-      tooltip={failed() ? t("transcript.image.retry") : t("transcript.image.open")}
+      tooltip={tip(failed() ? t("transcript.image.retry") : t("transcript.image.open"))}
       onPress={open}
       onContextMenu={(event) => contextMenu(event.pagePosition)}
       style={{

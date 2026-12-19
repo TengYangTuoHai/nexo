@@ -11,6 +11,7 @@ import { palette, withAlpha } from "../theme";
 import { EASE, MOTION, SCALE, duration } from "../motion";
 import { Icon } from "./icon";
 import { focusRing } from "./focus";
+import { tip } from "./tooltip";
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "outline" | "danger";
 export type ButtonSize = "sm" | "md" | "lg";
@@ -110,7 +111,7 @@ export function Button(props: {
       ref={props.ref}
       testID={props.testID}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
-      tooltip={props.tooltip}
+      tooltip={tip(props.tooltip)}
       disabled={props.disabled || props.busy === true}
       busy={props.busy}
       selected={props.selected}
@@ -157,7 +158,7 @@ export function IconButton(props: {
       testID={props.testID}
       onPress={props.onPress}
       disabled={props.disabled}
-      tooltip={props.label}
+      tooltip={tip(props.label)}
       role="button"
       accessibilityLabel={props.label}
       accessibilityState={props.expanded === undefined ? undefined : { hasPopup: true, expanded: props.expanded }}

@@ -14,6 +14,7 @@ export { SectionHeader } from "./section-header";
 export { Menu, MenuItem, MenuSeparator } from "./menu";
 export { Input, Field } from "./input";
 export { Popover } from "./popover";
+export { Tooltip, tip } from "./tooltip";
 export { Dialog } from "./dialog";
 export { Badge, Empty, Separator, Skeleton, Surface } from "./surface";
 export type { BadgeTone } from "./surface";

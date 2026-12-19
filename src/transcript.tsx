@@ -3,7 +3,7 @@
  * `src/timeline.ts` owns what a row is; this module only draws it. */
 
 import { cleanup, computed, effect, List, Text, View } from "nsh";
-import { Icon } from "./ui";
+import { Icon, tip } from "./ui";
 import type { ListRef } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
@@ -179,7 +179,7 @@ function SteerMarker() {
   return (
     <View
       testID="turn-steer-marker"
-      tooltip={t("transcript.steered")}
+      tooltip={tip(t("transcript.steered"))}
       style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingRight: 4 }}
     >
       <Icon src={redo2Icon} size={12} tint={palette.mutedForeground} />
@@ -213,7 +213,7 @@ function MessageActions(props: {
       <If when={props.at}>{(at) => (
         <Text
           testID={`turn-time-${props.id}`}
-          tooltip={new Date(at()).toLocaleString()}
+          tooltip={tip(new Date(at()).toLocaleString())}
           style={{
             color: palette.mutedForeground,
             fontSize: 13,

@@ -2,7 +2,7 @@
  * control. Starting a session in a project is a palette of its own
  * (`src/newThreadDialog.tsx`), not a second mode of this panel. */
 import { computed, effect, keymap, Overlay, Scroll, signal, Text, View } from "nsh";
-import { Icon } from "./ui";
+import { Icon, tip } from "./ui";
 import type { ViewRef } from "nsh";
 import { Input } from "nsh/base";
 import { t } from "nsh/i18n";
@@ -129,7 +129,7 @@ export function SidebarProjectPanel(props: {
               <View style={{ flex: 1, gap: 3 }}>
                 <Text style={{ color: palette.foreground, fontSize: 13, numberOfLines: 1 }}>{row().label}</Text>
                 <If when={row().path !== ""}>
-                  <Text tooltip={row().path} style={{ color: palette.mutedForeground, fontSize: 11, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>{row().remoteLabels.length > 0 ? `${row().remoteLabels.join(", ")} · ${row().path}` : row().path}</Text>
+                  <Text tooltip={tip(row().path)} style={{ color: palette.mutedForeground, fontSize: 11, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>{row().remoteLabels.length > 0 ? `${row().remoteLabels.join(", ")} · ${row().path}` : row().path}</Text>
                 </If>
               </View>
               <If when={row().remoteLabels.length > 0}>

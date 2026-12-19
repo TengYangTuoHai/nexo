@@ -371,6 +371,7 @@ import {
   PiMark,
   IconButton,
   SectionHeader,
+  tip,
 } from "./src/ui";
 import { QueuedRuns } from "./src/queuedRuns";
 import { BackgroundTasks } from "./src/backgroundTasks";
@@ -1167,7 +1168,7 @@ function TopBar(props: { changesOpen: boolean; toggleChanges: () => void }) {
         <View
           testID="header-project"
           onPress={() => startNewThread()}
-          tooltip={t("header.newThreadIn", { project: project() })}
+          tooltip={tip(t("header.newThreadIn", { project: project() }))}
           class="flex-row items-center"
           style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}
         >
@@ -1185,7 +1186,7 @@ function TopBar(props: { changesOpen: boolean; toggleChanges: () => void }) {
         <Text style={{ color: palette.mutedForeground, fontSize: 14, flexShrink: 0 }}>/</Text>
         <View
           testID="thread-title"
-          tooltip={currentShell()?.title ?? t("sidebar.newThread")}
+          tooltip={tip(currentShell()?.title ?? t("sidebar.newThread"))}
           onPress={(event) => {
             /* A draft has no thread to act on: only a thread has a menu. */
             if (currentShell() === null) return;
@@ -1523,7 +1524,7 @@ function HeaderToggle(props: {
       accessibilityLabel={props.label}
       accessibilityState={{ pressed: props.pressed === true, disabled: off() }}
       disabled={off()}
-      tooltip={off() ? (props.unavailable ?? t("header.unavailable", { label: props.label })) : props.label}
+      tooltip={tip(off() ? (props.unavailable ?? t("header.unavailable", { label: props.label })) : props.label)}
       hoverStyle={{ backgroundColor: palette.accent }}
       style={{
         width: 28,
@@ -1727,7 +1728,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
           <View
             testID={`sidebar-thread-pin-${shell().id}`}
             accessibilityLabel={t("threadMenu.unpin")}
-            tooltip={t("threadMenu.unpin")}
+            tooltip={tip(t("threadMenu.unpin"))}
             disabled={!canAct()}
             onPress={() => changeThreadState(shell().id, "unpin")}
             class="group"
@@ -1795,7 +1796,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
             <View
               testID={`sidebar-thread-action-${shell().id}`}
               accessibilityLabel={settled() ? t("threadMenu.unsettle") : t("threadMenu.settle")}
-              tooltip={settled() ? t("threadMenu.unsettle") : t("threadMenu.settle")}
+              tooltip={tip(settled() ? t("threadMenu.unsettle") : t("threadMenu.settle"))}
               disabled={!canAct()}
               onPress={() => runSidebarThreadAction(shell().id, settled() ? "unsettle" : "settle")}
               onFocus={() => actionFocused.set(true)}
@@ -1852,7 +1853,7 @@ function ThreadRow(props: { shell: () => ThreadShell }) {
         <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flex: 1, minWidth: 0 }}>
           <If when={shell().environmentId !== LOCAL_ENVIRONMENT}>
             <Image testID={`sidebar-thread-environment-${shell().id}`} src={serverIcon} accessibilityLabel={t("sidebar.onEnvironment", { environment: environmentLabel(shell().environmentId) })}
-              tooltip={environmentLabel(shell().environmentId)} style={{ width: 12, height: 12, flexShrink: 0, tintColor: palette.sidebarMutedForeground }} />
+              tooltip={tip(environmentLabel(shell().environmentId))} style={{ width: 12, height: 12, flexShrink: 0, tintColor: palette.sidebarMutedForeground }} />
           </If>
           <Text
             testID={`sidebar-thread-device-${shell().id}`}

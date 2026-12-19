@@ -6,6 +6,7 @@
 import { Image, View } from "nsh";
 import type { ImageAsset, ImageStyle } from "nsh";
 import { palette } from "../theme";
+import { tip } from "./tooltip";
 
 export function Icon(props: {
   src: ImageAsset;
@@ -24,7 +25,7 @@ export function Icon(props: {
     <Image
       testID={props.testID}
       accessibilityLabel={props.accessibilityLabel}
-      tooltip={props.tooltip}
+      tooltip={tip(props.tooltip)}
       src={props.src}
       style={{
         width: size,

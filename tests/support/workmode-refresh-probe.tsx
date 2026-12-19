@@ -83,6 +83,9 @@ async function checkRefresh() {
   daemon.subscribe = async () => {};
   daemon.unsubscribe = () => {};
   let asked = 0;
+  /* Read through a function so TypeScript does not narrow `asked` across async
+   * `daemon.availableWorkModes` calls after an `assert`. */
+  const askCount = () => asked;
   let failOnce = false;
   let modes: Array<{ id: string; name: string; description: string }> = [
     { id: "standard", name: "Standard", description: "asks first" },
@@ -106,14 +109,14 @@ async function checkRefresh() {
     /* A running turn's projection events must not re-ask the catalog. */
     for (let at = 0; at < 200; at++) applyEvent(revisionEvent(threadId, 100 + at));
     await new Promise((resolve) => setTimeout(resolve, 60));
-    assert(asked === 1, `expected one ask for streaming events, got ${asked}`);
+    assert(askCount() === 1, `expected one ask for streaming events, got ${askCount()}`);
 
     /* A live process changes the answer, so it is asked once per generation. */
     applyEvent(runtimeEvent(threadId, "running", "epoch-1", 400));
     await until(() => asked === 2, `expected an ask when the runtime appears, got ${asked}`);
     applyEvent(runtimeEvent(threadId, "waiting", "epoch-1", 401));
     await new Promise((resolve) => setTimeout(resolve, 60));
-    assert(asked === 2, `expected no ask within one process generation, got ${asked}`);
+    assert(askCount() === 2, `expected no ask within one process generation, got ${askCount()}`);
     applyEvent(runtimeEvent(threadId, "running", "epoch-2", 402));
     await until(() => asked === 3, `expected an ask when the process restarts, got ${asked}`);
 
