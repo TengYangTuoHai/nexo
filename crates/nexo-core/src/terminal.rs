@@ -2,7 +2,9 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,7 +21,10 @@ const HISTORY_BYTES: usize = 8 * 1024 * 1024;
 const HISTORY_LINES: usize = 5_000;
 const HISTORY_CHUNKS: usize = 4096;
 const PAGE_BYTES: usize = 64 * 1024;
+#[cfg(unix)]
 const POLL_MS: i32 = 1_000;
+#[cfg(windows)]
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const IDLE_READ: Duration = Duration::from_secs(2);
 const HANGUP_EXIT: u32 = 129;
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -214,40 +219,14 @@ pub struct Pty {
     shared: Arc<Shared>,
     input: SyncSender<String>,
     size: Arc<Mutex<Size>>,
+    #[cfg(unix)]
     wake: UnixStream,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Pty {
     pub fn spawn(cwd: &Path, journal_path: &Path) -> Result<Self, String> {
-        let shell = std::env::var_os("SHELL")
-            .filter(|path| {
-                Path::new(path).is_absolute() && crate::env::is_executable(Path::new(path))
-            })
-            .unwrap_or_else(|| "/bin/sh".into());
-        let is_fish = Path::new(&shell)
-            .file_name()
-            .is_some_and(|name| name == "fish");
-        let mut command = CommandBuilder::new(shell);
-        command.args(["-l", "-i"]);
-        command.cwd(cwd);
-        command.env("TERM", "xterm-256color");
-        command.env("COLORTERM", "truecolor");
-        if is_fish {
-            let flags = std::env::var("fish_features").unwrap_or_default();
-            if !flags
-                .split(',')
-                .any(|flag| matches!(flag, "query-term" | "no-query-term"))
-            {
-                let flags = if flags.is_empty() {
-                    "no-query-term".into()
-                } else {
-                    format!("{flags},no-query-term")
-                };
-                command.env("fish_features", flags);
-            }
-        }
-        Self::start(command, Size::INITIAL, Some(journal_path))
+        Self::start(shell_command(cwd), Size::INITIAL, Some(journal_path))
     }
 
     fn start(
@@ -258,21 +237,27 @@ impl Pty {
         let pair = native_pty_system()
             .openpty(size.into())
             .map_err(|error| error.to_string())?;
-        let fd = pair
-            .master
-            .as_raw_fd()
-            .ok_or("this terminal has no file descriptor")?;
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1
-        {
-            return Err(io::Error::last_os_error().to_string());
-        }
-        let (wake, notifications) = UnixStream::pair().map_err(|error| error.to_string())?;
-        wake.set_nonblocking(true)
-            .map_err(|error| error.to_string())?;
-        notifications
-            .set_nonblocking(true)
-            .map_err(|error| error.to_string())?;
+        #[cfg(unix)]
+        let (wake, notifications) = {
+            let fd = pair
+                .master
+                .as_raw_fd()
+                .ok_or("this terminal has no file descriptor")?;
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if flags == -1
+                || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1
+            {
+                return Err(io::Error::last_os_error().to_string());
+            }
+            let (wake, notifications) =
+                UnixStream::pair().map_err(|error| error.to_string())?;
+            wake.set_nonblocking(true)
+                .map_err(|error| error.to_string())?;
+            notifications
+                .set_nonblocking(true)
+                .map_err(|error| error.to_string())?;
+            (wake, notifications)
+        };
         let journal = journal_path
             .map(|path| journal::Journal::create(path, size))
             .transpose()
@@ -286,15 +271,31 @@ impl Pty {
         shared.history.lock().unwrap().size = size;
         let dimensions = Arc::new(Mutex::new(size));
         let (input, incoming) = sync_channel(16);
+        #[cfg(windows)]
+        let reply = input.clone();
+        #[cfg(windows)]
+        let (reader, writer) = {
+            let reader = pair
+                .master
+                .try_clone_reader()
+                .map_err(|error| error.to_string())?;
+            let writer = pair
+                .master
+                .take_writer()
+                .map_err(|error| error.to_string())?;
+            (reader, writer)
+        };
         let process = Process {
             child,
-            master: pair.master,
+            master: Some(pair.master),
         };
         let output = shared.clone();
         let requested_size = dimensions.clone();
+        let journal = Arc::new(Mutex::new(journal));
         let worker = thread::Builder::new()
             .name("nexo-terminal".into())
             .spawn(move || {
+                #[cfg(unix)]
                 process.run(
                     incoming,
                     size,
@@ -303,12 +304,24 @@ impl Pty {
                     notifications,
                     journal,
                 );
+                #[cfg(windows)]
+                process.run_windows(
+                    incoming,
+                    reply,
+                    size,
+                    requested_size,
+                    output,
+                    reader,
+                    writer,
+                    journal,
+                );
             })
             .map_err(|error| error.to_string())?;
         Ok(Self {
             shared,
             input,
             size: dimensions,
+            #[cfg(unix)]
             wake,
             worker: Mutex::new(Some(worker)),
         })
@@ -361,9 +374,13 @@ impl Pty {
         }
     }
 
+    #[cfg(unix)]
     fn notify(&self) {
         let _ = (&self.wake).write(&[1]);
     }
+
+    #[cfg(windows)]
+    fn notify(&self) {}
 }
 
 impl Drop for Pty {
@@ -394,10 +411,67 @@ impl Drop for Reader<'_> {
 
 struct Process {
     child: ChildProcess,
-    master: Box<dyn MasterPty + Send>,
+    master: Option<Box<dyn MasterPty + Send>>,
+}
+
+#[cfg(unix)]
+fn shell_command(cwd: &Path) -> CommandBuilder {
+    let shell = std::env::var_os("SHELL")
+        .filter(|path| {
+            Path::new(path).is_absolute() && crate::env::is_executable(Path::new(path))
+        })
+        .unwrap_or_else(|| "/bin/sh".into());
+    let is_fish = Path::new(&shell)
+        .file_name()
+        .is_some_and(|name| name == "fish");
+    let mut command = CommandBuilder::new(shell);
+    command.args(["-l", "-i"]);
+    command.cwd(cwd);
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+    if is_fish {
+        let flags = std::env::var("fish_features").unwrap_or_default();
+        if !flags
+            .split(',')
+            .any(|flag| matches!(flag, "query-term" | "no-query-term"))
+        {
+            let flags = if flags.is_empty() {
+                "no-query-term".into()
+            } else {
+                format!("{flags},no-query-term")
+            };
+            command.env("fish_features", flags);
+        }
+    }
+    command
+}
+
+#[cfg(windows)]
+fn shell_command(cwd: &Path) -> CommandBuilder {
+    let shell = std::env::var_os("SHELL")
+        .filter(|path| Path::new(path).is_absolute() && crate::env::is_executable(Path::new(path)))
+        .or_else(|| {
+            std::env::var_os("COMSPEC").filter(|path| {
+                Path::new(path).is_absolute() && crate::env::is_executable(Path::new(path))
+            })
+        })
+        .unwrap_or_else(|| "cmd.exe".into());
+    let name = Path::new(&shell)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut command = CommandBuilder::new(shell);
+    if matches!(name.as_str(), "powershell.exe" | "pwsh.exe" | "pwsh") {
+        command.arg("-NoLogo");
+    }
+    command.cwd(cwd);
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+    command
 }
 
 impl Process {
+    #[cfg(unix)]
     fn run(
         mut self,
         incoming: Receiver<String>,
@@ -405,15 +479,21 @@ impl Process {
         requested_size: Arc<Mutex<Size>>,
         shared: Arc<Shared>,
         mut notifications: UnixStream,
-        mut journal: Option<journal::Journal>,
+        journal: Arc<Mutex<Option<journal::Journal>>>,
     ) {
         let mut input = String::new();
         let mut sent = 0;
         let mut utf8 = Vec::with_capacity(PAGE_BYTES + 4);
         let mut block = [0; PAGE_BYTES];
+        let master_fd = self
+            .master
+            .as_ref()
+            .expect("pty master")
+            .as_raw_fd()
+            .unwrap();
         let mut fds = [
             libc::pollfd {
-                fd: self.master.as_raw_fd().unwrap(),
+                fd: master_fd,
                 events: 0,
                 revents: 0,
             },
@@ -428,9 +508,14 @@ impl Process {
                 break HANGUP_EXIT;
             }
             let requested = *requested_size.lock().unwrap();
-            if size != requested && self.master.resize(requested.into()).is_ok() {
+            if size != requested
+                && self
+                    .master
+                    .as_ref()
+                    .is_some_and(|master| master.resize(requested.into()).is_ok())
+            {
                 size = requested;
-                publish(&shared, &mut journal, size, String::new());
+                publish(&shared, &journal, size, String::new());
             }
             if sent == input.len() {
                 input = incoming.try_recv().unwrap_or_default();
@@ -467,7 +552,7 @@ impl Process {
                     utf8.extend_from_slice(&block[..count as usize]);
                     let text = decode_output(&mut utf8);
                     if !text.is_empty() {
-                        publish(&shared, &mut journal, size, text);
+                        publish(&shared, &journal, size, text);
                     }
                     continue;
                 }
@@ -487,21 +572,186 @@ impl Process {
         if !utf8.is_empty() {
             publish(
                 &shared,
-                &mut journal,
+                &journal,
                 size,
                 String::from_utf8_lossy(&utf8).into_owned(),
             );
         }
         let exit = *shared.history.lock().unwrap().exit_code.get_or_insert(exit);
-        if let Some(mut journal) = journal {
+        if let Some(journal) = journal.lock().unwrap().as_mut() {
+            journal.finish(exit);
+        }
+        shared.changed.notify_all();
+    }
+
+    /// Windows ConPTY has no pollable file descriptor: a reader thread blocks on
+    /// the output pipe, a writer thread drains the input queue, and this thread
+    /// polls the child and resize requests.
+    #[cfg(windows)]
+    fn run_windows(
+        mut self,
+        incoming: Receiver<String>,
+        reply: SyncSender<String>,
+        mut size: Size,
+        requested_size: Arc<Mutex<Size>>,
+        shared: Arc<Shared>,
+        mut reader: Box<dyn Read + Send>,
+        mut writer: Box<dyn Write + Send>,
+        journal: Arc<Mutex<Option<journal::Journal>>>,
+    ) {
+        use std::sync::atomic::AtomicBool;
+        let stop = Arc::new(AtomicBool::new(false));
+        let applied = Arc::new(Mutex::new(size));
+        let reader_shared = Arc::clone(&shared);
+        let reader_journal = Arc::clone(&journal);
+        let reader_applied = Arc::clone(&applied);
+        let reader_handle = thread::Builder::new()
+            .name("nexo-terminal-reader".into())
+            .spawn(move || {
+                let mut block = [0; PAGE_BYTES];
+                let mut utf8 = Vec::with_capacity(PAGE_BYTES + 4);
+                const HANDSHAKE: &[u8] = b"\x1b[6n";
+                let mut handshake_pending = true;
+                let mut handshake = Vec::new();
+                let mut feed = |bytes: &[u8]| {
+                    utf8.extend_from_slice(bytes);
+                    let text = decode_output(&mut utf8);
+                    if !text.is_empty() {
+                        let size = *reader_applied.lock().unwrap();
+                        publish(&reader_shared, &reader_journal, size, text);
+                    }
+                };
+                loop {
+                    match reader.read(&mut block) {
+                        Ok(0) => break,
+                        Ok(read) => {
+                            let bytes = &block[..read];
+                            if handshake_pending {
+                                handshake.extend_from_slice(bytes);
+                                if handshake.starts_with(HANDSHAKE) {
+                                    // ConPTY asks the terminal for the cursor
+                                    // position when it starts; answer it here so
+                                    // the handshake is not replayed into the UI
+                                    // history as program output.
+                                    let _ = reply.try_send("\x1b[1;1R".to_owned());
+                                    let rest = handshake[HANDSHAKE.len()..].to_vec();
+                                    handshake.clear();
+                                    handshake_pending = false;
+                                    if rest.is_empty() {
+                                        continue;
+                                    }
+                                    feed(&rest);
+                                } else if handshake.len() < HANDSHAKE.len()
+                                    && HANDSHAKE.starts_with(&handshake)
+                                {
+                                    continue;
+                                } else {
+                                    let rest = std::mem::take(&mut handshake);
+                                    handshake_pending = false;
+                                    feed(&rest);
+                                }
+                            } else {
+                                feed(bytes);
+                            }
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+                if !handshake.is_empty() {
+                    feed(&handshake);
+                }
+                if !utf8.is_empty() {
+                    let size = *reader_applied.lock().unwrap();
+                    publish(
+                        &reader_shared,
+                        &reader_journal,
+                        size,
+                        String::from_utf8_lossy(&utf8).into_owned(),
+                    );
+                }
+                reader_shared.changed.notify_all();
+            })
+            .ok();
+        let writer_stop = Arc::clone(&stop);
+        let writer_handle = thread::Builder::new()
+            .name("nexo-terminal-writer".into())
+            .spawn(move || {
+                loop {
+                    match incoming.recv_timeout(Duration::from_millis(50)) {
+                        Ok(text) => {
+                            if writer.write_all(text.as_bytes()).is_err()
+                                || writer.flush().is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            if writer_stop.load(Ordering::SeqCst) {
+                                break;
+                            }
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            })
+            .ok();
+        let exit = loop {
+            if shared.history.lock().unwrap().exit_code.is_some() {
+                break HANGUP_EXIT;
+            }
+            let requested = *requested_size.lock().unwrap();
+            if size != requested
+                && self
+                    .master
+                    .as_ref()
+                    .is_some_and(|master| master.resize(requested.into()).is_ok())
+            {
+                size = requested;
+                *applied.lock().unwrap() = size;
+                publish(&shared, &journal, size, String::new());
+            }
+            match self.child.try_wait() {
+                Ok(Some(status)) => break status.exit_code(),
+                Ok(None) => {}
+                Err(_) => break 1,
+            }
+            thread::sleep(POLL_INTERVAL);
+        };
+        stop.store(true, Ordering::SeqCst);
+        // Release the pseudo console before joining the reader: its output pipe
+        // reaches EOF only once the side that writes it is gone.
+        self.master.take();
+        if let Some(pid) = self.child.process_id() {
+            crate::platform::terminate_pid(pid);
+            crate::platform::release_child(pid);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(handle) = reader_handle {
+            let _ = handle.join();
+        }
+        if let Some(handle) = writer_handle {
+            let _ = handle.join();
+        }
+        let exit = *shared.history.lock().unwrap().exit_code.get_or_insert(exit);
+        if let Some(journal) = journal.lock().unwrap().as_mut() {
             journal.finish(exit);
         }
         shared.changed.notify_all();
     }
 }
 
-fn publish(shared: &Shared, journal: &mut Option<journal::Journal>, size: Size, text: String) {
-    let disk = journal.as_mut().map(|journal| journal.append(size, &text));
+fn publish(
+    shared: &Shared,
+    journal: &Mutex<Option<journal::Journal>>,
+    size: Size,
+    text: String,
+) {
+    let disk = {
+        let mut journal = journal.lock().unwrap();
+        journal.as_mut().map(|journal| journal.append(size, &text))
+    };
     let snapshot = {
         let mut history = shared.history.lock().unwrap();
         history.size = size;
@@ -515,15 +765,22 @@ fn publish(shared: &Shared, journal: &mut Option<journal::Journal>, size: Size, 
     shared.changed.notify_all();
     let result = match (disk, snapshot) {
         (Some(Err(error)), _) => Err(error),
-        (Some(Ok(true)), Some(snapshot)) => journal.as_mut().unwrap().compact(snapshot),
+        (Some(Ok(true)), Some(snapshot)) => {
+            let mut journal = journal.lock().unwrap();
+            match journal.as_mut() {
+                Some(journal) => journal.compact(snapshot),
+                None => Ok(()),
+            }
+        }
         _ => Ok(()),
     };
     if let Err(error) = result {
         eprintln!("could not save terminal history: {error}");
-        *journal = None;
+        *journal.lock().unwrap() = None;
     }
 }
 
+#[cfg(unix)]
 fn retry_io(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -534,14 +791,31 @@ fn retry_io(error: &io::Error) -> bool {
 impl Drop for Process {
     fn drop(&mut self) {
         if matches!(self.child.try_wait(), Ok(Some(_))) {
+            #[cfg(windows)]
+            if let Some(pid) = self.child.process_id() {
+                crate::platform::release_child(pid);
+            }
             return;
         }
-        if let Some(group) = self.master.process_group_leader() {
-            unsafe { libc::kill(-group, libc::SIGHUP) };
+        #[cfg(unix)]
+        {
+            if let Some(group) = self
+                .master
+                .as_ref()
+                .and_then(|master| master.process_group_leader())
+            {
+                unsafe { libc::kill(-group, libc::SIGHUP) };
+            }
+            if let Some(pid) = self.child.process_id() {
+                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            }
         }
+        #[cfg(windows)]
         if let Some(pid) = self.child.process_id() {
-            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            crate::platform::terminate_pid(pid);
+            crate::platform::release_child(pid);
         }
+        let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
@@ -571,6 +845,7 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    #[cfg(unix)]
     fn an_interactive_pty_reads_input_resizes_and_drains_before_exit() {
         let cwd = tempfile::tempdir().unwrap();
         let initial = Size { rows: 24, cols: 80 };
@@ -609,6 +884,43 @@ mod tests {
             output.contains(cwd.path().canonicalize().unwrap().to_str().unwrap()),
             "{output:?}"
         );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_windows_conpty_reads_input_resizes_and_exits() {
+        let cwd = tempfile::tempdir().unwrap();
+        let initial = Size { rows: 24, cols: 80 };
+        let mut command = CommandBuilder::new("cmd.exe");
+        command.arg("/D");
+        command.cwd(cwd.path());
+        let pty = Pty::start(command, initial, None).unwrap();
+        let mut cursor = None;
+        let mut output = String::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        pty.write("echo READY\r\n".to_owned()).unwrap();
+        loop {
+            assert!(Instant::now() < deadline, "{output:?}");
+            let page = pty.read(cursor).unwrap();
+            cursor = Some(page.cursor);
+            output.push_str(&page.data);
+            if output.to_ascii_lowercase().contains("ready") {
+                break;
+            }
+            assert!(page.exit_code.is_none());
+        }
+        pty.resize(Size { rows: 41, cols: 96 });
+        pty.write("exit 9\r\n".to_owned()).unwrap();
+        loop {
+            assert!(Instant::now() < deadline, "{output:?}");
+            let page = pty.read(cursor).unwrap();
+            cursor = Some(page.cursor);
+            output.push_str(&page.data);
+            if let Some(code) = page.exit_code {
+                assert_eq!(code, 9);
+                break;
+            }
+        }
     }
 
     #[test]
@@ -672,19 +984,21 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("throughput.log");
         let shared = Shared::default();
-        let mut journal = Some(journal::Journal::create(&path, Size::INITIAL).unwrap());
+        let journal = Mutex::new(Some(
+            journal::Journal::create(&path, Size::INITIAL).unwrap(),
+        ));
         let block = "a".repeat(PAGE_BYTES);
         let started = Instant::now();
         for _ in 0..1024 {
             let cursor = shared.history.lock().unwrap().end;
-            publish(&shared, &mut journal, Size::INITIAL, block.clone());
+            publish(&shared, &journal, Size::INITIAL, block.clone());
             assert_eq!(
                 shared.history.lock().unwrap().page(Some(cursor)).data.len(),
                 PAGE_BYTES
             );
         }
         let elapsed = started.elapsed();
-        assert!(journal.is_some());
+        assert!(journal.lock().unwrap().is_some());
         let restore_started = Instant::now();
         let archived = Archive::new(path);
         assert!(archived.read(Some(0)).unwrap().reset);

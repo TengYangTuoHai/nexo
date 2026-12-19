@@ -7,7 +7,6 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read as _};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -361,10 +360,7 @@ impl Service {
             number,
             cwd: cwd.to_string_lossy().into_owned(),
         };
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&terminals.directory)
+        nexo_core::platform::create_private_dir_all(&terminals.directory)
             .map_err(|error| terminal_error(error.to_string()))?;
         let path = terminals.journal(id);
         let pty = Pty::spawn(&cwd, &path).map_err(|error| {

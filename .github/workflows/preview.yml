@@ -37,8 +37,8 @@ permissions:
 
 jobs:
   check:
-    # The publish job refuses a reused daemon version after all four platforms
-    # have built. The same lint runs here first, so a missing bump fails in
+    # The publish job refuses a reused daemon version after every platform
+    # has built. The same lint runs here first, so a missing bump fails in
     # seconds and no package job starts.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -174,7 +174,7 @@ jobs:
           python3 scripts/test-release-macos.py dist/Nexo-macos-${{ matrix.arch }}.zip
       # The manifest is signed and the archives are named after the version, so the
       # publishing job needs both the artifacts and the number they were built
-      # under. It is small, and it is what keeps the four platforms on one build.
+      # under. It is small, and it is what keeps every platform on one build.
       - name: Write the preview version
         run: python3 scripts/preview-version.py --check > "$RUNNER_TEMP/preview-version.txt"
       - uses: actions/upload-artifact@v4
@@ -194,8 +194,74 @@ jobs:
           path: ${{ runner.temp }}/preview-version.txt
           if-no-files-found: error
 
+  package-windows:
+    needs: check
+    # Mirrors `release.yml`'s Windows job, plus the preview version this commit
+    # builds under. The version is computed here exactly as on the other
+    # runners; the publish job still holds the one `preview-version` artifact.
+    runs-on: nexo-windows
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Settle the preview version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lines = & py -3 scripts/preview-version.py 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            $lines | Write-Host
+            exit $LASTEXITCODE
+          }
+          $text = $lines -join "`n"
+          Write-Host $text
+          $text | Out-File -FilePath "$env:RUNNER_TEMP\version.txt" -Encoding utf8
+          if ($text -notmatch '(?m)^base:\s+tag ') {
+            Write-Error 'No release tag found: this repository cannot derive a preview version'
+            exit 1
+          }
+      - name: Check the Windows build machine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cargo = Get-Command cargo -ErrorAction SilentlyContinue
+          if (-not $cargo) {
+            Write-Error 'the runner needs cargo on PATH; install Rust from https://rustup.rs'
+            exit 1
+          }
+          $nsh = Get-Command nsh -ErrorAction SilentlyContinue
+          if (-not $nsh) {
+            Write-Error 'the runner needs nsh on PATH: irm https://nsh.dev/install.ps1 | iex'
+            exit 1
+          }
+          $installed = (& nsh --version | Select-Object -First 1)
+          $expected = 'nsh ' + $env:NSH_VERSION.TrimStart('v') + ' '
+          if (-not $installed.StartsWith($expected)) {
+            Write-Error "the runner needs nsh $env:NSH_VERSION, found: $installed"
+            exit 1
+          }
+          & rustc --version
+      - name: Package and verify the Windows release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          scripts/package-windows.ps1 -Out dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          scripts/test-release-windows.ps1 dist\Nexo-windows-x86_64.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: |
+            dist/*.zip*
+            dist/*.tar.gz*
+          if-no-files-found: error
+          compression-level: 0
+
   publish:
-    needs: package
+    needs: [package, package-windows]
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -220,7 +286,7 @@ jobs:
           # block's status is its last command's, and that is a `rm`.
           set -euo pipefail
           version=$(cat "dist/releases/${{ github.sha }}/preview-version/preview-version.txt")
-          # Four runners wrote four numbers; a preview of two versions is not one
+          # Every runner wrote the same number; a preview of two versions is not one
           # preview. This is the check that would have caught a platform building a
           # different commit from the one the manifest names.
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]; then
@@ -230,7 +296,7 @@ jobs:
           python3 scripts/preview-version.py
           # The number the runners built under, now written into this checkout:
           # `release.py` reads `nsh.json` for it, exactly as it does for a release.
-          # Spelled as an explicit branch, not `[[ ... ]]`: with four runners the one
+          # Spelled as an explicit branch, not `[[ ... ]]`: with every runner the one
           # that disagrees is the interesting case, and it must stop the publish.
           written=$(python3 -c 'import json;print(json.load(open("nsh.json"))["version"])')
           if [[ "$written" != "$version" ]]; then

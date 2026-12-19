@@ -14,6 +14,7 @@
 //! otherwise a two-second stop every time.
 
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -48,12 +49,14 @@ pub(crate) fn capture_with_input(
     if Instant::now() >= deadline {
         return Err(timeout());
     }
+    #[cfg(unix)]
+    command.process_group(0);
     let mut child = command
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0)
         .spawn()?;
+    crate::platform::track_child(&child);
     let input_writer = input.map(|input| {
         use std::io::Write;
         let mut stdin = child.stdin.take().expect("stdin is piped");
@@ -91,6 +94,7 @@ pub(crate) fn capture_with_input(
             written?;
         }
     }
+    crate::platform::release_child(child.id());
     Ok(Captured {
         status,
         stdout,
@@ -117,14 +121,25 @@ fn read_bounded(mut stream: impl Read, limit: usize, drain: bool) -> io::Result<
 pub fn stop(child: &mut Child) {
     // A child that has already gone needs no signal.
     if matches!(child.try_wait(), Ok(Some(_))) {
+        crate::platform::release_child(child.id());
         return;
     }
     signal(child, Signal::Term);
     if wait_for_exit(child, STOP_GRACE) {
+        crate::platform::release_child(child.id());
         return;
     }
     signal(child, Signal::Kill);
     let _ = child.wait();
+    crate::platform::release_child(child.id());
+}
+
+/// Attaches a freshly spawned child to the process-tree cleanup its teardown uses.
+///
+/// Unix already got that from `process_group(0)` at spawn; Windows gets it from a
+/// Job Object here, right after the process exists.
+pub fn track_child(child: &Child) {
+    crate::platform::track_child(child);
 }
 
 /// Polls for the child's exit until `grace` runs out. `true` when it is gone.
@@ -163,5 +178,7 @@ fn signal(child: &mut Child, signal: Signal) {
 
 #[cfg(not(unix))]
 fn signal(child: &mut Child, _signal: Signal) {
-    let _ = child.kill();
+    // Windows has no SIGTERM/SIGKILL channel to a detached tree: terminate the
+    // Job Object the child was attached to, which takes its descendants with it.
+    crate::platform::terminate_tree(child);
 }

@@ -19,7 +19,6 @@
 
 
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// A scratch directory, removed when the test ends.
@@ -53,7 +52,12 @@ impl Scratch {
     pub fn write(&self, name: &str, body: &str) -> PathBuf {
         let file = self.0.join(name);
         std::fs::write(&file, body).expect("write");
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+        }
         file
     }
 
@@ -396,6 +400,5 @@ pub fn wait_until(mut check: impl FnMut() -> bool, timeout: std::time::Duration)
 
 /// Whether a process is still there.
 pub fn process_alive(pid: u32) -> bool {
-    // Signal 0 asks whether the process exists without touching it.
-    unsafe { libc::kill(pid as i32, 0) == 0 }
+    crate::platform::process_alive(pid)
 }

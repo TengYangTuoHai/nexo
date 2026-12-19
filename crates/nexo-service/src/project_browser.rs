@@ -4,17 +4,14 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 
 pub(crate) fn browse(input: &str) -> Result<Value, ServiceError> {
-    let path = if input.is_empty() || input == "~" || input == "~/" {
-        PathBuf::from(
-            std::env::var_os("HOME")
-                .ok_or_else(|| ServiceError::BadRequest("Home directory is unavailable".into()))?,
-        )
-    } else if let Some(rest) = input.strip_prefix("~/") {
-        PathBuf::from(
-            std::env::var_os("HOME")
-                .ok_or_else(|| ServiceError::BadRequest("Home directory is unavailable".into()))?,
-        )
-        .join(rest)
+    let home = || {
+        nexo_core::platform::home_dir()
+            .ok_or_else(|| ServiceError::BadRequest("Home directory is unavailable".into()))
+    };
+    let path = if input.is_empty() || input == "~" || input == "~/" || input == "~\\" {
+        home()?
+    } else if let Some(rest) = input.strip_prefix("~/").or_else(|| input.strip_prefix("~\\")) {
+        home()?.join(rest)
     } else {
         PathBuf::from(input)
     };

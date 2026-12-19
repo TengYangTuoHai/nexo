@@ -48,12 +48,8 @@ impl ScriptRunner {
                 path: checkout,
             }
         };
-        let mut shell = Command::new("/bin/sh");
-        shell
-            .arg("-c")
-            .arg(format!("exec 2>&1\n{command}"))
-            .current_dir(&running.path)
-            .env("PATH", path);
+        let mut shell = shell_command(command);
+        shell.current_dir(&running.path).env("PATH", path);
         let capture = crate::process::capture(
             &mut shell,
             OUTPUT_BYTES,
@@ -67,6 +63,23 @@ impl ScriptRunner {
             truncated: capture.truncated,
         })
     }
+}
+
+#[cfg(unix)]
+fn shell_command(command: &str) -> Command {
+    let mut shell = Command::new("/bin/sh");
+    shell.arg("-c").arg(format!("exec 2>&1\n{command}"));
+    shell
+}
+
+#[cfg(windows)]
+fn shell_command(command: &str) -> Command {
+    let program = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
+    let mut shell = Command::new(program);
+    shell
+        .args(["/D", "/C"])
+        .arg(format!("{command} 2>&1"));
+    shell
 }
 
 pub struct WorktreeInit {

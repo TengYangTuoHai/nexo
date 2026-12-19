@@ -199,8 +199,8 @@ fn download_release(
     let mut search: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|value| std::env::split_paths(&value).collect())
         .unwrap_or_default();
-    if let Some(home) = std::env::var_os("HOME") {
-        search.push(PathBuf::from(home).join(".local/bin"));
+    if let Some(home) = crate::platform::home_dir() {
+        search.push(home.join(".local/bin"));
     }
     search.extend([
         PathBuf::from("/opt/homebrew/bin"),

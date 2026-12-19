@@ -1,7 +1,7 @@
 # Builds and publishes a release. The jobs mirror `scripts/release.py`, which
 # stays the one description of what a release contains: the package job runs that
 # script's packaging step on one runner per platform, and the publish job hands it
-# the four platforms' artifacts, so it skips every build whose directory already
+# every platform's artifacts, so it skips every build whose directory already
 # exists and does the rest — asset verification, `latest.json` and its signature,
 # the daemon release, the cold-install test over SSH, then the app release.
 name: Release
@@ -135,8 +135,63 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  package-windows:
+    permissions:
+      contents: read
+    # The Windows machine is checked, not configured, like the macOS one: Rust
+    # with edition-2024 support, nsh at the workflow's pinned version, and
+    # Python 3.11+ behind the `py` launcher for `scripts/preview-version.py`.
+    runs-on: nexo-windows
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check the Windows build machine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cargo = Get-Command cargo -ErrorAction SilentlyContinue
+          if (-not $cargo) {
+            Write-Error 'the runner needs cargo on PATH; install Rust from https://rustup.rs'
+            exit 1
+          }
+          $nsh = Get-Command nsh -ErrorAction SilentlyContinue
+          if (-not $nsh) {
+            Write-Error 'the runner needs nsh on PATH: irm https://nsh.dev/install.ps1 | iex'
+            exit 1
+          }
+          $installed = (& nsh --version | Select-Object -First 1)
+          $expected = 'nsh ' + $env:NSH_VERSION.TrimStart('v') + ' '
+          if (-not $installed.StartsWith($expected)) {
+            Write-Error "the runner needs nsh $env:NSH_VERSION, found: $installed"
+            exit 1
+          }
+          & py -3 -c 'import tomllib' 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error 'the runner needs Python 3.11+ behind the py launcher'
+            exit 1
+          }
+          & rustc --version
+      - name: Package and verify the Windows release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          scripts/package-windows.ps1 -Out dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          scripts/test-release-windows.ps1 dist\Nexo-windows-x86_64.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: |
+            dist/*.zip*
+            dist/*.tar.gz*
+          if-no-files-found: error
+          compression-level: 0
+
   publish:
-    needs: package
+    needs: [package, package-windows]
     permissions:
       contents: write
     runs-on: ubuntu-24.04

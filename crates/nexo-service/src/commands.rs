@@ -62,12 +62,7 @@ impl Service {
     /// Runs one request, applying the receipt rules around it.
     pub(crate) fn commands_execute(&self, request: &Request, progress: &mut dyn FnMut(ServiceProgress)) -> Response {
         if request.method.is_terminal() {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
             let outcome = self.terminal_command(request);
-            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-            let outcome = Err(ServiceError::Unsupported(
-                "this daemon cannot run terminals".to_owned(),
-            ));
             return match outcome {
                 Ok(data) => Response::ok(&request.command_id, data),
                 Err(error) => Response::failed(&request.command_id, error.into_error()),
@@ -1130,7 +1125,6 @@ impl Service {
             },
         )?;
         self.close_runtime(thread_id);
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.close_thread_terminals(thread_id);
         self.remove_thread_attachments(thread_id);
         Ok(())

@@ -123,6 +123,7 @@ impl Host {
         let mut child = command
             .spawn()
             .map_err(|error| format!("Codex could not be started: {error}"))?;
+        crate::process::track_child(&child);
         let boot_id = format!(
             "{}-{}",
             child.id(),

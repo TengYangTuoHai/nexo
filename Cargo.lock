@@ -1925,11 +1925,12 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "nexo-daemon"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "libc",
  "nexo-core",

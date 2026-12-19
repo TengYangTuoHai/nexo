@@ -4,7 +4,7 @@
 Every push to `main` runs `.github/workflows/preview.yml`. A published daemon
 release is tagged `daemon-v<version>` and is never replaced, so when daemon
 sources changed since the newest published daemon, a preview cannot reuse that
-version: the workflow would build all four platforms and fail in its publish
+version: the workflow would build every platform and fail in its publish
 job. This script checks that rule before pushing (`scripts/daemon_version.py`)
 and writes the bump into `crates/nexo-daemon/Cargo.toml` and `Cargo.lock` as a
 commit of its own, the same shape a hand-made bump takes.

@@ -341,7 +341,7 @@ def check_daemon_version(problems: list[str]) -> None:
     Adding ``ei`` without a bump left ``nsh run`` talking to a daemon that did
     not know the agent. The tag rule lives in `scripts/daemon_version.py`,
     shared with `scripts/publish-preview.py`, which bumps the version before a
-    push so a preview fails here rather than after four platform builds.
+    push so a preview fails here rather than after every platform builds.
     release.py has the same rule at release time; here it runs on every lint,
     where a missing bump is cheap to fix.
     """

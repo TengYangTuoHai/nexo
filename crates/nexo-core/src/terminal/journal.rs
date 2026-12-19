@@ -1,7 +1,7 @@
 use super::{HANGUP_EXIT, HISTORY_BYTES, History, Output, PAGE_BYTES, Size};
+use crate::platform;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, Read, Write};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -52,7 +52,7 @@ impl Archive {
 
 pub(super) struct Journal {
     path: PathBuf,
-    file: File,
+    file: Option<File>,
     bytes: usize,
 }
 
@@ -82,21 +82,24 @@ impl Snapshot {
 
 impl Journal {
     pub(super) fn create(path: &Path, size: Size) -> io::Result<Self> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        platform::private_mode(&mut options, 0o600);
+        let mut file = options.open(path)?;
         header(&mut file, 0, size)?;
         Ok(Self {
             path: path.to_owned(),
-            file,
+            file: Some(file),
             bytes: 0,
         })
     }
 
     pub(super) fn append(&mut self, size: Size, text: &str) -> io::Result<bool> {
-        self.bytes += record(&mut self.file, size, text)?;
+        let file = self
+            .file
+            .as_mut()
+            .ok_or_else(|| io::Error::other("terminal journal is closed"))?;
+        self.bytes += record(file, size, text)?;
         Ok(self.bytes >= COMPACT_AT)
     }
 
@@ -107,16 +110,23 @@ impl Journal {
         for (size, text) in snapshot.chunks {
             bytes += record(next.as_file_mut(), size, &text)?;
         }
-        self.file = next.persist(&self.path)?.into();
+        // Windows cannot replace a file that is still open by another handle;
+        // dropping ours first is also safe on Unix, and a failed persist leaves
+        // the journal without a file, which `publish` treats as a lost journal.
+        self.file = None;
+        self.file = Some(next.persist(&self.path)?.into());
         self.bytes = bytes;
         Ok(())
     }
 
     pub(super) fn finish(&mut self, exit_code: u32) {
-        if let Err(error) = self
-            .file
-            .write_all_at(&exit_code.to_le_bytes(), EXIT_CODE_OFFSET)
-        {
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
+        let result = file
+            .seek(SeekFrom::Start(EXIT_CODE_OFFSET))
+            .and_then(|_| file.write_all(&exit_code.to_le_bytes()));
+        if let Err(error) = result {
             eprintln!("could not save terminal exit status: {error}");
         }
     }
@@ -214,6 +224,8 @@ mod tests {
         journal.append(Size::INITIAL, "second ⛄\n").unwrap();
         journal
             .file
+            .as_mut()
+            .unwrap()
             .write_all(&[20, 0, 0, 0, 47, 0, 18, 0, b'p'])
             .unwrap();
         drop(journal);

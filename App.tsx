@@ -76,7 +76,7 @@ import {
 import { setLocale, t } from "nsh/i18n";
 import { restoreThemeAppearance, palette, withAlpha } from "./src/theme";
 import { MOTION, duration } from "./src/motion";
-import { mobile } from "./src/platform";
+import { apple, mobile } from "./src/platform";
 import { MobileShell } from "./src/mobile/Shell";
 import { appLanguage, restoreAppLanguage } from "./src/i18n";
 import { restoreAppTextScale } from "./src/textScale";
@@ -548,15 +548,24 @@ function DesktopShell() {
     if (actions === null) newThreadFromSidebar();
     else actions.newTab();
   }, { when: "always" });
+  if (!apple) {
+    // On Windows and Linux Ctrl+letter is the terminal's own input (Ctrl+D is
+    // EOF, Ctrl+N history, Ctrl+W delete-word, Ctrl+J newline); shortcuts
+    // that stay usable while a terminal has focus use Ctrl+Shift instead.
+    keymap.bind("mod+shift+t", () => {
+      const actions = terminalShortcuts();
+      if (actions !== null) actions.newTab();
+    }, { when: "always" });
+  }
   keymap.bind("mod+shift+n", () => newThreadFromSidebar(true), { when: "always" });
   keymap.bind("mod+shift+f", () => messageSearchOpen.set(true), { when: "always" });
   effect(() => {
     const actions = terminalShortcuts();
     if (actions === null) return;
     return keymap.bind({
-      "mod+d": () => actions.split("horizontal"),
-      "mod+shift+d": () => actions.split("vertical"),
-      "mod+w": actions.closePane,
+      [apple ? "mod+d" : "mod+shift+d"]: () => actions.split("horizontal"),
+      [apple ? "mod+shift+d" : "mod+shift+alt+d"]: () => actions.split("vertical"),
+      [apple ? "mod+w" : "mod+shift+w"]: actions.closePane,
     }, { when: "always", forFocus: true });
   });
 

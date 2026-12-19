@@ -19,6 +19,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -480,13 +481,22 @@ pub fn write_cache(path: &Path, cache: &EnvironmentCache) -> Result<(), String> 
 
 /// Joins two PATHs without repeating an entry, keeping the first occurrence.
 fn merge_path(primary: &str, extra: &[String]) -> String {
+    let separator = path_separator();
     let mut seen: Vec<&str> = Vec::new();
-    for entry in primary.split(':').chain(extra.iter().map(String::as_str)) {
+    for entry in primary
+        .split(separator)
+        .chain(extra.iter().map(String::as_str))
+    {
         if !entry.is_empty() && !seen.contains(&entry) {
             seen.push(entry);
         }
     }
-    seen.join(":")
+    seen.join(&separator.to_string())
+}
+
+/// The list separator inside a PATH value: `;` on Windows, `:` everywhere else.
+fn path_separator() -> char {
+    if cfg!(windows) { ';' } else { ':' }
 }
 
 /// Whether a path names a file this process could exec. Public because the
@@ -516,10 +526,36 @@ pub fn find_in_path(name: &str, path: &str) -> Option<PathBuf> {
     if path.is_empty() {
         return None;
     }
-    path.split(':')
-        .filter(|dir| !dir.is_empty())
-        .map(|dir| Path::new(dir).join(name))
-        .find(|candidate| is_executable(candidate))
+    let separator = path_separator();
+    for directory in path.split(separator).filter(|dir| !dir.is_empty()) {
+        // A quoted PATH entry is valid on Windows (`"C:\Program Files\..."`).
+        let directory = Path::new(directory.trim_matches('"'));
+        for candidate in name_candidates(directory, name) {
+            if is_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn name_candidates(directory: &Path, name: &str) -> Vec<PathBuf> {
+    vec![directory.join(name)]
+}
+
+/// Windows runs a program by its `PATHEXT` extension; a bare `pi` on the PATH is
+/// usually `pi.cmd` or `pi.exe`, neither of which `CreateProcess` finds on its own.
+#[cfg(windows)]
+fn name_candidates(directory: &Path, name: &str) -> Vec<PathBuf> {
+    let mut candidates = vec![directory.join(name)];
+    if Path::new(name).extension().is_none() {
+        let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
+        for extension in extensions.split(';').filter(|extension| !extension.is_empty()) {
+            candidates.push(directory.join(format!("{name}{extension}")));
+        }
+    }
+    candidates
 }
 
 /// The interpreter named by a `#!` line, when there is one. `env` is followed one
@@ -545,6 +581,7 @@ fn shebang_interpreter(program: &Path) -> Option<String> {
 /// banner, or an interactive prompt, cannot be mistaken for a PATH. The shell runs
 /// in its own process group so a timeout can take the whole tree with it, and the
 /// output is read with a cap rather than to the end.
+#[cfg(unix)]
 fn probe_shell_path(shell: &Path) -> Option<String> {
     let marker = "__nexo_path__";
     let script = format!("printf '%s\n' {marker}\"$PATH\"");
@@ -623,6 +660,14 @@ fn probe_shell_path(shell: &Path) -> Option<String> {
     Some(value.to_owned())
 }
 
+/// Windows has no login-shell startup file to ask for a PATH: a process inherits
+/// the environment it was started with, which is already the snapshot the daemon
+/// hands its children.
+#[cfg(not(unix))]
+fn probe_shell_path(_shell: &Path) -> Option<String> {
+    None
+}
+
 /// Signals a process group. `kill(-pid, ...)` reaches the shell's own children,
 /// which is what "process tree cleanup" has to mean for a login shell.
 #[cfg(unix)]
@@ -632,15 +677,11 @@ fn kill_group(pid: u32) {
     }
 }
 
-#[cfg(not(unix))]
-fn kill_group(_pid: u32) {}
-
 /* ------------------------------------------------------------------- tests ---- */
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
     /// A scratch directory that outlives one test and is removed after it.
@@ -666,7 +707,7 @@ mod tests {
         fn write_script(&self, name: &str, body: &str) -> PathBuf {
             let file = self.0.join(name);
             std::fs::write(&file, body).expect("write");
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            crate::platform::make_executable(&file).expect("chmod");
             file
         }
     }
@@ -695,8 +736,8 @@ mod tests {
     #[test]
     fn a_named_program_wins_over_one_on_the_path() {
         let scratch = Scratch::new("priority");
-        let named = scratch.write_script("my-pi", "#!/bin/sh\necho named\n");
-        let on_path = scratch.write_script("pi", "#!/bin/sh\necho onpath\n");
+        let named = scratch.write_script("my-pi", "named\n");
+        let on_path = scratch.write_script("pi", "onpath\n");
 
         let resolved = environment(
             scratch.path().to_string_lossy().into_owned(),
@@ -710,7 +751,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_named_program_that_is_not_executable_is_an_error_not_a_fallback() {
+        use std::os::unix::fs::PermissionsExt;
         let scratch = Scratch::new("bad-path");
         let not_executable = scratch.path().join("broken-pi");
         std::fs::write(&not_executable, "not a program").expect("write");
@@ -743,8 +786,8 @@ mod tests {
         let room = scratch.path().join("my tools");
         std::fs::create_dir_all(&room).expect("directory");
         let pi = room.join("pi");
-        std::fs::write(&pi, "#!/bin/sh\necho hi\n").expect("write");
-        std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        std::fs::write(&pi, "echo hi\n").expect("write");
+        crate::platform::make_executable(&pi).expect("chmod");
 
         let found = find_in_path("pi", &room.to_string_lossy()).expect("found");
         assert_eq!(found, pi);
@@ -786,7 +829,7 @@ mod tests {
             "{error}"
         );
 
-        let claude = scratch.write_script("claude", "#!/bin/sh\necho hi\n");
+        let claude = scratch.write_script("claude", "echo hi\n");
         let resolved = environment(scratch.path().to_string_lossy().into_owned(), None)
             .resolve_claude()
             .expect("resolve");
@@ -805,18 +848,19 @@ mod tests {
             "{error}"
         );
 
-        let legacy = scratch.write_script("ei-agent", "#!/bin/sh\necho hi\n");
+        let legacy = scratch.write_script("ei-agent", "echo hi\n");
         let resolved = environment(path.clone(), None)
             .resolve_ei()
             .expect("the older standalone name still resolves");
         assert_eq!(resolved.program, legacy);
 
-        let current = scratch.write_script("ei", "#!/bin/sh\necho hi\n");
+        let current = scratch.write_script("ei", "echo hi\n");
         let resolved = environment(path, None).resolve_ei().expect("resolve");
         assert_eq!(resolved.program, current, "the current binary wins");
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_script_with_a_real_interpreter_resolves() {
         let scratch = Scratch::new("found");
         scratch.write_script("sh", "#!/bin/sh\nexec /bin/sh \"$@\"\n");
@@ -831,6 +875,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_login_shell_that_answers_gives_the_path() {
         let scratch = Scratch::new("shell");
         let shell = scratch.write_script(
@@ -844,6 +889,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_shell_that_prints_a_banner_is_not_mistaken_for_a_path() {
         let scratch = Scratch::new("banner");
         let shell = scratch.write_script(
@@ -858,6 +904,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_shell_that_never_finishes_is_stopped() {
         let scratch = Scratch::new("slow");
         let shell = scratch.write_script("slow-shell", "#!/bin/sh\nsleep 30\n");
@@ -874,6 +921,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_shell_that_fails_keeps_the_inherited_path() {
         let scratch = Scratch::new("failing");
         let shell = scratch.write_script("bad-shell", "#!/bin/sh\nexit 3\n");
@@ -884,8 +932,12 @@ mod tests {
 
     #[test]
     fn extra_directories_are_added_without_repeating_what_is_already_there() {
-        let merged = merge_path("/a:/b", &["/b".to_owned(), "/c".to_owned(), String::new()]);
-        assert_eq!(merged, "/a:/b:/c");
+        let separator = path_separator();
+        let merged = merge_path(
+            &format!("/a{separator}/b"),
+            &["/b".to_owned(), "/c".to_owned(), String::new()],
+        );
+        assert_eq!(merged, format!("/a{separator}/b{separator}/c"));
     }
 
     #[test]
