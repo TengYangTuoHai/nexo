@@ -1,0 +1,657 @@
+//! Opt-in LAN access for the daemon: a separate `0.0.0.0` listener, mDNS
+//! advertisement (`_nexo._tcp.local.`), one-time pairing codes, and revocable
+//! per-client bearer tokens.
+//!
+//! Security boundaries:
+//!
+//! * Off by default (`enabled: false` in `lan.json`). The loopback listener stays
+//!   on `127.0.0.1` and never changes when LAN is toggled.
+//! * The master token (`token`) is NEVER accepted on the LAN listener, and paired
+//!   client tokens are NEVER accepted on loopback admin routes (`/api/lan/*`).
+//! * Pairing codes are 6 digits, single-use, expire in 5 minutes, and invalidate
+//!   after 5 wrong guesses.
+
+use crate::httpd::{self, Outcome};
+use crate::instance;
+use crate::session::{self, Context};
+use crate::tickets::Tickets;
+use mdns_sd::{ServiceDaemon, ServiceInfo};
+use nexo_core::platform;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::fs;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+pub const LAN_CONFIG_FILE: &str = "lan.json";
+pub const SERVICE_TYPE: &str = "_nexo._tcp.local.";
+pub const PAIR_CODE_TTL_MS: i64 = 5 * 60 * 1000;
+pub const MAX_PAIR_ATTEMPTS: u32 = 5;
+const ACCEPT_POLL: Duration = Duration::from_millis(25);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedClient {
+    pub id: String,
+    pub name: String,
+    pub token: String,
+    pub paired_at_ms: i64,
+    #[serde(default)]
+    pub last_seen_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LanConfig {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    port: u16,
+    #[serde(default)]
+    clients: Vec<PairedClient>,
+}
+
+#[derive(Clone, Debug)]
+struct PairingCode {
+    code: String,
+    expires_at_ms: i64,
+    attempts: u32,
+}
+
+struct RunningLan {
+    bound_port: u16,
+    stopping: Arc<AtomicBool>,
+    accept: JoinHandle<()>,
+    mdns: Option<ServiceDaemon>,
+}
+
+impl RunningLan {
+    fn stop(self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        if let Some(mdns) = self.mdns {
+            let _ = mdns.shutdown();
+        }
+        let _ = self.accept.join();
+    }
+}
+
+struct LanInner {
+    config: LanConfig,
+    pairing: Option<PairingCode>,
+    running: Option<RunningLan>,
+    last_error: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum PairError {
+    BadCode(String),
+    Io(String),
+}
+
+/// Manages the optional LAN listener, mDNS advertisement, pairing codes and
+/// paired client tokens for one daemon instance.
+pub struct Lan {
+    state_dir: PathBuf,
+    environment_id: String,
+    display_name: String,
+    daemon_version: String,
+    protocol_version: u32,
+    readiness: Arc<Value>,
+    context: Arc<Context>,
+    tickets: Arc<Tickets>,
+    inner: Mutex<LanInner>,
+}
+
+impl Lan {
+    pub fn load(
+        state_dir: PathBuf,
+        environment_id: String,
+        display_name: String,
+        readiness: Arc<Value>,
+        context: Arc<Context>,
+        tickets: Arc<Tickets>,
+        force_enable: bool,
+    ) -> Arc<Self> {
+        let mut config = read_config(&state_dir);
+        if force_enable {
+            config.enabled = true;
+        }
+        let daemon_version = readiness
+            .get("daemonVersion")
+            .and_then(Value::as_str)
+            .unwrap_or(env!("CARGO_PKG_VERSION"))
+            .to_owned();
+        let protocol_version = readiness
+            .get("protocolVersion")
+            .and_then(Value::as_u64)
+            .unwrap_or(u64::from(nexo_proto::PROTOCOL_VERSION)) as u32;
+
+        let lan = Arc::new(Self {
+            state_dir,
+            environment_id,
+            display_name,
+            daemon_version,
+            protocol_version,
+            readiness,
+            context,
+            tickets,
+            inner: Mutex::new(LanInner {
+                config,
+                pairing: None,
+                running: None,
+                last_error: None,
+            }),
+        });
+
+        let should_start = lan.inner.lock().expect("lan lock").config.enabled;
+        if should_start {
+            if let Err(error) = lan.start_listener() {
+                crate::serve::log(&format!("lan listener: {error}"));
+            }
+        }
+        lan
+    }
+
+    /// Minimal unauthenticated discovery metadata for `GET /.well-known/nexo/info`.
+    pub fn info(&self) -> Value {
+        json!({
+            "ok": true,
+            "kind": "nexo-environment",
+            "environmentId": self.environment_id,
+            "name": self.display_name,
+            "daemonVersion": self.daemon_version,
+            "protocolVersion": self.protocol_version,
+            "pairingRequired": true,
+        })
+    }
+
+    /// Safe status for the loopback control API (never exposes client tokens).
+    pub fn status(&self) -> Value {
+        let mut inner = self.inner.lock().expect("lan lock");
+        let now = instance::now_ms();
+        if inner
+            .pairing
+            .as_ref()
+            .is_some_and(|code| code.expires_at_ms <= now)
+        {
+            inner.pairing = None;
+        }
+        let listening = inner.running.is_some();
+        let port = inner
+            .running
+            .as_ref()
+            .map(|r| r.bound_port)
+            .unwrap_or(inner.config.port);
+        let addresses: Vec<String> = if listening {
+            local_ipv4_addresses()
+                .into_iter()
+                .map(|ip| format!("{ip}:{port}"))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let active_pairing = inner.pairing.as_ref().map(|code| {
+            json!({
+                "code": code.code,
+                "expiresAtMs": code.expires_at_ms,
+            })
+        });
+        let clients: Vec<Value> = inner
+            .config
+            .clients
+            .iter()
+            .map(|client| {
+                json!({
+                    "id": client.id,
+                    "name": client.name,
+                    "pairedAtMs": client.paired_at_ms,
+                    "lastSeenAtMs": client.last_seen_at_ms,
+                })
+            })
+            .collect();
+        json!({
+            "ok": true,
+            "enabled": inner.config.enabled,
+            "listening": listening,
+            "port": port,
+            "name": self.display_name,
+            "addresses": addresses,
+            "activePairingCode": active_pairing,
+            "clients": clients,
+            "error": inner.last_error,
+        })
+    }
+
+    pub fn set_enabled(self: &Arc<Self>, enabled: bool) -> Result<Value, String> {
+        {
+            let mut inner = self.inner.lock().expect("lan lock");
+            inner.config.enabled = enabled;
+            inner.last_error = None;
+            if !enabled {
+                inner.pairing = None;
+            }
+            write_config(&self.state_dir, &inner.config)?;
+        }
+        if enabled {
+            self.start_listener()?;
+        } else {
+            let running = self.inner.lock().expect("lan lock").running.take();
+            if let Some(running) = running {
+                running.stop();
+            }
+        }
+        Ok(self.status())
+    }
+
+    pub fn create_pairing_code(&self) -> Result<Value, String> {
+        let mut inner = self.inner.lock().expect("lan lock");
+        if !inner.config.enabled || inner.running.is_none() {
+            return Err("enable LAN access before creating a pairing code".to_owned());
+        }
+        let code = random_six_digits();
+        inner.pairing = Some(PairingCode {
+            code,
+            expires_at_ms: instance::now_ms() + PAIR_CODE_TTL_MS,
+            attempts: 0,
+        });
+        drop(inner);
+        Ok(self.status())
+    }
+
+    pub fn revoke_client(&self, client_id: &str) -> Result<Value, String> {
+        let mut inner = self.inner.lock().expect("lan lock");
+        let before = inner.config.clients.len();
+        inner.config.clients.retain(|client| client.id != client_id);
+        if inner.config.clients.len() != before {
+            write_config(&self.state_dir, &inner.config)?;
+        }
+        drop(inner);
+        Ok(self.status())
+    }
+
+    /// Exchanges a valid one-time pairing code for a dedicated client bearer token.
+    pub fn pair(&self, provided_code: &str, device_name: &str) -> Result<Value, PairError> {
+        let normalized = provided_code.trim();
+        let clean_name = sanitize_device_name(device_name);
+        let mut inner = self.inner.lock().expect("lan lock");
+        let now = instance::now_ms();
+        let Some(active) = inner.pairing.as_mut() else {
+            return Err(PairError::BadCode(
+                "no active pairing code; generate one on the host computer".to_owned(),
+            ));
+        };
+        if active.expires_at_ms <= now {
+            inner.pairing = None;
+            return Err(PairError::BadCode(
+                "pairing code expired; generate a new one on the host computer".to_owned(),
+            ));
+        }
+        if !httpd::token_matches(normalized, &active.code) {
+            active.attempts += 1;
+            let remaining = MAX_PAIR_ATTEMPTS.saturating_sub(active.attempts);
+            if remaining == 0 {
+                inner.pairing = None;
+                return Err(PairError::BadCode(
+                    "too many wrong attempts; generate a new pairing code".to_owned(),
+                ));
+            }
+            return Err(PairError::BadCode(format!(
+                "invalid pairing code ({remaining} attempt(s) left)"
+            )));
+        }
+
+        // Single-use: consume the code immediately before issuing a token.
+        inner.pairing = None;
+        let client = PairedClient {
+            id: instance::hex_random(8),
+            name: clean_name,
+            token: instance::hex_random(24),
+            paired_at_ms: now,
+            last_seen_at_ms: now,
+        };
+        let response = json!({
+            "ok": true,
+            "clientId": client.id,
+            "token": client.token,
+            "environmentId": self.environment_id,
+            "name": self.display_name,
+            "daemonVersion": self.daemon_version,
+            "protocolVersion": self.protocol_version,
+        });
+        inner.config.clients.push(client);
+        write_config(&self.state_dir, &inner.config).map_err(PairError::Io)?;
+        Ok(response)
+    }
+
+    /// Checks a bearer token against paired clients ONLY (never the master token).
+    pub fn authorize_client(&self, provided_token: &str) -> bool {
+        let mut inner = self.inner.lock().expect("lan lock");
+        let now = instance::now_ms();
+        for client in &mut inner.config.clients {
+            if httpd::token_matches(provided_token, &client.token) {
+                client.last_seen_at_ms = now;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn readiness(&self) -> &Value {
+        &self.readiness
+    }
+
+    pub fn bound_port(&self) -> Option<u16> {
+        self.inner
+            .lock()
+            .expect("lan lock")
+            .running
+            .as_ref()
+            .map(|r| r.bound_port)
+    }
+
+    pub fn shutdown(&self) {
+        let running = self.inner.lock().expect("lan lock").running.take();
+        if let Some(running) = running {
+            running.stop();
+        }
+    }
+
+    fn start_listener(self: &Arc<Self>) -> Result<(), String> {
+        {
+            let inner = self.inner.lock().expect("lan lock");
+            if inner.running.is_some() {
+                return Ok(());
+            }
+        }
+
+        let desired_port = self.inner.lock().expect("lan lock").config.port;
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, desired_port)))
+            .or_else(|_| TcpListener::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))))
+            .map_err(|error| {
+                let msg = format!("could not bind LAN socket: {error}");
+                self.inner.lock().expect("lan lock").last_error = Some(msg.clone());
+                msg
+            })?;
+        let bound_port = listener
+            .local_addr()
+            .map_err(|error| format!("could not read LAN port: {error}"))?
+            .port();
+        if listener.set_nonblocking(true).is_err() {
+            return Err("could not set LAN listener non-blocking".to_owned());
+        }
+
+        // Persist the chosen port so clients remember the same port across restarts
+        // whenever it is free.
+        {
+            let mut inner = self.inner.lock().expect("lan lock");
+            if inner.config.port != bound_port {
+                inner.config.port = bound_port;
+                if let Err(error) = write_config(&self.state_dir, &inner.config) {
+                    crate::serve::log(&format!("saving lan port: {error}"));
+                }
+            }
+            inner.last_error = None;
+        }
+
+        let mdns = match start_mdns(
+            &self.environment_id,
+            &self.display_name,
+            &self.daemon_version,
+            self.protocol_version,
+            bound_port,
+        ) {
+            Ok(daemon) => Some(daemon),
+            Err(error) => {
+                crate::serve::log(&format!("mDNS advertisement unavailable: {error}"));
+                None
+            }
+        };
+
+        let stopping = Arc::new(AtomicBool::new(false));
+        let accept = spawn_lan_accept_loop(
+            listener,
+            Arc::clone(self),
+            Arc::clone(&self.context),
+            Arc::clone(&self.tickets),
+            Arc::clone(&stopping),
+        );
+
+        let previous = self.inner.lock().expect("lan lock").running.replace(RunningLan {
+            bound_port,
+            stopping,
+            accept,
+            mdns,
+        });
+        if let Some(previous) = previous {
+            previous.stop();
+        }
+        crate::serve::log(&format!("LAN listener started on 0.0.0.0:{bound_port}"));
+        Ok(())
+    }
+}
+
+fn spawn_lan_accept_loop(
+    listener: TcpListener,
+    lan: Arc<Lan>,
+    context: Arc<Context>,
+    tickets: Arc<Tickets>,
+    stopping: Arc<AtomicBool>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        loop {
+            if stopping.load(Ordering::SeqCst) {
+                break;
+            }
+            match listener.accept() {
+                Ok((stream, peer)) => {
+                    let _ = stream.set_nonblocking(false);
+                    if stopping.load(Ordering::SeqCst) {
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        break;
+                    }
+                    let lan = Arc::clone(&lan);
+                    let context = Arc::clone(&context);
+                    let tickets = Arc::clone(&tickets);
+                    thread::spawn(move || {
+                        let mut stream = stream;
+                        let (head, body) = match httpd::read_request(&mut stream) {
+                            Ok(Some(req)) => req,
+                            Ok(None) => return,
+                            Err(error) => {
+                                crate::serve::log(&format!("LAN request from {peer}: {error}"));
+                                return;
+                            }
+                        };
+                        match httpd::handle_lan(stream, &head, &body, &lan, &tickets) {
+                            Ok(Outcome::Answered) => {}
+                            Ok(Outcome::Upgraded(socket)) => session::run(socket, context),
+                            Err(error) => crate::serve::log(&format!("LAN connection: {error}")),
+                        }
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(ACCEPT_POLL);
+                }
+                Err(error) => {
+                    crate::serve::log(&format!("LAN accept failed: {error}"));
+                    break;
+                }
+            }
+        }
+    })
+}
+
+fn start_mdns(
+    env_id: &str,
+    display_name: &str,
+    version: &str,
+    proto: u32,
+    port: u16,
+) -> Result<ServiceDaemon, String> {
+    let mdns = ServiceDaemon::new().map_err(|error| error.to_string())?;
+    let short_id = &env_id[..6.min(env_id.len())];
+    let safe_name = sanitize_instance_label(display_name);
+    let instance_name = format!("{safe_name}-{short_id}");
+    let host_label = sanitize_host_label(display_name);
+    let host_name = format!("{host_label}.local.");
+    let proto_str = proto.to_string();
+    let properties = [
+        ("v", "1"),
+        ("envId", env_id),
+        ("name", display_name),
+        ("version", version),
+        ("proto", proto_str.as_str()),
+        ("pair", "1"),
+    ];
+    let service = ServiceInfo::new(
+        SERVICE_TYPE,
+        &instance_name,
+        &host_name,
+        "",
+        port,
+        &properties[..],
+    )
+    .map_err(|error| error.to_string())?
+    .enable_addr_auto();
+    mdns.register(service).map_err(|error| error.to_string())?;
+    Ok(mdns)
+}
+
+pub fn default_display_name() -> String {
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 256];
+        let ok = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+        if ok == 0 {
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            if let Ok(raw) = std::str::from_utf8(&buf[..end]) {
+                let trimmed = raw.trim().trim_end_matches(".local");
+                if !trimmed.is_empty() {
+                    return trimmed.to_owned();
+                }
+            }
+        }
+    }
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .map(|s| s.trim().trim_end_matches(".local").to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Nexo Host".to_owned())
+}
+
+fn sanitize_device_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "iOS Device".to_owned();
+    }
+    trimmed.chars().take(64).collect()
+}
+
+fn sanitize_instance_label(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == ' ')
+        .collect::<String>()
+        .trim()
+        .to_owned();
+    if cleaned.is_empty() {
+        "Nexo".to_owned()
+    } else {
+        cleaned.chars().take(48).collect()
+    }
+}
+
+fn sanitize_host_label(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_owned();
+    if cleaned.is_empty() {
+        "nexo-host".to_owned()
+    } else {
+        cleaned.chars().take(48).collect()
+    }
+}
+
+fn random_six_digits() -> String {
+    let mut bytes = [0u8; 4];
+    platform::random_bytes(&mut bytes).expect("system randomness is unavailable");
+    let value = u32::from_be_bytes(bytes) % 1_000_000;
+    format!("{value:06}")
+}
+
+fn read_config(state_dir: &Path) -> LanConfig {
+    let path = state_dir.join(LAN_CONFIG_FILE);
+    let Ok(text) = fs::read_to_string(path) else {
+        return LanConfig::default();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn write_config(state_dir: &Path, config: &LanConfig) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(config)
+        .map_err(|error| format!("serialize lan config: {error}"))?;
+    instance::write_private(state_dir, LAN_CONFIG_FILE, &json)
+        .map_err(|error| format!("write lan config: {error}"))
+}
+
+fn local_ipv4_addresses() -> Vec<Ipv4Addr> {
+    #[cfg(unix)]
+    {
+        let mut addrs = Vec::new();
+        let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+        if unsafe { libc::getifaddrs(&mut ifap) } != 0 || ifap.is_null() {
+            return addrs;
+        }
+        let mut cur = ifap;
+        while !cur.is_null() {
+            let entry = unsafe { &*cur };
+            if !entry.ifa_addr.is_null()
+                && unsafe { (*entry.ifa_addr).sa_family } == libc::AF_INET as libc::sa_family_t
+                && (entry.ifa_flags & libc::IFF_LOOPBACK as u32) == 0
+                && (entry.ifa_flags & libc::IFF_UP as u32) != 0
+            {
+                let sin = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
+                let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() && !addrs.contains(&ip) {
+                    addrs.push(ip);
+                }
+            }
+            cur = entry.ifa_next;
+        }
+        unsafe { libc::freeifaddrs(ifap) };
+        addrs
+    }
+    #[cfg(not(unix))]
+    {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn six_digit_code_is_zero_padded() {
+        for _ in 0..20 {
+            let code = random_six_digits();
+            assert_eq!(code.len(), 6);
+            assert!(code.chars().all(|c| c.is_ascii_digit()));
+        }
+    }
+
+    #[test]
+    fn host_label_is_dns_safe() {
+        assert_eq!(sanitize_host_label("My MacBook Pro!"), "my-macbook-pro");
+        assert_eq!(sanitize_host_label("   "), "nexo-host");
+    }
+}

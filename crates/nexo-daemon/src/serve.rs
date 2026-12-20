@@ -14,6 +14,7 @@ use crate::CAPABILITIES;
 use crate::httpd::{self, Outcome, READINESS_PATH};
 use crate::hub::Hub;
 use crate::instance;
+use crate::lan::Lan;
 use crate::session::{self, Context};
 use crate::tickets::Tickets;
 use nexo_core::env::{CACHE_SCHEMA_VERSION, Environment, read_cache};
@@ -51,6 +52,9 @@ pub struct Config {
     /// threads plus one per subscription; the ceiling is what keeps a client
     /// that reconnects in a loop from growing this process without limit.
     pub max_connections: usize,
+    /// Start with the opt-in LAN listener enabled even if `lan.json` has not
+    /// turned it on yet.
+    pub lan: bool,
 }
 
 impl Config {
@@ -62,6 +66,7 @@ impl Config {
             extra_path: Vec::new(),
             probe_login_shell: true,
             max_connections: MAX_CONNECTIONS,
+            lan: false,
         }
     }
 }
@@ -96,6 +101,7 @@ pub struct Daemon {
     pub store: Arc<Store>,
     pub service: Arc<Service>,
     pub hub: Arc<Hub>,
+    pub lan: Arc<Lan>,
     stopping: Arc<AtomicBool>,
     accept: JoinHandle<()>,
     /// Held so the lock outlives `start`; the guard thread watches it.
@@ -120,6 +126,7 @@ impl Daemon {
 
     pub fn shutdown(self) {
         self.stopping.store(true, Ordering::SeqCst);
+        self.lan.shutdown();
         // The sweep sleeps between passes, so it is asked to stop rather than left
         // to notice: joining it first keeps shutdown from waiting out the interval.
         let _ = self.stop_sweep.send(());
@@ -255,12 +262,23 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
     #[cfg(not(unix))]
     let _ = config.probe_login_shell;
 
+    let lan = Lan::load(
+        state_dir.clone(),
+        environment_id.clone(),
+        crate::lan::default_display_name(),
+        Arc::clone(&readiness),
+        Arc::clone(&context),
+        Arc::clone(&tickets),
+        config.lan,
+    );
+
     let accept = spawn_accept_loop(
         listener,
         context,
         tickets,
         token,
         Arc::clone(&readiness),
+        Arc::clone(&lan),
         stopping.clone(),
     );
 
@@ -270,6 +288,7 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
         store,
         service,
         hub,
+        lan,
         stopping: Arc::clone(&stopping),
         accept,
         _lock: Arc::clone(&lock),
@@ -407,6 +426,7 @@ fn spawn_accept_loop(
     tickets: Arc<Tickets>,
     token: String,
     readiness: Arc<Value>,
+    lan: Arc<Lan>,
     stopping: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
@@ -432,17 +452,18 @@ fn spawn_accept_loop(
                     let tickets = Arc::clone(&tickets);
                     let token = token.clone();
                     let readiness = Arc::clone(&readiness);
+                    let lan = Arc::clone(&lan);
                     thread::spawn(move || {
                         let mut stream = stream;
-                        let head = match httpd::read_head(&mut stream) {
-                            Ok(Some(head)) => head,
+                        let (head, body) = match httpd::read_request(&mut stream) {
+                            Ok(Some(req)) => req,
                             Ok(None) => return,
                             Err(error) => {
                                 log(&format!("request from {peer}: {error}"));
                                 return;
                             }
                         };
-                        match httpd::handle(stream, &head, &token, &tickets, &readiness) {
+                        match httpd::handle_loopback(stream, &head, &body, &token, &tickets, &readiness, Some(&lan)) {
                             Ok(Outcome::Answered) => {}
                             Ok(Outcome::Upgraded(socket)) => session::run(socket, context),
                             Err(error) => log(&format!("connection: {error}")),

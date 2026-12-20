@@ -10,6 +10,7 @@
 //! with.
 
 use crate::instance::now_ms;
+use crate::lan::{Lan, PairError};
 use crate::tickets::Tickets;
 use crate::ws;
 use serde_json::{Value, json};
@@ -19,11 +20,19 @@ use std::net::TcpStream;
 use std::time::Duration;
 
 pub const READINESS_PATH: &str = "/.well-known/nexo/environment";
+pub const INFO_PATH: &str = "/.well-known/nexo/info";
 pub const TICKET_PATH: &str = "/api/auth/websocket-ticket";
+pub const PAIR_PATH: &str = "/api/auth/pair";
+pub const LAN_STATUS_PATH: &str = "/api/lan/status";
+pub const LAN_ENABLE_PATH: &str = "/api/lan/enable";
+pub const LAN_PAIR_CODE_PATH: &str = "/api/lan/pair-code";
+pub const LAN_REVOKE_PATH: &str = "/api/lan/revoke";
 pub const SOCKET_PATH: &str = "/ws";
 
 /// A request head is small; anything bigger is not a request we recognise.
 const MAX_HEAD_BYTES: usize = 16 * 1024;
+/// A control/pairing JSON body is tiny.
+const MAX_BODY_BYTES: usize = 16 * 1024;
 
 pub struct Head {
     pub method: String,
@@ -41,22 +50,27 @@ pub enum Outcome {
 }
 
 pub fn read_head(stream: &mut TcpStream) -> std::io::Result<Option<Head>> {
+    read_request(stream).map(|opt| opt.map(|(head, _)| head))
+}
+
+/// Reads request headers and (when `Content-Length` is set) a bounded body.
+pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<(Head, Vec<u8>)>> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 1024];
-    loop {
+    let head_end = loop {
         match stream.read(&mut chunk) {
             Ok(0) => {
                 return Ok(if buffer.is_empty() {
                     None
                 } else {
-                    Some(parse_head(&buffer)?)
-                })
+                    Some((parse_head(&buffer)?, Vec::new()))
+                });
             }
             Ok(read) => {
                 buffer.extend_from_slice(&chunk[..read]);
-                if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
-                    return Ok(Some(parse_head(&buffer)?));
+                if let Some(pos) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                    break pos;
                 }
                 if buffer.len() > MAX_HEAD_BYTES {
                     return Err(std::io::Error::new(
@@ -68,7 +82,27 @@ pub fn read_head(stream: &mut TcpStream) -> std::io::Result<Option<Head>> {
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
+    };
+    let head = parse_head(&buffer[..head_end + 4])?;
+    let mut body = buffer.split_off(head_end + 4);
+    let content_length = head
+        .headers
+        .get("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    if content_length > MAX_BODY_BYTES {
+        return Err(invalid("request body over the bound"));
     }
+    while body.len() < content_length {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => body.extend_from_slice(&chunk[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    body.truncate(content_length);
+    Ok(Some((head, body)))
 }
 
 fn parse_head(buffer: &[u8]) -> std::io::Result<Head> {
@@ -160,13 +194,26 @@ pub fn respond_json(
     stream.flush()
 }
 
-/// Answers one request. Returns the socket only when it has become a WebSocket.
+/// Answers one loopback request. Returns the socket only when it has become a WebSocket.
 pub fn handle(
-    mut stream: TcpStream,
+    stream: TcpStream,
     head: &Head,
     token: &str,
     tickets: &Tickets,
     readiness: &Value,
+) -> std::io::Result<Outcome> {
+    handle_loopback(stream, head, &[], token, tickets, readiness, None)
+}
+
+/// Answers one loopback request with optional LAN admin routes.
+pub fn handle_loopback(
+    mut stream: TcpStream,
+    head: &Head,
+    body: &[u8],
+    token: &str,
+    tickets: &Tickets,
+    readiness: &Value,
+    lan: Option<&std::sync::Arc<Lan>>,
 ) -> std::io::Result<Outcome> {
     // The upgrade is checked first: it authenticates with a ticket, and a client
     // that has one should not be asked for a header it cannot send.
@@ -202,6 +249,57 @@ pub fn handle(
             )?;
             Ok(Outcome::Answered)
         }
+        ("GET", LAN_STATUS_PATH) => {
+            if let Some(lan) = lan {
+                respond_json(&mut stream, "200 OK", &lan.status())?;
+            } else {
+                respond_json(&mut stream, "404 Not Found", &json!({ "ok": false, "code": "NOT_FOUND" }))?;
+            }
+            Ok(Outcome::Answered)
+        }
+        ("POST", LAN_ENABLE_PATH) => {
+            let Some(lan) = lan else {
+                respond_json(&mut stream, "404 Not Found", &json!({ "ok": false, "code": "NOT_FOUND" }))?;
+                return Ok(Outcome::Answered);
+            };
+            let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            let Some(enabled) = parsed.get("enabled").and_then(Value::as_bool) else {
+                respond_json(&mut stream, "400 Bad Request", &json!({ "ok": false, "code": "BAD_REQUEST", "message": "enabled boolean is required" }))?;
+                return Ok(Outcome::Answered);
+            };
+            match lan.set_enabled(enabled) {
+                Ok(status) => respond_json(&mut stream, "200 OK", &status)?,
+                Err(message) => respond_json(&mut stream, "500 Internal Server Error", &json!({ "ok": false, "code": "LAN_FAILED", "message": message }))?,
+            }
+            Ok(Outcome::Answered)
+        }
+        ("POST", LAN_PAIR_CODE_PATH) => {
+            let Some(lan) = lan else {
+                respond_json(&mut stream, "404 Not Found", &json!({ "ok": false, "code": "NOT_FOUND" }))?;
+                return Ok(Outcome::Answered);
+            };
+            match lan.create_pairing_code() {
+                Ok(status) => respond_json(&mut stream, "200 OK", &status)?,
+                Err(message) => respond_json(&mut stream, "409 Conflict", &json!({ "ok": false, "code": "LAN_DISABLED", "message": message }))?,
+            }
+            Ok(Outcome::Answered)
+        }
+        ("POST", LAN_REVOKE_PATH) => {
+            let Some(lan) = lan else {
+                respond_json(&mut stream, "404 Not Found", &json!({ "ok": false, "code": "NOT_FOUND" }))?;
+                return Ok(Outcome::Answered);
+            };
+            let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            let Some(client_id) = parsed.get("clientId").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                respond_json(&mut stream, "400 Bad Request", &json!({ "ok": false, "code": "BAD_REQUEST", "message": "clientId is required" }))?;
+                return Ok(Outcome::Answered);
+            };
+            match lan.revoke_client(client_id) {
+                Ok(status) => respond_json(&mut stream, "200 OK", &status)?,
+                Err(message) => respond_json(&mut stream, "500 Internal Server Error", &json!({ "ok": false, "code": "LAN_FAILED", "message": message }))?,
+            }
+            Ok(Outcome::Answered)
+        }
         _ => {
             respond_json(
                 &mut stream,
@@ -211,6 +309,95 @@ pub fn handle(
             Ok(Outcome::Answered)
         }
     }
+}
+
+/// Answers one LAN request. Never accepts the loopback master token and never
+/// exposes `/api/lan/*` admin routes.
+pub fn handle_lan(
+    mut stream: TcpStream,
+    head: &Head,
+    body: &[u8],
+    lan: &Lan,
+    tickets: &Tickets,
+) -> std::io::Result<Outcome> {
+    if head.path == SOCKET_PATH {
+        return upgrade(stream, head, tickets);
+    }
+
+    match (head.method.as_str(), head.path.as_str()) {
+        ("GET", INFO_PATH) => {
+            respond_json(&mut stream, "200 OK", &lan.info())?;
+            return Ok(Outcome::Answered);
+        }
+        ("POST", PAIR_PATH) => {
+            let parsed: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+            let code = parsed.get("code").and_then(Value::as_str).unwrap_or("");
+            let device_name = parsed
+                .get("deviceName")
+                .and_then(Value::as_str)
+                .unwrap_or("iOS Device");
+            match lan.pair(code, device_name) {
+                Ok(answer) => respond_json(&mut stream, "200 OK", &answer)?,
+                Err(PairError::BadCode(message)) => respond_json(
+                    &mut stream,
+                    "401 Unauthorized",
+                    &json!({ "ok": false, "code": "BAD_PAIRING_CODE", "message": message }),
+                )?,
+                Err(PairError::Io(message)) => respond_json(
+                    &mut stream,
+                    "500 Internal Server Error",
+                    &json!({ "ok": false, "code": "PAIR_FAILED", "message": message }),
+                )?,
+            }
+            return Ok(Outcome::Answered);
+        }
+        _ => {}
+    }
+
+    let bearer = bearer_token(head);
+    if !bearer.is_some_and(|provided| lan.authorize_client(provided)) {
+        respond_json(
+            &mut stream,
+            "401 Unauthorized",
+            &json!({ "ok": false, "code": "UNAUTHORIZED" }),
+        )?;
+        return Ok(Outcome::Answered);
+    }
+
+    match (head.method.as_str(), head.path.as_str()) {
+        ("GET", READINESS_PATH) => {
+            respond_json(&mut stream, "200 OK", lan.readiness())?;
+            Ok(Outcome::Answered)
+        }
+        ("POST", TICKET_PATH) => {
+            let ticket = tickets.issue();
+            respond_json(
+                &mut stream,
+                "200 OK",
+                &json!({
+                    "ok": true,
+                    "ticket": ticket,
+                    "expiresInSeconds": nexo_proto::TICKET_TTL_SECONDS,
+                    "issuedAtMs": now_ms(),
+                }),
+            )?;
+            Ok(Outcome::Answered)
+        }
+        _ => {
+            respond_json(
+                &mut stream,
+                "404 Not Found",
+                &json!({ "ok": false, "code": "NOT_FOUND" }),
+            )?;
+            Ok(Outcome::Answered)
+        }
+    }
+}
+
+fn bearer_token(head: &Head) -> Option<&str> {
+    let value = head.headers.get("authorization")?;
+    let (scheme, provided) = value.split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then_some(provided)
 }
 
 fn upgrade(mut stream: TcpStream, head: &Head, tickets: &Tickets) -> std::io::Result<Outcome> {

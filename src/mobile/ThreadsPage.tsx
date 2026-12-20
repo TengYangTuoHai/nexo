@@ -231,7 +231,7 @@ export function ThreadsPage(props: { onNewThread: () => void; onEnvironments: ()
               <View style={{ paddingHorizontal: 16, paddingTop: 40, alignItems: "center", gap: 12 }}>
                 <Text style={{ color: c().text, fontSize: 20, fontWeight: "600", textAlign: "center" }}>Connect a machine</Text>
                 <Text style={{ color: c().muted, fontSize: 14, textAlign: "center", lineHeight: 20 }}>
-                  Nexo runs the work on your own machines. This phone controls them over SSH — it does not run an agent itself.
+                  Nexo runs the work on your own machines. Connect directly over LAN or SSH — this phone does not run an agent itself.
                 </Text>
                 <Button
                   accessibilityLabel="Add a machine"

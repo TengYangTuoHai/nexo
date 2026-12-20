@@ -458,6 +458,20 @@
       "targetPlaceholder": "user@host",
       "also": "別名 %{aliases}"
     },
+    "lan": {
+      "section": "LAN アクセス",
+      "enableRow": "LAN 直接接続を許可",
+      "enableDescription": "mDNS でこのコンピュータを通知し、ペアリング済み端末が SSH なしで平文 HTTP 接続できるようにします。",
+      "addresses": "アドレス",
+      "notListening": "オフ",
+      "pairRow": "ワンタイムペアリングコード",
+      "pairDescription": "5 分間・1 回有効な 6 桁のコードを生成します。LAN 通信は平文 HTTP です。",
+      "generateCode": "コードを生成",
+      "codeExpires": "コード %{code} · あと %{minutes} 分",
+      "pairedDevices": "ペアリング済みデバイス",
+      "noDevices": "ペアリング済みデバイスはありません。",
+      "revoke": "取り消す"
+    },
     "version": "バージョン",
     "channel": "チャンネル",
     "development": "開発版",

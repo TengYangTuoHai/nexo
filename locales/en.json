@@ -458,6 +458,20 @@
       "targetPlaceholder": "user@host",
       "also": "also %{aliases}"
     },
+    "lan": {
+      "section": "LAN access",
+      "enableRow": "Allow direct LAN connections",
+      "enableDescription": "Advertises this computer over mDNS so paired phones can connect directly over plain HTTP without SSH.",
+      "addresses": "Addresses",
+      "notListening": "Off",
+      "pairRow": "One-time pairing code",
+      "pairDescription": "Generate a 6-digit code valid once for 5 minutes. Traffic on the local network uses plain HTTP.",
+      "generateCode": "New pairing code",
+      "codeExpires": "Code %{code} — expires in %{minutes} min",
+      "pairedDevices": "Paired devices",
+      "noDevices": "No paired devices yet.",
+      "revoke": "Revoke"
+    },
     "version": "Version",
     "channel": "Channel",
     "development": "Development",

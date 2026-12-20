@@ -458,6 +458,20 @@
       "targetPlaceholder": "user@host",
       "also": "又名 %{aliases}"
     },
+    "lan": {
+      "section": "局域网接入",
+      "enableRow": "允许局域网直连",
+      "enableDescription": "通过 mDNS 广播本机，让已配对的手机无需 SSH 即可经明文 HTTP 直连。",
+      "addresses": "监听地址",
+      "notListening": "已关闭",
+      "pairRow": "一次性配对码",
+      "pairDescription": "生成 6 位配对码，5 分钟内单次有效。局域网流量为明文 HTTP。",
+      "generateCode": "生成配对码",
+      "codeExpires": "配对码 %{code} · %{minutes} 分钟后过期",
+      "pairedDevices": "已配对设备",
+      "noDevices": "暂无已配对设备。",
+      "revoke": "吊销"
+    },
     "version": "版本",
     "channel": "渠道",
     "development": "开发版",
