@@ -427,7 +427,10 @@ app built before `"updater"` existed has no manifest to read.
 
 Every push to `main` publishes a preview, and `.github/workflows/preview.yml` is the
 whole of it: the same per-platform packaging and the same `scripts/release.py`, with
-`--preview` deciding the two things a preview does differently. A preview cannot
+`--preview` deciding the two things a preview does differently. For now a preview
+packages only `PREVIEW_PLATFORMS` — macOS arm64 — and its channel manifest and daemon
+release carry only that platform; the SSH cold-install test runs only when the run
+builds a Linux daemon. A preview cannot
 reuse a daemon version whose `daemon-v*` release already exists, so commit on `main`
 and run `scripts/publish-preview.py` (or `make preview-push`): it fetches the
 published tags, bumps `crates/nexo-daemon/Cargo.toml` and `Cargo.lock` in their own
