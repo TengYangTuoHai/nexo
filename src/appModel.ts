@@ -408,6 +408,14 @@ function isEmptyComposerDraft(record: ComposerDraftState): boolean {
     && record.editingQueueRow === null && record.terminalContexts.length === 0;
 }
 
+/** Single-line preview of the threadless new-session draft, whether it is open in
+ * the composer or parked while another thread is shown. Empty when nothing has
+ * been typed. */
+export const sidebarDraftText = computed(() => {
+  const raw = activeThreadId() === null ? draft() : (composerDrafts().get(DRAFT_KEY)?.text ?? "");
+  return raw.trim().replace(/\s+/g, " ");
+});
+
 const activeTerminalDraftKey = computed(() => {
   const shell = currentShell();
   return shell === null ? null : terminalDraftKey(shell.environmentId, shell.id);
@@ -817,6 +825,11 @@ export const settingsProjects = computed(() => {
 export const selectedGroups = computed(() => selectedProjectGroups(projectGroups(), projectScope()));
 export const expandedProjectScope = computed(() => expandProjectScope(projectGroups(), projectScope()));
 export const projectName = (id: string) => projectGroupByMember().get(id)?.label ?? projects()[id]?.label ?? (id === projectId() ? draftProjectLabel() : id);
+/** The project name shown on the sidebar's new-thread draft row. */
+export const sidebarDraftProjectLabel = computed(() => {
+  const id = projectId();
+  return id === null ? draftProjectLabel() : projectName(id);
+});
 export const environmentLabel = (id: EnvironmentId) => id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : (environmentSession(id)?.label ?? id);
 export const sidebarEnvironmentLabels = computed(() => Object.fromEntries(environmentSessions().map((session) => [session.id, session.id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : session.label])));
 export const projectTitle = (id: string) => {
@@ -996,6 +1009,32 @@ export function startDraftThread(): void {
   projectId.set(null);
   projectLabel.set(null);
   closeSidebarPanel();
+}
+
+/** Returns to the in-progress threadless draft without discarding its project,
+ * environment mode or saved composer input. */
+export function openDraftThread(): void {
+  if (projectActionBusy()) return;
+  if (activeThreadId() === null) {
+    focusComposerRequest.set(focusComposerRequest() + 1);
+    return;
+  }
+  saveComposerDraft(composerSessionKey(activeThreadId()));
+  leaveSubmissionComposer();
+  cancelTitleMenu();
+  renaming.set(null);
+  connectionError.set("");
+  closeModelPicker();
+  clearThinkingLevels();
+  queueExpanded.set(false);
+  clearTranscriptDisclosure();
+  threadSubscription.close();
+  endThreadRead();
+  const environment = projectEnvironment(projectId());
+  if (environment !== null) draftEnvironment.set(environment);
+  setActiveThread(null);
+  loadComposerDraft();
+  focusComposerRequest.set(focusComposerRequest() + 1);
 }
 
 export function startNewThread(targetProjectId?: string): void {

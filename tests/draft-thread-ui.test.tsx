@@ -50,3 +50,30 @@ test("a project opens a draft; the model picker chooses its agent before the row
   await app.waitFor("id:model-picker", { state: "gone" });
   await app.screenshot("shots/draft-thread-chosen.png");
 });
+
+test("typing in a new-thread draft shows it at the top of the sidebar", async () => {
+  for (const appearance of ["light", "dark"] as const) {
+    const app = await open("../App.tsx", {
+      platform: "macos",
+      width: 1280,
+      height: 820,
+      network: "live",
+      storage: { theme_appearance: appearance },
+    });
+    await app.waitUntil(() => app.enabled("id:sidebar-new-thread"), { timeout: 20000 });
+    await app.waitFor("id:composer-input");
+
+    /* An empty new-thread composer writes no draft row in the sidebar. */
+    expect(app.shows("id:sidebar-draft-row")).toBe(false);
+
+    /* Typing a message pins the draft row at the top of the sidebar. */
+    await app.type("id:composer-input", "帮我把");
+    await app.waitFor("id:sidebar-draft-row");
+    expect(app.shows("id:sidebar-draft-row >> text:帮我把")).toBe(true);
+    await app.screenshot(`shots/sidebar-draft-${appearance}.png`);
+
+    /* Clearing the message removes the draft row again. */
+    await app.clear("id:composer-input");
+    await app.waitFor("id:sidebar-draft-row", { state: "gone" });
+  }
+});

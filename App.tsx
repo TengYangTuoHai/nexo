@@ -281,6 +281,9 @@ import {
   toggleDetails,
   projectId,
   draftProjectLabel,
+  sidebarDraftText,
+  sidebarDraftProjectLabel,
+  openDraftThread,
   projects,
   projectRepositories,
   projectGroups,
@@ -1010,6 +1013,9 @@ function Sidebar(props: { openMessageSearch: () => void }) {
       </If>
       <Scroll testID="thread-sidebar" smoothWheel class="flex-1" style={{ flex: 1, minHeight: 0 }} onScroll={loadMoreOnScroll}>
         <View class="gap-1 px-3" style={{ gap: 4, paddingHorizontal: 12 }}>
+          <If when={sidebarDraftText().length > 0}>
+            <SidebarDraftRow />
+          </If>
           <If when={pinned().length > 0}>
             <View testID="sidebar-pinned">
               <SectionHeader id="pinned" label={t("sidebar.pinned")} count={pinned().length} />
@@ -1650,6 +1656,58 @@ function DeleteProjectDialog() {
 
 /** A run in flight, in the blue this app gives it, and the indigo T3 Code gives
  * a thread blocked on the person. */
+
+/** The in-progress new-thread draft pinned at the top of the sidebar once the
+ * person has started typing in the composer. Pressing it returns to the draft
+ * without discarding its project or text. */
+function SidebarDraftRow() {
+  const selected = () => activeThreadId() === null;
+  const project = () => sidebarDraftProjectLabel();
+  const text = () => sidebarDraftText();
+  return (
+    <View style={{ paddingBottom: 8, marginBottom: 4, borderBottomWidth: 1, borderBottomColor: palette.sidebarBorder }}>
+      <View
+        testID="sidebar-draft-row"
+        role="button"
+        focusable={true}
+        accessibilityLabel={`${t("sidebar.newThread")}: ${text()}`}
+        accessibilityState={{ selected: selected() }}
+        onPress={openDraftThread}
+        style={{
+          flexDirection: "column",
+          borderRadius: 6,
+          paddingHorizontal: 10,
+          paddingVertical: 10,
+          backgroundColor: withAlpha(palette.warning, selected() ? 0.14 : 0.08),
+          transitionProperty: "backgroundColor",
+          transitionDuration: duration(MOTION.instant),
+          cursor: "pointer",
+        }}
+        hoverStyle={{ backgroundColor: withAlpha(palette.warning, selected() ? 0.18 : 0.13) }}
+        focusVisibleStyle={{ boxShadow: [{ x: 0, y: 0, blur: 0, spread: 2, color: withAlpha(palette.primary, 0.75), inset: true }] }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 20 }}>
+          <Image src={composeIcon} style={{ width: 14, height: 14, flexShrink: 0, tintColor: palette.warning }} />
+          <ProjectMark name={project()} size={14} />
+          <Text
+            testID="sidebar-draft-project"
+            style={{ flex: 1, minWidth: 0, color: palette.sidebarMutedForeground, fontSize: 12, numberOfLines: 1 }}
+          >
+            {project()}
+          </Text>
+        </View>
+        <View style={{ paddingTop: 2 }}>
+          <Text
+            testID="sidebar-draft-text"
+            style={{ color: palette.sidebarForeground, fontSize: 14, fontWeight: "500", numberOfLines: 1 }}
+          >
+            {text()}
+          </Text>
+        </View>
+      </View>
+    </View>
+  );
+}
 
 /** T3 Code's card row (`SidebarThreadRow`, variant `card`): the project and the
  * row's state on the top line, the title under it, the branch or the run's status
