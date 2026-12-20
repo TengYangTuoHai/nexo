@@ -84,8 +84,12 @@ const RAIL_ENTRY = 44;
 const SEARCH_HEIGHT = 44;
 const ROW_HEIGHT = 34;
 const HEADER_HEIGHT = 40;
-/** `max-h-64`: the list scrolls past eight rows rather than growing the popover. */
+/** `max-h-64`: the list's minimum ceiling when the rail is shorter. */
 const LIST_MAX_HEIGHT = 256;
+/** The three columns share one height: at least the search row plus the list
+ * ceiling, or taller when the agent rail has more entries so the list fills the
+ * column down to its bottom edge rather than leaving a gap below it. */
+const BODY_HEIGHT = Math.max(SEARCH_HEIGHT + LIST_MAX_HEIGHT, (1 + AGENT_CHOICES.length) * RAIL_ENTRY);
 /** T3 Code's footer: `py-2` around a `h-7` permissions trigger. */
 const FOOTER_HEIGHT = 44;
 /** `rounded-xl border`, on the popover's own `--popover` sheet. */
@@ -297,7 +301,7 @@ export function ModelPicker(props: ModelPickerProps) {
       }}
     >
       <View>
-        <View style={{ flexDirection: "row", alignItems: "stretch" }}>
+        <View style={{ flexDirection: "row", alignItems: "stretch", height: BODY_HEIGHT }}>
           <Rail
             sources={() => [
               { agent: "favorites" },
@@ -315,48 +319,53 @@ export function ModelPicker(props: ModelPickerProps) {
             }}
           />
 
-          <View style={{ width: LIST_WIDTH }}>
+          <View style={{ width: LIST_WIDTH, minHeight: 0 }}>
             <SearchRow />
-            <If when={rows().length === 0}>
-              <View style={{ height: ROW_HEIGHT * 2, alignItems: "center", justifyContent: "center", paddingHorizontal: 12 }}>
+            <If
+              when={rows().length === 0}
+              else={
+                <Scroll
+                  testID="model-list"
+                  ref={(node) => {
+                    listRef = node;
+                  }}
+                  style={{ flex: 1, minHeight: 0 }}
+                >
+                  <Each of={rows()} key={(model) => `${model.agent}/${model.provider}/${model.id}`}>
+                    {(entry, at) => {
+                      const model = entry();
+                      /* A row keeps its key while the search moves it, so its place —
+                       * and the jump key that place gives it — is read where the row is
+                       * drawn and pressed, not captured when the key first appeared. */
+                      return (
+                        <ModelRow
+                          model={model}
+                          selected={isCurrent(model, props.current)}
+                          hot={at() === index()}
+                          jump={at() < 9 ? keymap.label(`mod+${at() + 1}`) : null}
+                          favorite={isFavorite(model)}
+                          showProvider={() => providerLabelsShown(model.agent)}
+                          onToggleFavorite={() => {
+                            toggleFavorite(model);
+                            if (railFilter() === "favorites") highlighted.set(0);
+                          }}
+                          onPress={() => {
+                            highlighted.set(at());
+                            props.onPickModel(entry());
+                          }}
+                        />
+                      );
+                    }}
+                  </Each>
+                </Scroll>
+              }
+            >
+              <View style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 12 }}>
                 <Text style={{ color: palette.mutedForeground, fontSize: 14, textAlign: "center", numberOfLines: 3 }}>
                   {catalogFetching() ? "Loading models…" : emptyReason()}
                 </Text>
               </View>
             </If>
-            <Scroll
-              ref={(node) => {
-                listRef = node;
-              }}
-              style={{ maxHeight: LIST_MAX_HEIGHT, minHeight: 0 }}
-            >
-              <Each of={rows()} key={(model) => `${model.agent}/${model.provider}/${model.id}`}>
-                {(entry, at) => {
-                  const model = entry();
-                  /* A row keeps its key while the search moves it, so its place —
-                   * and the jump key that place gives it — is read where the row is
-                   * drawn and pressed, not captured when the key first appeared. */
-                  return (
-                    <ModelRow
-                      model={model}
-                      selected={isCurrent(model, props.current)}
-                      hot={at() === index()}
-                      jump={at() < 9 ? keymap.label(`mod+${at() + 1}`) : null}
-                      favorite={isFavorite(model)}
-                      showProvider={() => providerLabelsShown(model.agent)}
-                      onToggleFavorite={() => {
-                        toggleFavorite(model);
-                        if (railFilter() === "favorites") highlighted.set(0);
-                      }}
-                      onPress={() => {
-                        highlighted.set(at());
-                        props.onPickModel(entry());
-                      }}
-                    />
-                  );
-                }}
-              </Each>
-            </Scroll>
           </View>
 
           <ThinkingColumn
@@ -563,6 +572,7 @@ function SearchRow() {
     <View
       style={{
         height: SEARCH_HEIGHT,
+        flexShrink: 0,
         flexDirection: "row",
         alignItems: "center",
         gap: 8,
@@ -775,10 +785,19 @@ function ThinkingColumn(props: {
     return t(note === "none" ? "model.noLevels" : "model.levelsAfterFirstTurn");
   };
   return (
-    <View style={{ width: THINKING_WIDTH, backgroundColor: palette.muted, borderLeftWidth: 1, borderLeftColor: palette.border }}>
+    <View
+      style={{
+        width: THINKING_WIDTH,
+        minHeight: 0,
+        backgroundColor: palette.muted,
+        borderLeftWidth: 1,
+        borderLeftColor: palette.border,
+      }}
+    >
       <View
         style={{
           height: HEADER_HEIGHT,
+          flexShrink: 0,
           flexDirection: "row",
           alignItems: "center",
           gap: 6,
@@ -800,48 +819,50 @@ function ThinkingColumn(props: {
           {props.modelName()}
         </Text>
       </View>
-      <View style={{ height: 1, backgroundColor: palette.border }} />
-      <If when={note() !== null}>
-        <Text
-          style={{
-            color: palette.mutedForeground,
-            fontSize: 12,
-            paddingHorizontal: 12,
-            paddingTop: 10,
-            numberOfLines: 3,
+      <View style={{ height: 1, flexShrink: 0, backgroundColor: palette.border }} />
+      <Scroll style={{ flex: 1, minHeight: 0 }}>
+        <If when={note() !== null}>
+          <Text
+            style={{
+              color: palette.mutedForeground,
+              fontSize: 12,
+              paddingHorizontal: 12,
+              paddingTop: 10,
+              numberOfLines: 3,
+            }}
+          >
+            {note() ?? ""}
+          </Text>
+        </If>
+        <Each of={props.levels().levels} key={(level) => level}>
+          {(entry) => {
+            const level = entry();
+            /* The check follows the level Pi accepted, which arrives after the
+             * press: read the current level where the mark is drawn. */
+            const selected = () => level === props.currentLevel;
+            return (
+              <View
+                onPress={() => props.onPickLevel(level)}
+                hoverStyle={{ backgroundColor: palette.accent }}
+                style={{ height: ROW_HEIGHT, flexDirection: "row", alignItems: "center", paddingHorizontal: 12 }}
+              >
+                <Text style={{ color: selected() ? palette.foreground : withAlpha(palette.foreground, 0.85), fontSize: 14, flex: 1 }}>
+                  {thinkingLevelLabel(level)}
+                </Text>
+                <If when={selected()}>
+                  <Icon
+                    testID={`thinking-selected-${level}`}
+                    src={checkIcon}
+                    size={14}
+                    tint={palette.foreground}
+                    style={{ flexShrink: 0 }}
+                  />
+                </If>
+              </View>
+            );
           }}
-        >
-          {note() ?? ""}
-        </Text>
-      </If>
-      <Each of={props.levels().levels} key={(level) => level}>
-        {(entry) => {
-          const level = entry();
-          /* The check follows the level Pi accepted, which arrives after the
-           * press: read the current level where the mark is drawn. */
-          const selected = () => level === props.currentLevel;
-          return (
-            <View
-              onPress={() => props.onPickLevel(level)}
-              hoverStyle={{ backgroundColor: palette.accent }}
-              style={{ height: ROW_HEIGHT, flexDirection: "row", alignItems: "center", paddingHorizontal: 12 }}
-            >
-              <Text style={{ color: selected() ? palette.foreground : withAlpha(palette.foreground, 0.85), fontSize: 14, flex: 1 }}>
-                {thinkingLevelLabel(level)}
-              </Text>
-              <If when={selected()}>
-                <Icon
-                  testID={`thinking-selected-${level}`}
-                  src={checkIcon}
-                  size={14}
-                  tint={palette.foreground}
-                  style={{ flexShrink: 0 }}
-                />
-              </If>
-            </View>
-          );
-        }}
-      </Each>
+        </Each>
+      </Scroll>
     </View>
   );
 }
