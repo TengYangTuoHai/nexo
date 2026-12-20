@@ -44,7 +44,7 @@ fn main() {
     };
 
     match action {
-        "run" => run(&state_dir, flag(&args, "--pi-binary")),
+        "run" => run(&state_dir, flag(&args, "--pi-binary"), args.iter().any(|arg| arg == "--lan")),
         "stop" => match serve::stop_instance(&state_dir, flag(&args, "--if-instance")) {
             Ok(()) => out(json!({ "ok": true, "stopped": true })),
             Err(message) => fail("STOP", &message, 3),
@@ -65,9 +65,10 @@ fn main() {
     }
 }
 
-fn run(state_dir: &Path, pi_binary: Option<&str>) -> ! {
+fn run(state_dir: &Path, pi_binary: Option<&str>, lan: bool) -> ! {
     let mut config = Config::new(state_dir);
     config.pi_binary = pi_binary.map(str::to_owned);
+    config.lan = lan;
 
     let daemon = match serve::start(config) {
         Ok(daemon) => daemon,

@@ -27,6 +27,14 @@
     "android": "assets/nexo-icon@4x.png",
     "web": "assets/nexo-icon@4x.png"
   },
+  "ios": {
+    "infoPlist": {
+      "NSLocalNetworkUsageDescription": "Nexo discovers and connects to Nexo hosts on your local network.",
+      "NSBonjourServices": [
+        "_nexo._tcp"
+      ]
+    }
+  },
   "rust": ".",
   "appearance": "system",
   "theme": {

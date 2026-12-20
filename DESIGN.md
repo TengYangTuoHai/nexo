@@ -145,6 +145,15 @@ The app adds no motion there; the palette is the same roles, so both appearances
 palette. This is deliberate — a motion of ours inside a system transition reads as a
 hitch, and the phone's interactions are the device's own.
 
+#### Machines sheet (LAN discovery & pairing)
+
+| Change | Motion | Reduced motion |
+| --- | --- | --- |
+| Nearby host list updates after mDNS scan | none: rows appear and status text switches from `Scanning…` to the result | same |
+| Tap a discovered host or `Connect with address` | swaps the sheet body to the pairing form, no custom transition | same |
+| Press a host row, scan button or pair button | opacity dim on press (existing `Button` activeStyle) | same |
+| Desktop Settings → Environments LAN switch & pairing code | `Switch` track/thumb uses existing theme transition; pairing code and paired device rows appear in place | instant |
+
 ### What is deliberately not animated
 
 Token counts, working durations, model prices and any value that updates many times a

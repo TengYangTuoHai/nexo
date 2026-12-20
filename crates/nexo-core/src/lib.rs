@@ -72,6 +72,10 @@ pub mod remote;
 // (accounts, validation) are tested by the same `cargo test`.
 #[cfg(any(target_os = "ios", test))]
 pub mod remote_ssh;
+// Direct LAN HTTP access for paired hosts (no SSH required), with mDNS discovery
+// and a local loopback proxy so the token stays on this side of the boundary.
+#[cfg(any(target_os = "ios", test))]
+pub mod remote_http;
 // The named keys machines sign in with. Same reason: iOS saves them, and the
 // host tests read and write them.
 #[cfg(any(target_os = "ios", test))]

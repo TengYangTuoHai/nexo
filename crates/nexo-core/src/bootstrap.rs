@@ -247,6 +247,50 @@ impl Bootstrap {
         }
     }
 
+    /// Reads the local daemon's LAN access status (without exposing any client tokens).
+    pub fn lan_status(&mut self) -> Value {
+        self.lan_request("GET", "/api/lan/status", None)
+    }
+
+    /// Enables or disables the local daemon's opt-in LAN listener and mDNS advertisement.
+    pub fn lan_set_enabled(&mut self, enabled: bool) -> Value {
+        self.lan_request("POST", "/api/lan/enable", Some(&json!({ "enabled": enabled }).to_string()))
+    }
+
+    /// Mints a fresh single-use 6-digit pairing code on the local daemon.
+    pub fn lan_create_pairing_code(&mut self) -> Value {
+        self.lan_request("POST", "/api/lan/pair-code", Some(""))
+    }
+
+    /// Revokes one paired LAN client token immediately.
+    pub fn lan_revoke_client(&mut self, client_id: &str) -> Value {
+        self.lan_request("POST", "/api/lan/revoke", Some(&json!({ "clientId": client_id }).to_string()))
+    }
+
+    fn lan_request(&self, method: &str, path: &str, body: Option<&str>) -> Value {
+        let state = match state_dir() {
+            Ok(state) => state,
+            Err(error) => return error_payload("BAD_STATE_DIR", &error),
+        };
+        let Some(descriptor) = read_descriptor(&state) else {
+            return error_payload("NOT_RUNNING", "no daemon is running");
+        };
+        let Some(endpoint_text) = descriptor.get("endpoint").and_then(Value::as_str) else {
+            return error_payload("BAD_DESCRIPTOR", "descriptor has no endpoint");
+        };
+        let Ok(endpoint) = endpoint_text.parse::<std::net::SocketAddr>() else {
+            return error_payload("BAD_DESCRIPTOR", "descriptor endpoint is invalid");
+        };
+        let token = match std::fs::read_to_string(state.join("token")) {
+            Ok(text) => text.trim().to_owned(),
+            Err(error) => return error_payload("NO_TOKEN", &format!("could not read token: {error}")),
+        };
+        match request_for_json(endpoint, &token, method, path, body) {
+            Ok(answer) => answer,
+            Err(error) => error_payload("LAN_CONTROL_FAILED", &error),
+        }
+    }
+
     /// Asks the running daemon to stop.
     ///
     /// A GUI does not stop the daemon — it may have three more windows open, and
@@ -398,14 +442,33 @@ fn live_daemon(state: &Path) -> Option<Value> {
 /// timeout, and the answer is read up to a fixed size. A daemon that has stopped
 /// answering is a failed call, not a hung UI thread.
 pub(crate) fn post_for_json(endpoint: std::net::SocketAddr, token: &str, path: &str) -> Result<Value, String> {
+    request_for_json(endpoint, token, "POST", path, Some(""))
+}
+
+pub(crate) fn request_for_json(
+    endpoint: std::net::SocketAddr,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<Value, String> {
     let mut stream = std::net::TcpStream::connect_timeout(&endpoint, Duration::from_millis(800))
         .map_err(|error| format!("connect {endpoint}: {error}"))?;
     stream
         .set_read_timeout(Some(Duration::from_millis(2_000)))
         .map_err(|error| format!("read timeout: {error}"))?;
-    let request = format!(
-        "POST {path} HTTP/1.1\r\nhost: {endpoint}\r\nauthorization: Bearer {token}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    let payload = body.unwrap_or("");
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nhost: {endpoint}\r\nauthorization: Bearer {token}\r\nconnection: close\r\n"
     );
+    if method != "GET" {
+        request.push_str(&format!(
+            "content-type: application/json\r\ncontent-length: {}\r\n",
+            payload.len()
+        ));
+    }
+    request.push_str("\r\n");
+    request.push_str(payload);
     stream
         .write_all(request.as_bytes())
         .map_err(|error| format!("write: {error}"))?;
@@ -413,7 +476,7 @@ pub(crate) fn post_for_json(endpoint: std::net::SocketAddr, token: &str, path: &
 
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 1024];
-    while buffer.len() < 8 * 1024 {
+    while buffer.len() < 16 * 1024 {
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(read) => buffer.extend_from_slice(&chunk[..read]),

@@ -68,6 +68,15 @@ import {
   retryEnvironment,
   sshHosts,
 } from "./environments";
+import {
+  createLanPairingCode,
+  lanBusy,
+  lanError,
+  lanStatus,
+  refreshLanStatus,
+  revokeLanClient,
+  setLanEnabled,
+} from "./lanAccess";
 import type { EnvironmentSession, SshHost } from "./environments";
 import type { EnvironmentId } from "./threads";
 
@@ -261,7 +270,10 @@ export function SettingsDialog(props: SettingsDialogProps) {
    * opened rather than kept for the dialog's life: another window, or an ssh config
    * edit, must not be hidden behind a list read on a previous open. */
   effect(() => {
-    if (section() === "environments") beginEnvironments();
+    if (section() === "environments") {
+      beginEnvironments();
+      void refreshLanStatus();
+    }
   });
   /* Every one of these reads its signal where it is used, never into a local: a
    * component's body runs once, and it is the JSX expression that runs again when a
@@ -747,6 +759,116 @@ export function SettingsDialog(props: SettingsDialogProps) {
                     </View>
                   </View>
                 </SettingsRow>
+              </SettingsSection>
+
+              <SettingsSection testID="settings-lan-section" title={t("settings.lan.section")}>
+                <SettingsRow
+                  first
+                  title={t("settings.lan.enableRow")}
+                  description={t("settings.lan.enableDescription")}
+                  control={
+                    <Switch
+                      testID="settings-lan-toggle"
+                      accessibilityLabel={t("settings.lan.enableRow")}
+                      checked={lanStatus().enabled}
+                      disabled={lanBusy()}
+                      trackClass="flex h-6 w-11 items-center rounded-full p-0.5 bg-input checked:bg-primary transition-colors"
+                      thumbClass="h-5 w-5 rounded-full transition-transform checked:translate-x-5"
+                      thumbStyle={{ backgroundColor: palette.switchThumb, boxShadow: [{ x: 0, y: 1, blur: 2, color: palette.switchThumbShadow }] }}
+                      onChange={(event) => void setLanEnabled(event.checked)}
+                    />
+                  }
+                />
+                <SettingsRow
+                  title={t("settings.lan.addresses")}
+                  control={
+                    <SettingsValue
+                      value={
+                        lanStatus().listening && lanStatus().addresses.length > 0
+                          ? lanStatus().addresses.join(", ")
+                          : lanStatus().listening && lanStatus().port > 0
+                            ? `0.0.0.0:${lanStatus().port}`
+                            : t("settings.lan.notListening")
+                      }
+                    />
+                  }
+                />
+                <If when={lanStatus().enabled}>
+                  <SettingsRow
+                    title={t("settings.lan.pairRow")}
+                    description={t("settings.lan.pairDescription")}
+                    control={
+                      <SettingsButton
+                        testID="settings-lan-pair-code"
+                        label={t("settings.lan.generateCode")}
+                        primary
+                        enabled={!lanBusy() && lanStatus().listening}
+                        onPress={() => void createLanPairingCode()}
+                      />
+                    }
+                  >
+                    <If when={lanStatus().activePairingCode !== null}>
+                      <Text
+                        testID="settings-lan-active-code"
+                        style={{
+                          color: palette.foreground,
+                          fontSize: 16,
+                          fontWeight: "600",
+                          fontFamily: "ui-monospace, Menlo, monospace",
+                          letterSpacing: 1.5,
+                        }}
+                      >
+                        {t("settings.lan.codeExpires", {
+                          code: lanStatus().activePairingCode?.code ?? "",
+                          minutes: Math.max(
+                            1,
+                            Math.ceil(((lanStatus().activePairingCode?.expiresAtMs ?? 0) - Date.now()) / 60_000),
+                          ),
+                        })}
+                      </Text>
+                    </If>
+                  </SettingsRow>
+                </If>
+                <SettingsRow title={t("settings.lan.pairedDevices")}>
+                  <View style={{ gap: 6 }}>
+                    <If when={lanStatus().clients.length === 0}>
+                      <Text style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17 }}>
+                        {t("settings.lan.noDevices")}
+                      </Text>
+                    </If>
+                    <Each of={lanStatus().clients} key={(client) => client.id}>
+                      {(client) => (
+                        <View
+                          testID={`settings-lan-client-${client().id}`}
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            paddingVertical: 4,
+                          }}
+                        >
+                          <Text style={{ color: palette.foreground, fontSize: 13, fontWeight: "500" }}>
+                            {client().name}
+                          </Text>
+                          <SettingsButton
+                            testID={`settings-lan-revoke-${client().id}`}
+                            label={t("settings.lan.revoke")}
+                            enabled={!lanBusy()}
+                            onPress={() => void revokeLanClient(client().id)}
+                          />
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </SettingsRow>
+                <If when={lanError() !== null}>
+                  <SettingsRow title="">
+                    <Text testID="settings-lan-error" style={{ color: palette.errorForeground, fontSize: 12, lineHeight: 17 }}>
+                      {lanError() ?? ""}
+                    </Text>
+                  </SettingsRow>
+                </If>
               </SettingsSection>
             </If>
 

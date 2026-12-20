@@ -145,6 +145,64 @@ impl Bootstrap {
         serde_json::to_string(&nexo_core::bootstrap::Bootstrap::new().stop())
             .unwrap_or_else(|_| "{}".to_owned())
     }
+
+    /// Reads the local daemon's opt-in LAN access status and paired clients.
+    pub async fn lan_status(this: Instance<Self>) -> String {
+        let _ = this;
+        #[cfg(target_os = "ios")]
+        {
+            return json_of(no_local_daemon());
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let report = blocking(|| nexo_core::bootstrap::Bootstrap::new().lan_status()).await;
+            json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the LAN status task was cancelled")))
+        }
+    }
+
+    /// Turns the local daemon's LAN listener and mDNS advertisement on or off.
+    pub async fn lan_set_enabled(this: Instance<Self>, enabled: bool) -> String {
+        let _ = this;
+        #[cfg(target_os = "ios")]
+        {
+            let _ = enabled;
+            return json_of(no_local_daemon());
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let report = blocking(move || nexo_core::bootstrap::Bootstrap::new().lan_set_enabled(enabled)).await;
+            json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the LAN toggle task was cancelled")))
+        }
+    }
+
+    /// Mints a fresh single-use 6-digit pairing code on the local daemon.
+    pub async fn lan_create_pairing_code(this: Instance<Self>) -> String {
+        let _ = this;
+        #[cfg(target_os = "ios")]
+        {
+            return json_of(no_local_daemon());
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let report = blocking(|| nexo_core::bootstrap::Bootstrap::new().lan_create_pairing_code()).await;
+            json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the pairing code task was cancelled")))
+        }
+    }
+
+    /// Revokes one paired LAN client token immediately.
+    pub async fn lan_revoke_client(this: Instance<Self>, client_id: String) -> String {
+        let _ = this;
+        #[cfg(target_os = "ios")]
+        {
+            let _ = client_id;
+            return json_of(no_local_daemon());
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let report = blocking(move || nexo_core::bootstrap::Bootstrap::new().lan_revoke_client(&client_id)).await;
+            json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the revoke task was cancelled")))
+        }
+    }
 }
 
 /// Environments on other machines: what is saved, and the SSH tunnel to one.
@@ -219,6 +277,33 @@ impl RemoteEnvironments {
     /// Forgets a target and closes its forward, returning the refreshed list.
     pub fn remove(&mut self, target: String) -> String {
         json_of(environment_remove(&target))
+    }
+
+    /// Scans the local network via mDNS for Nexo hosts advertising `_nexo._tcp.local.`.
+    pub async fn discover_lan(this: Instance<Self>, timeout_ms: Option<u32>) -> String {
+        let _ = this;
+        let report = blocking(move || environment_discover_lan(timeout_ms.unwrap_or(2_500))).await;
+        match report {
+            Ok(answer) => json_of(answer),
+            Err(_) => json_of(error_payload("BLOCKED", "the LAN discovery task was cancelled")),
+        }
+    }
+
+    /// Pairs with a LAN Nexo host using a one-time pairing code and saves its client token.
+    pub async fn pair_http(
+        this: Instance<Self>,
+        host: String,
+        port: u32,
+        code: String,
+        name: String,
+    ) -> String {
+        let _ = this;
+        let report = blocking(move || environment_pair_http(&host, port, &code, &name)).await;
+        match report {
+            Ok(Ok(answer)) => json_of(answer),
+            Ok(Err(message)) => json_of(remote_error(&message)),
+            Err(_) => json_of(error_payload("BLOCKED", "the pairing task was cancelled")),
+        }
     }
 
     /// Makes sure the target's daemon answers through a forward, as
@@ -371,7 +456,26 @@ fn environment_list() -> serde_json::Value {
 
 #[cfg(target_os = "ios")]
 fn environment_list() -> serde_json::Value {
-    nexo_core::remote_ssh::list_environments()
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    let ssh = nexo_core::remote_ssh::list_environments();
+    if ssh.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return ssh;
+    }
+    if let Some(items) = ssh.get("environments").and_then(serde_json::Value::as_array) {
+        for item in items {
+            let mut row = item.clone();
+            if let Some(obj) = row.as_object_mut() {
+                obj.entry("transport".to_owned())
+                    .or_insert_with(|| serde_json::json!("ssh"));
+            }
+            rows.push(row);
+        }
+    }
+    match nexo_core::remote_http::list_account_rows() {
+        Ok(http_rows) => rows.extend(http_rows),
+        Err(message) => return error_payload("ENVIRONMENTS_UNREADABLE", &message),
+    }
+    serde_json::json!({ "ok": true, "environments": rows })
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -475,7 +579,43 @@ fn environment_remove(target: &str) -> serde_json::Value {
 
 #[cfg(target_os = "ios")]
 fn environment_remove(target: &str) -> serde_json::Value {
-    nexo_core::remote_ssh::remove_and_list(target)
+    if nexo_core::remote_http::is_http_target(target) {
+        if let Err(message) = nexo_core::remote_http::remove(target) {
+            return error_payload("ENVIRONMENT_REFUSED", &message);
+        }
+        return environment_list();
+    }
+    match nexo_core::remote_ssh::remove_and_list(target) {
+        answer if answer.get("ok").and_then(serde_json::Value::as_bool) == Some(true) => environment_list(),
+        other => other,
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_discover_lan(_timeout_ms: u32) -> serde_json::Value {
+    error_payload("UNSUPPORTED", "LAN discovery is used by mobile devices.")
+}
+
+#[cfg(target_os = "ios")]
+fn environment_discover_lan(timeout_ms: u32) -> serde_json::Value {
+    nexo_core::remote_http::discover_json(timeout_ms)
+}
+
+#[cfg(not(target_os = "ios"))]
+fn environment_pair_http(_host: &str, _port: u32, _code: &str, _name: &str) -> Result<serde_json::Value, String> {
+    Err("UNSUPPORTED: LAN pairing is used by mobile devices.".to_owned())
+}
+
+#[cfg(target_os = "ios")]
+fn environment_pair_http(host: &str, port: u32, code: &str, name: &str) -> Result<serde_json::Value, String> {
+    let port = u16::try_from(port).map_err(|_| "PORT_INVALID: enter a valid port number".to_owned())?;
+    let paired = nexo_core::remote_http::pair(host, port, code, name, "Nexo iOS")?;
+    let target = paired.get("target").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let mut answer = environment_list();
+    if let Some(obj) = answer.as_object_mut() {
+        obj.insert("target".to_owned(), serde_json::json!(target));
+    }
+    Ok(answer)
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -494,6 +634,11 @@ fn environment_ensure(
     version: &str,
     progress: &dyn Fn(nexo_core::remote::PrepareStage),
 ) -> Result<(String, Option<String>), String> {
+    if nexo_core::remote_http::is_http_target(target) {
+        progress(nexo_core::remote::PrepareStage::Connecting);
+        return nexo_core::remote_http::ensure(target)
+            .map(|endpoint| (endpoint.to_string(), nexo_core::remote_http::working_directory(target)));
+    }
     nexo_core::remote_ssh::ensure_with_progress(target, version, progress)
         .map(|endpoint| (endpoint.to_string(), nexo_core::remote_ssh::working_directory(target)))
 }
@@ -505,6 +650,9 @@ fn environment_ticket(target: &str, version: &str) -> Result<serde_json::Value, 
 
 #[cfg(target_os = "ios")]
 fn environment_ticket(target: &str, version: &str) -> Result<serde_json::Value, String> {
+    if nexo_core::remote_http::is_http_target(target) {
+        return nexo_core::remote_http::ticket(target);
+    }
     nexo_core::remote_ssh::ticket(target, version)
 }
 
@@ -515,6 +663,10 @@ fn environment_disconnect(target: &str) {
 
 #[cfg(target_os = "ios")]
 fn environment_disconnect(target: &str) {
+    if nexo_core::remote_http::is_http_target(target) {
+        nexo_core::remote_http::disconnect(target);
+        return;
+    }
     nexo_core::remote_ssh::disconnect(target);
 }
 
@@ -526,6 +678,7 @@ fn environment_disconnect_all() {
 #[cfg(target_os = "ios")]
 fn environment_disconnect_all() {
     nexo_core::remote_ssh::disconnect_all();
+    nexo_core::remote_http::disconnect_all();
 }
 
 /* ------------------------------------------------------ web placeholders ---- */
@@ -586,6 +739,22 @@ impl RemoteEnvironments {
         self.list()
     }
 
+    pub async fn discover_lan(this: Instance<Self>, _timeout_ms: Option<u32>) -> String {
+        let _ = this;
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\",\"message\":\"LAN discovery needs a native host.\"}".to_owned()
+    }
+
+    pub async fn pair_http(
+        this: Instance<Self>,
+        _host: String,
+        _port: u32,
+        _code: String,
+        _name: String,
+    ) -> String {
+        let _ = this;
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\",\"message\":\"LAN pairing needs a native host.\"}".to_owned()
+    }
+
     pub async fn ensure(
         this: Instance<Self>,
         _target: String,
@@ -635,6 +804,26 @@ impl Bootstrap {
     }
 
     pub fn stop(&mut self) -> String {
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
+    }
+
+    pub async fn lan_status(this: Instance<Self>) -> String {
+        let _ = this;
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
+    }
+
+    pub async fn lan_set_enabled(this: Instance<Self>, _enabled: bool) -> String {
+        let _ = this;
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
+    }
+
+    pub async fn lan_create_pairing_code(this: Instance<Self>) -> String {
+        let _ = this;
+        "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
+    }
+
+    pub async fn lan_revoke_client(this: Instance<Self>, _client_id: String) -> String {
+        let _ = this;
         "{\"ok\":false,\"code\":\"UNSUPPORTED\"}".to_owned()
     }
 }

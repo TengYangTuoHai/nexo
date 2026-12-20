@@ -20,17 +20,23 @@ import type { JSX } from "nsh";
 import { Button } from "nsh/base";
 import {
   beginEnvironments,
+  clearLanError,
+  discoveredLanHosts,
   environmentBusy,
   environmentError,
   environmentSessions,
   forgetHostKey,
+  lanError,
+  lanScanning,
+  pairLanHost,
   remoteEnvironment,
   remoteEnvironmentList,
   removeEnvironment,
   retryEnvironment,
   saveEnvironment,
+  scanLan,
 } from "../environments";
-import type { EnvironmentSession, RemoteEnvironment } from "../environments";
+import type { DiscoveredLanHost, EnvironmentSession, RemoteEnvironment } from "../environments";
 import { clearKeysError, refreshKeys, sshKey, sshKeyName, sshKeys } from "../sshKeys";
 import {
   ButtonText,
@@ -58,7 +64,7 @@ import {
 } from "./KeysSheet";
 
 /** Which body the sheet shows. */
-type Route = "machines" | "machine" | "keys" | "key" | "add-key" | "pick-key" | "pick-jump";
+type Route = "machines" | "machine" | "http-machine" | "pair" | "keys" | "key" | "add-key" | "pick-key" | "pick-jump";
 
 const route = signal<Route>("machines");
 /** Where the add-key form came from, so its Save returns there. */
@@ -77,12 +83,37 @@ const via = signal("");
 /** Whether the machine being edited already had a credential the editor may keep. */
 const savedPassword = signal(false);
 const savedKey = signal(false);
+/** LAN HTTP pairing draft. */
+const pairName = signal("");
+const pairHost = signal("");
+const pairPort = signal("");
+const pairCode = signal("");
+const pairFromDiscovery = signal(false);
 
 /** Opens the sheet with what this device currently has saved. */
 export function beginMachines(): void {
   route.set("machines");
+  clearLanError();
   beginEnvironments();
   refreshKeys();
+  void scanLan();
+}
+
+function beginPair(found: DiscoveredLanHost | null): void {
+  clearLanError();
+  pairCode.set("");
+  if (found === null) {
+    pairName.set("");
+    pairHost.set("");
+    pairPort.set("");
+    pairFromDiscovery.set(false);
+  } else {
+    pairName.set(found.name);
+    pairHost.set(found.host);
+    pairPort.set(String(found.port));
+    pairFromDiscovery.set(true);
+  }
+  route.set("pair");
 }
 
 function beginMachine(row: RemoteEnvironment | null): void {
@@ -131,6 +162,8 @@ function chooseJump(target: string): void {
 function back(): void {
   switch (route()) {
     case "machine":
+    case "http-machine":
+    case "pair":
     case "keys":
       route.set("machines");
       break;
@@ -188,6 +221,10 @@ function titleOf(): string {
   switch (route()) {
     case "machine":
       return editing() === null ? "New machine" : name() || editing() || "Machine";
+    case "http-machine":
+      return remoteEnvironment(editing() ?? "")?.name || editing() || "LAN host";
+    case "pair":
+      return pairFromDiscovery() ? pairName() || "Pair host" : "Connect over LAN";
     case "keys":
       return "SSH keys";
     case "key":
@@ -248,6 +285,19 @@ function usedBy(): string[] {
     .map((row) => row.name || row.target);
 }
 
+function canPair(): boolean {
+  if (pairHost().trim() === "" || pairCode().trim() === "") return false;
+  const portNum = Number(pairPort().trim());
+  if (!Number.isFinite(portNum) || portNum <= 0 || portNum > 65535) return false;
+  return environmentBusy() === null;
+}
+
+async function pairNow(): Promise<void> {
+  const portNum = Number(pairPort().trim());
+  const ok = await pairLanHost(pairHost(), portNum, pairCode(), pairName());
+  if (ok) route.set("machines");
+}
+
 export function MachinesSheet(props: { close: () => void }) {
   // The body is chosen here, in the sheet's own render: a child component would
   // keep the screen it was first mounted with.
@@ -255,6 +305,10 @@ export function MachinesSheet(props: { close: () => void }) {
     switch (route()) {
       case "machine":
         return <MachineForm />;
+      case "http-machine":
+        return <HttpMachineDetail />;
+      case "pair":
+        return <PairForm />;
       case "keys":
         return (
           <KeysList
@@ -324,6 +378,15 @@ export function MachinesSheet(props: { close: () => void }) {
         return (
           <ButtonText title="Save" disabled={!canSaveNewKey()} action={saveKeyNow} testID="save-key" />
         );
+      case "pair":
+        return (
+          <ButtonText
+            title="Pair"
+            disabled={!canPair()}
+            action={() => void pairNow()}
+            testID="confirm-pair"
+          />
+        );
       default:
         return null;
     }
@@ -345,7 +408,13 @@ export function MachinesSheet(props: { close: () => void }) {
 
 /** One machine: what it is called, how it is reached, and how its link is doing. */
 function MachineRow(props: { session: EnvironmentSession; index: number; onPress: () => void }) {
-  const jump = () => jumpLabel(remoteEnvironment(props.session.id)?.via ?? "");
+  const subtitle = () => {
+    const row = remoteEnvironment(props.session.id);
+    if (row?.transport === "http") {
+      return `LAN · ${row.host ?? ""}:${row.port ?? ""}`;
+    }
+    return jumpLabel(row?.via ?? "");
+  };
   const tone = () => {
     const status = props.session.status;
     if (status === "live") return "accent" as const;
@@ -365,9 +434,9 @@ function MachineRow(props: { session: EnvironmentSession; index: number; onPress
           <Label size={16} lines={1}>
             {props.session.label}
           </Label>
-          {jump() === "" ? null : (
+          {subtitle() === "" ? null : (
             <Label size={12} tone="muted" lines={1}>
-              {jump()}
+              {subtitle()}
             </Label>
           )}
         </View>
@@ -379,14 +448,26 @@ function MachineRow(props: { session: EnvironmentSession; index: number; onPress
   );
 }
 
-/** The machines list, with the way to the keys they sign in with. */
+/** The machines list, with LAN auto-discovery and the way to SSH machines and keys. */
 function MachinesList() {
-  const open = (session: EnvironmentSession) => beginMachine(remoteEnvironment(session.id));
+  const open = (session: EnvironmentSession) => {
+    const row = remoteEnvironment(session.id);
+    if (row?.transport === "http") {
+      editing.set(row.target);
+      route.set("http-machine");
+      return;
+    }
+    beginMachine(row);
+  };
+  const nearby = () =>
+    discoveredLanHosts().filter(
+      (host) => !remoteEnvironmentList().some((row) => row.target === `http:${host.environmentId}`),
+    );
   return (
     <Form>
       <Section
         title="Machines"
-        footer="Nexo runs the work on these machines over SSH. This phone does not run an agent of its own."
+        footer="Connect directly to a paired LAN host over HTTP, or add a machine over SSH."
       >
         {environmentSessions().length === 0 ? (
           <View style={{ padding: 16 }}>
@@ -406,6 +487,76 @@ function MachinesList() {
         )}
       </Section>
 
+      <Section
+        title="Nearby (LAN)"
+        footer="Turn on LAN access in desktop Settings → Environments and generate a pairing code to connect without SSH."
+      >
+        {lanScanning() && nearby().length === 0 ? (
+          <View style={{ padding: 16 }}>
+            <Label tone="muted" size={14}>
+              Scanning local network…
+            </Label>
+          </View>
+        ) : nearby().length === 0 ? (
+          <View style={{ padding: 16 }}>
+            <Label tone="muted" size={14}>
+              No nearby Nexo hosts found.
+            </Label>
+          </View>
+        ) : (
+          <Each of={nearby()} key={(host) => host.environmentId}>
+            {(host, index) => (
+              <View>
+                {index() === 0 ? null : <Rule />}
+                <Button
+                  testID={`lan-host-${index()}`}
+                  accessibilityLabel={host().name}
+                  onPress={() => beginPair(host())}
+                  activeStyle={{ opacity: 0.5 }}
+                  style={{ minHeight: 56, paddingHorizontal: 16, justifyContent: "center" }}
+                >
+                  <Row>
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <Label size={16} lines={1}>
+                        {host().name}
+                      </Label>
+                      <Label size={12} tone="muted" lines={1}>
+                        {`${host().host}:${host().port}${host().version ? ` · v${host().version}` : ""}`}
+                      </Label>
+                    </View>
+                    <Label size={13} tone="accent">
+                      Pair
+                    </Label>
+                  </Row>
+                </Button>
+              </View>
+            )}
+          </Each>
+        )}
+        <Rule />
+        <LinkRow
+          title={lanScanning() ? "Scanning…" : "Scan again"}
+          value=""
+          action={() => void scanLan()}
+          testID="scan-lan"
+        />
+        <Rule />
+        <LinkRow
+          title="Connect with address"
+          value=""
+          action={() => beginPair(null)}
+          testID="pair-manual"
+        />
+      </Section>
+
+      {lanError() !== null ? (
+        <View style={{ paddingHorizontal: 16 }}>
+          <Label tone="failed" size={13} lines={4}>
+            {lanError() ?? ""}
+          </Label>
+        </View>
+      ) : null}
+
       <Section title="Keys" footer="A key signs in to every machine it is chosen on; its text never leaves this device.">
         <LinkRow title="SSH keys" value={`${sshKeys().length}`} action={() => route.set("keys")} />
       </Section>
@@ -420,11 +571,109 @@ function MachinesList() {
 
       <View style={{ paddingHorizontal: 16 }}>
         <ButtonText
-          title="Add a machine"
+          title="Add SSH machine"
           primary
           action={() => beginMachine(null)}
           testID="add-machine"
         />
+      </View>
+
+      <View style={{ height: 24 }} />
+    </Form>
+  );
+}
+
+/** Pairing form for a discovered or manually entered LAN HTTP host. */
+function PairForm() {
+  return (
+    <Form>
+      <Section
+        title="Host"
+        footer="Plain HTTP connection on the local network. The pairing code is valid once for 5 minutes."
+      >
+        <Field title="Name" placeholder="MacBook (optional)" value={pairName()} onChange={pairName.set} testID="pair-name" />
+        <Rule />
+        <View style={{ flexDirection: "row", alignItems: "center" }}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Field title="Host" placeholder="192.168.1.20" value={pairHost()} onChange={pairHost.set} testID="pair-host" />
+          </View>
+          <View style={{ width: 1, height: 24, backgroundColor: c().separator }} />
+          <View style={{ width: 148 }}>
+            <Field title="Port" placeholder="port" value={pairPort()} onChange={pairPort.set} testID="pair-port" number />
+          </View>
+        </View>
+      </Section>
+
+      <Section title="Pairing code">
+        <Field
+          title="Code"
+          placeholder="6-digit code"
+          value={pairCode()}
+          onChange={pairCode.set}
+          testID="pair-code"
+          number
+        />
+      </Section>
+
+      {lanError() !== null ? (
+        <View style={{ paddingHorizontal: 16 }}>
+          <Label tone="failed" size={13} lines={4}>
+            {lanError() ?? ""}
+          </Label>
+        </View>
+      ) : null}
+
+      <View style={{ paddingHorizontal: 16 }}>
+        <ButtonText
+          title={environmentBusy() !== null ? "Pairing…" : "Pair host"}
+          primary
+          disabled={!canPair()}
+          action={() => void pairNow()}
+          testID="pair-submit"
+        />
+      </View>
+
+      <View style={{ height: 24 }} />
+    </Form>
+  );
+}
+
+/** Detail view for a saved paired LAN HTTP host. */
+function HttpMachineDetail() {
+  const row = () => remoteEnvironment(editing() ?? "");
+  const session = () => environmentSessions().find((s) => s.id === editing()) ?? null;
+  const reconnect = () => {
+    const target = editing();
+    if (target !== null) void retryEnvironment(target);
+  };
+  const remove = () => {
+    const target = editing();
+    if (target === null) return;
+    removeEnvironment(target);
+    if (environmentError() === null) route.set("machines");
+  };
+  return (
+    <Form>
+      <Section
+        title="LAN host"
+        footer="Connected directly over plain HTTP using a revocable device token."
+      >
+        <View style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 4 }}>
+          <Label size={16}>{row()?.name || editing() || "LAN host"}</Label>
+          <Label size={13} tone="muted" mono>
+            {`${row()?.host ?? ""}:${row()?.port ?? ""}`}
+          </Label>
+          {session() === null ? null : (
+            <Label size={13} tone={session()?.status === "live" ? "accent" : session()?.status === "down" ? "failed" : "muted"} lines={3}>
+              {statusOf(session()!)}
+            </Label>
+          )}
+        </View>
+      </Section>
+
+      <View style={{ paddingHorizontal: 16, gap: 12 }}>
+        <ButtonText title="Reconnect" action={reconnect} disabled={environmentBusy() !== null} />
+        <ButtonText title="Remove machine" danger action={remove} disabled={environmentBusy() !== null} />
       </View>
 
       <View style={{ height: 24 }} />

@@ -41,10 +41,12 @@ export type EnvironmentStage =
   | "starting"
   | "forwarding";
 
-/** One saved SSH environment. */
+/** One saved SSH or paired LAN HTTP environment. */
 export type RemoteEnvironment = {
-  /** How ssh reaches it: a `Host` from `~/.ssh/config`, or `user@host`. */
+  /** How ssh reaches it: a `Host` from `~/.ssh/config`, `user@host`, or `http:<envId>`. */
   target: string;
+  /** Which transport connects to this machine's daemon. */
+  transport?: "ssh" | "http";
   forward: ForwardState;
   /** The local loopback endpoint while its forward is up. */
   endpoint: string;
@@ -64,6 +66,16 @@ export type RemoteEnvironment = {
   host?: string;
   port?: number;
   user?: string;
+};
+
+/** One Nexo host discovered on the local network via mDNS. */
+export type DiscoveredLanHost = {
+  environmentId: string;
+  name: string;
+  host: string;
+  port: number;
+  version: string;
+  protocolVersion: number;
 };
 
 /** One named host in `~/.ssh/config`, offered when adding an environment. */
@@ -144,6 +156,9 @@ const sessions = signal<Record<EnvironmentId, EnvironmentSession>>(
 const busy = signal<string | null>(null);
 const error = signal<string | null>(null);
 const draft = signal("");
+const discovered = signal<DiscoveredLanHost[]>([]);
+const scanning = signal(false);
+const lanErr = signal<string | null>(null);
 let hooks: EnvironmentHooks = {};
 const clients = new Map<EnvironmentId, DaemonClient>();
 const generations = new Map<EnvironmentId, number>();
@@ -228,6 +243,7 @@ function parse(text: string): EnvironmentAnswer {
 
 function forwardOf(row: {
   target?: unknown;
+  transport?: unknown;
   state?: unknown;
   endpoint?: unknown;
   host?: unknown;
@@ -242,8 +258,10 @@ function forwardOf(row: {
 }): RemoteEnvironment | null {
   if (typeof row.target !== "string" || row.target === "") return null;
   const text = (value: unknown) => (typeof value === "string" ? value : "");
+  const transport = row.transport === "http" || row.target.startsWith("http:") ? "http" : "ssh";
   return {
     target: row.target,
+    transport,
     forward: row.state === "connected" ? "connected" : "idle",
     endpoint: typeof row.endpoint === "string" ? row.endpoint : "",
     name: text(row.name),
@@ -492,6 +510,101 @@ export function forgetHostKey(target: string): void {
     return;
   }
   refreshEnvironments();
+}
+
+/** Discovered Nexo hosts from the latest mDNS LAN scan. */
+export function discoveredLanHosts(): DiscoveredLanHost[] {
+  return discovered();
+}
+
+/** Whether an mDNS scan is currently running. */
+export function lanScanning(): boolean {
+  return scanning();
+}
+
+/** The latest LAN discovery or pairing error. */
+export function lanError(): string | null {
+  return lanErr();
+}
+
+export function clearLanError(): void {
+  lanErr.set(null);
+}
+
+/** Scans the local network via mDNS for Nexo hosts advertising `_nexo._tcp.local.`. */
+export async function scanLan(timeoutMs = 2_500): Promise<void> {
+  if (scanning()) return;
+  scanning.set(true);
+  lanErr.set(null);
+  try {
+    const raw = await native.discoverLan(timeoutMs);
+    const parsed = JSON.parse(raw) as {
+      ok?: unknown;
+      message?: unknown;
+      hosts?: Array<{
+        environmentId?: unknown;
+        name?: unknown;
+        host?: unknown;
+        port?: unknown;
+        version?: unknown;
+        protocolVersion?: unknown;
+      }>;
+    };
+    if (parsed.ok !== true) {
+      lanErr.set(typeof parsed.message === "string" ? parsed.message : "Could not scan the local network.");
+      return;
+    }
+    const hosts = Array.isArray(parsed.hosts)
+      ? parsed.hosts
+          .filter(
+            (h): h is { environmentId: string; name?: unknown; host: string; port: number; version?: unknown; protocolVersion?: unknown } =>
+              typeof h.environmentId === "string" &&
+              typeof h.host === "string" &&
+              typeof h.port === "number" &&
+              h.port > 0,
+          )
+          .map((h) => ({
+            environmentId: h.environmentId,
+            name: typeof h.name === "string" && h.name !== "" ? h.name : h.host,
+            host: h.host,
+            port: h.port,
+            version: typeof h.version === "string" ? h.version : "",
+            protocolVersion: typeof h.protocolVersion === "number" ? h.protocolVersion : 1,
+          }))
+      : [];
+    discovered.set(hosts);
+  } catch (failure: unknown) {
+    lanErr.set(failure instanceof Error ? failure.message : String(failure));
+  } finally {
+    scanning.set(false);
+  }
+}
+
+/** Pairs with a LAN Nexo host over HTTP using a one-time pairing code. */
+export async function pairLanHost(host: string, port: number, code: string, name: string): Promise<boolean> {
+  if (busy() !== null) return false;
+  busy.set(host);
+  lanErr.set(null);
+  error.set(null);
+  try {
+    const answer = parse(await native.pairHttp(host.trim(), Math.trunc(port), code.trim(), name.trim()));
+    if (!answer.ok) {
+      lanErr.set(answer.message ?? `Could not pair with ${host}:${port}.`);
+      return false;
+    }
+    const target = typeof answer.target === "string" ? answer.target : "";
+    refreshEnvironments();
+    if (target !== "") {
+      ensureSession(target);
+      void startEnvironment(target);
+    }
+    return true;
+  } catch (failure: unknown) {
+    lanErr.set(failure instanceof Error ? failure.message : String(failure));
+    return false;
+  } finally {
+    busy.set(null);
+  }
 }
 
 /* -------------------------------------------------------------- connecting ---- */
