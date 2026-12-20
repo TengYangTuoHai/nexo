@@ -426,15 +426,15 @@ export function CompletionRowView(props: { row: () => CompletionRow }) {
 }
 
 /* DSH's two composer readings: how fast the thread's agent generates, and how much
- * of the prompt its provider served from cache. They sit above the input inside
- * the composer card, right-aligned, and read at the same muted weight as the rest
- * of the composer's secondary lines.
+ * of the prompt its provider served from cache. They sit outside and above the
+ * composer card in T3 Code's full-width attached banner (`ComposerBanner.Attachment`),
+ * inset symmetrically from the card's rounded corners and tucked behind its top edge.
  *
  * The speed is the response being written while one is being written, and the
  * settled sum of what the agent reported once nothing is. The live one is timed
  * from the first frame of that response and counted from its characters, so the
  * reading marks it as an estimate; the settled one is the agent's own numbers.
- * A thread whose agent reports neither simply has no line. */
+ * A thread whose agent reports neither simply has no banner. */
 function ComposerStats() {
   /* The window on a response in flight: its first frame opens it, every frame
    * grows it, and the frame that ends it closes it. It lives in the module that
@@ -473,39 +473,66 @@ function ComposerStats() {
   return (
     <If when={speed() !== null || cacheHit() !== null}>
       <View
-        testID="composer-stats"
-        class="flex-row items-center"
-        style={{ flexDirection: "row", alignItems: "center", gap: 12, flexShrink: 0, alignSelf: "flex-end", marginBottom: 6 }}
+        class="w-full"
+        style={{
+          width: "100%",
+          paddingHorizontal: 22,
+          marginBottom: -16,
+        }}
       >
-        <If when={liveRate()}>{(reading) => (
-          <StatsReading
-            testID="composer-stats-live"
-            icon={gaugeIcon}
-            label={t("composer.liveRate", { rate: reading().rate })}
-            tooltip={t("composer.liveRateTooltip", {
-              tokens: Math.round(reading().output.tokens),
-              seconds: (reading().output.elapsedMs / 1000).toFixed(1),
-            })}
-          />
-        )}</If>
-        <If when={(liveRate() === null ? settledRate() : null)}>{(reading) => (
-          <StatsReading
-            testID="composer-stats-rate"
-            icon={gaugeIcon}
-            label={reading().label}
-            tooltip={t("transcript.tokenRateTooltip", {
-              tokens: reading().reported.tokens,
-              seconds: (reading().reported.durationMs / 1000).toFixed(1),
-            })}
-          />
-        )}</If>
-        <If when={cacheHit()}>{(percent) => (
-          <StatsReading
-            testID="composer-stats-cache"
-            icon={databaseIcon}
-            label={t("composer.cacheHit", { percent: percent() })}
-          />
-        )}</If>
+        <View
+          testID="composer-stats"
+          class="w-full flex-row items-center"
+          style={{
+            width: "100%",
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingHorizontal: 14,
+            paddingTop: 7,
+            paddingBottom: 23,
+            borderRadius: 16,
+            borderWidth: 1,
+            borderColor: palette.border,
+            backgroundColor: palette.card,
+            backdropFilter: "blur(16px) saturate(1.08)",
+          }}
+        >
+          <If when={liveRate()}>{(reading) => (
+            <StatsReading
+              testID="composer-stats-live"
+              icon={gaugeIcon}
+              label={t("composer.liveRate", { rate: reading().rate })}
+              tooltip={t("composer.liveRateTooltip", {
+                tokens: Math.round(reading().output.tokens),
+                seconds: (reading().output.elapsedMs / 1000).toFixed(1),
+              })}
+            />
+          )}</If>
+          <If when={(liveRate() === null ? settledRate() : null)}>{(reading) => (
+            <StatsReading
+              testID="composer-stats-rate"
+              icon={gaugeIcon}
+              label={reading().label}
+              tooltip={t("transcript.tokenRateTooltip", {
+                tokens: reading().reported.tokens,
+                seconds: (reading().reported.durationMs / 1000).toFixed(1),
+              })}
+            />
+          )}</If>
+          <If when={speed() !== null && cacheHit() !== null}>
+            <Text style={{ color: withAlpha(palette.secondaryLabel, 0.5), fontSize: 12, lineHeight: 18 }}>
+              ·
+            </Text>
+          </If>
+          <If when={cacheHit()}>{(percent) => (
+            <StatsReading
+              testID="composer-stats-cache"
+              icon={databaseIcon}
+              label={t("composer.cacheHit", { percent: percent() })}
+            />
+          )}</If>
+        </View>
       </View>
     </If>
   );
@@ -521,12 +548,12 @@ function StatsReading(props: { testID: string; icon: ImageAsset; label: string; 
       tooltip={tip(props.tooltip)}
       style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}
     >
-      <Icon src={props.icon} size={13} tint={palette.secondaryLabel} />
+      <Icon src={props.icon} size={12} tint={palette.secondaryLabel} />
       <Text
         style={{
           color: palette.secondaryLabel,
           fontSize: 12,
-          lineHeight: 20,
+          lineHeight: 18,
           fontVariant: ["tabular-nums"],
           numberOfLines: 1,
         }}
@@ -627,6 +654,7 @@ export function Composer(props: { autoFocus?: boolean }) {
           </Text>
         </View>
       </If>
+      <ComposerStats />
       <View
         testID="composer-card"
         class="w-full flex-col overflow-hidden"
@@ -640,6 +668,7 @@ export function Composer(props: { autoFocus?: boolean }) {
         }}
         style={{
           width: "100%",
+          zIndex: 1,
           borderRadius: 16,
           borderWidth: 1,
           borderColor: droppingFiles() ? palette.primary : palette.border,
@@ -768,7 +797,6 @@ export function Composer(props: { autoFocus?: boolean }) {
               </Each>
             </View>
           </If>
-          <ComposerStats />
           <Input
             testID="composer-input"
             ref={(node) => { input = node; }}
