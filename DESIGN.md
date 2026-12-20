@@ -99,7 +99,7 @@ line. Where a screen's change has no motion, that is written with its reason.
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
 | Hover a thread row, a project shelf header | row wash, color only, `instant` | instant |
-| A new-thread draft row appears or leaves | none: it follows the composer's text, so it arrives and leaves with the layout commit rather than as an entrance | same |
+| A new-thread draft row appears or leaves | none: it appears when switching away from a draft with text and leaves when returning to it or clearing it, arriving and leaving with the layout commit rather than as an entrance | same |
 | The current thread's row | one active surface, switched rather than slid; the row is already under the pointer | same |
 | Sidebar collapses or expands | `LayoutAnimation` for that commit, `base`, ease-in-out | jumps |
 | A shelf opens (Working, Settled, Archived) | the rows arrive with the layout commit; no per-row wave, a person opens a shelf to read, not to watch | same |

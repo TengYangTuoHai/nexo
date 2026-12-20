@@ -408,12 +408,11 @@ function isEmptyComposerDraft(record: ComposerDraftState): boolean {
     && record.editingQueueRow === null && record.terminalContexts.length === 0;
 }
 
-/** Single-line preview of the threadless new-session draft, whether it is open in
- * the composer or parked while another thread is shown. Empty when nothing has
- * been typed. */
+/** Single-line preview of the threadless new-session draft while another thread
+ * is shown. Empty when the draft itself is open or nothing has been typed. */
 export const sidebarDraftText = computed(() => {
-  const raw = activeThreadId() === null ? draft() : (composerDrafts().get(DRAFT_KEY)?.text ?? "");
-  return raw.trim().replace(/\s+/g, " ");
+  if (activeThreadId() === null) return "";
+  return (composerDrafts().get(DRAFT_KEY)?.text ?? "").trim().replace(/\s+/g, " ");
 });
 
 const activeTerminalDraftKey = computed(() => {

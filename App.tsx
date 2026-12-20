@@ -1657,11 +1657,10 @@ function DeleteProjectDialog() {
 /** A run in flight, in the blue this app gives it, and the indigo T3 Code gives
  * a thread blocked on the person. */
 
-/** The in-progress new-thread draft pinned at the top of the sidebar once the
- * person has started typing in the composer. Pressing it returns to the draft
- * without discarding its project or text. */
+/** The in-progress new-thread draft pinned at the top of the sidebar while
+ * another thread is open. Pressing it returns to the draft without discarding
+ * its project or text. */
 function SidebarDraftRow() {
-  const selected = () => activeThreadId() === null;
   const project = () => sidebarDraftProjectLabel();
   const text = () => sidebarDraftText();
   return (
@@ -1671,19 +1670,18 @@ function SidebarDraftRow() {
         role="button"
         focusable={true}
         accessibilityLabel={`${t("sidebar.newThread")}: ${text()}`}
-        accessibilityState={{ selected: selected() }}
         onPress={openDraftThread}
         style={{
           flexDirection: "column",
           borderRadius: 6,
           paddingHorizontal: 10,
           paddingVertical: 10,
-          backgroundColor: withAlpha(palette.warning, selected() ? 0.14 : 0.08),
+          backgroundColor: withAlpha(palette.warning, 0.08),
           transitionProperty: "backgroundColor",
           transitionDuration: duration(MOTION.instant),
           cursor: "pointer",
         }}
-        hoverStyle={{ backgroundColor: withAlpha(palette.warning, selected() ? 0.18 : 0.13) }}
+        hoverStyle={{ backgroundColor: withAlpha(palette.warning, 0.13) }}
         focusVisibleStyle={{ boxShadow: [{ x: 0, y: 0, blur: 0, spread: 2, color: withAlpha(palette.primary, 0.75), inset: true }] }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, height: 20 }}>

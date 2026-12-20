@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { openLocalDraft, startLocalTestThread } from "./support/test-new-thread";
 
 /** Choosing a project is not creating a thread.
  *
@@ -51,7 +52,7 @@ test("a project opens a draft; the model picker chooses its agent before the row
   await app.screenshot("shots/draft-thread-chosen.png");
 });
 
-test("typing in a new-thread draft shows it at the top of the sidebar", async () => {
+test("a new-thread draft appears in the sidebar only after switching to another thread", async () => {
   for (const appearance of ["light", "dark"] as const) {
     const app = await open("../App.tsx", {
       platform: "macos",
@@ -61,19 +62,31 @@ test("typing in a new-thread draft shows it at the top of the sidebar", async ()
       storage: { theme_appearance: appearance },
     });
     await app.waitUntil(() => app.enabled("id:sidebar-new-thread"), { timeout: 20000 });
-    await app.waitFor("id:composer-input");
+    await startLocalTestThread(app);
 
-    /* An empty new-thread composer writes no draft row in the sidebar. */
+    /* Open a new-thread draft and type into it: while the draft itself is open,
+     * no draft row is shown in the sidebar. */
+    await openLocalDraft(app);
+    expect(app.shows("id:sidebar-draft-row")).toBe(false);
+    await app.type("id:composer-input", "帮我把");
+    await app.wait(200);
     expect(app.shows("id:sidebar-draft-row")).toBe(false);
 
-    /* Typing a message pins the draft row at the top of the sidebar. */
-    await app.type("id:composer-input", "帮我把");
+    /* Switching to another thread parks the draft and shows it at the top of the sidebar. */
+    await app.press("id:thread-sidebar >> label:New thread >> nth=0");
     await app.waitFor("id:sidebar-draft-row");
     expect(app.shows("id:sidebar-draft-row >> text:帮我把")).toBe(true);
     await app.screenshot(`shots/sidebar-draft-${appearance}.png`);
 
-    /* Clearing the message removes the draft row again. */
-    await app.clear("id:composer-input");
+    /* Clicking the draft row returns to the draft with its text intact and hides the row. */
+    await app.press("id:sidebar-draft-row");
     await app.waitFor("id:sidebar-draft-row", { state: "gone" });
+    expect(app.value("id:composer-input")).toBe("帮我把");
+
+    /* Clearing the draft and switching away keeps the sidebar draft row gone. */
+    await app.clear("id:composer-input");
+    await app.press("id:thread-sidebar >> label:New thread >> nth=0");
+    await app.wait(200);
+    expect(app.shows("id:sidebar-draft-row")).toBe(false);
   }
-});
+}, 180_000);
