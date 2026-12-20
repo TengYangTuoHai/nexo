@@ -25,8 +25,8 @@ import { environmentReady, environmentSession, retryEnvironment } from "./enviro
 import { projectedMessages, projectedRun, projectedViewVersion } from "./daemonProjection";
 import type { StreamingRow } from "./daemonProjection";
 import { MarkdownBody, promptHasList, shouldCollapsePrompt } from "./markdownView";
-import { pointerHover } from "./platform";
-import { palette, withAlpha } from "./theme";
+import { android, pointerHover } from "./platform";
+import { m3, palette, withAlpha } from "./theme";
 import { EASE, MOTION, duration } from "./motion";
 import {
   formatMessageClock,
@@ -307,10 +307,10 @@ export function UserMessage(props: { row: () => UserMessageRow }) {
                 maxWidth: "100%",
                 paddingHorizontal: BUBBLE_PADDING_X,
                 paddingVertical: BUBBLE_PADDING_Y,
-                backgroundColor: palette.messageSurface,
-                borderRadius: BUBBLE_RADIUS,
-                borderTopRightRadius: row().groupedWithPrevious ? BUBBLE_JOINT_RADIUS : BUBBLE_RADIUS,
-                borderBottomRightRadius: row().groupedWithNext ? BUBBLE_JOINT_RADIUS : BUBBLE_RADIUS,
+                backgroundColor: android ? m3.surfaceContainerHigh : palette.messageSurface,
+                borderRadius: android ? 20 : BUBBLE_RADIUS,
+                borderTopRightRadius: row().groupedWithPrevious ? BUBBLE_JOINT_RADIUS : android ? 20 : BUBBLE_RADIUS,
+                borderBottomRightRadius: row().groupedWithNext ? BUBBLE_JOINT_RADIUS : android ? 20 : BUBBLE_RADIUS,
               }}
             >
               <View style={{
@@ -324,7 +324,7 @@ export function UserMessage(props: { row: () => UserMessageRow }) {
                   <View
                     style={{
                       position: "absolute", left: 0, right: 0, bottom: 0, height: 28, pointerEvents: "none",
-                      backgroundImage: `linear-gradient(to bottom, ${withAlpha(palette.messageSurface, 0)}, ${palette.messageSurface})`,
+                      backgroundImage: `linear-gradient(to bottom, ${withAlpha(android ? m3.surfaceContainerHigh : palette.messageSurface, 0)}, ${android ? m3.surfaceContainerHigh : palette.messageSurface})`,
                     }}
                   />
                 </If>

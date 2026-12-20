@@ -10,52 +10,56 @@ async function maybeShot(app: App, path: string): Promise<void> {
   }
 }
 
-/** Android's mobile shell: aligned top bar actions, settings sheet, machines
- * sheet, and Android back navigation through sub-pages. */
-test("Android phone shell renders aligned header actions and bottom sheets", async () => {
-  const app = await open("../App.tsx", { platform: "android", network: "live" });
-  await app.waitFor("id:thread-search", { timeout: 15000 });
-  expect(app.shows("id:open-machines")).toBe(true);
+/** Android phone shell: exposes Settings in the top app bar, keeps Machines
+ * inside Settings as native stack pages, and navigates back cleanly. */
+test("Android Material 3 phone shell navigates Settings -> Machines -> Add SSH machine", async () => {
+  const app = await open("../App.tsx", { platform: "android", network: "live", width: 412, height: 915 });
+  await app.waitFor("id:open-settings", { timeout: 15000 });
   expect(app.shows("id:open-settings")).toBe(true);
-  expect(app.shows("id:new-thread")).toBe(true);
+  // Machines are housed inside Settings, not exposed as a separate top-bar icon.
+  expect(app.shows("id:open-machines")).toBe(false);
 
-  const left = app.layout("id:open-machines");
   const title = app.layout("id:page-title");
-  const right = app.layout("id:new-thread");
-  if (left !== null && title !== null && right !== null) {
-    const leftMid = left.y + left.height / 2;
+  const settings = app.layout("id:open-settings");
+  if (title !== null && settings !== null) {
     const titleMid = title.y + title.height / 2;
-    const rightMid = right.y + right.height / 2;
-    expect(Math.abs(leftMid - rightMid)).toBeLessThanOrEqual(2);
-    expect(Math.abs(leftMid - titleMid)).toBeLessThanOrEqual(3);
+    const settingsMid = settings.y + settings.height / 2;
+    expect(Math.abs(titleMid - settingsMid)).toBeLessThanOrEqual(3);
   }
-  await maybeShot(app, "shots/android-fix-threads.png");
+  await maybeShot(app, "shots/android-m3-threads.png");
 
   await app.press("id:open-settings");
-  await app.waitFor("id:mobile-settings-sheet", { timeout: 15000 });
-  await maybeShot(app, "shots/android-fix-settings.png");
-  await app.back();
-  await app.waitUntil(() => !app.shows("id:mobile-settings-sheet"), { timeout: 15000 });
+  await app.waitFor("id:mobile-settings-page", { timeout: 15000 });
+  expect(app.shows("id:mobile-settings-machines")).toBe(true);
+  await maybeShot(app, "shots/android-m3-settings.png");
 
-  await app.press("id:open-machines");
-  await app.waitFor("id:machines-sheet", { timeout: 15000 });
+  await app.press("id:mobile-settings-machines");
+  await app.waitFor("id:machines-page", { timeout: 15000 });
   await app.waitFor("id:add-machine", { timeout: 15000 });
+  await maybeShot(app, "shots/android-m3-machines.png");
 
   await app.press("id:add-machine");
+  await app.waitFor("id:machine-form-page", { timeout: 15000 });
   await app.waitFor("id:environment-host", { timeout: 15000 });
-  await app.back();
-  await app.waitUntil(() => !app.shows("id:environment-host"), { timeout: 15000 });
-  await app.waitFor("id:add-machine", { timeout: 15000 });
+  await maybeShot(app, "shots/android-m3-machine-form.png");
 
   await app.back();
-  await app.waitUntil(() => !app.shows("id:machines-sheet"), { timeout: 15000 });
-  await app.waitFor("id:thread-search", { timeout: 15000 });
+  await app.waitUntil(() => !app.shows("id:machine-form-page"), { timeout: 15000 });
+  await app.waitFor("id:machines-page", { timeout: 15000 });
+
+  await app.back();
+  await app.waitUntil(() => !app.shows("id:machines-page"), { timeout: 15000 });
+  await app.waitFor("id:mobile-settings-page", { timeout: 15000 });
+
+  await app.back();
+  await app.waitUntil(() => !app.shows("id:mobile-settings-page"), { timeout: 15000 });
+  await app.waitFor("id:open-settings", { timeout: 15000 });
 }, 90000);
 
-/** Android thread page: header vertical alignment, model picker sheet, and
- * thread details sheet. */
-test("Android thread page aligns header and opens model picker and details sheets", async () => {
-  const app = await open("./support/android-thread-probe.tsx", { platform: "android" });
+/** Android phone thread page: aligned M3 top app bar, model picker bottom sheet,
+ * thread details sheet, and full-page workspace changes. */
+test("Android Material 3 phone thread page opens model picker, details and workspace changes", async () => {
+  const app = await open("./support/android-thread-probe.tsx", { platform: "android", width: 412, height: 915 });
   await app.waitFor("id:model-control", { timeout: 15000 });
   expect(app.shows("id:page-back")).toBe(true);
   expect(app.shows("id:page-title")).toBe(true);
@@ -72,12 +76,12 @@ test("Android thread page aligns header and opens model picker and details sheet
     expect(Math.abs(changes.y + changes.height / 2 - headerMid)).toBeLessThanOrEqual(2);
     expect(Math.abs(details.y + details.height / 2 - headerMid)).toBeLessThanOrEqual(2);
   }
-  await maybeShot(app, "shots/android-fix-thread.png");
+  await maybeShot(app, "shots/android-m3-thread.png");
 
   await app.press("id:model-control");
   await app.waitFor("id:model-picker", { timeout: 15000 });
   await app.waitFor("id:model-list", { timeout: 15000 });
-  await maybeShot(app, "shots/android-fix-model-picker.png");
+  await maybeShot(app, "shots/android-m3-model-picker.png");
 
   await app.press("id:model-row-claude-anthropic-claude-sonnet-4-6");
   await app.back();
@@ -86,8 +90,58 @@ test("Android thread page aligns header and opens model picker and details sheet
   await app.press("id:thread-details");
   await app.waitFor("id:thread-details-sheet", { timeout: 15000 });
   await app.waitFor("id:mobile-thread-rename", { timeout: 15000 });
-  await maybeShot(app, "shots/android-fix-details.png");
+  await maybeShot(app, "shots/android-m3-details.png");
 
+  await app.press("id:mobile-workspace-changes");
+  await app.waitFor("id:workspace-changes-page", { timeout: 15000 });
   await app.back();
-  await app.waitUntil(() => !app.shows("id:thread-details-sheet"), { timeout: 15000 });
+  await app.waitUntil(() => !app.shows("id:workspace-changes-page"), { timeout: 15000 });
+}, 90000);
+
+/** Android medium width (portrait tablet, 640dp) stays on single-pane mobile UI
+ * rather than squeezing two panes side by side. */
+test("Android portrait tablet (640dp) uses single-pane UI instead of cramped two-pane", async () => {
+  const app = await open("./support/android-thread-probe.tsx", { platform: "android", width: 640, height: 960 });
+  await app.waitFor("id:model-control", { timeout: 15000 });
+  expect(app.shows("id:tablet-split-layout")).toBe(false);
+  expect(app.shows("id:page-back")).toBe(true);
+}, 90000);
+
+/** Android expanded tablet adaptive layout (>= 840dp): switches dynamically
+ * between two-pane and single-pane when resized into split-screen (476dp). */
+test("Android shell dynamically switches between two-pane (960dp) and single-pane (476dp) on resize", async () => {
+  const app = await open("../App.tsx", { platform: "android", network: "live", width: 960, height: 640 });
+  await app.waitFor("id:tablet-split-layout", { timeout: 15000 });
+  expect(app.shows("id:tablet-sidebar-pane")).toBe(true);
+  expect(app.shows("id:tablet-detail-pane")).toBe(true);
+
+  // Simulate entering Android split-screen (476dp wide): must drop two-pane and show single-pane UI.
+  await app.setViewport(476, 640);
+  await app.waitUntil(() => !app.shows("id:tablet-split-layout"), { timeout: 15000 });
+  expect(app.shows("id:threads-page")).toBe(true);
+
+  // Returning to full landscape width restores two-pane layout.
+  await app.setViewport(960, 640);
+  await app.waitFor("id:tablet-split-layout", { timeout: 15000 });
+  expect(app.shows("id:tablet-sidebar-pane")).toBe(true);
+}, 90000);
+
+/** Android expanded tablet adaptive layout (>= 840dp): two-pane list + detail
+ * with collapsible left thread list pane. */
+test("Android tablet renders two-pane layout and collapses/expands the thread list", async () => {
+  const app = await open("./support/android-thread-probe.tsx", { platform: "android", width: 960, height: 640 });
+  await app.waitFor("id:tablet-split-layout", { timeout: 15000 });
+  expect(app.shows("id:tablet-sidebar-pane")).toBe(true);
+  expect(app.shows("id:tablet-detail-pane")).toBe(true);
+  expect(app.shows("id:collapse-sidebar")).toBe(true);
+  await maybeShot(app, "shots/android-m3-tablet-open.png");
+
+  await app.press("id:collapse-sidebar");
+  await app.waitUntil(() => !app.shows("id:tablet-sidebar-pane"), { timeout: 15000 });
+  expect(app.shows("id:expand-sidebar")).toBe(true);
+  await maybeShot(app, "shots/android-m3-tablet-collapsed.png");
+
+  await app.press("id:expand-sidebar");
+  await app.waitFor("id:tablet-sidebar-pane", { timeout: 15000 });
+  expect(app.shows("id:collapse-sidebar")).toBe(true);
 }, 90000);

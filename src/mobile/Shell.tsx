@@ -47,6 +47,8 @@ import {
   startEnvironments,
   threadWorkMode,
 } from "../appModel";
+import { android } from "../platform";
+import { AndroidShell } from "./android/Shell";
 import { MessageSearchPanel } from "../messageSearchPanel";
 import { BackgroundJobsSheet } from "./BackgroundJobsSheet";
 import { DraftSessionSheet } from "./DraftSessionSheet";
@@ -66,6 +68,11 @@ type DialogName = "machines" | "new" | "details" | "changes" | "jobs" | "search"
 const ROOT = "threads";
 
 export function MobileShell() {
+  if (android) return <AndroidShell />;
+  return <IosShell />;
+}
+
+function IosShell() {
   const stack = createNavStack<string>([ROOT]);
   const sheet = signal<DialogName | "">("");
   const draftOpen = signal(false);

@@ -74,8 +74,8 @@ import { cacheHitPercent, clearStream, liveOutput, observeStream, streamedTokens
 import type { CompletionRow } from "./composerCompletion";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
 import { setLocale, t } from "nsh/i18n";
-import { mobile, pointerHover } from "./platform";
-import { restoreThemeAppearance, palette, withAlpha } from "./theme";
+import { android, mobile, pointerHover } from "./platform";
+import { m3, restoreThemeAppearance, palette, withAlpha } from "./theme";
 import { EASE, MOTION, duration } from "./motion";
 import { appLanguage, restoreAppLanguage } from "./i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./modelPicker";
@@ -489,23 +489,41 @@ function ComposerStats() {
         <View
           testID="composer-stats"
           class="w-full flex-row items-center overflow-hidden"
-          style={{
-            width: "100%",
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 4,
-            paddingLeft: 4,
-            paddingRight: 10,
-            paddingTop: 4,
-            paddingBottom: 21,
-            borderRadius: 16,
-            borderWidth: 1,
-            borderColor: palette.border,
-            backgroundColor: withAlpha(palette.card, 0.8),
-            backgroundImage: seamShade(),
-            backdropFilter: "blur(12px) saturate(1.14)",
-            overflow: "hidden",
-          }}
+          style={
+            android
+              ? {
+                  width: "100%",
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingLeft: 8,
+                  paddingRight: 12,
+                  paddingTop: 5,
+                  paddingBottom: 22,
+                  borderRadius: 18,
+                  borderWidth: 1,
+                  borderColor: m3.outlineVariant,
+                  backgroundColor: m3.surfaceContainer,
+                  overflow: "hidden",
+                }
+              : {
+                  width: "100%",
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingLeft: 4,
+                  paddingRight: 10,
+                  paddingTop: 4,
+                  paddingBottom: 21,
+                  borderRadius: 16,
+                  borderWidth: 1,
+                  borderColor: palette.border,
+                  backgroundColor: withAlpha(palette.card, 0.8),
+                  backgroundImage: seamShade(),
+                  backdropFilter: "blur(12px) saturate(1.14)",
+                  overflow: "hidden",
+                }
+          }
         >
           <View
             style={{
@@ -690,19 +708,30 @@ export function Composer(props: { autoFocus?: boolean }) {
           droppingFiles.set(false);
           void admitDroppedAttachments(event);
         }}
-        style={{
-          width: "100%",
-          zIndex: 1,
-          borderRadius: 16,
-          borderWidth: 1,
-          borderColor: droppingFiles() ? palette.primary : palette.border,
-          backgroundColor: palette.card,
-          backdropFilter: "blur(16px) saturate(1.08)",
-          boxShadow: [
-            { x: 0, y: 14, blur: 32, spread: -18, color: palette.shadow },
-            { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
-          ],
-        }}
+        style={
+          android
+            ? {
+                width: "100%",
+                zIndex: 1,
+                borderRadius: 24,
+                borderWidth: droppingFiles() ? 2 : 0,
+                borderColor: droppingFiles() ? m3.primary : "transparent",
+                backgroundColor: m3.surfaceContainerHigh,
+              }
+            : {
+                width: "100%",
+                zIndex: 1,
+                borderRadius: 16,
+                borderWidth: 1,
+                borderColor: droppingFiles() ? palette.primary : palette.border,
+                backgroundColor: palette.card,
+                backdropFilter: "blur(16px) saturate(1.08)",
+                boxShadow: [
+                  { x: 0, y: 14, blur: 32, spread: -18, color: palette.shadow },
+                  { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
+                ],
+              }
+        }
       >
         <If when={!ready()}>
           <View
@@ -860,17 +889,26 @@ export function Composer(props: { autoFocus?: boolean }) {
           />
         </View>
 
-        <View class="flex-row items-center w-full" style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: 8, paddingBottom: 8 }}>
+        <View class="flex-row items-center w-full" style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: android ? 10 : 8, paddingBottom: android ? 10 : 8 }}>
           <View
             testID="composer-attach"
             onPress={pickDraftAttachments}
             accessibilityLabel={t("composer.attachFiles")}
             class="items-center justify-center"
+            android={android ? { ripple: { color: m3.ripple, borderless: true } } : undefined}
             hoverStyle={{ backgroundColor: palette.accent }}
-            activeStyle={{ backgroundColor: palette.accent }}
-            style={{ width: 28, height: 28, flexShrink: 0, alignItems: "center", justifyContent: "center", borderRadius: 8, marginRight: 8 }}
+            activeStyle={android ? undefined : { backgroundColor: palette.accent }}
+            style={{
+              width: android ? 40 : 28,
+              height: android ? 40 : 28,
+              flexShrink: 0,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: android ? 20 : 8,
+              marginRight: 8,
+            }}
           >
-            <Icon src={paperclipIcon} size={16} tint={palette.mutedForeground} style={{ transform: "translateY(1px)" }} />
+            <Icon src={paperclipIcon} size={android ? 20 : 16} tint={android ? m3.onSurfaceVariant : palette.mutedForeground} style={{ transform: "translateY(1px)" }} />
           </View>
 
           <View class="flex-1 flex-row items-center justify-end" style={{ flexDirection: "row", alignItems: "center", flex: 1, minWidth: 0, justifyContent: "flex-end", gap: 2 }}>
@@ -912,23 +950,37 @@ export function Composer(props: { autoFocus?: boolean }) {
               onPress={stopRun}
               accessibilityLabel={t("transcript.stop")}
               class="items-center justify-center"
+              android={android ? { ripple: { color: m3.ripple } } : undefined}
               hoverStyle={{ backgroundColor: palette.error }}
-              style={{
-                width: 32,
-                height: 32,
-                flexShrink: 0,
-                marginLeft: 8,
-                alignItems: "center",
-                justifyContent: "center",
-                borderRadius: 16,
-                backgroundColor: palette.error,
-                boxShadow: [
-                  { x: 0, y: 1, blur: 2, color: withAlpha(palette.error, 0.24) },
-                  { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
-                ],
-              }}
+              style={
+                android
+                  ? {
+                      width: 40,
+                      height: 40,
+                      flexShrink: 0,
+                      marginLeft: 8,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      borderRadius: 20,
+                      backgroundColor: m3.error,
+                    }
+                  : {
+                      width: 32,
+                      height: 32,
+                      flexShrink: 0,
+                      marginLeft: 8,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      borderRadius: 16,
+                      backgroundColor: palette.error,
+                      boxShadow: [
+                        { x: 0, y: 1, blur: 2, color: withAlpha(palette.error, 0.24) },
+                        { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
+                      ],
+                    }
+              }
             >
-              <Icon src={stopIcon} size={12} tint={palette.primaryForeground} />
+              <Icon src={stopIcon} size={android ? 14 : 12} tint={android ? m3.onError : palette.primaryForeground} />
             </View>
           </If>
           <If when={!showStop() && !submissionLocked()}>
@@ -940,29 +992,54 @@ export function Composer(props: { autoFocus?: boolean }) {
               onPressUp={() => alternateModifier.set(false)}
               accessibilityLabel={running() ? (mode() === "queue" ? t("transcript.queueMessage") : t("transcript.steerMessage")) : t("transcript.submitMessage")}
               class="items-center justify-center"
+              android={android ? { ripple: { color: m3.ripple } } : undefined}
               hoverStyle={{ backgroundColor: ready() && hasDraft() ? withAlpha(palette.primary, 0.9) : palette.muted, transform: "scale(1.05)" }}
-              style={{
-                width: 32,
-                height: 32,
-                flexShrink: 0,
-                marginLeft: 8,
-                alignItems: "center",
-                justifyContent: "center",
-                borderRadius: 16,
-                backgroundColor: ready() && hasDraft() ? palette.primary : palette.muted,
-                transitionProperty: "background-color, transform",
-                transitionDuration: duration(MOTION.instant),
-                transitionTimingFunction: EASE.settle,
-                boxShadow: [
-                  { x: 0, y: 1, blur: 2, color: ready() && hasDraft() ? withAlpha(palette.primary, 0.24) : "transparent" },
-                  { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
-                ],
-              }}
+              style={
+                android
+                  ? {
+                      width: 40,
+                      height: 40,
+                      flexShrink: 0,
+                      marginLeft: 8,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      borderRadius: 20,
+                      backgroundColor: ready() && hasDraft() ? m3.primary : m3.surfaceContainerHighest,
+                      transitionProperty: "background-color, transform",
+                      transitionDuration: duration(MOTION.instant),
+                      transitionTimingFunction: EASE.settle,
+                    }
+                  : {
+                      width: 32,
+                      height: 32,
+                      flexShrink: 0,
+                      marginLeft: 8,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      borderRadius: 16,
+                      backgroundColor: ready() && hasDraft() ? palette.primary : palette.muted,
+                      transitionProperty: "background-color, transform",
+                      transitionDuration: duration(MOTION.instant),
+                      transitionTimingFunction: EASE.settle,
+                      boxShadow: [
+                        { x: 0, y: 1, blur: 2, color: ready() && hasDraft() ? withAlpha(palette.primary, 0.24) : "transparent" },
+                        { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
+                      ],
+                    }
+              }
             >
               <Icon
                 src={running() ? (mode() === "queue" ? listPlusIcon : cornerUpRightIcon) : arrowUpIcon}
-                size={running() ? 16 : 14}
-                tint={ready() && hasDraft() ? palette.primaryForeground : palette.mutedForeground}
+                size={android ? 18 : running() ? 16 : 14}
+                tint={
+                  android
+                    ? ready() && hasDraft()
+                      ? m3.onPrimary
+                      : m3.onSurfaceVariant
+                    : ready() && hasDraft()
+                      ? palette.primaryForeground
+                      : palette.mutedForeground
+                }
               />
             </View>
           </If>
@@ -1015,16 +1092,17 @@ export function Composer(props: { autoFocus?: boolean }) {
               testID="permissions-control"
               accessibilityLabel={t("permissions.prefix", { label: modeLabel(workModeOption(threadWorkMode())) })}
               disabled={submissionLocked()}
+              android={android ? { ripple: { color: m3.ripple } } : undefined}
               hoverStyle={{ backgroundColor: palette.accent }}
               style={{
-                height: 28,
+                height: android ? 34 : 28,
                 flexShrink: 0,
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "center",
                 gap: 6,
-                paddingHorizontal: 7,
-                borderRadius: 8,
+                paddingHorizontal: android ? 10 : 7,
+                borderRadius: android ? 999 : 8,
               }}
             >
               <Icon
@@ -1559,7 +1637,8 @@ export function DialogAction(props: {
   testID?: string;
 }) {
   const off = () => props.disabled();
-  const fill = () => (props.destructive ? palette.destructive : palette.primary);
+  const fill = () => (props.destructive ? (android ? m3.error : palette.destructive) : android ? m3.primary : palette.primary);
+  const fg = () => (props.destructive ? (android ? m3.onError : palette.primaryForeground) : android ? m3.onPrimary : palette.primaryForeground);
   return (
     <View
       testID={props.testID ?? `runtime-dialog-${props.label.toLowerCase()}`}
@@ -1567,22 +1646,23 @@ export function DialogAction(props: {
       disabled={off()}
       accessibilityLabel={props.label}
       class="flex-row items-center justify-center"
+      android={android ? { ripple: { color: m3.ripple } } : undefined}
       hoverStyle={off() ? undefined : { backgroundColor: props.primary ? withAlpha(fill(), 0.9) : palette.accent }}
       style={{
-        height: 28,
+        height: android ? 40 : 28,
         flexShrink: 0,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
-        paddingHorizontal: 12,
-        borderRadius: 8,
+        paddingHorizontal: android ? 16 : 12,
+        borderRadius: android ? 999 : 8,
         borderWidth: 1,
-        borderColor: props.primary ? fill() : palette.border,
+        borderColor: props.primary ? fill() : android ? m3.outline : palette.border,
         backgroundColor: props.primary ? fill() : "transparent",
         opacity: off() ? 0.45 : 1,
       }}
     >
-      <Text style={{ color: props.primary ? palette.primaryForeground : palette.foreground, fontSize: 13 }}>
+      <Text style={{ color: props.primary ? fg() : android ? m3.onSurface : palette.foreground, fontSize: android ? 14 : 13, fontWeight: android ? "500" : "400" }}>
         {props.label}
       </Text>
     </View>
@@ -1706,7 +1786,7 @@ export function ComposerControl(props: {
    * chip reads as `Permissions: Supervised`, not just "Supervised". */
   accessibilityLabel?: string;
 }) {
-  const height = 28;
+  const height = android ? 38 : 28;
   const hover = props.onHoverChange;
   return (
     <View
@@ -1722,8 +1802,9 @@ export function ComposerControl(props: {
       onMouseEnter={hover === undefined ? undefined : () => hover(true)}
       onMouseLeave={hover === undefined ? undefined : () => hover(false)}
       class="flex-row items-center justify-center"
+      android={android ? { ripple: { color: m3.ripple } } : undefined}
       hoverStyle={{ backgroundColor: palette.accent }}
-      activeStyle={{ backgroundColor: palette.accent }}
+      activeStyle={android ? undefined : { backgroundColor: palette.accent }}
       style={{
         height,
         flexShrink: 1,
@@ -1732,8 +1813,9 @@ export function ComposerControl(props: {
         alignItems: "center",
         justifyContent: "center",
         gap: 6,
-        paddingHorizontal: props.small ? 7 : 8,
-        borderRadius: 8,
+        paddingHorizontal: android ? 12 : props.small ? 7 : 8,
+        borderRadius: android ? 999 : 8,
+        backgroundColor: android && !props.small ? m3.surfaceContainerHighest : "transparent",
       }}
     >
       {props.icon}

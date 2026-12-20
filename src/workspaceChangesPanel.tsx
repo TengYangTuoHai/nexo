@@ -2,7 +2,8 @@ import { computed, List, Text, View, signal } from "nsh";
 import { Icon } from "./ui";
 import { t } from "nsh/i18n";
 import type { WorkspaceChange, WorkspaceChangePatch } from "./daemonCommands";
-import { palette } from "./theme";
+import { android } from "./platform";
+import { m3, palette } from "./theme";
 import { DiffView } from "nsh/base";
 import { IconButton } from "./ui";
 import { GitDeliveryPanel } from "./gitDeliveryPanel";
@@ -22,7 +23,7 @@ const PATCH_LINE_HEIGHT = 20;
 
 type Row = { key: string; file: WorkspaceChange; section: boolean };
 
-export function WorkspaceChangesPanel(props: { threadId: string | null; close?: () => void; headerHeight?: number }) {
+export function WorkspaceChangesPanel(props: { threadId: string | null; close?: () => void; headerHeight?: number; hideTitle?: boolean }) {
   const state = createWorkspaceChanges(() => props.threadId);
   const delivery = signal(false);
   const rows = computed(() => {
@@ -50,24 +51,26 @@ export function WorkspaceChangesPanel(props: { threadId: string | null; close?: 
   };
 
   return (
-    <View testID="workspace-changes-panel" style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: palette.card }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: props.headerHeight ?? 48, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: palette.border }}>
-        <If when={state.selected() !== null}>
-          <IconButton src={arrowLeft} label={t("changes.backToFiles")} testID="workspace-changes-back" onPress={state.closeFile} />
-        </If>
-        <Text style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: "600", color: palette.foreground, numberOfLines: 1 }}>
-          {t("changes.title")}
-        </Text>
-        <If when={!delivery()}>
-          <IconButton src={refreshIcon} label={t("changes.refresh")} testID="workspace-changes-refresh" onPress={state.refresh} />
-        </If>
-        <If when={!delivery() && state.selected() === null && isRepository()}>
-          <IconButton src={branchIcon} label={t("gitDelivery.title")} testID="open-git-delivery" onPress={() => delivery.set(true)} />
-        </If>
-        <If when={props.close !== undefined}>
-          <IconButton src={closeIcon} label={t("common.close")} onPress={() => props.close?.()} />
-        </If>
-      </View>
+    <View testID="workspace-changes-panel" style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: android ? m3.surface : palette.card }}>
+      <If when={!props.hideTitle || !delivery() || state.selected() !== null}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: props.headerHeight ?? 48, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: android ? m3.outlineVariant : palette.border }}>
+          <If when={state.selected() !== null}>
+            <IconButton src={arrowLeft} label={t("changes.backToFiles")} testID="workspace-changes-back" onPress={state.closeFile} />
+          </If>
+          <Text style={{ flex: 1, minWidth: 0, fontSize: 14, fontWeight: "600", color: android ? m3.onSurface : palette.foreground, numberOfLines: 1 }}>
+            {props.hideTitle ? (state.selected()?.path ?? "") : t("changes.title")}
+          </Text>
+          <If when={!delivery()}>
+            <IconButton src={refreshIcon} label={t("changes.refresh")} testID="workspace-changes-refresh" onPress={state.refresh} />
+          </If>
+          <If when={!delivery() && state.selected() === null && isRepository()}>
+            <IconButton src={branchIcon} label={t("gitDelivery.title")} testID="open-git-delivery" onPress={() => delivery.set(true)} />
+          </If>
+          <If when={props.close !== undefined}>
+            <IconButton src={closeIcon} label={t("common.close")} onPress={() => props.close?.()} />
+          </If>
+        </View>
+      </If>
       <If when={delivery()}>
         <GitDeliveryPanel threadId={props.threadId} changes={state.files} refreshChanges={state.refresh} back={() => delivery.set(false)} />
       </If>
@@ -122,9 +125,10 @@ function FileRow(props: { row: () => Row; open: (file: WorkspaceChange) => void 
         role="button"
         focusable
         onPress={() => props.open(file())}
+        android={android ? { ripple: { color: m3.ripple } } : undefined}
         hoverStyle={{ backgroundColor: palette.accent }}
-        activeStyle={{ backgroundColor: palette.accent }}
-        style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16 }}
+        activeStyle={android ? undefined : { backgroundColor: palette.accent }}
+        style={{ minHeight: android ? 52 : 44, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 16 }}
       >
         <Icon src={fileIcon} size={15} tint={palette.iconMuted} />
         <Text style={{ flex: 1, minWidth: 0, color: palette.foreground, fontFamily: MONO, fontSize: 12, numberOfLines: 1, textOverflow: "ellipsis-middle" }}>

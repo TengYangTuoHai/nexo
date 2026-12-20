@@ -7,8 +7,8 @@ import { safeAreaInsets, Text, View } from "nsh";
 import type { ImageAsset, JSX, StyleProp, ViewRef, ViewStyle } from "nsh";
 import { Menu as BaseMenu, MenuItem as BaseMenuItem, MenuSeparator as BaseMenuSeparator } from "nsh/base";
 import type { Align, MenuPresentation, OpenChangeReason, Placement } from "nsh/base";
-import { mobile } from "../platform";
-import { palette, withAlpha } from "../theme";
+import { android, mobile } from "../platform";
+import { m3, palette, withAlpha } from "../theme";
 import { EASE, MOTION, duration } from "../motion";
 import { Icon } from "./icon";
 import checkIcon from "../../assets/icons/check.svg";
@@ -51,12 +51,15 @@ export function Menu(props: {
   const insets = safeAreaInsets();
   const mobileSheetStyle = (): ViewStyle => ({
     width: "100%",
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
+    borderTopLeftRadius: android ? 28 : 16,
+    borderTopRightRadius: android ? 28 : 16,
     borderBottomLeftRadius: 0,
     borderBottomRightRadius: 0,
-    paddingHorizontal: 12,
-    paddingTop: 12,
+    borderWidth: android ? 0 : 1,
+    backgroundColor: android ? m3.surfaceContainerLow : palette.popover,
+    boxShadow: android ? undefined : undefined,
+    paddingHorizontal: android ? 12 : 12,
+    paddingTop: android ? 16 : 12,
     paddingBottom: Math.max(16, insets().bottom + 10),
   });
   return (
@@ -115,18 +118,19 @@ export function MenuItem(props: {
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       accessibilityDescription={props.accessibilityDescription ?? props.description}
       onSelect={props.onSelect}
+      android={android ? { ripple: { color: m3.ripple } } : undefined}
       hoverStyle={{ backgroundColor: palette.accent }}
-      activeStyle={{ backgroundColor: palette.accent }}
+      activeStyle={android ? undefined : { backgroundColor: palette.accent }}
       focusStyle={{ backgroundColor: palette.accent }}
       disabledStyle={{ opacity: 0.45 }}
       style={{
-        minHeight: mobile ? 44 : 32,
+        minHeight: android ? 48 : mobile ? 44 : 32,
         flexDirection: "row",
         alignItems: "center",
-        gap: 8,
-        paddingHorizontal: mobile ? 12 : 8,
+        gap: android ? 12 : 8,
+        paddingHorizontal: android ? 16 : mobile ? 12 : 8,
         paddingVertical: mobile ? 8 : 5,
-        borderRadius: mobile ? 10 : 7,
+        borderRadius: android ? 14 : mobile ? 10 : 7,
         cursor: "pointer",
       }}
     >

@@ -21,7 +21,8 @@ import {
   visibleQueueRows,
 } from "./composerQueue";
 import type { QueuedPrompt } from "./composerQueue";
-import { palette, withAlpha } from "./theme";
+import { android } from "./platform";
+import { m3, palette, withAlpha } from "./theme";
 import arrowUpIcon from "../assets/icons/arrow-up.svg";
 import pencilIcon from "../assets/icons/pencil.svg";
 import xIcon from "../assets/icons/x.svg";
@@ -153,15 +154,16 @@ export function QueueAction(props: {
       onPress={props.onPress}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       class="flex-row items-center"
+      android={android ? { ripple: { color: m3.ripple } } : undefined}
       hoverStyle={{ backgroundColor: palette.accent }}
       style={{
-        height: 24,
+        height: android ? 34 : 24,
         flexShrink: 0,
         flexDirection: "row",
         alignItems: "center",
         gap: 4,
-        paddingHorizontal: props.label === undefined ? 5 : 7,
-        borderRadius: 6,
+        paddingHorizontal: props.label === undefined ? (android ? 9 : 5) : (android ? 12 : 7),
+        borderRadius: android ? 999 : 6,
       }}
     >
       <If when={props.icon !== undefined}>

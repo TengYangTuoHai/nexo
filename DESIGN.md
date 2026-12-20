@@ -63,11 +63,23 @@ unhurriedly or slides a label, so the guides' longer tempos and travel distances
 absent with a reason rather than defined and unused.
 
 **Targets.** Desktop (AppKit on macOS, GTK on Linux, Win32) is the primary surface and
-owns the sidebar, the composer and the details panel. The phone is a remote: it lists and
-drives machines over SSH and runs no agent, so it gets iOS grouped lists, sheets and a
-nav stack instead of a scaled-down desktop window — `src/mobile/`. Web and TUI are not
-shipped targets; a change must not assume `nsh/desktop` is present, which the
-native-boundary lint enforces.
+owns the sidebar, the composer and the details panel. Mobile devices are remotes that
+list and drive machines over LAN or SSH without running an agent locally, and each mobile
+platform keeps its own native design language rather than sharing one cross-platform skin:
+
+- **iOS** keeps UIKit's navigation stack, grouped inset lists, and page sheets in
+  `src/mobile/`.
+- **Android** follows Material Design 3 in `src/mobile/android/`: a tonal surface
+  hierarchy (`m3-*` roles in `nsh.json`, read through `m3` in `src/theme.ts`, with a
+  charcoal dark ground and tonal containers), native `NavStack` pages with predictive
+  back for multi-step flows (Settings, Machines, SSH keys, Workspace changes, Project
+  scripts, Message search), modal bottom sheets only for quick contextual pickers,
+  Material ripple feedback, a FAB for creating threads, and an adaptive layout that
+  switches between single-pane phone navigation and a collapsible list-detail split on
+  tablets and unfolded foldables.
+
+Web and TUI are not shipped targets; a change must not assume `nsh/desktop` is present,
+which the native-boundary lint enforces.
 
 **App icon.** The desktop artwork already contains a rounded black tile for macOS. iOS
 and Android launchers mask the icon themselves, so both get the cat and robot on a
@@ -145,32 +157,34 @@ line. Where a screen's change has no motion, that is written with its reason.
 | A text field takes focus | border and ring color, `instant`, ease-out | instant |
 | The dialog's close button | hover wash and ring, and a press by the app's icon scale, `instant` | instant |
 
-### The phone
+### The phone & tablet
 
-The phone is a native presenter on both platforms: iOS uses UIKit's navigation stack and
-page sheets, and Android uses NSH's navigation stack with predictive back, an aligned
-top bar over the safe-area inset, and NSH's bottom sheet for the same surfaces. The app
-adds no motion to navigation; the palette is the same roles, so both appearances stay
-one palette. This is deliberate — a motion of ours inside a system transition reads as a
-hitch, and the phone's interactions are the device's own.
+Mobile is a native presenter on each platform: iOS uses UIKit's navigation stack and page
+sheets, while Android uses Material 3 (`src/mobile/android/`) with NSH's navigation stack
+and predictive back for pages (threads, settings, machines, SSH keys, workspace changes,
+project scripts, message search), NSH's modal bottom sheet for quick contextual pickers,
+and an adaptive two-pane list-detail split on tablet widths. The app adds no custom
+navigation transitions on either platform — a motion of ours inside a system transition
+reads as a hitch, and the device's own navigation already carries the motion.
 
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
-| Open or close a sheet (machines, model picker, new thread, thread details, project filter, background tasks, settings, draft sessions, message search) | iOS: native page sheet; Android: NSH bottom sheet slides from the edge while the scrim fades | both appear and disappear at rest; no slide or fade |
+| Open or close a modal sheet (model picker, new thread, thread details, project filter, background tasks, draft sessions; plus iOS machines/settings/search) | iOS: native page sheet; Android: NSH bottom sheet slides from the edge while the scrim fades | both appear and disappear at rest; no slide or fade |
 | Drag a sheet's grabber between detents | NSH `Sheet` follows the finger and settles to the nearest detent | the sheet jumps to the chosen detent |
-| Open a thread or draft, or go back | iOS: native push/pop and swipe back; Android: native stack push/pop and predictive back | both settle at once |
-| Android back inside a multi-page sheet (machines, model picker, thread details, new thread) | the body swaps back to the previous page in place, with no transition | same |
+| Open a thread, draft, settings, machines, changes, scripts or search page, or go back | iOS: native push/pop and swipe back; Android: native stack push/pop and predictive back | both settle at once |
+| Android tablet: collapse or expand the left thread list pane | `LayoutAnimation` for that commit, `base`, ease-in-out | `duration()` gives 0; the pane jumps |
+| Android back inside a multi-page modal sheet (model picker, new thread) | the body swaps back to the previous page in place, with no transition | same |
 | Expand or collapse Settled / Archived shelves on the thread list | rows arrive or leave with the layout commit; no per-row wave | same |
-| Long-press a thread row for its context menu | iOS: native `UIContextMenuInteraction`; Android: native popup menu | system reduced motion |
-| Press a list row, header action or text button | opacity dim on press | same |
+| Long-press a thread row for its context menu | iOS: native `UIContextMenuInteraction`; Android: native popup menu with template icons | system reduced motion |
+| Press a list row, chip, FAB, top-bar action or button | iOS: opacity dim on press; Android: native Material ripple (`android.ripple`) | system reduced motion |
 
-#### Machines sheet (LAN discovery & pairing)
+#### Machines & LAN pairing
 
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
 | Nearby host list updates after mDNS scan | none: rows appear and status text switches from `Scanning…` to the result | same |
-| Tap a discovered host or `Connect with address` | swaps the sheet body to the pairing form, no custom transition | same |
-| Press a host row, scan button or pair button | opacity dim on press (existing `Button` activeStyle) | same |
+| Open a discovered host, manual LAN pair, SSH machine editor or SSH keys | iOS: swaps sheet body in place; Android: native `NavStack` push with predictive back | settles at once |
+| Press a host row, scan action or pair button | iOS: opacity dim on press; Android: native Material ripple | system reduced motion |
 | Desktop Settings → Environments LAN switch & pairing code | `Switch` track/thumb uses existing theme transition; pairing code and paired device rows appear in place | instant |
 
 ### What is deliberately not animated

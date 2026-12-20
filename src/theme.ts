@@ -141,6 +141,35 @@ export const palette = {
 };
 
 /**
+ * Android Material 3 tonal surface and container roles. Held alongside the
+ * desktop/iOS palette in `nsh.json` so Android uses true charcoal dark surfaces
+ * and tonal elevation containers without altering macOS or iOS.
+ */
+export const m3 = {
+  get surface() { return token("m3-surface"); },
+  get surfaceContainerLowest() { return token("m3-surface-container-lowest"); },
+  get surfaceContainerLow() { return token("m3-surface-container-low"); },
+  get surfaceContainer() { return token("m3-surface-container"); },
+  get surfaceContainerHigh() { return token("m3-surface-container-high"); },
+  get surfaceContainerHighest() { return token("m3-surface-container-highest"); },
+  get onSurface() { return token("m3-on-surface"); },
+  get onSurfaceVariant() { return token("m3-on-surface-variant"); },
+  get primary() { return token("m3-primary"); },
+  get onPrimary() { return token("m3-on-primary"); },
+  get primaryContainer() { return token("m3-primary-container"); },
+  get onPrimaryContainer() { return token("m3-on-primary-container"); },
+  get secondaryContainer() { return token("m3-secondary-container"); },
+  get onSecondaryContainer() { return token("m3-on-secondary-container"); },
+  get outline() { return token("m3-outline"); },
+  get outlineVariant() { return token("m3-outline-variant"); },
+  get error() { return token("m3-error"); },
+  get onError() { return token("m3-on-error"); },
+  get errorContainer() { return token("m3-error-container"); },
+  get onErrorContainer() { return token("m3-on-error-container"); },
+  get ripple() { return token("m3-ripple"); },
+};
+
+/**
  * `color` with its alpha scaled by `alpha` (0–1). A token resolves to `#rrggbbaa`,
  * so a role that needs a fainter tint than its token carries — T3 Code's
  * `bg-input/40` behind a segmented control, a focus ring, a fade — is mixed down

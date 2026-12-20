@@ -2,21 +2,24 @@ import { Scroll, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { t } from "nsh/i18n";
 import { createProjectScripts } from "./projectScripts";
-import { palette } from "./theme";
+import { android } from "./platform";
+import { m3, palette } from "./theme";
 import { IconButton } from "./ui";
 import closeIcon from "../assets/icons/x.svg";
 
-export function ProjectScriptsPanel(props: { threadId: string | null; close?: () => void; headerHeight?: number }) {
+export function ProjectScriptsPanel(props: { threadId: string | null; close?: () => void; headerHeight?: number; hideHeader?: boolean }) {
   const state = createProjectScripts(() => props.threadId);
   const result = () => state.output()?.result ?? null;
   return (
-    <View testID="project-scripts-panel" style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: palette.card }}>
-      <View style={{ minHeight: props.headerHeight ?? 48, gap: 8, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", borderBottomWidth: 1, borderBottomColor: palette.border }}>
-        <Text style={{ flex: 1, color: palette.foreground, fontSize: 14, fontWeight: "600" }}>{t("scripts.title")}</Text>
-        <If when={props.close !== undefined}>
-          <IconButton src={closeIcon} label={t("common.close")} onPress={() => props.close?.()} />
-        </If>
-      </View>
+    <View testID="project-scripts-panel" style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: android ? m3.surface : palette.card }}>
+      <If when={!props.hideHeader}>
+        <View style={{ minHeight: props.headerHeight ?? 48, gap: 8, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", borderBottomWidth: 1, borderBottomColor: palette.border }}>
+          <Text style={{ flex: 1, color: palette.foreground, fontSize: 14, fontWeight: "600" }}>{t("scripts.title")}</Text>
+          <If when={props.close !== undefined}>
+            <IconButton src={closeIcon} label={t("common.close")} onPress={() => props.close?.()} />
+          </If>
+        </View>
+      </If>
       <Scroll style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="always">
         <View style={{ padding: 14, gap: 12 }}>
           <If when={state.error() !== ""}>
@@ -91,16 +94,56 @@ export function ProjectScriptsPanel(props: { threadId: string | null; close?: ()
 
 function Action(props: { id?: string; label: string; press: () => void; disabled?: boolean }) {
   return (
-    <Button testID={props.id} onPress={props.press} disabled={props.disabled} accessibilityLabel={props.label} style={{
-      minHeight: 40, borderRadius: 8, borderWidth: 1, borderColor: palette.border, paddingHorizontal: 10,
-      justifyContent: "center", alignItems: "center", opacity: props.disabled ? 0.45 : 1,
-    }}>
-      <Text style={{ color: palette.foreground, fontSize: 13 }}>{props.label}</Text>
+    <Button
+      testID={props.id}
+      onPress={props.press}
+      disabled={props.disabled}
+      accessibilityLabel={props.label}
+      android={android ? { ripple: { color: m3.ripple } } : undefined}
+      style={
+        android
+          ? {
+              minHeight: 42,
+              borderRadius: 999,
+              backgroundColor: m3.secondaryContainer,
+              paddingHorizontal: 16,
+              justifyContent: "center",
+              alignItems: "center",
+              overflow: "hidden",
+              opacity: props.disabled ? 0.4 : 1,
+            }
+          : {
+              minHeight: 40,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: palette.border,
+              paddingHorizontal: 10,
+              justifyContent: "center",
+              alignItems: "center",
+              opacity: props.disabled ? 0.45 : 1,
+            }
+      }
+    >
+      <Text style={{ color: android ? m3.onSecondaryContainer : palette.foreground, fontSize: android ? 14 : 13, fontWeight: android ? "500" : "400" }}>
+        {props.label}
+      </Text>
     </Button>
   );
 }
 
 function fieldStyle() {
+  if (android) {
+    return {
+      minHeight: 48,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: m3.outline,
+      paddingHorizontal: 14,
+      color: m3.onSurface,
+      backgroundColor: m3.surfaceContainerLowest,
+      fontSize: 15,
+    };
+  }
   return {
     minHeight: 40, borderRadius: 8, borderWidth: 1, borderColor: palette.border, paddingHorizontal: 10,
     color: palette.foreground, backgroundColor: palette.background, fontSize: 13,

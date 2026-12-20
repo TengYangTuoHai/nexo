@@ -53,6 +53,7 @@ export function sidebarThreads(
   nowMs: number,
   environmentLabels: Readonly<Record<string, string>> = {},
   groupLabels: Readonly<Record<string, string>> = {},
+  shelfLimit?: number,
 ) {
   const selected = new Set(scope);
   const needle = query.trim().toLowerCase();
@@ -79,8 +80,8 @@ export function sidebarThreads(
     pinned: pinnedFrom(pinned),
     active: activeFrom(inbox, nowMs),
     working: workingFrom(inbox, nowMs),
-    settled: settledFrom(inbox),
-    archived: archivedFrom(archived),
+    settled: settledFrom(inbox, shelfLimit),
+    archived: archivedFrom(archived, shelfLimit),
     total: filtered.length,
   };
 }
