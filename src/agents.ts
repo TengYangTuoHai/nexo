@@ -50,16 +50,16 @@ const BRAND_TINT = {
 } as const;
 
 /** The mark to draw for a thread of this agent, and the tint a monochrome one
- * needs. Pi's and omp's marks carry their own colours — omp's is a gradient, so a
- * tint would flatten it to one — and the other marks are solid shapes, so the
- * window decides what colour each takes. */
+ * needs. Pi's, omp's, ei's and agy's marks carry their own colours — omp's and
+ * agy's are gradients, so a tint would flatten them to one — and the other marks
+ * are solid shapes, so the window decides what colour each takes. */
 export function agentMark(agent: AgentKind): { src: ImageAsset; tint?: string } {
   if (agent === "dsh") return { src: dshMark, tint: BRAND_TINT.neutral };
   if (agent === "codex") return { src: codexMark, tint: BRAND_TINT.neutral };
   if (agent === "claude") return { src: claudeMark, tint: BRAND_TINT.claude };
   if (agent === "omp") return { src: ompMark };
   if (agent === "ei") return { src: eiMark };
-  if (agent === "agy") return { src: agyMark, tint: BRAND_TINT.neutral };
+  if (agent === "agy") return { src: agyMark };
   return { src: piMark };
 }
 
