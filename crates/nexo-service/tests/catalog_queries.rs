@@ -681,12 +681,12 @@ fn dsh_catalog_fixture_child() {
         .collect();
     assert!(methods
         .iter()
-        .any(|method| method == "session/modelCatalog"));
+        .any(|method| method == "models/catalog"));
     assert!(methods.iter().any(|method| method == "agentPresets/list"));
     assert!(
         methods.iter().all(|method| matches!(
             method.as_str(),
-            "session/modelCatalog" | "agentPresets/list"
+            "models/catalog" | "agentPresets/list"
         )),
         "a catalog opened or inspected a thread session: {methods:?}"
     );

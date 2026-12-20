@@ -1396,7 +1396,7 @@ T3 Code's compact `max-w-42`. The picker's rows still carry the full name; the
 trigger's accessibility label does too.
 
 The catalog is the agent's, not the app's: the composer asks for
-`get_available_models` (or the harness's `session/modelCatalog`, through the same answer)
+`get_available_models` (or the harness's `models/catalog`, through the same answer)
 as soon as its thread or draft is on screen, and asks the thread's session for
 `get_available_thinking_levels` at the same time. The answers arrive on the same event
 stream as every other Pi message, so the popover never waits on the subprocess.

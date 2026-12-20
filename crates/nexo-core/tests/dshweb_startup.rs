@@ -125,7 +125,7 @@ fn a_first_prompt_does_not_wait_for_the_model_picker_catalog() {
     assert!(
         !before_picker
             .iter()
-            .any(|method| method == "session/modelCatalog"),
+            .any(|method| method == "models/catalog"),
         "sending a prompt requested every provider's catalog"
     );
 
@@ -147,7 +147,7 @@ fn a_first_prompt_does_not_wait_for_the_model_picker_catalog() {
     assert_eq!(
         methods(&scratch)
             .iter()
-            .filter(|method| *method == "session/modelCatalog")
+            .filter(|method| *method == "models/catalog")
             .count(),
         1,
         "reading efforts immediately after models must reuse that catalog"
@@ -192,7 +192,7 @@ fn initial_model_and_effort_share_one_selection_without_catalog_discovery() {
     );
     let asked = methods(&scratch);
     assert_eq!(asked.iter().filter(|method| *method == "session/selectModel").count(), 1);
-    assert!(!asked.iter().any(|method| method == "session/modelCatalog"));
+    assert!(!asked.iter().any(|method| method == "models/catalog"));
     session.close();
 }
 
@@ -220,7 +220,7 @@ fn an_initial_effort_uses_the_resumed_route_without_catalog_discovery() {
     assert_eq!(state["data"]["thinkingLevel"], "low");
     let asked = methods(&scratch);
     assert_eq!(asked.iter().filter(|method| *method == "session/selectModel").count(), 1);
-    assert!(!asked.iter().any(|method| method == "session/modelCatalog" || method == "session/create"));
+    assert!(!asked.iter().any(|method| method == "models/catalog" || method == "session/create"));
     session.close();
 }
 

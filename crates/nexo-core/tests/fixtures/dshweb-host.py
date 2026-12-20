@@ -67,7 +67,7 @@ class Handler(BaseHTTPRequestHandler):
                 "modelSelection": {"next": dict(selection)},
                 "permissions": {"currentValue": "workspace-write"},
             }}
-        elif method == "session/modelCatalog":
+        elif method == "models/catalog":
             with lock:
                 catalog_calls += 1
                 fail = options.fail_catalog_once and catalog_calls == 1

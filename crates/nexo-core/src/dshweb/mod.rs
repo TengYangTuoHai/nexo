@@ -260,7 +260,7 @@ impl DshSession {
     /// Fetches the model picker's metadata on demand. Never hold the session
     /// lock across provider discovery: projections must keep following the host.
     fn refresh_catalog(&self) -> Result<(), String> {
-        let catalog = self.host.rpc("session/modelCatalog", json!({}))?;
+        let catalog = self.host.rpc("models/catalog", json!({}))?;
         self.state.lock().expect("session state").adopt_catalog(&catalog);
         // A route initially uses its id as its display name. Publish the name
         // learned from the catalog through the same state record as any selection.
@@ -1025,7 +1025,7 @@ fn preset_id(mode: &WorkMode) -> &str {
 /// What this environment's harness host offers a thread that does not exist yet.
 ///
 /// Both halves are host-wide and both are creation-time choices: the routes the
-/// picker lists (`session/modelCatalog`) and the compositions a session is built
+/// picker lists (`models/catalog`) and the compositions a session is built
 /// from (`agentPresets/list`). A draft is where the two are chosen together, so
 /// one lease answers both — asking twice would be a second read of the same host,
 /// and, on a host that is not up yet, a second boot.
@@ -1038,7 +1038,7 @@ pub struct Offer {
 
 pub fn offer(config: &HostConfig) -> Result<Offer, String> {
     let host = host::acquire(config)?;
-    let catalog = host.rpc("session/modelCatalog", json!({}))?;
+    let catalog = host.rpc("models/catalog", json!({}))?;
     let roster = host.rpc("agentPresets/list", json!({}))?;
     Ok(Offer {
         models: translate::catalog_values(&catalog),

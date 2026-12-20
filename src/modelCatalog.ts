@@ -33,7 +33,7 @@ import type { AgentKind } from "./protocol";
 export type RailKind = AgentKind | "favorites";
 
 /** One model of one agent's catalog. Pi's `get_available_models` reports a name
- * and a route; the harness's `session/modelCatalog` also names the efforts that
+ * and a route; the harness's `models/catalog` also names the efforts that
  * route declares, and the daemon passes them along as they are. */
 export type CatalogModel = {
   /** Which agent runs this model. A thread's agent is fixed, so this is the row

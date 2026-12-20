@@ -11,7 +11,7 @@
 //!   catalog read cannot appear in the agent's own session list. Its records are
 //!   drained and dropped: nothing here belongs to a thread, a fold or the store.
 //! * **DeepSeek Harness** — the host is a resident server, so its catalog is a
-//!   host-wide call, the same one opening a session makes (`session/modelCatalog`),
+//!   host-wide call, the same one opening a session makes (`models/catalog`),
 //!   asked together with the compositions a session can be built from
 //!   ([`crate::dshweb::offer`]). Both live in `crate::dshweb` with the rest of the
 //!   host's surface.
