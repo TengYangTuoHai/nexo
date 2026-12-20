@@ -543,6 +543,7 @@ export function AndroidShell() {
           workMode={threadWorkMode}
           workOptions={availableWorkModes()}
           onPickWorkMode={pickWorkMode}
+          onRetryWorkModes={() => refreshWorkModes(true)}
           onClose={closeModelPicker}
         />
       ) : null}

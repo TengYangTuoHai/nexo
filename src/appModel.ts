@@ -112,8 +112,10 @@ import { appLanguage, restoreAppLanguage } from "./i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./modelPicker";
 import {
   availableWorkModes,
+  beginWorkModesRead,
   closePermissionsMenu,
   defaultWorkModeFor,
+  failWorkModesRead,
   modeLabel,
   noteWorkModes,
   permissionsMenu,
@@ -1721,6 +1723,7 @@ export function refreshWorkModes(force = false): void {
   const request = ++workModesRequest;
   const current = () => activeThreadId() === id
     && (id !== null || draftEnvironment() === environment);
+  beginWorkModesRead();
   void daemon
     .availableWorkModes(id, id === null ? agent : undefined)
     .then((answer) => {
@@ -1730,6 +1733,7 @@ export function refreshWorkModes(force = false): void {
     .catch((error: unknown) => {
       if (request !== workModesRequest || !current()) return;
       if (workModesFetchedFor === key) workModesFetchedFor = null;
+      failWorkModesRead(error instanceof Error ? error.message : String(error));
       reportFailure("pi.availableWorkModes", error);
     });
 }

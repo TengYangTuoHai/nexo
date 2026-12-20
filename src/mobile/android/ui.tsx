@@ -184,6 +184,7 @@ export function M3IconButton(props: {
       disabled={props.disabled}
       onPress={props.onPress}
       android={{ ripple: m3Ripple(fill() === "transparent") }}
+      selected={props.selected}
       style={{
         width: props.compact ? 40 : 48,
         height: 48,
@@ -378,8 +379,19 @@ export function M3Section(props: {
   title?: string;
   action?: JSX.Element;
   footer?: string;
+  surface?: "low" | "container" | "high";
   children?: JSX.Element;
 }) {
+  const surfaceColor = () => {
+    switch (props.surface) {
+      case "container":
+        return m3.surfaceContainer;
+      case "high":
+        return m3.surfaceContainerHigh;
+      default:
+        return m3.surfaceContainerLow;
+    }
+  };
   return (
     <View style={{ gap: 8 }}>
       {props.title || props.action ? (
@@ -413,7 +425,7 @@ export function M3Section(props: {
       <View
         style={{
           borderRadius: 20,
-          backgroundColor: m3.surfaceContainerLow,
+          backgroundColor: surfaceColor(),
           overflow: "hidden",
         }}
       >
@@ -448,6 +460,7 @@ export function M3Divider(props: { inset?: number }) {
 export function M3ListItem(props: {
   headline: string;
   supportingText?: string;
+  supportingLines?: number;
   leading?: JSX.Element;
   trailing?: JSX.Element;
   onPress?: () => void;
@@ -501,7 +514,7 @@ export function M3ListItem(props: {
               fontSize: 13,
               lineHeight: 18,
               fontFamily: props.monoSupporting ? "ui-monospace" : undefined,
-              numberOfLines: 2,
+              numberOfLines: props.supportingLines ?? 2,
               textOverflow: "ellipsis",
             }}
           >
@@ -540,6 +553,7 @@ export function M3ListItem(props: {
 export function M3ChoiceItem(props: {
   headline: string;
   supportingText?: string;
+  supportingLines?: number;
   leading?: JSX.Element;
   selected?: boolean;
   danger?: boolean;
@@ -552,6 +566,7 @@ export function M3ChoiceItem(props: {
       testID={props.testID}
       headline={props.headline}
       supportingText={props.supportingText}
+      supportingLines={props.supportingLines}
       leading={props.leading}
       selected={props.selected}
       danger={props.danger}
@@ -750,7 +765,7 @@ export function M3SegmentedButton<T extends string>(props: {
   );
 }
 
-/** Material 3 Filter Chip (34dp height, 8dp radius, check mark or icon when selected). */
+/** Material 3 Filter Chip (36dp visual chip inside a 48dp touch target, 8dp radius). */
 export function M3FilterChip(props: {
   label: string;
   selected: boolean;
@@ -767,34 +782,46 @@ export function M3FilterChip(props: {
       onPress={props.onPress}
       android={{ ripple: m3Ripple(false) }}
       style={{
-        height: 36,
-        paddingHorizontal: 12,
+        height: 48,
+        minWidth: 48,
+        paddingHorizontal: 0,
         borderRadius: 8,
-        borderWidth: props.selected ? 0 : 1,
-        borderColor: m3.outlineVariant,
-        backgroundColor: props.selected ? m3.secondaryContainer : "transparent",
         flexDirection: "row",
         alignItems: "center",
-        gap: 6,
+        justifyContent: "center",
         overflow: "hidden",
       }}
     >
-      {props.icon !== undefined ? (
-        props.icon
-      ) : props.selected ? (
-        <Icon src={checkIcon} size={15} tint={m3.onSecondaryContainer} />
-      ) : null}
-      <Text
+      <View
         style={{
-          color: props.selected ? m3.onSecondaryContainer : m3.onSurfaceVariant,
-          fontSize: 13,
-          fontWeight: props.selected ? "600" : "500",
-          numberOfLines: 1,
+          height: 36,
+          paddingHorizontal: 12,
+          borderRadius: 8,
+          borderWidth: props.selected ? 0 : 1,
+          borderColor: m3.outlineVariant,
+          backgroundColor: props.selected ? m3.secondaryContainer : "transparent",
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
         }}
       >
-        {props.label}
-      </Text>
-      {props.trailing ?? null}
+        {props.icon !== undefined ? (
+          props.icon
+        ) : props.selected ? (
+          <Icon src={checkIcon} size={15} tint={m3.onSecondaryContainer} />
+        ) : null}
+        <Text
+          style={{
+            color: props.selected ? m3.onSecondaryContainer : m3.onSurfaceVariant,
+            fontSize: 13,
+            fontWeight: props.selected ? "600" : "500",
+            numberOfLines: 1,
+          }}
+        >
+          {props.label}
+        </Text>
+        {props.trailing ?? null}
+      </View>
     </Button>
   );
 }
@@ -997,22 +1024,31 @@ export function M3EmptyState(props: {
 /** Material 3 Modal Bottom Sheet (28dp top radius, 32x4 drag handle, left-aligned title). */
 export function M3Sheet(props: {
   title: string;
+  subtitle?: string;
   onBack?: () => void;
   trailing?: (close: () => void) => JSX.Element | null;
   close: () => void;
+  bindClose?: (close: () => void) => void;
   detents?: SheetDetent[];
+  detent?: SheetDetent | null;
   defaultDetent?: SheetDetent;
+  onDetentChange?: (event: { detent: SheetDetent }) => void;
+  maxContentWidth?: number;
+  footer?: JSX.Element;
   testID?: string;
   children?: JSX.Element;
 }) {
   const open = signal(true);
   const requestClose = () => open.set(false);
+  props.bindClose?.(requestClose);
 
   return (
     <BottomSheet
       open={open()}
       detents={props.detents}
+      detent={props.detent}
       defaultDetent={props.defaultDetent}
+      onDetentChange={props.onDetentChange}
       grabber={props.detents !== undefined}
       grabberStyle={{
         alignSelf: "center",
@@ -1045,6 +1081,7 @@ export function M3Sheet(props: {
         overflow: "hidden",
       }}
       backdropStyle={{ backgroundColor: palette.scrim }}
+      footer={props.footer}
       accessibilityLabel={props.title}
     >
       <View testID={props.testID} style={{ flex: 1, minHeight: 0 }}>
@@ -1056,6 +1093,9 @@ export function M3Sheet(props: {
             paddingLeft: props.onBack !== undefined ? 4 : 20,
             paddingRight: 8,
             gap: 4,
+            width: "100%",
+            maxWidth: props.maxContentWidth,
+            alignSelf: "center",
           }}
         >
           {props.onBack !== undefined ? (
@@ -1066,19 +1106,33 @@ export function M3Sheet(props: {
               onPress={props.onBack}
             />
           ) : null}
-          <Text
-            style={{
-              flex: 1,
-              minWidth: 0,
-              color: m3.onSurface,
-              fontSize: 20,
-              fontWeight: "500",
-              numberOfLines: 1,
-              textOverflow: "ellipsis",
-            }}
-          >
-            {props.title}
-          </Text>
+          <View style={{ flex: 1, minWidth: 0, justifyContent: "center" }}>
+            <Text
+              style={{
+                color: m3.onSurface,
+                fontSize: props.subtitle ? 18 : 20,
+                fontWeight: "500",
+                lineHeight: props.subtitle ? 22 : 28,
+                numberOfLines: 1,
+                textOverflow: "ellipsis",
+              }}
+            >
+              {props.title}
+            </Text>
+            {props.subtitle !== undefined && props.subtitle !== "" ? (
+              <Text
+                style={{
+                  color: m3.onSurfaceVariant,
+                  fontSize: 13,
+                  lineHeight: 16,
+                  numberOfLines: 1,
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {props.subtitle}
+              </Text>
+            ) : null}
+          </View>
           {props.trailing !== undefined ? (
             props.trailing(requestClose)
           ) : (
@@ -1091,7 +1145,17 @@ export function M3Sheet(props: {
             />
           )}
         </View>
-        <View style={{ flex: 1, minHeight: 0 }}>{props.children}</View>
+        <View
+          style={{
+            flex: 1,
+            minHeight: 0,
+            width: "100%",
+            maxWidth: props.maxContentWidth,
+            alignSelf: "center",
+          }}
+        >
+          {props.children}
+        </View>
       </View>
     </BottomSheet>
   );

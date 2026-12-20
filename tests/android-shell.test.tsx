@@ -81,10 +81,11 @@ test("Android Material 3 phone thread page opens model picker, details and works
   await app.press("id:model-control");
   await app.waitFor("id:model-picker", { timeout: 15000 });
   await app.waitFor("id:model-list", { timeout: 15000 });
+  expect(app.shows("id:picker-permissions")).toBe(true);
   await maybeShot(app, "shots/android-m3-model-picker.png");
 
+  /* Choosing a model closes the sheet with its own leave motion. */
   await app.press("id:model-row-claude-anthropic-claude-sonnet-4-6");
-  await app.back();
   await app.waitUntil(() => !app.shows("id:model-picker"), { timeout: 15000 });
 
   await app.press("id:thread-details");

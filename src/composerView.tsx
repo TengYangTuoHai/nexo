@@ -280,6 +280,7 @@ import {
   projectActionBusy,
   projectDirectory,
   pickWorkMode,
+  refreshWorkModes,
   removeActiveWorktree,
   removeDraftImage,
   removeDraftFile,
@@ -1078,6 +1079,7 @@ export function Composer(props: { autoFocus?: boolean }) {
           onOpenChange={(event) => {
             if (event.open) {
               permissionsMenu.set("composer");
+              if (availableWorkModes().length === 0) refreshWorkModes(true);
             } else if (permissionsMenu() === "composer") {
               permissionsMenu.set(null);
             }
@@ -1121,7 +1123,11 @@ export function Composer(props: { autoFocus?: boolean }) {
             testID="permissions-menu"
             mode={threadWorkMode}
             options={availableWorkModes()}
-            onPick={pickWorkMode}
+            onPick={(mode) => {
+              pickWorkMode(mode);
+              permissionsMenu.set(null);
+            }}
+            onRetry={() => refreshWorkModes(true)}
           />
         </PopupMenu>
       </View>

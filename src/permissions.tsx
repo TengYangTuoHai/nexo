@@ -25,9 +25,11 @@
 
 import { Text, View, effect, signal } from "nsh";
 import type { ImageAsset, ViewRef } from "nsh";
-import { MenuItem } from "./ui";
-import { palette } from "./theme";
+import { Icon, MenuItem, WorkingSpinner } from "./ui";
+import { m3, palette } from "./theme";
 import { t } from "nsh/i18n";
+import { android } from "./platform";
+import { M3Banner, M3ChoiceItem, M3Divider, M3Section, M3Text } from "./mobile/android/ui";
 import type { TranslationKey } from "nsh/i18n";
 import type { AgentKind, WorkMode } from "./protocol";
 
@@ -134,6 +136,31 @@ const catalog = signal<PermissionOption[]>([]);
 /** The agent that catalog belongs to. A draft reusing the same agent's answer
  * avoids a second request whose late re-render can interrupt typing. */
 const catalogAgent = signal<AgentKind | null>(null);
+/** Whether the latest work-mode read is still in flight, and why the last one
+ * failed. The catalog stays readable while a refresh runs, so a loaded list
+ * does not flicker; an empty list uses these to say loading or failed. */
+const catalogFetching = signal(false);
+const catalogProblem = signal<string | null>(null);
+
+export function workModesFetching(): boolean {
+  return catalogFetching();
+}
+
+export function workModesProblem(): string | null {
+  return catalogProblem();
+}
+
+/** A new catalog read starts. Called by the app model that owns the request. */
+export function beginWorkModesRead(): void {
+  catalogFetching.set(true);
+  catalogProblem.set(null);
+}
+
+/** A catalog read failed; the next open or retry asks again. */
+export function failWorkModesRead(message: string): void {
+  catalogFetching.set(false);
+  catalogProblem.set(message);
+}
 
 /** The modes the current thread's agent offers, as it named them. */
 export function availableWorkModes(): PermissionOption[] {
@@ -147,6 +174,8 @@ export function workModeCatalogAgent(): AgentKind | null {
 
 /** Folds a `pi.availableWorkModes` answer: `{ modes: [{id, name, description}] }`. */
 export function noteWorkModes(raw: unknown, agent: AgentKind): void {
+  catalogFetching.set(false);
+  catalogProblem.set(null);
   if (typeof raw !== "object" || raw === null) return;
   const rows = (raw as { modes?: unknown }).modes;
   if (!Array.isArray(rows)) return;
@@ -191,6 +220,77 @@ export function closePermissionsMenu(): void {
 /** The selector's sheet, the width the app's other menus use. */
 export const PERMISSIONS_MENU_WIDTH = 288;
 
+/** Android's Material 3 permission list: a tonal card of selectable mode rows,
+ * with the agent's descriptions and the current mode checked. Used by both the
+ * composer's permission sheet and the model picker's permission subpage, so the
+ * two entries look and behave the same. */
+export function PermissionChoiceList(props: {
+  testID?: string;
+  title?: string;
+  mode: () => PermissionMode;
+  options: PermissionOption[];
+  onPick: (mode: PermissionMode) => void;
+  onRetry?: () => void;
+}) {
+  const problem = () => workModesProblem();
+  return (
+    <View testID={props.testID} style={{ gap: 12 }}>
+      <M3Section title={props.title} surface="container">
+        {props.options.length > 0 ? (
+          <Each of={props.options} key={(option) => option.mode}>
+            {(entry, index) => {
+              const option = entry();
+              const selected = () => option.mode === props.mode();
+              return (
+                <View>
+                  {index() === 0 ? null : <M3Divider />}
+                  <M3ChoiceItem
+                    testID={`permission-option-${option.mode}`}
+                    headline={modeLabel(option)}
+                    supportingText={modeDescription(option) || undefined}
+                    supportingLines={3}
+                    leading={
+                      <Icon
+                        src={option.icon}
+                        size={20}
+                        tint={selected() ? m3.primary : m3.onSurfaceVariant}
+                      />
+                    }
+                    selected={selected()}
+                    onPress={() => props.onPick(option.mode)}
+                  />
+                </View>
+              );
+            }}
+          </Each>
+        ) : workModesFetching() ? (
+          <View style={{ padding: 16, flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <WorkingSpinner size={16} tint={m3.primary} />
+            <M3Text size={14} color={m3.onSurfaceVariant}>
+              {t("permissions.loading")}
+            </M3Text>
+          </View>
+        ) : problem() !== null ? (
+          <View style={{ padding: 12 }}>
+            <M3Banner
+              tone="error"
+              message={problem() ?? ""}
+              actionLabel={props.onRetry === undefined ? undefined : t("common.retry")}
+              onAction={props.onRetry}
+            />
+          </View>
+        ) : (
+          <View style={{ padding: 16 }}>
+            <M3Text size={14} color={m3.onSurfaceVariant}>
+              {t("permissions.noOptions")}
+            </M3Text>
+          </View>
+        )}
+      </M3Section>
+    </View>
+  );
+}
+
 /** The modes as a menu's radio items: the mode's mark, its name and what
  * choosing it means, with the mode the thread runs checked. The checked item
  * takes the keyboard focus when the menu opens, so the arrows start where the
@@ -203,11 +303,24 @@ export function PermissionsMenuItems(props: {
   onPick: (mode: PermissionMode) => void;
   /** The modes this thread's agent offers, left to right, as it named them. */
   options: PermissionOption[];
+  onRetry?: () => void;
 }) {
   const checkedItem = signal<ViewRef | null>(null);
   effect(() => {
     checkedItem()?.focus();
   });
+  if (android) {
+    return (
+      <PermissionChoiceList
+        testID={props.testID}
+        title={t("permissions.title")}
+        mode={props.mode}
+        options={props.options}
+        onPick={props.onPick}
+        onRetry={props.onRetry}
+      />
+    );
+  }
   return (
     <View testID={props.testID} style={{ gap: 2 }}>
       <Text

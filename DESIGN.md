@@ -170,6 +170,7 @@ reads as a hitch, and the device's own navigation already carries the motion.
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
 | Open or close a modal sheet (model picker, new thread, thread details, project filter, background tasks, draft sessions; plus iOS machines/settings/search) | iOS: native page sheet; Android: NSH bottom sheet slides from the edge while the scrim fades | both appear and disappear at rest; no slide or fade |
+| The Android model picker opens on the selected model and agent chip | the list and chip row jump to them with no scroll animation, so they arrive already at rest with the sheet | same |
 | Drag a sheet's grabber between detents | NSH `Sheet` follows the finger and settles to the nearest detent | the sheet jumps to the chosen detent |
 | Open a thread, draft, settings, machines, changes, scripts or search page, or go back | iOS: native push/pop and swipe back; Android: native stack push/pop and predictive back | both settle at once |
 | Android tablet: collapse or expand the left thread list pane | `LayoutAnimation` for that commit, `base`, ease-in-out | `duration()` gives 0; the pane jumps |
