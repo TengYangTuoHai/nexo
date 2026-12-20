@@ -3,10 +3,11 @@
  * separators.
  */
 
-import { Text, View } from "nsh";
+import { safeAreaInsets, Text, View } from "nsh";
 import type { ImageAsset, JSX, StyleProp, ViewRef, ViewStyle } from "nsh";
 import { Menu as BaseMenu, MenuItem as BaseMenuItem, MenuSeparator as BaseMenuSeparator } from "nsh/base";
 import type { Align, MenuPresentation, OpenChangeReason, Placement } from "nsh/base";
+import { mobile } from "../platform";
 import { palette, withAlpha } from "../theme";
 import { EASE, MOTION, duration } from "../motion";
 import { Icon } from "./icon";
@@ -47,6 +48,17 @@ export function Menu(props: {
   onClose?: () => void;
   onCancel?: () => void;
 }) {
+  const insets = safeAreaInsets();
+  const mobileSheetStyle = (): ViewStyle => ({
+    width: "100%",
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    borderBottomLeftRadius: 0,
+    borderBottomRightRadius: 0,
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: Math.max(16, insets().bottom + 10),
+  });
   return (
     <BaseMenu
       open={props.open}
@@ -58,7 +70,8 @@ export function Menu(props: {
       margin={props.margin}
       testID={props.testID}
       accessibilityLabel={props.accessibilityLabel}
-      popupStyle={[menuSurface(), props.style]}
+      backdropStyle={mobile ? { backgroundColor: palette.scrim } : undefined}
+      popupStyle={mobile ? [menuSurface(), mobileSheetStyle()] : [menuSurface(), props.style]}
       onOpenChange={props.onOpenChange}
       onOpen={props.onOpen}
       onClose={props.onClose}
@@ -106,7 +119,16 @@ export function MenuItem(props: {
       activeStyle={{ backgroundColor: palette.accent }}
       focusStyle={{ backgroundColor: palette.accent }}
       disabledStyle={{ opacity: 0.45 }}
-      style={{ minHeight: 32, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 7, cursor: "pointer" }}
+      style={{
+        minHeight: mobile ? 44 : 32,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        paddingHorizontal: mobile ? 12 : 8,
+        paddingVertical: mobile ? 8 : 5,
+        borderRadius: mobile ? 10 : 7,
+        cursor: "pointer",
+      }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
         {props.icon !== undefined ? (

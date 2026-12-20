@@ -6,14 +6,16 @@ import { palette } from "./theme";
 import { IconButton } from "./ui";
 import closeIcon from "../assets/icons/x.svg";
 
-export function ProjectScriptsPanel(props: { threadId: string | null; close: () => void; headerHeight?: number }) {
+export function ProjectScriptsPanel(props: { threadId: string | null; close?: () => void; headerHeight?: number }) {
   const state = createProjectScripts(() => props.threadId);
   const result = () => state.output()?.result ?? null;
   return (
     <View testID="project-scripts-panel" style={{ flex: 1, minWidth: 0, minHeight: 0, backgroundColor: palette.card }}>
       <View style={{ minHeight: props.headerHeight ?? 48, gap: 8, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", borderBottomWidth: 1, borderBottomColor: palette.border }}>
         <Text style={{ flex: 1, color: palette.foreground, fontSize: 14, fontWeight: "600" }}>{t("scripts.title")}</Text>
-        <IconButton src={closeIcon} label={t("common.close")} onPress={props.close} />
+        <If when={props.close !== undefined}>
+          <IconButton src={closeIcon} label={t("common.close")} onPress={() => props.close?.()} />
+        </If>
       </View>
       <Scroll style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="always">
         <View style={{ padding: 14, gap: 12 }}>

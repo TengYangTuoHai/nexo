@@ -9,11 +9,13 @@
  */
 
 import { Keyboard, View, Text, Scroll, safeAreaInsets, signal, keyboardFrame } from "nsh";
-import type { ImageAsset, JSX, SheetDetent, TextStyle, ViewStyle } from "nsh";
+import type { HeaderItem, ImageAsset, JSX, SheetDetent, TextStyle, ViewStyle } from "nsh";
 import { Button, Input, NavPage, Dialog, NavStack, Sheet as BottomSheet, createNavStack } from "nsh/base";
+import { t } from "nsh/i18n";
 import { ios } from "../platform";
 import { palette } from "../theme";
 import { Icon } from "../ui";
+import arrowLeftIcon from "../../assets/icons/arrow-left.svg";
 import checkIcon from "../../assets/icons/check.svg";
 
 /** The roles the phone draws with, named once. */
@@ -66,8 +68,16 @@ export function Row(props: { children?: JSX.Element; style?: ViewStyle }) {
 }
 
 /** A header button: iOS draws its system symbol over this press target, while
- * Android shows the glyph this view holds in the native toolbar. */
-export function HeaderButton(props: { label: string; onPress: () => void; icon: ImageAsset; disabled?: boolean; testID?: string }) {
+ * Android shows the glyph this view holds in the aligned top bar. */
+export function HeaderButton(props: {
+  label: string;
+  onPress: () => void;
+  icon: ImageAsset;
+  tint?: string;
+  badge?: number;
+  disabled?: boolean;
+  testID?: string;
+}) {
   return (
     <View
       testID={props.testID}
@@ -77,9 +87,29 @@ export function HeaderButton(props: { label: string; onPress: () => void; icon: 
       disabled={props.disabled}
       onPress={props.onPress}
       activeStyle={{ opacity: 0.4 }}
-      style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", opacity: props.disabled ? 0.4 : 1 }}
+      style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", position: "relative", opacity: props.disabled ? 0.4 : 1 }}
     >
-      <Icon src={props.icon} size={21} tint={c().accent} />
+      <Icon src={props.icon} size={21} tint={props.tint ?? c().accent} />
+      {props.badge !== undefined && props.badge > 0 ? (
+        <View
+          style={{
+            position: "absolute",
+            top: 6,
+            right: 5,
+            minWidth: 16,
+            height: 16,
+            paddingHorizontal: 4,
+            borderRadius: 8,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: palette.primary,
+          }}
+        >
+          <Text style={{ color: palette.primaryForeground, fontSize: 10, fontWeight: "700", fontVariant: ["tabular-nums"], lineHeight: 12 }}>
+            {`${props.badge}`}
+          </Text>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -477,32 +507,130 @@ export function SheetScreen(props: {
 /** One page of the phone's stack: the system header, the system colours. */
 export function Page(props: {
   title: string;
+  subtitle?: string;
   left?: JSX.Element;
   right?: JSX.Element;
   leftSymbol?: string;
   rightSymbol?: string;
+  iosLeftItems?: HeaderItem[];
+  iosRightItems?: HeaderItem[];
   large?: boolean;
   backTitle?: string;
+  onBack?: () => void;
   onDismiss?: () => void;
   children?: JSX.Element;
   testID?: string;
 }) {
+  if (ios) {
+    return (
+      <NavPage
+        testID={props.testID}
+        title={props.title}
+        headerLargeTitle={props.large}
+        headerBackTitle={props.backTitle}
+        onDismiss={props.onDismiss}
+        headerLeft={props.left}
+        headerRight={props.right}
+        ios={{
+          headerLeftSymbol: props.iosLeftItems ? undefined : props.leftSymbol,
+          headerRightSymbol: props.iosRightItems ? undefined : props.rightSymbol,
+          headerLeftItems: props.iosLeftItems,
+          headerRightItems: props.iosRightItems,
+        }}
+        headerStyle={{ color: c().text, tintColor: c().accent }}
+        style={{ flex: 1, minHeight: 0, backgroundColor: c().background }}
+      >
+        {props.children}
+      </NavPage>
+    );
+  }
+
   return (
     <NavPage
       testID={props.testID}
       title={props.title}
-      headerLargeTitle={props.large}
-      headerBackTitle={props.backTitle}
+      headerVisible={false}
       onDismiss={props.onDismiss}
-      headerLeft={props.left}
-      headerRight={props.right}
-      ios={{ headerLeftSymbol: props.leftSymbol, headerRightSymbol: props.rightSymbol }}
-      headerStyle={ios
-        ? { color: c().text, tintColor: c().accent }
-        : { color: c().text, tintColor: c().accent, backgroundColor: c().background }}
+      statusBar={{ foreground: "auto" }}
       style={{ flex: 1, minHeight: 0, backgroundColor: c().background }}
     >
-      {props.children}
+      <View
+        style={{
+          paddingTop: "env(safe-area-inset-top)",
+          backgroundColor: c().background,
+          borderBottomWidth: props.large ? 0 : 1,
+          borderBottomColor: c().border,
+        }}
+      >
+        <View
+          testID={props.testID ? `${props.testID}-header` : undefined}
+          style={{
+            height: 56,
+            flexDirection: "row",
+            alignItems: "center",
+            paddingHorizontal: 8,
+            gap: 4,
+          }}
+        >
+          {props.left !== undefined ? (
+            <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0 }}>
+              {props.left}
+            </View>
+          ) : props.onBack !== undefined ? (
+            <HeaderButton
+              testID="page-back"
+              label={props.backTitle ?? t("mobile.back")}
+              onPress={props.onBack}
+              icon={arrowLeftIcon}
+              tint={c().text}
+            />
+          ) : null}
+          <View
+            style={{
+              flex: 1,
+              minWidth: 0,
+              justifyContent: "center",
+              paddingLeft: props.left !== undefined || props.onBack !== undefined ? 4 : 8,
+              paddingRight: 4,
+            }}
+          >
+            <Text
+              testID="page-title"
+              style={{
+                color: c().text,
+                fontSize: props.large ? 20 : 17,
+                fontWeight: "600",
+                lineHeight: props.large ? 24 : 21,
+                numberOfLines: 1,
+                textOverflow: "ellipsis",
+              }}
+            >
+              {props.title}
+            </Text>
+            {props.subtitle !== undefined && props.subtitle !== "" ? (
+              <Text
+                style={{
+                  color: c().muted,
+                  fontSize: 12,
+                  lineHeight: 15,
+                  numberOfLines: 1,
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {props.subtitle}
+              </Text>
+            ) : null}
+          </View>
+          {props.right !== undefined ? (
+            <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0, gap: 2 }}>
+              {props.right}
+            </View>
+          ) : null}
+        </View>
+      </View>
+      <View style={{ flex: 1, minHeight: 0 }}>
+        {props.children}
+      </View>
     </NavPage>
   );
 }
@@ -524,7 +652,7 @@ export function Sheet(props: {
       <SheetScreen
         title={props.title}
         left={props.left ?? null}
-        right={(close) => props.right === undefined ? <ButtonText title="Done" action={close} /> : props.right}
+        right={(close) => props.right === undefined ? <ButtonText title={t("mobile.done")} action={close} /> : props.right}
         close={props.close}
         testID={props.testID}
         detents={props.detents}
@@ -554,7 +682,7 @@ export function Sheet(props: {
           <Page
             title={props.title}
             left={props.left ?? undefined}
-            right={props.right === undefined ? <ButtonText title="Done" action={props.close} /> : (props.right ?? undefined)}
+            right={props.right === undefined ? <ButtonText title={t("mobile.done")} action={props.close} /> : (props.right ?? undefined)}
             onDismiss={props.close}
           >
             {props.children}

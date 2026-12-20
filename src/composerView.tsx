@@ -74,6 +74,7 @@ import { cacheHitPercent, clearStream, liveOutput, observeStream, streamedTokens
 import type { CompletionRow } from "./composerCompletion";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
 import { setLocale, t } from "nsh/i18n";
+import { mobile, pointerHover } from "./platform";
 import { restoreThemeAppearance, palette, withAlpha } from "./theme";
 import { EASE, MOTION, duration } from "./motion";
 import { appLanguage, restoreAppLanguage } from "./i18n";
@@ -357,7 +358,7 @@ export function DraftImage(props: { image: () => ComposerImage }) {
           alignItems: "center",
           justifyContent: "center",
           backgroundColor: palette.mediaOverlay,
-          opacity: hovered() ? 1 : 0,
+          opacity: !pointerHover || hovered() ? 1 : 0,
           transitionProperty: "opacity",
           transitionDuration: duration(MOTION.instant),
         }}
@@ -972,7 +973,17 @@ export function Composer(props: { autoFocus?: boolean }) {
           project and branch, then permissions at the right edge. */}
       <View
         class="flex-row items-center w-full"
-        style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: 8, paddingTop: 8, paddingBottom: 8, gap: 8 }}
+        style={{
+          flexDirection: "row",
+          flexWrap: mobile ? "wrap" : "nowrap",
+          alignItems: "center",
+          width: "100%",
+          paddingHorizontal: 8,
+          paddingTop: 8,
+          paddingBottom: 8,
+          gap: 8,
+          rowGap: mobile ? 4 : undefined,
+        }}
       >
         <WorkspaceControl />
         <SessionControl />
@@ -1715,7 +1726,8 @@ export function ComposerControl(props: {
       activeStyle={{ backgroundColor: palette.accent }}
       style={{
         height,
-        flexShrink: 0,
+        flexShrink: 1,
+        minWidth: 0,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
@@ -1729,6 +1741,8 @@ export function ComposerControl(props: {
         style={{
           color: props.small ? palette.mutedForeground : withAlpha(palette.foreground, 0.8),
           fontSize: props.small ? 12 : 14,
+          flexShrink: 1,
+          minWidth: 0,
           maxWidth: props.maxWidth ?? 224,
           overflow: "hidden",
           textOverflow: "ellipsis",

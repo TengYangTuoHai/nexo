@@ -2,9 +2,10 @@
  * aspect ratio up to a 240pt long edge, several images become 64pt tiles, and
  * a press opens the image over the window. */
 
-import { Clipboard, Image, signal, Text, View, windowSize } from "nsh";
+import { Clipboard, Image, safeAreaInsets, signal, Text, View, windowSize } from "nsh";
 import { t } from "nsh/i18n";
 import { Dialog } from "nsh/base";
+import { mobile } from "./platform";
 import { Icon, tip } from "./ui";
 import { Menu } from "nsh/desktop";
 import xIcon from "../assets/icons/x.svg";
@@ -169,6 +170,7 @@ export function MessageImage(props: { src: string; index: number; compact: boole
 }
 
 export function TranscriptImageLightbox() {
+  const insets = safeAreaInsets();
   return (
     <If when={previewImage()}>{(src) => (
       <Dialog
@@ -180,10 +182,12 @@ export function TranscriptImageLightbox() {
         onOpenChange={(event) => { if (!event.open) previewImage.set(null); }}
         style={{
           position: "absolute",
-          top: 32,
+          top: mobile ? Math.max(16, insets().top + 8) : 32,
           alignSelf: "center",
-          width: Math.min(windowSize().width - 64, 1400),
-          height: Math.min(windowSize().height - 64, 1000),
+          width: mobile ? Math.max(120, windowSize().width - 24) : Math.min(windowSize().width - 64, 1400),
+          height: mobile
+            ? Math.max(120, windowSize().height - Math.max(16, insets().top + 8) - Math.max(16, insets().bottom + 8))
+            : Math.min(windowSize().height - 64, 1000),
           alignItems: "center",
           justifyContent: "center",
         }}
@@ -198,11 +202,11 @@ export function TranscriptImageLightbox() {
             position: "absolute",
             top: 10,
             right: 10,
-            width: 32,
-            height: 32,
+            width: mobile ? 40 : 32,
+            height: mobile ? 40 : 32,
             alignItems: "center",
             justifyContent: "center",
-            borderRadius: 8,
+            borderRadius: mobile ? 20 : 8,
             backgroundColor: palette.scrim,
           }}
         >

@@ -18,6 +18,7 @@
 import { View, signal } from "nsh";
 import type { JSX } from "nsh";
 import { Button } from "nsh/base";
+import { t } from "nsh/i18n";
 import {
   beginEnvironments,
   clearLanError,
@@ -184,29 +185,29 @@ function back(): void {
 
 /** What a machine's row says about its link. */
 function statusOf(session: EnvironmentSession): string {
-  if (session.status === "live") return "Connected";
-  if (session.status === "connecting") return session.stage === "" ? "Connecting…" : stageText(session.stage);
-  if (session.status === "down") return session.error === "" ? "Not connected" : session.error;
-  return "Off";
+  if (session.status === "live") return t("mobile.machinesSheet.statusConnected");
+  if (session.status === "connecting") return session.stage === "" ? t("mobile.machinesSheet.statusConnecting") : stageText(session.stage);
+  if (session.status === "down") return session.error === "" ? t("mobile.machinesSheet.statusNotConnected") : session.error;
+  return t("mobile.machinesSheet.statusOff");
 }
 
 /** What the connection is doing before the daemon answers. */
 function stageText(stage: EnvironmentSession["stage"]): string {
   switch (stage) {
     case "connecting":
-      return "Connecting to machine…";
+      return `${t("environment.stage.connecting")}…`;
     case "checking":
-      return "Checking daemon…";
+      return `${t("environment.stage.checking")}…`;
     case "downloading":
-      return "Downloading daemon…";
+      return `${t("environment.stage.downloading")}…`;
     case "installing":
-      return "Installing daemon…";
+      return `${t("environment.stage.installing")}…`;
     case "starting":
-      return "Starting daemon…";
+      return `${t("environment.stage.starting")}…`;
     case "forwarding":
-      return "Opening SSH forward…";
+      return `${t("environment.stage.forwarding")}…`;
     default:
-      return "Connecting…";
+      return t("mobile.machinesSheet.statusConnecting");
   }
 }
 
@@ -220,23 +221,23 @@ function jumpLabel(target: string): string {
 function titleOf(): string {
   switch (route()) {
     case "machine":
-      return editing() === null ? "New machine" : name() || editing() || "Machine";
+      return editing() === null ? t("mobile.machinesSheet.newMachine") : name() || editing() || t("mobile.machinesSheet.machine");
     case "http-machine":
-      return remoteEnvironment(editing() ?? "")?.name || editing() || "LAN host";
+      return remoteEnvironment(editing() ?? "")?.name || editing() || t("mobile.machinesSheet.lanHost");
     case "pair":
-      return pairFromDiscovery() ? pairName() || "Pair host" : "Connect over LAN";
+      return pairFromDiscovery() ? pairName() || t("mobile.machinesSheet.pairHost") : t("mobile.machinesSheet.connectOverLan");
     case "keys":
-      return "SSH keys";
+      return t("mobile.machinesSheet.sshKeys");
     case "key":
-      return sshKey(selectedKeyId())?.name ?? "Key";
+      return sshKey(selectedKeyId())?.name ?? t("mobile.machinesSheet.key");
     case "add-key":
       return "Add a key";
     case "pick-key":
-      return "Key";
+      return t("mobile.machinesSheet.key");
     case "pick-jump":
-      return "Jump host";
+      return t("mobile.machinesSheet.jumpHost");
     default:
-      return "Machines";
+      return t("mobile.machines");
   }
 }
 
@@ -360,13 +361,13 @@ export function MachinesSheet(props: { close: () => void }) {
   const right = (close: () => void): JSX.Element | null => {
     switch (route()) {
       case "machines":
-        return <ButtonText title="Done" action={close} />;
+        return <ButtonText title={t("mobile.done")} action={close} />;
       case "keys":
-        return <ButtonText title="Done" action={() => route.set("machines")} />;
+        return <ButtonText title={t("mobile.done")} action={() => route.set("machines")} />;
       case "machine":
         return (
           <ButtonText
-            title="Save"
+            title={t("mobile.save")}
             disabled={!canSaveMachine()}
             action={() => {
               if (saveMachineNow()) route.set("machines");
@@ -376,12 +377,12 @@ export function MachinesSheet(props: { close: () => void }) {
         );
       case "add-key":
         return (
-          <ButtonText title="Save" disabled={!canSaveNewKey()} action={saveKeyNow} testID="save-key" />
+          <ButtonText title={t("mobile.save")} disabled={!canSaveNewKey()} action={saveKeyNow} testID="save-key" />
         );
       case "pair":
         return (
           <ButtonText
-            title="Pair"
+            title={t("mobile.pair")}
             disabled={!canPair()}
             action={() => void pairNow()}
             testID="confirm-pair"
@@ -394,7 +395,7 @@ export function MachinesSheet(props: { close: () => void }) {
   return (
     <SheetScreen
       title={titleOf()}
-      left={route() === "machines" ? undefined : <ButtonText title="Back" action={back} testID="sheet-back" />}
+      left={route() === "machines" ? undefined : <ButtonText title={t("mobile.back")} action={back} testID="sheet-back" />}
       right={right}
       close={props.close}
       onBack={route() === "machines" ? undefined : back}
@@ -467,13 +468,13 @@ function MachinesList() {
   return (
     <Form>
       <Section
-        title="Machines"
-        footer="Connect directly to a paired LAN host over HTTP, or add a machine over SSH."
+        title={t("mobile.machines")}
+        footer={t("mobile.machinesSheet.machinesFooter")}
       >
         {environmentSessions().length === 0 ? (
           <View style={{ padding: 16 }}>
             <Label tone="muted" size={14}>
-              No machines yet.
+              {t("mobile.machinesSheet.noMachinesYet")}
             </Label>
           </View>
         ) : (
@@ -489,19 +490,19 @@ function MachinesList() {
       </Section>
 
       <Section
-        title="Nearby (LAN)"
-        footer="Turn on LAN access in desktop Settings → Environments and generate a pairing code to connect without SSH."
+        title={t("mobile.machinesSheet.nearbyLan")}
+        footer={t("mobile.machinesSheet.nearbyFooter")}
       >
         {lanScanning() && nearby().length === 0 ? (
           <View style={{ padding: 16 }}>
             <Label tone="muted" size={14}>
-              Scanning local network…
+              {t("mobile.machinesSheet.scanningLan")}
             </Label>
           </View>
         ) : nearby().length === 0 ? (
           <View style={{ padding: 16 }}>
             <Label tone="muted" size={14}>
-              No nearby Nexo hosts found.
+              {t("mobile.machinesSheet.noNearbyHosts")}
             </Label>
           </View>
         ) : (
@@ -526,7 +527,7 @@ function MachinesList() {
                       </Label>
                     </View>
                     <Label size={13} tone="accent">
-                      Pair
+                      {t("mobile.pair")}
                     </Label>
                   </Row>
                 </Button>
@@ -536,14 +537,14 @@ function MachinesList() {
         )}
         <Rule />
         <LinkRow
-          title={lanScanning() ? "Scanning…" : "Scan again"}
+          title={lanScanning() ? t("mobile.machinesSheet.scanning") : t("mobile.machinesSheet.scanAgain")}
           value=""
           action={() => void scanLan()}
           testID="scan-lan"
         />
         <Rule />
         <LinkRow
-          title="Connect with address"
+          title={t("mobile.machinesSheet.connectWithAddress")}
           value=""
           action={() => beginPair(null)}
           testID="pair-manual"
@@ -558,8 +559,8 @@ function MachinesList() {
         </View>
       ) : null}
 
-      <Section title="Keys" footer="A key signs in to every machine it is chosen on; its text never leaves this device.">
-        <LinkRow title="SSH keys" value={`${sshKeys().length}`} action={() => route.set("keys")} />
+      <Section title={t("mobile.machinesSheet.keysSection")} footer={t("mobile.machinesSheet.keysFooter")}>
+        <LinkRow title={t("mobile.machinesSheet.sshKeys")} value={`${sshKeys().length}`} action={() => route.set("keys")} />
       </Section>
 
       {environmentError() !== null ? (
@@ -572,7 +573,7 @@ function MachinesList() {
 
       <View style={{ paddingHorizontal: 16 }}>
         <ButtonText
-          title="Add SSH machine"
+          title={t("mobile.machinesSheet.addSshMachine")}
           primary
           action={() => beginMachine(null)}
           testID="add-machine"
@@ -589,26 +590,26 @@ function PairForm() {
   return (
     <Form>
       <Section
-        title="Host"
-        footer="Plain HTTP connection on the local network. The pairing code is valid once for 5 minutes."
+        title={t("mobile.machinesSheet.hostSection")}
+        footer={t("mobile.machinesSheet.hostFooter")}
       >
-        <Field title="Name" placeholder="MacBook (optional)" value={pairName()} onChange={pairName.set} testID="pair-name" />
+        <Field title={t("mobile.machinesSheet.name")} placeholder="MacBook (optional)" value={pairName()} onChange={pairName.set} testID="pair-name" />
         <Rule />
         <View style={{ flexDirection: "row", alignItems: "center" }}>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Field title="Host" placeholder="192.168.1.20" value={pairHost()} onChange={pairHost.set} testID="pair-host" />
+            <Field title={t("mobile.machinesSheet.host")} placeholder="192.168.1.20" value={pairHost()} onChange={pairHost.set} testID="pair-host" />
           </View>
           <View style={{ width: 1, height: 24, backgroundColor: c().separator }} />
           <View style={{ width: 148 }}>
-            <Field title="Port" placeholder="port" value={pairPort()} onChange={pairPort.set} testID="pair-port" number />
+            <Field title={t("mobile.machinesSheet.port")} placeholder="port" value={pairPort()} onChange={pairPort.set} testID="pair-port" number />
           </View>
         </View>
       </Section>
 
-      <Section title="Pairing code">
+      <Section title={t("mobile.machinesSheet.pairingCodeSection")}>
         <Field
-          title="Code"
-          placeholder="6-digit code"
+          title={t("mobile.machinesSheet.code")}
+          placeholder={t("mobile.machinesSheet.codePlaceholder")}
           value={pairCode()}
           onChange={pairCode.set}
           testID="pair-code"
@@ -626,7 +627,7 @@ function PairForm() {
 
       <View style={{ paddingHorizontal: 16 }}>
         <ButtonText
-          title={environmentBusy() !== null ? "Pairing…" : "Pair host"}
+          title={environmentBusy() !== null ? t("mobile.machinesSheet.pairing") : t("mobile.machinesSheet.pairHost")}
           primary
           disabled={!canPair()}
           action={() => void pairNow()}
@@ -656,11 +657,11 @@ function HttpMachineDetail() {
   return (
     <Form>
       <Section
-        title="LAN host"
-        footer="Connected directly over plain HTTP using a revocable device token."
+        title={t("mobile.machinesSheet.lanHost")}
+        footer={t("mobile.machinesSheet.lanDetailFooter")}
       >
         <View style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 4 }}>
-          <Label size={16}>{row()?.name || editing() || "LAN host"}</Label>
+          <Label size={16}>{row()?.name || editing() || t("mobile.machinesSheet.lanHost")}</Label>
           <Label size={13} tone="muted" mono>
             {`${row()?.host ?? ""}:${row()?.port ?? ""}`}
           </Label>
@@ -673,8 +674,8 @@ function HttpMachineDetail() {
       </Section>
 
       <View style={{ paddingHorizontal: 16, gap: 12 }}>
-        <ButtonText title="Reconnect" action={reconnect} disabled={environmentBusy() !== null} />
-        <ButtonText title="Remove machine" danger action={remove} disabled={environmentBusy() !== null} />
+        <ButtonText title={t("mobile.machinesSheet.reconnect")} action={reconnect} disabled={environmentBusy() !== null} />
+        <ButtonText title={t("mobile.machinesSheet.removeMachine")} danger action={remove} disabled={environmentBusy() !== null} />
       </View>
 
       <View style={{ height: 24 }} />
@@ -711,35 +712,35 @@ function MachineForm() {
   };
   const chosenKey = () => {
     if (keyId() !== "") return sshKeyName(keyId());
-    if (editing() !== null && savedKey()) return "Saved with this machine";
-    return "Choose a key";
+    if (editing() !== null && savedKey()) return t("mobile.machinesSheet.savedWithMachine");
+    return t("mobile.machinesSheet.chooseKey");
   };
-  const jumpName = () => (via() === "" ? "Direct" : remoteEnvironment(via())?.name || via());
+  const jumpName = () => (via() === "" ? t("mobile.machinesSheet.direct") : remoteEnvironment(via())?.name || via());
   const row = () => (editing() === null ? null : remoteEnvironment(editing() ?? ""));
   return (
     <Form>
-      <Section title="Machine">
-        <Field title="Name" placeholder="studio (optional)" value={name()} onChange={name.set} testID="environment-name" />
+      <Section title={t("mobile.machinesSheet.machine")}>
+        <Field title={t("mobile.machinesSheet.name")} placeholder="studio (optional)" value={name()} onChange={name.set} testID="environment-name" />
         <Rule />
-        <Field title="Host" placeholder="mac.local or 192.168.1.20" value={host()} onChange={host.set} testID="environment-host" />
+        <Field title={t("mobile.machinesSheet.host")} placeholder="mac.local or 192.168.1.20" value={host()} onChange={host.set} testID="environment-host" />
         <Rule />
         <View style={{ flexDirection: "row", alignItems: "center" }}>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Field title="User" placeholder="user name" value={user()} onChange={user.set} testID="environment-user" />
+            <Field title={t("mobile.machinesSheet.user")} placeholder="user name" value={user()} onChange={user.set} testID="environment-user" />
           </View>
           <View style={{ width: 1, height: 24, backgroundColor: c().separator }} />
           <View style={{ width: 128 }}>
-            <Field title="Port" placeholder="22" value={port()} onChange={port.set} testID="environment-port" number />
+            <Field title={t("mobile.machinesSheet.port")} placeholder="22" value={port()} onChange={port.set} testID="environment-port" number />
           </View>
         </View>
       </Section>
 
-      <Section title="Sign in">
+      <Section title={t("mobile.machinesSheet.signIn")}>
         <View style={{ padding: 10 }}>
           <Segments
             options={[
-              ["Password", "password"],
-              ["Private key", "key"],
+              [t("mobile.machinesSheet.password"), "password"],
+              [t("mobile.machinesSheet.privateKey"), "key"],
             ] as const}
             value={auth()}
             change={(value) => auth.set(value)}
@@ -747,7 +748,7 @@ function MachineForm() {
         </View>
         {auth() === "password" ? (
           <Field
-            title="Password"
+            title={t("mobile.machinesSheet.password")}
             placeholder={
               editing() !== null && savedPassword() ? "Saved — leave blank to keep it" : "the machine's password"
             }
@@ -758,7 +759,7 @@ function MachineForm() {
           />
         ) : (
           <View>
-            <LinkRow title="Key" value={chosenKey()} action={() => route.set("pick-key")} testID="pick-key" />
+            <LinkRow title={t("mobile.machinesSheet.key")} value={chosenKey()} action={() => route.set("pick-key")} testID="pick-key" />
             {keyId() === "" && !(editing() !== null && savedKey()) ? (
               <View style={{ paddingHorizontal: 16, paddingBottom: 12 }}>
                 <Label size={12} tone="muted" lines={3}>
@@ -773,22 +774,22 @@ function MachineForm() {
       </Section>
 
       <Section
-        title="Jump host"
-        footer="Reach this machine through another saved machine, as ssh -J does. Both machines authenticate, and both host keys are pinned."
+        title={t("mobile.machinesSheet.jumpHost")}
+        footer={t("mobile.machinesSheet.jumpHostFooter")}
       >
-        <LinkRow title="Jump host" value={jumpName()} action={() => route.set("pick-jump")} testID="pick-jump" />
+        <LinkRow title={t("mobile.machinesSheet.jumpHost")} value={jumpName()} action={() => route.set("pick-jump")} testID="pick-jump" />
       </Section>
 
       {editing() !== null && (row()?.hostKey ?? "") !== "" ? (
         <Section
-          title="Host key"
-          footer="A machine that presents a different key later is refused. Forget it if you reinstalled the machine and trust the new one."
+          title={t("mobile.machinesSheet.hostKey")}
+          footer={t("mobile.machinesSheet.hostKeyFooter")}
         >
           <View style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 10 }}>
             <Label size={11} mono lines={3}>
               {row()?.hostKey ?? ""}
             </Label>
-            <ButtonText title="Forget this key" danger action={forget} />
+            <ButtonText title={t("mobile.machinesSheet.forgetKey")} danger action={forget} />
           </View>
         </Section>
       ) : null}
@@ -803,8 +804,8 @@ function MachineForm() {
 
       {editing() === null ? null : (
         <View style={{ paddingHorizontal: 16, gap: 12 }}>
-          <ButtonText title="Reconnect" action={reconnect} disabled={environmentBusy() !== null} />
-          <ButtonText title="Remove machine" danger action={remove} disabled={environmentBusy() !== null} />
+          <ButtonText title={t("mobile.machinesSheet.reconnect")} action={reconnect} disabled={environmentBusy() !== null} />
+          <ButtonText title={t("mobile.machinesSheet.removeMachine")} danger action={remove} disabled={environmentBusy() !== null} />
         </View>
       )}
 
@@ -818,20 +819,20 @@ function JumpList() {
   const others = () => environmentSessions().filter((session) => session.id !== editing());
   return (
     <Form>
-      <Section footer="Direct reaches the machine through this device's own network, with no other machine in the way.">
+      <Section footer={t("mobile.machinesSheet.directFooter")}>
         <ChoiceRow
-          title="Direct"
-          detail="No jump host"
+          title={t("mobile.machinesSheet.direct")}
+          detail={t("mobile.machinesSheet.noJumpHost")}
           selected={via() === ""}
           onPress={() => chooseJump("")}
         />
       </Section>
 
-      <Section title="Machines">
+      <Section title={t("mobile.machines")}>
         {others().length === 0 ? (
           <View style={{ padding: 16 }}>
             <Label tone="muted" size={14}>
-              No other machines yet.
+              {t("mobile.machinesSheet.noOtherMachines")}
             </Label>
           </View>
         ) : (
