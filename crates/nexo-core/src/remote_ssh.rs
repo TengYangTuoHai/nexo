@@ -1,4 +1,4 @@
-//! iOS's way to another machine: an SSH client inside this process.
+//! A phone's way to another machine: an SSH client inside this process.
 //!
 //! A phone has no `ssh` to start and no daemon of its own, so both halves of the
 //! desktop transport move here: the connection is `russh` in this process, and the
@@ -12,7 +12,7 @@
 //! its token here. A phone therefore controls a machine without running anything
 //! on itself that the machine could not run.
 //!
-//! Accounts, not `~/.ssh/config`: iOS has no ssh config and no agent, so an
+//! Accounts, not `~/.ssh/config`: a phone has no ssh config and no agent, so an
 //! environment is a saved host, port, user and one secret. The secret is either a
 //! password or a named key from [`crate::ssh_keys`]; both, and the machine list,
 //! live in the app's own state directory (0600, inside the sandbox) and never

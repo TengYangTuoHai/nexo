@@ -1,5 +1,5 @@
 /**
- * The phone's own pieces: the iOS look the app is held to.
+ * The phone's own pieces: the native look the app is held to on iOS and Android.
  *
  * The design follows the system's grouped lists and sheets — a page with the
  * system header, sections on a card, a form that scrolls above the keyboard — so
@@ -8,10 +8,10 @@
  * appearances stay one palette.
  */
 
-import { Keyboard, View, Text, Scroll, safeAreaInsets, keyboardFrame, platform } from "nsh";
-import type { JSX, SheetDetent, TextStyle, ViewStyle } from "nsh";
-import { Button, Input, NavPage, Dialog, NavStack, createNavStack } from "nsh/base";
-import type { NavStackState } from "nsh/base";
+import { Keyboard, View, Text, Scroll, safeAreaInsets, signal, keyboardFrame } from "nsh";
+import type { ImageAsset, JSX, SheetDetent, TextStyle, ViewStyle } from "nsh";
+import { Button, Input, NavPage, Dialog, NavStack, Sheet as BottomSheet, createNavStack } from "nsh/base";
+import { ios } from "../platform";
 import { palette } from "../theme";
 import { Icon } from "../ui";
 import checkIcon from "../../assets/icons/check.svg";
@@ -65,11 +65,12 @@ export function Row(props: { children?: JSX.Element; style?: ViewStyle }) {
   );
 }
 
-/** A header button: the system draws it on iOS, and the view under it takes the
- * press. The width is the touch target, not the glyph. */
-export function HeaderButton(props: { label: string; onPress: () => void; symbol?: string; disabled?: boolean }) {
+/** A header button: iOS draws its system symbol over this press target, while
+ * Android shows the glyph this view holds in the native toolbar. */
+export function HeaderButton(props: { label: string; onPress: () => void; icon: ImageAsset; disabled?: boolean; testID?: string }) {
   return (
     <View
+      testID={props.testID}
       accessibilityLabel={props.label}
       role="button"
       focusable
@@ -77,7 +78,9 @@ export function HeaderButton(props: { label: string; onPress: () => void; symbol
       onPress={props.onPress}
       activeStyle={{ opacity: 0.4 }}
       style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", opacity: props.disabled ? 0.4 : 1 }}
-    />
+    >
+      <Icon src={props.icon} size={21} tint={c().accent} />
+    </View>
   );
 }
 
@@ -322,71 +325,150 @@ export function ChoiceRow(props: {
   );
 }
 
+/** The platform's sheet surface: a native page sheet on iOS, and NSH's bottom
+ * sheet — draggable detents, grabber, scrim and Android back — everywhere else. */
+export function SheetSurface(props: {
+  testID?: string;
+  detents?: SheetDetent[];
+  defaultDetent?: SheetDetent;
+  close: () => void;
+  onBack?: () => void;
+  accessibilityLabel?: string;
+  style?: ViewStyle;
+  children: (close: () => void) => JSX.Element;
+}) {
+  if (ios) {
+    return (
+      <Dialog
+        testID={props.testID}
+        presentation="pageSheet"
+        detents={props.detents}
+        defaultDetent={props.defaultDetent}
+        grabber={props.detents !== undefined}
+        accessibilityLabel={props.accessibilityLabel}
+        onCancel={props.close}
+        onOpenChange={(event) => {
+          if (!event.open) props.close();
+          Keyboard.dismiss();
+        }}
+        style={{ flex: 1, minHeight: 0, backgroundColor: c().background, ...props.style }}
+      >
+        {props.children(props.close)}
+      </Dialog>
+    );
+  }
+
+  const open = signal(true);
+  const requestClose = () => open.set(false);
+  return (
+    <BottomSheet
+      open={open()}
+      detents={props.detents}
+      defaultDetent={props.defaultDetent}
+      grabber={props.detents !== undefined}
+      grabberStyle={{
+        alignSelf: "center",
+        width: 36,
+        height: 4,
+        borderRadius: 2,
+        marginTop: 8,
+        marginBottom: 4,
+        backgroundColor: palette.border,
+      }}
+      closeOnSwipe
+      closeOnBackdropPress
+      onCancel={() => Keyboard.dismiss()}
+      onOpenChange={(event) => {
+        if (event.open) return;
+        if (event.reason === "cancel" && props.onBack !== undefined) {
+          props.onBack();
+          return;
+        }
+        open.set(false);
+      }}
+      onClose={() => {
+        if (!open()) props.close();
+      }}
+      popupStyle={{
+        minHeight: 0,
+        backgroundColor: c().background,
+        borderTopLeftRadius: 16,
+        borderTopRightRadius: 16,
+        overflow: "hidden",
+        ...props.style,
+      }}
+      backdropStyle={{ backgroundColor: palette.scrim }}
+      accessibilityLabel={props.accessibilityLabel}
+    >
+      <View testID={props.testID} style={{ flex: 1, minHeight: 0 }}>
+        {props.children(requestClose)}
+      </View>
+    </BottomSheet>
+  );
+}
+
 /** A sheet whose body changes under one header.
  *
  * The header is drawn here rather than by the system navigation stack: a stack
  * nested in a dialog keeps the page it was given, so a body swapped under it
- * would keep showing the first screen. A plain page sheet with its own title row
- * follows the body it is handed, and swipe-down still dismisses it.
+ * would keep showing the first screen. A plain sheet with its own title row
+ * follows the body it is handed, and the platform's dismiss gesture still works.
  */
 export function SheetScreen(props: {
   title: string;
   left?: JSX.Element | null;
-  right?: JSX.Element | null;
+  right?: (close: () => void) => JSX.Element | null;
   close: () => void;
+  onBack?: () => void;
   children?: JSX.Element;
   testID?: string;
-  /* The heights the sheet rests at, the system's detents with its grabber
-   * (iOS; elsewhere ignored, so the sheet keeps its full height). `undefined`
-   * leaves the sheet as it was: the system's full height, no grabber. */
+  /* The heights the sheet rests at, with its grabber. `undefined` leaves the
+   * sheet at its content height. */
   detents?: SheetDetent[];
   defaultDetent?: SheetDetent;
 }) {
   return (
-    <Dialog
+    <SheetSurface
       testID={props.testID}
-      presentation="pageSheet"
       detents={props.detents}
       defaultDetent={props.defaultDetent}
-      grabber={props.detents !== undefined}
-      onCancel={props.close}
-      onOpenChange={(event) => {
-        if (!event.open) props.close();
-        Keyboard.dismiss();
-      }}
-      style={{ flex: 1, minHeight: 0, backgroundColor: c().background }}
+      close={props.close}
+      onBack={props.onBack}
+      accessibilityLabel={props.title}
     >
-      <View style={{ flex: 1, minHeight: 0 }}>
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            paddingHorizontal: 12,
-            paddingTop: 10,
-            paddingBottom: 6,
-            minHeight: 54,
-            gap: 6,
-          }}
-        >
-          <View style={{ width: 96, alignItems: "flex-start" }}>{props.left ?? null}</View>
-          <Text
+      {(close) => (
+        <View style={{ flex: 1, minHeight: 0 }}>
+          <View
             style={{
-              numberOfLines: 1,
-              flex: 1,
-              textAlign: "center",
-              fontFamily: "system-ui",
-              fontSize: 17,
-              fontWeight: 600,
-              color: c().text,
+              flexDirection: "row",
+              alignItems: "center",
+              paddingHorizontal: 12,
+              paddingTop: 10,
+              paddingBottom: 6,
+              minHeight: 54,
+              gap: 6,
             }}
           >
-            {props.title}
-          </Text>
-          <View style={{ width: 96, alignItems: "flex-end" }}>{props.right ?? null}</View>
+            <View style={{ width: 96, alignItems: "flex-start" }}>{props.left ?? null}</View>
+            <Text
+              style={{
+                numberOfLines: 1,
+                flex: 1,
+                textAlign: "center",
+                fontFamily: "system-ui",
+                fontSize: 17,
+                fontWeight: 600,
+                color: c().text,
+              }}
+            >
+              {props.title}
+            </Text>
+            <View style={{ width: 96, alignItems: "flex-end" }}>{props.right?.(close) ?? null}</View>
+          </View>
+          <View style={{ flex: 1, minHeight: 0 }}>{props.children}</View>
         </View>
-        <View style={{ flex: 1, minHeight: 0 }}>{props.children}</View>
-      </View>
-    </Dialog>
+      )}
+    </SheetSurface>
   );
 }
 
@@ -415,7 +497,9 @@ export function Page(props: {
       headerLeft={props.left}
       headerRight={props.right}
       ios={{ headerLeftSymbol: props.leftSymbol, headerRightSymbol: props.rightSymbol }}
-      headerStyle={{ color: c().text, tintColor: c().accent }}
+      headerStyle={ios
+        ? { color: c().text, tintColor: c().accent }
+        : { color: c().text, tintColor: c().accent, backgroundColor: c().background }}
       style={{ flex: 1, minHeight: 0, backgroundColor: c().background }}
     >
       {props.children}
@@ -435,6 +519,21 @@ export function Sheet(props: {
   detents?: SheetDetent[];
   defaultDetent?: SheetDetent;
 }) {
+  if (!ios) {
+    return (
+      <SheetScreen
+        title={props.title}
+        left={props.left ?? null}
+        right={(close) => props.right === undefined ? <ButtonText title="Done" action={close} /> : props.right}
+        close={props.close}
+        testID={props.testID}
+        detents={props.detents}
+        defaultDetent={props.defaultDetent}
+      >
+        {props.children}
+      </SheetScreen>
+    );
+  }
   const navigation = createNavStack(["sheet"]);
   return (
     <Dialog

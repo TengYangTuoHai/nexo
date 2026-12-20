@@ -19,6 +19,9 @@ export const mobile = !platform.desktop;
 /** Whether this device runs a daemon of its own. */
 export const localDaemon = !mobile;
 
+/** Whether this window is an iPhone or iPad (iOS and Mac Catalyst). */
+export const ios = platform.os === "ios";
+
 /** Whether shortcuts follow Apple's conventions: Command is the primary
  * modifier, and Control stays free for the terminal's own keys. Elsewhere
  * Control is the primary modifier and the terminal consumes Ctrl+letter,

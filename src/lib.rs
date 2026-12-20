@@ -10,6 +10,23 @@ use nsh_core::prelude::*;
 
 mod terminal_screen;
 
+#[cfg(target_os = "android")]
+fn configure_mobile_state() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static READY: AtomicBool = AtomicBool::new(false);
+    if READY.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(dir) = nsh_core::data_dir() {
+        nexo_core::bootstrap::set_state_dir(dir);
+        READY.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn configure_mobile_state() {}
+
 #[native_module("nexo/native")]
 fn native(registry: &mut Registry) {
     registry.class::<Bootstrap>();
@@ -48,6 +65,7 @@ impl Default for Bootstrap {
 impl Bootstrap {
     /// Creates a bootstrap handle; it owns no process.
     pub fn new() -> Self {
+        configure_mobile_state();
         Self {}
     }
 
@@ -56,7 +74,8 @@ impl Bootstrap {
     /// belongs to unless its row says otherwise; the script side has no other way
     /// to learn it.
     pub fn paths(&mut self) -> String {
-        #[cfg(target_os = "ios")]
+        configure_mobile_state();
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             // No helper and no checkout: a phone has neither a daemon to find nor
             // a project of its own, and saying so is better than naming a path
@@ -70,14 +89,14 @@ impl Bootstrap {
                 "workingDirectory": "",
             }));
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         serde_json::to_string(&nexo_core::bootstrap::Bootstrap::new().paths())
             .unwrap_or_else(|_| "{}".to_owned())
     }
 
     /// Reports the daemon that is already running, without starting one.
     pub fn probe(&mut self) -> String {
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             return json_of(serde_json::json!({
                 "ok": true,
@@ -85,7 +104,7 @@ impl Bootstrap {
                 "reason": "NO_LOCAL_DAEMON",
             }));
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         serde_json::to_string(&nexo_core::bootstrap::Bootstrap::new().probe())
             .unwrap_or_else(|_| "{}".to_owned())
     }
@@ -100,11 +119,11 @@ impl Bootstrap {
     /// not be opened before anything is listening.
     pub async fn ensure(this: Instance<Self>) -> String {
         let _ = this;
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             return json_of(no_local_daemon());
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             let report = blocking(|| {
                 nexo_core::bootstrap::Bootstrap::new().ensure(env!("NEXO_DAEMON_RELEASE_VERSION"))
@@ -121,11 +140,11 @@ impl Bootstrap {
     /// asks for a fresh ticket every time.
     pub async fn ticket(this: Instance<Self>) -> String {
         let _ = this;
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             return json_of(no_local_daemon());
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             let report = blocking(|| nexo_core::bootstrap::Bootstrap::new().ticket()).await;
             json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the bootstrap task was cancelled")))
@@ -137,11 +156,11 @@ impl Bootstrap {
     /// A GUI does not stop the daemon — it may have another window open, and the
     /// daemon outlives all of them. This is the cleanup a test run uses.
     pub fn stop(&mut self) -> String {
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             return json_of(no_local_daemon());
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         serde_json::to_string(&nexo_core::bootstrap::Bootstrap::new().stop())
             .unwrap_or_else(|_| "{}".to_owned())
     }
@@ -149,11 +168,11 @@ impl Bootstrap {
     /// Reads the local daemon's opt-in LAN access status and paired clients.
     pub async fn lan_status(this: Instance<Self>) -> String {
         let _ = this;
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             return json_of(no_local_daemon());
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             let report = blocking(|| nexo_core::bootstrap::Bootstrap::new().lan_status()).await;
             json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the LAN status task was cancelled")))
@@ -163,12 +182,12 @@ impl Bootstrap {
     /// Turns the local daemon's LAN listener and mDNS advertisement on or off.
     pub async fn lan_set_enabled(this: Instance<Self>, enabled: bool) -> String {
         let _ = this;
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             let _ = enabled;
             return json_of(no_local_daemon());
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             let report = blocking(move || nexo_core::bootstrap::Bootstrap::new().lan_set_enabled(enabled)).await;
             json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the LAN toggle task was cancelled")))
@@ -178,11 +197,11 @@ impl Bootstrap {
     /// Mints a fresh single-use 6-digit pairing code on the local daemon.
     pub async fn lan_create_pairing_code(this: Instance<Self>) -> String {
         let _ = this;
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             return json_of(no_local_daemon());
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             let report = blocking(|| nexo_core::bootstrap::Bootstrap::new().lan_create_pairing_code()).await;
             json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the pairing code task was cancelled")))
@@ -192,12 +211,12 @@ impl Bootstrap {
     /// Revokes one paired LAN client token immediately.
     pub async fn lan_revoke_client(this: Instance<Self>, client_id: String) -> String {
         let _ = this;
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             let _ = client_id;
             return json_of(no_local_daemon());
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             let report = blocking(move || nexo_core::bootstrap::Bootstrap::new().lan_revoke_client(&client_id)).await;
             json_of(report.unwrap_or_else(|_| error_payload("BLOCKED", "the revoke task was cancelled")))
@@ -221,6 +240,7 @@ pub struct RemoteEnvironments;
 impl RemoteEnvironments {
     /// Creates an environment handle. The tunnels are process state, not this object's.
     pub fn new() -> Self {
+        configure_mobile_state();
         Self
     }
 
@@ -233,6 +253,7 @@ impl RemoteEnvironments {
     /// The saved environments and whether each one's forward is up, as
     /// `{ ok, environments: [{ target, state, endpoint }] }`.
     pub fn list(&mut self) -> String {
+        configure_mobile_state();
         json_of(environment_list())
     }
 
@@ -245,43 +266,51 @@ impl RemoteEnvironments {
     /// which is how a device without an ssh config names one. `previous` is the
     /// machine being edited, empty for a new one. Returns the refreshed list.
     pub fn save_account(&mut self, previous: String, account: String) -> String {
+        configure_mobile_state();
         json_of(environment_save_account(&previous, &account))
     }
 
     /// Forgets a machine's host key, so the next connection is a first contact.
     pub fn forget_host_key(&mut self, target: String) -> String {
+        configure_mobile_state();
         json_of(environment_forget_host_key(&target))
     }
 
     /// The keys this device keeps, as `{ ok, keys: [{ id, name, type, fingerprint,
     /// publicKey }] }`. The private text never crosses this boundary.
     pub fn keys(&mut self) -> String {
+        configure_mobile_state();
         json_of(environment_keys())
     }
 
     /// Saves a key and returns the refreshed key list.
     pub fn add_key(&mut self, key: String) -> String {
+        configure_mobile_state();
         json_of(environment_add_key(&key))
     }
 
     /// Renames a key, returning the refreshed key list.
     pub fn rename_key(&mut self, id: String, name: String) -> String {
+        configure_mobile_state();
         json_of(environment_rename_key(&id, &name))
     }
 
     /// Forgets a key no machine signs in with, returning the refreshed key list.
     pub fn remove_key(&mut self, id: String) -> String {
+        configure_mobile_state();
         json_of(environment_remove_key(&id))
     }
 
     /// Forgets a target and closes its forward, returning the refreshed list.
     pub fn remove(&mut self, target: String) -> String {
+        configure_mobile_state();
         json_of(environment_remove(&target))
     }
 
     /// Scans the local network via mDNS for Nexo hosts advertising `_nexo._tcp.local.`.
     pub async fn discover_lan(this: Instance<Self>, timeout_ms: Option<u32>) -> String {
         let _ = this;
+        configure_mobile_state();
         let report = blocking(move || environment_discover_lan(timeout_ms.unwrap_or(2_500))).await;
         match report {
             Ok(answer) => json_of(answer),
@@ -298,6 +327,7 @@ impl RemoteEnvironments {
         name: String,
     ) -> String {
         let _ = this;
+        configure_mobile_state();
         let report = blocking(move || environment_pair_http(&host, port, &code, &name)).await;
         match report {
             Ok(Ok(answer)) => json_of(answer),
@@ -316,6 +346,7 @@ impl RemoteEnvironments {
         #[args(stage)] on_stage: Option<Callback<String>>,
     ) -> String {
         let _ = this;
+        configure_mobile_state();
         let (stages, mut progress) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
         let work = blocking(move || {
             environment_ensure(&target, env!("NEXO_DAEMON_RELEASE_VERSION"), &|stage| {
@@ -353,6 +384,7 @@ impl RemoteEnvironments {
     /// remote token stays here; the script side receives only the ticket.
     pub async fn ticket(this: Instance<Self>, target: String) -> String {
         let _ = this;
+        configure_mobile_state();
         let report = blocking(move || environment_ticket(&target, env!("NEXO_DAEMON_RELEASE_VERSION"))).await;
         match report {
             Ok(Ok(answer)) => json_of(answer),
@@ -413,13 +445,13 @@ fn error_payload(code: &str, message: &str) -> serde_json::Value {
  * stay the same; only these calls change. */
 
 /// Whether this device runs a daemon of its own.
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 pub const LOCAL_DAEMON: bool = false;
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub const LOCAL_DAEMON: bool = true;
 
 /// A path in an error payload, for a device that has no local daemon.
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn no_local_daemon() -> serde_json::Value {
     error_payload(
         "NO_LOCAL_DAEMON",
@@ -427,7 +459,7 @@ fn no_local_daemon() -> serde_json::Value {
     )
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_hosts() -> String {
     let hosts: Vec<serde_json::Value> = nexo_core::remote::read_ssh_hosts()
         .into_iter()
@@ -444,17 +476,17 @@ fn environment_hosts() -> String {
 }
 
 /// A phone has no ssh config: the sheet asks for an account instead.
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_hosts() -> String {
     "[]".to_owned()
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_list() -> serde_json::Value {
     nexo_core::remote::list_environments()
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_list() -> serde_json::Value {
     let mut rows: Vec<serde_json::Value> = Vec::new();
     let ssh = nexo_core::remote_ssh::list_environments();
@@ -478,7 +510,7 @@ fn environment_list() -> serde_json::Value {
     serde_json::json!({ "ok": true, "environments": rows })
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_add(target: &str) -> serde_json::Value {
     nexo_core::remote::add_and_list(target)
 }
@@ -486,7 +518,7 @@ fn environment_add(target: &str) -> serde_json::Value {
 /// A device without an ssh config cannot use an ssh-config name; its sheet sends
 /// a whole account, and this path says so rather than saving a name that could
 /// never connect.
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_add(_target: &str) -> serde_json::Value {
     error_payload(
         "ACCOUNT_REQUIRED",
@@ -494,7 +526,7 @@ fn environment_add(_target: &str) -> serde_json::Value {
     )
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_save_account(_previous: &str, _account: &str) -> serde_json::Value {
     error_payload(
         "ACCOUNTS_UNSUPPORTED",
@@ -502,12 +534,12 @@ fn environment_save_account(_previous: &str, _account: &str) -> serde_json::Valu
     )
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_save_account(previous: &str, account: &str) -> serde_json::Value {
     nexo_core::remote_ssh::save_and_list(previous, account)
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_forget_host_key(_target: &str) -> serde_json::Value {
     error_payload(
         "ACCOUNTS_UNSUPPORTED",
@@ -515,12 +547,12 @@ fn environment_forget_host_key(_target: &str) -> serde_json::Value {
     )
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_forget_host_key(target: &str) -> serde_json::Value {
     nexo_core::remote_ssh::forget_host_key_and_list(target)
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_keys() -> serde_json::Value {
     error_payload(
         "ACCOUNTS_UNSUPPORTED",
@@ -528,12 +560,12 @@ fn environment_keys() -> serde_json::Value {
     )
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_keys() -> serde_json::Value {
     nexo_core::ssh_keys::list_keys()
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_add_key(_key: &str) -> serde_json::Value {
     error_payload(
         "ACCOUNTS_UNSUPPORTED",
@@ -541,12 +573,12 @@ fn environment_add_key(_key: &str) -> serde_json::Value {
     )
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_add_key(key: &str) -> serde_json::Value {
     nexo_core::ssh_keys::add_and_list(key)
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_remove_key(_id: &str) -> serde_json::Value {
     error_payload(
         "ACCOUNTS_UNSUPPORTED",
@@ -554,12 +586,12 @@ fn environment_remove_key(_id: &str) -> serde_json::Value {
     )
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_remove_key(id: &str) -> serde_json::Value {
     nexo_core::remote_ssh::remove_key_and_list(id)
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_rename_key(_id: &str, _name: &str) -> serde_json::Value {
     error_payload(
         "ACCOUNTS_UNSUPPORTED",
@@ -567,17 +599,17 @@ fn environment_rename_key(_id: &str, _name: &str) -> serde_json::Value {
     )
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_rename_key(id: &str, name: &str) -> serde_json::Value {
     nexo_core::ssh_keys::rename_and_list(id, name)
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_remove(target: &str) -> serde_json::Value {
     nexo_core::remote::remove_and_list(target)
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_remove(target: &str) -> serde_json::Value {
     if nexo_core::remote_http::is_http_target(target) {
         if let Err(message) = nexo_core::remote_http::remove(target) {
@@ -591,25 +623,26 @@ fn environment_remove(target: &str) -> serde_json::Value {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_discover_lan(_timeout_ms: u32) -> serde_json::Value {
     error_payload("UNSUPPORTED", "LAN discovery is used by mobile devices.")
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_discover_lan(timeout_ms: u32) -> serde_json::Value {
     nexo_core::remote_http::discover_json(timeout_ms)
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_pair_http(_host: &str, _port: u32, _code: &str, _name: &str) -> Result<serde_json::Value, String> {
     Err("UNSUPPORTED: LAN pairing is used by mobile devices.".to_owned())
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_pair_http(host: &str, port: u32, code: &str, name: &str) -> Result<serde_json::Value, String> {
     let port = u16::try_from(port).map_err(|_| "PORT_INVALID: enter a valid port number".to_owned())?;
-    let paired = nexo_core::remote_http::pair(host, port, code, name, "Nexo iOS")?;
+    let device_name = if cfg!(target_os = "android") { "Nexo Android" } else { "Nexo iOS" };
+    let paired = nexo_core::remote_http::pair(host, port, code, name, device_name)?;
     let target = paired.get("target").and_then(serde_json::Value::as_str).unwrap_or_default();
     let mut answer = environment_list();
     if let Some(obj) = answer.as_object_mut() {
@@ -618,7 +651,7 @@ fn environment_pair_http(host: &str, port: u32, code: &str, name: &str) -> Resul
     Ok(answer)
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_ensure(
     target: &str,
     version: &str,
@@ -628,7 +661,7 @@ fn environment_ensure(
         .map(|endpoint| (endpoint.to_string(), nexo_core::remote::working_directory(target)))
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_ensure(
     target: &str,
     version: &str,
@@ -643,12 +676,12 @@ fn environment_ensure(
         .map(|endpoint| (endpoint.to_string(), nexo_core::remote_ssh::working_directory(target)))
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_ticket(target: &str, version: &str) -> Result<serde_json::Value, String> {
     nexo_core::remote::ticket(target, version)
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_ticket(target: &str, version: &str) -> Result<serde_json::Value, String> {
     if nexo_core::remote_http::is_http_target(target) {
         return nexo_core::remote_http::ticket(target);
@@ -656,12 +689,12 @@ fn environment_ticket(target: &str, version: &str) -> Result<serde_json::Value, 
     nexo_core::remote_ssh::ticket(target, version)
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_disconnect(target: &str) {
     nexo_core::remote::disconnect(target);
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_disconnect(target: &str) {
     if nexo_core::remote_http::is_http_target(target) {
         nexo_core::remote_http::disconnect(target);
@@ -670,12 +703,12 @@ fn environment_disconnect(target: &str) {
     nexo_core::remote_ssh::disconnect(target);
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn environment_disconnect_all() {
     nexo_core::remote::disconnect_all();
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_disconnect_all() {
     nexo_core::remote_ssh::disconnect_all();
     nexo_core::remote_http::disconnect_all();

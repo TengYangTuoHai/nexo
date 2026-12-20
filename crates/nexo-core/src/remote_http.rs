@@ -300,9 +300,20 @@ pub fn pair(host: &str, port: u16, code: &str, display_name: &str, device_name: 
         return Err("PAIR_CODE_REQUIRED: enter the 6-digit pairing code".to_owned());
     }
 
+    let device_name = if device_name.trim().is_empty() {
+        if cfg!(target_os = "android") {
+            "Nexo Android"
+        } else if cfg!(target_os = "ios") {
+            "Nexo iOS"
+        } else {
+            "Nexo Mobile"
+        }
+    } else {
+        device_name.trim()
+    };
     let body = json!({
         "code": code,
-        "deviceName": if device_name.trim().is_empty() { "Nexo iOS" } else { device_name.trim() },
+        "deviceName": device_name,
     })
     .to_string();
 

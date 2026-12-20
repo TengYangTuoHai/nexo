@@ -1,11 +1,16 @@
-.PHONY: help test lint package package-ios install install-2060 verify-release release preview
+.PHONY: help test lint package package-ios package-android install install-android install-2060 verify-release release preview
+
+ANDROID_ABI ?= arm64-v8a
 
 help:
 	@printf 'make test            Run the tests against a temporary state directory of their own\n'
 	@printf 'make lint            Check the repository structure and the agent docs against the code\n'
 	@printf 'make package         Build and verify the complete macOS app and release ZIP in dist/\n'
 	@printf 'make package-ios     Build and verify the signed iOS .ipa in dist/\n'
+	@printf 'make package-android Build the Android APK in .nsh/out/\n'
 	@printf 'make install         Package, then install for this machine (macOS: /Applications, Linux: ~/.local/opt/nexo)\n'
+	@printf 'make install-android Build and install the APK on the connected Android device\n'
+	@printf '  DEVICE=<serial>    Pick the device from adb devices (default: the first one)\n'
 	@printf 'make install-2060    Build and install on 2060, then install that release here\n'
 	@printf 'make verify-release  Exercise the release ZIP with isolated state and a fake Pi\n'
 	@printf 'make release SSH_TARGET=host  Build macOS/Linux packages locally (Windows from artifact), verify SSH and publish\n'
@@ -25,6 +30,12 @@ package:
 
 package-ios:
 	./scripts/package-ios.sh
+
+package-android:
+	nsh package --target android --abi $(ANDROID_ABI)
+
+install-android:
+	nsh package --target android --abi $(ANDROID_ABI) --run $(if $(DEVICE),--device "$(DEVICE)")
 
 install:
 	@case "$$(uname -s)" in \

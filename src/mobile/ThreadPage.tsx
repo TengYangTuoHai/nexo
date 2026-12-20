@@ -16,8 +16,9 @@ import { Composer } from "../composerView";
 import { Transcript } from "../transcript";
 import { WorkspaceChangesPanel } from "../workspaceChangesPanel";
 import { ProjectScriptsPanel } from "../projectScriptsPanel";
-import { Page } from "./components";
+import { HeaderButton, Page } from "./components";
 import { c } from "./components";
+import infoIcon from "../../assets/icons/info.svg";
 
 export function ThreadPage(props: { id: string; onDetails: () => void }) {
   const insets = safeAreaInsets();
@@ -28,7 +29,7 @@ export function ThreadPage(props: { id: string; onDetails: () => void }) {
       title={shell()?.title ?? "Thread"}
       backTitle="Threads"
       onDismiss={() => dismissThread(props.id)}
-      right={<View accessibilityLabel="Thread details" role="button" focusable onPress={props.onDetails} activeStyle={{ opacity: 0.4 }} style={{ width: 44, height: 44 }} />}
+      right={<HeaderButton testID="thread-details" label="Thread details" onPress={props.onDetails} icon={infoIcon} />}
       rightSymbol="info.circle"
     >
       <View style={{ flex: 1, minHeight: 0 }}>

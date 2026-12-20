@@ -610,13 +610,14 @@ connection heals instead of timing out every later request. An unreachable
 environment stays in the list with its error, and its Retry button reconnects
 only that environment.
 
-## iPhone and iPad
+## Phone: iPhone, iPad and Android
 
-The phone app is the same window model with a mobile presenter: `App.tsx` picks
+The phone app is the same window model with a native mobile presenter: `App.tsx` picks
 `MobileShell` (`src/mobile/Shell.tsx`) when `platform.desktop` is false, and both
-shells read `src/appModel.ts`. The composer (`src/composerView.tsx`) and the queue
-above it (`src/queuedRuns.tsx`) are shared, so a queued prompt reads the same on
-both.
+shells read `src/appModel.ts`. On iOS it uses UIKit's navigation stack and native page
+sheets; on Android it uses NSH's Android backend with the native toolbar, predictive
+back and bottom sheets. The composer (`src/composerView.tsx`) and the queue above it
+(`src/queuedRuns.tsx`) are shared, so a queued prompt reads the same on both.
 
 A phone runs **no daemon**. It has no `ssh` binary to start either, so
 `crates/nexo-core/src/remote_ssh.rs` is both halves of the desktop transport: an
@@ -644,22 +645,41 @@ ticket, the WebSocket — is what a desktop does through `ssh -L`.
 - The remote daemon is started or reused with the same script the desktop sends
   (`remote_ensure_script`), over an exec channel. Its token stays in the app.
 
-The shell is a real navigation stack: `NavStack`/`NavPage` from `nsh/base` give
-the system header, the push transition and swipe back. The list groups threads by
-the desktop's shelves (Pinned, Working, Active, Settled, Archived) and each row
-says which of the four session states its run is in — `Working`, `Queued` or
-`Waiting`, `Input`, or idle with the time it was last touched — from the same
-`sidebarRunStatus` the desktop row uses. Machines, a new thread and a thread's
-details open as page sheets.
+The shell is a real navigation stack: `NavStack`/`NavPage` from `nsh/base` give the
+system header, the push transition and the platform's back gesture (swipe on iOS,
+predictive back on Android). The list groups threads by the desktop's shelves (Pinned,
+Working, Active, Settled, Archived) and each row says which of the four session states
+its run is in — `Working`, `Queued` or `Waiting`, `Input`, or idle with the time it was
+last touched — from the same `sidebarRunStatus` the desktop row uses. Machines, a new
+thread and a thread's details open as a native page sheet on iOS and an NSH bottom
+sheet on Android.
 
 Build and run it:
 
 ```sh
 nsh component add ios
 nsh run --target ios                      # a booted simulator, or --device name
+
+nsh component add android
+nsh run --target android --device <serial>  # a device or emulator from `adb devices`
 ```
 
-A device takes a signed `.ipa`:
+To install a testable APK on a connected Android device:
+
+```sh
+nsh package --target android --abi arm64-v8a --run --device <serial>
+make install-android DEVICE=<serial>     # same, with arm64-v8a APK packaging as the default
+```
+
+Android packaging needs JDK 17 or newer (`JAVA_HOME`), Android SDK platform 35,
+build-tools, platform-tools and an NDK under `$ANDROID_HOME/ndk`. Without `--keystore`
+the APK is signed with Android's debug key; a release key is passed with `--keystore`
+and `--key-alias` (its password in `NSH_KEYSTORE_PASSWORD`). Android has no `HOME`
+for app processes, so saved machines and SSH keys go in NSH's private app data
+directory instead of a `~/.nexo` path; `nsh.json` permits cleartext local-network
+traffic for LAN pairing with the desktop daemon.
+
+An iOS device takes a signed `.ipa`:
 
 ```sh
 make package-ios                          # dist/Nexo.ipa
