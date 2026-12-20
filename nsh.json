@@ -24,7 +24,11 @@
     "macos": "assets/nexo-icon@4x.png",
     "windows": "assets/nexo-icon@4x.png",
     "linux": "assets/nexo-icon@4x.png",
-    "android": "assets/nexo-icon@4x.png",
+    "android": {
+      "foreground": "assets/nexo-icon-android-foreground.png",
+      "background": "#000000",
+      "monochrome": "assets/nexo-icon-android-monochrome.png"
+    },
     "web": "assets/nexo-icon@4x.png"
   },
   "ios": {

@@ -69,6 +69,14 @@ nav stack instead of a scaled-down desktop window — `src/mobile/`. Web and TUI
 shipped targets; a change must not assume `nsh/desktop` is present, which the
 native-boundary lint enforces.
 
+**App icon.** The desktop artwork already contains a rounded black tile for macOS. iOS
+and Android launchers mask the icon themselves, so both get the cat and robot on a
+full-bleed black ground instead: iOS as an opaque square, Android as an adaptive icon
+with the artwork inside the safe circle and a monochrome silhouette for themed
+launchers. Reusing the desktop tile would be masked twice (and iOS would keep an opaque
+white border around it); omitting the monochrome layer would leave themed launchers on
+the colored icon.
+
 ## Motion inventory
 
 Required by the Design Guides, written before the code and checked against the running
