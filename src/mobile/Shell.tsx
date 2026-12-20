@@ -10,14 +10,14 @@
 
 import { effect, signal } from "nsh";
 import { View } from "nsh";
-import { Dialog, NavStack, createNavStack } from "nsh/base";
+import { NavStack, createNavStack } from "nsh/base";
 import { activeThreadId, setActiveThread } from "../threads";
 import { prefetchModelCatalog, startEnvironments } from "../appModel";
 import { MachinesSheet, beginMachines } from "./MachinesSheet";
 import { NewThreadSheet } from "./NewThreadSheet";
 import { ThreadDetailsSheet, ThreadPage } from "./ThreadPage";
 import { ThreadsPage } from "./ThreadsPage";
-import { Sheet, c } from "./components";
+import { Sheet, SheetSurface, c } from "./components";
 import { MessageSearchPanel } from "../messageSearchPanel";
 
 type DialogName = "machines" | "new" | "details" | "search";
@@ -70,9 +70,16 @@ export function MobileShell() {
       {sheet() === "machines" ? <MachinesSheet close={() => sheet.set("")} /> : null}
 
       {sheet() === "search" ? (
-        <Dialog testID="message-search-dialog" presentation="pageSheet" detents={["large"]} grabber onCancel={() => sheet.set("")} style={{ flex: 1, minHeight: 0, paddingTop: 8, backgroundColor: c().card }}>
-          <MessageSearchPanel close={() => sheet.set("")} />
-        </Dialog>
+        <SheetSurface
+          testID="message-search-dialog"
+          detents={["large"]}
+          defaultDetent="large"
+          close={() => sheet.set("")}
+          accessibilityLabel="Search"
+          style={{ paddingTop: 8, backgroundColor: c().card }}
+        >
+          {(close) => <MessageSearchPanel close={close} />}
+        </SheetSurface>
       ) : null}
 
       {sheet() === "new" ? (
@@ -82,19 +89,26 @@ export function MobileShell() {
       ) : null}
 
       {sheet() === "details" ? (
-        <Dialog presentation="pageSheet" detents={["medium", "large"]} grabber onCancel={() => sheet.set("")} style={{ flex: 1, minHeight: 0, backgroundColor: c().background }}>
-          <View style={{ flex: 1, minHeight: 0, paddingTop: 8 }}>
-            <View style={{ flex: 1, minHeight: 0 }}>
-              <ThreadDetailsSheet
-                id={activeThreadId() ?? ""}
-                close={() => {
-                  sheet.set("");
-                  if (activeThreadId() !== null) setActiveThread(activeThreadId());
-                }}
-              />
+        <SheetSurface
+          testID="thread-details-sheet"
+          detents={["medium", "large"]}
+          close={() => sheet.set("")}
+          accessibilityLabel="Thread details"
+        >
+          {() => (
+            <View style={{ flex: 1, minHeight: 0, paddingTop: 8 }}>
+              <View style={{ flex: 1, minHeight: 0 }}>
+                <ThreadDetailsSheet
+                  id={activeThreadId() ?? ""}
+                  close={() => {
+                    sheet.set("");
+                    if (activeThreadId() !== null) setActiveThread(activeThreadId());
+                  }}
+                />
+              </View>
             </View>
-          </View>
-        </Dialog>
+          )}
+        </SheetSurface>
       ) : null}
     </View>
   );

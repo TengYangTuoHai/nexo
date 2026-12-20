@@ -357,10 +357,10 @@ export function MachinesSheet(props: { close: () => void }) {
         return <MachinesList />;
     }
   };
-  const right = (): JSX.Element | null => {
+  const right = (close: () => void): JSX.Element | null => {
     switch (route()) {
       case "machines":
-        return <ButtonText title="Done" action={props.close} />;
+        return <ButtonText title="Done" action={close} />;
       case "keys":
         return <ButtonText title="Done" action={() => route.set("machines")} />;
       case "machine":
@@ -395,8 +395,9 @@ export function MachinesSheet(props: { close: () => void }) {
     <SheetScreen
       title={titleOf()}
       left={route() === "machines" ? undefined : <ButtonText title="Back" action={back} testID="sheet-back" />}
-      right={right()}
+      right={right}
       close={props.close}
+      onBack={route() === "machines" ? undefined : back}
       testID="machines-sheet"
       detents={["medium", "large"]}
       defaultDetent="large"

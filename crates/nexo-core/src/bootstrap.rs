@@ -21,6 +21,7 @@ use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,11 @@ pub const READINESS_PATH: &str = "/.well-known/nexo/environment";
 pub const TICKET_PATH: &str = "/api/auth/websocket-ticket";
 const READINESS_TIMEOUT_MS: u64 = 5_000;
 const SPAWN_LOCK_TIMEOUT_MS: u64 = READINESS_TIMEOUT_MS + 2_000;
+
+/// The app's own state directory on a mobile host that has no `HOME` variable
+/// (Android). Set once by the native boundary from NSH's app data directory;
+/// desktop and iOS keep resolving `~/.nexo` as before.
+static STATE_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
 
 /// A bootstrap handle. It owns no process: the daemon it starts outlives it.
 pub struct Bootstrap;
@@ -503,16 +509,27 @@ fn read_descriptor(state: &Path) -> Option<Value> {
 
 /// The state directory, 0700: it holds the token and the descriptor.
 pub fn state_dir() -> Result<PathBuf, String> {
-    let home = platform::home_dir().map(|path| path.to_string_lossy().into_owned());
-    let state = state_dir_from(
-        home.as_deref(),
-        std::env::var("NEXO_STATE_DIR").ok().as_deref(),
-    )?;
+    let state = match STATE_DIR_OVERRIDE.get() {
+        Some(path) => path.clone(),
+        None => {
+            let home = platform::home_dir().map(|path| path.to_string_lossy().into_owned());
+            state_dir_from(
+                home.as_deref(),
+                std::env::var("NEXO_STATE_DIR").ok().as_deref(),
+            )?
+        }
+    };
     std::fs::create_dir_all(&state)
         .map_err(|error| format!("could not create {}: {error}", state.display()))?;
     platform::restrict_dir(&state)
         .map_err(|error| format!("could not protect {}: {error}", state.display()))?;
     Ok(state)
+}
+
+/// Points this process at a host-owned state directory. Mobile hosts call this
+/// with the directory NSH created for the app; later calls keep the first path.
+pub fn set_state_dir(path: PathBuf) {
+    let _ = STATE_DIR_OVERRIDE.set(path);
 }
 
 /// The state folder for a `HOME` and an optional `NEXO_STATE_DIR` override.

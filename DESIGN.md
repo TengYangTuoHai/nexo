@@ -147,11 +147,20 @@ line. Where a screen's change has no motion, that is written with its reason.
 
 ### The phone
 
-The phone's state changes are the system's: iOS pushes and sheets, a nav stack that
-animates back when going back, grouped list rows whose press highlight the system draws.
-The app adds no motion there; the palette is the same roles, so both appearances stay one
-palette. This is deliberate — a motion of ours inside a system transition reads as a
-hitch, and the phone's interactions are the device's own.
+The phone is a native presenter on both platforms: iOS uses UIKit's navigation stack and
+page sheets, and Android uses the native toolbar stack with predictive back and NSH's
+bottom sheet for the same surfaces. The app adds no motion to navigation; the palette is
+the same roles, so both appearances stay one palette. This is deliberate — a motion of
+ours inside a system transition reads as a hitch, and the phone's interactions are the
+device's own.
+
+| Change | Motion | Reduced motion |
+| --- | --- | --- |
+| Open or close a sheet | iOS: native page sheet; Android: NSH bottom sheet slides from the edge while the scrim fades | both appear and disappear at rest; no slide or fade |
+| Drag a sheet's grabber between detents | NSH `Sheet` follows the finger and settles to the nearest detent | the sheet jumps to the chosen detent |
+| Open a thread, or go back | iOS: native push/pop and swipe back; Android: native toolbar push/pop and predictive back | both settle at once |
+| Android back inside the machines sheet while a sub-page is open | the body swaps back to the previous page in place, with no transition | same |
+| Press a list row, header action or text button | opacity dim on press | same |
 
 #### Machines sheet (LAN discovery & pairing)
 

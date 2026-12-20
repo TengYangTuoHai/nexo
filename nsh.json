@@ -39,6 +39,9 @@
       ]
     }
   },
+  "android": {
+    "usesCleartextTraffic": true
+  },
   "rust": ".",
   "appearance": "system",
   "theme": {

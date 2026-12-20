@@ -34,7 +34,10 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Threading",
 ] }
 
-[target.'cfg(target_os = "ios")'.dependencies]
+# A phone has no ssh binary or daemon of its own, so the SSH transport, LAN
+# discovery and saved keys are compiled in for both mobile platforms. The same
+# modules stay compiled for host tests.
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 russh = { version = "0.65", default-features = false, features = ["ring"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time"] }
 mdns-sd = { version = "0.23.1", default-features = false }

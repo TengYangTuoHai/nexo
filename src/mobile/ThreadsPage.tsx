@@ -39,10 +39,12 @@ import {
 } from "../appModel";
 import { projectMark } from "../projectIdentity";
 import { palette } from "../theme";
-import { Page } from "./components";
+import { HeaderButton, Page } from "./components";
 import { Icon } from "../ui";
+import composeIcon from "../../assets/icons/compose.svg";
 import chevronRightIcon from "../../assets/icons/chevron-right.svg";
 import searchIcon from "../../assets/icons/search.svg";
+import serverIcon from "../../assets/icons/server.svg";
 import xIcon from "../../assets/icons/x.svg";
 import { c } from "./components";
 
@@ -182,9 +184,9 @@ export function ThreadsPage(props: { onNewThread: () => void; onEnvironments: ()
       title="Threads"
       large={true}
       leftSymbol="server.rack"
-      left={<HeaderSlot testID="open-machines" onPress={props.onEnvironments} label="Machines" />}
+      left={<HeaderButton testID="open-machines" onPress={props.onEnvironments} label="Machines" icon={serverIcon} />}
       rightSymbol="square.and.pencil"
-      right={<HeaderSlot testID="new-thread" onPress={props.onNewThread} label="New thread" />}
+      right={<HeaderButton testID="new-thread" onPress={props.onNewThread} label="New thread" icon={composeIcon} />}
     >
       <View style={{ flex: 1, minHeight: 0 }}>
         <Scroll
@@ -329,17 +331,3 @@ export function ThreadsPage(props: { onNewThread: () => void; onEnvironments: ()
   );
 }
 
-/** A header slot the system draws, with a press target under it. */
-function HeaderSlot(props: { label: string; onPress: () => void; testID?: string }) {
-  return (
-    <View
-      testID={props.testID}
-      accessibilityLabel={props.label}
-      role="button"
-      focusable
-      onPress={props.onPress}
-      activeStyle={{ opacity: 0.4 }}
-      style={{ width: 44, height: 44 }}
-    />
-  );
-}

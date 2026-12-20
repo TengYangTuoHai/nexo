@@ -67,18 +67,18 @@ pub mod pi;
 pub mod records;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod remote;
-// iOS has no ssh binary and no daemon of its own: the transport is an SSH client
-// inside this process. It is compiled for the host as well, so its pure parts
-// (accounts, validation) are tested by the same `cargo test`.
-#[cfg(any(target_os = "ios", test))]
+// A phone has no ssh binary and no daemon of its own: the transport is an SSH
+// client inside this process. It is compiled for the host as well, so its pure
+// parts (accounts, validation) are tested by the same `cargo test`.
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 pub mod remote_ssh;
 // Direct LAN HTTP access for paired hosts (no SSH required), with mDNS discovery
 // and a local loopback proxy so the token stays on this side of the boundary.
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 pub mod remote_http;
-// The named keys machines sign in with. Same reason: iOS saves them, and the
+// The named keys machines sign in with. Same reason: a phone saves them, and the
 // host tests read and write them.
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 pub mod ssh_keys;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod private_file;
