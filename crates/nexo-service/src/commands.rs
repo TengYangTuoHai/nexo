@@ -538,9 +538,38 @@ impl Service {
         let _ = fs::remove_dir_all(directory);
     }
 
+    /// Resolves a `storedFiles` path to the file it names, refusing anything
+    /// that is not a real file inside this daemon's attachments directory.
+    ///
+    /// A lexical `starts_with` is not enough: `<attachments>/../../.ssh/id_rsa`
+    /// begins with the root as a string and still names a file outside it. The
+    /// path is therefore canonicalized — which also resolves symlinks — and the
+    /// resolved file is compared with the canonical root. A path that does not
+    /// exist is refused too: a promotion names a file this daemon already wrote.
+    fn stored_file_path(&self, raw: &str) -> Result<PathBuf, ServiceError> {
+        let candidate = Path::new(raw);
+        let outside = || {
+            ServiceError::BadRequest(
+                "storedFiles has a path outside this daemon's attachments".to_owned(),
+            )
+        };
+        if !candidate.is_absolute() || !candidate.is_file() {
+            return Err(outside());
+        }
+        let root = self.state_dir.join("attachments");
+        let canonical_root = fs::canonicalize(&root).map_err(|_| outside())?;
+        let canonical = fs::canonicalize(candidate).map_err(|_| outside())?;
+        if !canonical.starts_with(&canonical_root) {
+            return Err(outside());
+        }
+        Ok(canonical)
+    }
+
     pub(crate) fn remove_stored_files(&self, files: &[StoredFile]) {
         for file in files {
-            let _ = fs::remove_file(&file.path);
+            if let Ok(path) = self.stored_file_path(&file.path) {
+                let _ = fs::remove_file(path);
+            }
         }
     }
 
@@ -550,14 +579,8 @@ impl Service {
         mut stored: Vec<StoredFile>,
         raw: Vec<PromptFile>,
     ) -> Result<Vec<StoredFile>, ServiceError> {
-        let root = self.state_dir.join("attachments");
-        if stored
-            .iter()
-            .any(|file| !Path::new(&file.path).starts_with(&root))
-        {
-            return Err(ServiceError::BadRequest(
-                "storedFiles has a path outside this daemon's attachments".to_owned(),
-            ));
+        for file in &stored {
+            self.stored_file_path(&file.path)?;
         }
         if !raw.is_empty() {
             stored.extend(self.save_prompt_files(thread_id, raw)?);

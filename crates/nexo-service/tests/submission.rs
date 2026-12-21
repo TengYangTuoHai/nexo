@@ -979,6 +979,40 @@ fn a_prompt_carries_its_files_to_the_agent_and_the_row() {
 }
 
 #[test]
+fn stored_files_outside_the_attachments_directory_are_refused() {
+    let harness = Harness::new("submit-stored-traversal");
+    let attachments = harness.scratch.path().join("attachments");
+    std::fs::create_dir_all(&attachments).unwrap();
+    let victim = harness.scratch.path().join("victim.txt");
+    std::fs::write(&victim, "keep me").unwrap();
+    // Lexically under `attachments`, but resolves to the sibling of the root.
+    let traversal = attachments.join("..").join("victim.txt");
+    let submission = request(
+        "traversal",
+        Method::ThreadsSubmit,
+        json!({
+            "title": "A submitted thread",
+            "workspace": harness.workspace,
+            "text": "Read the attachment",
+            "storedFiles": [{
+                "name": "victim.txt",
+                "mimeType": "text/plain",
+                "size": 7,
+                "path": traversal.to_string_lossy(),
+            }],
+        }),
+    );
+    let response = harness.execute(&submission, |_| {});
+    assert!(!response.ok);
+    assert_eq!(response.error.expect("an error").code, ErrorCode::BadRequest);
+    assert_eq!(
+        std::fs::read_to_string(&victim).unwrap(),
+        "keep me",
+        "a refused path must not delete a file outside the attachments directory"
+    );
+}
+
+#[test]
 fn a_promoted_file_uses_the_path_the_daemon_already_stored() {
     let harness = Harness::new("submit-stored-file");
     let directory = harness.scratch.path().join("attachments").join("stored");
