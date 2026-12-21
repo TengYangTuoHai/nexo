@@ -49,8 +49,8 @@ import { CopyButton } from "./transcriptActions";
 import { AssistantActions, AssistantImages, AssistantTurn } from "./transcriptAssistant";
 import { TranscriptImageLightbox, MessageImage } from "./transcriptImages";
 import { TranscriptLoading } from "./transcriptLoading";
-import { minimapItems, minimapVisibleRow, MINIMAP_TARGET_OFFSET } from "./transcriptMinimap";
-import type { MinimapItem } from "./transcriptMinimap";
+import { minimapItems, minimapVisibleRange, MINIMAP_TARGET_OFFSET } from "./transcriptMinimap";
+import type { MinimapItem, MinimapVisibleRange } from "./transcriptMinimap";
 import { TranscriptMinimap } from "./transcriptMinimapView";
 import { FileCard } from "./fileCard";
 import type { MessageAttachment } from "./threads";
@@ -356,9 +356,9 @@ export function UserMessage(props: { row: () => UserMessageRow }) {
 export function Transcript(props: { compact?: boolean }) {
   let list: ListRef | null = null;
   let followingEnd = true;
-  /* A list made anew for another thread starts with no visible row until it
-   * lays out and reports its range. */
-  const visibleRow = linkedSignal<number | null>(() => {
+  /* A list made anew for another thread starts with no visible range until it
+   * lays out and reports its rows. */
+  const visibleRows = linkedSignal<MinimapVisibleRange | null>(() => {
     activeThreadId();
     return null;
   });
@@ -371,8 +371,9 @@ export function Transcript(props: { compact?: boolean }) {
     /* Native viewability reports only when the visible range changes, so the
      * minimap's current-turn mark follows the list without an async position
      * read on every scroll or streaming frame. */
-    const first = minimapVisibleRow(info.viewableItems);
-    if (first !== visibleRow()) visibleRow.set(first);
+    const next = minimapVisibleRange(info.viewableItems);
+    const current = visibleRows();
+    if (next?.first !== current?.first || next?.last !== current?.last) visibleRows.set(next);
   };
   let lastFollowRequest = transcriptFollowRequest();
   const selectMinimapItem = (item: MinimapItem) => {
@@ -501,7 +502,8 @@ export function Transcript(props: { compact?: boolean }) {
                   items={minimap}
                   viewportWidth={viewportWidth}
                   viewportHeight={viewportHeight}
-                  visibleRow={visibleRow}
+                  visibleRows={visibleRows}
+                  rowCount={() => rows().length}
                   onSelect={selectMinimapItem}
                 />
               </If>

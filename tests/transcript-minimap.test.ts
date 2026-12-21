@@ -14,7 +14,7 @@ import {
   minimapPreviewText,
   minimapRailHeight,
   minimapTopPercent,
-  minimapVisibleRow,
+  minimapVisibleRange,
 } from "../src/transcriptMinimap";
 
 function user(id: string, text: string, at: number | null = null): ChatMessage {
@@ -96,14 +96,16 @@ test("the minimap rail geometry groups marks and maps the pointer evenly", () =>
   expect(minimapHitStrip(20)).toEqual({ left: 0, width: 8 });
   expect(minimapHitStrip(0)).toEqual({ left: 0, width: 0 });
 
-  expect(minimapCurrentIndex([0, 3, 6], 0)).toBe(0);
-  expect(minimapCurrentIndex([0, 3, 6], 4)).toBe(1);
-  expect(minimapCurrentIndex([0, 3, 6], 10)).toBe(2);
-  expect(minimapCurrentIndex([0, 3, 6], null)).toBeNull();
-  expect(minimapCurrentIndex([2, 4], 0)).toBeNull();
+  expect(minimapCurrentIndex([0, 3, 6], { first: 0, last: 0 }, 7)).toBe(0);
+  expect(minimapCurrentIndex([0, 3, 6], { first: 4, last: 5 }, 7)).toBe(1);
+  expect(minimapCurrentIndex([0, 3, 6], { first: 10, last: 10 }, 11)).toBe(2);
+  expect(minimapCurrentIndex([0, 3, 6], { first: 4, last: 6 }, 7)).toBe(2);
+  expect(minimapCurrentIndex([0, 3, 6], { first: 1, last: 2 }, 7)).toBe(0);
+  expect(minimapCurrentIndex([0, 3, 6], null, 7)).toBeNull();
+  expect(minimapCurrentIndex([2, 4], { first: 0, last: 0 }, 5)).toBeNull();
 
-  expect(minimapVisibleRow([{ index: 3, isViewable: true }, { index: 4, isViewable: true }])).toBe(3);
-  expect(minimapVisibleRow([{ index: 1, isViewable: false }, { index: 5, isViewable: true }])).toBe(5);
-  expect(minimapVisibleRow([])).toBeNull();
-  expect(minimapVisibleRow([{ index: 2, isViewable: false }])).toBeNull();
+  expect(minimapVisibleRange([{ index: 3, isViewable: true }, { index: 4, isViewable: true }])).toEqual({ first: 3, last: 4 });
+  expect(minimapVisibleRange([{ index: 1, isViewable: false }, { index: 5, isViewable: true }])).toEqual({ first: 5, last: 5 });
+  expect(minimapVisibleRange([])).toBeNull();
+  expect(minimapVisibleRange([{ index: 2, isViewable: false }])).toBeNull();
 });

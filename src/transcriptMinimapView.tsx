@@ -21,7 +21,7 @@ import {
   minimapRailHeight,
   minimapTopPercent,
 } from "./transcriptMinimap";
-import type { MinimapItem } from "./transcriptMinimap";
+import type { MinimapItem, MinimapVisibleRange } from "./transcriptMinimap";
 
 const MARK_WIDTH = 24;
 const MARK_HEIGHT = 2;
@@ -45,7 +45,8 @@ export function TranscriptMinimap(props: {
   items: () => readonly MinimapItem[];
   viewportWidth: () => number;
   viewportHeight: () => number;
-  visibleRow: () => number | null;
+  visibleRows: () => MinimapVisibleRange | null;
+  rowCount: () => number;
   onSelect: (item: MinimapItem) => void;
 }) {
   const activeIndex = signal<number | null>(null);
@@ -67,7 +68,8 @@ export function TranscriptMinimap(props: {
   );
   const currentIndex = computed(() => minimapCurrentIndex(
     props.items().map((item) => item.rowIndex),
-    props.visibleRow(),
+    props.visibleRows(),
+    props.rowCount(),
   ));
   const resolvedActive = computed(() => {
     const index = activeIndex();

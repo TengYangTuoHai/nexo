@@ -175,23 +175,40 @@ export function minimapHitStrip(gutter: number): { left: number; width: number }
   };
 }
 
-/** The first row a list reports as viewable, which is the row at the viewport's
- * top edge; `null` while nothing is viewable. Reading only the token indices
- * keeps the minimap from touching a row's item. */
-export function minimapVisibleRow(
+/** The first and last rows a list reports as viewable; `null` while nothing
+ * is viewable. Reading only the token indices keeps the minimap from touching
+ * a row's item. */
+export type MinimapVisibleRange = {
+  first: number;
+  last: number;
+};
+
+export function minimapVisibleRange(
   viewableItems: readonly { index: number; isViewable: boolean }[],
-): number | null {
+): MinimapVisibleRange | null {
   let first: number | null = null;
+  let last: number | null = null;
   for (const token of viewableItems) {
     if (!token.isViewable) continue;
     if (first === null || token.index < first) first = token.index;
+    if (last === null || token.index > last) last = token.index;
   }
-  return first;
+  return first === null || last === null ? null : { first, last };
 }
 
-/** The turn whose start is the latest one at or above the viewport's first row. */
-export function minimapCurrentIndex(rowIndices: readonly number[], visibleRowIndex: number | null): number | null {
-  if (visibleRowIndex === null || rowIndices.length === 0) return null;
+/** The turn the minimap lights: the last one once the viewport includes the
+ * transcript's final row, otherwise the turn whose start is the latest one at
+ * or above the viewport's first row. A short final turn never reaches the top
+ * of the viewport, so without the end rule it would stay darkened at the end
+ * of the thread. */
+export function minimapCurrentIndex(
+  rowIndices: readonly number[],
+  visibleRows: MinimapVisibleRange | null,
+  rowCount: number,
+): number | null {
+  if (visibleRows === null || rowIndices.length === 0) return null;
+  if (visibleRows.last >= rowCount - 1) return rowIndices.length - 1;
+  const visibleRowIndex = visibleRows.first;
   let low = 0;
   let high = rowIndices.length;
   while (low < high) {

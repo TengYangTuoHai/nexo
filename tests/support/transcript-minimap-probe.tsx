@@ -49,7 +49,8 @@ function Probe() {
         items={() => ITEMS}
         viewportWidth={width}
         viewportHeight={height}
-        visibleRow={() => 0}
+        visibleRows={() => ({ first: 0, last: 4 })}
+        rowCount={() => 5}
         onSelect={(item) => selected.set(item.id)}
       />
       <Text
