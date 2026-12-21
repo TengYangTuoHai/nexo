@@ -172,7 +172,9 @@ impl Bootstrap {
                 }
                 Some(found) => {
                     log(&state, &format!("replace local daemon {found} with {release_version}"));
-                    stop_local(&state);
+                    if let Err(error) = stop_local(&state) {
+                        return log_failure(&state, "STOP_FAILED", &error);
+                    }
                 }
             }
         }
@@ -192,7 +194,9 @@ impl Bootstrap {
             // reused.
             if let Some(found) = outdated_daemon(&live, release_version) {
                 log(&state, &format!("replace local daemon {found} with {release_version}"));
-                stop_local(&state);
+                if let Err(error) = stop_local(&state) {
+                    return log_failure(&state, "STOP_FAILED", &error);
+                }
             } else {
                 let outcome = json!({
                     "ok": true, "launched": false, "waitedForOther": true, "daemon": live, "stateDir": state,
@@ -229,6 +233,18 @@ impl Bootstrap {
         let deadline = Instant::now() + Duration::from_millis(READINESS_TIMEOUT_MS);
         loop {
             if let Some(live) = live_daemon(&state) {
+                // An old daemon that outlived its stop signal still answers
+                // readiness; accepting it here would hand the window a protocol
+                // it cannot speak and hide that the replacement never started.
+                if let Some(found) = outdated_daemon(&live, release_version) {
+                    return log_failure(
+                        &state,
+                        "OUTDATED_DAEMON",
+                        &format!(
+                            "the local daemon still answers as {found}; this app needs {release_version}"
+                        ),
+                    );
+                }
                 let outcome = json!({
                     "ok": true, "launched": true, "daemon": live, "stateDir": state,
                     "helperPath": helper.to_string_lossy(),
@@ -330,24 +346,31 @@ fn outdated_daemon(live: &Value, release_version: &str) -> Option<String> {
 
 /// Stops the daemon a descriptor names and waits for it to be gone: it holds the
 /// state directory's lock until it exits, and a start before that is refused.
-fn stop_local(state: &Path) {
-    let Some(pid) = read_descriptor(state).and_then(|descriptor| {
-        descriptor.get("pid").and_then(Value::as_u64)
-    }) else {
-        return;
+///
+/// A failure is returned rather than treated as stopped: continuing to spawn the
+/// new helper while the old daemon still holds the lock would either exit
+/// `ALREADY_RUNNING` or accept the old daemon's readiness as if it were the new
+/// one's.
+fn stop_local(state: &Path) -> Result<(), String> {
+    let Some(descriptor) = read_descriptor(state) else {
+        return Ok(());
     };
-    if platform::signal_daemon_stop(state, pid as u32).is_err() {
-        return;
+    let Some(pid) = descriptor.get("pid").and_then(Value::as_u64) else {
+        return Err("the local daemon descriptor has no pid".to_owned());
+    };
+    if let Err(error) = platform::signal_daemon_stop(state, pid as u32) {
+        return Err(format!("could not stop local daemon {pid}: {error}"));
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         // A signal asks; a process that still exists has not let the lock go.
         if !platform::process_alive(pid as u32) {
-            return;
+            return Ok(());
         }
         thread::sleep(Duration::from_millis(25));
     }
     log(state, &format!("daemon {pid} still answers after signalled"));
+    Err(format!("local daemon {pid} is still running after it was asked to stop"))
 }
 
 /// The daemon never dies with the GUI, so nothing here keeps a handle to it. The
