@@ -1084,8 +1084,10 @@ fn a_pi_program_set_in_the_settings_survives_a_restart_and_beats_the_flag() {
     daemon.shutdown();
 
     // The successor is started with no flag at all: the row is the only source it
-    // has, and it has to be enough.
+    // has, and it has to be enough. Its port is the OS's choice like every other
+    // test daemon's, so it cannot collide with a real daemon on the fixed port.
     let mut config = Config::new(&state_dir);
+    config.port = 0;
     config.probe_login_shell = false;
     let restarted = serve::start(config).expect("restart");
     assert_eq!(
