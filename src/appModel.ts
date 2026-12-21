@@ -1453,9 +1453,6 @@ function loadCatalogAgent(
       if (!catalogScopeIsCurrent(scope, generation)) return false;
       noteAvailableModels(agent, answer.data);
       syncRememberedModel(scope.environment, agent);
-      if (agent === "dsh") {
-        if (scope.threadId === null) noteDraftCompositions(answer.data);
-      }
       focusModel(scope.threadId === null ? preferredModel(scope.environment) : currentShell()?.model ?? null);
       /* An agent that answered with a problem is not cached as read: the next
        * picker open retries it, while a successful empty list is an answer. */
@@ -1466,9 +1463,6 @@ function loadCatalogAgent(
     .catch((error: unknown) => {
       if (catalogScopeIsCurrent(scope, generation)) {
         setCatalogFetching(agent, false);
-        if (agent === "dsh") {
-          failAgentPresets(error instanceof Error ? error.message : String(error));
-        }
         reportFailure("pi.availableModels", error);
       }
       return false;
@@ -1547,7 +1541,6 @@ function readDraftCatalogCaches(scope: ModelCatalogScope, generation: number): v
         if (!catalogScopeIsCurrent(scope, generation) || catalogLoaded.has(choice.id)) return;
         noteCachedModels(choice.id, answer.data);
         syncRememberedModel(scope.environment, choice.id);
-        if (choice.id === "dsh") noteCachedCompositions(answer.data);
         focusModel(preferredModel(scope.environment));
       })
       /* A cache that cannot answer is not a failure to report: the live read is
@@ -1607,6 +1600,51 @@ export function prefetchModelCatalogForPicker(): Promise<void> {
     : warmThreadCatalog(scope, generation);
 }
 
+/** Orders answers for the picker's composition list: a late answer for a scope
+ * that has changed must not replace the roster on screen. */
+let agentPresetsRequest = 0;
+
+/** Asks the host for the compositions this composer can choose. A thread's answer
+ * also names the preset its session was composed with; a draft has none yet.
+ *
+ * This is a read of its own, not a side effect of the model catalog: the catalog
+ * is cached per scope, while the roster is dropped and asked again whenever the
+ * picker opens, so hanging it off a catalog load that may be skipped left the
+ * work-mode control loading forever. */
+function refreshAgentPresets(): void {
+  const id = activeThreadId();
+  const shell = id === null ? null : currentShell();
+  const environment = shell?.environmentId ?? draftEnvironment();
+  const agent = shell?.agent ?? preferredAgent(environment);
+  if (agent !== "dsh") {
+    ++agentPresetsRequest;
+    return;
+  }
+  beginAgentPresetsRead();
+  const daemon = commandsForEnvironment(environment);
+  if (daemon === null) {
+    ++agentPresetsRequest;
+    return;
+  }
+  const request = ++agentPresetsRequest;
+  const current = () =>
+    activeThreadId() === id &&
+    (id === null
+      ? draftEnvironment() === environment && preferredAgent(environment) === "dsh"
+      : currentShell()?.agent === "dsh" && currentShell()?.environmentId === environment);
+  void daemon
+    .availableAgentPresets(id ?? undefined)
+    .then((answer) => {
+      if (request !== agentPresetsRequest || !current()) return;
+      noteAgentPresets(answer.data);
+    })
+    .catch((error: unknown) => {
+      if (request !== agentPresetsRequest || !current()) return;
+      failAgentPresets(error instanceof Error ? error.message : String(error));
+      reportFailure("pi.availableAgentPresets", error);
+    });
+}
+
 /** Opens the picker against the composer's control, or closes it again.
  *
  * The catalog is already being read by `prefetchModelCatalog` from the moment the
@@ -1645,53 +1683,18 @@ export function openModelPicker() {
   const current = id === null ? preferredModel(activeEnvironmentId()) : (currentShell()?.model ?? null);
   beginModelPicker(current, threadAgent);
   modelMenuOpen.set(true);
-  /* A thread's compositions are its session's answer. A draft's arrive with its
-   * routes: the harness answers both in one read of the host, so this only marks
-   * the footer as waiting and lets the catalog below settle it. */
+  /* The compositions are their own host read: a cached model catalog, or a model
+   * catalog that failed, must not leave the footer waiting for an answer it will
+   * never get. A thread asks for its session's roster; a draft asks the host for
+   * the roster it would compose from. */
   if (draftAgent === "dsh") {
     clearAgentPresets();
-    beginAgentPresetsRead();
-    if (id !== null && daemon !== null) {
-      void daemon
-        .availableAgentPresets(id)
-        .then((answer) => noteAgentPresets(answer.data))
-        .catch((error: unknown) => {
-          failAgentPresets(error instanceof Error ? error.message : String(error));
-          reportFailure("pi.availableAgentPresets", error);
-        });
-    }
+    refreshAgentPresets();
   }
   if (id !== null) {
     refreshWorkModes(true);
   }
   void prefetchModelCatalogForPicker();
-}
-
-/** Folds a harness draft's compositions out of the catalog answer that carried
- * them. A host that could not be asked says so in both halves at once, which is
- * the same reason the model list shows. */
-function noteDraftCompositions(data: unknown): void {
-  const answer = (typeof data === "object" && data !== null ? data : {}) as {
-    presets?: unknown;
-    problem?: unknown;
-  };
-  if (answer.presets !== undefined && answer.presets !== null) {
-    noteAgentPresets(answer.presets);
-    return;
-  }
-  failAgentPresets(typeof answer.problem === "string" ? answer.problem : "");
-}
-
-/** The same fold for what a cache-only read carried. A cache that kept nothing is
- * silence, not an answer: the footer keeps waiting for the live read instead of
- * being told the host has no compositions. */
-function noteCachedCompositions(data: unknown): void {
-  const answer = (typeof data === "object" && data !== null ? data : {}) as { presets?: unknown };
-  const presets = answer.presets;
-  if (typeof presets !== "object" || presets === null) return;
-  const rows = (presets as { presets?: unknown }).presets;
-  if (!Array.isArray(rows) || rows.length === 0) return;
-  noteAgentPresets(presets);
 }
 
 /** Closes the model picker and whatever its footer opened, so a selector cannot
@@ -1831,10 +1834,11 @@ export function pickModel(model: CatalogModel) {
     dropLevelThisRouteLacks(environment, model);
     /* A harness draft can start on a conversation its host already holds and be
      * composed from one of its presets; a Pi draft has neither, so what an earlier
-     * pick left is dropped. The compositions are not asked for again: this pick was
-     * made on rows the picker's own catalog answer carried them with. */
+     * pick left is dropped. A harness pick also asks the host for its compositions:
+     * the picker may have opened on a Pi draft, before any harness roster existed. */
     if (model.agent === "dsh") {
       loadHostSessions(draftEnvironment());
+      refreshAgentPresets();
     } else {
       draftSessionId.set(null);
       draftAgentPreset.set(null);
