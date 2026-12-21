@@ -73,6 +73,9 @@ export function updateState(): UpdateState {
 /** One check at a time: the framework refuses a second operation anyway, and a
  * second run would only report that refusal as a failure. */
 let busy = false;
+/** A channel switch arrived while a check or download was running. It is run
+ * once that operation settles, so the new channel is actually checked. */
+let recheckRequested = false;
 /** The startup check is once per launch, however often the app re-renders. */
 let started = false;
 /** The Android updater's handle; only Android stages an APK. */
@@ -293,6 +296,10 @@ export async function checkForUpdates(): Promise<void> {
   } finally {
     download = null;
     busy = false;
+    if (recheckRequested) {
+      recheckRequested = false;
+      void checkForUpdates();
+    }
   }
 }
 
@@ -317,6 +324,12 @@ export function currentChannel(): string {
  * found. */
 export function setChannel(channel: "stable" | "preview"): void {
   rememberChannel(channel);
+  if (busy) {
+    // The check in flight belongs to the previous channel. Queue one for the
+    // chosen channel rather than dropping the switch on the floor.
+    recheckRequested = true;
+    return;
+  }
   void checkForUpdates();
 }
 
