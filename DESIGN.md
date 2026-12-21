@@ -121,6 +121,8 @@ line. Where a screen's change has no motion, that is written with its reason.
 | Working spinner | NSH `createMotion` "spin", infinite | NSH's own: the arc still draws, the row says the state in words |
 | A row's running state changes (running → done) | color only, `instant` | instant |
 | A tool in a process chain returns a picture | none of ours: the picture joins the chain's grid with the layout commit and loads in place | same |
+| Hover a turn on the transcript minimap | the strip's scale and tone change, `instant`, ease-out, and its preview appears with the pointer | the strip changes at once; the preview appears at once |
+| Jump to a turn from the transcript minimap | the list scrolls once to the turn's row; none of ours, the list owns the scroll | the list jumps to the row |
 | A new message lands, the list scrolls | none of ours: the list keeps its distance from the end | same |
 | A prompt is sent | the list jumps to its end at once; none of ours, the person just acted and waits for the row they sent | same |
 | Switching to a thread while its fresh snapshot is read | the cached transcript is held back; a working spinner turns beside the label that says the state | NSH's own: the arc still draws, and the label says the state in words |

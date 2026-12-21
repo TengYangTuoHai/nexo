@@ -1613,6 +1613,14 @@ process groups, and turn disclosures.
   Harness reports the summary, the replaced rows and the prompt's size, Pi and
   omp the summary and size, and Claude Code and Codex only the event, so a marker
   without a summary says exactly that.
+- **The transcript minimap** (`src/transcriptMinimap.ts`, `src/transcriptMinimapView.tsx`)
+  runs down the left gutter once a thread has two or more user turns: one strip per
+  turn, grouped when the rail is too short, with the turn in view lit and the
+  pointer's strip and its neighbours scaled like T3 Code's fisheye. Resting the
+  pointer on the rail previews that turn's prompt and final reply as plain text in
+  a card beside it; pressing a position on the rail scrolls the list to that turn's
+  row. The minimap reads the transcript rows the list already draws, so folding,
+  pagination, and new turns update it without a second projection.
 - A completed turn shows its final reply and folds earlier assistant prose,
   thinking, and tool calls. Expanding restores their transcript order. The copy
   action copies the displayed reply. If the turn ends with a tool and no final

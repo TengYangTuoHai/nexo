@@ -287,6 +287,10 @@
       "retry": "再試行",
       "preview": "画像プレビュー"
     },
+    "minimap": {
+      "jump": "メッセージへ移動: %{text}",
+      "userMessage": "ユーザーメッセージ"
+    },
     "workingFor": "%{duration} 実行中",
     "working": "実行中…",
     "think": "思考",

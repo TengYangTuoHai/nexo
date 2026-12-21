@@ -287,6 +287,10 @@
       "retry": "重试",
       "preview": "图片预览"
     },
+    "minimap": {
+      "jump": "跳到消息：%{text}",
+      "userMessage": "用户消息"
+    },
     "workingFor": "已运行 %{duration}",
     "working": "运行中…",
     "think": "思考",

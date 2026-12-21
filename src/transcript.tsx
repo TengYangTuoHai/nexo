@@ -2,7 +2,7 @@
  * are Markdown on the canvas, and thinking/tool calls fold into process rows.
  * `src/timeline.ts` owns what a row is; this module only draws it. */
 
-import { cleanup, computed, effect, List, Text, View } from "nsh";
+import { cleanup, computed, effect, List, signal, Text, View } from "nsh";
 import { Icon, tip } from "./ui";
 import type { ListRef } from "nsh";
 import { Button } from "nsh/base";
@@ -27,7 +27,7 @@ import type { StreamingRow } from "./daemonProjection";
 import { MarkdownBody, promptHasList, shouldCollapsePrompt } from "./markdownView";
 import { android, pointerHover } from "./platform";
 import { m3, palette, withAlpha } from "./theme";
-import { EASE, MOTION, duration } from "./motion";
+import { EASE, MOTION, duration, motionAllowed } from "./motion";
 import {
   formatMessageClock,
   showsSteerMarker,
@@ -49,6 +49,9 @@ import { CopyButton } from "./transcriptActions";
 import { AssistantActions, AssistantImages, AssistantTurn } from "./transcriptAssistant";
 import { TranscriptImageLightbox, MessageImage } from "./transcriptImages";
 import { TranscriptLoading } from "./transcriptLoading";
+import { minimapItems, MINIMAP_TARGET_OFFSET } from "./transcriptMinimap";
+import type { MinimapItem } from "./transcriptMinimap";
+import { TranscriptMinimap } from "./transcriptMinimapView";
 import { FileCard } from "./fileCard";
 import type { MessageAttachment } from "./threads";
 import { StepProcessGroup, TurnFoldRowView, WorkingRow } from "./transcriptProcess";
@@ -353,7 +356,41 @@ export function UserMessage(props: { row: () => UserMessageRow }) {
 export function Transcript(props: { compact?: boolean }) {
   let list: ListRef | null = null;
   let followingEnd = true;
+  let measuringRow = false;
+  let measureRowAgain = false;
+  const visibleRow = signal<number | null>(null);
+  const viewportWidth = signal(0);
+  const viewportHeight = signal(0);
+  const minimap = computed(() => minimapItems(rows()));
   let lastFollowRequest = transcriptFollowRequest();
+  const refreshVisibleRow = () => {
+    const node = list;
+    if (node === null || props.compact) return;
+    if (measuringRow) {
+      measureRowAgain = true;
+      return;
+    }
+    measuringRow = true;
+    void node.measureScrollPosition()
+      .then((position) => {
+        if (list === node) visibleRow.set(position?.index ?? null);
+      })
+      .catch(() => {})
+      .finally(() => {
+        measuringRow = false;
+        if (measureRowAgain) {
+          measureRowAgain = false;
+          refreshVisibleRow();
+        }
+      });
+  };
+  const selectMinimapItem = (item: MinimapItem) => {
+    list?.scrollToIndex({
+      index: item.rowIndex,
+      viewOffset: MINIMAP_TARGET_OFFSET,
+      animated: motionAllowed(),
+    });
+  };
   effect(() => {
     if (threadLoading()) list = null;
   });
@@ -374,11 +411,16 @@ export function Transcript(props: { compact?: boolean }) {
     return () => {
       if (list !== node || followingEnd) return;
       const index = rows().findIndex((row) => row.id === id);
-      if (index >= 0) node.scrollToIndex({ index, viewOffset: -anchor.offset, animated: false });
+      if (index >= 0) {
+        node.scrollToIndex({ index, viewOffset: -anchor.offset, animated: false });
+        refreshVisibleRow();
+      }
     };
   });
   cleanup(() => {
     list = null;
+    measuringRow = false;
+    measureRowAgain = false;
     clearTranscriptTimers();
   });
   const offlineEmpty = () => {
@@ -395,7 +437,13 @@ export function Transcript(props: { compact?: boolean }) {
     return shell === null ? "down" : (environmentSession(shell.environmentId)?.status ?? "down");
   };
   return (
-    <View style={{ flex: 1, minHeight: 0 }}>
+    <View
+      style={{ flex: 1, minHeight: 0, position: "relative" }}
+      onLayout={(event) => {
+        viewportWidth.set(event.bounds.size.width);
+        viewportHeight.set(event.bounds.size.height);
+      }}
+    >
       <If when={threadLoading()}>
         <TranscriptLoading compact={props.compact} />
       </If>
@@ -437,29 +485,42 @@ export function Transcript(props: { compact?: boolean }) {
       <If when={!threadLoading() && !offlineEmpty()}>
         <Each of={[activeThreadId() ?? "draft"]} key={(id) => id}>
           {() => (
-            <List
-              testID="transcript"
-              ref={(node) => {
-                list = node;
-                followingEnd = true;
-              }}
-              each={rows()}
-              keyExtractor={(row) => row.id}
-              estimatedItemSize={96}
-              smoothWheel
-              initialScrollAtEnd
-              maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW_END_THRESHOLD }}
-              alignment="bottom"
-              style={{ flex: 1, minHeight: 0 }}
-              contentStyle={{ paddingHorizontal: props.compact ? 12 : 24, paddingVertical: 16 }}
-              onScroll={(event) => {
-                followingEnd = event.contentSize.height - event.size.height - event.offset.y <= FOLLOW_END_THRESHOLD;
-              }}
-              onLoadMoreAtStart={load}
-              loadMoreAtStartThreshold={0.25}
-            >
-              {(row) => <TranscriptCell row={() => row()} />}
-            </List>
+            <View style={{ flex: 1, minHeight: 0, position: "relative" }}>
+              <List
+                testID="transcript"
+                ref={(node) => {
+                  list = node;
+                  followingEnd = true;
+                }}
+                each={rows()}
+                keyExtractor={(row) => row.id}
+                estimatedItemSize={96}
+                smoothWheel
+                initialScrollAtEnd
+                maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW_END_THRESHOLD }}
+                alignment="bottom"
+                style={{ flex: 1, minHeight: 0 }}
+                contentStyle={{ paddingHorizontal: props.compact ? 12 : 24, paddingVertical: 16 }}
+                onScroll={(event) => {
+                  followingEnd = event.contentSize.height - event.size.height - event.offset.y <= FOLLOW_END_THRESHOLD;
+                  refreshVisibleRow();
+                }}
+                onContentSizeChange={() => refreshVisibleRow()}
+                onLoadMoreAtStart={load}
+                loadMoreAtStartThreshold={0.25}
+              >
+                {(row) => <TranscriptCell row={() => row()} />}
+              </List>
+              <If when={!props.compact && pointerHover}>
+                <TranscriptMinimap
+                  items={minimap}
+                  viewportWidth={viewportWidth}
+                  viewportHeight={viewportHeight}
+                  visibleRow={visibleRow}
+                  onSelect={selectMinimapItem}
+                />
+              </If>
+            </View>
           )}
         </Each>
       </If>

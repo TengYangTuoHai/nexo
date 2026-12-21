@@ -65,6 +65,12 @@ export function duration(ms: number): number {
   return reduceMotion() ? 0 : ms;
 }
 
+/** Whether a movement the app asks for — a scroll to a turn — should animate.
+ * A reader who asked for less motion gets the destination at once. */
+export function motionAllowed(): boolean {
+  return !reduceMotion();
+}
+
 /** Whether a continuous effect — a sweep, a shimmer, a breathing caret — should
  * run at all. A user who asked for less motion gets the same text at rest: what
  * is live stays said in the label's words, so the sweep carries no information

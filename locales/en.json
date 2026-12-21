@@ -287,6 +287,10 @@
       "retry": "Retry",
       "preview": "Image preview"
     },
+    "minimap": {
+      "jump": "Jump to message: %{text}",
+      "userMessage": "User message"
+    },
     "workingFor": "Working for %{duration}",
     "working": "Working…",
     "think": "Think",
