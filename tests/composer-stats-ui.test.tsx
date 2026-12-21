@@ -6,7 +6,8 @@
  * the reading is marked as an estimate). Once the response lands, the agent's own
  * numbers replace it — the scripted Pi answers the `stream` prompt with 30 output
  * tokens over 3 seconds, and no session token buckets, so a Pi thread has a speed
- * and no cache share.
+ * and no cache share. Before any reading exists the line keeps its rate slot and
+ * context slot with placeholders rather than disappearing.
  *
  * Run with `scripts/test.sh tests/composer-stats-ui.test.tsx --target macos --display 2`. */
 
@@ -23,8 +24,13 @@ test("the composer states the live rate, then the rate the agent reported", asyn
     });
     await app.waitFor("id:composer-input");
     await app.wait(900);
-    /* Nothing has been written on this window yet, so there is nothing to state. */
-    expect(app.shows("id:composer-stats")).toBe(false);
+    /* Nothing has been written on this window yet: the line is still there, with
+     * its rate and context slots holding placeholders. */
+    expect(app.shows("id:composer-stats")).toBe(true);
+    expect(app.shows("id:composer-stats-idle")).toBe(true);
+    expect(app.shows("id:composer-stats-context")).toBe(true);
+    expect(app.texts().includes("-- tok/s")).toBe(true);
+    expect(app.texts().includes("--%")).toBe(true);
 
     await app.type("id:composer-input", "please stream a reply");
     await app.keyboard.press("enter");

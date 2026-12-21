@@ -301,6 +301,11 @@ fn assistant(state: &mut State, message: &Value) -> Vec<Value> {
     // the wire is superseded by the blocks it carries.
     state.thinking_open = None;
     let body = message.get("message").unwrap_or(&Value::Null);
+    if let Some(usage) = body.get("usage").filter(|value| value.is_object())
+        && let Some(used) = context_used(usage)
+    {
+        state.context_used = Some(used);
+    }
     let content = body.get("content").and_then(Value::as_array);
     let mut blocks = Vec::new();
     for block in content.into_iter().flatten() {
@@ -627,7 +632,10 @@ fn result(state: &mut State, message: &Value) -> Vec<Value> {
     if let Some(id) = message.get("session_id").and_then(Value::as_str) {
         state.session_id = Some(id.to_owned());
     }
-    let mut records = usage(message.get("usage"));
+    if let Some(size) = context_window(state, message) {
+        state.context_size = Some(size);
+    }
+    let mut records = usage(message.get("usage"), state.context_used, state.context_size);
     /* A turn is the moment a session id is certain, because every result carries
      * it; the row must learn it even when the opening init message was missed. */
     if state.session_id != previous_session {
@@ -697,10 +705,51 @@ fn uncached_input(input: Option<u64>, cache_read: Option<u64>, cache_write: Opti
     }
 }
 
+/// What an assistant response filled of the context: its prompt — uncached
+/// input plus both cache buckets — plus the reply it wrote, which the next
+/// request's prompt carries too. Each assistant message states its own call's
+/// usage, so the last one is how full the conversation is now.
+fn context_used(usage: &Value) -> Option<u64> {
+    let count = |key: &str| usage.get(key).and_then(Value::as_u64);
+    let input = count("input_tokens")?;
+    let cache_read = count("cache_read_input_tokens");
+    let cache_write = count("cache_creation_input_tokens");
+    let uncached = uncached_input(Some(input), cache_read, cache_write)?;
+    let prompt = uncached + cache_read.unwrap_or(0) + cache_write.unwrap_or(0);
+    let used = prompt.saturating_add(count("output_tokens").unwrap_or(0));
+    (used > 0).then_some(used)
+}
+
+/// The selected model's context window, as a result's `modelUsage` names it.
+/// The CLI keys that map by the resolved model id, which the catalog row keeps
+/// beside the alias a thread selects; another model's entry is the fallback for
+/// a session whose alias has no resolved id yet.
+fn context_window(state: &State, message: &Value) -> Option<u64> {
+    let entries = message.get("modelUsage")?.as_object()?;
+    let window_of = |key: &str| {
+        entries
+            .get(key)
+            .and_then(|entry| entry.get("contextWindow"))
+            .and_then(Value::as_u64)
+            .filter(|size| *size > 0)
+    };
+    let resolved = state
+        .models
+        .iter()
+        .find(|row| Some(&row.id) == state.model.as_ref())
+        .and_then(|row| row.resolved_model.as_deref());
+    if let Some(size) = resolved.and_then(window_of) {
+        return Some(size);
+    }
+    entries.values()
+        .filter_map(|entry| entry.get("contextWindow").and_then(Value::as_u64))
+        .find(|size| *size > 0)
+}
+
 /// The session's spend, as the turn's result reports it. The buckets are
-/// cumulative for the session; the CLI does not name the next prompt's cost, so
-/// the context figures stay absent rather than guessed at.
-fn usage(raw: Option<&Value>) -> Vec<Value> {
+/// cumulative for the session; the context figures come from the last assistant
+/// message and the result's model window, and stay absent when neither said.
+fn usage(raw: Option<&Value>, context_used: Option<u64>, context_size: Option<u64>) -> Vec<Value> {
     let Some(usage) = raw else {
         return Vec::new();
     };
@@ -709,6 +758,8 @@ fn usage(raw: Option<&Value>) -> Vec<Value> {
     let cache_write = count("cache_creation_input_tokens");
     let record = json!({
         "type": "usage_update",
+        "contextUsed": context_used.filter(|used| *used > 0),
+        "contextSize": context_size.filter(|size| *size > 0),
         "inputTokens": uncached_input(count("input_tokens"), cache_read, cache_write),
         "outputTokens": count("output_tokens"),
         "cacheReadTokens": cache_read,
@@ -1130,7 +1181,7 @@ mod tests {
             "output_tokens": 251,
             "cache_creation_input_tokens": 0,
             "cache_read_input_tokens": 14_033,
-        })));
+        })), None, None);
         assert_eq!(records[0]["inputTokens"], json!(1_068));
         assert_eq!(records[0]["cacheReadTokens"], json!(14_033));
         assert_eq!(records[0]["cacheWriteTokens"], json!(0));
@@ -1142,15 +1193,58 @@ mod tests {
             "output_tokens": 293,
             "cache_creation_input_tokens": 0,
             "cache_read_input_tokens": 21_248,
-        })));
+        })), None, None);
         assert_eq!(exclusive[0]["inputTokens"], json!(609));
         let writing = usage(Some(&json!({
             "input_tokens": 2_000,
             "output_tokens": 100,
             "cache_creation_input_tokens": 500,
             "cache_read_input_tokens": 1_000,
-        })));
+        })), None, None);
         assert_eq!(writing[0]["inputTokens"], json!(2_000));
+    }
+
+    #[test]
+    fn an_assistant_step_states_how_full_the_context_is_and_the_result_its_window() {
+        let mut state = state();
+        let _ = message(
+            &mut state,
+            &json!({
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [{ "type": "text", "text": "Reading the files." }],
+                    "usage": {
+                        "input_tokens": 609,
+                        "output_tokens": 293,
+                        "cache_creation_input_tokens": 0,
+                        "cache_read_input_tokens": 21_248,
+                    },
+                },
+            }),
+        );
+        assert_eq!(state.context_used, Some(22_150));
+
+        let records = message(
+            &mut state,
+            &json!({
+                "type": "result",
+                "subtype": "success",
+                "is_error": false,
+                "usage": {
+                    "input_tokens": 609,
+                    "output_tokens": 293,
+                    "cache_creation_input_tokens": 0,
+                    "cache_read_input_tokens": 21_248,
+                },
+                "modelUsage": {
+                    "claude-sonnet-5-5": { "contextWindow": 200_000 },
+                },
+            }),
+        );
+        assert_eq!(records[0]["type"], json!("usage_update"));
+        assert_eq!(records[0]["contextUsed"], json!(22_150));
+        assert_eq!(records[0]["contextSize"], json!(200_000));
     }
 
     #[test]

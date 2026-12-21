@@ -359,10 +359,12 @@
   },
   "composer": {
     "liveRate": "≈ %{rate}",
+    "rateIdle": "-- tok/s",
     "liveRateTooltip": "Estimated from the characters streamed so far: %{tokens} tokens in %{seconds}s",
     "cacheHit": "Cache hit %{percent}%",
     "totalTokens": "%{tokens} tok",
     "contextPercent": "%{percent}%",
+    "contextUnknown": "--%",
     "askAnything": "Ask anything. @ files, $ skills, / commands",
     "submitting": "Submitting…",
     "preparing": "Preparing…",

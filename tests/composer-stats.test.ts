@@ -55,6 +55,7 @@ test("the session total and context share read from the usage row", () => {
   expect(compactTokens(128_000_000)).toBe("128M");
 
   expect(contextPercent(usage({ contextUsed: 78_000, contextSize: 200_000 }))).toBe(39);
+  expect(contextPercent(usage({ contextUsed: 0, contextSize: 200_000 }))).toBe(0);
   expect(contextPercent(usage({ contextUsed: 1_000, contextSize: 500 }))).toBe(100);
   expect(contextPercent(usage({ contextUsed: 78_000 }))).toBeNull();
   expect(contextPercent(usage({ contextUsed: 78_000, contextSize: 0 }))).toBeNull();

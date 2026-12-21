@@ -221,6 +221,11 @@ pub struct State {
     pub subagents: HashMap<String, Vec<Value>>,
     /// Claude Code's background tasks, by the id its `task_*` messages use.
     tasks: HashMap<String, TaskState>,
+    /// What the last assistant message's prompt and reply filled, and the
+    /// selected model's context window when a result names one. Together they
+    /// state how full the conversation's context is.
+    pub context_used: Option<u64>,
+    pub context_size: Option<u64>,
 }
 
 impl State {

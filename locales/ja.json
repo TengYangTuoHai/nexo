@@ -359,10 +359,12 @@
   },
   "composer": {
     "liveRate": "≈ %{rate}",
+    "rateIdle": "-- tok/s",
     "liveRateTooltip": "流れてきた文字数からの推定：%{tokens} tokens / %{seconds}s",
     "cacheHit": "キャッシュヒット %{percent}%",
     "totalTokens": "%{tokens} tok",
     "contextPercent": "%{percent}%",
+    "contextUnknown": "--%",
     "askAnything": "何でも入力。@ ファイル、$ スキル、/ コマンド",
     "submitting": "送信中…",
     "preparing": "準備中…",

@@ -520,15 +520,14 @@ function ComposerStats() {
     return `linear-gradient(to top, ${clear} 0px, ${clear} 17px, ${shade} 17px, ${clear} 27px)`;
   };
   return (
-    <If when={speed() !== null || tokenTotal() !== null || cacheHit() !== null || context() !== null}>
-      <View
-        class="w-full"
-        style={{
-          width: "100%",
-          paddingHorizontal: ios ? 14 : 22,
-          marginBottom: ios ? 6 : -17,
-        }}
-      >
+    <View
+      class="w-full"
+      style={{
+        width: "100%",
+        paddingHorizontal: ios ? 14 : 22,
+        marginBottom: ios ? 6 : -17,
+      }}
+    >
         <View
           testID="composer-stats"
           class="w-full flex-row items-center justify-center overflow-hidden"
@@ -585,9 +584,9 @@ function ComposerStats() {
                   }
           }
         >
-          <If when={speed()}>{(reading) => (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
-              <Icon src={gaugeIcon} size={13} tint={statsTint()} />
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+            <Icon src={gaugeIcon} size={13} tint={statsTint()} />
+            <If when={speed()}>{(reading) => (
               <StatsReading
                 testID={reading().kind === "live" ? "composer-stats-live" : "composer-stats-rate"}
                 label={reading().label}
@@ -597,8 +596,11 @@ function ComposerStats() {
                     : t("transcript.tokenRateTooltip", { tokens: reading().tokens, seconds: reading().seconds })
                 }
               />
-            </View>
-          )}</If>
+            )}</If>
+            <If when={speed() === null}>
+              <StatsReading testID="composer-stats-idle" label={t("composer.rateIdle")} />
+            </If>
+          </View>
           <If when={tokenTotal() !== null || cacheHit() !== null}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
               <Icon src={databaseIcon} size={13} tint={statsTint()} />
@@ -618,18 +620,17 @@ function ComposerStats() {
               )}</If>
             </View>
           </If>
-          <If when={context()}>{(percent) => (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
-              <ContextRing percent={percent()} />
-              <StatsReading
-                testID="composer-stats-context"
-                label={t("composer.contextPercent", { percent: percent() })}
-              />
-            </View>
-          )}</If>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+            <ContextRing percent={context() ?? 0} />
+            <StatsReading
+              testID="composer-stats-context"
+              label={context() === null
+                ? t("composer.contextUnknown")
+                : t("composer.contextPercent", { percent: context() ?? 0 })}
+            />
+          </View>
         </View>
       </View>
-    </If>
   );
 }
 
@@ -658,8 +659,8 @@ function ContextRing(props: { percent: number }) {
 }
 
 /** One reading inside the composer's attached banner, set in T3 Code's notice
- * size and weight, in the stats line's muted tone so the icons and words read
- * as one quiet row. */
+ * size at the text's own regular weight, in the stats line's muted tone so the
+ * icons and words read as one quiet row. */
 function StatsReading(props: { testID: string; label: string; tooltip?: string }) {
   return (
     <View
@@ -673,7 +674,6 @@ function StatsReading(props: { testID: string; label: string; tooltip?: string }
           color: statsTint(),
           fontSize: 12,
           lineHeight: ios ? 18 : 24,
-          fontWeight: "500",
           fontVariant: ["tabular-nums"],
           numberOfLines: 1,
         }}
