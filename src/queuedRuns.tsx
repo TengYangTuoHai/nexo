@@ -21,7 +21,7 @@ import {
   visibleQueueRows,
 } from "./composerQueue";
 import type { QueuedPrompt } from "./composerQueue";
-import { android } from "./platform";
+import { android, ios } from "./platform";
 import { m3, palette, withAlpha } from "./theme";
 import arrowUpIcon from "../assets/icons/arrow-up.svg";
 import pencilIcon from "../assets/icons/pencil.svg";
@@ -60,7 +60,14 @@ export function QueuedRuns() {
           <View
             onPress={() => queueExpanded.set(!queueExpanded())}
             class="flex-row items-center"
-            style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 4, paddingBottom: 4 }}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              minHeight: ios ? 44 : undefined,
+              gap: 4,
+              paddingHorizontal: ios ? 8 : 4,
+              paddingBottom: ios ? 0 : 4,
+            }}
           >
             <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>
               {queueExpanded() ? t("transcript.showLess") : t("transcript.showAllQueued", { count: rows().length })}
@@ -157,13 +164,15 @@ export function QueueAction(props: {
       android={android ? { ripple: { color: m3.ripple } } : undefined}
       hoverStyle={{ backgroundColor: palette.accent }}
       style={{
-        height: android ? 34 : 24,
+        height: ios ? 44 : android ? 34 : 24,
+        minWidth: ios && props.label === undefined ? 44 : undefined,
+        justifyContent: "center",
         flexShrink: 0,
         flexDirection: "row",
         alignItems: "center",
         gap: 4,
-        paddingHorizontal: props.label === undefined ? (android ? 9 : 5) : (android ? 12 : 7),
-        borderRadius: android ? 999 : 6,
+        paddingHorizontal: props.label === undefined ? (ios ? 10 : android ? 9 : 5) : (ios ? 12 : android ? 12 : 7),
+        borderRadius: android ? 999 : ios ? 10 : 6,
       }}
     >
       <If when={props.icon !== undefined}>

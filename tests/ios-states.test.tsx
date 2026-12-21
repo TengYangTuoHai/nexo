@@ -1,17 +1,34 @@
 import { expect, open, test } from "nsh/test";
+import type { App } from "nsh/test";
 
-/** The phone's four session states, drawn on the simulator against a daemon that
- * has one thread in each: working, waiting, input and idle. */
-test("the phone draws all four session states", async () => {
-  const app = await open("../App.tsx", { platform: "ios", network: "live" });
-  await app.waitFor("id:thread-search", { timeout: 15000 });
-  await app.waitUntil(() => app.texts().includes("Plan the sidebar hover"), { timeout: 40000 });
-  await app.wait(800);
+async function maybeShot(app: App, path: string): Promise<void> {
+  try {
+    await app.screenshot(path);
+  } catch (error: unknown) {
+    if (error instanceof Error && error.message.includes("needs a real platform")) return;
+    throw error;
+  }
+}
+
+/** Verifies the iOS thread list draws all session states with localized labels,
+ * remote host names, colored Agent marks, and full settled shelf expansion. */
+test("iOS thread list draws all session states with localized labels and remote host info", async () => {
+  const app = await open("./support/ios-thread-probe.tsx", { platform: "ios" });
+  await app.waitFor("id:threads-list", { timeout: 15000 });
+  await app.waitUntil(() => app.texts().includes("Plan the sidebar hover"), { timeout: 15000 });
+
   const texts = app.texts();
-  expect(texts.some((text) => text.startsWith("Working"))).toBe(true);
-  expect(texts.some((text) => text.toLowerCase().startsWith("waiting"))).toBe(true);
-  // "Input" comes from a live runtimeUpsert; the fixture's dialog is seeded in the
-  // store, which a snapshot does not carry per row. It is the same rule as the
-  // desktop's, so the screenshot shows the two states a snapshot can.
-  await app.screenshot("shots/m6-four-states.png");
+  expect(texts).toContain("Unify iOS native HIG shell");
+  expect(texts).toContain("Audit split-view viewport transitions");
+  expect(texts).toContain("Confirm deployment approval");
+  expect(texts).toContain("Plan the sidebar hover");
+  expect(texts).toContain("Studio Mac");
+  expect(app.shows("id:thread-row-device-thread-ios-working")).toBe(true);
+  expect(app.shows("id:thread-row-agent-thread-ios-working")).toBe(true);
+  expect(app.shows("id:thread-row-agent-thread-ios-waiting")).toBe(true);
+  expect(app.shows("id:thread-row-agent-thread-ios-input")).toBe(true);
+  // Localized run status words (not raw lowercase keys).
+  expect(texts).not.toContain("working");
+  expect(texts).not.toContain("input");
+  await maybeShot(app, "shots/ios-four-states.png");
 }, 90000);

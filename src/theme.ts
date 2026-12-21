@@ -170,6 +170,31 @@ export const m3 = {
 };
 
 /**
+ * Apple UIKit system surface, fill, label and tint roles for iOS / iPadOS.
+ * Held alongside desktop and Android M3 palettes in `nsh.json` so iOS uses
+ * true `#f2f2f7` / `#ffffff` light and `#000000` / `#1c1c1e` dark inset-grouped
+ * contrast without wireframe borders or altering macOS / Android.
+ */
+export const iosTheme = {
+  get groupedBg() { return token("ios-grouped-bg"); },
+  get card() { return token("ios-card"); },
+  get elevated() { return token("ios-elevated"); },
+  get fill() { return token("ios-fill"); },
+  get fillSecondary() { return token("ios-fill-secondary"); },
+  get separator() { return token("ios-separator"); },
+  get label() { return token("ios-label"); },
+  get secondaryLabel() { return token("ios-secondary-label"); },
+  get tertiaryLabel() { return token("ios-tertiary-label"); },
+  get accent() { return token("ios-accent"); },
+  get accentTint() { return token("ios-accent-tint"); },
+  get destructive() { return token("ios-destructive"); },
+  get destructiveTint() { return token("ios-destructive-tint"); },
+  get composerBg() { return token("ios-composer-bg"); },
+  get composerBorder() { return token("ios-composer-border"); },
+  get segmentThumb() { return token("ios-segment-thumb"); },
+};
+
+/**
  * `color` with its alpha scaled by `alpha` (0–1). A token resolves to `#rrggbbaa`,
  * so a role that needs a fainter tint than its token carries — T3 Code's
  * `bg-input/40` behind a segmented control, a focus ring, a fade — is mixed down

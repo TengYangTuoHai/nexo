@@ -74,8 +74,8 @@ import { cacheHitPercent, clearStream, compactTokens, contextPercent, endStream,
 import type { CompletionRow } from "./composerCompletion";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
 import { setLocale, t } from "nsh/i18n";
-import { android, mobile, pointerHover } from "./platform";
-import { m3, restoreThemeAppearance, palette, withAlpha } from "./theme";
+import { android, ios, mobile, pointerHover } from "./platform";
+import { iosTheme, m3, restoreThemeAppearance, palette, withAlpha } from "./theme";
 import { EASE, MOTION, duration } from "./motion";
 import { appLanguage, restoreAppLanguage } from "./i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./modelPicker";
@@ -525,8 +525,8 @@ function ComposerStats() {
         class="w-full"
         style={{
           width: "100%",
-          paddingHorizontal: 22,
-          marginBottom: -17,
+          paddingHorizontal: ios ? 14 : 22,
+          marginBottom: ios ? 6 : -17,
         }}
       >
         <View
@@ -551,25 +551,38 @@ function ComposerStats() {
                   backgroundColor: m3.surfaceContainer,
                   overflow: "hidden",
                 }
-              : {
-                  width: "100%",
-                  flexDirection: "row",
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  columnGap: 16,
-                  rowGap: 2,
-                  paddingHorizontal: 12,
-                  paddingTop: 4,
-                  paddingBottom: 21,
-                  borderRadius: 16,
-                  borderWidth: 1,
-                  borderColor: palette.border,
-                  backgroundColor: withAlpha(palette.card, 0.8),
-                  backgroundImage: seamShade(),
-                  backdropFilter: "blur(12px) saturate(1.14)",
-                  overflow: "hidden",
-                }
+              : ios
+                ? {
+                    width: "100%",
+                    flexDirection: "row",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    columnGap: 10,
+                    rowGap: 2,
+                    paddingHorizontal: 0,
+                    paddingVertical: 0,
+                    backgroundColor: "transparent",
+                  }
+                : {
+                    width: "100%",
+                    flexDirection: "row",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    columnGap: 16,
+                    rowGap: 2,
+                    paddingHorizontal: 12,
+                    paddingTop: 4,
+                    paddingBottom: 21,
+                    borderRadius: 16,
+                    borderWidth: 1,
+                    borderColor: palette.border,
+                    backgroundColor: withAlpha(palette.card, 0.8),
+                    backgroundImage: seamShade(),
+                    backdropFilter: "blur(12px) saturate(1.14)",
+                    overflow: "hidden",
+                  }
           }
         >
           <If when={speed()}>{(reading) => (
@@ -622,7 +635,7 @@ function ComposerStats() {
 
 /** The shared muted tone of the composer's statistics line, per platform. */
 function statsTint(): string {
-  return android ? m3.onSurfaceVariant : palette.mutedForeground;
+  return ios ? iosTheme.secondaryLabel : android ? m3.onSurfaceVariant : palette.mutedForeground;
 }
 
 /** The context window's share as a small ring, its unfilled part a muted track. */
@@ -659,7 +672,7 @@ function StatsReading(props: { testID: string; label: string; tooltip?: string }
         style={{
           color: statsTint(),
           fontSize: 12,
-          lineHeight: 24,
+          lineHeight: ios ? 18 : 24,
           fontWeight: "500",
           fontVariant: ["tabular-nums"],
           numberOfLines: 1,
@@ -783,19 +796,28 @@ export function Composer(props: { autoFocus?: boolean }) {
                 borderColor: droppingFiles() ? m3.primary : "transparent",
                 backgroundColor: m3.surfaceContainerHigh,
               }
-            : {
-                width: "100%",
-                zIndex: 1,
-                borderRadius: 16,
-                borderWidth: 1,
-                borderColor: droppingFiles() ? palette.primary : palette.border,
-                backgroundColor: palette.card,
-                backdropFilter: "blur(16px) saturate(1.08)",
-                boxShadow: [
-                  { x: 0, y: 14, blur: 32, spread: -18, color: palette.shadow },
-                  { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
-                ],
-              }
+            : ios
+              ? {
+                  width: "100%",
+                  zIndex: 1,
+                  borderRadius: 24,
+                  borderWidth: droppingFiles() ? 1.5 : 0.5,
+                  borderColor: droppingFiles() ? iosTheme.accent : iosTheme.composerBorder,
+                  backgroundColor: iosTheme.composerBg,
+                }
+              : {
+                  width: "100%",
+                  zIndex: 1,
+                  borderRadius: 16,
+                  borderWidth: 1,
+                  borderColor: droppingFiles() ? palette.primary : palette.border,
+                  backgroundColor: palette.card,
+                  backdropFilter: "blur(16px) saturate(1.08)",
+                  boxShadow: [
+                    { x: 0, y: 14, blur: 32, spread: -18, color: palette.shadow },
+                    { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
+                  ],
+                }
         }
       >
         <If when={!ready()}>
@@ -808,9 +830,9 @@ export function Composer(props: { autoFocus?: boolean }) {
               justifyContent: "space-between",
               gap: 8,
               paddingHorizontal: 14,
-              paddingVertical: 8,
-              borderBottomWidth: 1,
-              borderBottomColor: palette.border,
+              paddingVertical: ios ? 2 : 8,
+              borderBottomWidth: ios ? 0.5 : 1,
+              borderBottomColor: ios ? iosTheme.separator : palette.border,
             }}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
@@ -862,16 +884,32 @@ export function Composer(props: { autoFocus?: boolean }) {
                   void retryEnvironment(activeEnvironmentId());
                 }}
                 hoverStyle={{ backgroundColor: palette.accent }}
-                style={{ flexShrink: 0, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, cursor: "pointer" }}
+                style={{
+                  flexShrink: 0,
+                  minHeight: ios ? 44 : undefined,
+                  justifyContent: "center",
+                  paddingHorizontal: ios ? 12 : 8,
+                  paddingVertical: ios ? 0 : 3,
+                  borderRadius: ios ? 8 : 6,
+                  cursor: "pointer",
+                }}
               >
-                <Text style={{ color: palette.foreground, fontSize: 12, fontWeight: "500" }}>
+                <Text style={{ color: ios ? iosTheme.accent : palette.foreground, fontSize: ios ? 13 : 12, fontWeight: ios ? "600" : "500" }}>
                   {t("environment.reconnectNow")}
                 </Text>
               </View>
             </If>
           </View>
         </If>
-        <View class="w-full" style={{ width: "100%", paddingHorizontal: 16, paddingTop: 14, paddingBottom: 8 }}>
+        <View
+          class="w-full"
+          style={{
+            width: "100%",
+            paddingHorizontal: ios ? 14 : 16,
+            paddingTop: ios ? 10 : 14,
+            paddingBottom: ios ? 4 : 8,
+          }}
+        >
           <If when={draftTerminalContexts().length > 0}>
             <View testID="composer-terminal-contexts" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingBottom: 8 }}>
               <Each of={draftTerminalContexts()} key={(context) => context.id}>
@@ -886,7 +924,7 @@ export function Composer(props: { autoFocus?: boolean }) {
                       testID={`terminal-context-remove-${context().id}`}
                       accessibilityLabel={t("terminal.removeContext")}
                       onPress={() => removeDraftTerminalContext(context().id)}
-                      style={{ alignItems: "center", justifyContent: "center", width: 25, height: 26 }}
+                      style={{ alignItems: "center", justifyContent: "center", width: ios ? 44 : 25, height: ios ? 44 : 26 }}
                     >
                       <Icon src={xIcon} size={11} tint={palette.mutedForeground} />
                     </View>
@@ -940,21 +978,30 @@ export function Composer(props: { autoFocus?: boolean }) {
             autoFocus={props.autoFocus ?? true}
             style={{
               width: "100%",
-              minHeight: MIN_EDITOR_HEIGHT,
+              minHeight: ios ? 36 : MIN_EDITOR_HEIGHT,
               maxHeight: MAX_EDITOR_HEIGHT,
-              padding: 4,
-              color: palette.foreground,
-              placeholderColor: palette.placeholder,
-              caretColor: palette.primary,
-              fontSize: 14,
-              lineHeight: EDITOR_LINE_HEIGHT,
+              padding: ios ? 2 : 4,
+              color: ios ? iosTheme.label : palette.foreground,
+              placeholderColor: ios ? iosTheme.tertiaryLabel : palette.placeholder,
+              caretColor: ios ? iosTheme.accent : palette.primary,
+              fontSize: ios ? 16 : 14,
+              lineHeight: ios ? 22 : EDITOR_LINE_HEIGHT,
               backgroundColor: "transparent",
               borderWidth: 0,
             }}
           />
         </View>
 
-        <View class="flex-row items-center w-full" style={{ flexDirection: "row", alignItems: "center", width: "100%", paddingHorizontal: android ? 10 : 8, paddingBottom: android ? 10 : 8 }}>
+        <View
+          class="flex-row items-center w-full"
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            width: "100%",
+            paddingHorizontal: ios ? 8 : android ? 10 : 8,
+            paddingBottom: ios ? 6 : android ? 10 : 8,
+          }}
+        >
           <View
             testID="composer-attach"
             onPress={pickDraftAttachments}
@@ -962,18 +1009,33 @@ export function Composer(props: { autoFocus?: boolean }) {
             class="items-center justify-center"
             android={android ? { ripple: { color: m3.ripple, borderless: true } } : undefined}
             hoverStyle={{ backgroundColor: palette.accent }}
-            activeStyle={android ? undefined : { backgroundColor: palette.accent }}
+            activeStyle={ios ? { opacity: 0.5 } : android ? undefined : { backgroundColor: palette.accent }}
             style={{
-              width: android ? 40 : 28,
-              height: android ? 40 : 28,
+              width: ios ? 44 : android ? 40 : 28,
+              height: ios ? 44 : android ? 40 : 28,
               flexShrink: 0,
               alignItems: "center",
               justifyContent: "center",
-              borderRadius: android ? 20 : 8,
-              marginRight: 8,
+              borderRadius: android ? 20 : ios ? 22 : 8,
+              marginRight: ios ? 2 : 8,
             }}
           >
-            <Icon src={paperclipIcon} size={android ? 20 : 16} tint={android ? m3.onSurfaceVariant : palette.mutedForeground} style={{ transform: "translateY(1px)" }} />
+            {ios ? (
+              <View
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: 17,
+                  backgroundColor: iosTheme.fill,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Icon src={paperclipIcon} size={17} tint={iosTheme.secondaryLabel} />
+              </View>
+            ) : (
+              <Icon src={paperclipIcon} size={android ? 20 : 16} tint={android ? m3.onSurfaceVariant : palette.mutedForeground} style={{ transform: "translateY(1px)" }} />
+            )}
           </View>
 
           <View class="flex-1 flex-row items-center justify-end" style={{ flexDirection: "row", alignItems: "center", flex: 1, minWidth: 0, justifyContent: "flex-end", gap: 2 }}>
@@ -1017,6 +1079,7 @@ export function Composer(props: { autoFocus?: boolean }) {
               class="items-center justify-center"
               android={android ? { ripple: { color: m3.ripple } } : undefined}
               hoverStyle={{ backgroundColor: palette.error }}
+              activeStyle={ios ? { opacity: 0.65 } : undefined}
               style={
                 android
                   ? {
@@ -1029,23 +1092,47 @@ export function Composer(props: { autoFocus?: boolean }) {
                       borderRadius: 20,
                       backgroundColor: m3.error,
                     }
-                  : {
-                      width: 32,
-                      height: 32,
-                      flexShrink: 0,
-                      marginLeft: 8,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      borderRadius: 16,
-                      backgroundColor: palette.error,
-                      boxShadow: [
-                        { x: 0, y: 1, blur: 2, color: withAlpha(palette.error, 0.24) },
-                        { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
-                      ],
-                    }
+                  : ios
+                    ? {
+                        width: 44,
+                        height: 44,
+                        flexShrink: 0,
+                        marginLeft: 2,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }
+                    : {
+                        width: 32,
+                        height: 32,
+                        flexShrink: 0,
+                        marginLeft: 8,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: 16,
+                        backgroundColor: palette.error,
+                        boxShadow: [
+                          { x: 0, y: 1, blur: 2, color: withAlpha(palette.error, 0.24) },
+                          { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
+                        ],
+                      }
               }
             >
-              <Icon src={stopIcon} size={android ? 14 : 12} tint={android ? m3.onError : palette.primaryForeground} />
+              {ios ? (
+                <View
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 17,
+                    backgroundColor: iosTheme.destructive,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Icon src={stopIcon} size={13} tint={palette.onData} />
+                </View>
+              ) : (
+                <Icon src={stopIcon} size={android ? 14 : 12} tint={android ? m3.onError : palette.primaryForeground} />
+              )}
             </View>
           </If>
           <If when={!showStop() && !submissionLocked()}>
@@ -1059,6 +1146,7 @@ export function Composer(props: { autoFocus?: boolean }) {
               class="items-center justify-center"
               android={android ? { ripple: { color: m3.ripple } } : undefined}
               hoverStyle={{ backgroundColor: ready() && hasDraft() ? withAlpha(palette.primary, 0.9) : palette.muted, transform: "scale(1.05)" }}
+              activeStyle={ios ? { opacity: 0.65 } : undefined}
               style={
                 android
                   ? {
@@ -1074,38 +1162,69 @@ export function Composer(props: { autoFocus?: boolean }) {
                       transitionDuration: duration(MOTION.instant),
                       transitionTimingFunction: EASE.settle,
                     }
-                  : {
-                      width: 32,
-                      height: 32,
-                      flexShrink: 0,
-                      marginLeft: 8,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      borderRadius: 16,
-                      backgroundColor: ready() && hasDraft() ? palette.primary : palette.muted,
-                      transitionProperty: "background-color, transform",
-                      transitionDuration: duration(MOTION.instant),
-                      transitionTimingFunction: EASE.settle,
-                      boxShadow: [
-                        { x: 0, y: 1, blur: 2, color: ready() && hasDraft() ? withAlpha(palette.primary, 0.24) : "transparent" },
-                        { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
-                      ],
-                    }
+                  : ios
+                    ? {
+                        width: 44,
+                        height: 44,
+                        flexShrink: 0,
+                        marginLeft: 2,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }
+                    : {
+                        width: 32,
+                        height: 32,
+                        flexShrink: 0,
+                        marginLeft: 8,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: 16,
+                        backgroundColor: ready() && hasDraft() ? palette.primary : palette.muted,
+                        transitionProperty: "background-color, transform",
+                        transitionDuration: duration(MOTION.instant),
+                        transitionTimingFunction: EASE.settle,
+                        boxShadow: [
+                          { x: 0, y: 1, blur: 2, color: ready() && hasDraft() ? withAlpha(palette.primary, 0.24) : "transparent" },
+                          { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
+                        ],
+                      }
               }
             >
-              <Icon
-                src={running() ? (mode() === "queue" ? listPlusIcon : cornerUpRightIcon) : arrowUpIcon}
-                size={android ? 18 : running() ? 16 : 14}
-                tint={
-                  android
-                    ? ready() && hasDraft()
-                      ? m3.onPrimary
-                      : m3.onSurfaceVariant
-                    : ready() && hasDraft()
-                      ? palette.primaryForeground
-                      : palette.mutedForeground
-                }
-              />
+              {ios ? (
+                <View
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 17,
+                    backgroundColor: ready() && hasDraft() ? iosTheme.accent : iosTheme.fill,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    transitionProperty: "background-color",
+                    transitionDuration: duration(MOTION.instant),
+                    transitionTimingFunction: EASE.settle,
+                  }}
+                >
+                  <Icon
+                    src={running() ? (mode() === "queue" ? listPlusIcon : cornerUpRightIcon) : arrowUpIcon}
+                    size={16}
+                    tint={ready() && hasDraft() ? palette.onData : iosTheme.tertiaryLabel}
+                  />
+                </View>
+              ) : (
+                <Icon
+                  src={running() ? (mode() === "queue" ? listPlusIcon : cornerUpRightIcon) : arrowUpIcon}
+                  size={android ? 18 : running() ? 16 : 14}
+                  tint={
+                    android
+                      ? ready() && hasDraft()
+                        ? m3.onPrimary
+                        : m3.onSurfaceVariant
+                      : ready() && hasDraft()
+                        ? palette.primaryForeground
+                        : palette.mutedForeground
+                  }
+                />
+              )}
             </View>
           </If>
         </View>
@@ -1120,10 +1239,10 @@ export function Composer(props: { autoFocus?: boolean }) {
           flexWrap: mobile ? "wrap" : "nowrap",
           alignItems: "center",
           width: "100%",
-          paddingHorizontal: 8,
-          paddingTop: 8,
-          paddingBottom: 8,
-          gap: 8,
+          paddingHorizontal: ios ? 6 : 8,
+          paddingTop: ios ? 4 : 8,
+          paddingBottom: ios ? 0 : 8,
+          gap: ios ? 6 : 8,
           rowGap: mobile ? 4 : undefined,
         }}
       >
@@ -1161,14 +1280,15 @@ export function Composer(props: { autoFocus?: boolean }) {
               android={android ? { ripple: { color: m3.ripple } } : undefined}
               hoverStyle={{ backgroundColor: palette.accent }}
               style={{
-                height: android ? 34 : 28,
+                height: ios ? 34 : android ? 34 : 28,
                 flexShrink: 0,
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "center",
-                gap: 6,
-                paddingHorizontal: android ? 10 : 7,
-                borderRadius: android ? 999 : 8,
+                gap: 5,
+                paddingHorizontal: ios ? 10 : android ? 10 : 7,
+                borderRadius: ios || android ? 999 : 8,
+                backgroundColor: ios ? iosTheme.fill : "transparent",
               }}
             >
               <Icon
@@ -1250,10 +1370,11 @@ export function WorkspaceControl() {
           style={{
             flexDirection: "row",
             alignItems: "center",
+            minHeight: ios ? 44 : undefined,
             gap: 6,
-            paddingHorizontal: 6,
-            paddingVertical: 4,
-            borderRadius: 6,
+            paddingHorizontal: ios ? 10 : 6,
+            paddingVertical: ios ? 0 : 4,
+            borderRadius: ios ? 8 : 6,
             flexShrink: 0,
           }}
         >
@@ -1338,10 +1459,11 @@ export function SessionControl() {
         style={{
           flexDirection: "row",
           alignItems: "center",
+          minHeight: ios ? 44 : undefined,
           gap: 6,
-          paddingHorizontal: 6,
-          paddingVertical: 4,
-          borderRadius: 6,
+          paddingHorizontal: ios ? 10 : 6,
+          paddingVertical: ios ? 0 : 4,
+          borderRadius: ios ? 8 : 6,
           flexShrink: 0,
         }}
       >
@@ -1856,7 +1978,7 @@ export function ComposerControl(props: {
    * chip reads as `Permissions: Supervised`, not just "Supervised". */
   accessibilityLabel?: string;
 }) {
-  const height = android ? 38 : 28;
+  const height = ios ? 36 : android ? 38 : 28;
   const hover = props.onHoverChange;
   return (
     <View
@@ -1874,7 +1996,7 @@ export function ComposerControl(props: {
       class="flex-row items-center justify-center"
       android={android ? { ripple: { color: m3.ripple } } : undefined}
       hoverStyle={{ backgroundColor: palette.accent }}
-      activeStyle={android ? undefined : { backgroundColor: palette.accent }}
+      activeStyle={ios ? { opacity: 0.6 } : android ? undefined : { backgroundColor: palette.accent }}
       style={{
         height,
         flexShrink: 1,
@@ -1883,9 +2005,9 @@ export function ComposerControl(props: {
         alignItems: "center",
         justifyContent: "center",
         gap: 6,
-        paddingHorizontal: android ? 12 : props.small ? 7 : 8,
-        borderRadius: android ? 999 : 8,
-        backgroundColor: android && !props.small ? m3.surfaceContainerHighest : "transparent",
+        paddingHorizontal: ios || android ? 12 : props.small ? 7 : 8,
+        borderRadius: ios || android ? 999 : 8,
+        backgroundColor: ios && !props.small ? iosTheme.fill : android && !props.small ? m3.surfaceContainerHighest : "transparent",
       }}
     >
       {props.icon}

@@ -67,8 +67,21 @@ owns the sidebar, the composer and the details panel. Mobile devices are remotes
 list and drive machines over LAN or SSH without running an agent locally, and each mobile
 platform keeps its own native design language rather than sharing one cross-platform skin:
 
-- **iOS** keeps UIKit's navigation stack, grouped inset lists, and page sheets in
-  `src/mobile/`.
+- **iOS / iPadOS** follows Apple HIG (UIKit) in `src/mobile/ios/`: true UIKit system
+  roles (`ios-*` in `nsh.json`, read through `iosTheme` in `src/theme.ts` — `#f2f2f7`
+  over `#ffffff` borderless inset-grouped cards in light mode, pure `#000000` over
+  `#1c1c1e` cards in dark mode, borderless system fills for search bars, segmented
+  controls, and the rounded iOS composer), a single root native `NavStack` with large
+  titles (`headerLargeTitle` on compact widths with the search pill as item 0 inside
+  `<List>`), shadowless iOS 26 navigation bars, SF Symbols via `ios.headerLeftItems` /
+  `ios.headerRightItems`, and interactive swipe-back for multi-step flows (Settings,
+  Machines, SSH keys, Workspace changes, Project scripts, Message search), native
+  `pageSheet` modals with detents and grabbers only for quick contextual pickers,
+  restrained `Haptics`, 44pt+ touch targets across iOS controls, and an adaptive layout
+  that switches at `840pt` between single-pane phone/narrow navigation and a collapsible
+  iPad two-pane list-detail split (`SplitView` was evaluated and deferred because NSH's
+  current `UISplitViewController` wrapper renders blank on iOS 27 Simulator and stacks
+  both columns in headless `platform: "ios"` runs).
 - **Android** follows Material Design 3 in `src/mobile/android/`: a tonal surface
   hierarchy (`m3-*` roles in `nsh.json`, read through `m3` in `src/theme.ts`, with a
   charcoal dark ground and tonal containers), native `NavStack` pages with predictive
@@ -160,32 +173,35 @@ line. Where a screen's change has no motion, that is written with its reason.
 
 ### The phone & tablet
 
-Mobile is a native presenter on each platform: iOS uses UIKit's navigation stack and page
-sheets, while Android uses Material 3 (`src/mobile/android/`) with NSH's navigation stack
-and predictive back for pages (threads, settings, machines, SSH keys, workspace changes,
-project scripts, message search), NSH's modal bottom sheet for quick contextual pickers,
-and an adaptive two-pane list-detail split on tablet widths. The app adds no custom
-navigation transitions on either platform — a motion of ours inside a system transition
-reads as a hitch, and the device's own navigation already carries the motion.
+Mobile is a native presenter on each platform: iOS / iPadOS (`src/mobile/ios/`) uses
+UIKit's navigation stack, large titles, SF Symbol bar items, grouped inset lists, and
+native `pageSheet` modals, while Android (`src/mobile/android/`) uses Material 3 with
+NSH's navigation stack, predictive back, and modal bottom sheets. Both platforms push
+multi-step flows (threads, settings, machines, SSH keys, workspace changes, project
+scripts, message search) onto the native `NavStack`, reserve modal sheets for quick
+contextual pickers, and adapt between single-pane navigation and a collapsible two-pane
+list-detail split on wide tablet widths. The app adds no custom navigation transitions
+on either platform — a motion of ours inside a system transition reads as a hitch, and
+the device's own navigation already carries the motion.
 
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
-| Open or close a modal sheet (model picker, new thread, thread details, project filter, background tasks, draft sessions; plus iOS machines/settings/search) | iOS: native page sheet; Android: NSH bottom sheet slides from the edge while the scrim fades | both appear and disappear at rest; no slide or fade |
+| Open or close a modal sheet (model picker, new thread, thread details, project filter, background tasks, draft sessions) | iOS: native UIKit `pageSheet`; Android: NSH bottom sheet slides from the edge while the scrim fades | both appear and disappear at rest; no slide or fade |
 | The Android model picker opens on the selected model and agent chip | the list and chip row jump to them with no scroll animation, so they arrive already at rest with the sheet | same |
-| Drag a sheet's grabber between detents | NSH `Sheet` follows the finger and settles to the nearest detent | the sheet jumps to the chosen detent |
-| Open a thread, draft, settings, machines, changes, scripts or search page, or go back | iOS: native push/pop and swipe back; Android: native stack push/pop and predictive back | both settle at once |
-| Android tablet: collapse or expand the left thread list pane | `LayoutAnimation` for that commit, `base`, ease-in-out | `duration()` gives 0; the pane jumps |
-| Android back inside a multi-page modal sheet (model picker, new thread) | the body swaps back to the previous page in place, with no transition | same |
+| Drag a sheet's grabber between detents | NSH `Sheet` / UIKit sheet follows the finger and settles to the nearest detent | the sheet jumps to the chosen detent |
+| Open a thread, draft, settings, machines, SSH keys, changes, scripts or search page, or go back | iOS: native UIKit push/pop and swipe back; Android: native stack push/pop and predictive back | both settle at once |
+| iPad / Android tablet: collapse or expand the left thread list pane | `LayoutAnimation` for that commit, `base`, ease-in-out | `duration()` gives 0; the pane jumps |
+| Back inside a multi-page contextual modal sheet (model picker, new thread) | the body swaps back to the previous page in place, with no transition | same |
 | Expand or collapse Settled / Archived shelves on the thread list | rows arrive or leave with the layout commit; no per-row wave | same |
 | Long-press a thread row for its context menu | iOS: native `UIContextMenuInteraction`; Android: native popup menu with template icons | system reduced motion |
-| Press a list row, chip, FAB, top-bar action or button | iOS: opacity dim on press; Android: native Material ripple (`android.ripple`) | system reduced motion |
+| Press a list row, chip, top-bar action or button | iOS: opacity dim on press (plus restrained `Haptics.selection()` on segment / filter changes); Android: native Material ripple (`android.ripple`) | system reduced motion |
 
 #### Machines & LAN pairing
 
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
 | Nearby host list updates after mDNS scan | none: rows appear and status text switches from `Scanning…` to the result | same |
-| Open a discovered host, manual LAN pair, SSH machine editor or SSH keys | iOS: swaps sheet body in place; Android: native `NavStack` push with predictive back | settles at once |
+| Open a discovered host, manual LAN pair, SSH machine editor or SSH keys | iOS: native `NavStack` push with swipe back; Android: native `NavStack` push with predictive back | settles at once |
 | Press a host row, scan action or pair button | iOS: opacity dim on press; Android: native Material ripple | system reduced motion |
 | Desktop Settings → Environments LAN switch & pairing code | `Switch` track/thumb uses existing theme transition; pairing code and paired device rows appear in place | instant |
 
