@@ -10,12 +10,15 @@ import {
   billedInputTokens,
   cacheHitPercent,
   clearStream,
+  compactTokens,
+  contextPercent,
   endStream,
   estimateTokens,
   observeStream,
   pauseStream,
   streamedTokens,
   streamOutput,
+  totalTokens,
 } from "../src/composerStats";
 import type { Usage } from "../src/protocol";
 
@@ -37,6 +40,25 @@ test("the prompt side is every bucket a request is billed for", () => {
   expect(billedInputTokens(null)).toBe(0);
   expect(billedInputTokens(usage({ inputTokens: 9_000, cacheReadTokens: 4_000, cacheWriteTokens: 1_000 }))).toBe(14_000);
   expect(billedInputTokens(usage({ outputTokens: 300 }))).toBe(0);
+});
+
+test("the session total and context share read from the usage row", () => {
+  expect(totalTokens(usage({ inputTokens: 9_000, outputTokens: 300, cacheReadTokens: 4_000, cacheWriteTokens: 1_000 }))).toBe(14_300);
+  expect(totalTokens(usage({ outputTokens: 300 }))).toBe(300);
+  expect(totalTokens(usage({}))).toBeNull();
+  expect(totalTokens(null)).toBeNull();
+
+  expect(compactTokens(950)).toBe("950");
+  expect(compactTokens(1_200)).toBe("1.2k");
+  expect(compactTokens(27_000_000)).toBe("27M");
+  expect(compactTokens(27_300_000)).toBe("27.3M");
+  expect(compactTokens(128_000_000)).toBe("128M");
+
+  expect(contextPercent(usage({ contextUsed: 78_000, contextSize: 200_000 }))).toBe(39);
+  expect(contextPercent(usage({ contextUsed: 1_000, contextSize: 500 }))).toBe(100);
+  expect(contextPercent(usage({ contextUsed: 78_000 }))).toBeNull();
+  expect(contextPercent(usage({ contextUsed: 78_000, contextSize: 0 }))).toBeNull();
+  expect(contextPercent(null)).toBeNull();
 });
 
 test("a cache share reads as the agent reported it", () => {

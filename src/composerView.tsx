@@ -70,7 +70,7 @@ import { AddProjectDialog } from "./addProjectDialog";
 import { NewThreadDialog } from "./newThreadDialog";
 import { agentMark } from "./agents";
 import { completedDraft, completionToken } from "./composerCompletion";
-import { cacheHitPercent, clearStream, endStream, observeStream, pauseStream, streamedTokens, streamOutput } from "./composerStats";
+import { cacheHitPercent, clearStream, compactTokens, contextPercent, endStream, observeStream, pauseStream, streamedTokens, streamOutput, totalTokens } from "./composerStats";
 import type { CompletionRow } from "./composerCompletion";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
 import { setLocale, t } from "nsh/i18n";
@@ -186,6 +186,8 @@ import arrowUpIcon from "../assets/icons/arrow-up.svg";
 import arrowLeftIcon from "../assets/icons/arrow-left.svg";
 import circleAlertIcon from "../assets/icons/circle-alert.svg";
 import circleIcon from "../assets/icons/circle.svg";
+import databaseIcon from "../assets/icons/database.svg";
+import gaugeIcon from "../assets/icons/gauge.svg";
 import minusIcon from "../assets/icons/minus.svg";
 import arrowRightIcon from "../assets/icons/arrow-right.svg";
 import calendarClockIcon from "../assets/icons/calendar-clock.svg";
@@ -325,6 +327,9 @@ const RUNTIME_DIALOG_ASK_MAX_HEIGHT = 320;
  * label, not the picker's route row, so a long display name must not turn the
  * trigger's hover surface into a band across the footer. */
 const MODEL_TRIGGER_NAME_MAX_WIDTH = 168;
+/** The context ring's hole, cut out of its conic fill: the gradient's channels
+ * are coverage, not paint. */
+const CONTEXT_RING_MASK = "radial-gradient(closest-side, transparent 68%, black 70%)";
 
 /** One image the draft holds: its preview, and the button that takes it out. T3
  * Code's attachment chip, at the 56pt a thumbnail needs to be worth looking at. */
@@ -489,10 +494,16 @@ function ComposerStats() {
       seconds: (reported.durationMs / 1000).toFixed(1),
     };
   };
-  const cacheHit = () => {
+  const usageReport = () => {
     const threadId = activeThreadId();
-    return threadId === null || threadLoading() ? null : cacheHitPercent(projectedUsage(threadId));
+    return threadId === null || threadLoading() ? null : projectedUsage(threadId);
   };
+  const cacheHit = () => cacheHitPercent(usageReport());
+  const tokenTotal = () => {
+    const total = totalTokens(usageReport());
+    return total === null ? null : t("composer.totalTokens", { tokens: compactTokens(total) });
+  };
+  const context = () => contextPercent(usageReport());
   /* While a turn runs, its own estimate holds the slot across response steps; a
    * reading carried over from the previous run waits until the new one speaks, so
    * a turn that reports timing keeps the reported sum in that brief warm-up. After
@@ -509,7 +520,7 @@ function ComposerStats() {
     return `linear-gradient(to top, ${clear} 0px, ${clear} 17px, ${shade} 17px, ${clear} 27px)`;
   };
   return (
-    <If when={speed() !== null || cacheHit() !== null}>
+    <If when={speed() !== null || tokenTotal() !== null || cacheHit() !== null || context() !== null}>
       <View
         class="w-full"
         style={{
@@ -520,16 +531,18 @@ function ComposerStats() {
       >
         <View
           testID="composer-stats"
-          class="w-full flex-row items-center overflow-hidden"
+          class="w-full flex-row items-center justify-center overflow-hidden"
           style={
             android
               ? {
                   width: "100%",
                   flexDirection: "row",
+                  flexWrap: "wrap",
                   alignItems: "center",
-                  gap: 4,
-                  paddingLeft: 8,
-                  paddingRight: 12,
+                  justifyContent: "center",
+                  columnGap: 12,
+                  rowGap: 2,
+                  paddingHorizontal: 12,
                   paddingTop: 5,
                   paddingBottom: 22,
                   borderRadius: 18,
@@ -541,10 +554,12 @@ function ComposerStats() {
               : {
                   width: "100%",
                   flexDirection: "row",
+                  flexWrap: "wrap",
                   alignItems: "center",
-                  gap: 4,
-                  paddingLeft: 4,
-                  paddingRight: 10,
+                  justifyContent: "center",
+                  columnGap: 16,
+                  rowGap: 2,
+                  paddingHorizontal: 12,
                   paddingTop: 4,
                   paddingBottom: 21,
                   borderRadius: 16,
@@ -557,24 +572,9 @@ function ComposerStats() {
                 }
           }
         >
-          <View
-            style={{
-              width: 24,
-              height: 24,
-              flexShrink: 0,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <Text style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 24 }}>
-              ▸
-            </Text>
-          </View>
-          <View
-            class="flex-1 flex-row items-center"
-            style={{ flex: 1, minWidth: 0, minHeight: 24, flexDirection: "row", alignItems: "center" }}
-          >
-            <If when={speed()}>{(reading) => (
+          <If when={speed()}>{(reading) => (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+              <Icon src={gaugeIcon} size={13} tint={statsTint()} />
               <StatsReading
                 testID={reading().kind === "live" ? "composer-stats-live" : "composer-stats-rate"}
                 label={reading().label}
@@ -584,27 +584,69 @@ function ComposerStats() {
                     : t("transcript.tokenRateTooltip", { tokens: reading().tokens, seconds: reading().seconds })
                 }
               />
-            )}</If>
-            <If when={speed() !== null && cacheHit() !== null}>
-              <Text style={{ color: withAlpha(palette.mutedForeground, 0.4), fontSize: 12, lineHeight: 24, marginHorizontal: 6 }}>
-                ·
-              </Text>
-            </If>
-            <If when={cacheHit()}>{(percent) => (
+            </View>
+          )}</If>
+          <If when={tokenTotal() !== null || cacheHit() !== null}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+              <Icon src={databaseIcon} size={13} tint={statsTint()} />
+              <If when={tokenTotal()}>{(label) => (
+                <StatsReading testID="composer-stats-tokens" label={label()} />
+              )}</If>
+              <If when={tokenTotal() !== null && cacheHit() !== null}>
+                <Text style={{ color: withAlpha(statsTint(), 0.5), fontSize: 12, lineHeight: 24, marginHorizontal: 2 }}>
+                  ·
+                </Text>
+              </If>
+              <If when={cacheHit()}>{(percent) => (
+                <StatsReading
+                  testID="composer-stats-cache"
+                  label={t("composer.cacheHit", { percent: percent() })}
+                />
+              )}</If>
+            </View>
+          </If>
+          <If when={context()}>{(percent) => (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+              <ContextRing percent={percent()} />
               <StatsReading
-                testID="composer-stats-cache"
-                label={t("composer.cacheHit", { percent: percent() })}
+                testID="composer-stats-context"
+                label={t("composer.contextPercent", { percent: percent() })}
               />
-            )}</If>
-          </View>
+            </View>
+          )}</If>
         </View>
       </View>
     </If>
   );
 }
 
+/** The shared muted tone of the composer's statistics line, per platform. */
+function statsTint(): string {
+  return android ? m3.onSurfaceVariant : palette.mutedForeground;
+}
+
+/** The context window's share as a small ring, its unfilled part a muted track. */
+function ContextRing(props: { percent: number }) {
+  const tint = statsTint();
+  const filled = Math.max(0, Math.min(100, props.percent));
+  return (
+    <View
+      testID="composer-stats-context-ring"
+      style={{
+        width: 12,
+        height: 12,
+        borderRadius: 6,
+        flexShrink: 0,
+        backgroundImage: `conic-gradient(${tint} ${filled}%, ${withAlpha(tint, 0.22)} 0%)`,
+        maskImage: CONTEXT_RING_MASK,
+      }}
+    />
+  );
+}
+
 /** One reading inside the composer's attached banner, set in T3 Code's notice
- * weight (`text-xs font-medium text-foreground`). */
+ * size and weight, in the stats line's muted tone so the icons and words read
+ * as one quiet row. */
 function StatsReading(props: { testID: string; label: string; tooltip?: string }) {
   return (
     <View
@@ -615,7 +657,7 @@ function StatsReading(props: { testID: string; label: string; tooltip?: string }
     >
       <Text
         style={{
-          color: palette.foreground,
+          color: statsTint(),
           fontSize: 12,
           lineHeight: 24,
           fontWeight: "500",

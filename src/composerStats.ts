@@ -239,6 +239,43 @@ export function streamOutput(threadId: string | null, atMs: number): ShownReadin
   return { tokens: baseline.tokens, elapsedMs: baseline.elapsedMs, current: true };
 }
 
+/** Everything the thread's agent has billed for the session, summed across its
+ * buckets, or null when it has reported none of them. */
+export function totalTokens(usage: Usage | null): number | null {
+  if (usage === null) return null;
+  let reported = false;
+  let total = 0;
+  for (const bucket of [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheWriteTokens]) {
+    if (typeof bucket !== "number") continue;
+    reported = true;
+    total += bucket;
+  }
+  return reported ? total : null;
+}
+
+/** A token count short enough for the composer's single stats line: `27M`,
+ * `1.2M`, `850k`. */
+export function compactTokens(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens <= 0) return "0";
+  for (const [unit, suffix] of [[1_000_000_000, "B"], [1_000_000, "M"], [1_000, "k"]] as const) {
+    if (tokens < unit) continue;
+    const scaled = tokens / unit;
+    const rounded = scaled >= 100 ? Math.round(scaled) : Math.round(scaled * 10) / 10;
+    return `${rounded}${suffix}`;
+  }
+  return `${Math.round(tokens)}`;
+}
+
+/** How full the route's context window is, as a whole percentage, or null when
+ * the agent has not reported both the used and the total side. */
+export function contextPercent(usage: Usage | null): number | null {
+  if (usage === null) return null;
+  const used = usage.contextUsed ?? null;
+  const size = usage.contextSize ?? null;
+  if (used === null || size === null || size <= 0) return null;
+  return Math.min(100, Math.max(0, Math.round((used / size) * 100)));
+}
+
 /** The prompt-side buckets a request is billed for: what the provider had to
  * prefill, what it read back from its cache, and what it wrote there. */
 export function billedInputTokens(usage: Usage | null): number {

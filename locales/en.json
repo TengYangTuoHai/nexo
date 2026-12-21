@@ -361,6 +361,8 @@
     "liveRate": "≈ %{rate}",
     "liveRateTooltip": "Estimated from the characters streamed so far: %{tokens} tokens in %{seconds}s",
     "cacheHit": "Cache hit %{percent}%",
+    "totalTokens": "%{tokens} tok",
+    "contextPercent": "%{percent}%",
     "askAnything": "Ask anything. @ files, $ skills, / commands",
     "submitting": "Submitting…",
     "preparing": "Preparing…",
