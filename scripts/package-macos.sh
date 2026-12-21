@@ -93,9 +93,9 @@ trap 'exit 143' TERM
 # change, which shows up as a missing export at runtime and a stale
 # .nsh/types/nexo/native.d.ts. A release build does not get to inherit that.
 step "Forcing a fresh native build"
-for target in target .nsh/rust/target; do
+for target in target .nsh/rust/target .nsh/rust-describe/target; do
   [[ -d "$target" ]] || continue
-  find "$target" -maxdepth 2 \
+  find "$target" \
     \( -name 'nsh-app-nexo-nsh-*' -o -name 'nsh-app-nexo-nsh-*.d' \) \
     -type f -print -delete | sed 's/^/  removed /'
 done
