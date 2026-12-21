@@ -6,9 +6,11 @@
  * web profile — a turn with no usable credentials fails with the harness's own
  * message, which is what this asserts instead.
  *
- * Run it against a daemon this build started, not whichever one is already up:
+ * Run it against a daemon this build started, not whichever one is already up,
+ * and with the installed `dsh` instead of the scripted fixture the test wrapper
+ * supplies when `DSH_BINARY` is unset:
  *
- *   scripts/test.sh tests/dsh-end-to-end.test.tsx
+ *   DSH_BINARY="$(command -v dsh)" scripts/test.sh tests/dsh-end-to-end.test.tsx
  *
  * It leaves nothing behind: the thread is deleted through the daemon at the end,
  * and it uses a project the daemon already has, because the protocol has no way

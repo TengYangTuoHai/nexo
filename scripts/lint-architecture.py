@@ -56,8 +56,12 @@ TS_LAYERS = {
 # release.py compares against a published daemon tag.
 DAEMON_SOURCES = ("crates", "Cargo.lock", ".cargo")
 
+# An import may be written over several lines (`import {\n  a,\n} from "./m"`).
+# Statements end at a semicolon, so the specifier list may cross newlines without
+# swallowing the next statement; a side-effect import has no `from` and is matched
+# by IMPORT_BARE.
 IMPORT_FROM = re.compile(
-    r"""^\s*(?:import|export)\b[^;\n]*?\bfrom\s*['"](\.[^'"]*)['"]""", re.M
+    r"""^\s*(?:import|export)\b[^;]*?\bfrom\s*['"](\.[^'"]*)['"]""", re.M | re.S
 )
 IMPORT_BARE = re.compile(r"""^\s*import\s*['"](\.[^'"]*)['"]""", re.M)
 PATH_EXTENSIONS = ("", ".ts", ".tsx", "/index.ts", "/index.tsx")

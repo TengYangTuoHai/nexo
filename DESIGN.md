@@ -91,8 +91,9 @@ platform keeps its own native design language rather than sharing one cross-plat
   switches between single-pane phone navigation and a collapsible list-detail split on
   tablets and unfolded foldables.
 
-Web and TUI are not shipped targets; a change must not assume `nsh/desktop` is present,
-which the native-boundary lint enforces.
+Web and TUI are not shipped targets; the native boundary lint keeps OS processes and
+file access in `crates/nexo-core` (through `src/lib.rs`), and mobile shells read what
+their platform is through `src/platform.ts` rather than assuming a desktop window.
 
 **App icon.** The desktop artwork already contains a rounded black tile for macOS. iOS
 and Android launchers mask the icon themselves, so both get the cat and robot on a

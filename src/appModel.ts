@@ -272,9 +272,6 @@ import squareMenuIcon from "../assets/icons/square-menu.svg";
 import stopIcon from "../assets/icons/stop.svg";
 import xIcon from "../assets/icons/x.svg";
 
-import {
-} from "./appModel";
-
 /** The app draws its own title bar, so the system's bar goes away; the window
  * controls stay in the area `titleBar()` reports. T3 Code's `--workspace-topbar-
  * height` is 52pt, and its sidebar header and chat header share it. macOS answers
