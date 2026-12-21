@@ -15,10 +15,6 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "TengYangTuoHai/nexo"
 PLATFORMS = ("macos-arm64", "macos-x86_64", "linux-arm64", "linux-x86_64", "windows-x86_64")
-# What a preview packages for now. The preview channel's manifest names only the
-# platforms the run published, and `.github/workflows/preview.yml`'s package
-# matrix mirrors this tuple.
-PREVIEW_PLATFORMS = ("macos-arm64",)
 # The tag a preview rebuilds on every push. It holds the channel's manifest and
 # nothing else, so replacing it replaces two small files rather than four
 # platforms' archives. `nsh.json`'s `updater.channels.preview` names it.
@@ -111,7 +107,7 @@ def build_platform(platform, directory, head, version, from_worktree=False):
     return daemon, app + verified_pair(destination, updater_archive(platform, version))
 
 
-def update_manifest(directory, version, key, archive_tag=None, platforms=PLATFORMS):
+def update_manifest(directory, version, key, archive_tag=None):
     """Writes the release's update manifest from every platform's archives of
     `version`, then checks it offers every platform that was built.
 
@@ -120,11 +116,8 @@ def update_manifest(directory, version, key, archive_tag=None, platforms=PLATFOR
     version-tagged release it came from, so a client downloading later gets the
     archive of the version the manifest names rather than whatever the channel
     holds by then.
-
-    `platforms` is what this release builds: a release offers every platform, a
-    preview only `PREVIEW_PLATFORMS`, and the manifest must offer exactly that set.
     """
-    archives = [directory / platform / updater_archive(platform, version) for platform in platforms]
+    archives = [directory / platform / updater_archive(platform, version) for platform in PLATFORMS]
     out = directory / "update"
     for archive in archives:
         if not archive.is_file():
@@ -135,7 +128,7 @@ def update_manifest(directory, version, key, archive_tag=None, platforms=PLATFOR
         "--base-url", f"https://github.com/{REPO}/releases/download/{archive_tag or 'v' + version}",
         "--key", str(key), "--out", str(out))
     manifest = json.loads((out / "latest.json").read_text())
-    offered = {UPDATER_PLATFORMS[platform] for platform in platforms}
+    offered = {UPDATER_PLATFORMS[platform] for platform in PLATFORMS}
     if manifest["version"] != version:
         raise ValueError(f"latest.json offers {manifest['version']}, expected {version}")
     if set(manifest["platforms"]) != offered:
@@ -216,24 +209,9 @@ def publish(tag, head, paths, daemon, notes, looks=None):
                 run("gh", "release", "upload", tag, "-R", REPO, path)
             elif existing[path.name] != "sha256:" + digest(path):
                 raise ValueError(f"Draft asset {tag}/{path.name} differs from this build")
-    elif daemon:
-        # A published daemon release is shared with builds that package more
-        # platforms; add this run's assets to it without touching theirs.
-        existing = {asset["name"] for asset in info["assets"]}
-        for path in paths:
-            if path.name not in existing:
-                run("gh", "release", "upload", tag, "-R", REPO, path)
     info = release_info(tag)
     assets = {asset["name"]: asset["digest"] for asset in info["assets"]}
-    expected = {path.name for path in paths}
-    # A daemon release is shared across previews and releases, and a preview now
-    # builds a subset of the platforms: assets another run published for the same
-    # daemon version stay beside this run's. The paths given must all be present.
-    if daemon:
-        valid = expected <= set(assets)
-    else:
-        valid = set(assets) == expected
-    if not valid:
+    if set(assets) != {path.name for path in paths}:
         raise ValueError(f"{tag} has an incomplete or unexpected asset list")
     described = {path.name.removesuffix(".sha256") for path in paths
                  if path.suffix == ".sha256"}
@@ -335,15 +313,13 @@ def publish_preview(head, app_version, daemon_version, update_key, ssh_target):
     directory.mkdir(parents=True, exist_ok=True)
     lock = (directory.parent / "release.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    platforms = PREVIEW_PLATFORMS
     built = [build_platform(platform, directory, head, app_version, from_worktree=True)
-             for platform in platforms]
+             for platform in PLATFORMS]
     unchanged_since(head)
-    update_assets = update_manifest(directory, app_version, update_key, archive_tag=app,
-                                    platforms=platforms)
+    update_assets = update_manifest(directory, app_version, update_key, archive_tag=app)
     daemon_assets = [path for pair, _ in built for path in pair]
     app_assets = [path for _, pair in built for path in pair] + update_assets
-    notes = (f"Preview of {app_version}, built from {head} for {', '.join(platforms)}. "
+    notes = (f"Preview of {app_version}, built from {head}. macOS, Linux and Windows, arm64 and x86_64. "
              f"Required remote daemon: {daemon}.")
     # A failed earlier preview can leave a draft under this shared daemon tag; a
     # draft has no git tag, so replace it at another commit instead of blocking
@@ -354,10 +330,7 @@ def publish_preview(head, app_version, daemon_version, update_key, ssh_target):
         run("gh", "release", "delete", daemon, "-R", REPO, "--yes")
     publish(daemon, head, daemon_assets, True, notes,
             looks={"prerelease": True})
-    # The cold-install test pulls a Linux daemon onto its SSH host: a preview that
-    # built no Linux daemon has nothing for it to install.
-    if any(platform.startswith("linux-") for platform in platforms):
-        run(sys.executable, "scripts/test-release-ssh.py", ssh_target, daemon_version)
+    run(sys.executable, "scripts/test-release-ssh.py", ssh_target, daemon_version)
     unchanged_since(head)
     publish(app, head, app_assets, False, notes,
             looks={"prerelease": True, "latest": False})

@@ -3,8 +3,7 @@
 # appears at.
 #
 # It reuses `release.yml` rather than describing a second release: the same
-# packaging, restricted to `PREVIEW_PLATFORMS` in `scripts/release.py`, and the
-# same `scripts/release.py --preview`, which publishes
+# per-platform packaging, the same `scripts/release.py --preview`, which publishes
 # the app archives under `v<version>`, the daemon archives under
 # `daemon-v<daemon version>`, and the channel's manifest under `preview`. What
 # is new here is only where the version comes from — `scripts/preview-version.py`
@@ -17,8 +16,9 @@ on:
     branches:
       - main
 
-# The packer's version: the macOS runner's own nsh reads it, and two pins drift —
-# 1.0.9 shipped a preview channel that needed a second commit to publish at all.
+# The packer's version: the Linux install inside the container's image and the
+# macOS runner's own nsh both read it, and two pins drift — 1.0.9 shipped a
+# preview channel that needed a second commit to publish at all.
 env:
   NSH_VERSION: v0.10.1
 
@@ -37,7 +37,7 @@ permissions:
 
 jobs:
   check:
-    # The publish job refuses a reused daemon version after the package job
+    # The publish job refuses a reused daemon version after every platform
     # has built. The same lint runs here first, so a missing bump fails in
     # seconds and no package job starts.
     runs-on: ubuntu-24.04
@@ -50,20 +50,39 @@ jobs:
       - run: python3 scripts/lint-architecture.py
   package:
     needs: check
-    # The runners mirror `release.yml`, but a preview builds only
-    # `PREVIEW_PLATFORMS` in `scripts/release.py` — for now macOS arm64 on the
-    # repository's own Mac, labelled `nexo-mac`. What the machine has is what the
-    # build gets (no image, no reset), so it is checked below rather than assumed.
+    # The runners mirror `release.yml`. Linux x86_64 builds inside an Ubuntu
+    # 24.04 container on the WSL machine, labelled `nexo-linux`. Linux arm64
+    # builds inside the same container on GitHub's native arm runner; emulating
+    # it on the x86_64 WSL host took far longer than the native build. macOS
+    # builds on the repository's own Mac, labelled `nexo-mac` — the Intel runner
+    # took 69 minutes for a build this machine does in 7, and the x86_64 bundle
+    # is a cross-build here, run under Rosetta by `test-release-macos.py`. What
+    # each machine has is what the build gets (no image, no reset), so it is
+    # checked below rather than assumed. One runner process runs one job at a
+    # time, so the two macOS jobs take turns. A push while a machine is offline
+    # queues its jobs; the publish job waits for them.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
+          - runner: nexo-linux
+            platform: linux-x86_64
+            arch: x86_64
+            cargo_jobs: 20
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+            arch: arm64
+            cargo_jobs: 4
           - runner: nexo-mac
             platform: macos-arm64
             arch: arm64
             target: aarch64-apple-darwin
+          - runner: nexo-mac
+            platform: macos-x86_64
+            arch: x86_64
+            target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,6 +100,29 @@ jobs:
             cat "$RUNNER_TEMP/version.txt" >&2
             exit 1
           }
+      # The x86_64 Linux build runs on the WSL machine labelled `nexo-linux`;
+      # nsh lives in the container image, so the host only needs Docker and the
+      # tools `package-linux-container.sh` uses. The machine is checked, not
+      # configured: Docker Desktop runs the engine on Windows, reachable as
+      # `docker` through its WSL integration or a shim in `~/.local/bin` that
+      # execs `docker.exe`. The GitHub-hosted arm64 runner needs no check.
+      - name: Check the Linux build machine
+        if: matrix.runner == 'nexo-linux'
+        run: |
+          set -euo pipefail
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          for tool in docker git rsync shasum; do
+            if ! command -v "$tool" >/dev/null; then
+              echo "the runner needs $tool on PATH" >&2
+              exit 1
+            fi
+          done
+          engine=$(docker info --format '{{.OSType}}/{{.Architecture}}')
+          if [[ "$engine" != "linux/x86_64" && "$engine" != "linux/amd64" ]]; then
+            echo "the runner needs a linux/x86_64 Docker engine, found $engine" >&2
+            exit 1
+          fi
       # The macOS runner is a machine, not an image, so what it has is what the
       # build gets: checked, not installed. nsh is the machine's own and is not
       # reinstalled per job — its installer links into `~/.local/bin`, which
@@ -89,6 +131,7 @@ jobs:
       # launchd starts the runner with the system's PATH, and cargo, rustup and
       # nsh live in this user's home.
       - name: Check the macOS build machine
+        if: startsWith(matrix.platform, 'macos')
         run: |
           set -euo pipefail
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -106,7 +149,23 @@ jobs:
             echo "the runner cannot build ${{ matrix.target }}: rustup target add ${{ matrix.target }}" >&2
             exit 1
           fi
+          # `test-release-macos.py` starts the bundle through LaunchServices, the
+          # way Finder does, so the x86_64 build has to run here: on an Apple
+          # Silicon Mac that is Rosetta, and without it the build is complete and
+          # the app never starts.
+          if [[ "${{ matrix.target }}" == x86_64-apple-darwin ]] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo 'the runner cannot run x86_64: softwareupdate --install-rosetta --agree-to-license' >&2
+            exit 1
+          fi
+      - name: Package the Linux release
+        if: startsWith(matrix.platform, 'linux')
+        env:
+          # The WSL x86_64 runner has 24 CPUs and 48 GB; GitHub's arm64 runner
+          # has 4 vCPUs.
+          CARGO_BUILD_JOBS: ${{ matrix.cargo_jobs }}
+        run: scripts/package-linux-container.sh ${{ matrix.arch }}
       - name: Package the macOS release
+        if: startsWith(matrix.platform, 'macos')
         run: |
           scripts/package-macos.sh --arch ${{ matrix.arch }} -o dist
           python3 scripts/test-release-macos.py dist/Nexo-macos-${{ matrix.arch }}.zip
@@ -132,8 +191,74 @@ jobs:
           path: ${{ runner.temp }}/preview-version.txt
           if-no-files-found: error
 
+  package-windows:
+    needs: check
+    # Mirrors `release.yml`'s Windows job, plus the preview version this commit
+    # builds under. The version is computed here exactly as on the other
+    # runners; the publish job still holds the one `preview-version` artifact.
+    runs-on: nexo-windows
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Settle the preview version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lines = & py -3 scripts/preview-version.py 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            $lines | Write-Host
+            exit $LASTEXITCODE
+          }
+          $text = $lines -join "`n"
+          Write-Host $text
+          $text | Out-File -FilePath "$env:RUNNER_TEMP\version.txt" -Encoding utf8
+          if ($text -notmatch '(?m)^base:\s+tag ') {
+            Write-Error 'No release tag found: this repository cannot derive a preview version'
+            exit 1
+          }
+      - name: Check the Windows build machine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cargo = Get-Command cargo -ErrorAction SilentlyContinue
+          if (-not $cargo) {
+            Write-Error 'the runner needs cargo on PATH; install Rust from https://rustup.rs'
+            exit 1
+          }
+          $nsh = Get-Command nsh -ErrorAction SilentlyContinue
+          if (-not $nsh) {
+            Write-Error 'the runner needs nsh on PATH: irm https://nsh.dev/install.ps1 | iex'
+            exit 1
+          }
+          $installed = (& nsh --version | Select-Object -First 1)
+          $expected = 'nsh ' + $env:NSH_VERSION.TrimStart('v') + ' '
+          if (-not $installed.StartsWith($expected)) {
+            Write-Error "the runner needs nsh $env:NSH_VERSION, found: $installed"
+            exit 1
+          }
+          & rustc --version
+      - name: Package and verify the Windows release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          scripts/package-windows.ps1 -Out dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          scripts/test-release-windows.ps1 dist\Nexo-windows-x86_64.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: |
+            dist/*.zip*
+            dist/*.tar.gz*
+          if-no-files-found: error
+          compression-level: 0
+
   publish:
-    needs: [package]
+    needs: [package, package-windows]
     permissions:
       contents: write
     runs-on: ubuntu-24.04
