@@ -3500,13 +3500,18 @@ export function startEnvironments(): void {
       const pending = echoes.filter((echo) => echo.environment !== environmentId || !published.has(echo.token));
       if (pending.length !== echoes.length) submissionEchoes.set(pending);
     },
-    onSnapshot: (environmentId) => {
+    onSnapshot: (environmentId, snapshot) => {
       /* A notification pressed before this window connected names the thread to
-       * show; once its daemon has answered, the row is there to open. */
+       * show; once its daemon has answered, open it. A shell page is paginated,
+       * so an older thread may not be on the first page — its thread snapshot
+       * supplies the row — while a complete list that lacks it means the thread
+       * is gone and opening it would only ask for nothing. */
       const requested = requestedThread();
       if (requested !== null && requested.environmentId === environmentId) {
         requestedThread.set(null);
-        if (projectedShell(requested.threadId) !== null) openThread(requested.threadId, environmentId);
+        const listed = projectedShell(requested.threadId) !== null;
+        const morePages = snapshot.threads.nextCursor !== null || snapshot.threads.truncated;
+        if (listed || morePages) openThread(requested.threadId, environmentId);
       }
       /* A launch opens on the draft lane, not on a thread the daemon lists:
        * choosing a project is not choosing a conversation, and the first row of
