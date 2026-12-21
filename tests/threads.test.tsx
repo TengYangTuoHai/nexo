@@ -15,6 +15,7 @@ import {
   pinnedFrom,
   setActiveThread,
   sidebarRunStatus,
+  archiveActionAllowed,
   settledFrom,
   workingFrom,
   WORKING_EXIT_GRACE_MS,
@@ -318,4 +319,12 @@ test("a done mark on the thread the active window is looking at is read", () => 
   dismissWatchedDoneMark(watched, true);
   expect(doneMarkVisible(watched)).toBe(false);
   setActiveThread(null);
+});
+
+test("archiving is not offered for a working thread, and unarchiving is always offered", () => {
+  expect(archiveActionAllowed(shell(), false)).toBe(true);
+  expect(archiveActionAllowed(shell(), true)).toBe(false);
+  const archived = shell({ archivedAt: new Date(T0).toISOString() });
+  expect(archiveActionAllowed(archived, false)).toBe(true);
+  expect(archiveActionAllowed(archived, true)).toBe(true);
 });

@@ -14,8 +14,8 @@ import { AlertDialog, Button, ContextMenu } from "nsh/base";
 import type { MenuButtonItem } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { ThreadShell } from "../../threads";
-import { activeThreadId, doneMarkVisible, lastActivityMs, sidebarRunStatus } from "../../threads";
-import { isSettled } from "../../daemonProjection";
+import { activeThreadId, archiveActionAllowed, doneMarkVisible, isThreadWorking, lastActivityMs, sidebarRunStatus } from "../../threads";
+import { isSettled, projectedShell } from "../../daemonProjection";
 import { formatWorkingDuration, sidebarThreads } from "../../sidebar";
 import { environmentReady, environmentSession, environmentSessions, retryEnvironment } from "../../environments";
 import {
@@ -129,6 +129,7 @@ function threadContextItems(shell: ThreadShell): MenuButtonItem[] {
   const settled = isSettled(shell);
   const pinned = shell.pinnedAt !== null;
   const archived = shell.archivedAt !== null;
+  const archiveAllowed = archiveActionAllowed(shell, isThreadWorking(shell, now()));
   return [
     {
       id: "pin",
@@ -149,6 +150,7 @@ function threadContextItems(shell: ThreadShell): MenuButtonItem[] {
       id: "archive",
       label: archived ? t("threadMenu.unarchive") : t("threadMenu.archive"),
       svg: MENU_SVG.archive,
+      disabled: !archiveAllowed,
     },
     ...(canForkConversation(shell.agent)
       ? [{
@@ -183,7 +185,11 @@ async function runThreadContextAction(shell: ThreadShell, actionId: string): Pro
     return;
   }
   if (actionId === "archive") {
-    changeThreadState(shell.id, shell.archivedAt !== null ? "unarchive" : "archive");
+    // A native menu can outlive the row's state; read the current row and refuse
+    // archiving a thread whose run is still going, as the sidebar does.
+    const current = projectedShell(shell.id) ?? shell;
+    if (!archiveActionAllowed(current, isThreadWorking(current, now()))) return;
+    changeThreadState(shell.id, current.archivedAt !== null ? "unarchive" : "archive");
     return;
   }
   if (actionId === "fork") {

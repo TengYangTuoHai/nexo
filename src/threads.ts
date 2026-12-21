@@ -252,6 +252,15 @@ export function isSettled(shell: ThreadShell): boolean {
 /** The "done" mark a completed run leaves on its row: a run that ended as
  * completed is the news the row can still carry. Settled and archived rows say
  * their own thing — settled is the user's own mark, archived is put away. */
+/** Whether the archive action is offered for a row. A thread whose run is going
+ * is not offered for archiving — the row would leave the list with work still
+ * attached to it, and the daemon does not refuse the request — while an already
+ * archived row can always be put back. The sidebar and the phone's menus read
+ * this one rule so they cannot offer different actions for the same row. */
+export function archiveActionAllowed(shell: ThreadShell, working: boolean): boolean {
+  return shell.archivedAt !== null || !working;
+}
+
 export function isDone(shell: ThreadShell): boolean {
   return shell.status === "completed"
     && shell.latestRunCompletedAt !== null

@@ -9,6 +9,7 @@ import { t } from "nsh/i18n";
 import type { HostSession } from "../../appModel";
 import type { Job } from "../../protocol";
 import { isSettled, projectedShell, projectedUsage } from "../../daemonProjection";
+import { archiveActionAllowed, isThreadWorking } from "../../threads";
 import {
   backgroundJobs,
   changeThreadState,
@@ -20,6 +21,7 @@ import {
   jobLogBusy,
   jobLogs,
   killBackgroundJob,
+  now,
   projectGroups,
   projectName,
   projectScope,
@@ -483,7 +485,12 @@ export function AndroidThreadDetailsSheet(props: {
             <M3ListItem
               testID="mobile-thread-archive"
               headline={shell()!.archivedAt !== null ? t("threadMenu.unarchive") : t("threadMenu.archive")}
-              onPress={() => changeThreadState(shell()!.id, shell()!.archivedAt !== null ? "unarchive" : "archive")}
+              disabled={!archiveActionAllowed(shell()!, isThreadWorking(shell()!, now()))}
+              onPress={() => {
+                const current = shell();
+                if (current === null || !archiveActionAllowed(current, isThreadWorking(current, now()))) return;
+                changeThreadState(current.id, current.archivedAt !== null ? "unarchive" : "archive");
+              }}
             />
             <M3Divider />
             <M3ListItem

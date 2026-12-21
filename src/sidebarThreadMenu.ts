@@ -3,7 +3,7 @@ import { t } from "nsh/i18n";
 import type { MenuItem } from "nsh/desktop";
 import { canForkConversation } from "./agentKinds";
 import type { Project } from "./protocol";
-import { isSettled } from "./threads";
+import { archiveActionAllowed, isSettled } from "./threads";
 import type { ThreadShell } from "./threads";
 
 export type SidebarThreadAction = "pin" | "unpin" | "settle" | "unsettle" | "rename" | "fork" | "archive" | "unarchive" | "delete" | "filter-by-project" | "copy-path" | "copy-branch" | "copy-thread-id";
@@ -49,9 +49,11 @@ export function sidebarThreadMenu(input: {
     // still attached to it. The daemon does not refuse archiving a working thread
     // — a menu can outlive the run it was built for — so this is the offer being
     // honest, not the rule about what a row may hold.
-    shell.archivedAt === null
-      ? item(t("threadMenu.archive"), "archive", !canMutate || working)
-      : item(t("threadMenu.unarchive"), "unarchive", !canMutate),
+    item(
+      shell.archivedAt === null ? t("threadMenu.archive") : t("threadMenu.unarchive"),
+      shell.archivedAt === null ? "archive" : "unarchive",
+      !canMutate || !archiveActionAllowed(shell, working),
+    ),
     // Deletion has no undo, so it asks first; see `App.tsx`'s confirm.
     item(t("threadMenu.delete"), "delete", !canMutate),
   ];
