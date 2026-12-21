@@ -150,6 +150,7 @@ import {
   resetCatalogs,
   setCatalogFetching,
   thinkingLevelLabel,
+  thinkingLevelsEpoch,
   type CatalogModel,
 } from "./modelCatalog";
 import { readStoredFavorites } from "./modelFavorites";
@@ -1472,12 +1473,16 @@ function loadThreadThinkingLevels(
   if (catalogLevelsInFlight !== null) return catalogLevelsInFlight;
   const threadId = scope.threadId;
   if (threadId === null) return Promise.resolve(false);
+  const epoch = thinkingLevelsEpoch();
   let loading: Promise<boolean>;
   loading = scope.daemon
     .availableThinkingLevels(threadId)
     .then((answer) => {
       if (!catalogScopeIsCurrent(scope, generation)) return false;
-      noteThinkingLevels(answer.data);
+      /* The model may have been switched while this read was in flight; its
+       * levels belong to the model that is no longer selected. */
+      if (epoch !== thinkingLevelsEpoch()) return false;
+      noteThinkingLevels(answer.data, epoch);
       /* A route with no model yet (a thread between creation and its session's
        * first answer) or a catalog that could not be read is not "this route has
        * no levels": the next read retries once the shell carries its model. */
@@ -1778,6 +1783,11 @@ export function openPermissionSelector(): void {
   permissionsMenu.set("composer");
 }
 
+/** The last model pick sent for each thread, so a reply that resolves after a
+ * newer pick on the same thread does not overwrite the newer preference. */
+let modelPickSequence = 0;
+const threadModelPicks = new Map<string, number>();
+
 /** Points this thread's session at one of Pi's models. The daemon re-reads the
  * session afterwards, so the row follows Pi's answer rather than a guess here. */
 export function pickModel(model: CatalogModel) {
@@ -1806,20 +1816,34 @@ export function pickModel(model: CatalogModel) {
   }
   const daemon = commandsForThread(id);
   if (daemon === null) return;
+  /* The machine this pick is for is the thread's, not whichever machine is on
+   * screen when the reply arrives. */
+  const environment = currentShell()?.environmentId ?? activeEnvironmentId();
+  const pick = ++modelPickSequence;
+  threadModelPicks.set(id, pick);
   /* Thinking levels belong to the model, so the column cannot keep the old
    * model's, and the level the agent settles on after the switch is its answer to
    * report, not the one the thread had. */
   clearThinkingLevels();
+  const epoch = thinkingLevelsEpoch();
   void daemon
     .setModel(id, model.provider, model.id)
     .then(() => {
       /* The agent accepted the model, so it is what the sessions that follow on
-       * this machine start from rather than a choice this thread alone remembers. */
-      rememberModel(activeEnvironmentId(), model);
+       * this machine start from rather than a choice this thread alone remembers.
+       * A later pick on this thread has already replaced it if this reply is late. */
+      if (threadModelPicks.get(id) === pick) rememberModel(environment, model);
+      if (epoch !== thinkingLevelsEpoch()) return null;
+      return daemon.availableThinkingLevels(id);
     })
-    .then(() => daemon.availableThinkingLevels(id))
-    .then((answer) => noteThinkingLevels(answer.data))
-    .catch((error: unknown) => reportFailure("pi.setModel", error));
+    .then((answer) => {
+      if (answer !== null && answer !== undefined) noteThinkingLevels(answer.data, epoch);
+    })
+    .catch((error: unknown) => {
+      if (activeThreadId() === id && threadModelPicks.get(id) === pick) {
+        reportFailure("pi.setModel", error);
+      }
+    });
 }
 
 /** Sets the session's thinking level. Pi answers with success alone, so the level
@@ -1835,15 +1859,18 @@ export function pickThinkingLevel(level: string) {
   }
   const daemon = commandsForThread(id);
   if (daemon === null) return;
+  const environment = currentShell()?.environmentId ?? activeEnvironmentId();
   void daemon
     .setThinkingLevel(id, level)
     .then(() => {
       /* The level is the user's choice for the sessions that follow on this
        * machine too, not only this thread's. */
-      rememberThinkingLevel(activeEnvironmentId(), level);
+      rememberThinkingLevel(environment, level);
     })
     .then(() => daemon.refreshState(id))
-    .catch((error: unknown) => reportFailure("pi.setThinkingLevel", error));
+    .catch((error: unknown) => {
+      if (activeThreadId() === id) reportFailure("pi.setThinkingLevel", error);
+    });
 }
 
 /** Drops a remembered level the route a draft now runs does not declare.

@@ -79,6 +79,10 @@ const fetching = signal<AgentKind[]>([]);
  * The daemon derives them from its independent catalog read and retains the
  * known current level when an older Pi omits its level map. */
 const levels = signal<string[]>([]);
+/** Bumped whenever the levels are cleared for a thread or model change, so an
+ * answer that was asked for before the change is dropped instead of landing in
+ * the new thread's or model's column. */
+let levelsEpoch = 0;
 
 /** Every model the window knows, from every agent, in the agents' own order. */
 export function availableModels(): CatalogModel[] {
@@ -220,8 +224,17 @@ export function resetCatalogs(): void {
   problems.set(NO_PROBLEMS);
 }
 
-/** Folds a `get_available_thinking_levels` response. */
-export function noteThinkingLevels(raw: unknown): void {
+/** The current thinking-levels epoch. A caller captures it before asking the
+ * daemon and passes it back with the answer, so an answer for a thread or model
+ * that has since moved on is dropped. */
+export function thinkingLevelsEpoch(): number {
+  return levelsEpoch;
+}
+
+/** Folds a `get_available_thinking_levels` response. Answers from an epoch that
+ * has been cleared since they were asked are ignored. */
+export function noteThinkingLevels(raw: unknown, epoch: number = levelsEpoch): void {
+  if (epoch !== levelsEpoch) return;
   if (typeof raw !== "object" || raw === null) return;
   const list = (raw as { levels?: unknown }).levels;
   if (!Array.isArray(list)) return;
@@ -231,6 +244,7 @@ export function noteThinkingLevels(raw: unknown): void {
 /** Thinking levels follow the model, so a session that moved on has none known
  * until the agent answers again. */
 export function clearThinkingLevels(): void {
+  levelsEpoch += 1;
   levels.set([]);
 }
 

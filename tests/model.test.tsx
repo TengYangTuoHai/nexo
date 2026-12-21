@@ -14,7 +14,9 @@ import {
   providerLabelsShown,
   setCatalogFetching,
   noteThinkingLevels,
+  clearThinkingLevels,
   resetCatalogs,
+  thinkingLevelsEpoch,
   sourceKey,
   thinkingLevelLabel,
 } from "../src/modelCatalog";
@@ -203,4 +205,18 @@ describe("A catalog belongs to the machine that answered it", () => {
      * settle: the list still says it is loading. */
     expect(catalogFetching()).toBe(true);
   });
+});
+
+test("a thinking-levels answer from before a switch is dropped", () => {
+  clearThinkingLevels();
+  const stale = thinkingLevelsEpoch();
+  noteThinkingLevels({ levels: ["low", "medium"] }, stale);
+  expect(availableThinkingLevels()).toEqual(["low", "medium"]);
+
+  // Switching threads or models clears the column and advances the epoch.
+  clearThinkingLevels();
+  noteThinkingLevels({ levels: ["high"] }, stale);
+  expect(availableThinkingLevels()).toEqual([]);
+  noteThinkingLevels({ levels: ["high"] });
+  expect(availableThinkingLevels()).toEqual(["high"]);
 });
