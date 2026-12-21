@@ -483,7 +483,7 @@ export function saveEnvironment(previous: string | null, account: MachineDraft):
   const answer = parse(native.saveAccount(previous ?? "", JSON.stringify(account)));
   busy.set(null);
   if (!answer.ok) {
-    error.set(answer.message ?? `Could not save ${account.host}.`);
+    error.set(answer.message ?? t("errors.machineSave", { host: account.host }));
     return;
   }
   // The id is whatever the native side saved: changing the address changes it,
@@ -506,7 +506,7 @@ export function forgetHostKey(target: string): void {
   const answer = parse(native.forgetHostKey(target));
   busy.set(null);
   if (!answer.ok) {
-    error.set(answer.message ?? `Could not forget the key for ${target}.`);
+    error.set(answer.message ?? t("errors.keyForget", { target }));
     return;
   }
   refreshEnvironments();
@@ -551,7 +551,7 @@ export async function scanLan(timeoutMs = 2_500): Promise<void> {
       }>;
     };
     if (parsed.ok !== true) {
-      lanErr.set(typeof parsed.message === "string" ? parsed.message : "Could not scan the local network.");
+      lanErr.set(typeof parsed.message === "string" ? parsed.message : t("errors.lanScan"));
       return;
     }
     const hosts = Array.isArray(parsed.hosts)
@@ -589,7 +589,7 @@ export async function pairLanHost(host: string, port: number, code: string, name
   try {
     const answer = parse(await native.pairHttp(host.trim(), Math.trunc(port), code.trim(), name.trim()));
     if (!answer.ok) {
-      lanErr.set(answer.message ?? `Could not pair with ${host}:${port}.`);
+      lanErr.set(answer.message ?? t("errors.lanPair", { host, port }));
       return false;
     }
     const target = typeof answer.target === "string" ? answer.target : "";
@@ -669,7 +669,7 @@ function ticketFor(id: EnvironmentId, target: string | null): () => Promise<Tick
 async function ticketFromBootstrap(): Promise<Ticket> {
   const answer = parse(await bootstrap.ticket());
   if (!answer.ok || typeof answer.endpoint !== "string" || typeof answer.ticket !== "string") {
-    throw new Error(answer.message ?? t("errors.noTicketCode", { code: answer.code ?? "no answer" }));
+    throw new Error(answer.message ?? t("errors.noTicketCode", { code: answer.code ?? t("common.unknown") }));
   }
   return { endpoint: answer.endpoint, ticket: answer.ticket };
 }
@@ -678,7 +678,7 @@ function scheduleStartupReconnect(id: EnvironmentId, generation: number, attempt
   if (generation !== generations.get(id) || sessions()[id] === undefined) return;
   clearRetryTimer(id);
   const wait = environmentReconnectDelayMs(attempt);
-  setState(id, "reconnecting", `${detail}; retrying in ${wait} ms`);
+  setState(id, "reconnecting", `${detail}; ${t("errors.retryingIn", { ms: wait })}`);
   const timer = setTimeout(() => {
     retryTimers.delete(id);
     if (generation !== generations.get(id) || sessions()[id] === undefined) return;

@@ -132,11 +132,11 @@ impl TerminalEmulator for ReplayEmulator {
         if self.playback.reset.replace(false) {
             self.emulator = VtEmulator::new(self.size, self.scrollback);
         }
-        if let Some(size) = self.playback.frame.take() {
-            if self.size != size {
-                self.emulator.resize(size);
-                self.size = size;
-            }
+        if let Some(size) = self.playback.frame.take()
+            && self.size != size
+        {
+            self.emulator.resize(size);
+            self.size = size;
         }
         self.emulator.feed(bytes);
     }

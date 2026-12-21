@@ -309,8 +309,6 @@ mod tests {
     use super::*;
 
     fn parse(head: &str) -> Response {
-        let mut stream = &head.as_bytes()[..];
-        let _ = &mut stream;
         // The reader is exercised through a real socket in the host tests; these
         // pin the parsing rules that do not need one.
         let end = head.find("\r\n\r\n").expect("a head");
@@ -328,7 +326,7 @@ mod tests {
         Response {
             status,
             headers,
-            body: head[end + 4..].as_bytes().to_vec(),
+            body: head.as_bytes()[end + 4..].to_vec(),
         }
     }
 

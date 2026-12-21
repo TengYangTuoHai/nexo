@@ -158,7 +158,7 @@ export function AndroidNewThreadSheet(props: { close: () => void; onDraftStarted
               <M3TextField
                 testID="mobile-add-project-path"
                 label={t("dialogs.addProject.pathPlaceholder")}
-                placeholder="/path/to/project"
+                placeholder={t("dialogs.addProject.pathPlaceholder")}
                 value={browsePath()}
                 onChange={browsePath.set}
                 onSubmit={() => void loadDirectory(targetEnv(), browsePath())}

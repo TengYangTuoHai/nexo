@@ -2,7 +2,7 @@
  * are Markdown on the canvas, and thinking/tool calls fold into process rows.
  * `src/timeline.ts` owns what a row is; this module only draws it. */
 
-import { cleanup, computed, effect, List, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, linkedSignal, List, signal, Text, View } from "nsh";
 import { Icon, tip } from "./ui";
 import type { ListRef } from "nsh";
 import { Button } from "nsh/base";
@@ -49,7 +49,7 @@ import { CopyButton } from "./transcriptActions";
 import { AssistantActions, AssistantImages, AssistantTurn } from "./transcriptAssistant";
 import { TranscriptImageLightbox, MessageImage } from "./transcriptImages";
 import { TranscriptLoading } from "./transcriptLoading";
-import { minimapItems, MINIMAP_TARGET_OFFSET } from "./transcriptMinimap";
+import { minimapItems, minimapVisibleRow, MINIMAP_TARGET_OFFSET } from "./transcriptMinimap";
 import type { MinimapItem } from "./transcriptMinimap";
 import { TranscriptMinimap } from "./transcriptMinimapView";
 import { FileCard } from "./fileCard";
@@ -356,34 +356,25 @@ export function UserMessage(props: { row: () => UserMessageRow }) {
 export function Transcript(props: { compact?: boolean }) {
   let list: ListRef | null = null;
   let followingEnd = true;
-  let measuringRow = false;
-  let measureRowAgain = false;
-  const visibleRow = signal<number | null>(null);
+  /* A list made anew for another thread starts with no visible row until it
+   * lays out and reports its range. */
+  const visibleRow = linkedSignal<number | null>(() => {
+    activeThreadId();
+    return null;
+  });
   const viewportWidth = signal(0);
   const viewportHeight = signal(0);
   const minimap = computed(() => minimapItems(rows()));
-  let lastFollowRequest = transcriptFollowRequest();
-  const refreshVisibleRow = () => {
-    const node = list;
-    if (node === null || props.compact) return;
-    if (measuringRow) {
-      measureRowAgain = true;
-      return;
-    }
-    measuringRow = true;
-    void node.measureScrollPosition()
-      .then((position) => {
-        if (list === node) visibleRow.set(position?.index ?? null);
-      })
-      .catch(() => {})
-      .finally(() => {
-        measuringRow = false;
-        if (measureRowAgain) {
-          measureRowAgain = false;
-          refreshVisibleRow();
-        }
-      });
+  const noteViewableItems = (info: {
+    viewableItems: readonly { index: number; isViewable: boolean }[];
+  }) => {
+    /* Native viewability reports only when the visible range changes, so the
+     * minimap's current-turn mark follows the list without an async position
+     * read on every scroll or streaming frame. */
+    const first = minimapVisibleRow(info.viewableItems);
+    if (first !== visibleRow()) visibleRow.set(first);
   };
+  let lastFollowRequest = transcriptFollowRequest();
   const selectMinimapItem = (item: MinimapItem) => {
     list?.scrollToIndex({
       index: item.rowIndex,
@@ -411,16 +402,11 @@ export function Transcript(props: { compact?: boolean }) {
     return () => {
       if (list !== node || followingEnd) return;
       const index = rows().findIndex((row) => row.id === id);
-      if (index >= 0) {
-        node.scrollToIndex({ index, viewOffset: -anchor.offset, animated: false });
-        refreshVisibleRow();
-      }
+      if (index >= 0) node.scrollToIndex({ index, viewOffset: -anchor.offset, animated: false });
     };
   });
   cleanup(() => {
     list = null;
-    measuringRow = false;
-    measureRowAgain = false;
     clearTranscriptTimers();
   });
   const offlineEmpty = () => {
@@ -503,9 +489,8 @@ export function Transcript(props: { compact?: boolean }) {
                 contentStyle={{ paddingHorizontal: props.compact ? 12 : 24, paddingVertical: 16 }}
                 onScroll={(event) => {
                   followingEnd = event.contentSize.height - event.size.height - event.offset.y <= FOLLOW_END_THRESHOLD;
-                  refreshVisibleRow();
                 }}
-                onContentSizeChange={() => refreshVisibleRow()}
+                onViewableItemsChange={props.compact ? undefined : noteViewableItems}
                 onLoadMoreAtStart={load}
                 loadMoreAtStartThreshold={0.25}
               >

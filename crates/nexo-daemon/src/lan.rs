@@ -148,10 +148,10 @@ impl Lan {
         });
 
         let should_start = lan.inner.lock().expect("lan lock").config.enabled;
-        if should_start {
-            if let Err(error) = lan.start_listener() {
-                crate::serve::log(&format!("lan listener: {error}"));
-            }
+        if should_start
+            && let Err(error) = lan.start_listener()
+        {
+            crate::serve::log(&format!("lan listener: {error}"));
         }
         lan
     }

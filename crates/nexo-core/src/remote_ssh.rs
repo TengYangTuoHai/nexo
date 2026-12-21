@@ -804,10 +804,7 @@ fn rebuild(
     progress(remote::PrepareStage::Forwarding);
     let (local, forward) = runtime()
         .block_on(start_forward(handle.clone(), remote_endpoint.port()))
-        .map_err(|error| {
-            disconnect_all_of(&handles);
-            error
-        })?;
+        .inspect_err(|_| disconnect_all_of(&handles))?;
     let token_for_probe = token.clone();
     let deadline = Instant::now() + FORWARD_TIMEOUT;
     loop {
@@ -817,7 +814,9 @@ fn rebuild(
             break;
         }
         if Instant::now() > deadline {
-            lock(sessions()).remove(target).map(|session| session.close());
+            if let Some(session) = lock(sessions()).remove(target) {
+                session.close();
+            }
             disconnect_all_of(&handles);
             return Err(format!(
                 "the forward to {target} did not answer within {} ms",
@@ -946,7 +945,7 @@ struct Hop {
 
 /// What one hop signs in with.
 enum Credential {
-    Key(PrivateKey),
+    Key(Box<PrivateKey>),
     Password(String),
 }
 
@@ -990,7 +989,7 @@ fn credential(account: &Account) -> Result<Credential, String> {
         let key = ssh_keys::find(&keys, &account.key_id).ok_or_else(|| {
             format!("KEY_MISSING: the key for {} was removed", account.target())
         })?;
-        return ssh_keys::decode(key).map(Credential::Key);
+        return ssh_keys::decode(key).map(|key| Credential::Key(Box::new(key)));
     }
     // A machine saved before the key list carries its own copy.
     if !account.private_key.is_empty() {
@@ -1004,7 +1003,7 @@ fn credential(account: &Account) -> Result<Credential, String> {
                 target = account.target()
             )
         })?;
-        return Ok(Credential::Key(key));
+        return Ok(Credential::Key(Box::new(key)));
     }
     if !account.password.is_empty() {
         return Ok(Credential::Password(account.password.clone()));
@@ -1022,7 +1021,9 @@ fn credential(account: &Account) -> Result<Credential, String> {
 /// `direct-tcpip` channel on the connection outside it, which carries an SSH
 /// connection of its own (`ProxyJump`). One deadline covers the whole chain, so
 /// a machine that never answers cannot stretch a dial to a minute.
-async fn connect_chain(hops: &[Hop]) -> Result<(Vec<Arc<Handle<Client>>>, Vec<(String, String)>), String> {
+type ConnectedChain = (Vec<Arc<Handle<Client>>>, Vec<(String, String)>);
+
+async fn connect_chain(hops: &[Hop]) -> Result<ConnectedChain, String> {
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     let config = Arc::new(client::Config {
         keepalive_interval: Some(Duration::from_secs(15)),
@@ -1167,7 +1168,7 @@ async fn authenticate(
         let result = handle
             .authenticate_publickey(
                 account.user.clone(),
-                PrivateKeyWithHashAlg::new(Arc::new(key.clone()), hash),
+                PrivateKeyWithHashAlg::new(Arc::new((**key).clone()), hash),
             )
             .await
             .map_err(|error| format!("the key was not accepted: {error}"))?;
@@ -1363,7 +1364,7 @@ async fn run_command(
                     stdout.extend_from_slice(&data);
                 }
             }
-            ChannelMsg::ExtendedData { data, ext } if ext == 1 => {
+            ChannelMsg::ExtendedData { data, ext: 1 } => {
                 if stderr.len() < OUTPUT_LIMIT {
                     stderr.extend_from_slice(&data);
                 }
@@ -1600,7 +1601,7 @@ mod tests {
         }
     }
 
-    fn connect_one(account: &Account) -> Result<(Vec<Arc<Handle<Client>>>, Vec<(String, String)>), String> {
+    fn connect_one(account: &Account) -> Result<ConnectedChain, String> {
         runtime().block_on(connect_chain(&[hop_for(account)]))
     }
 

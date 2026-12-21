@@ -23,6 +23,28 @@ for (const appearance of ["light", "dark"] as const) {
   });
 }
 
+test("expanding a chain and its tool card does not draw the picture twice", async () => {
+  const app = await open("./support/process-images-probe.tsx", {
+    platform: "macos",
+    width: 720,
+    height: 560,
+    colorScheme: "light",
+  });
+  await app.waitFor("id:process-images-probe-multi");
+  await app.press("id:process-group-probe-multi");
+  await app.waitFor("id:process-body-probe-multi");
+  await app.press("id:tool-row-probe-read-a");
+  await app.waitFor("id:tool-card-probe-read-a");
+  /* The card keeps its call details, while its picture stays in the single grid
+   * under the chain instead of being repeated inside the card. */
+  expect(app.shows("id:tool-images-probe-read-a")).toBe(false);
+  expect(app.shows("id:process-probe-multi-read-image-0")).toBe(true);
+  expect(app.shows("id:process-probe-multi-read-image-1")).toBe(true);
+  await app.wait(300);
+  await app.screenshot("shots/process-images-expanded.png");
+  app.dispose();
+});
+
 test("a read image opens the same lightbox as any transcript image", async () => {
   const app = await open("./support/process-images-probe.tsx", {
     platform: "macos",

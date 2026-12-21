@@ -249,7 +249,7 @@ mod tests {
             sink(json!({ "type": "dropped_again" }));
         }
         drop(sink);
-        records.extend(receiver.into_iter());
+        records.extend(receiver);
         assert_eq!(records.len(), MAX_BUFFERED_RECORDS * 2 + 2);
         assert_eq!(
             records

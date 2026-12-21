@@ -114,7 +114,7 @@ impl Journal {
         // dropping ours first is also safe on Unix, and a failed persist leaves
         // the journal without a file, which `publish` treats as a lost journal.
         self.file = None;
-        self.file = Some(next.persist(&self.path)?.into());
+        self.file = Some(next.persist(&self.path)?);
         self.bytes = bytes;
         Ok(())
     }

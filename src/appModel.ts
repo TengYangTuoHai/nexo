@@ -166,7 +166,7 @@ import {
   rememberThinkingLevel,
   rememberWorkMode,
 } from "./sessionPreference";
-import { activeThreadId, hasRunInFlight, liveBackgroundJobs, setActiveThread, sidebarRunStatus } from "./threads";
+import { activeThreadId, hasDefaultThreadTitle, hasRunInFlight, liveBackgroundJobs, setActiveThread, sidebarRunStatus } from "./threads";
 import {
   dismissThreadNotification,
   quietThreadNotification,
@@ -2705,7 +2705,8 @@ async function submitComposerAttempt(
       if (attempt.payload.worktree) draftEnvMode.set("local");
       if (answer.disposition === "handled") probeWorkspace();
     }
-    if (attempt.originThread !== null && projectedShell(answer.threadId)?.title === t("sidebar.newThread")) {
+    const submitted = projectedShell(answer.threadId);
+    if (attempt.originThread !== null && submitted !== null && hasDefaultThreadTitle(submitted.title)) {
       void attempt.daemon.renameThread(answer.threadId, shorten(attempt.payload.text))
         .catch((error: unknown) => reportFailure("threads.rename", error));
     }

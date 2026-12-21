@@ -475,6 +475,7 @@ impl Projector {
     /// Records a prompt with files and the text the agent was actually sent.
     /// The row keeps the user's text and file cards; `agent_text` is only what
     /// the echo is matched against.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_prompt_attached(
         &mut self,
         thread_id: &str,
@@ -1212,13 +1213,14 @@ fn apply_response(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<Ev
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let data = record.get("data");
-    if command == "prompt" {
-        if let Some(run_id) = record.get("id").and_then(Value::as_str)
-            .and_then(|id| id.strip_prefix("nexo-submit:")) {
-            if state.shell.run.as_ref().is_none_or(|run| run.id != run_id) {
-                return Vec::new();
-            }
-        }
+    if command == "prompt"
+        && let Some(run_id) = record
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| id.strip_prefix("nexo-submit:"))
+        && state.shell.run.as_ref().is_none_or(|run| run.id != run_id)
+    {
+        return Vec::new();
     }
 
     match command {

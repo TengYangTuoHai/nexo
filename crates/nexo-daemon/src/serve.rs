@@ -352,7 +352,7 @@ fn spawn_idle_sweep(service: Arc<Service>, stop: std::sync::mpsc::Receiver<()>) 
             if retired > 0 {
                 log(&format!("retired {retired} idle runtime(s)"));
             }
-            let now_ms = instance::now_ms() as i64;
+            let now_ms = instance::now_ms();
             for _ in 0..32 {
                 if !matches!(stop.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
                     return;

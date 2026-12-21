@@ -207,11 +207,26 @@ fn tracked_diff(kind: ChangeKind) -> Vec<&'static str> {
     args
 }
 
+/// A workspace-relative Git path that stays inside the repository. A path with
+/// a backslash or a colon is not a valid Git path on Windows — it reads as a
+/// separator or a drive prefix there — so those are refused while Windows is
+/// the host; on Unix they can be literal filename characters.
 pub(crate) fn valid_path(path: &str) -> bool {
-    !path.contains('\0')
-        && path
-            .split('/')
-            .all(|part| !matches!(part, "" | "." | ".." | ".git"))
+    valid_path_for(path, cfg!(windows))
+}
+
+fn valid_path_for(path: &str, windows: bool) -> bool {
+    if path.is_empty() || path.contains('\0') {
+        return false;
+    }
+    if windows && (path.contains('\\') || path.contains(':')) {
+        return false;
+    }
+    if path.starts_with('/') {
+        return false;
+    }
+    path.split('/')
+        .all(|part| !matches!(part, "" | "." | ".." | ".git"))
 }
 
 fn collect_changes(changes: &mut Changes, kind: ChangeKind, bytes: &[u8]) {
@@ -392,5 +407,31 @@ mod tests {
             "1,501 untracked files: summary {list_time:?}, capped patch {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn a_workspace_path_stays_inside_the_repository() {
+        assert!(valid_path("src/main.rs"));
+        assert!(valid_path("docs/two words.md"));
+        for bad in [
+            "",
+            "/etc/passwd",
+            "../secret",
+            "a/../b",
+            "./a",
+            "a/.git/config",
+            "a//b",
+            "a/",
+            "a\0b",
+        ] {
+            assert!(!valid_path(bad), "{bad:?} should be refused as a workspace path");
+        }
+        /* Windows treats a backslash as a separator and a drive prefix as
+         * absolute; neither may reach `root.join(path)`. A Unix file name may
+         * carry either character literally. */
+        assert!(!valid_path_for("dir\\file", true));
+        assert!(!valid_path_for("C:/Windows/win.ini", true));
+        assert!(!valid_path_for("C:relative", true));
+        assert!(valid_path_for("dir\\file", false));
     }
 }

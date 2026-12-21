@@ -175,6 +175,20 @@ export function minimapHitStrip(gutter: number): { left: number; width: number }
   };
 }
 
+/** The first row a list reports as viewable, which is the row at the viewport's
+ * top edge; `null` while nothing is viewable. Reading only the token indices
+ * keeps the minimap from touching a row's item. */
+export function minimapVisibleRow(
+  viewableItems: readonly { index: number; isViewable: boolean }[],
+): number | null {
+  let first: number | null = null;
+  for (const token of viewableItems) {
+    if (!token.isViewable) continue;
+    if (first === null || token.index < first) first = token.index;
+  }
+  return first;
+}
+
 /** The turn whose start is the latest one at or above the viewport's first row. */
 export function minimapCurrentIndex(rowIndices: readonly number[], visibleRowIndex: number | null): number | null {
   if (visibleRowIndex === null || rowIndices.length === 0) return null;

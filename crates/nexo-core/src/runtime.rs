@@ -706,6 +706,7 @@ impl State {
 /// Starts the process a ticket names, with no lock held: this is the part of a
 /// request that takes seconds.
 fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
+    type StartedTransport = (Arc<dyn Transport>, Receiver<Record>, Option<String>);
     let spec = &ticket.spec;
     let generation = ticket.generation;
     // Pi's line protocol, and omp's, which is the same one. The other agents bring
@@ -724,7 +725,7 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
     // `get_state` and session switch, Harness's host boot and session create or
     // resume. Both are `open` here and both can refuse, which leaves nothing
     // running rather than a half-open process.
-    let started: Result<(Arc<dyn Transport>, Receiver<Record>, Option<String>), RuntimeError> =
+    let started: Result<StartedTransport, RuntimeError> =
         match spec.agent {
             AgentKind::Pi => Bridge::start(&pi_config(), generation)
                 .map_err(|error| RuntimeError::Startup(error.to_string()))

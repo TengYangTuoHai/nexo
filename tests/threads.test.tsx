@@ -6,6 +6,7 @@ import {
   dismissDoneMark,
   dismissWatchedDoneMark,
   doneMarkVisible,
+  hasDefaultThreadTitle,
   isDone,
   isSettled,
   isThreadWorking,
@@ -218,6 +219,13 @@ test("last activity is the newest of everything a person did", () => {
   expect(lastActivityMs(row)).toBe(T0);
   /* A row with no runs at all still says when it was made. */
   expect(lastActivityMs(shell())).toBe(T0);
+});
+
+test("the placeholder title is the daemon's literal, not a translated label", () => {
+  expect(hasDefaultThreadTitle("New thread")).toBe(true);
+  /* A thread someone named in another language is a real title, not a placeholder. */
+  expect(hasDefaultThreadTitle("新线程")).toBe(false);
+  expect(hasDefaultThreadTitle("Fix the tests")).toBe(false);
 });
 
 test("which thread a window is looking at is the window's own", () => {

@@ -362,7 +362,7 @@ export function ModelPicker(props: ModelPickerProps) {
             >
               <View style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 12 }}>
                 <Text style={{ color: palette.mutedForeground, fontSize: 14, textAlign: "center", numberOfLines: 3 }}>
-                  {catalogFetching() ? "Loading models…" : emptyReason()}
+                  {catalogFetching() ? t("model.loadingModels") : emptyReason()}
                 </Text>
               </View>
             </If>
@@ -883,5 +883,5 @@ function emptyReason(): string {
     const problem = catalogProblem(rail);
     if (problem !== null) return problem;
   }
-  return "No models found";
+  return t("model.noModelsFound");
 }

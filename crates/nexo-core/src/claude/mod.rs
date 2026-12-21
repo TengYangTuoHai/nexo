@@ -1695,10 +1695,10 @@ fn handle_control_request(inner: &Arc<Inner>, frame: &Value) {
             {
                 message_parts.push(description.trim().to_owned());
             }
-            if let Some(preview) = tool_input_preview(tool_name, &input) {
-                if !message_parts.iter().any(|part| part.contains(&preview)) {
-                    message_parts.push(preview);
-                }
+            if let Some(preview) = tool_input_preview(tool_name, &input)
+                && !message_parts.iter().any(|part| part.contains(&preview))
+            {
+                message_parts.push(preview);
             }
             let message = (!message_parts.is_empty()).then(|| message_parts.join("\n\n"));
             inner.emit(json!({

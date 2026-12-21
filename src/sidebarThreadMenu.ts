@@ -1,6 +1,7 @@
 /** Sidebar menu presentation, following T3's threadActionMenu.logic.ts. */
 import { t } from "nsh/i18n";
 import type { MenuItem } from "nsh/desktop";
+import { canForkConversation } from "./agentKinds";
 import type { Project } from "./protocol";
 import { isSettled } from "./threads";
 import type { ThreadShell } from "./threads";
@@ -32,7 +33,7 @@ export function sidebarThreadMenu(input: {
     item(t("threadMenu.rename"), "rename", !canMutate),
     // A fork is the agent's own branch of the conversation, which only an agent that
     // keeps one can make.
-    ...(shell.agent === "dsh" ? [item(t("threadMenu.fork"), "fork", !canMutate)] : []),
+    ...(canForkConversation(shell.agent) ? [item(t("threadMenu.fork"), "fork", !canMutate)] : []),
     ...(project ? [item(scope.includes(project.id) ? t("threadMenu.showAllProjects") : t("threadMenu.filterByProject", { project: project.label }), "filter-by-project")] : []),
     { type: "separator" },
     {

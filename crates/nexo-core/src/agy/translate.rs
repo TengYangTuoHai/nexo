@@ -592,7 +592,7 @@ pub fn server_request(state: &mut Session, id: RequestId, method: &str, params: 
     let message = permission_message(&params["toolCall"]);
     let labels: Vec<String> = options
         .iter()
-        .map(|option| display_permission_label(option))
+        .map(display_permission_label)
         .collect();
     state.permissions.insert(
         dialog_id.clone(),

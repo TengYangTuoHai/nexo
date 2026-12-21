@@ -14,6 +14,7 @@ import {
   minimapPreviewText,
   minimapRailHeight,
   minimapTopPercent,
+  minimapVisibleRow,
 } from "../src/transcriptMinimap";
 
 function user(id: string, text: string, at: number | null = null): ChatMessage {
@@ -100,4 +101,9 @@ test("the minimap rail geometry groups marks and maps the pointer evenly", () =>
   expect(minimapCurrentIndex([0, 3, 6], 10)).toBe(2);
   expect(minimapCurrentIndex([0, 3, 6], null)).toBeNull();
   expect(minimapCurrentIndex([2, 4], 0)).toBeNull();
+
+  expect(minimapVisibleRow([{ index: 3, isViewable: true }, { index: 4, isViewable: true }])).toBe(3);
+  expect(minimapVisibleRow([{ index: 1, isViewable: false }, { index: 5, isViewable: true }])).toBe(5);
+  expect(minimapVisibleRow([])).toBeNull();
+  expect(minimapVisibleRow([{ index: 2, isViewable: false }])).toBeNull();
 });

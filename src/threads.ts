@@ -216,6 +216,15 @@ export type ThreadShell = {
  * turn a moment before its continuation starts; without this the row flickers out
  * of Working and back in. */
 export const WORKING_EXIT_GRACE_MS = 2_000;
+/** The placeholder title the daemon stores for a thread created without one
+ * (`crates/nexo-core/src/projection/raw.rs`). It is data, not UI copy, so it keeps
+ * this literal in every language; the window compares titles against it rather
+ * than against the localized "New thread" label. */
+export const DEFAULT_THREAD_TITLE = "New thread";
+/** Whether a row still carries the daemon's placeholder title. */
+export function hasDefaultThreadTitle(title: string): boolean {
+  return title === DEFAULT_THREAD_TITLE;
+}
 /** Rows the Settled shelf holds; the rest are counted, not listed. */
 export const SETTLED_SHELF_LIMIT = 25;
 /** Rows the Archived shelf holds; the rest are counted, not listed. */

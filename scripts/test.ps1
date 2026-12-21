@@ -41,7 +41,7 @@ if (-not $state) {
 $saved = @{}
 $names = @(
   "NEXO_STATE_DIR", "NEXO_HELPER_PATH", "PI_BINARY", "DSH_BINARY",
-  "CODEX_BINARY", "CLAUDE_BINARY", "OMP_BINARY", "EI_BINARY"
+  "CODEX_BINARY", "CLAUDE_BINARY", "OMP_BINARY", "EI_BINARY", "AGY_BINARY"
 )
 foreach ($name in $names) {
   $saved[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -57,6 +57,7 @@ try {
     CLAUDE_BINARY = "tests\support\fake-claude.cmd"
     OMP_BINARY = "tests\support\fake-omp.cmd"
     EI_BINARY = "tests\support\fake-ei.cmd"
+    AGY_BINARY = "tests\support\fake-agy.cmd"
   }
   foreach ($name in $fixtures.Keys) {
     if (-not [Environment]::GetEnvironmentVariable($name)) {

@@ -695,10 +695,10 @@ fn adopt_values(state: &mut Session, values: &Value) {
         state.adopt_inbox(inbox);
     }
     state.adopt_usage(values);
-    if let Some(selection) = values.get("modelSelection") {
-        if let Some(used) = selection.get("lastUsed").filter(|value| value.is_object()) {
-            state.adopt_selection(used);
-        }
+    if let Some(selection) = values.get("modelSelection")
+        && let Some(used) = selection.get("lastUsed").filter(|value| value.is_object())
+    {
+        state.adopt_selection(used);
     }
     if let Some(preset) = values
         .get("permissions")
@@ -764,11 +764,9 @@ fn projection(state: &mut Session, frame: &Value) -> Vec<Value> {
                 usage = true;
             }
             // The prompts the host is holding, addressed by its own item ids.
-            "inbox" => {
-                if value.is_object() {
-                    state.adopt_inbox(value);
-                    queues = true;
-                }
+            "inbox" if value.is_object() => {
+                state.adopt_inbox(value);
+                queues = true;
             }
             _ => {}
         }

@@ -194,7 +194,7 @@ the window starts, `nexo-service` the daemon's use cases over `nexo-core` (the P
 bridge, the git workspace service and the bootstrap), `nexo-store` the persistence and
 `nexo-proto` the wire shapes; `tests/` holds
 the test files and `tests/support/` the fixtures and fakes they use (`fake-pi`, `fake-dsh`,
-`fake-codex`, `fake-claude`, `fake-omp`, `fake-ei`, the phone seeds and probes); `scripts/` the
+`fake-codex`, `fake-claude`, `fake-omp`, `fake-ei`, `fake-agy`, the phone seeds and probes); `scripts/` the
 build and release entry points; `docs/` the current design records (`docs/archive/` the historical ones); `assets/` and `locales/` the
 images and translations. `spike/nexo-daemon/` is the T0 helper spike, kept out of the build
 on purpose. `.nsh/`, `target/`, `dist/` and `shots/` are generated and
@@ -209,7 +209,7 @@ scripts/test.sh                                   # every test file
 scripts/test.sh tests/topbar-ui.test.tsx --target macos --display 2
 ```
 
-Arguments reach `nsh test` unchanged. Screenshot tests need a real platform (`--target macos --display 2`). The wrapper defaults all five agents to local protocol fixtures, so remembered model choices stay local. Explicit `PI_BINARY`, `DSH_BINARY`, `CODEX_BINARY`, `CLAUDE_BINARY` and `OMP_BINARY` values override their respective fixtures. On Windows, `scripts/test.ps1` is the same wrapper and points at the `tests/support/fake-*.cmd` launchers (Git for Windows provides `sh`, and Python 3 comes from `py -3`).
+Arguments reach `nsh test` unchanged. Screenshot tests need a real platform (`--target macos --display 2`). The wrapper defaults all seven agents to local protocol fixtures, so remembered model choices stay local. Explicit `PI_BINARY`, `DSH_BINARY`, `CODEX_BINARY`, `CLAUDE_BINARY`, `OMP_BINARY`, `EI_BINARY` and `AGY_BINARY` values override their respective fixtures. On Windows, `scripts/test.ps1` is the same wrapper and points at the `tests/support/fake-*.cmd` launchers (Git for Windows provides `sh`, and Python 3 comes from `py -3`).
 
 To iterate against a window that is already open, start it with `nsh run` and pass `--attach` to `nsh test`; the test drives that development session's host instead of opening another. It uses the session's own daemon and state, so point it at a checkout whose sessions you can discard.
 
@@ -930,8 +930,8 @@ does.
 Verification:
 
 ```sh
-nsh test tests/sidebar-width.test.tsx
-NEXO_STATE_DIR=$(mktemp -d) nsh test tests/sidebar-resize-ui.test.tsx --target macos --display 2
+scripts/test.sh tests/sidebar-width.test.tsx
+NEXO_STATE_DIR=$(mktemp -d) scripts/test.sh tests/sidebar-resize-ui.test.tsx --target macos --display 2
 ```
 
 The second drags the real edge in a real window, so it runs against a state directory
@@ -1004,18 +1004,18 @@ transcripts to filter rows.
 Verification:
 
 ```sh
-nsh test tests/sidebar.test.tsx
-nsh test tests/project-grouping.test.tsx
-nsh test tests/project-repositories.test.tsx
-nsh test tests/sidebar-environments.test.tsx --target macos --display 2
-nsh test tests/new-thread-picker.test.tsx --target macos --display 2
-nsh test tests/threads.test.tsx
+scripts/test.sh tests/sidebar.test.tsx
+scripts/test.sh tests/project-grouping.test.tsx
+scripts/test.sh tests/project-repositories.test.tsx
+scripts/test.sh tests/sidebar-environments.test.tsx --target macos --display 2
+scripts/test.sh tests/new-thread-picker.test.tsx --target macos --display 2
+scripts/test.sh tests/threads.test.tsx
 cargo test -p nexo-service project_browser
 cargo build -p nexo-daemon
 task_dir=$(mktemp -d -t nexo-project-picker-test)
 export NEXO_STATE_DIR="$task_dir" NEXO_HELPER_PATH="$PWD/target/debug/nexo-daemon" PI_BINARY="$PWD/tests/support/project-picker-fake-pi.py"
-trap 'nsh test tests/project-browser-cleanup.test.tsx; target/debug/nexo-daemon stop --state-dir "$task_dir"; rm -rf "$task_dir"' EXIT
-nsh test tests/add-project-ui.test.tsx --target macos --display 2
+trap 'scripts/test.sh tests/project-browser-cleanup.test.tsx; target/debug/nexo-daemon stop --state-dir "$task_dir"; rm -rf "$task_dir"' EXIT
+scripts/test.sh tests/add-project-ui.test.tsx --target macos --display 2
 ```
 
 The macOS browser test uses isolated daemon state and a minimal Pi RPC fixture. It
@@ -1027,14 +1027,14 @@ run the following in its own shell:
 cargo build -p nexo-daemon
 task_dir=$(mktemp -d -t nexo-project-picker-test)
 export NEXO_STATE_DIR="$task_dir" NEXO_HELPER_PATH="$PWD/target/debug/nexo-daemon" PI_BINARY="$PWD/tests/support/project-picker-fake-pi.py"
-trap 'nsh test tests/project-browser-cleanup.test.tsx; target/debug/nexo-daemon stop --state-dir "$task_dir"; rm -rf "$task_dir"' EXIT
+trap 'scripts/test.sh tests/project-browser-cleanup.test.tsx; target/debug/nexo-daemon stop --state-dir "$task_dir"; rm -rf "$task_dir"' EXIT
 mkdir -p "$task_dir/repo-a" "$task_dir/repo-b"
 git -C "$task_dir/repo-a" init -q
 git -C "$task_dir/repo-b" init -q
 git -C "$task_dir/repo-a" remote add origin https://github.com/example/grouping-test.git
 git -C "$task_dir/repo-b" remote add origin git@github.com:example/grouping-test.git
-nsh test tests/project-grouping-setup.test.tsx
-nsh test tests/project-grouping-ui.test.tsx --target macos --display 2
+scripts/test.sh tests/project-grouping-setup.test.tsx
+scripts/test.sh tests/project-grouping-ui.test.tsx --target macos --display 2
 ```
 
 The older
@@ -1099,11 +1099,11 @@ other.
 Verification:
 
 ```sh
-nsh test tests/threads.test.tsx
-nsh test tests/projectIdentity.test.tsx
+scripts/test.sh tests/threads.test.tsx
+scripts/test.sh tests/projectIdentity.test.tsx
 STATE=$(mktemp -d -t nexo-r3-qa-row-XXXX)
 cargo run -q -p nexo-daemon --example recovery-fixture -- "$STATE" --sidebar-row
-NEXO_STATE_DIR=$STATE nsh test tests/sidebar-row-ui.test.tsx --target macos --display 2
+NEXO_STATE_DIR=$STATE scripts/test.sh tests/sidebar-row-ui.test.tsx --target macos --display 2
 ```
 
 The UI test seeds four threads in a state directory of its own (one pinned, one the
@@ -1709,9 +1709,7 @@ Pi's extension dialogs (`confirm` / `select` / `input` / `editor`) are answered:
 daemon keeps the question on the thread's runtime row, the window draws it as a card in
 the composer's place, and the answer goes back through `pi.answerDialog` — Esc is Pi's own
 "cancelled". A long question body scrolls inside T3 Code's 160pt `max-h-40` detail
-ceiling, so its answers stay visible. Not wired yet: project actions, and a Pinned
-section (the daemon tracks
-`pinnedAt` and `projectedPinned()` returns it; the list does not render it). For
+ceiling, so its answers stay visible. Not wired yet: project actions. For
 workspaces: recreating a checkout that vanished from disk (T3 Code's
 `recreateMissingWorktree`), submodules, and a model-chosen branch
 name — nexo slugs the prompt instead. The thread details card renders daemon data.

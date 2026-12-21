@@ -60,8 +60,8 @@ test("Claude's permission dialog previews the command and offers always allow", 
   await app.wait(600);
 }, 150_000);
 
-/** A subagent's steps and a tool result's picture are drawn in the tool card of
- * the call that carried them.
+/** A subagent's steps are drawn in the tool card of the call that carried them,
+ * and the tool result's picture is drawn once under the process chain.
  *
  * Run with `scripts/test.sh tests/claude-tools-ui.test.tsx --target macos --display 2`. */
 test("Claude's Task card shows subagent steps and a tool result's image", async () => {
@@ -78,8 +78,9 @@ test("Claude's Task card shows subagent steps and a tool result's image", async 
   await app.waitFor("text:Subagent", { timeout: 10000 });
   await app.waitFor("text:Reading the project files.", { timeout: 10000 });
   await app.waitFor("text:Grep · needle", { timeout: 10000 });
-  await app.waitFor("id:tool-images-call-task", { timeout: 10000 });
-  await app.waitFor("id:tool-call-task-image-0", { timeout: 10000 });
+  await app.waitFor("label:Open image", { timeout: 10000 });
+  /* The picture lives once under the chain, not again inside the open card. */
+  expect(app.shows("id:tool-images-call-task")).toBe(false);
   await app.wait(800);
   await app.screenshot("shots/claude-tools-1-subagent-image.png");
 

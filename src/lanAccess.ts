@@ -5,6 +5,7 @@
 
 import { Bootstrap } from "nexo/native";
 import { signal } from "nsh";
+import { t } from "nsh/i18n";
 
 export type PairedLanClient = {
   id: string;
@@ -61,7 +62,7 @@ function parseStatus(text: string): LanStatus | null {
       error?: unknown;
     };
     if (parsed.ok !== true) {
-      error.set(typeof parsed.message === "string" ? parsed.message : "Could not update LAN access.");
+      error.set(typeof parsed.message === "string" ? parsed.message : t("errors.lanUpdate"));
       return null;
     }
     const active =
@@ -96,7 +97,7 @@ function parseStatus(text: string): LanStatus | null {
       error: typeof parsed.error === "string" ? parsed.error : null,
     };
   } catch {
-    error.set("Could not read LAN status.");
+    error.set(t("errors.lanRead"));
     return null;
   }
 }

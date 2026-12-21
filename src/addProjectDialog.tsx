@@ -34,9 +34,9 @@ export function AddProjectDialog(props: {
   const query = signal("");
   const matchingEnvironments = computed(() => {
     const search = query().trim().toLowerCase();
-    return available().filter((entry) => `${entry.label} ${entry.id} ${entry.id === LOCAL_ENVIRONMENT ? "this device" : ""}`.toLowerCase().includes(search));
+    return available().filter((entry) => `${entry.label} ${entry.id} ${entry.id === LOCAL_ENVIRONMENT ? t("environment.thisDevice") : ""}`.toLowerCase().includes(search));
   });
-  const sourceMatches = () => "local folder browse directory".includes(query().trim().toLowerCase());
+  const sourceMatches = () => `${t("dialogs.addProject.localFolder")} ${t("dialogs.addProject.browseFolder")}`.toLowerCase().includes(query().trim().toLowerCase());
   const listing = signal<Listing | null>(null);
   const loading = signal(false);
   const browseError = signal("");
@@ -195,7 +195,7 @@ export function AddProjectDialog(props: {
         <If when={stage() === "browse"}>
         <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{t("dialogs.addProject.browseTitle", { environment: chosen()?.label ?? (props.environment() === LOCAL_ENVIRONMENT ? t("environment.thisMac") : props.environment()) })}</Text>
         <Input testID="add-project-path" accessibilityLabel={t("dialogs.addProject.pathPlaceholder")} autoFocus value={path()}
-          placeholder="/path/to/project" disabled={props.busy() || !(chosen()?.ready ?? false)}
+          placeholder={t("dialogs.addProject.pathPlaceholder")} disabled={props.busy() || !(chosen()?.ready ?? false)}
           onChange={(event) => changePath(event.value)} onCompositionChange={(event) => composing.set(event.composing)}
           onSubmit={() => { const row = rows()[highlighted()]; if (row && !composing()) enter(row); }} submitBehavior="submit"
           style={{ height: 36, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.muted, color: palette.foreground, fontSize: 13 }} />

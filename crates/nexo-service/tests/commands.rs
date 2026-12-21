@@ -1307,7 +1307,7 @@ fn a_steer_with_no_turn_running_starts_the_turn() {
 
     // One row, not two: the daemon records the prompt and Pi's echo of the same
     // words is the duplicate the projector already answers.
-    assert!(harness.wait_for(|| harness.prompts(&thread_id).len() >= 1));
+    assert!(harness.wait_for(|| !harness.prompts(&thread_id).is_empty()));
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert_eq!(
         harness.prompts(&thread_id),

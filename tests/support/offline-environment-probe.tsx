@@ -24,7 +24,7 @@ function shellSnapshot(): Snapshot {
     scope: { kind: "shell", projectId: null },
     throughSeq: 10,
     threads: {
-      items: [{ ...row, id: THREAD, title: "Deploy staging cluster", project: project.daemonId, run: null, messageCount: 1 }],
+      items: [{ ...row, id: THREAD, title: "Deploy staging cluster", projectId: project.daemonId, run: null, messageCount: 1 }],
       nextCursor: null,
       throughSeq: 10,
       total: 1,

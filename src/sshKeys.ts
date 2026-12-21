@@ -13,6 +13,7 @@
 
 import { RemoteEnvironments } from "nexo/native";
 import { signal } from "nsh";
+import { t } from "nsh/i18n";
 
 /** One saved key, as the key screen draws it. */
 export type SshKey = {
@@ -78,7 +79,7 @@ export function sshKey(id: string | null | undefined): SshKey | null {
 /** What a machine's key row says: the key's name, or that it is gone. */
 export function sshKeyName(id: string | null | undefined): string {
   if (id === null || id === undefined || id === "") return "";
-  return sshKey(id)?.name ?? "Missing key";
+  return sshKey(id)?.name ?? t("errors.keyMissing");
 }
 
 /** Whether an add or delete is in flight, so a button cannot be pressed twice. */
@@ -111,7 +112,7 @@ function apply(answer: KeyAnswer, fallback: string): boolean {
 /** Re-reads the saved keys. Cheap: one small file, and only the add form's
  * refusal is cleared when the screen is opened again. */
 export function refreshKeys(): void {
-  apply(parse(native.keys()), "Could not read the keys on this device.");
+  apply(parse(native.keys()), t("errors.keysRead"));
 }
 
 /** Saves one key and returns its id, so the screen that added it can select it;
@@ -122,7 +123,7 @@ export function saveKey(draft: { name: string; privateKey: string; passphrase: s
   error.set(null);
   const answer = parse(native.addKey(JSON.stringify(draft)));
   busy.set(null);
-  if (!apply(answer, "That key could not be saved.")) return null;
+  if (!apply(answer, t("errors.keySave"))) return null;
   return typeof answer.id === "string" && answer.id !== "" ? answer.id : null;
 }
 
@@ -130,7 +131,7 @@ export function saveKey(draft: { name: string; privateKey: string; passphrase: s
 export function renameKey(id: string, name: string): boolean {
   if (busy() !== null || name.trim() === "") return false;
   const answer = parse(native.renameKey(id, name.trim()));
-  return apply(answer, "That key could not be renamed.");
+  return apply(answer, t("errors.keyRename"));
 }
 
 /** Forgets one key. Refused while a machine signs in with it, which is the
@@ -141,5 +142,5 @@ export function deleteKey(id: string): boolean {
   error.set(null);
   const answer = parse(native.removeKey(id));
   busy.set(null);
-  return apply(answer, "That key could not be removed.");
+  return apply(answer, t("errors.keyRemove"));
 }

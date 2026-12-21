@@ -8,6 +8,7 @@
  */
 
 import { Storage, signal } from "nsh";
+import { isAgentKind } from "./agentKinds";
 import type { AgentKind } from "./protocol";
 
 export const MODEL_FAVORITES_STORAGE_KEY = "model_favorites";
@@ -19,10 +20,6 @@ export type ModelFavorite = {
 };
 
 const favorites = signal<ModelFavorite[]>([]);
-
-function isAgent(raw: unknown): raw is AgentKind {
-  return raw === "pi" || raw === "dsh" || raw === "codex" || raw === "claude" || raw === "omp" || raw === "agy";
-}
 
 export function favoriteKey(model: ModelFavorite): string {
   return `${model.agent}/${model.provider}/${model.id}`;
@@ -63,7 +60,7 @@ export async function readStoredFavorites(): Promise<void> {
     for (const entry of parsed) {
       if (typeof entry !== "object" || entry === null) continue;
       const row = entry as { agent?: unknown; provider?: unknown; id?: unknown };
-      if (!isAgent(row.agent) || typeof row.provider !== "string" || typeof row.id !== "string") continue;
+      if (!isAgentKind(row.agent) || typeof row.provider !== "string" || typeof row.id !== "string") continue;
       const model = { agent: row.agent, provider: row.provider, id: row.id };
       const key = favoriteKey(model);
       if (seen.has(key)) continue;

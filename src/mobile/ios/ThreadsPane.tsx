@@ -50,6 +50,7 @@ import {
   sidebarEnvironmentLabels,
 } from "../../appModel";
 import { agentMark, agentName } from "../../agents";
+import { canForkConversation } from "../../agentKinds";
 import { palette } from "../../theme";
 import { Icon, PiMark, ProjectMark, WorkingSpinner } from "../../ui";
 import {
@@ -138,11 +139,13 @@ function threadContextItems(shell: ThreadShell): MenuButtonItem[] {
       label: archived ? t("threadMenu.unarchive") : t("threadMenu.archive"),
       icon: archived ? "tray.and.arrow.up" : "archivebox",
     },
-    {
-      id: "fork",
-      label: t("threadMenu.fork"),
-      icon: "arrow.branch",
-    },
+    ...(canForkConversation(shell.agent)
+      ? [{
+          id: "fork",
+          label: t("threadMenu.fork"),
+          icon: "arrow.branch",
+        }]
+      : []),
     {
       id: "danger",
       label: "",

@@ -503,17 +503,16 @@ impl DshSession {
         let text = answer["result"]["text"]
             .as_str()
             .filter(|text| !text.trim().is_empty());
-        match text {
-            Some(text) => self.emit(json!({
+        // A command that says nothing (a model picker, a mode switch) leaves the
+        // row the user typed, and nothing else.
+        if let Some(text) = text {
+            self.emit(json!({
                 "type": "message_end",
                 "message": {
                     "role": "assistant",
                     "content": [{ "type": "text", "text": text }],
                 },
-            })),
-            // A command that says nothing (a model picker, a mode switch) leaves the
-            // row the user typed, and nothing else.
-            None => {}
+            }));
         }
         let _ = command;
         Ok(json!({ "success": true, "data": { "disposition": "handled" } }))
@@ -1075,7 +1074,7 @@ pub fn list_sessions(config: &HostConfig) -> Result<Vec<Value>, String> {
     let sessions = rows
         .iter()
         .filter(|row| row.get("blank").and_then(Value::as_bool) != Some(true))
-        .filter(|row| row.get("parentSessionId").map_or(true, Value::is_null))
+        .filter(|row| row.get("parentSessionId").is_none_or(Value::is_null))
         .filter(|row| row.get("origin").and_then(Value::as_str) != Some("subagent"))
         .filter_map(|row| {
             let id = row.get("sessionId").and_then(Value::as_str)?;

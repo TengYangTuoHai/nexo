@@ -407,7 +407,7 @@ export function AndroidPairHostPage(props: { onBack: () => void; onPaired: () =>
             <M3TextField
               testID="pair-name"
               label={t("mobile.machinesSheet.name")}
-              placeholder="MacBook"
+              placeholder={t("mobile.machinesSheet.namePlaceholder")}
               value={pairName()}
               onChange={pairName.set}
             />
@@ -415,7 +415,7 @@ export function AndroidPairHostPage(props: { onBack: () => void; onPaired: () =>
               <M3TextField
                 testID="pair-host"
                 label={t("mobile.machinesSheet.host")}
-                placeholder="192.168.1.20"
+                placeholder={t("mobile.machinesSheet.hostPlaceholder")}
                 value={pairHost()}
                 onChange={pairHost.set}
                 mono
@@ -424,7 +424,7 @@ export function AndroidPairHostPage(props: { onBack: () => void; onPaired: () =>
               <M3TextField
                 testID="pair-port"
                 label={t("mobile.machinesSheet.port")}
-                placeholder="60682"
+                placeholder={t("mobile.machinesSheet.pairPortPlaceholder")}
                 value={pairPort()}
                 onChange={pairPort.set}
                 number
@@ -600,14 +600,14 @@ export function AndroidMachineFormPage(props: {
             <M3TextField
               testID="environment-name"
               label={t("mobile.machinesSheet.name")}
-              placeholder="studio"
+              placeholder={t("mobile.machinesSheet.machineNamePlaceholder")}
               value={name()}
               onChange={name.set}
             />
             <M3TextField
               testID="environment-host"
               label={t("mobile.machinesSheet.host")}
-              placeholder="mac.local / 192.168.1.20"
+              placeholder={t("mobile.machinesSheet.machineHostPlaceholder")}
               value={host()}
               onChange={host.set}
               mono
@@ -616,7 +616,7 @@ export function AndroidMachineFormPage(props: {
               <M3TextField
                 testID="environment-user"
                 label={t("mobile.machinesSheet.user")}
-                placeholder="username"
+                placeholder={t("mobile.machinesSheet.userPlaceholder")}
                 value={user()}
                 onChange={user.set}
                 mono
@@ -625,7 +625,7 @@ export function AndroidMachineFormPage(props: {
               <M3TextField
                 testID="environment-port"
                 label={t("mobile.machinesSheet.port")}
-                placeholder="22"
+                placeholder={t("mobile.machinesSheet.portPlaceholder")}
                 value={port()}
                 onChange={port.set}
                 number

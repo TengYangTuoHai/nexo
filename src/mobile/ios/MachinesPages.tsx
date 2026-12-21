@@ -407,7 +407,7 @@ export function IosPairHostPage(props: { onPaired: () => void }) {
         <IosSection title={t("mobile.machinesSheet.hostSection")} footer={t("mobile.machinesSheet.hostFooter")}>
           <IosField
             title={t("mobile.machinesSheet.name")}
-            placeholder="MacBook"
+            placeholder={t("mobile.machinesSheet.namePlaceholder")}
             value={pairName()}
             onChange={pairName.set}
             testID="pair-name"
@@ -417,7 +417,7 @@ export function IosPairHostPage(props: { onPaired: () => void }) {
             <View style={{ flex: 1, minWidth: 0 }}>
               <IosField
                 title={t("mobile.machinesSheet.host")}
-                placeholder="192.168.1.20"
+                placeholder={t("mobile.machinesSheet.hostPlaceholder")}
                 value={pairHost()}
                 onChange={pairHost.set}
                 testID="pair-host"
@@ -428,7 +428,7 @@ export function IosPairHostPage(props: { onPaired: () => void }) {
             <View style={{ width: 136 }}>
               <IosField
                 title={t("mobile.machinesSheet.port")}
-                placeholder="60682"
+                placeholder={t("mobile.machinesSheet.pairPortPlaceholder")}
                 value={pairPort()}
                 onChange={pairPort.set}
                 testID="pair-port"
@@ -597,7 +597,7 @@ export function IosMachineFormPage(props: {
         <IosSection title={t("mobile.machinesSheet.machine")}>
           <IosField
             title={t("mobile.machinesSheet.name")}
-            placeholder="studio"
+            placeholder={t("mobile.machinesSheet.machineNamePlaceholder")}
             value={name()}
             onChange={name.set}
             testID="environment-name"
@@ -605,7 +605,7 @@ export function IosMachineFormPage(props: {
           <IosRule />
           <IosField
             title={t("mobile.machinesSheet.host")}
-            placeholder="mac.local / 192.168.1.20"
+            placeholder={t("mobile.machinesSheet.machineHostPlaceholder")}
             value={host()}
             onChange={host.set}
             testID="environment-host"
@@ -616,7 +616,7 @@ export function IosMachineFormPage(props: {
             <View style={{ flex: 1, minWidth: 0 }}>
               <IosField
                 title={t("mobile.machinesSheet.user")}
-                placeholder="username"
+                placeholder={t("mobile.machinesSheet.userPlaceholder")}
                 value={user()}
                 onChange={user.set}
                 testID="environment-user"
@@ -627,7 +627,7 @@ export function IosMachineFormPage(props: {
             <View style={{ width: 124 }}>
               <IosField
                 title={t("mobile.machinesSheet.port")}
-                placeholder="22"
+                placeholder={t("mobile.machinesSheet.portPlaceholder")}
                 value={port()}
                 onChange={port.set}
                 testID="environment-port"

@@ -1335,29 +1335,8 @@ function IoCard(props: { call: () => CallRow }) {
           <Text style={{ color: palette.primary, fontSize: CARD_FONT_SIZE, lineHeight: IO_LINE_HEIGHT }}>{call().detail}</Text>
         </View>
       </If>
-      <If when={hasImages()}>
-        <View
-          testID={`tool-images-${call().id}`}
-          style={{
-            flexDirection: "row",
-            flexWrap: "wrap",
-            alignItems: "flex-start",
-            gap: 8,
-            padding: 12,
-          }}
-        >
-          <Each of={call().images!} key={(_, index) => String(index)}>
-            {(src, index) => (
-              <MessageImage
-                src={src()}
-                index={index()}
-                compact={call().images!.length > 1}
-                prefix={`tool-${call().id}`}
-              />
-            )}
-          </Each>
-        </View>
-      </If>
+      {/* A tool result's pictures are drawn once, under the process chain by
+          `ProcessImages`, so an open card never repeats the same grid. */}
       <If when={hasOutput() || !hasImages()}>
         <View style={{ flexDirection: "row", gap: 14, padding: 12, alignItems: "flex-start" }}>
           <Text style={{ color: palette.mutedForeground, fontFamily: "monospace", fontSize: CARD_FONT_SIZE, lineHeight: IO_LINE_HEIGHT, flexShrink: 0 }}>

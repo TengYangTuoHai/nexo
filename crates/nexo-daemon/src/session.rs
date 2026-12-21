@@ -620,17 +620,12 @@ fn coalesce(first: Outbound, queue: &Receiver<Outbound>) -> Vec<Outbound> {
     // wait: the frames after it join the same batch, and the next pass gathers
     // them the same way.
     let deadline = Instant::now() + coalesce_window();
-    while frames.len() < MAX_PENDING_UPDATES {
+    if frames.len() < MAX_PENDING_UPDATES {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        match queue.recv_timeout(remaining) {
-            Ok(frame) => {
-                frames.push(frame);
-                break;
-            }
-            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => break,
+        if !remaining.is_zero()
+            && let Ok(frame) = queue.recv_timeout(remaining)
+        {
+            frames.push(frame);
         }
     }
 
