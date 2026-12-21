@@ -411,6 +411,30 @@ function isEmptyComposerDraft(record: ComposerDraftState): boolean {
     && record.editingQueueRow === null && record.terminalContexts.length === 0;
 }
 
+/** Updates one session's saved box without loading it into the live signals.
+ * Used by a reply or queue callback that belongs to a session the person has
+ * since left, so it lands in that session rather than the one on screen. */
+function updateStoredComposerDraft(key: string, update: (record: ComposerDraftState) => void): void {
+  const drafts = new Map(composerDrafts());
+  const current = drafts.get(key) ?? emptyComposerDraft();
+  const next: ComposerDraftState = {
+    ...current,
+    images: [...current.images],
+    files: [...current.files],
+    terminalContexts: [...current.terminalContexts],
+  };
+  update(next);
+  if (isEmptyComposerDraft(next)) drafts.delete(key);
+  else drafts.set(key, next);
+  composerDrafts.set(drafts);
+}
+
+/** Whether the composer is still showing the session and view an async action
+ * started from. A different thread, draft or view owns the live signals now. */
+function composerStillOwns(threadId: string | null, view: number): boolean {
+  return activeThreadId() === threadId && composerView() === view;
+}
+
 /** Single-line preview of the threadless new-session draft while another thread
  * is shown. Empty when the draft itself is open or nothing has been typed. */
 export const sidebarDraftText = computed(() => {
@@ -497,6 +521,7 @@ const submissionTransport = signal<{
   accepted: SubmissionIdentity | null;
   input?: ComposerAttempt["input"];
   originThread: string | null;
+  environment: EnvironmentId;
 } | null>(null);
 
 type SubmissionEcho = {
@@ -580,8 +605,14 @@ function leaveSubmissionComposer(): void {
   const echoes = submissionEchoes();
   const retained = echoes.filter((echo) => echo.acceptedMessageId === null || !echoIsOnScreen(echo));
   if (retained.length !== echoes.length) submissionEchoes.set(retained);
-  const removal = submissionTransport()?.input?.removalFor(composerInput());
-  if (removal) removeSubmittedInput(removal, submissionTransport()?.originThread ?? undefined);
+  const guard = submissionTransport();
+  const removal = guard?.input?.removalFor(composerInput());
+  if (removal && guard !== null) {
+    const key = guard.originThread === null
+      ? DRAFT_KEY
+      : terminalDraftKey(guard.environment, guard.originThread);
+    removeSubmittedInput(removal, key);
+  }
   composerView.update((view) => view + 1);
   composerNeedsInitialSelection = false;
   submissionTransport.set(null);
@@ -2655,7 +2686,7 @@ function beginComposerSubmission(prompt: string, images: readonly ComposerImage[
     project: id === null ? currentProject(daemon, environment) : Promise.resolve(null) };
   // A file read can fail before the registration promise is awaited.
   void attempt.project.catch(() => undefined);
-  submissionTransport.set({ token: attempt.token, view: snapshot.view, accepted: null, input, originThread: id });
+  submissionTransport.set({ token: attempt.token, view: snapshot.view, accepted: null, input, originThread: id, environment });
   transcriptFollowRequest.set(transcriptFollowRequest() + 1);
   workspaceMenuOpen.set(false);
   closeModelPicker();
@@ -2664,7 +2695,10 @@ function beginComposerSubmission(prompt: string, images: readonly ComposerImage[
   return attempt;
 }
 
-function removeSubmittedInput(plan: SubmissionRemoval<ComposerImage, ComposerFile>, originThread?: string | null): void {
+function removeSubmittedInput(
+  plan: SubmissionRemoval<ComposerImage, ComposerFile>,
+  storedKey: string,
+): void {
   if (plan.clearText) draft.set("");
   const removed = new Set(plan.removeImages.map((image) => image.id));
   const removedFiles = new Set(plan.removeFiles.map((file) => file.id));
@@ -2674,12 +2708,17 @@ function removeSubmittedInput(plan: SubmissionRemoval<ComposerImage, ComposerFil
   historyIndex.set(null);
   draftImageError.set(null);
   draftFileError.set(null);
-  /* The sent input is gone: whatever it left of the draft box, it must not be
-   * brought back when the draft is later restored. */
-  if (originThread === null) {
-    const drafts = new Map(composerDrafts());
-    if (drafts.delete(DRAFT_KEY)) composerDrafts.set(drafts);
-  }
+  /* The sent input is gone from the saved box too, whether the person left this
+   * session before the admission arrived or is still on it: returning to the
+   * session must not reload the prompt and attachments that were already sent. */
+  updateStoredComposerDraft(storedKey, (record) => {
+    if (plan.clearText) record.text = "";
+    record.images = record.images.filter((image) => !removed.has(image.id));
+    record.files = record.files.filter((file) => !removedFiles.has(file.id));
+    record.historyIndex = null;
+    record.imageError = null;
+    record.fileError = null;
+  });
 }
 
 function clearAcceptedInput(attempt: ComposerAttempt): boolean {
@@ -2690,7 +2729,10 @@ function clearAcceptedInput(attempt: ComposerAttempt): boolean {
     setTerminalDraft(key, (composerDrafts().get(key)?.terminalContexts ?? []).filter((context) => !sent.has(context.id)));
   }
   if (plan === null) return false;
-  removeSubmittedInput(plan, attempt.originThread);
+  const key = attempt.originThread === null
+    ? DRAFT_KEY
+    : terminalDraftKey(attempt.environment, attempt.originThread);
+  removeSubmittedInput(plan, key);
   return true;
 }
 
@@ -2706,7 +2748,13 @@ function acceptedComposerSubmission(attempt: ComposerAttempt, accepted: Submissi
     openThread(accepted.threadId, attempt.environment);
     attempt.input.moveTo(composerView());
   }
-  submissionTransport.set({ token: attempt.token, view: composerView(), accepted, originThread: attempt.originThread });
+  submissionTransport.set({
+    token: attempt.token,
+    view: composerView(),
+    accepted,
+    originThread: attempt.originThread,
+    environment: attempt.environment,
+  });
 }
 
 async function submitComposerAttempt(
@@ -2757,6 +2805,21 @@ async function submitComposerAttempt(
       if (attempt.originThread !== null && attempt.contexts.length > 0) {
         setTerminalDraft(terminalDraftKey(attempt.environment, attempt.originThread), attempt.contexts);
       }
+    } else if (
+      details?.promptDispatched === false
+      && !details.outcomeUnknown
+      && attempt.originThread !== null
+      && activeThreadId() !== attempt.originThread
+    ) {
+      /* A known-undispatched failure for a thread the person has left: put the
+       * snapshot back in that thread's saved box, which leaving had emptied. */
+      const key = terminalDraftKey(attempt.environment, attempt.originThread);
+      updateStoredComposerDraft(key, (record) => {
+        if (record.text !== "" || record.images.length > 0 || record.files.length > 0) return;
+        record.text = attempt.input.snapshot.text;
+        record.images = [...attempt.input.snapshot.images];
+        record.files = [...(attempt.input.snapshot.files ?? [])];
+      });
     }
     if (attempt.input.owns(composerView())) reportFailure("threads.submit", error);
   }
@@ -2764,6 +2827,9 @@ async function submitComposerAttempt(
 
 function finishComposerAttempt(attempt: ComposerAttempt): void {
   const held = new Set(draftImages().map((image) => image.id));
+  for (const draft of composerDrafts().values()) {
+    for (const image of draft.images) held.add(image.id);
+  }
   releaseImages(attempt.input.snapshot.images.filter((image) => !held.has(image.id)));
   if (submissionTransport()?.token === attempt.token && attempt.accepted === null) submissionTransport.set(null);
   submissionEchoes.update((echoes) => echoes.filter((echo) => echo.token !== attempt.token
@@ -2781,6 +2847,45 @@ export function sendMessage(
   if (attempt !== null) {
     void submitComposerAttempt(attempt, images, [], storedFiles).finally(() => finishComposerAttempt(attempt));
   }
+}
+
+/** Sends one prompt to a thread this window is not showing. Used when a "Send
+ * now" for another thread completes after the person moved on: the command
+ * still belongs to that thread, and must not read, clear or own the composer on
+ * screen. The detached draft owns no view, so no acceptance clears anything. */
+function sendDetachedMessage(threadId: string, prompt: string, storedFiles: readonly StoredFile[] = []): void {
+  const shell = projectedShell(threadId);
+  const daemon = commandsForThread(threadId);
+  if (shell === null || daemon === null || threadSubmissionPreparing(threadId)) return;
+  const environment = shell.environmentId;
+  const selectedModel = preferredModel(environment);
+  const initialSession = sessionNeedsPreference(threadId)
+    ? {
+        model: selectedModel === null ? null : { provider: selectedModel.provider, id: selectedModel.id, name: selectedModel.name },
+        thinkingLevel: preferredThinkingLevel(environment),
+      }
+    : undefined;
+  const input = new SubmissionDraft<ComposerImage, ComposerFile>(
+    { view: -1, revision: -1, text: "", images: [], files: [] },
+    false,
+  );
+  const payload: SubmitInput = {
+    threadId,
+    text: prompt,
+    ...(initialSession === undefined ? {} : { initialSession }),
+  };
+  const attempt: ComposerAttempt = {
+    input,
+    environment,
+    originThread: threadId,
+    daemon,
+    payload,
+    accepted: null,
+    token: randomUUID(),
+    project: Promise.resolve(null),
+    contexts: [],
+  };
+  void submitComposerAttempt(attempt, [], [], storedFiles).finally(() => finishComposerAttempt(attempt));
 }
 
 /** Whether the user dismissed the completion list for the draft they are typing. It
@@ -3141,13 +3246,26 @@ export function stopRun() {
   const id = activeThreadId();
   const daemon = commandsForThread(id);
   if (id === null || daemon === null || threadSubmissionPreparing(id)) return;
+  const key = composerSessionKey(id);
   // The person asked for this, so the completion it produces is not announced.
   quietThreadNotification(id);
   void daemon
     .clearQueue(id)
     .then((answer) => {
-      if (answer.cleared.length > 0 && draft().trim() === "") draft.set(answer.cleared.join("\n\n"));
-      editingQueueRow.set(null);
+      /* The cleared prompts belong to `id`. If the person opened another thread
+       * while the daemon was clearing, put them in `id`'s saved box instead of
+       * the composer on screen. */
+      if (answer.cleared.length > 0) {
+        if (activeThreadId() === id) {
+          if (draft().trim() === "") draft.set(answer.cleared.join("\n\n"));
+        } else {
+          updateStoredComposerDraft(key, (record) => {
+            if (record.text.trim() === "") record.text = answer.cleared.join("\n\n");
+          });
+        }
+      }
+      if (activeThreadId() === id) editingQueueRow.set(null);
+      else updateStoredComposerDraft(key, (record) => { record.editingQueueRow = null; });
     })
     .catch((error: unknown) => reportFailure("pi.clearQueue", error))
     .then(() => daemon.abort(id))
@@ -3164,19 +3282,25 @@ export function stopRun() {
  * is what lets another window change the same queue: a stale edit is refused with
  * the queue that won, rather than applied over it. */
 
-/** Asks the daemon for a new queue. False when another change is still in flight. */
+/** The session and composer view a queue rewrite was started from. */
+export type QueueOwner = { threadId: string; view: number; key: string };
+
+/** Asks the daemon for a new queue. False when another change is still in flight.
+ * `after` receives the session the rewrite belonged to, so it can check whether
+ * that session still owns the composer or write to its saved box instead. */
 export function rewriteQueue(
   next: QueueRewrite,
-  after: (() => void) | null = null,
+  after: ((owner: QueueOwner) => void) | null = null,
 ): boolean {
   const id = activeThreadId();
   const daemon = commandsForThread(id);
   if (id === null || daemon === null || queueBusy() || threadSubmissionPreparing(id)) return false;
+  const owner: QueueOwner = { threadId: id, view: composerView(), key: composerSessionKey(id) };
   queueBusy.set(true);
   void daemon
     .replaceQueue(id, next.steering, next.followUp, projectedQueueRevision(id))
     .then(() => {
-      if (after !== null) after();
+      if (after !== null) after(owner);
     })
     .catch((error: unknown) => reportFailure("threads.replaceQueue", error))
     .then(() => queueBusy.set(false));
@@ -3195,7 +3319,22 @@ export function removeQueued(row: QueuedPrompt) {
 export function beginQueueEdit(row: QueuedPrompt) {
   if (queueBusy() || editingQueueRow() !== null) return;
   const removed = editQueued(queue(), row);
-  if (!rewriteQueue(removed.rewrite, () => {
+  if (!rewriteQueue(removed.rewrite, (owner) => {
+    if (!composerStillOwns(owner.threadId, owner.view)) {
+      /* The person left the thread while the daemon rewrote its queue: the edit
+       * goes into that thread's saved box, not the composer on screen. */
+      updateStoredComposerDraft(owner.key, (record) => {
+        releaseImages(record.images);
+        record.images = [];
+        record.files = [];
+        record.text = removed.text;
+        record.imageError = null;
+        record.fileError = null;
+        record.historyIndex = null;
+        record.editingQueueRow = row;
+      });
+      return;
+    }
     editingQueueRow.set(row);
     /* Pi's queue holds text, so the images a draft was holding are not the edited
      * row's: the composer starts this edit with the row alone. */
@@ -3243,7 +3382,13 @@ export function sendQueuedNow(row: QueuedPrompt) {
   const promoted = promoteQueued(queue(), row);
   /* A queued prompt is text: Pi's queue holds what it will say, and the images it
    * came with went with the turn that queued it. */
-  rewriteQueue(promoted.rewrite, () => sendMessage(promoted.text, [], id, row.files));
+  rewriteQueue(promoted.rewrite, (owner) => {
+    if (composerStillOwns(owner.threadId, owner.view)) {
+      sendMessage(promoted.text, [], owner.threadId, row.files);
+    } else {
+      sendDetachedMessage(owner.threadId, promoted.text, row.files);
+    }
+  });
 }
 
 /** The text typed into Pi's `input` / `editor` question, and the question it was
