@@ -45,8 +45,12 @@ pub struct Head {
 pub enum Outcome {
     /// The request was answered and the socket is done.
     Answered,
-    /// The socket is now a WebSocket; the caller owns the session.
-    Upgraded(TcpStream),
+    /// The socket is now a WebSocket; the caller owns the session. `owner` is the
+    /// paired LAN client whose ticket opened it, `None` for a loopback ticket.
+    Upgraded {
+        stream: TcpStream,
+        owner: Option<String>,
+    },
 }
 
 pub fn read_head(stream: &mut TcpStream) -> std::io::Result<Option<Head>> {
@@ -354,15 +358,15 @@ pub fn handle_lan(
         _ => {}
     }
 
-    let bearer = bearer_token(head);
-    if !bearer.is_some_and(|provided| lan.authorize_client(provided)) {
+    let Some(client_id) = bearer_token(head).and_then(|provided| lan.authenticate_client(provided))
+    else {
         respond_json(
             &mut stream,
             "401 Unauthorized",
             &json!({ "ok": false, "code": "UNAUTHORIZED" }),
         )?;
         return Ok(Outcome::Answered);
-    }
+    };
 
     match (head.method.as_str(), head.path.as_str()) {
         ("GET", READINESS_PATH) => {
@@ -370,7 +374,7 @@ pub fn handle_lan(
             Ok(Outcome::Answered)
         }
         ("POST", TICKET_PATH) => {
-            let ticket = tickets.issue();
+            let ticket = tickets.issue_for(&client_id);
             respond_json(
                 &mut stream,
                 "200 OK",
@@ -418,14 +422,14 @@ fn upgrade(mut stream: TcpStream, head: &Head, tickets: &Tickets) -> std::io::Re
     // Redeeming consumes the ticket, so a captured URL cannot open a second
     // socket. A used, expired or missing ticket looks the same from outside.
     let ticket = head.query.get("ticket").map(String::as_str).unwrap_or("");
-    if !tickets.redeem(ticket) {
+    let Some(owner) = tickets.redeem(ticket) else {
         respond_json(
             &mut stream,
             "401 Unauthorized",
             &json!({ "ok": false, "code": "UNAUTHORIZED", "message": "ticket is not valid" }),
         )?;
         return Ok(Outcome::Answered);
-    }
+    };
 
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     stream.write_all(ws::handshake_response(key.as_deref().unwrap_or_default()).as_bytes())?;
@@ -433,7 +437,7 @@ fn upgrade(mut stream: TcpStream, head: &Head, tickets: &Tickets) -> std::io::Re
     // Back to no timeout: a WebSocket connection is expected to sit idle between
     // messages, and the session sets its own read deadline for keepalive.
     stream.set_read_timeout(None)?;
-    Ok(Outcome::Upgraded(stream))
+    Ok(Outcome::Upgraded { stream, owner })
 }
 
 #[cfg(test)]

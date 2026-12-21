@@ -227,22 +227,28 @@ impl Lan {
     }
 
     pub fn set_enabled(self: &Arc<Self>, enabled: bool) -> Result<Value, String> {
-        {
+        let written = {
             let mut inner = self.inner.lock().expect("lan lock");
             inner.config.enabled = enabled;
             inner.last_error = None;
             if !enabled {
                 inner.pairing = None;
             }
-            write_config(&self.state_dir, &inner.config)?;
-        }
+            write_config(&self.state_dir, &inner.config)
+        };
         if enabled {
+            written?;
             self.start_listener()?;
         } else {
+            // Turning LAN off ends every live LAN session and drops tickets issued
+            // to paired clients; loopback connections and tickets stay untouched.
             let running = self.inner.lock().expect("lan lock").running.take();
             if let Some(running) = running {
                 running.stop();
             }
+            self.tickets.revoke_lan();
+            self.context.close_lan_sessions();
+            written?;
         }
         Ok(self.status())
     }
@@ -263,13 +269,21 @@ impl Lan {
     }
 
     pub fn revoke_client(&self, client_id: &str) -> Result<Value, String> {
-        let mut inner = self.inner.lock().expect("lan lock");
-        let before = inner.config.clients.len();
-        inner.config.clients.retain(|client| client.id != client_id);
-        if inner.config.clients.len() != before {
-            write_config(&self.state_dir, &inner.config)?;
-        }
-        drop(inner);
+        let written = {
+            let mut inner = self.inner.lock().expect("lan lock");
+            let before = inner.config.clients.len();
+            inner.config.clients.retain(|client| client.id != client_id);
+            if inner.config.clients.len() != before {
+                write_config(&self.state_dir, &inner.config)
+            } else {
+                Ok(())
+            }
+        };
+        // Revocation is not only a token check on new requests: outstanding
+        // tickets and already-open WebSocket sessions of the client end too.
+        self.tickets.revoke_client(client_id);
+        self.context.revoke_client_sessions(client_id);
+        written?;
         Ok(self.status())
     }
 
@@ -327,17 +341,18 @@ impl Lan {
         Ok(response)
     }
 
-    /// Checks a bearer token against paired clients ONLY (never the master token).
-    pub fn authorize_client(&self, provided_token: &str) -> bool {
+    /// Checks a bearer token against paired clients ONLY (never the master token)
+    /// and returns the client's id when it matches.
+    pub fn authenticate_client(&self, provided_token: &str) -> Option<String> {
         let mut inner = self.inner.lock().expect("lan lock");
         let now = instance::now_ms();
         for client in &mut inner.config.clients {
             if httpd::token_matches(provided_token, &client.token) {
                 client.last_seen_at_ms = now;
-                return true;
+                return Some(client.id.clone());
             }
         }
-        false
+        None
     }
 
     pub fn readiness(&self) -> &Value {
@@ -468,7 +483,9 @@ fn spawn_lan_accept_loop(
                         };
                         match httpd::handle_lan(stream, &head, &body, &lan, &tickets) {
                             Ok(Outcome::Answered) => {}
-                            Ok(Outcome::Upgraded(socket)) => session::run(socket, context),
+                            Ok(Outcome::Upgraded { stream: socket, owner }) => {
+                                session::run(socket, context, owner)
+                            }
                             Err(error) => crate::serve::log(&format!("LAN connection: {error}")),
                         }
                     });

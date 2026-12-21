@@ -489,7 +489,9 @@ fn spawn_accept_loop(
                         };
                         match httpd::handle_loopback(stream, &head, &body, &token, &tickets, &readiness, Some(&lan)) {
                             Ok(Outcome::Answered) => {}
-                            Ok(Outcome::Upgraded(socket)) => session::run(socket, context),
+                            Ok(Outcome::Upgraded { stream: socket, owner }) => {
+                                session::run(socket, context, owner)
+                            }
                             Err(error) => log(&format!("connection: {error}")),
                         }
                     });

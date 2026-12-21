@@ -30,9 +30,9 @@ use nexo_store::Store;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::ErrorKind;
-use std::net::TcpStream;
-use std::sync::Arc;
+use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{
     Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel,
 };
@@ -50,6 +50,33 @@ const FORWARD_POLL: Duration = Duration::from_millis(100);
 /// Subscriptions one connection may hold at once.
 const MAX_SUBSCRIPTIONS_PER_CONNECTION: usize = 8;
 
+/// One live connection, registered while it runs so a paired LAN client's
+/// sessions can be closed when the client is revoked or LAN is turned off.
+struct LiveSession {
+    /// `None` for a loopback connection; `Some(client_id)` for a LAN one.
+    owner: Option<String>,
+    closing: Arc<AtomicBool>,
+    /// A clone of the socket, kept only to shut it down from another thread.
+    socket: TcpStream,
+}
+
+/// Removes a session from the registry when its connection ends, however it ended.
+struct LiveSessionGuard {
+    id: u64,
+    context: Arc<Context>,
+}
+
+impl Drop for LiveSessionGuard {
+    fn drop(&mut self) {
+        let mut live = self
+            .context
+            .live
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        live.remove(&self.id);
+    }
+}
+
 /// Everything a session needs that outlives the connection.
 pub struct Context {
     pub service: Arc<Service>,
@@ -59,6 +86,8 @@ pub struct Context {
     pub capabilities: Vec<String>,
     sessions: Arc<AtomicUsize>,
     max_sessions: usize,
+    live: Mutex<HashMap<u64, LiveSession>>,
+    next_live: AtomicU64,
 }
 
 impl Context {
@@ -79,7 +108,63 @@ impl Context {
             capabilities,
             sessions: Arc::new(AtomicUsize::new(0)),
             max_sessions,
+            live: Mutex::new(HashMap::new()),
+            next_live: AtomicU64::new(0),
         }
+    }
+
+    fn register_session(
+        self: &Arc<Self>,
+        owner: Option<String>,
+        closing: Arc<AtomicBool>,
+        socket: TcpStream,
+    ) -> LiveSessionGuard {
+        let id = self.next_live.fetch_add(1, Ordering::Relaxed);
+        self.live
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                id,
+                LiveSession {
+                    owner,
+                    closing,
+                    socket,
+                },
+            );
+        LiveSessionGuard {
+            id,
+            context: Arc::clone(self),
+        }
+    }
+
+    fn close_sessions_where(&self, matches: impl Fn(&str) -> bool) -> usize {
+        let live = self
+            .live
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut closed = 0;
+        for session in live.values() {
+            let Some(owner) = session.owner.as_deref() else {
+                continue;
+            };
+            if !matches(owner) {
+                continue;
+            }
+            session.closing.store(true, Ordering::Relaxed);
+            let _ = session.socket.shutdown(Shutdown::Both);
+            closed += 1;
+        }
+        closed
+    }
+
+    /// Closes every live LAN connection belonging to `client_id`.
+    pub fn revoke_client_sessions(&self, client_id: &str) -> usize {
+        self.close_sessions_where(|owner| owner == client_id)
+    }
+
+    /// Closes every live LAN connection. Loopback connections are not affected.
+    pub fn close_lan_sessions(&self) -> usize {
+        self.close_sessions_where(|_| true)
     }
 
     /// Takes one of the daemon's session slots, releasing it when the returned
@@ -133,8 +218,13 @@ impl Subscription {
     }
 }
 
-/// Runs one connection to completion.
-pub fn run(socket: TcpStream, context: Arc<Context>) {
+/// Runs one connection to completion. `client` is the paired LAN client that
+/// opened it, or `None` for a loopback connection.
+pub fn run(socket: TcpStream, context: Arc<Context>, client: Option<String>) {
+    let control = match socket.try_clone() {
+        Ok(control) => control,
+        Err(_) => return,
+    };
     let ws = match Ws::new(socket) {
         Ok(ws) => ws,
         Err(_) => return,
@@ -150,6 +240,7 @@ pub fn run(socket: TcpStream, context: Arc<Context>) {
     };
     let (outbound, queue) = sync_channel(MAX_PENDING_UPDATES * 2);
     let closing = Arc::new(AtomicBool::new(false));
+    let _live = context.register_session(client, Arc::clone(&closing), control);
     // Why the connection is ending, so the socket gets a close frame carrying
     // that reason instead of a reset. A client that sees a reset cannot tell a
     // refused handshake from a network fault.
