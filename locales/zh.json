@@ -512,7 +512,14 @@
       "ready": "%{version} 将在退出 Nexo 时安装。",
       "failed": "更新失败：%{message}",
       "channelRow": "预览版",
-      "channelDescription": "改为跟随预览版源而不是正式版源。预览版由每次推送到 main 构建，安装方式相同；关闭后会从下一次检查起回到正式版。"
+      "channelDescription": "改为跟随预览版源而不是正式版源。预览版由每次推送到 main 构建，安装方式相同；关闭后会从下一次检查起回到正式版。",
+      "androidDescription": "自动检查并下载新版本，随后由 Android 系统确认安装。",
+      "installApk": "安装更新",
+      "permission": "版本 %{version} 已下载。请允许 Nexo 安装应用，然后返回继续。",
+      "permissionAction": "前往设置允许",
+      "readyInstall": "版本 %{version} 已下载，可以安装。",
+      "channelStable": "正式版",
+      "channelPreview": "预览版"
     },
     "projects": "项目",
     "projectsDescription": "移除一个项目及其运行中的所有线程。检出目录和文件不会被删除。",

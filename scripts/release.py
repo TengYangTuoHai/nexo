@@ -15,6 +15,11 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "TengYangTuoHai/nexo"
 PLATFORMS = ("macos-arm64", "macos-x86_64", "linux-arm64", "linux-x86_64", "windows-x86_64")
+# The Android APK is published beside the desktop archives. It is not one of
+# `PLATFORMS`: `nsh update-manifest` only accepts the desktop self-update
+# archives, and Android's entry is the APK URL passed with `--link android=`.
+ANDROID_PLATFORM = "android-arm64-v8a"
+ANDROID_APK = "Nexo-android-arm64-v8a.apk"
 # The tag a preview rebuilds on every push. It holds the channel's manifest and
 # nothing else, so replacing it replaces two small files rather than four
 # platforms' archives. `nsh.json`'s `updater.channels.preview` names it.
@@ -107,33 +112,66 @@ def build_platform(platform, directory, head, version, from_worktree=False):
     return daemon, app + verified_pair(destination, updater_archive(platform, version))
 
 
-def update_manifest(directory, version, key, archive_tag=None):
+def build_android(directory):
+    """One Android APK and its checksum, built on a machine with the Android SDK
+    unless its directory is already there (the publish job receives it as an
+    artifact)."""
+    destination = directory / ANDROID_PLATFORM
+    if not destination.exists():
+        with tempfile.TemporaryDirectory(dir=directory, prefix="android.") as scratch:
+            artifacts = Path(scratch) / "out"
+            run("scripts/package-android.sh", "-o", str(artifacts))
+            verified_pair(artifacts, ANDROID_APK)
+            artifacts.rename(destination)
+    return verified_pair(destination, ANDROID_APK)
+
+
+def android_apk_url(tag):
+    return f"https://github.com/{REPO}/releases/download/{tag}/{ANDROID_APK}"
+
+
+def update_manifest(directory, version, key, archive_tag=None, android_url=None):
     """Writes the release's update manifest from every platform's archives of
-    `version`, then checks it offers every platform that was built.
+    `version` and the Android APK's URL, then checks it offers every platform
+    that was built.
 
     `archive_tag` is where the archives really live, when it is not `v<version>`'s
     own release: a preview publishes a channel manifest that points at the
     version-tagged release it came from, so a client downloading later gets the
     archive of the version the manifest names rather than whatever the channel
     holds by then.
+
+    Android is a `--link`: `nsh update-manifest` reads only desktop archives, so
+    the APK is named as the page Android opens instead. Its URL is covered by the
+    manifest's signature, and Android checks the APK's signer when installing.
     """
     archives = [directory / platform / updater_archive(platform, version) for platform in PLATFORMS]
     out = directory / "update"
     for archive in archives:
         if not archive.is_file():
             raise ValueError(f"no self-update archive at {archive}: every platform's archive is needed for latest.json")
-    run("nsh", "update-manifest", *(str(archive) for archive in archives),
+    args = ["nsh", "update-manifest", *(str(archive) for archive in archives),
         # An asset's URL must name this release: `releases/latest/download/` moves
         # to the next one, and would break an update checked before it landed.
         "--base-url", f"https://github.com/{REPO}/releases/download/{archive_tag or 'v' + version}",
-        "--key", str(key), "--out", str(out))
+        "--key", str(key), "--out", str(out)]
+    if android_url is not None:
+        args += ["--link", f"android={android_url}"]
+    run(*args)
     manifest = json.loads((out / "latest.json").read_text())
     offered = {UPDATER_PLATFORMS[platform] for platform in PLATFORMS}
+    expected = set(offered)
+    if android_url is not None:
+        expected.add("android")
     if manifest["version"] != version:
         raise ValueError(f"latest.json offers {manifest['version']}, expected {version}")
-    if set(manifest["platforms"]) != offered:
+    if set(manifest["platforms"]) != expected:
         raise ValueError(
-            f"latest.json names {sorted(manifest['platforms'])}, expected {sorted(offered)}")
+            f"latest.json names {sorted(manifest['platforms'])}, expected {sorted(expected)}")
+    if android_url is not None:
+        actual = manifest["platforms"]["android"].get("url")
+        if actual != android_url:
+            raise ValueError(f"latest.json's Android URL is {actual!r}, expected {android_url!r}")
     signature = out / "latest.json.sig"
     if not signature.read_text().strip():
         raise ValueError("latest.json has no signature")
@@ -315,12 +353,14 @@ def publish_preview(head, app_version, daemon_version, update_key, ssh_target):
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     built = [build_platform(platform, directory, head, app_version, from_worktree=True)
              for platform in PLATFORMS]
+    android_assets = build_android(directory)
     unchanged_since(head)
-    update_assets = update_manifest(directory, app_version, update_key, archive_tag=app)
+    update_assets = update_manifest(
+        directory, app_version, update_key, archive_tag=app, android_url=android_apk_url(app))
     daemon_assets = [path for pair, _ in built for path in pair]
-    app_assets = [path for _, pair in built for path in pair] + update_assets
-    notes = (f"Preview of {app_version}, built from {head}. macOS, Linux and Windows, arm64 and x86_64. "
-             f"Required remote daemon: {daemon}.")
+    app_assets = [path for _, pair in built for path in pair] + android_assets + update_assets
+    notes = (f"Preview of {app_version}, built from {head}. macOS, Linux and Windows, arm64 and x86_64; "
+             f"Android APK. Required remote daemon: {daemon}.")
     # A failed earlier preview can leave a draft under this shared daemon tag; a
     # draft has no git tag, so replace it at another commit instead of blocking
     # every later preview of the same daemon version. A draft at this commit is
@@ -384,17 +424,19 @@ def main():
     lock = (directory.parent / "release.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     built = [build_platform(platform, directory, head, release_version) for platform in PLATFORMS]
+    android_assets = build_android(directory)
     if clean_head() != head:
         raise ValueError("Checkout changed during the build")
-    update_assets = update_manifest(directory, release_version, update_key)
+    update_assets = update_manifest(
+        directory, release_version, update_key, android_url=android_apk_url(app))
     daemon_assets = [path for pair, _ in built for path in pair]
-    app_assets = [path for _, pair in built for path in pair] + update_assets
+    app_assets = [path for _, pair in built for path in pair] + android_assets + update_assets
     publish(daemon, head, daemon_assets, True, f"SSH daemon required by Nexo {app}. macOS, Linux and Windows, arm64 and x86_64.")
     run(sys.executable, "scripts/test-release-ssh.py", args.ssh_target, version)
     if clean_head() != head:
         raise ValueError("Checkout changed during the SSH test")
     publish(app, head, app_assets, False,
-            f"Desktop packages for macOS, Linux and Windows, and the manifest Nexo updates itself from. "
+            f"Desktop packages for macOS, Linux and Windows, the Android APK, and the manifest Nexo updates itself from. "
             f"Required remote daemon: {daemon}.")
 
 

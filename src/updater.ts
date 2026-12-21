@@ -19,8 +19,10 @@
  */
 
 import { signal } from "nsh";
+import { AndroidUpdater } from "nexo/native";
 import { checkForUpdate, downloadUpdate, installAndRestart, installOnQuit, shellInfo } from "nsh/updater";
 import { STABLE_CHANNEL, readStoredChannel, rememberChannel, updateChannel } from "./updateChannel";
+import { android } from "./platform";
 
 /** Where the flow is. `available` is a release this install cannot replace itself
  * with (a store build): the page offers its URL instead of downloading. */
@@ -33,6 +35,7 @@ export type UpdatePhase =
   | "downloading"
   | "cancelled"
   | "ready"
+  | "permission"
   | "failed";
 
 export type UpdateState = {
@@ -72,6 +75,10 @@ export function updateState(): UpdateState {
 let busy = false;
 /** The startup check is once per launch, however often the app re-renders. */
 let started = false;
+/** The Android updater's handle; only Android stages an APK. */
+const androidNative = android ? new AndroidUpdater() : null;
+/** The APK the last check downloaded and staged, on Android. */
+let stagedApk: string | null = null;
 /** The download in flight, so the page can stop it. `nsh/updater` answers an abort
  * with an `AbortError` and deletes the partial file, so the next check starts the
  * transfer over rather than resuming a half-file the user asked to discard. */
@@ -83,6 +90,127 @@ function note(next: Partial<UpdateState>): void {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+type NativeResult = {
+  ok?: boolean;
+  code?: string;
+  message?: string;
+  path?: string;
+  received?: number;
+  size?: number;
+};
+
+function nativeResult(raw: string): NativeResult {
+  try {
+    return JSON.parse(raw) as NativeResult;
+  } catch {
+    return { ok: false, code: "BAD_NATIVE_REPLY", message: raw || "the Android updater answered nothing" };
+  }
+}
+
+function nativeFailure(result: NativeResult): Error {
+  const error = new Error(result.message ?? "the Android updater failed") as Error & { code?: string };
+  if (result.code !== undefined) error.code = result.code;
+  return error;
+}
+
+/** Downloads the update's APK into the app's private directory, streaming each
+ * chunk to the native side so a tens-of-megabytes file never sits in the VM's
+ * memory whole. The signed manifest has already named the URL; Android checks
+ * the APK's signer when the installer runs. */
+async function downloadAndroidApk(
+  version: string,
+  url: string,
+  signal: AbortSignal,
+  onProgress: (received: number, total: number | null) => void,
+): Promise<string> {
+  const native = androidNative;
+  if (native === null) throw new Error("Android updates are unavailable on this platform");
+  const begin = nativeResult(native.beginDownload(version));
+  if (!begin.ok) throw nativeFailure(begin);
+  const append = (chunk: Uint8Array): number => {
+    const written = nativeResult(native.appendDownload(chunk));
+    if (!written.ok) throw nativeFailure(written);
+    return written.received ?? 0;
+  };
+  try {
+    const response = await fetch(url, { signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status} while downloading the update`);
+    const header = response.headers.get("content-length");
+    const declared = header === null ? Number.NaN : Number(header);
+    const total = Number.isFinite(declared) && declared > 0 ? declared : null;
+    onProgress(0, total);
+    let received = 0;
+    if (response.body !== null) {
+      const reader = response.body.getReader();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value !== undefined && value.byteLength > 0) {
+            received = append(value);
+            onProgress(received, total);
+          }
+        }
+      } catch (error) {
+        try {
+          await reader.cancel();
+        } catch {
+          /* The stream is already winding down; the staging cleanup below is what matters. */
+        }
+        throw error;
+      }
+    } else {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      received = append(bytes);
+      onProgress(received, total);
+    }
+    const finished = nativeResult(native.finishDownload());
+    if (!finished.ok || finished.path === undefined) {
+      throw nativeFailure(finished.ok ? { ok: false, message: "the Android updater staged no APK" } : finished);
+    }
+    return finished.path;
+  } catch (error) {
+    native.cancelDownload();
+    throw error;
+  }
+}
+
+/** Hands the staged APK to Android's installer. When the unknown-sources
+ * permission is still missing, `openSettings` takes the person to the system
+ * page; returning to the app resumes the install without reopening it. */
+async function attemptAndroidInstall(openSettings: boolean): Promise<void> {
+  const native = androidNative;
+  if (native === null || stagedApk === null) return;
+  const result = nativeResult(native.installApk(stagedApk));
+  if (result.ok) {
+    note({ phase: "ready", message: null });
+    return;
+  }
+  if (result.code === "INSTALL_PERMISSION_REQUIRED") {
+    note({ phase: "permission", message: null });
+    if (openSettings) {
+      const opened = nativeResult(native.openInstallSettings());
+      if (!opened.ok) note({ phase: "permission", message: opened.message ?? null });
+    }
+    return;
+  }
+  note({ phase: "failed", message: result.message ?? "could not open the installer" });
+}
+
+/** Opens Android's "install unknown apps" page for Nexo. */
+export function openAndroidInstallSettings(): void {
+  if (!android || androidNative === null) return;
+  const result = nativeResult(androidNative.openInstallSettings());
+  if (!result.ok) note({ phase: "failed", message: result.message ?? "could not open the settings page" });
+}
+
+/** Called when the app comes back to the foreground: if it was waiting for the
+ * unknown-sources permission and the person granted it, open the installer. */
+export function resumeAndroidUpdate(): void {
+  if (!android || state().phase !== "permission") return;
+  void attemptAndroidInstall(false);
 }
 
 /** What a check passes: the channel this install follows, or nothing for the
@@ -114,6 +242,23 @@ export async function checkForUpdates(): Promise<void> {
     const found = await checkForUpdate(channelOptions());
     if (found === null) {
       note({ phase: "current", version: null, url: null });
+      return;
+    }
+    if (android && !found.canInstall) {
+      /* Android cannot replace its own bundle, so the app stages the APK the
+       * signed manifest names and hands it to the system installer. */
+      started = new AbortController();
+      download = started;
+      stagedApk = null;
+      note({ phase: "downloading", version: found.version, url: found.url, received: 0, total: null });
+      stagedApk = await downloadAndroidApk(
+        found.version,
+        found.url,
+        started.signal,
+        (received, total) => note({ received, total }),
+      );
+      note({ phase: "ready", version: found.version, url: found.url, received: 0, total: null, message: null });
+      await attemptAndroidInstall(true);
       return;
     }
     if (!found.canInstall) {
@@ -157,6 +302,7 @@ export async function checkForUpdates(): Promise<void> {
 export function cancelUpdateDownload(): void {
   if (state().phase !== "downloading") return;
   download?.abort();
+  if (android) androidNative?.cancelDownload();
 }
 
 /** The channel this install follows, for the page's switch. */
@@ -191,6 +337,15 @@ export function beginUpdateCheck(): void {
  * arriving here with an error means the app is still what it was.
  */
 export async function installUpdateNow(): Promise<void> {
+  if (android) {
+    if (state().phase === "permission") {
+      openAndroidInstallSettings();
+      return;
+    }
+    if (state().phase !== "ready") return;
+    await attemptAndroidInstall(true);
+    return;
+  }
   if (state().phase !== "ready") return;
   try {
     await installAndRestart();

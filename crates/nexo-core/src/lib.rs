@@ -30,6 +30,8 @@ pub fn now_ms() -> f64 {
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agy;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod android_update;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod bootstrap;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod codec;

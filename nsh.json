@@ -40,7 +40,10 @@
     }
   },
   "android": {
-    "usesCleartextTraffic": true
+    "usesCleartextTraffic": true,
+    "permissions": [
+      "REQUEST_INSTALL_PACKAGES"
+    ]
   },
   "rust": ".",
   "appearance": "system",
@@ -246,7 +249,9 @@
   "capabilities": {
     "network": {
       "hosts": [
-        "127.0.0.1"
+        "127.0.0.1",
+        "github.com",
+        "*.githubusercontent.com"
       ]
     },
     "clipboard": true,

@@ -198,6 +198,7 @@ the device's own navigation already carries the motion.
 | Expand or collapse Settled / Archived shelves on the thread list | rows arrive or leave with the layout commit; no per-row wave | same |
 | Long-press a thread row for its context menu | iOS: native `UIContextMenuInteraction`; Android: native popup menu with template icons | system reduced motion |
 | Press a list row, chip, top-bar action or button | iOS: opacity dim on press (plus restrained `Haptics.selection()` on segment / filter changes); Android: native Material ripple (`android.ripple`) | system reduced motion |
+| Android Settings update state, download progress or install button changes | none: the status text and action button swap in place | same |
 
 #### Machines & LAN pairing
 

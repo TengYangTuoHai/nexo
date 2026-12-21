@@ -188,8 +188,64 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  package-android:
+    # The Android APK builds on the repository's own Mac, the runner that has the
+    # Android SDK and JDK, so it takes its turn with the two macOS jobs.
+    runs-on: nexo-mac
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the Android build machine
+        run: |
+          set -euo pipefail
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
+          installed=$(nsh --version | head -1)
+          if [[ "$installed" != "nsh ${NSH_VERSION#v} "* ]]; then
+            echo "the runner needs nsh $NSH_VERSION, found: $installed" >&2
+            echo "install it with: curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=$NSH_VERSION sh" >&2
+            exit 1
+          fi
+          : "${ANDROID_HOME:?the runner needs ANDROID_HOME pointing at the Android SDK}"
+          : "${JAVA_HOME:?the runner needs JAVA_HOME pointing at a JDK 17+}"
+          test -d "$ANDROID_HOME/platforms/android-35" || { echo "the runner needs Android SDK platform 35 under $ANDROID_HOME" >&2; exit 1; }
+          test -d "$ANDROID_HOME/ndk" || { echo "the runner needs an Android NDK under $ANDROID_HOME/ndk" >&2; exit 1; }
+          test -x "$JAVA_HOME/bin/java" || { echo "the runner needs a JDK at $JAVA_HOME" >&2; exit 1; }
+      - name: Write the Android signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" || -z "$ANDROID_KEY_ALIAS" ]]; then
+            echo 'Set Android signing secrets first: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS' >&2
+            exit 1
+          fi
+          install -d -m 700 "$RUNNER_TEMP/keys"
+          python3 -c 'import base64, os, pathlib, sys; pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["ANDROID_KEYSTORE_BASE64"]))' "$RUNNER_TEMP/keys/android.keystore"
+          chmod 600 "$RUNNER_TEMP/keys/android.keystore"
+          {
+            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/keys/android.keystore"
+            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS"
+            echo "NSH_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD"
+          } >> "$GITHUB_ENV"
+      - name: Package the Android release
+        run: scripts/package-android.sh -o dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64-v8a
+          path: |
+            dist/Nexo-android-*.apk*
+          if-no-files-found: error
+          compression-level: 0
+
   publish:
-    needs: [package, package-windows]
+    needs: [package, package-windows, package-android]
     permissions:
       contents: write
     runs-on: ubuntu-24.04

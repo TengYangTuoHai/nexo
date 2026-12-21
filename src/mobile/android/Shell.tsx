@@ -56,6 +56,7 @@ import {
   startEnvironments,
   threadWorkMode,
 } from "../../appModel";
+import { beginUpdateCheck, resumeAndroidUpdate } from "../../updater";
 import { MOTION, duration } from "../../motion";
 import { m3 } from "../../theme";
 import { AndroidThreadsPane } from "./ThreadsPane";
@@ -123,6 +124,12 @@ export function AndroidShell() {
   const sidebarWidth = () => Math.min(360, Math.max(300, Math.round(effectiveWidth() * 0.34)));
 
   startEnvironments();
+  beginUpdateCheck();
+
+  effect(() => {
+    if (lifecycle() !== "active") return;
+    resumeAndroidUpdate();
+  });
 
   const ticker = setInterval(() => {
     now.set(Date.now());

@@ -11,9 +11,20 @@ import { appLanguage, LANGUAGE_CHOICES, languageName, setAppLanguage } from "../
 import { appTextScale, setAppTextScale, TEXT_SCALE_CHOICES } from "../../textScale";
 import { m3, setThemeAppearance, themeAppearance } from "../../theme";
 import { environmentSessions } from "../../environments";
+import {
+  cancelUpdateDownload,
+  checkForUpdates,
+  currentChannel,
+  installUpdateNow,
+  openAndroidInstallSettings,
+  setChannel,
+  updateState,
+} from "../../updater";
+import { updateCanCheck, updateSummary } from "../../updateSummary";
 import manifest from "../../../nsh.json";
 import { Icon } from "../../ui";
 import {
+  M3Button,
   M3ChoiceItem,
   M3Divider,
   M3InfoRow,
@@ -41,6 +52,13 @@ export function AndroidSettingsPage(props: {
     const live = sessions.filter((s) => s.status === "live").length;
     if (live === sessions.length) return t("mobile.machinesSheet.statusConnected");
     return `${live} / ${sessions.length} ${t("mobile.machinesSheet.statusConnected")}`;
+  };
+
+  const updateStateColor = () => {
+    const phase = updateState().phase;
+    if (phase === "failed") return m3.error;
+    if (phase === "ready" || phase === "permission") return m3.primary;
+    return m3.onSurfaceVariant;
   };
 
   return (
@@ -128,6 +146,72 @@ export function AndroidSettingsPage(props: {
             supportingText={currentLanguageLabel()}
             onPress={props.onOpenLanguage}
           />
+        </M3Section>
+
+        <M3Section title={t("settings.update.section")} footer={t("settings.update.androidDescription")}>
+          <View style={{ padding: 16, gap: 12 }}>
+            <Text
+              testID="mobile-settings-update-state"
+              style={{ color: updateStateColor(), fontSize: 14, lineHeight: 20 }}
+            >
+              {updateSummary()}
+            </Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+              <If when={updateState().phase === "ready"}>
+                <M3Button
+                  testID="mobile-settings-update-install"
+                  title={t("settings.update.installApk")}
+                  compact
+                  onPress={() => void installUpdateNow()}
+                />
+              </If>
+              <If when={updateState().phase === "permission"}>
+                <M3Button
+                  testID="mobile-settings-update-permission"
+                  title={t("settings.update.permissionAction")}
+                  compact
+                  onPress={() => openAndroidInstallSettings()}
+                />
+              </If>
+              <If when={updateState().phase === "downloading"}>
+                <M3Button
+                  testID="mobile-settings-update-cancel"
+                  title={t("settings.update.cancelDownload")}
+                  variant="outlined"
+                  compact
+                  onPress={() => cancelUpdateDownload()}
+                />
+              </If>
+              <If when={updateCanCheck()}>
+                <M3Button
+                  testID="mobile-settings-update-check"
+                  title={t("settings.update.check")}
+                  variant="tonal"
+                  compact
+                  onPress={() => void checkForUpdates()}
+                />
+              </If>
+            </View>
+          </View>
+          <If when={updateState().phase !== "unavailable"}>
+            <M3Divider />
+            <View style={{ padding: 14, gap: 10 }}>
+              <Text style={{ color: m3.onSurface, fontSize: 15, fontWeight: "500" }}>
+                {t("settings.update.channelRow")}
+              </Text>
+              <M3SegmentedButton
+                options={[
+                  [t("settings.update.channelStable"), "stable"],
+                  [t("settings.update.channelPreview"), "preview"],
+                ] as const}
+                value={currentChannel() === "preview" ? "preview" : "stable"}
+                onChange={(next) => setChannel(next)}
+              />
+              <Text style={{ color: m3.onSurfaceVariant, fontSize: 12, lineHeight: 17 }}>
+                {t("settings.update.channelDescription")}
+              </Text>
+            </View>
+          </If>
         </M3Section>
 
         <M3Section title={t("settings.about")}>

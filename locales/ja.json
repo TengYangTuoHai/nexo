@@ -512,7 +512,14 @@
       "ready": "%{version} は Nexo の終了時にインストールされます。",
       "failed": "アップデートに失敗しました: %{message}",
       "channelRow": "プレビュー版",
-      "channelDescription": "リリース版の代わりにプレビュー版のフィードを追います。プレビューは main へのプッシュごとにビルドされ、同じ手順でインストールされます。戻すと次の確認からリリース版になります。"
+      "channelDescription": "リリース版の代わりにプレビュー版のフィードを追います。プレビューは main へのプッシュごとにビルドされ、同じ手順でインストールされます。戻すと次の確認からリリース版になります。",
+      "androidDescription": "新しいリリースは自動的に確認・ダウンロードされ、インストールは Android の確認画面で行います。",
+      "installApk": "アップデートをインストール",
+      "permission": "%{version} をダウンロードしました。Nexo にアプリのインストールを許可し、戻って続行してください。",
+      "permissionAction": "設定で許可",
+      "readyInstall": "%{version} をダウンロードしました。インストールできます。",
+      "channelStable": "リリース版",
+      "channelPreview": "プレビュー版"
     },
     "projects": "プロジェクト",
     "projectsDescription": "プロジェクトと、その中で実行されているすべてのスレッドを削除します。チェックアウトとファイルは削除されません。",

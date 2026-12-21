@@ -300,19 +300,21 @@ refuses daemon source changes that leave the version at or below the last
 `daemon-v*` tag.
 Commit and push the exact sources, then run on a Mac with Python 3.11+, the
 two macOS Rust targets, Rosetta, a running local Docker engine that supports
-both Linux architectures (see the Colima setup above), and `gh`
-authenticated to this repository:
+both Linux architectures (see the Colima setup above), the Android SDK and JDK
+for `scripts/package-android.sh`, and `gh` authenticated to this repository:
 
 ```sh
 make release SSH_TARGET=wsl
 ```
 
-The command builds and tests the macOS and Linux platforms on this Mac, one at
-a time. It packages both macOS architectures directly and builds both Linux
-packages from the release commit in local Ubuntu containers. Windows is packaged
-on Windows with `scripts/package-windows.ps1`; place its `windows-x86_64`
-directory under `dist/releases/<commit>/` before `make release` (the release
-workflow uploads it as an artifact and the publish job finds it there). It
+The command builds and tests the macOS, Linux and Android packages on this Mac,
+one at a time. It packages both macOS architectures directly, builds both Linux
+packages from the release commit in local Ubuntu containers, and builds the
+Android APK with the keystore from `ANDROID_KEYSTORE`/`ANDROID_KEY_ALIAS` and
+`NSH_KEYSTORE_PASSWORD`. Windows is packaged on Windows with
+`scripts/package-windows.ps1`; place its `windows-x86_64` directory under
+`dist/releases/<commit>/` before `make release` (the release workflow uploads it
+as an artifact and the publish job finds it there). It
 collects the results in `dist/releases/<commit>/`, checks the embedded app and
 running daemon versions, then uploads every platform's daemon archive and
 checksum to `daemon-v<daemon version>`. It downloads the
@@ -347,8 +349,8 @@ after unpacking them into `dist/releases/<commit>/`.
 ### The build machines
 
 Both workflows build macOS and Linux x86_64 on self-hosted runners, build Linux
-arm64 on GitHub's native arm runner, and publish on a GitHub-hosted `ubuntu-24.04`
-runner.
+arm64 on GitHub's native arm runner, build the Android APK on the Mac runner, and
+publish on a GitHub-hosted `ubuntu-24.04` runner.
 
 macOS packages are built on this repository's own Mac, not on GitHub's runners. The
 Intel runner GitHub provides spent 69 minutes on the build and acceptance test this
@@ -386,10 +388,17 @@ leave it online. It needs Rust with edition-2024 support (`1.85` or newer) and
 Python 3.11+ behind the `py` launcher for `scripts/preview-version.py`. The
 workflow checks these rather than installing them, like the macOS machine.
 
-One runner process runs one job at a time, so the two macOS jobs on the Mac take
-turns. A runner runs repository code as that user, so no workflow a pull request
-can reach asks for its label: only a push to `main` (preview) and a manual dispatch
-(release) do.
+The Android APK is built on that same Mac runner (`nexo-mac`), whose job checks
+for `ANDROID_HOME` (SDK platform 35, build-tools and an NDK) and `JAVA_HOME` (JDK
+17+) before packaging. The runner service reads those two variables from its own
+`.env`; it signs with the keystore from the `ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS` secrets, so every published APK
+has the same signer as the one a person installs by hand.
+
+One runner process runs one job at a time, so the macOS jobs and the Android job on
+the Mac take turns. A runner runs repository code as that user, so no workflow a
+pull request can reach asks for its label: only a push to `main` (preview) and a
+manual dispatch (release) do.
 
 ### Updates
 
@@ -417,12 +426,22 @@ installed app refuses the manifest. Losing the secret means publishing a new
 `updater.publicKey` in a release — apps on the old key install that one by hand and
 update normally afterwards, which is what `dd1f09a` did.
 
-Each release therefore carries two kinds of app archive: the ZIP a person
+Each release therefore carries two kinds of desktop app archive: the ZIP a person
 downloads, and `Nexo-<version>-<os>-<arch>.tar.gz` (`.zip` on Windows), which is
 what a running app downloads to replace itself — the same bundle, named as `nsh
 update-manifest` reads it. The About page reports the state: a check at startup, a release
 downloaded in the background, and its install when the app quits. The daemon
 moves to the new version on the next launch, as it does after `make install`.
+
+Android updates through `platforms.android.url` in the same signed manifest, written
+by `nsh update-manifest --link android=<apk url>`: `nsh/updater` does not replace a
+mobile app's own bundle (`canInstall` is false), so the app downloads the APK at that
+URL itself, stages it in its private data directory, and hands it to Android's package
+installer through the system's unknown-sources permission (`REQUEST_INSTALL_PACKAGES`).
+The manifest signature covers the URL and Android checks the APK's signer against the
+installed app, so the release key has to stay the same across builds. Android
+Settings shows the same check, channel switch and progress as Desktop About; the first
+APK is installed by hand, and every later one replaces it.
 
 A download can be stopped while it runs. Two of its parts are not guessable from
 the code: the abort handle is made before the state says a download is running, so
@@ -685,12 +704,17 @@ make install-android DEVICE=<serial>     # same, with arm64-v8a APK packaging as
 ```
 
 Android packaging needs JDK 17 or newer (`JAVA_HOME`), Android SDK platform 35,
-build-tools, platform-tools and an NDK under `$ANDROID_HOME/ndk`. Without `--keystore`
-the APK is signed with Android's debug key; a release key is passed with `--keystore`
-and `--key-alias` (its password in `NSH_KEYSTORE_PASSWORD`). Android has no `HOME`
-for app processes, so saved machines and SSH keys go in NSH's private app data
-directory instead of a `~/.nexo` path; `nsh.json` permits cleartext local-network
-traffic for LAN pairing with the desktop daemon.
+build-tools, platform-tools and an NDK under `$ANDROID_HOME/ndk`. `make package-android`
+runs `scripts/package-android.sh`, which builds and verifies the APK into `dist/`
+(`Nexo-android-arm64-v8a.apk` and its `.sha256`): `apksigner` checks the signature
+and `aapt2` checks the id, version, ABI and installer permission. Without a keystore
+the target falls back to a debug-signed APK, which cannot replace a release-signed
+install; pass `--keystore`/`ANDROID_KEYSTORE` with `--key-alias`/`ANDROID_KEY_ALIAS`
+and `NSH_KEYSTORE_PASSWORD`, or let the workflows use the Android signing secrets.
+Android has no `HOME` for app processes, so saved machines and SSH keys go in NSH's
+private app data directory instead of a `~/.nexo` path; `nsh.json` permits cleartext
+local-network traffic for LAN pairing with the desktop daemon. The app also declares
+`REQUEST_INSTALL_PACKAGES` for its own APK updates.
 
 An iOS device takes a signed `.ipa`:
 
