@@ -91,7 +91,7 @@ def main():
             'import { verifyProjectSourceMenu } from "../scripts/sidebar-macos";\n'
             f'test("project Sources menu", () => verifyProjectSourceMenu({json.dumps(str(ROOT / "App.tsx"))}), 60000);\n'
         )
-        env = dict(os.environ, NEXO_STATE_DIR=str(state), NEXO_HELPER_PATH=str(helper))
+        env = dict(os.environ, NEXO_STATE_DIR=str(state), NEXO_HELPER_PATH=str(helper), NEXO_PORT="0")
         done = threading.Event()
         chooser_evidence = []
         chooser_errors = []

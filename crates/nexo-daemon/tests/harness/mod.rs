@@ -56,6 +56,9 @@ impl Harness {
         std::fs::create_dir_all(&workspace).expect("checkout directory");
 
         let mut config = Config::new(scratch.path());
+        // Each test owns a state directory and a port of its own; the daemon's
+        // fixed default would make parallel tests collide.
+        config.port = 0;
         // The fake Pi is the only Pi these tests know about, and a developer's
         // login shell must not decide whether a test can find a program.
         config.pi_binary = Some(fake_pi(&scratch).to_string_lossy().into_owned());

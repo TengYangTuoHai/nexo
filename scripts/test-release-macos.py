@@ -54,7 +54,7 @@ def main():
                         "recovery-fixture", "--", str(state)], cwd=ROOT, check=True)
         executable = bundle / "Contents/MacOS/Nexo"
         env = {key: os.environ[key] for key in ("HOME", "USER", "TMPDIR") if key in os.environ}
-        env.update(NEXO_STATE_DIR=str(state), PATH="/usr/bin:/bin:/usr/sbin:/sbin")
+        env.update(NEXO_STATE_DIR=str(state), NEXO_PORT="0", PATH="/usr/bin:/bin:/usr/sbin:/sbin")
         app = None
         test_file = ROOT / ".nsh/release-turn.test.tsx"
         log_path = ROOT / "shots/daemon-r3-release.log"
@@ -97,6 +97,7 @@ def main():
             # Contents/MacOS/Nexo. --env applies to this instance, never launchd.
             return subprocess.Popen(
                 ["open", "-n", "-W", "--env", f"NEXO_STATE_DIR={state}",
+                 "--env", "NEXO_PORT=0",
                  "--env", "NEXO_HELPER_PATH=", "--env", f"PATH={env['PATH']}",
                  "--stdout", str(launch_log), "--stderr", str(launch_log), str(bundle)],
                 cwd=state / "workspace", env=env, stdout=log, stderr=subprocess.STDOUT)

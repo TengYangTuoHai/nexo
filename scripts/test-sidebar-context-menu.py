@@ -37,7 +37,7 @@ def main():
                     f'{json.dumps(str(ROOT / "App.tsx"))}, {json.dumps(str(workspace))}, '
                     f'{json.dumps(str(state / "Thread checkout"))}, {str(native).lower()}), 240000);\n'
                 )
-                env = dict(os.environ, NEXO_STATE_DIR=str(state), NEXO_HELPER_PATH=str(helper))
+                env = dict(os.environ, NEXO_STATE_DIR=str(state), NEXO_HELPER_PATH=str(helper), NEXO_PORT="0")
                 try:
                     with (shots / f"thread-context-{mode}.log").open("w") as log:
                         subprocess.run(["nsh", "test", str(entry), *(["--target", "macos"] if native else [])],

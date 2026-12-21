@@ -19,6 +19,8 @@
 # `NEXO_STATE_DIR` from the caller is used as-is and left alone: its daemon keeps
 # running and the directory stays, which is what a caller inspecting a run wants.
 # `NEXO_HELPER_PATH` from the caller is used instead of the debug build.
+# The run's daemon takes an OS-assigned port (`NEXO_PORT=0`) so it cannot collide
+# with the fixed port of a daemon the person already has running.
 
 set -euo pipefail
 
@@ -100,4 +102,4 @@ if [[ -z "${AGY_BINARY:-}" ]]; then
   export AGY_BINARY="$PWD/tests/support/fake-agy"
 fi
 
-NEXO_STATE_DIR="$STATE" NEXO_HELPER_PATH="$HELPER" nsh test "$@"
+NEXO_PORT=0 NEXO_STATE_DIR="$STATE" NEXO_HELPER_PATH="$HELPER" nsh test "$@"

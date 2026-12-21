@@ -11,6 +11,7 @@
 //! for the state directory.
 
 use crate::CAPABILITIES;
+use crate::config::DEFAULT_PORT;
 use crate::httpd::{self, Outcome, READINESS_PATH};
 use crate::hub::Hub;
 use crate::instance;
@@ -27,7 +28,7 @@ use nexo_service::Service;
 use nexo_store::{Store, StoreError};
 use serde_json::{Value, json};
 use std::io::Write;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,6 +56,10 @@ pub struct Config {
     /// Start with the opt-in LAN listener enabled even if `lan.json` has not
     /// turned it on yet.
     pub lan: bool,
+    /// The loopback port to listen on. The default is the fixed daemon port;
+    /// `0` asks the operating system for a free port, which tests and parallel
+    /// state directories use so they cannot collide with a running daemon.
+    pub port: u16,
 }
 
 impl Config {
@@ -67,6 +72,7 @@ impl Config {
             probe_login_shell: true,
             max_connections: MAX_CONNECTIONS,
             lan: false,
+            port: DEFAULT_PORT,
         }
     }
 }
@@ -80,6 +86,9 @@ pub enum StartError {
     Store(String),
     /// The state directory could not be prepared or published.
     Io(std::io::Error),
+    /// The loopback listener could not be bound, usually because the configured
+    /// port is already in use.
+    Bind(u16, std::io::Error),
 }
 
 impl std::fmt::Display for StartError {
@@ -88,6 +97,9 @@ impl std::fmt::Display for StartError {
             StartError::AlreadyRunning => write!(f, "another daemon holds this state directory"),
             StartError::Store(reason) => write!(f, "store: {reason}"),
             StartError::Io(error) => write!(f, "{error}"),
+            StartError::Bind(port, error) => {
+                write!(f, "could not listen on 127.0.0.1:{port}: {error}")
+            }
         }
     }
 }
@@ -198,7 +210,14 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
         publisher.publish(events);
     }));
 
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(StartError::Io)?;
+    let listener = match TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, config.port))) {
+        Ok(listener) => listener,
+        Err(error) => {
+            let _ = stop_sweep.send(());
+            let _ = idle_sweep.join();
+            return Err(StartError::Bind(config.port, error));
+        }
+    };
     let endpoint = listener.local_addr().map_err(StartError::Io)?;
 
     let instance_id = instance::hex_random(12);

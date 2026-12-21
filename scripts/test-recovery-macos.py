@@ -28,7 +28,7 @@ def main():
         delayed_helper = state / "delayed-daemon"
         delayed_helper.write_text(f'#!/bin/sh\nif [ "$1" = run ]; then sleep 2; fi\nexec {shlex.quote(helper)} "$@"\n')
         delayed_helper.chmod(0o755)
-        env = dict(os.environ, NEXO_STATE_DIR=str(state), NEXO_HELPER_PATH=str(delayed_helper))
+        env = dict(os.environ, NEXO_STATE_DIR=str(state), NEXO_HELPER_PATH=str(delayed_helper), NEXO_PORT="0")
         test_file = ROOT / ".nsh/recovery-native.test.tsx"
         test_file.write_text('import { test } from "nsh/test";\n'
                              'import { verifyRecovery } from "../scripts/recovery-macos";\n'

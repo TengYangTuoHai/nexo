@@ -154,7 +154,8 @@ step "Smoke-testing the packaged daemon"
 state="$STAGING/state"
 mkdir -p "$state"
 helper="$BUNDLE/Contents/Resources/nexo-daemon"
-"$helper" run --state-dir "$state" >/dev/null &
+# An OS-assigned port keeps the smoke test clear of a daemon already running.
+"$helper" run --state-dir "$state" --port 0 >/dev/null &
 daemon_pid=$!
 for ((attempt = 0; attempt < 25; attempt++)); do
   if probe=$("$helper" probe --state-dir "$state" 2>/dev/null); then break; fi

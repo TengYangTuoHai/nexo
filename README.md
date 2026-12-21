@@ -24,6 +24,18 @@ nsh run
 
 If `pi` is not on the app's `PATH`, set `PI_BINARY` to the full executable path before launching `nsh run`.
 
+The daemon listens on loopback at a fixed port: `DEFAULT_PORT` is 47821. A
+terminal or script that knows the state directory can therefore reach the same
+port across restarts without reading the descriptor first. When two state
+directories share a machine, or the default port is taken, configuration is read
+in this order: `nexo-daemon run --port PORT`, the `NEXO_PORT` environment
+variable, then `port` in `config.json` inside the state directory (for example
+`~/.nexo/config.json` holding `{"port": 47821}`). A port of `0` asks the
+operating system for a free one; the test wrapper uses it so its daemon cannot
+collide with one that is already running. A configured port that cannot be bound
+makes the daemon refuse to start rather than silently choosing another, so a
+client never reaches an unrelated service on the port it expects.
+
 ### DeepSeek Harness
 
 A thread can also run DeepSeek Harness, chosen when the thread is created. The

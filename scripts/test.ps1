@@ -40,7 +40,7 @@ if (-not $state) {
 
 $saved = @{}
 $names = @(
-  "NEXO_STATE_DIR", "NEXO_HELPER_PATH", "PI_BINARY", "DSH_BINARY",
+  "NEXO_STATE_DIR", "NEXO_HELPER_PATH", "NEXO_PORT", "PI_BINARY", "DSH_BINARY",
   "CODEX_BINARY", "CLAUDE_BINARY", "OMP_BINARY", "EI_BINARY", "AGY_BINARY"
 )
 foreach ($name in $names) {
@@ -50,6 +50,8 @@ foreach ($name in $names) {
 try {
   $env:NEXO_STATE_DIR = $state
   $env:NEXO_HELPER_PATH = $helper
+  # An OS-assigned port keeps this run's daemon clear of a fixed-port daemon.
+  $env:NEXO_PORT = "0"
   $fixtures = [ordered]@{
     PI_BINARY = "tests\support\fake-pi.cmd"
     DSH_BINARY = "tests\support\fake-dsh.cmd"

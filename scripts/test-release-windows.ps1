@@ -93,7 +93,7 @@ try {
   $log = Join-Path $scratch "daemon.log"
   $err = Join-Path $scratch "daemon.err"
   $daemonProcess = Start-Process -FilePath $helper `
-    -ArgumentList "run --state-dir `"$state`"" `
+    -ArgumentList "run --state-dir `"$state`" --port 0" `
     -RedirectStandardOutput $log -RedirectStandardError $err `
     -WindowStyle Hidden -PassThru
   $probe = $null

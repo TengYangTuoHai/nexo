@@ -21,7 +21,7 @@ def main():
         helper = app / "nexo-daemon"
         state = root / "state"
         state.mkdir()
-        env = dict(os.environ, NEXO_STATE_DIR=str(state), NEXO_HELPER_PATH="", PI_BINARY="/usr/bin/true")
+        env = dict(os.environ, NEXO_STATE_DIR=str(state), NEXO_HELPER_PATH="", NEXO_PORT="0", PI_BINARY="/usr/bin/true")
         log = root / "app.log"
         with log.open("wb") as output:
             process = subprocess.Popen(["xvfb-run", "-a", str(app / "Nexo")], cwd=root,

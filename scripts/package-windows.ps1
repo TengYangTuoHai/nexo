@@ -203,7 +203,7 @@ try {
   $daemonLog = Join-Path $staging "daemon.log"
   $daemonErr = Join-Path $staging "daemon.err"
   $daemonProcess = Start-Process -FilePath $helper `
-    -ArgumentList "run --state-dir `"$state`"" `
+    -ArgumentList "run --state-dir `"$state`" --port 0" `
     -RedirectStandardOutput $daemonLog -RedirectStandardError $daemonErr `
     -WindowStyle Hidden -PassThru
   $probe = $null

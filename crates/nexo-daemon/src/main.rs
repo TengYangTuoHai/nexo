@@ -1,12 +1,13 @@
 //! The daemon process: a CLI over [`nexo_daemon::serve`].
 //!
 //! ```text
-//! nexo-daemon run   --state-dir DIR [--pi-binary PATH]   start; exits 2 if one runs already
-//! nexo-daemon stop  --state-dir DIR                      SIGTERM the running instance
-//! nexo-daemon probe --state-dir DIR                      print the live instance as JSON
-//! nexo-daemon compact --state-dir DIR                    compact an offline store
+//! nexo-daemon run   --state-dir DIR [--pi-binary PATH] [--port PORT]   start; exits 2 if one runs already
+//! nexo-daemon stop  --state-dir DIR                                   SIGTERM the running instance
+//! nexo-daemon probe --state-dir DIR                                   print the live instance as JSON
+//! nexo-daemon compact --state-dir DIR                                 compact an offline store
 //! ```
 
+use nexo_daemon::config::{PORT_ENV, resolve_port};
 use nexo_daemon::serve::{self, Config};
 use serde_json::json;
 use std::env;
@@ -44,7 +45,13 @@ fn main() {
     };
 
     match action {
-        "run" => run(&state_dir, flag(&args, "--pi-binary"), args.iter().any(|arg| arg == "--lan")),
+        "run" => {
+            let port = flag(&args, "--port");
+            if args.iter().any(|arg| arg == "--port") && port.is_none() {
+                fail("BAD_ARGS", "--port needs a port number", 64);
+            }
+            run(&state_dir, flag(&args, "--pi-binary"), args.iter().any(|arg| arg == "--lan"), port)
+        }
         "stop" => match serve::stop_instance(&state_dir, flag(&args, "--if-instance")) {
             Ok(()) => out(json!({ "ok": true, "stopped": true })),
             Err(message) => fail("STOP", &message, 3),
@@ -65,10 +72,21 @@ fn main() {
     }
 }
 
-fn run(state_dir: &Path, pi_binary: Option<&str>, lan: bool) -> ! {
+fn run(
+    state_dir: &Path,
+    pi_binary: Option<&str>,
+    lan: bool,
+    port_flag: Option<&str>,
+) -> ! {
+    let env_port = env::var(PORT_ENV).ok();
+    let port = match resolve_port(port_flag, env_port.as_deref(), state_dir) {
+        Ok(port) => port,
+        Err(message) => fail("BAD_PORT", &message, 64),
+    };
     let mut config = Config::new(state_dir);
     config.pi_binary = pi_binary.map(str::to_owned);
     config.lan = lan;
+    config.port = port;
 
     let daemon = match serve::start(config) {
         Ok(daemon) => daemon,

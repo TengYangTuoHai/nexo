@@ -21,6 +21,7 @@
 //! The business rules are not here. They live in `nexo-service`, which this crate
 //! calls synchronously; the daemon's job is transport, ordering and backpressure.
 
+pub mod config;
 pub mod hub;
 pub mod httpd;
 pub mod instance;

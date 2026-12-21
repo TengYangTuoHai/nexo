@@ -21,7 +21,7 @@ def main():
         subprocess.run(["cargo", "run", "--quiet", "-p", "nexo-daemon", "--example",
                         "recovery-fixture", "--", str(state)], cwd=ROOT, check=True)
         missing = state / "nexo-daemon"
-        env = dict(os.environ, NEXO_STATE_DIR=str(state), NEXO_HELPER_PATH=str(missing))
+        env = dict(os.environ, NEXO_STATE_DIR=str(state), NEXO_HELPER_PATH=str(missing), NEXO_PORT="0")
         test_file = ROOT / f".nsh/startup-native-{os.getpid()}.test.tsx"
         test_file.write_text(
             'import { test } from "nsh/test";\n'
@@ -78,7 +78,7 @@ def main():
     # offline panel. A harmless executable resolves Pi; no thread is started.
     with tempfile.TemporaryDirectory(prefix="nexo-settings-qa-") as scratch:
         env = dict(os.environ, NEXO_STATE_DIR=scratch, NEXO_HELPER_PATH=str(helper),
-                   PI_BINARY="/usr/bin/true")
+                   NEXO_PORT="0", PI_BINARY="/usr/bin/true")
         with (SHOTS / "startup-settings.log").open("w") as log:
             try:
                 subprocess.run(["nsh", "test", "settings-ui.test.tsx", "--target", "macos"],

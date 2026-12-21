@@ -42,7 +42,8 @@ if ! grep -aq 'nexo_nsh::Bootstrap' "$runner"; then
 fi
 state="$staging/state"
 mkdir "$state"
-"$helper" run --state-dir "$state" >"$staging/daemon.log" 2>&1 &
+# An OS-assigned port keeps the smoke test clear of a daemon already running.
+"$helper" run --state-dir "$state" --port 0 >"$staging/daemon.log" 2>&1 &
 daemon_pid=$!
 for ((attempt=0; attempt<100; attempt++)); do
   if "$helper" probe --state-dir "$state" > /dev/null 2>&1; then break; fi

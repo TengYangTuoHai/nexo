@@ -17,7 +17,7 @@ use harness::{
     Client, Harness, START, expect, fake_pi_path, http_status, message, request, shell, ticket,
     wait_until,
 };
-use nexo_core::testkit::fake_pi;
+use nexo_core::testkit::{Scratch, fake_pi};
 use nexo_daemon::serve::{self, Config};
 use nexo_proto::envelope::{ClientFrame, Hello, ServerFrame};
 use nexo_proto::events::EventBody;
@@ -27,6 +27,7 @@ use nexo_proto::{MAX_FRAME_BYTES, MAX_PENDING_UPDATES, PROTOCOL_VERSION};
 use nexo_store::Append;
 use serde_json::{Value, json};
 use std::io::Write;
+use std::net::TcpListener;
 use std::time::{Duration, Instant};
 use tungstenite::protocol::Message;
 
@@ -713,7 +714,9 @@ fn a_frame_past_the_protocol_bound_ends_the_connection() {
 #[test]
 fn one_daemon_per_state_directory() {
     let harness = Harness::new("lock");
-    let second = serve::start(Config::new(harness.state_dir()));
+    let mut config = Config::new(harness.state_dir());
+    config.port = 0;
+    let second = serve::start(config);
     match second {
         Err(serve::StartError::AlreadyRunning) => {}
         Err(error) => panic!("a second daemon must refuse the same directory: {error}"),
@@ -723,6 +726,42 @@ fn one_daemon_per_state_directory() {
         ),
     }
     harness.shutdown();
+}
+
+#[test]
+fn a_configured_port_is_the_one_the_daemon_listens_on_and_announces() {
+    let probe = TcpListener::bind("127.0.0.1:0").expect("reserve a port");
+    let port = probe.local_addr().expect("address").port();
+    drop(probe);
+    let harness = Harness::with_config("fixed-port", |config| config.port = port);
+    assert_eq!(harness.daemon.endpoint.port(), port);
+    let descriptor = nexo_daemon::instance::read_descriptor(harness.state_dir())
+        .expect("the descriptor");
+    assert_eq!(descriptor["endpoint"], json!(format!("127.0.0.1:{port}")));
+    let live = serve::probe(harness.state_dir()).expect("readiness at the configured port");
+    assert_eq!(live["daemonInstanceId"], harness.daemon.instance_id);
+    harness.shutdown();
+}
+
+#[test]
+fn an_occupied_port_is_reported_rather_than_silently_replaced() {
+    let occupied = TcpListener::bind("127.0.0.1:0").expect("bind a port");
+    let port = occupied.local_addr().expect("address").port();
+    let scratch = Scratch::new("occupied-port");
+    let mut config = Config::new(scratch.path());
+    config.pi_binary = Some(fake_pi(&scratch).to_string_lossy().into_owned());
+    config.probe_login_shell = false;
+    config.port = port;
+    match serve::start(config) {
+        Err(serve::StartError::Bind(reported, _)) => assert_eq!(reported, port),
+        Err(error) => panic!("expected a bind error, got {error}"),
+        Ok(daemon) => {
+            let endpoint = daemon.endpoint;
+            daemon.shutdown();
+            panic!("the daemon started on a different port: {endpoint}");
+        }
+    }
+    drop(occupied);
 }
 
 #[test]
@@ -748,6 +787,7 @@ fn a_restarted_daemon_answers_readiness_and_keeps_the_store() {
     let mut config = Config::new(&state_dir);
     config.pi_binary = Some(pi);
     config.probe_login_shell = false;
+    config.port = 0;
     let restarted = serve::start(config).expect("restart");
     assert_ne!(restarted.endpoint.to_string(), first_endpoint, "a new port");
     assert_eq!(restarted.store.store_id(), store_id, "the same store");
@@ -869,6 +909,7 @@ fn terminal_panes_and_output_survive_daemon_restart_and_are_deleted_with_the_thr
     daemon.shutdown();
     let mut config = Config::new(scratch.path());
     config.probe_login_shell = false;
+    config.port = 0;
     let daemon = serve::start(config).expect("restart");
     let restarted = Harness {
         scratch,
@@ -1014,6 +1055,7 @@ fn a_launch_flag_seeds_the_setting_only_when_nothing_is_set_yet() {
     let mut config = Config::new(&state_dir);
     config.pi_binary = Some(seeded.clone());
     config.probe_login_shell = false;
+    config.port = 0;
     let restarted = serve::start(config).expect("restart");
     assert_eq!(
         restarted.store.pi_program().expect("store").as_deref(),
@@ -1050,6 +1092,7 @@ fn a_thread_left_stale_settles_when_the_daemon_starts() {
     let mut config = Config::new(&state_dir);
     config.pi_binary = Some(pi);
     config.probe_login_shell = false;
+    config.port = 0;
     let restarted = serve::start(config).expect("restart");
 
     let row = restarted
@@ -1101,6 +1144,7 @@ fn a_thread_that_is_not_stale_is_left_alone_by_the_startup_sweep() {
     let mut config = Config::new(&state_dir);
     config.pi_binary = Some(pi);
     config.probe_login_shell = false;
+    config.port = 0;
     let restarted = serve::start(config).expect("restart");
     let row = restarted
         .store
@@ -1278,7 +1322,9 @@ fn a_daemon_whose_lock_file_was_replaced_stops_itself() {
 
     // A successor can now take the directory, and the old daemon must not clear
     // the descriptor that is no longer its own.
-    let second = serve::start(Config::new(harness.state_dir())).expect("the successor starts");
+    let mut config = Config::new(harness.state_dir());
+    config.port = 0;
+    let second = serve::start(config).expect("the successor starts");
     let descriptor =
         nexo_daemon::instance::read_descriptor(harness.state_dir()).expect("a descriptor");
     assert_eq!(
