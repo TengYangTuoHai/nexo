@@ -22,8 +22,17 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::thread;
+
+/// How long one local git inspection or worktree command may take. A command
+/// that hangs (a stalled filesystem, a lock held by another process) fails the
+/// stage instead of blocking the setup thread forever.
+const GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long all git commands of one worktree setup may take together. Kept under
+/// the service's 120 s checkout budget so the setup thread publishes its terminal
+/// snapshot before anyone stops waiting for it.
+const GIT_SETUP_BUDGET: Duration = Duration::from_secs(100);
 
 /// Receives every worktree setup snapshot, as the protocol entity. The daemon
 /// appends it to the store, which is what lets a client that subscribes in the
@@ -238,6 +247,7 @@ impl WorkspaceService {
         let result = thread::Builder::new()
             .name("nexo-worktree-setup".to_owned())
             .spawn(move || {
+                let git_deadline = Instant::now() + GIT_SETUP_BUDGET;
                 let mut stages = initial_stages(should_fetch, initialization.is_some());
                 // A terminal snapshot is also the answer to whoever started the
                 // setup, so both go out from the same call: nobody is told the
@@ -273,9 +283,9 @@ impl WorkspaceService {
                 // new checkout does not begin from a stale local branch.
                 let mut start_ref = base_ref.clone();
                 if should_fetch {
-                    match git_run(&root, &["fetch", "--quiet", "origin", &base_ref]) {
+                    match git_run_until(&root, &["fetch", "--quiet", "origin", &base_ref], git_deadline) {
                         Ok(_) => {
-                            if let Ok(sha) = git_run(&root, &["rev-parse", "FETCH_HEAD"])
+                            if let Ok(sha) = git_run_until(&root, &["rev-parse", "FETCH_HEAD"], git_deadline)
                                 && !sha.is_empty()
                             {
                                 start_ref = sha;
@@ -294,13 +304,20 @@ impl WorkspaceService {
                 // when it already exists.
                 stages[1] = stage("checkout", SetupStageStatus::Running, None);
                 report(SetupPhase::Running, stages.clone(), None, None);
-                let exists =
-                    git_run(&root, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])
-                        .is_ok();
+                let exists = git_run_until(
+                    &root,
+                    &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+                    git_deadline,
+                )
+                .is_ok();
                 let checkout = if exists {
-                    git_run(&root, &["worktree", "add", "--", &path, &branch])
+                    git_run_until(&root, &["worktree", "add", "--", &path, &branch], git_deadline)
                 } else {
-                    git_run(&root, &["worktree", "add", "-b", &branch, "--", &path, &start_ref])
+                    git_run_until(
+                        &root,
+                        &["worktree", "add", "-b", &branch, "--", &path, &start_ref],
+                        git_deadline,
+                    )
                 };
                 if let Err(detail) = checkout {
                     let reason = stage_detail(&detail);
@@ -431,16 +448,35 @@ fn fan_out(publish: &SetupPublisher, queue: &EventQueue, snapshot: &WorktreeSetu
 
 /// Runs one git command and returns its stdout, or git's own stderr as the error.
 fn git_run(cwd: &str, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+    git_run_until(cwd, args, Instant::now() + GIT_COMMAND_TIMEOUT)
+}
+
+/// Runs one git command with a deadline and without interactive prompts. The
+/// command is killed (with its children, on Unix via its process group) at the
+/// deadline, so a hung fetch or credential prompt cannot wedge a worktree setup.
+fn git_run_until(cwd: &str, args: &[&str], deadline: Instant) -> Result<String, String> {
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(cwd)
         .args(args)
-        .output()
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never");
+    let captured = crate::process::capture(&mut command, 1024 * 1024, deadline, true)
         .map_err(|error| format!("Could not run git: {error}"))?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
+    if captured.status.success() {
+        return Ok(String::from_utf8_lossy(&captured.stdout).trim().to_owned());
     }
-    Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    let detail = String::from_utf8_lossy(&captured.stderr).trim().to_owned();
+    if detail.is_empty() {
+        Err(format!(
+            "git {} failed ({})",
+            args.first().copied().unwrap_or("command"),
+            captured.status
+        ))
+    } else {
+        Err(detail)
+    }
 }
 
 /// The repository root containing `directory`, empty when it is not in one.
@@ -886,6 +922,30 @@ mod tests {
         assert!(last.worktree_path.is_none(), "nothing was checked out");
         assert!(last.ended_at_ms.is_some());
 
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn a_hung_git_command_is_stopped_at_its_deadline() {
+        let scratch = std::env::temp_dir().join(format!("nexo-git-timeout-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let started = Instant::now();
+        let error = git_run_until(
+            scratch.to_str().unwrap(),
+            &["-c", "alias.hang=!sleep 30", "hang"],
+            Instant::now() + Duration::from_millis(150),
+        )
+        .expect_err("a hanging git command must time out");
+        assert!(started.elapsed() < Duration::from_secs(5), "stopped promptly: {error}");
+        assert!(error.contains("timed out") || error.contains("Could not run git"), "{error}");
+        // Git must never wait for a credential prompt from the daemon.
+        let prompt = git_run_until(
+            scratch.to_str().unwrap(),
+            &["-c", "alias.showenv=!printf %s \"$GIT_TERMINAL_PROMPT\"", "showenv"],
+            Instant::now() + Duration::from_secs(5),
+        )
+        .expect("env alias runs");
+        assert_eq!(prompt, "0");
         let _ = std::fs::remove_dir_all(&scratch);
     }
 }
