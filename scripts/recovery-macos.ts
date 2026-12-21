@@ -56,10 +56,10 @@ export async function verifyRecovery(entry: string): Promise<void> {
   await second.waitFor("id:composer-stop", { state: "gone" });
   await second.screenshot("shots/daemon-r3-08-resumed.png");
   await second.press("id:sidebar-settings");
-  await second.waitFor("id:settings-panel");
+  await second.waitFor("id:settings-dialog");
   await second.screenshot("shots/daemon-r3-09-settings.png");
   await second.press("id:sidebar-settings");
-  await second.waitFor("id:settings-panel", { state: "gone" });
+  await second.waitFor("id:settings-dialog", { state: "gone" });
   await second.press("id:header-project");
   await second.waitFor("text:What should we build in Recovery workspace?", { timeout: 15000 });
   await second.type("id:composer-input", "New thread belongs to selected project");
