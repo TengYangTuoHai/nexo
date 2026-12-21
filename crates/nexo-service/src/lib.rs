@@ -402,6 +402,13 @@ impl Service {
         self.runtimes.set_environment(environment);
     }
 
+    /// Changes the runtime environment in place, under the runtime table's lock,
+    /// so a background probe can adopt a new PATH without overwriting a setting
+    /// saved while the probe was running.
+    pub fn update_environment(&self, update: impl FnOnce(&mut nexo_core::env::Environment)) {
+        self.runtimes.update_environment(update);
+    }
+
     /// Which Pi the daemon would start for a new thread, and why if it cannot.
     ///
     /// The two halves come from different owners on purpose. `configured` is the

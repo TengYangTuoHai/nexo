@@ -18,7 +18,7 @@ use crate::instance;
 use crate::lan::Lan;
 use crate::session::{self, Context};
 use crate::tickets::Tickets;
-use nexo_core::env::{CACHE_SCHEMA_VERSION, Environment, read_cache};
+use nexo_core::env::{CACHE_SCHEMA_VERSION, Environment, PathSource, read_cache};
 #[cfg(unix)]
 use nexo_core::env::{EnvironmentCache, write_cache};
 use nexo_core::runtime::{MAX_CONCURRENT_RUNTIMES, RuntimeManager};
@@ -559,20 +559,30 @@ fn resolve_environment(
 #[cfg(unix)]
 fn refresh_environment(service: &Arc<Service>, state_dir: &Path) {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_owned());
-    let mut environment = service.environment();
-    match environment.refresh_from_shell(Path::new(&shell)) {
+    // The probe may take seconds on a slow profile. It learns only a PATH; when
+    // it finishes it merges that into whatever the environment is by then, so a
+    // Pi program the user saved meanwhile is not replaced by the clone that began
+    // the probe.
+    let mut probe = service.environment();
+    match probe.refresh_from_shell(Path::new(&shell)) {
         Ok(()) => {
-            let cache = EnvironmentCache {
+            let probed_path = probe.path().to_owned();
+            let mut cache = EnvironmentCache {
                 schema_version: CACHE_SCHEMA_VERSION,
-                path: environment.path().to_owned(),
-                source: environment.path_source(),
-                configured_pi: environment.configured_pi().map(str::to_owned),
+                path: String::new(),
+                source: PathSource::Inherited,
+                configured_pi: None,
                 probed_at_ms: instance::now_ms(),
             };
+            service.update_environment(|environment| {
+                environment.use_cached_path(probed_path, PathSource::LoginShell);
+                cache.path = environment.path().to_owned();
+                cache.source = environment.path_source();
+                cache.configured_pi = environment.configured_pi().map(str::to_owned);
+            });
             if let Err(error) = write_cache(&state_dir.join("environment.json"), &cache) {
                 log(&format!("environment cache: {error}"));
             }
-            service.set_environment(environment);
         }
         Err(reason) => log(&format!("login shell PATH probe: {reason}")),
     }

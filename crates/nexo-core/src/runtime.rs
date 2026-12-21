@@ -487,6 +487,15 @@ impl RuntimeManager {
         self.state.lock().expect("runtime table").environment = environment;
     }
 
+    /// Changes the environment in place under the same lock as
+    /// [`Self::set_environment`]. A background shell probe uses this to adopt
+    /// only the PATH it learned, so it cannot replace a configured Pi program
+    /// the user changed while the probe was running.
+    pub fn update_environment(&self, update: impl FnOnce(&mut Environment)) {
+        let mut state = self.state.lock().expect("runtime table");
+        update(&mut state.environment);
+    }
+
     #[must_use]
     pub fn running(&self) -> usize {
         self.state.lock().expect("runtime table").running()
@@ -914,4 +923,34 @@ fn pi_error_text(answer: &Value) -> String {
         .filter(|text| !text.is_empty())
         .unwrap_or("Pi refused the request")
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env::{Environment, EnvironmentConfig, PathSource};
+
+    #[test]
+    fn updating_the_path_keeps_a_program_configured_while_the_probe_ran() {
+        let mut initial = Environment::detect(EnvironmentConfig {
+            pi_binary: None,
+            extra_path: Vec::new(),
+        });
+        initial.use_cached_path("/inherited".to_owned(), PathSource::Inherited);
+        let manager = RuntimeManager::new(initial, 1);
+
+        // The user names a program while a slow branch probe is in flight.
+        let mut changed = manager.environment();
+        changed.set_configured_pi(Some("/opt/pi"));
+        manager.set_environment(changed);
+
+        // The probe adopts only its PATH, merged into whatever is current now.
+        manager.update_environment(|environment| {
+            environment.use_cached_path("/from/the/shell:/bin".to_owned(), PathSource::LoginShell);
+        });
+        let environment = manager.environment();
+        assert_eq!(environment.configured_pi(), Some("/opt/pi"));
+        assert_eq!(environment.path(), "/from/the/shell:/bin");
+        assert_eq!(environment.path_source(), PathSource::LoginShell);
+    }
 }
