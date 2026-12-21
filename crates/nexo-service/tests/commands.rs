@@ -1075,6 +1075,36 @@ fn a_prompt_pi_never_answers_leaves_an_unknown_receipt() {
 }
 
 #[test]
+fn agent_preset_and_job_input_are_actions_the_service_carries_out() {
+    // Both are classified as actions (they change an agent session and a job's
+    // stdin), so the dispatch has to carry them out and leave a receipt rather
+    // than fall through to "not carried out by this build".
+    let mut harness = Harness::new("action-dispatch");
+    let thread_id = harness.open_thread("Actions");
+    let sent = harness.request(
+        "cmd-send",
+        Method::PiSend,
+        json!({ "threadId": thread_id, "text": "warm up" }),
+    );
+    assert!(sent.ok, "{sent:?}");
+
+    let preset = harness.request(
+        "cmd-preset",
+        Method::PiSetAgentPreset,
+        json!({ "threadId": thread_id, "preset": "standard" }),
+    );
+    assert!(preset.ok, "{preset:?}");
+    let input = harness.request(
+        "cmd-job-input",
+        Method::PiJobInput,
+        json!({ "threadId": thread_id, "jobId": "job-1", "input": "yes\n", "close": false }),
+    );
+    assert!(input.ok, "{input:?}");
+    assert!(harness.store.receipt("cmd-preset").unwrap().is_some(), "an action leaves a receipt");
+    assert!(harness.store.receipt("cmd-job-input").unwrap().is_some());
+}
+
+#[test]
 fn a_query_leaves_no_receipt() {
     let harness = Harness::new("query");
     let answer = harness.request("cmd-ping", Method::EnvironmentPing, json!({}));

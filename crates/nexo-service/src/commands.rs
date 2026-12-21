@@ -227,6 +227,29 @@ impl Service {
                     .map_err(ServiceError::BadRequest)?;
                 Ok(json!({ "reference": reference }))
             }
+            Method::PiSetAgentPreset => {
+                let thread_id = thread_of(&request.payload)?;
+                let preset = str_field(&request.payload, "preset")?;
+                let answer = self.ask_pi(
+                    &thread_id,
+                    json!({ "type": "set_agent_preset", "preset": preset }),
+                )?;
+                Ok(json!({
+                    "threadId": thread_id,
+                    "data": answer.get("data"),
+                }))
+            }
+            Method::PiJobInput => {
+                let thread_id = thread_of(&request.payload)?;
+                let job_id = str_field(&request.payload, "jobId")?;
+                let input = str_field(&request.payload, "input")?;
+                let close = boolean_field(&request.payload, "close").unwrap_or(false);
+                let answer = self.ask_live_pi(
+                    &thread_id,
+                    json!({ "type": "job_input", "jobId": job_id, "input": input, "close": close }),
+                )?;
+                Ok(json!({ "threadId": thread_id, "jobId": job_id, "data": answer.get("data") }))
+            }
             Method::PiKillJob => {
                 let thread_id = thread_of(&request.payload)?;
                 let job_id = str_field(&request.payload, "jobId")?;
@@ -1517,20 +1540,6 @@ impl Service {
                 };
                 Ok(json!({ "threadId": thread_id, "jobId": job_id, "output": output }))
             }
-            Method::PiJobInput => {
-                let thread_id = thread_of(&request.payload)?;
-                let job_id = str_field(&request.payload, "jobId")?;
-                let input = str_field(&request.payload, "input")?;
-                let close = boolean_field(&request.payload, "close").unwrap_or(false);
-                let answer = self.ask_live_pi(
-                    &thread_id,
-                    json!({ "type": "job_input", "jobId": job_id, "input": input, "close": close }),
-                )?;
-                if answer.get("success").and_then(Value::as_bool) != Some(true) {
-                    return Err(ServiceError::Pi(pi_text(&answer)));
-                }
-                Ok(json!({ "threadId": thread_id, "jobId": job_id, "data": answer.get("data") }))
-            }
             Method::PiHarnessCredentials => {
                 /* The host's own settings name the providers and the references
                  * they read; the host's credential store says which are set.
@@ -1560,18 +1569,6 @@ impl Service {
                     json!({ "presets": Vec::<Value>::new(), "selected": Value::Null, "problem": problem })
                 });
                 Ok(json!({ "data": data }))
-            }
-            Method::PiSetAgentPreset => {
-                let thread_id = thread_of(&request.payload)?;
-                let preset = str_field(&request.payload, "preset")?;
-                let answer = self.ask_pi(
-                    &thread_id,
-                    json!({ "type": "set_agent_preset", "preset": preset }),
-                )?;
-                Ok(json!({
-                    "threadId": thread_id,
-                    "data": answer.get("data"),
-                }))
             }
             Method::PiAvailableSessions => {
                 /* Host-wide, so it asks the harness host this environment would
