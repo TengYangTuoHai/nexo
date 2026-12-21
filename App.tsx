@@ -544,6 +544,21 @@ function DesktopShell() {
     void stopAllEnvironments();
   });
 
+  /* The composer's global keys belong to the composer, not to a modal, menu or
+   * palette drawn over it. Their bindings say `when: "always"` so they can outrank
+   * the composer's own input; reading the overlays here keeps ArrowUp, a send
+   * shortcut or a queue action from changing the hidden draft while a settings
+   * field, the model picker, a permission menu, a dialog or search has the focus. */
+  const composerShortcutBlocked = () =>
+    terminalShortcuts() !== null
+    || sidebarPanel() !== null
+    || renaming() !== null
+    || settingsOpen()
+    || modelMenuOpen()
+    || permissionsMenu() !== null
+    || pendingDialog() !== null
+    || messageSearchOpen();
+
   keymap.bind("mod+b", toggleSidebar);
   keymap.bind("mod+j", toggleTerminal, { when: "always" });
   keymap.bind("mod+alt+b", toggleTerminal, { when: "always" });
@@ -577,7 +592,7 @@ function DesktopShell() {
    * only while a recall can actually happen: an empty draft, or one still
    * holding a recalled prompt. Otherwise the caret keeps moving normally. */
   effect(() => {
-    if (terminalShortcuts() !== null || sidebarPanel() !== null || renaming() !== null) return;
+    if (composerShortcutBlocked()) return;
     const id = activeThreadId();
     const entries = promptHistoryEntries(id === null ? [] : projectedMessages(id));
     if (entries.length === 0) return;
@@ -595,7 +610,7 @@ function DesktopShell() {
   /* ⌘/Ctrl+Return is T3 Code's `composer.sendAlternate`: the other dispatch.
    * `when: "always"` because the composer's input takes Return itself. */
   keymap.bind("mod+enter", () => {
-    if (terminalShortcuts() === null && sidebarPanel() === null && renaming() === null) dispatchPrompt(true);
+    if (!composerShortcutBlocked()) dispatchPrompt(true);
   }, { when: "always" });
   /* Esc: a rename in the header is what Esc leaves first; then a queued prompt
    * being edited; then Pi's RPC docs: clear the queue, abort, give the text back. */
@@ -649,10 +664,12 @@ function DesktopShell() {
    * it is already in the transcript, and pulling it out of Pi's queue is what Esc
    * does, which hands its words back to the composer along with the rest. */
   keymap.bind("mod+shift+enter", () => {
+    if (composerShortcutBlocked()) return;
     const next = queuedFollowUps()[0];
     if (next !== undefined) sendQueuedNow(next);
   }, { when: "always" });
   keymap.bind("alt+up", () => {
+    if (composerShortcutBlocked()) return;
     const rows = queuedFollowUps();
     const latest = rows[rows.length - 1];
     if (latest !== undefined) beginQueueEdit(latest);
