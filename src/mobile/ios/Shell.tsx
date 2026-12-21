@@ -27,7 +27,7 @@ import { projectedShell } from "../../daemonProjection";
 import { completionToken } from "../../composerCompletion";
 import { environmentSessions, stopAllEnvironments } from "../../environments";
 import { appLanguage } from "../../i18n";
-import { availableWorkModes } from "../../permissions";
+import { availableWorkModes, WorkModeConfirmation } from "../../permissions";
 import { preferredAgent, preferredModel } from "../../sessionPreference";
 import {
   activeEnvironmentId,
@@ -550,6 +550,8 @@ export function IosShell() {
           onClose={() => sessionPanel.set(false)}
         />
       ) : null}
+
+      <WorkModeConfirmation />
     </View>
   );
 }

@@ -88,6 +88,7 @@ import {
   modeLabel,
   noteWorkModes,
   permissionsMenu,
+  WorkModeConfirmation,
   workModeOption,
   type PermissionMode,
 } from "./src/permissions";
@@ -379,10 +380,8 @@ import {
 import { QueuedRuns } from "./src/queuedRuns";
 import { BackgroundTasks } from "./src/backgroundTasks";
 import { Transcript } from "./src/transcript";
-import {
-  Composer,
-  DialogAction,
-} from "./src/composerView";
+import { Composer } from "./src/composerView";
+import { DialogAction } from "./src/ui";
 import { WorkspaceChangesPanel } from "./src/workspaceChangesPanel";
 import { ProjectScriptsPanel } from "./src/projectScriptsPanel";
 import { MessageSearchPanel } from "./src/messageSearchPanel";
@@ -909,6 +908,7 @@ function DesktopShell() {
       </ClosingPresence>
       <DeleteThreadDialog />
       <DeleteProjectDialog />
+      <WorkModeConfirmation />
     </View>
   );
 }

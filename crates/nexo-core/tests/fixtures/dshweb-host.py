@@ -92,7 +92,22 @@ class Handler(BaseHTTPRequestHandler):
                 selection = {key: value for key, value in args["request"].items() if key != "sessionId"}
                 result["value"] = {"selected": dict(selection)}
         elif method == "permissionPresets/catalog":
-            result["value"] = {"options": [{"value": "workspace-write", "name": "Workspace"}]}
+            # The stock harness table: two presets, named by their ids, and
+            # `auto` only while the experimental integration is registered.
+            # A profile-configured `read-only` preset is not in this fixture.
+            result["value"] = {"options": [
+                {"value": "workspace-write", "name": "workspace-write",
+                 "description": "Write inside the workspace and permitted temporary directories; wider retries require approval."},
+                {"value": "danger-full-access", "name": "danger-full-access",
+                 "description": "Full file access without approval prompts."},
+                {"value": "auto", "name": "auto",
+                 "description": "Run without a sandbox after an experimental same-model review of every tool call."},
+            ], "defaultOptions": [
+                {"value": "workspace-write", "name": "workspace-write",
+                 "description": "Write inside the workspace and permitted temporary directories; wider retries require approval."},
+                {"value": "danger-full-access", "name": "danger-full-access",
+                 "description": "Full file access without approval prompts."},
+            ], "defaultPreset": "workspace-write"}
         elif method == "agentPresets/list":
             result["value"] = {"presets": [{"id": "standard", "name": "Standard", "isDefault": True}]}
         elif method == "commands/list":

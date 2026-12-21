@@ -21,10 +21,12 @@
 //!   events stream) and waits. The daemon turns that into its dialog and answers
 //!   with `$events/result`.
 //! * **Work modes are the host's presets.** `workspace-write` and
-//!   `danger-full-access` bundle the sandbox and the approval policy; switching is
-//!   the `/permission` command, and the current value is the `permissions`
-//!   projection. `read-only` is offered by the host but has no equivalent in this
-//!   app's three modes, so it is not one of them.
+//!   `danger-full-access` are the stock table and bundle the sandbox and the
+//!   approval policy; a profile may configure others (including `read-only`), and
+//!   `auto` joins a live catalog while its experimental review integration is
+//!   registered. Switching is the `/permission` command, and the current value is
+//!   the `permissions` projection. `custom` is the host's derived not-a-preset
+//!   state, so it is never a switch target.
 
 pub mod host;
 mod translate;
@@ -34,7 +36,7 @@ pub use crate::dialogs::ALLOW_LABEL;
 use crate::bridge::Record;
 use crate::runtime::{InitialSessionOptions, Transport};
 use host::{Host, HostConfig, Sink};
-use nexo_proto::entities::WorkMode;
+use nexo_proto::entities::{WorkMode, WorkModeOption};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -619,7 +621,7 @@ impl DshSession {
     fn set_work_mode(&self, mode: &str) -> Result<Value, String> {
         let mode = mode.to_owned();
         let offered = self.state.lock().expect("session state").presets.clone();
-        if !offered.is_empty() && !offered.iter().any(|option| option.id == mode) {
+        if !mode_is_switchable(&mode, &offered) {
             let names: Vec<&str> = offered.iter().map(|option| option.id.as_str()).collect();
             return Ok(json!({
                 "success": false,
@@ -1021,6 +1023,15 @@ fn preset_id(mode: &WorkMode) -> &str {
     mode.as_str()
 }
 
+/// Whether a mode may be written to the host.
+///
+/// `custom` is the host's derived not-a-preset state, so it is never a switch
+/// target — even before a catalog has loaded, and even if a host listed it.
+/// Once a catalog has arrived, only the ids it lists are accepted.
+fn mode_is_switchable(mode: &str, offered: &[WorkModeOption]) -> bool {
+    mode != "custom" && (offered.is_empty() || offered.iter().any(|option| option.id == mode))
+}
+
 /// What this environment's harness host offers a thread that does not exist yet.
 ///
 /// Both halves are host-wide and both are creation-time choices: the routes the
@@ -1167,6 +1178,35 @@ mod tests {
         assert_eq!(preset_id(&"workspace-write".to_owned()), "workspace-write");
         assert_eq!(preset_id(&"danger-full-access".to_owned()), "danger-full-access");
         assert_eq!(preset_id(&"read-only".to_owned()), "read-only");
+        // The experimental reviewer preset is a preset id too, and `custom`
+        // is the host's derived state: both travel through the same path, and
+        // `set_work_mode` refuses the second through `mode_is_switchable`.
+        assert_eq!(preset_id(&"auto".to_owned()), "auto");
+        assert_eq!(preset_id(&"custom".to_owned()), "custom");
+    }
+
+    #[test]
+    fn custom_is_never_a_switch_target_and_other_modes_follow_the_catalog() {
+        let option = |id: &str| WorkModeOption {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            description: None,
+        };
+        let stock = vec![option("workspace-write"), option("danger-full-access")];
+        let with_auto = vec![option("auto"), option("workspace-write")];
+        let with_custom = vec![option("custom"), option("workspace-write")];
+
+        // Before a catalog arrives any non-derived mode can be written; `custom`
+        // still cannot.
+        assert!(mode_is_switchable("workspace-write", &[]));
+        assert!(!mode_is_switchable("custom", &[]));
+
+        // Once the catalog is known, only its ids are accepted, and `custom` is
+        // refused even if a host were to list it.
+        assert!(mode_is_switchable("danger-full-access", &stock));
+        assert!(!mode_is_switchable("read-only", &stock));
+        assert!(mode_is_switchable("auto", &with_auto));
+        assert!(!mode_is_switchable("custom", &with_custom));
     }
 
     #[test]

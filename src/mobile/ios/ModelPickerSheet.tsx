@@ -35,6 +35,7 @@ import {
 } from "../../modelCatalog";
 import { isFavorite, toggleFavorite } from "../../modelFavorites";
 import {
+  gateWorkModePick,
   modeDescription,
   modeLabel,
   workModeOption,
@@ -393,7 +394,7 @@ export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
                   <IosLinkRow
                     testID="picker-permissions"
                     title={t("permissions.title")}
-                    value={modeLabel(workModeOption(props.workMode()))}
+                    value={modeLabel(workModeOption(props.workMode(), props.agent))}
                     action={() => page.set("permissions")}
                   />
                 ) : null}
@@ -490,6 +491,8 @@ function PermissionsSubpage(props: {
   options: PermissionOption[];
   onPick: (mode: PermissionMode) => void;
 }) {
+  /* gateWorkModePick holds a DSH unconfined preset for the confirmation
+   * rendered at the shell root beside this subpage; safe picks go straight through. */
   return (
     <IosForm>
       <IosSection title={t("permissions.title")}>
@@ -506,7 +509,7 @@ function PermissionsSubpage(props: {
                   selected={selected()}
                   onPress={() => {
                     hapticSelection();
-                    props.onPick(option.mode);
+                    gateWorkModePick(option, props.onPick);
                   }}
                   activeStyle={{ backgroundColor: c().fill }}
                   style={{ minHeight: 56, paddingHorizontal: 16, paddingVertical: 10, justifyContent: "center" }}

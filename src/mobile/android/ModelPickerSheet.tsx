@@ -210,7 +210,7 @@ export function AndroidModelPickerSheet(props: AndroidModelPickerSheetProps) {
 
   const sheetSubtitle = (): string | undefined => {
     if (page() === "permissions") {
-      return t("permissions.current", { label: modeLabel(workModeOption(props.workMode())) });
+      return t("permissions.current", { label: modeLabel(workModeOption(props.workMode(), props.agent)) });
     }
     if (page() !== "models") return undefined;
     const name = currentModelLabel();
@@ -225,7 +225,7 @@ export function AndroidModelPickerSheet(props: AndroidModelPickerSheetProps) {
 
   const permissionFooterValue = (): string => {
     if (props.workOptions.length === 0 && workModesFetching()) return t("permissions.loading");
-    return modeLabel(workModeOption(props.workMode()));
+    return modeLabel(workModeOption(props.workMode(), props.agent));
   };
 
   const presetChoice = () => props.agentPreset();
@@ -623,6 +623,8 @@ function PermissionsSubpage(props: {
   onPick: (mode: PermissionMode) => void;
   onRetry?: () => void;
 }) {
+  /* PermissionChoiceList gates DSH's unconfined presets itself; the
+   * confirmation is rendered at the shell root, so it survives this subpage. */
   return (
     <M3ScrollForm>
       <PermissionChoiceList

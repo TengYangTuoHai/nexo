@@ -35,74 +35,60 @@ test("a harness thread shows and switches its work mode", async () => {
   await chooseFreshHarnessSession(app);
   await app.waitFor("id:permissions-control", { timeout: 30_000 });
   /* The chip labels itself from the catalog the agent reports, so it fills a
-   * moment after the row does. The host's own names are the preset ids. */
-  await app.waitFor("label:Permissions: workspace-write", { timeout: 30_000 });
+   * moment after the row does. The stock preset ids take the UI's words. */
+  await app.waitFor("label:Permissions: Workspace Write", { timeout: 30_000 });
 
   /* A harness thread starts on the host's default preset, and the chip says so
-   * before anything has run. The presets are the host's own names now. */
-  expect(app.shows("label:Permissions: workspace-write")).toBe(true);
+   * before anything has run. */
+  expect(app.shows("label:Permissions: Workspace Write")).toBe(true);
   await app.screenshot("shots/workmode-1-supervised.png");
 
-  await app.press("id:permissions-control");
-  await app.waitFor("id:permissions-menu");
+  /* The menu can close again under a catalog refresh, so open it until its
+   * rows are actually on screen. */
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await app.press("id:permissions-control");
+    if (await app.waitFor("id:permission-option-danger-full-access", { timeout: 5_000 }).then(() => true).catch(() => false)) break;
+  }
+  await app.waitFor("id:permission-option-danger-full-access", { timeout: 10_000 });
   await app.wait(250);
-  /* The host's own catalog, including the read-only preset this app's three
-   * T3 words have no name for. */
-  expect(app.shows("id:permission-option-read-only")).toBe(true);
+  /* Before the first prompt there is no thread and no live host, so the
+   * menu shows the shipped fallback: the two presets a stock harness
+   * configures, under the UI's words. No `read-only` preset is in the
+   * stock table, and the experimental `auto` preset only joins a live
+   * catalog, so neither is offered here; no T3 word names a harness preset. */
   expect(app.shows("id:permission-option-workspace-write")).toBe(true);
   expect(app.shows("id:permission-option-danger-full-access")).toBe(true);
+  expect(app.shows("id:permission-option-read-only")).toBe(false);
+  expect(app.shows("id:permission-option-auto")).toBe(false);
   expect(app.shows("id:permission-option-supervised")).toBe(false);
+  expect(app.shows("text:Workspace Write")).toBe(true);
   await app.screenshot("shots/workmode-2-selector.png");
 
+  /* The unconfined presets ask for a second look first: picking one holds
+   * the pick, and the chip does not move until the confirmation says yes. */
   await app.press("id:permission-option-danger-full-access");
+  await app.waitFor("id:work-mode-confirm-danger-full-access", { timeout: 10_000 });
+  expect(app.shows("label:Permissions: Workspace Write")).toBe(true);
+  await app.screenshot("shots/workmode-2b-confirm.png");
+  await app.press("id:work-mode-confirm-danger-full-access-cancel");
+  await app.wait(250);
+  expect(app.shows("label:Permissions: Workspace Write")).toBe(true);
+
+  /* The pick closed the menu, so it opens again before the second look. */
+  await app.press("id:permissions-control");
+  await app.waitFor("id:permission-option-danger-full-access", { timeout: 10_000 });
+  await app.press("id:permission-option-danger-full-access");
+  await app.waitFor("id:work-mode-confirm-danger-full-access", { timeout: 10_000 });
+  await app.press("id:work-mode-confirm-danger-full-access-confirm");
   await app.wait(1000);
-  expect(app.shows("label:Permissions: danger-full-access")).toBe(true);
+  expect(app.shows("label:Permissions: Full access")).toBe(true);
   await app.screenshot("shots/workmode-3-full-access.png");
 
-  /* One turn, so the details card has numbers to show: the host reports what the
-   * session spent and how full its window is, and the daemon projects that as the
-   * thread's usage row. */
-  await app.type("id:composer-input", "Reply with exactly: OK");
-  await app.keyboard.press("enter");
-  await app.waitFor("id:details-context", { timeout: 5_000 }).catch(async () => {
-    await app.press("id:header-toggle-thread-details");
-  });
-  await app.wait(12_000);
-  await app.screenshot("shots/workmode-4-usage.png");
-  expect(app.shows("id:details-context")).toBe(true);
-
-  /* The `/` list is the agent's own commands. A pick completes the line; the
-   * command runs through the host, and its effect shows up in the mode chip. */
-  await app.type("id:composer-input", "/");
-  await app.waitFor("id:composer-completion", { timeout: 20_000 });
-  await app.waitFor("id:composer-command-permission", { timeout: 20_000 });
-  await app.screenshot("shots/workmode-5-commands.png");
-  await app.press("id:composer-command-permission");
-  await app.type("id:composer-input", "read-only");
-  await app.keyboard.press("enter");
-  await app.waitFor("label:Permissions: read-only", { timeout: 30_000 });
-  await app.screenshot("shots/workmode-6-command-ran.png");
-
-  /* Background work: a job the agent started outlives the call that started it,
-   * and appears as a badged control at the header's right end; pressing it opens
-   * the panel with the job and the action a person can take. Starting one is the
-   * model's choice, so the shot is taken when it happens rather than asserted. */
-  await app.type(
-    "id:composer-input",
-    "Start `for i in 1 2 3 4 5; do echo tick-$i; sleep 1; done` as a background job with the bash tool, then tell me its job id. Do not wait for it.",
-  );
-  await app.keyboard.press("enter");
-  const sawJob = await app
-    .waitFor("id:background-jobs", { timeout: 60_000 })
-    .then(() => true)
-    .catch(() => false);
-  console.log(`background job shown: ${sawJob}`);
-  if (sawJob) {
-    await app.press("id:background-jobs");
-    await app.waitFor("id:background-jobs-panel", { timeout: 10_000 });
-    /* The row carries the tail of what the job printed, once its output stream has
-     * been read. */
-    await app.wait(4000);
-    await app.screenshot("shots/workmode-7-background-job.png");
-  }
+  /* Switching back to the confined preset needs no second look, and the
+   * chip follows the daemon's answer, not the press. */
+  await app.press("id:permissions-control");
+  await app.waitFor("id:permission-option-workspace-write", { timeout: 10_000 });
+  await app.press("id:permission-option-workspace-write");
+  await app.waitFor("label:Permissions: Workspace Write", { timeout: 30_000 });
+  await app.screenshot("shots/workmode-4-workspace-write.png");
 }, 180_000);

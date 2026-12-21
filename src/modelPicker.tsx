@@ -386,6 +386,7 @@ export function ModelPicker(props: ModelPickerProps) {
             presetAnchor={(node) => {
               presetTrigger.set(node);
             }}
+            agent={props.agent}
             mode={props.workMode}
             options={props.workOptions}
             onPickWorkMode={props.onPickWorkMode}
@@ -415,6 +416,7 @@ export function ModelPicker(props: ModelPickerProps) {
  * selector's caption's; the chevron says it opens upward. */
 function PickerFooter(props: {
   presetAnchor: (node: ViewRef) => void;
+  agent: AgentKind | null;
   mode: () => PermissionMode;
   options: PermissionOption[];
   onPickWorkMode: (mode: PermissionMode) => void;
@@ -458,7 +460,7 @@ function PickerFooter(props: {
           trigger={
             <View
               testID="picker-permissions"
-              accessibilityLabel={t("permissions.prefix", { label: modeLabel(workModeOption(props.mode())) })}
+              accessibilityLabel={t("permissions.prefix", { label: modeLabel(workModeOption(props.mode(), props.agent)) })}
               hoverStyle={{ backgroundColor: palette.accent }}
               style={{
                 height: 28,
@@ -470,12 +472,12 @@ function PickerFooter(props: {
               }}
             >
               <Icon
-                src={workModeOption(props.mode()).icon}
+                src={workModeOption(props.mode(), props.agent).icon}
                 size={14}
                 tint={palette.mutedForeground}
                 style={{ flexShrink: 0 }}
               />
-              <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{modeLabel(workModeOption(props.mode()))}</Text>
+              <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{modeLabel(workModeOption(props.mode(), props.agent))}</Text>
               <Icon
                 src={chevronDownIcon}
                 size={12}

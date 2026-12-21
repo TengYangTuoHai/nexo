@@ -113,9 +113,11 @@ impl AgentKind {
 /// The ids belong to the agent. Pi asks nothing before a tool call and so enforces
 /// nothing; its three ids are T3 Code's words for a preference. DeepSeek Harness
 /// defines permission presets that bundle a sandbox mode with an approval policy,
-/// and it owns the list — `read-only`, `workspace-write`, `danger-full-access` —
-/// which is why this is an open id rather than a closed enum: a host may name
-/// presets this build has never seen. Claude Code likewise owns its permission
+/// and it owns the list — the stock table names `workspace-write` and
+/// `danger-full-access`, a profile may add its own (including `read-only`), and
+/// `auto` joins a live catalog only while its experimental integration is
+/// registered — which is why this is an open id rather than a closed enum: a host
+/// may name presets this build has never seen. Claude Code likewise owns its permission
 /// modes (`default`, `acceptEdits`, `plan`, `dontAsk`, `auto`,
 /// `bypassPermissions`). [`WorkModeOption`] is the catalog that says which ids
 /// exist right now.
@@ -177,6 +179,13 @@ impl WorkModeOption {
     /// every id in that window would make a reclaimed thread's mode impossible to
     /// set. The names are the harness's shipped defaults; a profile that configures
     /// its own presets is described by its own host, not here.
+    ///
+    /// The stock table names two presets only: `workspace-write` and
+    /// `danger-full-access`. A `read-only` preset is one a profile may configure,
+    /// and `auto` appears in a live catalog only while the experimental auto-review
+    /// integration is registered, so neither belongs in the list a host that is
+    /// not running would answer with. The descriptions are the host's own words
+    /// for the two shipped defaults.
     #[must_use]
     pub fn dsh_catalog() -> Vec<WorkModeOption> {
         vec![
@@ -185,19 +194,17 @@ impl WorkModeOption {
             // does, the chip must not read differently before and after the host
             // comes up.
             WorkModeOption {
-                id: "read-only".to_owned(),
-                name: "read-only".to_owned(),
-                description: Some("Read, and run nothing that writes.".to_owned()),
-            },
-            WorkModeOption {
                 id: DSH_WORKSPACE_WRITE.to_owned(),
                 name: DSH_WORKSPACE_WRITE.to_owned(),
-                description: Some("Write inside the workspace; anything else asks.".to_owned()),
+                description: Some(
+                    "Write inside the workspace and permitted temporary directories; wider retries require approval."
+                        .to_owned(),
+                ),
             },
             WorkModeOption {
                 id: "danger-full-access".to_owned(),
                 name: "danger-full-access".to_owned(),
-                description: Some("Write anywhere without asking.".to_owned()),
+                description: Some("Full file access without approval prompts.".to_owned()),
             },
         ]
     }

@@ -8,7 +8,7 @@ import type { TerminalAxis, TerminalSession } from "./daemonCommands";
 import type { EnvironmentId } from "./threads";
 import { groupTerminals, selectedTerminalTab, selectTerminalTab } from "./terminalPanelState";
 import { TerminalPane } from "./terminalPane";
-import { DialogAction } from "./composerView";
+import { DialogAction } from "./ui";
 import { Icon, IconButton, tip } from "./ui";
 import { palette } from "./theme";
 import terminalIcon from "../assets/icons/terminal.svg";

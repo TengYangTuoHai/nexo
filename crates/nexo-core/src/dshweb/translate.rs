@@ -1254,6 +1254,65 @@ mod tests {
     }
 
     #[test]
+    fn the_hosts_preset_catalog_keeps_the_live_options_in_order() {
+        // The catalog is the host's own: `options` is what a session can
+        // switch to, including the experimental `auto` while its integration
+        // is live. `defaultOptions` is only the default table, so adopting
+        // it would drop `auto` from a picker that should offer it.
+        let mut state = session();
+        state.adopt_presets(&json!({
+            "options": [
+                { "value": "workspace-write", "name": "workspace-write",
+                  "description": "Write inside the workspace and permitted temporary directories; wider retries require approval." },
+                { "value": "danger-full-access", "name": "danger-full-access",
+                  "description": "Full file access without approval prompts." },
+                { "value": "auto", "name": "auto",
+                  "description": "Run without a sandbox after an experimental same-model review of every tool call." },
+            ],
+            "defaultOptions": [
+                { "value": "workspace-write", "name": "workspace-write",
+                  "description": "Write inside the workspace and permitted temporary directories; wider retries require approval." },
+                { "value": "danger-full-access", "name": "danger-full-access",
+                  "description": "Full file access without approval prompts." },
+            ],
+            "defaultPreset": "workspace-write",
+        }));
+        assert_eq!(
+            state.presets,
+            vec![
+                WorkModeOption {
+                    id: "workspace-write".to_owned(),
+                    name: "workspace-write".to_owned(),
+                    description: Some("Write inside the workspace and permitted temporary directories; wider retries require approval.".to_owned()),
+                },
+                WorkModeOption {
+                    id: "danger-full-access".to_owned(),
+                    name: "danger-full-access".to_owned(),
+                    description: Some("Full file access without approval prompts.".to_owned()),
+                },
+                WorkModeOption {
+                    id: "auto".to_owned(),
+                    name: "auto".to_owned(),
+                    description: Some("Run without a sandbox after an experimental same-model review of every tool call.".to_owned()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_catalog_without_options_leaves_the_presets_as_they_were() {
+        // A host that answers with a shape this build does not read keeps the
+        // last catalog it did answer with, rather than emptying the picker.
+        let mut state = session();
+        state.adopt_presets(&json!({
+            "options": [{ "value": "workspace-write", "name": "workspace-write" }],
+        }));
+        state.adopt_presets(&json!({ "defaultPreset": "workspace-write" }));
+        assert_eq!(state.presets.len(), 1);
+        assert_eq!(state.presets[0].id, "workspace-write");
+    }
+
+    #[test]
     fn a_block_boundary_of_some_other_block_type_is_not_a_thinking_record() {
         let mut state = session();
         let started = chunk(

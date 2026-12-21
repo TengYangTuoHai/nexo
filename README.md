@@ -49,10 +49,13 @@ its own store or from the launching environment. A route with no key still fails
 first turn with the harness's own message.
 
 A harness thread runs under a permission mode that *is* the host's own preset — it
-starts on `workspace-write`, and the picker lists what the host's catalog offers
-(`read-only`, `workspace-write`, `danger-full-access`; a profile may name its own).
-Switching runs the harness's `/permission` command, so the sandbox mode and the
-approval policy change together. That is not the same thing as the **work mode** the
+starts on `workspace-write`. The picker lists what the host's catalog offers: the
+stock table is `workspace-write` and `danger-full-access`, a profile may configure
+its own presets (including `read-only`), and `auto` joins a live catalog while its
+experimental review integration is registered. Before a live host answers, the thread
+offers the stock two. Switching runs the harness's `/permission` command, so the
+sandbox mode and the approval policy change together, and picking an unconfined
+preset asks for a second look first. That is not the same thing as the **work mode** the
 same picker's footer offers (`standard`, `ptc`, `minimal`, …): a work mode is the
 composition the session is built from, chosen when the thread is created — `ptc` runs
 tools through `run_code` programs — and fixed once its first turn has run. Steering

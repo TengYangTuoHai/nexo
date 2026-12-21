@@ -299,7 +299,7 @@ import {
   activeEnvironmentId,
 } from "./appModel";
 import type { DialogAskDraft } from "./appModel";
-import { Icon, Menu as PopupMenu, MenuItem as PopupMenuItem, MenuSeparator as PopupMenuSeparator, PiMark, WorkingSpinner, tip } from "./ui";
+import { DialogAction, Icon, Menu as PopupMenu, MenuItem as PopupMenuItem, MenuSeparator as PopupMenuSeparator, PiMark, WorkingSpinner, tip } from "./ui";
 
 /** So a card whose snapshot has already been cleared still renders empty rows
  * rather than reading through a null. */
@@ -706,6 +706,7 @@ export function Composer(props: { autoFocus?: boolean }) {
   const submissionLabel = () => submissionPreparation() === "preparing" ? t("composer.preparing")
     : submissionPreparation() === "starting" ? t("composer.starting") : t("composer.submitting");
   const mode = () => resolveDispatchMode({ running: running(), alternateModifier: alternateModifier() });
+  const workModeAgent = () => currentShell()?.agent ?? preferredAgent(activeEnvironmentId());
   const tooLong = () => promptLengthError(promptWithTerminalContext(draft(), draftTerminalContextText()));
 
   return (
@@ -1275,7 +1276,7 @@ export function Composer(props: { autoFocus?: boolean }) {
           trigger={
             <View
               testID="permissions-control"
-              accessibilityLabel={t("permissions.prefix", { label: modeLabel(workModeOption(threadWorkMode())) })}
+              accessibilityLabel={t("permissions.prefix", { label: modeLabel(workModeOption(threadWorkMode(), workModeAgent())) })}
               disabled={submissionLocked()}
               android={android ? { ripple: { color: m3.ripple } } : undefined}
               hoverStyle={{ backgroundColor: palette.accent }}
@@ -1292,13 +1293,13 @@ export function Composer(props: { autoFocus?: boolean }) {
               }}
             >
               <Icon
-                src={workModeOption(threadWorkMode()).icon}
+                src={workModeOption(threadWorkMode(), workModeAgent()).icon}
                 size={12}
                 tint={palette.mutedForeground}
                 style={{ flexShrink: 0 }}
               />
               <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>
-                {modeLabel(workModeOption(threadWorkMode()))}
+                {modeLabel(workModeOption(threadWorkMode(), workModeAgent()))}
               </Text>
             </View>
           }
@@ -1808,55 +1809,6 @@ export function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
           </If>
         </If>
       </View>
-    </View>
-  );
-}
-
-
-/** One answer to a question: a ghost, or the filled one for the answer the
- * question is really asking for. The same 28pt button the settings and
- * add-project dialogs draw, so a decision looks the same wherever it is asked.
- * `destructive` fills it in the colour this app already uses for something that
- * went wrong, so an ending reads as the damage it does rather than as a routine
- * confirmation. */
-export function DialogAction(props: {
-  label: string;
-  primary?: boolean;
-  destructive?: boolean;
-  disabled: () => boolean;
-  onPress: () => void;
-  /** Defaults to the runtime dialog's own, which is what most of these answer. */
-  testID?: string;
-}) {
-  const off = () => props.disabled();
-  const fill = () => (props.destructive ? (android ? m3.error : palette.destructive) : android ? m3.primary : palette.primary);
-  const fg = () => (props.destructive ? (android ? m3.onError : palette.primaryForeground) : android ? m3.onPrimary : palette.primaryForeground);
-  return (
-    <View
-      testID={props.testID ?? `runtime-dialog-${props.label.toLowerCase()}`}
-      onPress={off() ? undefined : props.onPress}
-      disabled={off()}
-      accessibilityLabel={props.label}
-      class="flex-row items-center justify-center"
-      android={android ? { ripple: { color: m3.ripple } } : undefined}
-      hoverStyle={off() ? undefined : { backgroundColor: props.primary ? withAlpha(fill(), 0.9) : palette.accent }}
-      style={{
-        height: android ? 40 : 28,
-        flexShrink: 0,
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "center",
-        paddingHorizontal: android ? 16 : 12,
-        borderRadius: android ? 999 : 8,
-        borderWidth: 1,
-        borderColor: props.primary ? fill() : android ? m3.outline : palette.border,
-        backgroundColor: props.primary ? fill() : "transparent",
-        opacity: off() ? 0.45 : 1,
-      }}
-    >
-      <Text style={{ color: props.primary ? fg() : android ? m3.onSurface : palette.foreground, fontSize: android ? 14 : 13, fontWeight: android ? "500" : "400" }}>
-        {props.label}
-      </Text>
     </View>
   );
 }

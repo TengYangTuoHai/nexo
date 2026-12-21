@@ -3,8 +3,10 @@
  */
 
 import type { JSX, StyleProp, ViewStyle } from "nsh";
+import { Text, View } from "nsh";
 import { Dialog as BaseDialog } from "nsh/base";
-import { palette, withAlpha } from "../theme";
+import { m3, palette, withAlpha } from "../theme";
+import { android } from "../platform";
 
 function dialogSurface(): ViewStyle {
   return {
@@ -54,5 +56,53 @@ export function Dialog(props: {
     >
       {props.children}
     </BaseDialog>
+  );
+}
+
+/** One answer to a question: a ghost, or the filled one for the answer the
+ * question is really asking for. The same 28pt button the settings and
+ * add-project dialogs draw, so a decision looks the same wherever it is asked.
+ * `destructive` fills it in the colour this app already uses for something that
+ * went wrong, so an ending reads as the damage it does rather than as a routine
+ * confirmation. */
+export function DialogAction(props: {
+  label: string;
+  primary?: boolean;
+  destructive?: boolean;
+  disabled: () => boolean;
+  onPress: () => void;
+  /** Defaults to the runtime dialog's own, which is what most of these answer. */
+  testID?: string;
+}) {
+  const off = () => props.disabled();
+  const fill = () => (props.destructive ? (android ? m3.error : palette.destructive) : android ? m3.primary : palette.primary);
+  const fg = () => (props.destructive ? (android ? m3.onError : palette.primaryForeground) : android ? m3.onPrimary : palette.primaryForeground);
+  return (
+    <View
+      testID={props.testID ?? `runtime-dialog-${props.label.toLowerCase()}`}
+      onPress={off() ? undefined : props.onPress}
+      disabled={off()}
+      accessibilityLabel={props.label}
+      class="flex-row items-center justify-center"
+      android={android ? { ripple: { color: m3.ripple } } : undefined}
+      hoverStyle={off() ? undefined : { backgroundColor: props.primary ? withAlpha(fill(), 0.9) : palette.accent }}
+      style={{
+        height: android ? 40 : 28,
+        flexShrink: 0,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "center",
+        paddingHorizontal: android ? 16 : 12,
+        borderRadius: android ? 999 : 8,
+        borderWidth: 1,
+        borderColor: props.primary ? fill() : android ? m3.outline : palette.border,
+        backgroundColor: props.primary ? fill() : "transparent",
+        opacity: off() ? 0.45 : 1,
+      }}
+    >
+      <Text style={{ color: props.primary ? fg() : android ? m3.onSurface : palette.foreground, fontSize: android ? 14 : 13, fontWeight: android ? "500" : "400" }}>
+        {props.label}
+      </Text>
+    </View>
   );
 }

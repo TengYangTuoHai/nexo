@@ -694,22 +694,21 @@ fn accepting_edits_alone_is_refused_for_a_harness_thread_and_allowed_for_pi() {
         nexo_proto::error::ErrorCode::BadRequest
     );
 
-    // What the host's own presets name — including the one this app's three modes
-    // have no word for — is accepted and stored as it is.
+    // With no live host, the thread's catalog is the stock fallback: the two
+    // presets a stock harness configures. `read-only` is a profile-configured
+    // preset, so it is only known once the host's own catalog has loaded.
     let readonly = harness.request(
         "cmd-workmode-dsh-readonly",
         Method::ThreadsSetWorkMode,
         json!({ "threadId": harness_id, "workMode": "read-only" }),
     );
-    assert!(readonly.ok, "{readonly:?}");
-    assert_eq!(
-        harness
-            .store
-            .thread(&harness_id)
-            .expect("read")
-            .expect("a thread")
-            .work_mode,
-        "read-only"
+    assert!(!readonly.ok, "{readonly:?}");
+    let error = readonly.error.expect("an error");
+    assert_eq!(error.code, nexo_proto::error::ErrorCode::BadRequest);
+    assert!(
+        error.message.contains("workspace-write, danger-full-access"),
+        "the refusal names the stock fallback: {}",
+        error.message
     );
 
     // Pi enforces nothing, so the same word is not a promise there either — it is
