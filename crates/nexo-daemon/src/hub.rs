@@ -11,6 +11,7 @@
 //! entity it is watching. That is safe because events carry whole entities, so the
 //! last write for an entity is the whole truth about it.
 
+use nexo_proto::entities::ThreadShell;
 use nexo_proto::envelope::ServerFrame;
 use nexo_proto::events::{EntityKey, EventBody, ThreadEvent};
 use nexo_proto::seq::Seq;
@@ -54,6 +55,11 @@ impl Drop for Handle {
 struct State {
     next_id: u64,
     subscriptions: HashMap<u64, Arc<Subscription>>,
+    /// Which project each thread row names, learned from the thread rows as
+    /// they pass through and from the snapshot the daemon starts with. A shell
+    /// subscription filtered by project needs it to route runtime rows, which
+    /// carry only a thread id: the question a runtime is blocked on lives there.
+    projects: HashMap<String, String>,
 }
 
 pub struct Hub {
@@ -102,6 +108,18 @@ impl Hub {
         self.state.lock().expect("hub lock").subscriptions.len()
     }
 
+    /// Records the project of each thread a snapshot or startup read handed
+    /// back, so a project-filtered shell subscriber also hears about the runtime
+    /// rows of threads that existed before this process saw any live event.
+    pub fn remember_threads(&self, threads: &[ThreadShell]) {
+        let mut state = self.state.lock().expect("hub lock");
+        for thread in threads {
+            state
+                .projects
+                .insert(thread.id.clone(), thread.project_id.clone());
+        }
+    }
+
     /// Hands a committed batch to every matching subscription. Never blocks: a
     /// full queue means the client is behind, and that is the client's problem to
     /// recover from.
@@ -109,14 +127,24 @@ impl Hub {
         if events.is_empty() {
             return;
         }
-        let state = self.state.lock().expect("hub lock");
-        for subscription in state.subscriptions.values() {
+        let mut state = self.state.lock().expect("hub lock");
+        for event in events {
+            if let EventBody::ThreadUpsert { thread } = &event.body {
+                state.projects.insert(thread.id.clone(), thread.project_id.clone());
+            }
+        }
+        let State {
+            subscriptions,
+            projects,
+            ..
+        } = &*state;
+        for subscription in subscriptions.values() {
             if subscription.overfull.load(Ordering::Relaxed) {
                 continue;
             }
             let matching: Vec<_> = events
                 .iter()
-                .filter(|event| matches(&subscription.scope, event))
+                .filter(|event| matches(&subscription.scope, event, projects))
                 .cloned()
                 .collect();
             if matching.is_empty() {
@@ -153,13 +181,21 @@ impl Hub {
     }
 }
 
-fn matches(scope: &Scope, event: &ThreadEvent) -> bool {
+fn matches(
+    scope: &Scope,
+    event: &ThreadEvent,
+    projects: &HashMap<String, String>,
+) -> bool {
     match scope {
         Scope::Thread { thread_id } => &event.thread_id == thread_id,
         Scope::Shell { project_id } => match &event.body {
             EventBody::ThreadUpsert { thread } => project_id
                 .as_ref()
                 .is_none_or(|wanted| *wanted == thread.project_id),
+            // A runtime row names only its thread; its project is the row's.
+            EventBody::RuntimeUpsert { .. } => project_id
+                .as_ref()
+                .is_none_or(|wanted| projects.get(&event.thread_id) == Some(wanted)),
             _ => false,
         },
     }
@@ -196,7 +232,9 @@ pub fn coalesce_window() -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nexo_proto::entities::{AgentKind, PI_FULL_ACCESS, ThreadShell, ThreadStatus};
+    use nexo_proto::entities::{
+        AgentKind, PI_FULL_ACCESS, Runtime, RuntimeState, ThreadShell, ThreadStatus,
+    };
     use nexo_proto::events::EventBody;
 
     fn shell(thread_id: &str, title: &str) -> ThreadShell {
@@ -317,6 +355,50 @@ mod tests {
             },
         }]);
         assert_eq!(filtered.receiver.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn a_shell_subscription_receives_runtime_rows_for_its_projects() {
+        let hub = Hub::new("store-1");
+        let all = hub.add("s-all", Scope::Shell { project_id: None });
+        let same = hub.add(
+            "s-same",
+            Scope::Shell {
+                project_id: Some("p-1".to_owned()),
+            },
+        );
+        let other = hub.add(
+            "s-other",
+            Scope::Shell {
+                project_id: Some("p-9".to_owned()),
+            },
+        );
+        // A daemon that restarted learns the rows from its store before any live
+        // event names them.
+        hub.remember_threads(&[shell("t-1", "one")]);
+        hub.publish(&[ThreadEvent {
+            seq: Seq::new(2).unwrap(),
+            epoch: None,
+            epoch_seq: None,
+            thread_id: "t-1".to_owned(),
+            at_ms: 1_700_000_000_000,
+            command_id: None,
+            body: EventBody::RuntimeUpsert {
+                runtime: Box::new(Runtime {
+                    id: "rt-1".to_owned(),
+                    thread_id: "t-1".to_owned(),
+                    state: RuntimeState::Waiting,
+                    epoch: Some("1".to_owned()),
+                    started_at_ms: Some(1_700_000_000_000),
+                    last_error: None,
+                    dialog: None,
+                    through_seq: Seq::ZERO,
+                }),
+            },
+        }]);
+        assert_eq!(all.receiver.try_iter().count(), 1);
+        assert_eq!(same.receiver.try_iter().count(), 1);
+        assert_eq!(other.receiver.try_iter().count(), 0);
     }
 
     #[test]

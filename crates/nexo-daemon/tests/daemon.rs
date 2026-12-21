@@ -253,6 +253,88 @@ fn a_fresh_subscription_gets_a_snapshot_and_then_is_live() {
 }
 
 #[test]
+fn a_shell_subscriber_learns_which_threads_are_waiting_on_a_person() {
+    let harness = Harness::new("shell-runtimes");
+    harness.open_thread("t-1");
+    let runtime = |dialog: Option<nexo_proto::entities::Dialog>| nexo_proto::entities::Runtime {
+        id: "t-1-rt".to_owned(),
+        thread_id: "t-1".to_owned(),
+        state: nexo_proto::entities::RuntimeState::Waiting,
+        epoch: Some("epoch-1".to_owned()),
+        started_at_ms: Some(START),
+        last_error: None,
+        dialog,
+        through_seq: nexo_proto::seq::Seq::ZERO,
+    };
+    let question = nexo_proto::entities::Dialog {
+        id: "dlg-1".to_owned(),
+        kind: nexo_proto::entities::DialogKind::Confirm,
+        title: Some("Run it?".to_owned()),
+        message: None,
+        placeholder: None,
+        prefill: None,
+        options: Vec::new(),
+        questions: Vec::new(),
+        timeout_ms: None,
+        asked_at_ms: START + 1,
+    };
+    harness
+        .store()
+        .append(Append::new(
+            "t-1",
+            START + 1,
+            vec![EventBody::RuntimeUpsert {
+                runtime: Box::new(runtime(Some(question))),
+            }],
+        ))
+        .expect("append the question");
+
+    let mut client = harness.client();
+    client.subscribe("s-shell", Scope::Shell { project_id: None }, None);
+    let snapshot = match client.read().expect("snapshot") {
+        ServerFrame::Snapshot { snapshot } => snapshot,
+        other => panic!("expected a snapshot, got {other:?}"),
+    };
+    expect(&mut client, &|frame| {
+        matches!(frame, ServerFrame::Synchronized { .. })
+    });
+    assert!(snapshot.runtime.is_none());
+    assert_eq!(snapshot.runtimes.len(), 1);
+    assert_eq!(
+        snapshot.runtimes[0]
+            .dialog
+            .as_ref()
+            .expect("question")
+            .id,
+        "dlg-1"
+    );
+
+    // The answer arrives live on the same shell subscription, without the window
+    // ever opening the thread.
+    harness
+        .store()
+        .append(Append::new(
+            "t-1",
+            START + 2,
+            vec![EventBody::RuntimeUpsert {
+                runtime: Box::new(runtime(None)),
+            }],
+        ))
+        .expect("append the answer");
+    let answered = client.until(&|frame| {
+        matches!(
+            frame,
+            ServerFrame::Update { update } if update.events.iter().any(|event| matches!(
+                &event.body,
+                EventBody::RuntimeUpsert { runtime } if runtime.dialog.is_none()
+            ))
+        )
+    });
+    assert!(answered.is_some(), "a shell subscriber hears the answer");
+    harness.shutdown();
+}
+
+#[test]
 fn a_reconnect_with_a_cursor_gets_the_events_it_missed() {
     let harness = Harness::new("resume");
     harness.open_thread("t-1");

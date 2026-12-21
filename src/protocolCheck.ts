@@ -864,6 +864,9 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
   /* Absent on a daemon that has never reported a job, which is an empty roster. */
   const jobs = "jobs" in object ? object["jobs"] : [];
   const runtime = field(object, "runtime", path);
+  /* Absent on a daemon that does not send the listed threads' runtimes yet; an
+   * absent list is the same empty answer as a daemon that has none to send. */
+  const runtimes = "runtimes" in object ? optionalList(object, "runtimes", path, checkRuntime) : [];
   const setup = field(object, "setup", path);
   return {
     subscriptionId: requiredString(object, "subscriptionId", path),
@@ -876,6 +879,7 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
     usage: usage === null ? null : checkUsage(usage, `${path}.usage`),
     jobs: "jobs" in object ? optionalList(object, "jobs", path, checkJob) : [],
     runtime: runtime === null ? null : checkRuntime(runtime, `${path}.runtime`),
+    runtimes,
     setup: setup === null ? null : checkWorktreeSetup(setup, `${path}.setup`),
   };
 }

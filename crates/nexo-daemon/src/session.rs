@@ -398,7 +398,10 @@ fn open_subscription(
     };
     let through = initial.through_seq();
     let frame = match initial {
-        nexo_store::InitialView::Snapshot(snapshot) => ServerFrame::Snapshot { snapshot },
+        nexo_store::InitialView::Snapshot(snapshot) => {
+            context.hub.remember_threads(&snapshot.threads.items);
+            ServerFrame::Snapshot { snapshot }
+        }
         nexo_store::InitialView::Replay(replay) => ServerFrame::Replay { replay },
     };
     if send(outbound, Some(id.clone()), frame).is_err() {

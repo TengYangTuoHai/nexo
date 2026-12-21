@@ -41,10 +41,13 @@ impl Store {
                 // number of relevant events scanned, never H minus cursor.
                 // A deleted thread's events stay in its project's replay: the
                 // tombstone is how a resuming subscriber learns the row is gone.
-                // Reads filter deleted threads out; the log does not.
+                // Reads filter deleted threads out; the log does not. A shell
+                // subscription also replays each thread's runtime row: a question
+                // waiting on a person lives there, and the sidebar row needs it
+                // to say "Input" rather than the time.
                 let predicate = "v.seq > ?1 AND v.seq <= ?2 \
                     AND (?3 IS NULL OR v.thread_id = ?3) \
-                    AND (?4 = 0 OR v.kind = 'threadUpsert') \
+                    AND (?4 = 0 OR v.kind IN ('threadUpsert', 'runtimeUpsert')) \
                     AND (?5 IS NULL OR v.thread_id IN \
                         (SELECT id FROM threads WHERE project_id = ?5))";
                 let count: i64 = view.query_row(

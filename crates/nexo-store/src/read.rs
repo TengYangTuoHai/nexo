@@ -458,7 +458,9 @@ pub fn snapshot(
     };
     let (transcript, queue, usage, jobs, runtime, setup) = match scope {
         // A shell scope lists rows; it never carries one thread's transcript,
-        // queue, usage, jobs, runtime or in-flight checkout.
+        // queue, usage, jobs, runtime or in-flight checkout. The runtimes of the
+        // rows it lists travel in `runtimes`, so a shell subscriber can see a
+        // question that is waiting on a person.
         Scope::Shell { .. } => (None, None, None, Vec::new(), None, None),
         Scope::Thread { thread_id } => (
             Some(transcript_page(connection, thread_id, &page_request)?),
@@ -468,6 +470,10 @@ pub fn snapshot(
             read_runtime(connection, thread_id)?,
             read_setup(connection, thread_id)?,
         ),
+    };
+    let runtimes = match scope {
+        Scope::Thread { .. } => Vec::new(),
+        Scope::Shell { .. } => read_runtimes_of(connection, &threads.items)?,
     };
     Ok(Snapshot {
         subscription_id: subscription_id.to_owned(),
@@ -480,8 +486,26 @@ pub fn snapshot(
         usage,
         jobs,
         runtime,
+        runtimes,
         setup,
     })
+}
+
+/// The runtime row of each thread in one shell page, so its question (a dialog
+/// the agent is blocked on) reaches a subscriber that only asked for rows. One
+/// indexed read per thread: the page is bounded by count and bytes already, and
+/// the query goes through the primary key on `runtimes.thread_id`.
+fn read_runtimes_of(
+    connection: &Connection,
+    threads: &[ThreadShell],
+) -> Result<Vec<Runtime>, StoreError> {
+    let mut runtimes = Vec::new();
+    for thread in threads {
+        if let Some(runtime) = read_runtime(connection, &thread.id)? {
+            runtimes.push(runtime);
+        }
+    }
+    Ok(runtimes)
 }
 
 pub fn read_runtime(

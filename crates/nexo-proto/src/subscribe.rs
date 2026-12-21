@@ -70,7 +70,17 @@ pub struct Snapshot {
     pub usage: Option<Usage>,
     /// The background jobs the thread's agent still lists, newest first.
     pub jobs: Vec<Job>,
+    /// The runtime of the one thread a thread subscription opens.
     pub runtime: Option<Runtime>,
+    /// The runtime rows of the threads a shell subscription lists, one per thread
+    /// that has one. A thread row says nothing about what its process is blocked
+    /// on — that lives on its runtime — so the sidebar and the phone's thread
+    /// list need every listed thread's runtime to tell a run that is waiting on a
+    /// person from a run that is working. Empty for a thread subscription, whose
+    /// `runtime` already carries the thread on screen. Defaulted on the wire so a
+    /// client written before this field existed reads it as an empty list.
+    #[serde(default)]
+    pub runtimes: Vec<Runtime>,
     /// A worktree setup this thread has in flight, or the last one it finished.
     /// Only for a thread subscription, and `null` for a thread that never made a
     /// checkout — a client then has nothing to show, which is the answer.

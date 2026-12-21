@@ -734,7 +734,7 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
   page.cursor = snapshot.threads.nextCursor;
   page.project = snapshot.scope.projectId;
   page.generation = ++nextGeneration;
-  mergeThreadPage(snapshot.threads, environmentId, scoped);
+  mergeThreadPage(snapshot.threads, environmentId, scoped, snapshot.runtimes, snapshot.throughSeq);
   if (snapshot.threads.nextCursor === null && !snapshot.threads.truncated) {
     const listed = new Set(snapshot.threads.items.map(shell => shell.id));
     for (const id of [...order]) {
@@ -750,13 +750,33 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
   revision.set(revision() + 1);
 }
 
-function mergeThreadPage(page: ThreadPage, environmentId: EnvironmentId = "local", scoped = false): void {
+/** Applies a shell page's rows, and — for a snapshot — the runtime rows of the
+ * threads it lists. A shell row carries no question of its own: what the thread
+ * is blocked on lives on the runtime row, so a sidebar that never opens a
+ * blocked thread still learns it is waiting on a person. */
+function mergeThreadPage(
+  page: ThreadPage,
+  environmentId: EnvironmentId = "local",
+  scoped = false,
+  runtimes: readonly Runtime[] = [],
+  snapshotSeq: number | null = null,
+): void {
+  const byThread = new Map(runtimes.map((runtime) => [runtime.threadId, runtime]));
   for (const shell of page.items) {
+    let row = rows.get(shell.id);
+    let changed = false;
     if (accept(shell.id, "shell", shell.throughSeq)) {
-      const row = rowFor(shell.id, environmentId);
+      row = rowFor(shell.id, environmentId);
       replaceShell(row, shell, scoped);
-      publishShellChange(environmentId, row);
+      changed = true;
     }
+    if (snapshotSeq !== null && row !== undefined && row.environmentId === environmentId) {
+      if (accept(shell.id, "runtimeUpsert", snapshotSeq)) {
+        row.runtime = byThread.get(shell.id) ?? null;
+        changed = true;
+      }
+    }
+    if (changed && row !== undefined) publishShellChange(environmentId, row);
   }
 }
 export function projectedThreadPaging(environmentId: EnvironmentId = "local"): { cursor: string | null; generation: number; projectId: string | null } {
@@ -874,8 +894,11 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
     case "runtimeUpsert": {
       // The question Pi is blocked on travels with the runtime row, and a
       // sidebar row has to be able to say "waiting on you" rather than showing a
-      // spinner. The rest of what a runtime says is T6c's own signal.
-      const row = rowFor(body.runtime.threadId, environmentId);
+      // spinner. A shell subscription hears runtime rows for threads it may not
+      // list (an older page): that row is not in this window's list and must not
+      // be conjured into it. The rest of what a runtime says is T6c's own signal.
+      const row = rows.get(body.runtime.threadId);
+      if (row === undefined || row.environmentId !== environmentId) break;
       row.runtime = body.runtime;
       publishShellChange(environmentId, row);
       break;

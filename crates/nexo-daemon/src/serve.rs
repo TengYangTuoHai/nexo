@@ -202,6 +202,11 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
     let idle_sweep = spawn_idle_sweep(Arc::clone(&service), sweep_stop);
 
     let hub = Arc::new(Hub::new(store.store_id()));
+    // A project-filtered shell subscriber routes runtime rows by the thread's
+    // project; hydrate that map from the rows that existed before this process.
+    if let Ok(threads) = store.threads() {
+        hub.remember_threads(&threads);
+    }
     // The store hands every commit here. This is the only path from a commit to a
     // socket, which is what makes "nothing is published before it is committed"
     // a property of the code rather than of discipline.

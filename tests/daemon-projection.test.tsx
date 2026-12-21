@@ -378,6 +378,7 @@ function shellSnapshot(items: ThreadShell[], throughSeq = ++nextSequence): Snaps
     transcript: null,
     queue: null,
     runtime: null,
+    runtimes: [],
     usage: null,
     jobs: [],
     setup: null,
@@ -395,6 +396,7 @@ function threadSnapshot(shell: ThreadShell, transcript: TranscriptPage, throughS
     transcript,
     queue: null,
     runtime: null,
+    runtimes: [],
     usage: null,
     jobs: [],
     setup: null,
@@ -958,8 +960,53 @@ describe("a question Pi asked reaches the sidebar row", () => {
     expect(projectedShell("t-1")!.pendingRuntimeRequest).toBeNull();
   });
 
+  test("a shell snapshot carries the question of a thread it lists", () => {
+    clearProjection();
+    applySnapshot({
+      ...shellSnapshot(
+        [threadRow({ status: "waiting", run: runRow({ status: "waiting" }) })],
+        30,
+      ),
+      runtimes: [runtimeRow({ state: "waiting", dialog: dialogRow({ kind: "confirm", title: "Run it?" }) })],
+    });
+    const pending = projectedShell("t-1")!.pendingRuntimeRequest!;
+    expect(pending.id).toBe("dlg-1");
+    expect(pending.title).toBe("Run it?");
+    // The sidebar never opened this thread, yet the row knows a person holds it.
+    expect(projectedWorking(Date.now())).toEqual([]);
+    expect(projectedActive(Date.now()).map((shell) => shell.id)).toEqual(["t-1"]);
+
+    // Answering it arrives as a live runtime row and clears the question.
+    applyEvent(
+      event({ kind: "runtimeUpsert", runtime: runtimeRow({ state: "running", dialog: null, throughSeq: 31 }) }, 31),
+    );
+    expect(projectedShell("t-1")!.pendingRuntimeRequest).toBeNull();
+
+    // A fresh shell snapshot with the same row and a new question replaces what
+    // the window held, and one without a runtime row clears it.
+    applySnapshot({
+      ...shellSnapshot([threadRow({ throughSeq: 32 })], 32),
+      runtimes: [runtimeRow({ state: "waiting", dialog: dialogRow(), throughSeq: 32 })],
+    });
+    expect(projectedShell("t-1")!.pendingRuntimeRequest?.id).toBe("dlg-1");
+    applySnapshot({ ...shellSnapshot([threadRow({ throughSeq: 33 })], 33), runtimes: [] });
+    expect(projectedShell("t-1")!.pendingRuntimeRequest).toBeNull();
+  });
+
+  test("a runtime row for a thread outside the list is not conjured into it", () => {
+    clearProjection();
+    applySnapshot(shellSnapshot([threadRow()], 30));
+    applyEvent(
+      event({ kind: "runtimeUpsert", runtime: runtimeRow({ threadId: "t-not-listed", throughSeq: 31 }) }, 31, "t-not-listed"),
+    );
+    expect(projectedThreadIds()).toEqual(["t-1"]);
+  });
+
   test("the fixture the daemon actually sends decodes into a question", () => {
     clearProjection();
+    // A live runtime row arrives for a thread the window already holds; the
+    // fixture carries that one event, so seed the row a snapshot would have.
+    applyEvent(event({ kind: "threadUpsert", thread: threadRow({ throughSeq: 1 }) }, 1));
     const frame = checkServerFrame(PROTOCOL_FIXTURES["frame-event-runtime-dialog"]);
     expect(frame.kind).toBe("update");
     if (frame.kind !== "update") return;

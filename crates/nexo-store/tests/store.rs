@@ -1341,6 +1341,71 @@ fn a_snapshot_names_one_position_for_everything_in_it() {
 }
 
 #[test]
+fn a_shell_snapshot_and_replay_carry_the_question_a_listed_thread_is_blocked_on() {
+    let dir = TempDir::new("shell-runtimes");
+    let store = dir.open();
+    open_thread(&store, START);
+    store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![EventBody::RuntimeUpsert {
+                runtime: Box::new(Runtime {
+                    id: "t-1-rt".to_owned(),
+                    thread_id: THREAD.to_owned(),
+                    state: RuntimeState::Waiting,
+                    epoch: Some("epoch-1".to_owned()),
+                    started_at_ms: Some(START),
+                    last_error: None,
+                    dialog: Some(Dialog {
+                        id: "dlg-1".to_owned(),
+                        kind: DialogKind::Confirm,
+                        title: Some("Run it?".to_owned()),
+                        message: None,
+                        placeholder: None,
+                        prefill: None,
+                        options: Vec::new(),
+                        questions: Vec::new(),
+                        timeout_ms: None,
+                        asked_at_ms: START + 1,
+                    }),
+                    through_seq: Seq::ZERO,
+                }),
+            }],
+        ))
+        .expect("append the question");
+
+    let snapshot = store
+        .snapshot("sub-shell", &Scope::Shell { project_id: None })
+        .expect("snapshot");
+    assert!(snapshot.runtime.is_none(), "a shell snapshot keeps `runtime` for a thread scope");
+    assert_eq!(snapshot.runtimes.len(), 1);
+    assert_eq!(snapshot.runtimes[0].thread_id, THREAD);
+    assert_eq!(
+        snapshot.runtimes[0].dialog.as_ref().expect("question").id,
+        "dlg-1"
+    );
+
+    // A shell subscriber resuming before the question receives its runtime row in
+    // the replay, as the latest state of that entity.
+    let InitialView::Replay(replay) = store
+        .initialize(Subscribe {
+            subscription_id: "sub-shell".to_owned(),
+            scope: Scope::Shell { project_id: None },
+            cursor: Some(Seq::new(1).expect("cursor")),
+            store_id: Some(store.store_id()),
+        })
+        .expect("replay")
+    else {
+        panic!("a recent cursor must replay rather than snapshot");
+    };
+    assert!(replay.events.iter().any(|event| matches!(
+        &event.body,
+        EventBody::RuntimeUpsert { runtime } if runtime.thread_id == THREAD
+    )));
+}
+
+#[test]
 fn replay_hands_back_exactly_what_came_after_the_cursor() {
     let dir = TempDir::new("replay");
     let store = dir.open();

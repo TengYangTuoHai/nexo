@@ -48,6 +48,7 @@ const snapshot: Snapshot = {
   transcript: null,
   queue: null,
   runtime: null,
+  runtimes: [],
   usage: null,
   jobs: [],
   setup: null,

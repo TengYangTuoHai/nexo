@@ -774,10 +774,12 @@ mkdir -p /tmp/nexo-r3-qa-phone-bastion/home              # an empty bastion is e
 scripts/test.sh tests/ios-machines.test.tsx --target ios --device "iPhone 18 Pro"
 ```
 
-Known limitation: a snapshot carries a runtime only for the thread it opens, so a
-thread already blocked on a question before the phone connects shows its time
-until the next `runtimeUpsert` arrives. The desktop has the same gap; the verdict
-is shared, the missing field is the protocol's.
+A shell snapshot and a shell replay carry the runtime rows of the threads they
+list, and live runtime changes reach shell subscribers: a thread already blocked
+on a question reads as Input on the phone's list and the desktop sidebar before it
+is opened, and a question asked or answered while the list is open reaches it
+without opening the thread. Opening a thread still replaces its runtime row with
+the thread snapshot's own.
 
 ## Session state
 

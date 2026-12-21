@@ -671,6 +671,7 @@ pub fn snapshot_thread() -> Snapshot {
         usage: Some(usage_reported()),
         jobs: vec![job_running()],
         runtime: Some(runtime_running()),
+        runtimes: Vec::new(),
         setup: Some(worktree_setup_running()),
     }
 }
@@ -687,6 +688,7 @@ pub fn snapshot_shell() -> Snapshot {
         usage: None,
         jobs: Vec::new(),
         runtime: None,
+        runtimes: vec![runtime_running()],
         setup: None,
     }
 }

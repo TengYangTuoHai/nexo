@@ -230,6 +230,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "threadId": "t-1",
         "throughSeq": 10
       },
+      "runtimes": [],
       "scope": {
         "kind": "thread",
         "threadId": "t-1"
@@ -409,6 +410,18 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
       "jobs": [],
       "queue": null,
       "runtime": null,
+      "runtimes": [
+        {
+          "dialog": null,
+          "epoch": "4211-1700000000000",
+          "id": "rt-1",
+          "lastError": null,
+          "startedAtMs": 1700000000000,
+          "state": "running",
+          "threadId": "t-1",
+          "throughSeq": 10
+        }
+      ],
       "scope": {
         "kind": "shell",
         "projectId": null
