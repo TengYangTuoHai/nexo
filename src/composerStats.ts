@@ -1,17 +1,21 @@
 /** The composer's statistics: how fast the thread's agent generates, and how much
  * of the prompt its provider served from cache.
  *
- * There are two speeds, and one reading of them. A response that has finished
- * states the rate its agent reported — the tokens it counted against the time it
- * measured — and the response being written states the rate of what has arrived so
- * far. DSH's composer dock states the finished one; nothing in Pi's stream carries
- * a token count, so the live one is estimated from the characters and the reading
- * says so.
+ * There are two speeds, and one reading slot. A turn in flight states the rate of
+ * what its responses have streamed so far — estimated from the characters that
+ * arrived and timed over the stretches that were actually streaming. The window
+ * follows the whole run rather than a single response, so a tool call between two
+ * steps pauses the clock without blanking the reading, and a new step continues
+ * the same totals. A finished turn states the rate its agent reported when its
+ * rows carry one; agents that report no per-response timing keep the turn's
+ * estimate in the slot rather than letting the reading disappear once the stream
+ * stops.
  *
  * The window on the response in flight belongs to this module: it is a measurement
- * of the stream, not a copy of anything the daemon owns, and it is opened by the
- * first frame of a response and closed when that response is no longer the live
- * one. */
+ * of the stream, not a copy of anything the daemon owns. A finished run keeps its
+ * last reading on screen until another run opens or the thread leaves the screen,
+ * and the number is resampled at most once a second so it reads as a rate rather
+ * than flickering with every frame. */
 
 import type { Usage } from "./protocol";
 import type { ChatMessage } from "./threads";
@@ -29,6 +33,10 @@ const LIVE_RATE_MIN_ELAPSED_MS = 800;
  * timed — the person opened a thread that was already streaming — so its backlog
  * is left out of the rate and only what follows is counted. */
 const LIVE_WINDOW_OPEN_TOKENS = 40;
+
+/** How often a streaming reading is allowed to change. A number that moves on
+ * every token frame is harder to read than one that holds still for a second. */
+const RATE_SAMPLE_MS = 1000;
 
 /** Whether a character is written in a script a token holds about one character
  * of: Chinese, Japanese kana, Korean, and the full-width forms that go with them. */
@@ -70,50 +78,165 @@ export function streamedTokens(parts: ChatMessage["parts"]): number {
   return tokens;
 }
 
-/** One response being written, as this module has watched it. `base` is what it
- * already held when the window opened, `seen` the most it has held since. */
+/** A reading: the two numbers a rate is made of. */
+export type StreamReading = { tokens: number; elapsedMs: number };
+
+/** What the slot states, and whether it belongs to the run now in flight: a
+ * reading carried over from the previous run is a fallback, not this run's rate. */
+export type ShownReading = StreamReading & { current: boolean };
+
+/** One turn as this module has watched it.
+ *
+ * `settledTokens` is what the run's earlier responses contributed; `messageBase`
+ * is what the response being written already held when this module first saw it,
+ * and `messageSeen` the most it has held since. `elapsedMs` is streaming time
+ * already banked, plus time since `activeSinceMs` while a frame is arriving;
+ * `activeSinceMs` is null during a tool call or after the run ends, which pauses
+ * the clock without dropping the reading. */
 type Observation = {
   threadId: string;
+  runId: string | null;
   messageId: string;
-  startedAtMs: number;
-  base: number;
-  seen: number;
+  elapsedMs: number;
+  activeSinceMs: number | null;
+  settledTokens: number;
+  messageBase: number;
+  messageSeen: number;
+  /** The run reached its end; the next frame is a new run even if its id matches. */
+  ended: boolean;
+  /** The new run has not put its first reading in the slot yet. */
+  fresh: boolean;
 };
 
 let observation: Observation | null = null;
 
-/** Tells the window how much the response in flight holds now. A different thread
- * or a different message is a new window: the previous one is dropped. */
-export function observeStream(threadId: string, messageId: string, tokens: number, atMs: number): void {
-  const current = observation;
-  if (current !== null && current.threadId === threadId && current.messageId === messageId) {
-    /* A stream only grows; a re-read that repeats an earlier state is not news. */
-    current.seen = Math.max(current.seen, tokens);
-    return;
-  }
-  observation = {
+/** The reading currently in the slot and the time bucket that put it there. */
+let shown: (StreamReading & { threadId: string; bucket: number }) | null = null;
+
+function currentTokens(current: Observation): number {
+  return current.settledTokens + Math.max(0, current.messageSeen - current.messageBase);
+}
+
+function currentElapsed(current: Observation, atMs: number): number {
+  return current.elapsedMs
+    + (current.activeSinceMs === null ? 0 : Math.max(0, atMs - current.activeSinceMs));
+}
+
+function readingOf(current: Observation, atMs: number): StreamReading | null {
+  const elapsedMs = currentElapsed(current, atMs);
+  const tokens = currentTokens(current);
+  if (elapsedMs < LIVE_RATE_MIN_ELAPSED_MS || tokens <= 0) return null;
+  return { tokens, elapsedMs };
+}
+
+function rememberShown(threadId: string, reading: StreamReading, atMs: number): void {
+  shown = {
     threadId,
-    messageId,
-    startedAtMs: atMs,
-    base: tokens > LIVE_WINDOW_OPEN_TOKENS ? tokens : 0,
-    seen: tokens,
+    tokens: reading.tokens,
+    elapsedMs: reading.elapsedMs,
+    bucket: Math.floor(atMs / RATE_SAMPLE_MS),
   };
 }
 
-/** Drops the window: nothing is being written on screen any more. */
-export function clearStream(): void {
-  observation = null;
+/** Tells the window how much the turn's current response holds now. A different
+ * thread starts from nothing; a different run keeps the previous reading in the
+ * slot until the new one has something to say; a new response in the same run
+ * adds what the previous one produced to the turn's totals. */
+export function observeStream(
+  threadId: string,
+  runId: string | null,
+  messageId: string,
+  tokens: number,
+  atMs: number,
+): void {
+  const previous = observation;
+  if (previous !== null && previous.threadId === threadId && !previous.ended && previous.runId === runId) {
+    if (previous.messageId === messageId) {
+      /* A stream only grows; a re-read that repeats an earlier state is not news. */
+      previous.messageSeen = Math.max(previous.messageSeen, tokens);
+    } else {
+      previous.settledTokens += Math.max(0, previous.messageSeen - previous.messageBase);
+      previous.messageId = messageId;
+      previous.messageBase = 0;
+      previous.messageSeen = tokens;
+    }
+    if (previous.activeSinceMs === null) previous.activeSinceMs = atMs;
+    return;
+  }
+  if (previous === null || previous.threadId !== threadId) shown = null;
+  observation = {
+    threadId,
+    runId,
+    messageId,
+    elapsedMs: 0,
+    activeSinceMs: atMs,
+    settledTokens: 0,
+    messageBase: tokens > LIVE_WINDOW_OPEN_TOKENS ? tokens : 0,
+    messageSeen: tokens,
+    ended: false,
+    fresh: true,
+  };
 }
 
-/** What the response in flight has generated and how long it has taken: the two
- * numbers a rate is made of, timed from the first frame that arrived on screen. */
-export function liveOutput(threadId: string | null, atMs: number): { tokens: number; elapsedMs: number } | null {
+/** The run is between responses (a tool call, a permission prompt): bank the
+ * streaming time so far and hold the reading where it is. */
+export function pauseStream(threadId: string, atMs: number): void {
+  const current = observation;
+  if (current === null || current.threadId !== threadId || current.ended) return;
+  if (current.activeSinceMs !== null) {
+    current.elapsedMs += Math.max(0, atMs - current.activeSinceMs);
+    current.activeSinceMs = null;
+  }
+  const reading = readingOf(current, atMs);
+  if (reading !== null) {
+    rememberShown(threadId, reading, atMs);
+    current.fresh = false;
+  }
+}
+
+/** The run is over. Its last reading stays in the slot until a new run replaces
+ * it; the run is only marked closed so the next frame opens a fresh window. */
+export function endStream(threadId: string, atMs: number): void {
+  const current = observation;
+  if (current === null) return;
+  if (current.threadId !== threadId) {
+    clearStream();
+    return;
+  }
+  pauseStream(threadId, atMs);
+  current.ended = true;
+}
+
+/** Drops the window: the thread left the screen. */
+export function clearStream(): void {
+  observation = null;
+  shown = null;
+}
+
+/** What the thread's rate reading should state now, or null before any response
+ * has produced one.
+ *
+ * The live totals are used as soon as they mean something; while a new run is
+ * warming up (under the minimum elapsed or before its first token) the previous
+ * reading stays in the slot, so the composer's banner does not blink off between
+ * turns. A paused or finished run keeps its last totals, and a streaming one is
+ * resampled at most once a second. */
+export function streamOutput(threadId: string | null, atMs: number): ShownReading | null {
   const current = observation;
   if (current === null || threadId === null || current.threadId !== threadId) return null;
-  const elapsedMs = atMs - current.startedAtMs;
-  const tokens = current.seen - current.base;
-  if (elapsedMs < LIVE_RATE_MIN_ELAPSED_MS || tokens <= 0) return null;
-  return { tokens, elapsedMs };
+  const reading = readingOf(current, atMs);
+  if (reading === null) {
+    if (shown === null || shown.threadId !== threadId) return null;
+    return { tokens: shown.tokens, elapsedMs: shown.elapsedMs, current: false };
+  }
+  const baseline = shown !== null && shown.threadId === threadId ? shown : null;
+  const bucket = Math.floor(atMs / RATE_SAMPLE_MS);
+  if (baseline === null || current.fresh || baseline.bucket !== bucket) {
+    rememberShown(threadId, reading, atMs);
+    current.fresh = false;
+    return { ...reading, current: true };
+  }
+  return { tokens: baseline.tokens, elapsedMs: baseline.elapsedMs, current: true };
 }
 
 /** The prompt-side buckets a request is billed for: what the provider had to

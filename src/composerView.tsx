@@ -70,7 +70,7 @@ import { AddProjectDialog } from "./addProjectDialog";
 import { NewThreadDialog } from "./newThreadDialog";
 import { agentMark } from "./agents";
 import { completedDraft, completionToken } from "./composerCompletion";
-import { cacheHitPercent, clearStream, liveOutput, observeStream, streamedTokens } from "./composerStats";
+import { cacheHitPercent, clearStream, endStream, observeStream, pauseStream, streamedTokens, streamOutput } from "./composerStats";
 import type { CompletionRow } from "./composerCompletion";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
 import { setLocale, t } from "nsh/i18n";
@@ -432,46 +432,77 @@ export function CompletionRowView(props: { row: () => CompletionRow }) {
  * corners, top-rounded only, and tucked 17pt behind its top edge with the seam
  * shadow cast upward from the card.
  *
- * The speed is the response being written while one is being written, and the
- * settled sum of what the agent reported once nothing is. The live one is timed
- * from the first frame of that response and counted from its characters, so the
- * reading marks it as an estimate; the settled one is the agent's own numbers.
- * A thread whose agent reports neither simply has no banner. */
+ * The speed is one slot: while a turn runs its responses' streamed estimate stays
+ * there across tool steps, and once the turn ends the agent's reported sum takes
+ * over where the agent reports one. Agents without per-response timing keep the
+ * turn's estimate rather than letting the reading disappear when the stream ends.
+ * The live one is timed over the streaming stretches of the run and counted from
+ * its characters, so the reading marks it as an estimate; the settled one is the
+ * agent's own numbers. A thread whose agent reports neither simply has no banner. */
 function ComposerStats() {
-  /* The window on a response in flight: its first frame opens it, every frame
-   * grows it, and the frame that ends it closes it. It lives in the module that
-   * measures, so the reading below only reports what it found. */
+  /* The window follows the turn: its first frame opens it, every frame grows it,
+   * a tool gap pauses the clock without dropping the reading, and the run's end
+   * closes it only so the next run opens a fresh window. It lives in the module
+   * that measures, so the reading below only reports what it found. */
   effect(() => {
     const threadId = activeThreadId();
-    const live = liveRow();
-    if (threadId === null || live === null) {
+    if (threadId === null || threadLoading()) {
       clearStream();
       return;
     }
-    observeStream(threadId, live.id, streamedTokens(live.parts), Date.now());
+    const live = liveRow();
+    const inFlight = runInFlight();
+    if (live === null) {
+      if (inFlight) pauseStream(threadId, Date.now());
+      else endStream(threadId, Date.now());
+      return;
+    }
+    observeStream(threadId, live.runId, live.id, streamedTokens(live.parts), Date.now());
   });
-  const liveRate = () => {
+  const estimatedRate = () => {
     const threadId = activeThreadId();
-    /* Read where the rate is used: the row changes per delta, the clock per
-     * second, and the reading follows both. */
-    if (liveRow() === null || threadId === null || threadLoading()) return null;
-    const output = liveOutput(threadId, now());
+    if (threadId === null || threadLoading()) return null;
+    /* Read the clock where the reading is used: the reading resamples at most
+     * once a second, so the banner re-renders on the tick, not on every delta. */
+    const output = streamOutput(threadId, now());
     if (output === null) return null;
     const label = tokenRateLabel(output.tokens, output.elapsedMs);
-    return label === null ? null : { output, rate: label };
+    if (label === null) return null;
+    return {
+      kind: "live" as const,
+      current: output.current,
+      label: t("composer.liveRate", { rate: label }),
+      tokens: Math.round(output.tokens),
+      seconds: (output.elapsedMs / 1000).toFixed(1),
+    };
   };
   const settledRate = () => {
     const threadId = activeThreadId();
     if (threadId === null || threadLoading()) return null;
     const reported = projectedReportedOutput(threadId);
     const label = tokenRateLabel(reported.tokens, reported.durationMs);
-    return label === null ? null : { label, reported };
+    if (label === null) return null;
+    return {
+      kind: "settled" as const,
+      label,
+      tokens: reported.tokens,
+      seconds: (reported.durationMs / 1000).toFixed(1),
+    };
   };
   const cacheHit = () => {
     const threadId = activeThreadId();
     return threadId === null || threadLoading() ? null : cacheHitPercent(projectedUsage(threadId));
   };
-  const speed = () => liveRate() ?? settledRate();
+  /* While a turn runs, its own estimate holds the slot across response steps; a
+   * reading carried over from the previous run waits until the new one speaks, so
+   * a turn that reports timing keeps the reported sum in that brief warm-up. After
+   * the turn the reported sum takes over where there is one, and the frozen
+   * estimate stays where there is none. */
+  const speed = () => {
+    if (!runInFlight()) return settledRate() ?? estimatedRate();
+    const estimate = estimatedRate();
+    return estimate !== null && estimate.current ? estimate : settledRate() ?? estimate;
+  };
   const seamShade = () => {
     const clear = withAlpha(palette.shadow, 0);
     const shade = withAlpha(palette.shadow, 0.24);
@@ -543,24 +574,15 @@ function ComposerStats() {
             class="flex-1 flex-row items-center"
             style={{ flex: 1, minWidth: 0, minHeight: 24, flexDirection: "row", alignItems: "center" }}
           >
-            <If when={liveRate()}>{(reading) => (
+            <If when={speed()}>{(reading) => (
               <StatsReading
-                testID="composer-stats-live"
-                label={t("composer.liveRate", { rate: reading().rate })}
-                tooltip={t("composer.liveRateTooltip", {
-                  tokens: Math.round(reading().output.tokens),
-                  seconds: (reading().output.elapsedMs / 1000).toFixed(1),
-                })}
-              />
-            )}</If>
-            <If when={(liveRate() === null ? settledRate() : null)}>{(reading) => (
-              <StatsReading
-                testID="composer-stats-rate"
+                testID={reading().kind === "live" ? "composer-stats-live" : "composer-stats-rate"}
                 label={reading().label}
-                tooltip={t("transcript.tokenRateTooltip", {
-                  tokens: reading().reported.tokens,
-                  seconds: (reading().reported.durationMs / 1000).toFixed(1),
-                })}
+                tooltip={
+                  reading().kind === "live"
+                    ? t("composer.liveRateTooltip", { tokens: reading().tokens, seconds: reading().seconds })
+                    : t("transcript.tokenRateTooltip", { tokens: reading().tokens, seconds: reading().seconds })
+                }
               />
             )}</If>
             <If when={speed() !== null && cacheHit() !== null}>

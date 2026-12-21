@@ -10,10 +10,12 @@ import {
   billedInputTokens,
   cacheHitPercent,
   clearStream,
+  endStream,
   estimateTokens,
-  liveOutput,
   observeStream,
+  pauseStream,
   streamedTokens,
+  streamOutput,
 } from "../src/composerStats";
 import type { Usage } from "../src/protocol";
 
@@ -85,36 +87,79 @@ test("a response in flight is counted from its characters", () => {
 test("the live rate is timed from the first frame of the response", () => {
   clearStream();
   /* Nothing is being written. */
-  expect(liveOutput("t-1", 10_000)).toBeNull();
+  expect(streamOutput("t-1", 10_000)).toBeNull();
 
-  observeStream("t-1", "m-live", 0, 10_000);
+  observeStream("t-1", "r-1", "m-live", 0, 10_000);
   /* A frame that has just arrived has no rate yet: two characters over no time
    * is noise. */
-  expect(liveOutput("t-1", 10_200)).toBeNull();
-  observeStream("t-1", "m-live", 36, 10_900);
-  expect(liveOutput("t-1", 11_000)).toEqual({ tokens: 36, elapsedMs: 1_000 });
+  expect(streamOutput("t-1", 10_200)).toBeNull();
+  observeStream("t-1", "r-1", "m-live", 36, 10_900);
+  expect(streamOutput("t-1", 11_000)).toEqual({ tokens: 36, elapsedMs: 1_000, current: true });
 
-  /* A repeated state is not news, and the rate must not go backwards. */
-  observeStream("t-1", "m-live", 20, 11_100);
-  expect(liveOutput("t-1", 11_100)).toEqual({ tokens: 36, elapsedMs: 1_100 });
+  /* A repeated state is not news, and the reading holds for a second rather
+   * than moving with every token frame. */
+  observeStream("t-1", "r-1", "m-live", 20, 11_100);
+  expect(streamOutput("t-1", 11_100)).toEqual({ tokens: 36, elapsedMs: 1_000, current: true });
+  observeStream("t-1", "r-1", "m-live", 54, 12_000);
+  expect(streamOutput("t-1", 12_000)).toEqual({ tokens: 54, elapsedMs: 2_000, current: true });
 
   /* Another thread is another window. */
-  expect(liveOutput("t-2", 11_100)).toBeNull();
-
-  /* And a new response opens a new one. */
-  observeStream("t-1", "m-next", 30, 12_000);
-  expect(liveOutput("t-1", 13_000)).toEqual({ tokens: 30, elapsedMs: 1_000 });
+  expect(streamOutput("t-2", 12_000)).toBeNull();
 
   clearStream();
-  expect(liveOutput("t-1", 14_000)).toBeNull();
+  expect(streamOutput("t-1", 14_000)).toBeNull();
+});
+
+test("a turn's reading survives a tool gap and adds the next step", () => {
+  clearStream();
+  observeStream("t-1", "r-1", "m-1", 0, 10_000);
+  observeStream("t-1", "r-1", "m-1", 36, 10_900);
+  expect(streamOutput("t-1", 11_000)).toEqual({ tokens: 36, elapsedMs: 1_000, current: true });
+
+  /* The tool runs: the clock pauses and the reading stays where it was. */
+  pauseStream("t-1", 11_000);
+  expect(streamOutput("t-1", 30_000)).toEqual({ tokens: 36, elapsedMs: 1_000, current: true });
+
+  /* The next response in the same run adds its characters and resumes the clock
+   * from where it paused; the tool's wait is not generation time. */
+  observeStream("t-1", "r-1", "m-2", 18, 31_000);
+  expect(streamOutput("t-1", 31_000)).toEqual({ tokens: 54, elapsedMs: 1_000, current: true });
+  observeStream("t-1", "r-1", "m-2", 36, 32_000);
+  expect(streamOutput("t-1", 32_000)).toEqual({ tokens: 72, elapsedMs: 2_000, current: true });
+  clearStream();
+});
+
+test("the reading stays after the run ends until a new run can replace it", () => {
+  clearStream();
+  observeStream("t-1", "r-1", "m-1", 0, 10_000);
+  observeStream("t-1", "r-1", "m-1", 72, 10_900);
+  expect(streamOutput("t-1", 11_000)).toEqual({ tokens: 72, elapsedMs: 1_000, current: true });
+  endStream("t-1", 11_000);
+  /* No reported timing from the agent: the turn's estimate stays on screen. */
+  expect(streamOutput("t-1", 50_000)).toEqual({ tokens: 72, elapsedMs: 1_000, current: true });
+
+  /* A new run warms up under the minimum elapsed: the previous reading stays
+   * rather than the slot emptying, then the new reading replaces it. */
+  observeStream("t-1", "r-2", "m-2", 0, 60_000);
+  observeStream("t-1", "r-2", "m-2", 18, 60_100);
+  expect(streamOutput("t-1", 60_500)).toEqual({ tokens: 72, elapsedMs: 1_000, current: false });
+  expect(streamOutput("t-1", 60_900)).toEqual({ tokens: 18, elapsedMs: 900, current: true });
+  endStream("t-1", 60_900);
+
+  /* Another thread has its own window; the old one does not leak into it. */
+  expect(streamOutput("t-2", 61_000)).toBeNull();
+  observeStream("t-2", "r-3", "m-3", 36, 61_000);
+  expect(streamOutput("t-2", 62_000)).toEqual({ tokens: 36, elapsedMs: 1_000, current: true });
+  expect(streamOutput("t-1", 62_000)).toBeNull();
+  clearStream();
 });
 
 test("a window opened on a response already under way counts only what follows", () => {
   clearStream();
   /* Opening a thread that is already streaming: what it holds arrived before the
    * clock started, so the rate would claim it all arrived in the first instant. */
-  observeStream("t-1", "m-live", 900, 10_000);
-  observeStream("t-1", "m-live", 936, 11_000);
-  expect(liveOutput("t-1", 11_000)).toEqual({ tokens: 36, elapsedMs: 1_000 });
+  observeStream("t-1", "r-1", "m-live", 900, 10_000);
+  observeStream("t-1", "r-1", "m-live", 936, 11_000);
+  expect(streamOutput("t-1", 11_000)).toEqual({ tokens: 36, elapsedMs: 1_000, current: true });
   clearStream();
 });
