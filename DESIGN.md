@@ -123,7 +123,7 @@ line. Where a screen's change has no motion, that is written with its reason.
 | A tool in a process chain returns a picture | none of ours: the picture joins the chain's grid with the layout commit and loads in place | same |
 | A new message lands, the list scrolls | none of ours: the list keeps its distance from the end | same |
 | A prompt is sent | the list jumps to its end at once; none of ours, the person just acted and waits for the row they sent | same |
-| Switching to a thread while its fresh snapshot is read | the cached transcript is held back; placeholder rows breathe in opacity at their own period, ease-in-out, infinite, and the label says the state | the pulse is never started; the rows and label rest still |
+| Switching to a thread while its fresh snapshot is read | the cached transcript is held back; a working spinner turns beside the label that says the state | NSH's own: the arc still draws, and the label says the state in words |
 | Details panel opens or closes | `LayoutAnimation` for that commit, `base`, ease-in-out both ways | `duration()` gives 0; the panel jumps |
 | A dialog opens (settings, add project, palette) | none of ours today — NSH's `Dialog` owns the sheet | same |
 | A diff line | color and a rule at its edge, set at once; no motion, a dense data cell read at a glance | same |

@@ -1,7 +1,6 @@
 /**
  * The app's small presentational primitives: card surface, hairline, badge,
- * empty state and loading skeleton. Each reads the theme roles and takes layout
- * from its caller.
+ * empty state. Each reads the theme roles and takes layout from its caller.
  */
 
 import { Text, View } from "nsh";
@@ -77,9 +76,4 @@ export function Empty(props: { title: string; description?: string; action?: JSX
       {props.action}
     </View>
   );
-}
-
-/** A quiet loading placeholder; it takes its width and height from the caller. */
-export function Skeleton(props: { style?: StyleProp<ViewStyle> }) {
-  return <View style={[{ backgroundColor: palette.muted, borderRadius: 6 }, props.style]} />;
 }

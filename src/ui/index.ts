@@ -16,6 +16,6 @@ export { Input, Field } from "./input";
 export { Popover } from "./popover";
 export { Tooltip, tip } from "./tooltip";
 export { Dialog } from "./dialog";
-export { Badge, Empty, Separator, Skeleton, Surface } from "./surface";
+export { Badge, Empty, Separator, Surface } from "./surface";
 export type { BadgeTone } from "./surface";
 export * from "./settings";
