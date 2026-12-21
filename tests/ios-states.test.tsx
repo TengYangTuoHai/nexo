@@ -31,7 +31,8 @@ test("iOS thread list draws all session states with localized labels and remote 
   expect(texts).not.toContain("working");
   expect(texts).not.toContain("input");
   // A thread blocked on a question reads as Input from the shell snapshot
-  // alone, without opening that thread.
-  expect(texts).toContain("Input");
+  // alone, without opening that thread. The simulator's system language decides
+  // which of the app's three words is drawn.
+  expect(texts.some((text) => ["Input", "待输入", "入力待ち"].includes(text))).toBe(true);
   await maybeShot(app, "shots/ios-four-states.png");
 }, 90000);
