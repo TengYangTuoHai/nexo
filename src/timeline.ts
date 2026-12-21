@@ -188,6 +188,9 @@ export type ProcessRow = {
   seat: "fold" | "reply";
   startedAt: number | null;
   endedAt: number | null;
+  /** Pictures the chain's tools returned, in the order their calls ran. Drawn
+   * outside the chain's disclosure so the images a step read stay in reach. */
+  images?: readonly string[];
   foldId?: string;
 };
 
@@ -565,6 +568,15 @@ function textRowId(messageId: string, textIndex: number): string {
   return textIndex === 0 ? messageId : `${messageId}:text:${textIndex}`;
 }
 
+/** The pictures a chain's calls returned, in call order. */
+function processImages(items: readonly (ThoughtRow | CallRow)[]): string[] {
+  const images: string[] = [];
+  for (const item of items) {
+    if (item.kind === "call" && item.images) images.push(...item.images);
+  }
+  return images;
+}
+
 function activityCounts(items: readonly (ThoughtRow | CallRow)[]): { kind: ProcessActivity; count: number }[] {
   const priority: Record<ProcessActivity, number> = {
     commands: 0,
@@ -784,6 +796,7 @@ export function transcriptRows(
   const flushRun = (running: boolean) => {
     if (run.length === 0) return;
     const live = running ? liveActivity(run) : null;
+    const images = processImages(run);
     turnRows.push({
       kind: "process",
       id: `process:${turnId}:${runIndex}`,
@@ -801,6 +814,7 @@ export function transcriptRows(
           : "fold",
       startedAt: runStartedAt,
       endedAt: runEndedAt,
+      ...(images.length > 0 ? { images } : {}),
     });
     runIndex += 1;
     run = [];

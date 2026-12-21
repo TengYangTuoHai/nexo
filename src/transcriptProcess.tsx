@@ -499,6 +499,7 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
       <If when={single() !== null}>
         <View style={flow()}>
           <GroupItem item={() => single()!} labelOnly />
+          <ProcessImages row={row} />
         </View>
       </If>
       <If when={single() === null}>
@@ -570,9 +571,43 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
               </Each>
             </Scroll>
           </If>
+          <ProcessImages row={row} />
         </View>
       </If>
     </>
+  );
+}
+
+/** The pictures a chain's tools read, drawn below the chain rather than inside
+ * each tool's card, so they stay in reach while the chain's steps are closed. */
+function ProcessImages(props: { row: () => ProcessRow }) {
+  const row = () => props.row();
+  const images = () => row().images ?? [];
+  return (
+    <If when={images().length > 0}>
+      <View
+        testID={`process-images-${row().id}`}
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          alignItems: "flex-start",
+          gap: 8,
+          paddingTop: 6,
+          paddingBottom: 2,
+        }}
+      >
+        <Each of={images()} key={(_, index) => String(index)}>
+          {(src, index) => (
+            <MessageImage
+              src={src()}
+              index={index()}
+              compact={images().length > 1}
+              prefix={`process-${row().id}-read`}
+            />
+          )}
+        </Each>
+      </View>
+    </If>
   );
 }
 

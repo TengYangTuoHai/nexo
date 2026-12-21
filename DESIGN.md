@@ -120,6 +120,7 @@ line. Where a screen's change has no motion, that is written with its reason.
 | Live work: the think sweep, a running tool label's shimmer | a band swept across muted text, its own period, linear, infinite | the loop is never started; the text reads at rest |
 | Working spinner | NSH `createMotion` "spin", infinite | NSH's own: the arc still draws, the row says the state in words |
 | A row's running state changes (running → done) | color only, `instant` | instant |
+| A tool in a process chain returns a picture | none of ours: the picture joins the chain's grid with the layout commit and loads in place | same |
 | A new message lands, the list scrolls | none of ours: the list keeps its distance from the end | same |
 | A prompt is sent | the list jumps to its end at once; none of ours, the person just acted and waits for the row they sent | same |
 | Switching to a thread while its fresh snapshot is read | the cached transcript is held back; placeholder rows breathe in opacity at their own period, ease-in-out, infinite, and the label says the state | the pulse is never started; the rows and label rest still |

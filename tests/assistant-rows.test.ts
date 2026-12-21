@@ -253,3 +253,39 @@ test("a stored message without parts draws its images last", () => {
   const images = rows.find((row) => row.kind === "assistantImages");
   expect(images).toMatchObject({ images: ["data:image/png;base64,AAEC"] });
 });
+
+test("a process chain carries the pictures its tools returned", () => {
+  const picture = (id: string, data: string, mimeType: string): ToolCallRow => ({
+    id,
+    name: "Read",
+    args: { file_path: `/work/${id}.png` },
+    at: 2_000,
+    failed: false,
+    running: false,
+    details: { images: [{ data, mimeType }] },
+  });
+  const rows = transcriptRows(
+    [
+      user("u1", "look", 1_000),
+      {
+        ...assistant("a1", "Done.", 5_000),
+        parts: [
+          { kind: "thinking", text: "Open the pictures." },
+          { kind: "call", call: picture("first", "aW1hZ2U=", "image/png") },
+          { kind: "call", call: picture("second", "b3RoZXI=", "image/jpeg") },
+          { kind: "text", text: "Done." },
+        ],
+      },
+    ],
+    null,
+    false,
+  );
+
+  expect(groups(rows).map((row) => row.images)).toEqual([[
+    "data:image/png;base64,aW1hZ2U=",
+    "data:image/jpeg;base64,b3RoZXI=",
+  ]]);
+  /* A chain's pictures stay with the chain when a completed turn folds its work. */
+  expect(visibleTranscriptRows(rows, []).some((row) => row.kind === "process")).toBe(false);
+  expect(visibleTranscriptRows(rows, ["turn:u1"]).filter((row) => row.kind === "process")).toHaveLength(1);
+});
