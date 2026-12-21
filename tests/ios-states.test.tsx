@@ -30,5 +30,8 @@ test("iOS thread list draws all session states with localized labels and remote 
   // Localized run status words (not raw lowercase keys).
   expect(texts).not.toContain("working");
   expect(texts).not.toContain("input");
+  // A thread blocked on a question reads as Input from the shell snapshot
+  // alone, without opening that thread.
+  expect(texts).toContain("Input");
   await maybeShot(app, "shots/ios-four-states.png");
 }, 90000);

@@ -10,7 +10,7 @@ import { View, effect, mount, signal, windowSize } from "nsh";
 import { NavStack, createNavStack } from "nsh/base";
 import { t } from "nsh/i18n";
 import { applySnapshot } from "../../src/daemonProjection";
-import type { Snapshot } from "../../src/protocol";
+import type { Runtime, Snapshot } from "../../src/protocol";
 import { PROTOCOL_FIXTURES } from "../../src/protocolFixtures";
 import { activeThreadId, setActiveThread } from "../../src/threads";
 import { noteAvailableModels, noteThinkingLevels, type CatalogModel } from "../../src/modelCatalog";
@@ -156,7 +156,7 @@ const allItems = [
     workMode: "default",
     branch: "release",
     worktreePath: null,
-    status: "queued" as const,
+    status: "waiting" as const,
     settledAtMs: null,
     unsettledAtMs: null,
     pinnedAtMs: null,
@@ -165,11 +165,11 @@ const allItems = [
     createdAtMs: nowMs - 900_000,
     updatedAtMs: nowMs - 180_000,
     run: {
-      id: "run-queued",
+      id: "run-waiting-input",
       threadId: INPUT_ID,
-      status: "queued" as const,
+      status: "waiting" as const,
       requestedAtMs: nowMs - 180_000,
-      startedAtMs: null,
+      startedAtMs: nowMs - 179_000,
       completedAtMs: null,
       outcomeUnknown: false,
     },
@@ -199,6 +199,28 @@ const allItems = [
   ...settledItems,
 ];
 
+const inputRuntime: Runtime = {
+  id: "runtime-input",
+  threadId: INPUT_ID,
+  state: "waiting",
+  epoch: "1",
+  startedAtMs: nowMs - 179_000,
+  lastError: null,
+  dialog: {
+    id: "dialog-input",
+    kind: "confirm",
+    title: "Deploy release?",
+    message: "Approve the deployment?",
+    placeholder: null,
+    prefill: null,
+    options: [],
+    questions: [],
+    timeoutMs: null,
+    askedAtMs: nowMs - 10_000,
+  },
+  throughSeq: 40,
+};
+
 applySnapshot(
   {
     ...fixture,
@@ -217,6 +239,7 @@ applySnapshot(
     usage: null,
     jobs: [],
     runtime: null,
+    runtimes: [inputRuntime],
     setup: null,
   },
   ENV_ID,
