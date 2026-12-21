@@ -350,7 +350,19 @@ pub fn save_account(
         .as_ref()
         .and_then(|old| next.iter().position(|saved| saved.target == old.target))
     {
-        Some(index) => next[index] = account.clone(),
+        Some(index) => {
+            // Editing one machine onto another saved machine's address would
+            // leave two rows sharing a target; deleting either later would remove
+            // both, and jump-host resolution would have two answers.
+            if next
+                .iter()
+                .enumerate()
+                .any(|(other, saved)| other != index && saved.target() == account.target())
+            {
+                return Err(format!("{} is already saved", account.target()));
+            }
+            next[index] = account.clone();
+        }
         None => {
             if next.iter().any(|saved| saved.target() == account.target()) {
                 return Err(format!("{} is already saved", account.target()));
@@ -1950,6 +1962,46 @@ mod tests {
         let moved = saved.iter().find(|account| account.host == "bastion.local").unwrap();
         let studio = saved.iter().find(|account| account.host == "mac.local").unwrap();
         assert_eq!(studio.via, moved.target());
+        let _ = std::fs::remove_dir_all(accounts.parent().unwrap());
+    }
+
+    #[test]
+    fn editing_an_account_onto_another_saved_target_is_refused() {
+        let (accounts, keys) = files("duplicate-target");
+        save_account(
+            &accounts,
+            &keys,
+            "",
+            r#"{"name":"one","host":"one.local","user":"ada","password":"x"}"#,
+        )
+        .unwrap();
+        save_account(
+            &accounts,
+            &keys,
+            "",
+            r#"{"name":"two","host":"two.local","user":"ada","password":"y"}"#,
+        )
+        .unwrap();
+        let saved = read_accounts(&accounts).unwrap();
+        let one = saved.iter().find(|account| account.name == "one").unwrap().clone();
+        let two = saved.iter().find(|account| account.name == "two").unwrap().clone();
+        let refused = save_account(
+            &accounts,
+            &keys,
+            &one.target(),
+            &r#"{"name":"one","host":"two.local","user":"ada","password":"x"}"#.to_owned(),
+        )
+        .unwrap_err();
+        assert!(refused.contains("already saved"), "{refused}");
+        let after = read_accounts(&accounts).unwrap();
+        assert_eq!(after.len(), 2, "both machines stay saved exactly once");
+        assert!(after.iter().any(|account| account.target() == one.target()));
+        assert!(after.iter().any(|account| account.target() == two.target()));
+        // Deleting one removes only that one.
+        remove_account(&accounts, &two.target()).unwrap();
+        let after = read_accounts(&accounts).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].target(), one.target());
         let _ = std::fs::remove_dir_all(accounts.parent().unwrap());
     }
 
