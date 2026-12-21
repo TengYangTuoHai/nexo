@@ -144,8 +144,14 @@ line. Where a screen's change has no motion, that is written with its reason.
 
 ### Composer
 
+On a phone, a prompt that becomes a submission attempt dismisses the software
+keyboard. The shared dispatch path does this, so Return, the send button and the
+alternate-send shortcut agree. A draft rejected before dispatch keeps the
+keyboard for the edit, and desktop composers keep their focus.
+
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
+| A phone sends a prompt | the system keyboard dismisses through `Keyboard.dismiss()` | the system's own dismissal |
 | Send button becomes ready, or changes glyph for queue/steer/stop | background color and glyph size, `instant`, a soft settle | instant |
 | Hover the send button | wash deepens and it grows past its size, `instant`, a soft settle; it does not move its neighbors | same |
 | The send button's press | none today: it changes glyph and fill with the draft's state, and the hover growth already answers the pointer | same |

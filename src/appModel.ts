@@ -4,14 +4,14 @@
  * same state, so it lives here rather than in either one.
  */
 
-import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
+import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, Keyboard, keymap, LayoutAnimation, List, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { JSX, PressEvent, ScrollRef, ViewRef } from "nsh";
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
 import { readFile, stat } from "fs/promises";
-import { localDaemon } from "./platform";
+import { localDaemon, mobile } from "./platform";
 import { DaemonCommands, DaemonFailure, submissionFailureDetails } from "./daemonCommands";
 import type { SubmitInput } from "./daemonCommands";
 import { SubmissionDraft } from "./composerSubmission";
@@ -2530,6 +2530,10 @@ async function dispatchPromptWithImages(prompt: string, alternateModifier: boole
   const mode = resolveDispatchMode({ running: runInFlight(), alternateModifier });
   const attempt = beginComposerSubmission(prompt, draftImages(), draftFiles(), undefined, contexts);
   if (attempt === null) return;
+  /* On a phone the composer is what raises the software keyboard. Once a prompt
+   * has become a submission attempt, put the keyboard away so the reply has the
+   * screen; a rejected draft never reaches this point and keeps the keyboard up. */
+  if (mobile) Keyboard.dismiss();
   try {
     const attached = await promptImages(attempt.input.snapshot.images);
     const snapshotFiles = attempt.input.snapshot.files ?? [];
