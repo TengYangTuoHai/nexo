@@ -1503,6 +1503,62 @@ fn a_thread_loaded_from_the_store_is_walked_by_the_sweeps() {
 }
 
 #[test]
+fn a_hydrated_row_keeps_its_preview_and_true_count_until_new_messages_arrive() {
+    // A restarted daemon loads only the row; its in-memory transcript is empty
+    // and its id counter is ahead of the rows actually stored. A touch that adds
+    // no message (a rename, a settle, a pin) must not wipe the preview the
+    // sidebar shows or replace the true count with the id counter.
+    let mut saved = Projector::new();
+    let mut clock = open_two(&mut saved);
+    fold(
+        &mut saved,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "user", "content": "First prompt"}}),
+    );
+    fold(
+        &mut saved,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "assistant", "content": "First reply"}}),
+    );
+    let row = saved.thread(T1).expect("thread").shell.clone();
+    assert_eq!(row.message_count, 2);
+    assert_eq!(row.latest_message.as_ref().expect("preview").text, "First reply");
+
+    let mut loaded = Projector::new();
+    let id_counters = nexo_proto::entities::IdCounters {
+        next_message: 11,
+        next_run: 1,
+    };
+    loaded.hydrate(row.clone(), id_counters);
+
+    loaded.rename(T1, "Renamed after restart", clock.at(100));
+    let state = loaded.thread(T1).expect("thread");
+    assert_eq!(state.shell.title, "Renamed after restart");
+    assert_eq!(state.shell.message_count, 2, "the row count is not the id counter");
+    assert_eq!(
+        state.shell.latest_message.as_ref().expect("preview").text,
+        "First reply",
+        "a rename does not erase the stored preview",
+    );
+
+    // A new message continues the stored total and becomes the new preview. A
+    // system marker alone leaves the preview where it was.
+    fold(
+        &mut loaded,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "assistant", "content": "New reply"}}),
+    );
+    fold(
+        &mut loaded,
+        &mut clock,
+        json!({"type": "compaction", "result": {"summary": "Compacted", "tokensBefore": 1000}}),
+    );
+    let state = loaded.thread(T1).expect("thread");
+    assert_eq!(state.shell.message_count, 4);
+    assert_eq!(state.shell.latest_message.as_ref().expect("preview").text, "New reply");
+}
+
+#[test]
 fn recovering_marks_open_runs_and_leaves_finished_ones_alone() {
     let mut projector = Projector::new();
     let mut clock = open_two(&mut projector);

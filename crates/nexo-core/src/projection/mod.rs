@@ -216,6 +216,10 @@ pub struct ThreadState {
     /// store keeps the whole history; the projection keeps a window, and the row
     /// still has to report the true count.
     messages_total: u64,
+    /// A hydrated thread starts with no in-memory transcript, so its stored
+    /// `latest_message` preview is kept until a message this process folds
+    /// replaces it (a system marker alone does not).
+    hydrated_latest: bool,
     next_message: u64,
     next_run: u64,
     next_call: u64,
@@ -279,6 +283,7 @@ impl ThreadState {
             live: LiveTurn::default(),
             pending_prompts: Vec::new(),
             messages_total: 0,
+            hydrated_latest: false,
             next_message: 0,
             next_run: 0,
             next_call: 0,
@@ -360,6 +365,8 @@ impl Projector {
     /// looking after the threads this process created.
     pub fn hydrate(&mut self, shell: ThreadShell, counters: IdCounters) {
         let thread_id = shell.id.clone();
+        let message_count = shell.message_count;
+        let has_latest = shell.latest_message.is_some();
         if !self.threads.contains_key(&thread_id) {
             self.order.push(thread_id.clone());
         }
@@ -389,7 +396,11 @@ impl Projector {
                 },
                 live: LiveTurn::default(),
                 pending_prompts: Vec::new(),
-                messages_total: counters.next_message,
+                // The count is the store's row count, not the id counter: a
+                // minted-and-dropped draft advances the counter without leaving a
+                // row, and using the counter here would inflate every row count.
+                messages_total: message_count,
+                hydrated_latest: has_latest,
                 next_message: counters.next_message,
                 next_run: counters.next_run,
                 next_call: 0,
@@ -934,7 +945,7 @@ fn refresh_shell(state: &mut ThreadState) {
     state.shell.message_count = state.messages_total;
     /* A system row is the daemon's own marker, not something either side said, so
      * it never becomes what the sidebar previews. */
-    state.shell.latest_message = state
+    let latest = state
         .messages
         .iter()
         .rev()
@@ -945,6 +956,15 @@ fn refresh_shell(state: &mut ThreadState) {
             text: preview(&message_text(message), PREVIEW_CHARS),
             at_ms: message.at_ms,
         });
+    if latest.is_some() {
+        state.shell.latest_message = latest;
+        state.hydrated_latest = false;
+    } else if !state.hydrated_latest {
+        // The transcript this process holds has no preview to show. Before any
+        // message is folded after a hydrate, the stored preview is still the
+        // newest thing the sidebar knows and is kept.
+        state.shell.latest_message = None;
+    }
 }
 
 fn message_text(message: &Message) -> String {
@@ -1405,6 +1425,9 @@ fn apply_get_messages(state: &mut ThreadState, data: Option<&Value>, at_ms: i64)
     Arc::make_mut(&mut state.calls).clear();
     state.next_message = 0;
     state.messages_total = 0;
+    // This history read is authoritative: it replaces whatever preview the row
+    // carried from before, even when Pi reports no messages.
+    state.hydrated_latest = false;
 
     let mut events = Vec::new();
     for message in &messages {
