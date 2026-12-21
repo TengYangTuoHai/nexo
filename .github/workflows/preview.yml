@@ -202,7 +202,7 @@ jobs:
           compression-level: 0
       - uses: actions/upload-artifact@v4
         with:
-          name: preview-version
+          name: preview-version-${{ matrix.platform }}
           path: ${{ runner.temp }}/preview-version.txt
           if-no-files-found: error
 
@@ -210,7 +210,7 @@ jobs:
     needs: check
     # Mirrors `release.yml`'s Windows job, plus the preview version this commit
     # builds under. The version is computed here exactly as on the other
-    # runners; the publish job still holds the one `preview-version` artifact.
+    # runners; the publish job compares every platform's preview-version file.
     runs-on: nexo-windows
     timeout-minutes: 180
     steps:
@@ -263,6 +263,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           scripts/test-release-windows.ps1 dist\Nexo-windows-x86_64.zip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Write the preview version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = & py -3 scripts/preview-version.py --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version.Trim() | Set-Content -FilePath "$env:RUNNER_TEMP\preview-version.txt" -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x86_64
@@ -271,13 +278,18 @@ jobs:
             dist/*.tar.gz*
           if-no-files-found: error
           compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-version-windows-x86_64
+          path: ${{ runner.temp }}/preview-version.txt
+          if-no-files-found: error
 
   package-android:
     needs: check
     # The Android APK builds on the repository's own Mac, the runner that has the
     # Android SDK and JDK, so it takes its turn with the two macOS jobs. The
     # version is settled here exactly as on the other runners; the publish job
-    # still holds the one `preview-version` artifact.
+    # compares every platform's preview-version file.
     runs-on: nexo-mac
     timeout-minutes: 90
     steps:
@@ -331,6 +343,8 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Package the Android release
         run: scripts/package-android.sh -o dist
+      - name: Write the preview version
+        run: python3 scripts/preview-version.py --check > "$RUNNER_TEMP/preview-version.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: android-arm64-v8a
@@ -338,6 +352,11 @@ jobs:
             dist/Nexo-android-*.apk*
           if-no-files-found: error
           compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-version-android-arm64-v8a
+          path: ${{ runner.temp }}/preview-version.txt
+          if-no-files-found: error
 
   publish:
     needs: [package, package-windows, package-android]
@@ -356,18 +375,32 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: '*'
-          # One level up from the release layout: `preview-version` lands beside the
-          # platform directories, and is moved out before `release.py` reads them.
+          # One level up from the release layout: each platform's artifacts land
+          # beside its `preview-version-<platform>` directory, and those directories
+          # are moved out before `release.py` reads the platform ones.
           path: dist/releases/${{ github.sha }}
       - name: Settle the preview version
         run: |
           # Without this a failed comparison below still leaves the step green: the
           # block's status is its last command's, and that is a `rm`.
           set -euo pipefail
-          version=$(cat "dist/releases/${{ github.sha }}/preview-version/preview-version.txt")
+          shopt -s nullglob
+          files=("dist/releases/${{ github.sha }}"/preview-version-*/preview-version.txt)
+          if [[ ${#files[@]} -ne 6 ]]; then
+            echo "expected one preview-version file from each of the six platforms, found ${#files[@]}: ${files[*]}" >&2
+            exit 1
+          fi
+          version=$(tr -d '[:space:]' < "${files[0]}")
           # Every runner wrote the same number; a preview of two versions is not one
           # preview. This is the check that would have caught a platform building a
           # different commit from the one the manifest names.
+          for file in "${files[@]}"; do
+            other=$(tr -d '[:space:]' < "$file")
+            if [[ "$other" != "$version" ]]; then
+              echo "preview version disagreement: $file says $other, ${files[0]} says $version" >&2
+              exit 1
+            fi
+          done
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]; then
             echo "not a preview version: $version" >&2
             exit 1
@@ -401,7 +434,7 @@ jobs:
           if rank(base) <= rank(release):
               sys.exit(f"preview {preview} does not sort above release {release}")
           PY
-          rm -rf "dist/releases/${{ github.sha }}/preview-version"
+          rm -rf "dist/releases/${{ github.sha }}"/preview-version-*
       - name: Install nsh
         run: |
           curl -fsSL https://nsh.dev/install.sh -o "$RUNNER_TEMP/nsh-install.sh"
