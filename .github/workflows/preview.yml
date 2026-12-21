@@ -169,6 +169,21 @@ jobs:
         run: |
           scripts/package-macos.sh --arch ${{ matrix.arch }} -o dist
           python3 scripts/test-release-macos.py dist/Nexo-macos-${{ matrix.arch }}.zip
+      # The macOS runner is the repository's own Mac, whose login keychain holds
+      # the signing identity `package-macos.sh` selects. An ad-hoc fallback would
+      # publish binaries that prompt the firewall again, so make a locked or
+      # missing identity fail the job instead of silently publishing ad-hoc.
+      - name: Check the macOS signature
+        if: startsWith(matrix.platform, 'macos')
+        run: |
+          set -euo pipefail
+          for item in dist/Nexo.app dist/Nexo.app/Contents/Resources/nexo-daemon; do
+            codesign --verify --strict "$item"
+            if ! codesign -dvv "$item" 2>&1 | grep -q '^Authority='; then
+              echo "$item is ad-hoc signed: check the nexo-mac runner's login keychain" >&2
+              exit 1
+            fi
+          done
       # The manifest is signed and the archives are named after the version, so the
       # publishing job needs both the artifacts and the number they were built
       # under. It is small, and it is what keeps every platform on one build.

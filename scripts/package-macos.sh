@@ -19,14 +19,18 @@ ENTRY="."
 OUT="dist"
 HELPER=""
 ARCH="$(uname -m)"
+SIGN=""
+SIGN_LABEL=""
 
 usage() {
   cat <<'TEXT'
-Usage: scripts/package-macos.sh [-o OUT] [--arch arm64|x86_64] [--helper PATH]
+Usage: scripts/package-macos.sh [-o OUT] [--arch arm64|x86_64] [--helper PATH] [--sign IDENTITY]
 
   -o, --out OUT       Output directory for the .app and release archives (default: dist)
       --arch ARCH     Target architecture (default: this Mac's architecture)
       --helper PATH   Package this daemon binary instead of building one
+      --sign IDENTITY Code signing identity (default: keychain's Developer ID
+                      Application or Apple Development, else ad-hoc)
   -h, --help          Print this message
 
 The daemon is built from this checkout in release mode, so the helper in the
@@ -41,6 +45,7 @@ while [[ $# -gt 0 ]]; do
     -o|--out) OUT="$2"; shift 2 ;;
     --arch) ARCH="$2"; shift 2 ;;
     --helper) HELPER="$2"; shift 2 ;;
+    --sign) SIGN="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage >&2; exit 64 ;;
   esac
@@ -128,10 +133,61 @@ if [[ "$host_arch" != "$ARCH" || "$helper_arch" != "$ARCH" ]]; then
 fi
 echo "  $helper_arch helper at Contents/Resources/nexo-daemon"
 
+# The macOS Application Firewall prompts for incoming connections from an
+# ad-hoc-signed binary and blocks them until the person answers; software with a
+# valid Apple-issued signature is allowed by the firewall's signed-software
+# setting. A daemon also runs from a version-specific path, so an Allow given to
+# an older daemon would not cover the next one. Sign with a real identity from
+# this keychain when there is one, and keep ad-hoc only as the fallback.
+resolve_signing_identity() {
+  if [[ -n "$SIGN" ]]; then
+    SIGN_LABEL="$SIGN"
+    return
+  fi
+  if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+    SIGN="$CODESIGN_IDENTITY"
+    SIGN_LABEL="$SIGN"
+    return
+  fi
+  local picked
+  picked=$(security find-identity -v -p codesigning 2>/dev/null | python3 -c '
+import re, sys
+
+preferred = ("Developer ID Application: ", "Apple Development: ")
+best = {}
+for line in sys.stdin:
+    if "CSSMERR" in line:
+        continue
+    match = re.search(r"([0-9A-F]{40})\s+\"(.+)\"$", line.strip())
+    if not match:
+        continue
+    sha, name = match.groups()
+    for rank, prefix in enumerate(preferred):
+        if name.startswith(prefix):
+            best.setdefault(rank, (sha, name))
+            break
+if best:
+    sha, name = best[min(best)]
+    print(f"{sha}\t{name}")
+' || true)
+  if [[ -n "$picked" ]]; then
+    IFS=$'\t' read -r SIGN SIGN_LABEL <<< "$picked"
+  else
+    SIGN="-"
+    SIGN_LABEL="ad-hoc"
+  fi
+}
+
+resolve_signing_identity
+
 # F3: the order is not cosmetic. Seal the helper, then the bundle that lists it.
 step "Signing"
-codesign --force --sign - "$BUNDLE/Contents/Resources/nexo-daemon"
-codesign --force --sign - "$BUNDLE"
+echo "  $SIGN_LABEL"
+if [[ "$SIGN" == "-" ]]; then
+  echo "  warning: no valid signing identity in this keychain; ad-hoc binaries prompt the firewall for LAN connections (pass --sign or set CODESIGN_IDENTITY to avoid it)" >&2
+fi
+codesign --force --sign "$SIGN" "$BUNDLE/Contents/Resources/nexo-daemon"
+codesign --force --sign "$SIGN" "$BUNDLE"
 codesign --verify --strict --verbose=2 "$BUNDLE"
 
 # The failure F7 describes is "the code has it, the package does not". The
@@ -311,6 +367,6 @@ mv "$UPDATE_ARCHIVE" "$OUT/$UPDATE_ARCHIVE_NAME"
 )
 BUNDLE="$FINAL_BUNDLE"
 step "Packaged $BUNDLE"
-codesign -dvv "$BUNDLE" 2>&1 | grep -E '^(Identifier|Format|Signature|Sealed Resources version)' | sed 's/^/  /'
+codesign -dvv "$BUNDLE" 2>&1 | grep -E '^(Identifier|Format|Signature|Authority|TeamIdentifier|Sealed Resources version)' | sed 's/^/  /'
 printf '  Transfer %s and %s (and their .sha256 files).\n' "$OUT/$ARCHIVE_NAME" "$OUT/$DAEMON_ARCHIVE_NAME"
 printf '  Self-update archive: %s\n' "$OUT/$UPDATE_ARCHIVE_NAME"

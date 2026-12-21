@@ -538,8 +538,12 @@ permission is copied into the private state directory for execution; the signed
 app bundle is left untouched.
 
 Advanced output selection is available through
-`scripts/package-macos.sh -o /path/to/output`. Releases built here are ad-hoc signed,
-not Developer ID signed or notarized.
+`scripts/package-macos.sh -o /path/to/output`. It signs the daemon and app with a
+valid keychain identity when one exists (`--sign` or `CODESIGN_IDENTITY` names one;
+otherwise Developer ID Application, then Apple Development is preferred), because
+macOS's Application Firewall prompts for LAN connections from ad-hoc binaries and
+only auto-allows validly signed software. Without an identity it falls back to
+ad-hoc. Builds are not notarized.
 
 ## Remote environments
 
