@@ -16,6 +16,10 @@ test("the composer at rest", async () => {
    * is the composer's Stop state; start fresh to see the resting one. */
   await startLocalTestThread(app);
   await app.wait(400);
+  /* The context strip names the workspace and branch; the project name is
+   * already in the header and sidebar, so it does not repeat here. */
+  expect(app.shows("id:composer-context >> text:nexo-nsh")).toBe(false);
+  expect(app.shows("id:composer-context >> label:Choose workspace")).toBe(true);
   await app.screenshot("shots/composer-empty.png");
 
   await app.type("id:composer-input", "Align the composer with T3 Code");

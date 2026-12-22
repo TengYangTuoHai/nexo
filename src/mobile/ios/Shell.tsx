@@ -32,16 +32,12 @@ import { preferredAgent, preferredModel } from "../../sessionPreference";
 import {
   activeEnvironmentId,
   agentPresetChoice,
-  chooseDraftSession,
   closeModelPicker,
   composerCompletionHidden,
   composerCompletionKey,
   composerThinkingLevel,
   currentShell,
   draft,
-  draftSessionId,
-  hostSessions,
-  hostSessionsProblem,
   modelMenuOpen,
   noteCompletionWord,
   now,
@@ -53,7 +49,6 @@ import {
   projectRepositories,
   refreshCommands,
   refreshWorkModes,
-  sessionPanel,
   startEnvironments,
   threadWorkMode,
 } from "../../appModel";
@@ -89,7 +84,6 @@ import { IosModelPickerSheet } from "./ModelPickerSheet";
 import { IosNewThreadSheet } from "./NewThreadSheet";
 import {
   IosBackgroundJobsSheet,
-  IosDraftSessionSheet,
   IosProjectFilterSheet,
   IosThreadDetailsSheet,
 } from "./Sheets";
@@ -538,16 +532,6 @@ export function IosShell() {
           workOptions={availableWorkModes()}
           onPickWorkMode={pickWorkMode}
           onClose={closeModelPicker}
-        />
-      ) : null}
-
-      {sessionPanel() ? (
-        <IosDraftSessionSheet
-          sessions={hostSessions}
-          problem={hostSessionsProblem}
-          current={draftSessionId}
-          onChoose={chooseDraftSession}
-          onClose={() => sessionPanel.set(false)}
         />
       ) : null}
 

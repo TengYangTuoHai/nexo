@@ -143,7 +143,6 @@ import {
   catalogModelName,
   catalogProblem,
   declaredLevels,
-  modelTriggerName,
   noteAvailableModels,
   noteCachedModels,
   noteThinkingLevels,
@@ -1024,10 +1023,8 @@ function resetDraft(): void {
   setActiveThread(null);
   loadComposerDraft();
   draftEnvMode.set("local");
-  draftSessionId.set(null);
   draftAgentPreset.set(null);
   clearAgentPresets();
-  sessionPanel.set(false);
   search.set("");
 }
 
@@ -1832,15 +1829,13 @@ export function pickModel(model: CatalogModel) {
     rememberModel(environment, model);
     clearThinkingLevels();
     dropLevelThisRouteLacks(environment, model);
-    /* A harness draft can start on a conversation its host already holds and be
-     * composed from one of its presets; a Pi draft has neither, so what an earlier
-     * pick left is dropped. A harness pick also asks the host for its compositions:
-     * the picker may have opened on a Pi draft, before any harness roster existed. */
+    /* A harness draft can be composed from one of its presets; a Pi draft has no
+     * composition, so what an earlier pick left is dropped. A harness pick also
+     * asks the host for its compositions: the picker may have opened on a Pi
+     * draft, before any harness roster existed. */
     if (model.agent === "dsh") {
-      loadHostSessions(draftEnvironment());
       refreshAgentPresets();
     } else {
-      draftSessionId.set(null);
       draftAgentPreset.set(null);
       clearAgentPresets();
     }
@@ -1925,13 +1920,6 @@ export function composerModelName(): string {
   if (model === null) return t("model.choose");
   const agent = shell?.agent ?? preferredAgent(activeEnvironmentId());
   return catalogModelName(agent, model) ?? t("model.choose");
-}
-
-/** The same name for the closed composer trigger, without the route suffix the
- * agent appends. A route such as "SuperGPT · Macmini" would widen the trigger's
- * hover surface without naming another model; the picker still shows it. */
-export function composerModelTriggerName(): string {
-  return modelTriggerName(composerModelName());
 }
 
 /** The thread's own thinking level, or the remembered choice for a draft. */
@@ -2668,12 +2656,10 @@ function beginComposerSubmission(prompt: string, images: readonly ComposerImage[
   } : undefined;
   const input = new SubmissionDraft({ ...snapshot, images, files,
     revision: snapshot.text.trim() === prompt ? snapshot.revision : -1 }, initialSession !== undefined);
-  const sessionId = draftSessionId();
   const preset = draftAgentPreset();
   const payload: SubmitInput = id === null ? {
     title: shorten(prompt), agent: preferredAgent(environment), text: prompt,
     ...(wantsWorktree ? {} : { workspace: projectDirectory() }),
-    ...(sessionId === null ? {} : { sessionId }),
     ...(preset === null ? {} : { agentPreset: preset }),
     ...(selectedWorkMode === null ? {} : { initialWorkMode: selectedWorkMode }),
   } : { threadId: id, text: promptWithTerminalContext(prompt, formatTerminalContexts(contexts)) };
@@ -2692,7 +2678,6 @@ function beginComposerSubmission(prompt: string, images: readonly ComposerImage[
   workspaceMenuOpen.set(false);
   closeModelPicker();
   closePermissionsMenu();
-  sessionPanel.set(false);
   return attempt;
 }
 
@@ -3020,42 +3005,6 @@ export function noteCompletionWord(kind: CompletionKind | null): void {
     .catch((error: unknown) => reportFailure("workspace.files", error));
 }
 
-/** The conversations the harness host already holds, newest first, and why it
- * could not be asked when it could not. */
-export type HostSession = { sessionId: string; title: string; cwd: string; updatedAtMs: number | null };
-export const hostSessions = signal<HostSession[]>([]);
-export const hostSessionsProblem = signal<string | null>(null);
-export let hostSessionsGeneration = 0;
-
-/** Asks the environment's harness host what it already has. Best effort: a machine
- * with no harness answers with none, and the draft offers "Start fresh" anyway. */
-export function loadHostSessions(environmentId: EnvironmentId): void {
-  const daemon = commandsForEnvironment(environmentId);
-  if (daemon === null) return;
-  const generation = ++hostSessionsGeneration;
-  hostSessionsProblem.set(null);
-  void daemon
-    .availableSessions()
-    .then((answer) => {
-      if (generation !== hostSessionsGeneration) return;
-      hostSessions.set(answer.sessions);
-      hostSessionsProblem.set(answer.problem);
-    })
-    .catch((error: unknown) => {
-      if (generation !== hostSessionsGeneration) return;
-      hostSessions.set([]);
-      hostSessionsProblem.set(error instanceof Error ? error.message : String(error));
-    });
-}
-
-/** The conversation a harness draft would continue, or null for a new one.
- *
- * A harness thread can start on a conversation its host already holds, and that
- * choice belongs to the draft it is about: Pi's sessions are resumed by the
- * daemon's own row, so a Pi draft has nothing to choose and ignores this. */
-export const draftSessionId = signal<string | null>(null);
-/** Whether the conversation picker is open over the draft composer. */
-export const sessionPanel = signal(false);
 /** The composition a harness draft would be built with, when the person picked one.
  * `null` means the host's default, which is what a session naming none gets. */
 export const draftAgentPreset = signal<string | null>(null);
@@ -3093,22 +3042,6 @@ export function pickAgentPreset(preset: string): void {
     .then(() => daemon.availableAgentPresets(id))
     .then((answer) => noteAgentPresets(answer.data))
     .catch((error: unknown) => reportFailure("pi.setAgentPreset", error));
-}
-
-/** Opens the conversation picker: a new conversation, or one the host holds. The
- * list is asked for on the press, so a draft that never opens it never starts a
- * harness host to answer. */
-export function openDraftSessions(): void {
-  if (submissionLocked()) return;
-  loadHostSessions(draftEnvironment());
-  sessionPanel.set(true);
-}
-
-/** Keeps the conversation the first prompt would continue. */
-export function chooseDraftSession(sessionId: string | null): void {
-  if (submissionLocked()) return;
-  draftSessionId.set(sessionId);
-  sessionPanel.set(false);
 }
 
 /** Branches a thread's conversation into a new thread and opens it.

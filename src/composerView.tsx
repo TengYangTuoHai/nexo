@@ -180,7 +180,6 @@ import nexoIcon from "../assets/nexo-icon.png";
 import folderGit2Icon from "../assets/icons/folder-git-2.svg";
 import folderGitIcon from "../assets/icons/folder-git.svg";
 import folderIcon from "../assets/icons/folder.svg";
-import squarePenIcon from "../assets/icons/square-pen.svg";
 import activityIcon from "../assets/icons/activity.svg";
 import arrowUpIcon from "../assets/icons/arrow-up.svg";
 import arrowLeftIcon from "../assets/icons/arrow-left.svg";
@@ -252,7 +251,6 @@ import {
   dispatchPrompt,
   changeComposerDraft,
   composerModelName,
-  composerModelTriggerName,
   submissionLocked,
   submissionPreparation,
   admitDroppedAttachments,
@@ -264,10 +262,7 @@ import {
   draftFiles,
   draftTerminalContexts,
   draftTerminalContextText,
-  draftSessionId,
   writingInComposer,
-  hostSessions,
-  openDraftSessions,
   historyIndex,
   focusComposerRequest,
   isGitRepo,
@@ -280,7 +275,6 @@ import {
   pendingDialog,
   pickDraftAttachments,
   projectActionBusy,
-  projectDirectory,
   pickWorkMode,
   refreshWorkModes,
   removeActiveWorktree,
@@ -288,7 +282,6 @@ import {
   removeDraftFile,
   removeDraftTerminalContext,
   runInFlight,
-  sessionPanel,
   setup,
   startFromOrigin,
   stopRun,
@@ -323,13 +316,10 @@ const RUNTIME_DIALOG_MESSAGE_MAX_HEIGHT = 160;
  * bound, so a question with many described options still leaves the composer in
  * view rather than growing to the window's height. */
 const RUNTIME_DIALOG_ASK_MAX_HEIGHT = 320;
-/** T3 Code's compact trigger width (`max-w-42`). The composer's model name is a
- * label, not the picker's route row, so a long display name must not turn the
- * trigger's hover surface into a band across the footer. */
-const MODEL_TRIGGER_NAME_MAX_WIDTH = 168;
 /** The context ring's hole, cut out of its conic fill: the gradient's channels
- * are coverage, not paint. */
-const CONTEXT_RING_MASK = "radial-gradient(closest-side, transparent 68%, black 70%)";
+ * are coverage, not paint. The stroke spans the outer 92% to 68% of the radius,
+ * wide enough to read at the ring's 12pt size. */
+const CONTEXT_RING_MASK = "radial-gradient(closest-side, transparent 68%, black 92%)";
 
 /** One image the draft holds: its preview, and the button that takes it out. T3
  * Code's attachment chip, at the 56pt a thumbnail needs to be worth looking at. */
@@ -430,12 +420,14 @@ export function CompletionRowView(props: { row: () => CompletionRow }) {
   );
 }
 
-/* DSH's two composer readings: how fast the thread's agent generates, and how much
- * of the prompt its provider served from cache. They sit outside and above the
- * composer card in T3 Code's attached banner (`ComposerBanner.Attachment` +
- * `NoticeCard`, matching `extensionStatusBannerItem`): inset 22pt from the card's
- * corners, top-rounded only, and tucked 17pt behind its top edge with the seam
- * shadow cast upward from the card.
+/* DSH's composer readings: how fast the thread's agent generates, how much of
+ * the prompt its provider served from cache, and how full the context is. On a
+ * desktop they sit centred in the composer's context strip, between the workspace
+ * and the permissions. The phone keeps T3 Code's attached banner above the card
+ * (`ComposerBanner.Attachment` + `NoticeCard`, matching
+ * `extensionStatusBannerItem`): inset 22pt from the card's corners, top-rounded
+ * only, and tucked 17pt behind its top edge with the seam shadow cast upward
+ * from the card.
  *
  * The speed is one slot: while a turn runs its responses' streamed estimate stays
  * there across tool steps, and once the turn ends the agent's reported sum takes
@@ -443,8 +435,8 @@ export function CompletionRowView(props: { row: () => CompletionRow }) {
  * turn's estimate rather than letting the reading disappear when the stream ends.
  * The live one is timed over the streaming stretches of the run and counted from
  * its characters, so the reading marks it as an estimate; the settled one is the
- * agent's own numbers. A thread whose agent reports neither simply has no banner. */
-function ComposerStats() {
+ * agent's own numbers. A thread whose agent reports neither simply has no stats. */
+function ComposerStats(props: { inline?: boolean }) {
   /* The window follows the turn: its first frame opens it, every frame grows it,
    * a tool gap pauses the clock without dropping the reading, and the run's end
    * closes it only so the next run opens a fresh window. It lives in the module
@@ -468,7 +460,7 @@ function ComposerStats() {
     const threadId = activeThreadId();
     if (threadId === null || threadLoading()) return null;
     /* Read the clock where the reading is used: the reading resamples at most
-     * once a second, so the banner re-renders on the tick, not on every delta. */
+     * once a second, so the stats re-render on the tick, not on every delta. */
     const output = streamOutput(threadId, now());
     if (output === null) return null;
     const label = tokenRateLabel(output.tokens, output.elapsedMs);
@@ -514,25 +506,46 @@ function ComposerStats() {
     const estimate = estimatedRate();
     return estimate !== null && estimate.current ? estimate : settledRate() ?? estimate;
   };
+  /* A draft has no task to read, so no reading is rendered rather than keeping
+   * placeholder slots. The same rule hides a thread whose agent has not reported
+   * any reading yet. ComposerStats itself stays mounted so the stream effect
+   * still follows the turn as it changes. */
+  const hasReading = () =>
+    speed() !== null || tokenTotal() !== null || cacheHit() !== null || context() !== null;
+  const inline = props.inline === true;
   const seamShade = () => {
     const clear = withAlpha(palette.shadow, 0);
     const shade = withAlpha(palette.shadow, 0.24);
     return `linear-gradient(to top, ${clear} 0px, ${clear} 17px, ${shade} 17px, ${clear} 27px)`;
   };
   return (
-    <View
-      class="w-full"
-      style={{
-        width: "100%",
-        paddingHorizontal: ios ? 14 : 22,
-        marginBottom: ios ? 6 : -17,
-      }}
-    >
+    <If when={hasReading()}>
+      <View
+        class={inline ? "flex-row items-center justify-center" : "w-full"}
+        style={
+          inline
+            ? { alignItems: "center", justifyContent: "center" }
+            : {
+                width: "100%",
+                paddingHorizontal: ios ? 14 : 22,
+                marginBottom: ios ? 6 : -17,
+              }
+        }
+      >
         <View
           testID="composer-stats"
-          class="w-full flex-row items-center justify-center overflow-hidden"
+          class={inline ? "flex-row items-center justify-center" : "w-full flex-row items-center justify-center overflow-hidden"}
           style={
-            android
+            inline
+              ? {
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  columnGap: 12,
+                  rowGap: 2,
+                }
+              : android
               ? {
                   width: "100%",
                   flexDirection: "row",
@@ -584,23 +597,22 @@ function ComposerStats() {
                   }
           }
         >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
-            <Icon src={gaugeIcon} size={13} tint={statsTint()} />
-            <If when={speed()}>{(reading) => (
-              <StatsReading
-                testID={reading().kind === "live" ? "composer-stats-live" : "composer-stats-rate"}
-                label={reading().label}
-                tooltip={
-                  reading().kind === "live"
-                    ? t("composer.liveRateTooltip", { tokens: reading().tokens, seconds: reading().seconds })
-                    : t("transcript.tokenRateTooltip", { tokens: reading().tokens, seconds: reading().seconds })
-                }
-              />
-            )}</If>
-            <If when={speed() === null}>
-              <StatsReading testID="composer-stats-idle" label={t("composer.rateIdle")} />
-            </If>
-          </View>
+          <If when={speed()}>
+            {(reading) => (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                <Icon src={gaugeIcon} size={13} tint={statsTint()} />
+                <StatsReading
+                  testID={reading().kind === "live" ? "composer-stats-live" : "composer-stats-rate"}
+                  label={reading().label}
+                  tooltip={
+                    reading().kind === "live"
+                      ? t("composer.liveRateTooltip", { tokens: reading().tokens, seconds: reading().seconds })
+                      : t("transcript.tokenRateTooltip", { tokens: reading().tokens, seconds: reading().seconds })
+                  }
+                />
+              </View>
+            )}
+          </If>
           <If when={tokenTotal() !== null || cacheHit() !== null}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
               <Icon src={databaseIcon} size={13} tint={statsTint()} />
@@ -620,17 +632,18 @@ function ComposerStats() {
               )}</If>
             </View>
           </If>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
-            <ContextRing percent={context() ?? 0} />
-            <StatsReading
-              testID="composer-stats-context"
-              label={context() === null
-                ? t("composer.contextUnknown")
-                : t("composer.contextPercent", { percent: context() ?? 0 })}
-            />
-          </View>
+          <If when={context() !== null}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+              <ContextRing percent={context() ?? 0} />
+              <StatsReading
+                testID="composer-stats-context"
+                label={t("composer.contextPercent", { percent: context() ?? 0 })}
+              />
+            </View>
+          </If>
         </View>
       </View>
+    </If>
   );
 }
 
@@ -658,9 +671,9 @@ function ContextRing(props: { percent: number }) {
   );
 }
 
-/** One reading inside the composer's attached banner, set in T3 Code's notice
- * size at the text's own regular weight, in the stats line's muted tone so the
- * icons and words read as one quiet row. */
+/** One reading in the composer's statistics, set in T3 Code's notice size at the
+ * text's own regular weight, in the stats line's muted tone so the icons and
+ * words read as one quiet row. */
 function StatsReading(props: { testID: string; label: string; tooltip?: string }) {
   return (
     <View
@@ -775,7 +788,7 @@ export function Composer(props: { autoFocus?: boolean }) {
           </Text>
         </View>
       </If>
-      <ComposerStats />
+      {mobile ? <ComposerStats /> : null}
       <View
         testID="composer-card"
         class="w-full flex-col overflow-hidden"
@@ -1048,8 +1061,7 @@ export function Composer(props: { autoFocus?: boolean }) {
               }}
               onPress={openModelPicker}
               onHoverChange={(hovered) => modelControlHover.set(hovered)}
-              label={composerModelTriggerName()}
-              accessibilityLabel={composerModelName()}
+              label={composerModelName()}
               disabled={submissionLocked()}
               suffix={
                 <ModelEffort
@@ -1058,7 +1070,6 @@ export function Composer(props: { autoFocus?: boolean }) {
                 />
               }
               icon={<PiMark size={16} {...agentMark(currentShell()?.agent ?? preferredAgent(activeEnvironmentId()))} />}
-              maxWidth={MODEL_TRIGGER_NAME_MAX_WIDTH}
             />
           </View>
 
@@ -1231,9 +1242,10 @@ export function Composer(props: { autoFocus?: boolean }) {
         </View>
       </View>
 
-      {/* T3 Code's context strip: the workspace the next turn runs in, the
-          project and branch, then permissions at the right edge. */}
+      {/* T3 Code's context strip: the workspace and branch on the left, the
+          stats centred between them, and permissions at the right edge. */}
       <View
+        testID="composer-context"
         class="flex-row items-center w-full"
         style={{
           flexDirection: "row",
@@ -1247,17 +1259,41 @@ export function Composer(props: { autoFocus?: boolean }) {
           rowGap: mobile ? 4 : undefined,
         }}
       >
-        <WorkspaceControl />
-        <SessionControl />
-        <Text style={{ color: palette.secondaryLabel, fontSize: 12, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
-          {projectDirectory().split(/[\\/]/).pop() || t("workspace.title")}
-        </Text>
-        <If when={currentShell() !== null && (currentShell()!.branch !== null || currentShell()!.worktreePath !== null)}>
-          <Text style={{ color: palette.mutedForeground, fontSize: 12, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
-            {`· ${currentShell()!.branch ?? formatWorktreePathForDisplay(currentShell()!.worktreePath!)}`}
-          </Text>
-        </If>
-        <View style={{ flex: 1, minWidth: 0 }} />
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: ios ? 6 : 8,
+            flexGrow: mobile ? 0 : 1,
+            flexBasis: mobile ? "auto" : 0,
+            flexShrink: 1,
+            minWidth: 0,
+          }}
+        >
+          <WorkspaceControl />
+          <If when={currentShell() !== null && (currentShell()!.branch !== null || currentShell()!.worktreePath !== null)}>
+            <Text style={{ color: palette.mutedForeground, fontSize: 12, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
+              {currentShell()!.branch ?? formatWorktreePathForDisplay(currentShell()!.worktreePath!)}
+            </Text>
+          </If>
+        </View>
+        {mobile ? null : (
+          <View style={{ flexShrink: 0, alignItems: "center", justifyContent: "center" }}>
+            <ComposerStats inline />
+          </View>
+        )}
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "flex-end",
+            flexGrow: mobile ? 0 : 1,
+            flexBasis: mobile ? "auto" : 0,
+            flexShrink: 1,
+            minWidth: 0,
+            marginLeft: mobile ? "auto" : undefined,
+          }}
+        >
         <PopupMenu
           open={permissionsMenu() === "composer"}
           onOpenChange={(event) => {
@@ -1315,6 +1351,7 @@ export function Composer(props: { autoFocus?: boolean }) {
             onRetry={() => refreshWorkModes(true)}
           />
         </PopupMenu>
+        </View>
       </View>
     </View>
   );
@@ -1437,51 +1474,6 @@ export function WorkspaceControl() {
     </PopupMenu>
   );
 }
-
-
-/** The conversation a harness draft starts on.
- *
- * Shown only for a draft whose agent is the harness, because only the harness keeps
- * conversations on its host that a new thread can continue: Pi's session is the
- * daemon's own row, and a Pi thread always begins one. The picker it opens lists the
- * host's conversations; nothing is asked until it is pressed, so a person who starts
- * fresh never pays for the host's answer. */
-export function SessionControl() {
-  const available = () => currentShell() === null && preferredAgent(activeEnvironmentId()) === "dsh";
-  const chosen = () => hostSessions().find((session) => session.sessionId === draftSessionId()) ?? null;
-  const label = () => chosen()?.title ?? t("sessions.fresh");
-  return (
-    <If when={available()}>
-      <View
-        onPress={openDraftSessions}
-        accessibilityLabel={t("sessions.startOn")}
-        accessibilityState={{ hasPopup: true, expanded: sessionPanel() }}
-        hoverStyle={{ backgroundColor: palette.accent }}
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          minHeight: ios ? 44 : undefined,
-          gap: 6,
-          paddingHorizontal: ios ? 10 : 6,
-          paddingVertical: ios ? 0 : 4,
-          borderRadius: ios ? 8 : 6,
-          flexShrink: 0,
-        }}
-      >
-        <Icon
-          src={chosen() === null ? squarePenIcon : folderIcon}
-          size={12}
-          tint={palette.mutedForeground}
-          style={{ flexShrink: 0 }}
-        />
-        <Text style={{ color: palette.mutedForeground, fontSize: 12, maxWidth: 180, overflow: "hidden", textOverflow: "ellipsis", numberOfLines: 1 }}>
-          {label()}
-        </Text>
-      </View>
-    </If>
-  );
-}
-
 
 
 /**
@@ -1922,7 +1914,6 @@ export function ComposerControl(props: {
   /** The pointer entering and leaving the control, for a suffix that follows it. */
   onHoverChange?: (hovered: boolean) => void;
   small?: boolean;
-  maxWidth?: number;
   /** The view, for a popover that is placed against it. */
   ref?: (node: ViewRef) => void;
   testID?: string;
@@ -1969,7 +1960,6 @@ export function ComposerControl(props: {
           fontSize: props.small ? 12 : 14,
           flexShrink: 1,
           minWidth: 0,
-          maxWidth: props.maxWidth ?? 224,
           overflow: "hidden",
           textOverflow: "ellipsis",
           numberOfLines: 1,
@@ -1981,4 +1971,3 @@ export function ComposerControl(props: {
     </View>
   );
 }
-

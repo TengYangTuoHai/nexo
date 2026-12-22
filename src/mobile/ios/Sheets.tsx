@@ -1,12 +1,9 @@
-/**
- * Native iOS `pageSheet` contextual modals: Project Filter, Background Jobs,
- * Draft Session picker, and Thread Details.
- */
+/** Native iOS `pageSheet` contextual modals: Project Filter, Background Jobs,
+ * and Thread Details. */
 
-import { Scroll, Text, View, signal } from "nsh";
+import { Scroll, Text, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import { t } from "nsh/i18n";
-import type { HostSession } from "../../appModel";
 import type { Job } from "../../protocol";
 import { isSettled, projectedShell, projectedUsage } from "../../daemonProjection";
 import { archiveActionAllowed, isThreadWorking } from "../../threads";
@@ -38,7 +35,6 @@ import { thinkingLevelLabel } from "../../modelCatalog";
 import { palette } from "../../theme";
 import { WorkingSpinner } from "../../ui";
 import {
-  IosBanner,
   IosButton,
   IosChoiceRow,
   IosForm,
@@ -46,7 +42,6 @@ import {
   IosLabel,
   IosLinkRow,
   IosRule,
-  IosSearchBar,
   IosSection,
   IosSheet,
   c,
@@ -240,79 +235,6 @@ function IosJobRow(props: { job: () => Job }) {
         </View>
       ) : null}
     </View>
-  );
-}
-
-export function IosDraftSessionSheet(props: {
-  sessions: () => HostSession[];
-  problem: () => string | null;
-  current: () => string | null;
-  onChoose: (sessionId: string | null) => void;
-  onClose: () => void;
-}) {
-  const query = signal("");
-  const filtered = () => {
-    const q = query().trim().toLowerCase();
-    const list = props.sessions();
-    if (q === "") return list;
-    return list.filter(
-      (session) =>
-        session.title.toLowerCase().includes(q) ||
-        session.cwd.toLowerCase().includes(q) ||
-        session.sessionId.toLowerCase().includes(q),
-    );
-  };
-  return (
-    <IosSheet
-      testID="draft-session-dialog"
-      title={t("sessions.startOn")}
-      close={props.onClose}
-      detents={["medium", "large"]}
-      defaultDetent="large"
-    >
-      <View style={{ flex: 1, minHeight: 0 }}>
-        <View style={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 8 }}>
-          <IosSearchBar
-            testID="draft-session-search"
-            value={query()}
-            onChange={(value) => query.set(value)}
-            placeholder={t("sessions.placeholder")}
-          />
-        </View>
-        <IosForm>
-          <IosSection title={t("sessions.group")}>
-            <IosChoiceRow
-              testID="draft-session-fresh"
-              title={t("sessions.fresh")}
-              detail={t("sessions.freshSubtitle")}
-              selected={props.current() === null}
-              onPress={() => {
-                props.onChoose(null);
-                props.onClose();
-              }}
-            />
-            <Each of={filtered()} key={(session) => session.sessionId}>
-              {(session) => (
-                <View>
-                  <IosRule />
-                  <IosChoiceRow
-                    testID={`draft-session-${session().sessionId}`}
-                    title={session().title}
-                    detail={session().cwd}
-                    selected={props.current() === session().sessionId}
-                    onPress={() => {
-                      props.onChoose(session().sessionId);
-                      props.onClose();
-                    }}
-                  />
-                </View>
-              )}
-            </Each>
-          </IosSection>
-          {props.problem() !== null ? <IosBanner message={props.problem() ?? ""} /> : null}
-        </IosForm>
-      </View>
-    </IosSheet>
   );
 }
 

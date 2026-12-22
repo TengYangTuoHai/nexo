@@ -58,7 +58,6 @@ import type { SidebarThreadAction } from "./src/sidebarThreadMenu";
 import { SidebarThreadRename } from "./src/sidebarThreadRename";
 import { AddProjectDialog } from "./src/addProjectDialog";
 import { NewThreadDialog } from "./src/newThreadDialog";
-import { DraftSessionDialog } from "./src/draftSessionDialog";
 import { agentMark } from "./src/agents";
 import { completionToken } from "./src/composerCompletion";
 import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
@@ -343,11 +342,6 @@ import {
   refreshCommands,
   noteCompletionWord,
   recallPrompt,
-  hostSessions,
-  hostSessionsProblem,
-  draftSessionId,
-  chooseDraftSession,
-  sessionPanel,
   startNewThread,
   agentPresetChoice,
   pickAgentPreset,
@@ -866,15 +860,6 @@ function DesktopShell() {
           />
         )}
       </ClosingPresence>
-      <If when={sessionPanel()}>
-        <DraftSessionDialog
-          sessions={hostSessions}
-          problem={hostSessionsProblem}
-          current={draftSessionId}
-          onChoose={chooseDraftSession}
-          onClose={() => sessionPanel.set(false)}
-        />
-      </If>
       <If when={sidebarPanel() === "new"}>
         <NewThreadDialog
           environments={() => environmentSessions().map((session) => ({ id: session.id, label: session.id === LOCAL_ENVIRONMENT ? t("environment.thisMac") : session.label, ready: session.status === "live" }))}

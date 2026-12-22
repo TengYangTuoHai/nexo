@@ -94,7 +94,6 @@ const BODY_HEIGHT = Math.max(SEARCH_HEIGHT + LIST_MAX_HEIGHT, (1 + AGENT_CHOICES
 const FOOTER_HEIGHT = 44;
 /** `rounded-xl border`, on the popover's own `--popover` sheet. */
 const RADIUS = 12;
-const EFFORT_MAX_WIDTH = 96;
 /** The info card a hovered row floats: T3 Code's thread card's width, with room
  * for the label column and a model id that wraps. */
 const INFO_WIDTH = 300;
@@ -118,9 +117,6 @@ export function ModelEffort(props: { level: string | null; bright: boolean }) {
           color: props.bright ? palette.foreground : palette.mutedForeground,
           fontSize: 14,
           flexShrink: 0,
-          maxWidth: EFFORT_MAX_WIDTH,
-          overflow: "hidden",
-          textOverflow: "ellipsis",
           numberOfLines: 1,
         }}
       >

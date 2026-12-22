@@ -62,12 +62,3 @@ export async function pointDraftAtDsh(app: TestApp): Promise<void> {
   if (app.shows("id:model-picker")) await app.keyboard.press("escape");
   await app.waitFor("id:model-picker", { state: "gone", timeout: 15000 });
 }
-
-/** Opens the draft's conversation picker and chooses a fresh conversation. */
-export async function chooseFreshHarnessSession(app: TestApp): Promise<void> {
-  await app.press("label:Start on");
-  await app.waitFor("id:draft-session-dialog");
-  await app.waitFor("id:draft-session-fresh", { timeout: 60000 });
-  await app.press("id:draft-session-fresh");
-  await app.waitFor("id:draft-session-dialog", { state: "gone", timeout: 15000 });
-}

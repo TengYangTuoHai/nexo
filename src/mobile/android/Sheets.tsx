@@ -1,12 +1,9 @@
-/**
- * Android Material 3 Project Filter, Background Jobs, Draft Session, and Thread
- * Details contextual bottom sheets.
- */
+/** Android Material 3 Project Filter, Background Jobs, and Thread Details
+ * contextual bottom sheets. */
 
-import { Scroll, Text, View, signal } from "nsh";
+import { Scroll, Text, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import { t } from "nsh/i18n";
-import type { HostSession } from "../../appModel";
 import type { Job } from "../../protocol";
 import { isSettled, projectedShell, projectedUsage } from "../../daemonProjection";
 import { archiveActionAllowed, isThreadWorking } from "../../threads";
@@ -38,14 +35,12 @@ import { thinkingLevelLabel } from "../../modelCatalog";
 import { m3, palette, withAlpha } from "../../theme";
 import { Icon, WorkingSpinner } from "../../ui";
 import {
-  M3Banner,
   M3Button,
   M3ChoiceItem,
   M3Divider,
   M3InfoRow,
   M3ListItem,
   M3ScrollForm,
-  M3SearchBar,
   M3Section,
   M3Sheet,
   M3Text,
@@ -225,80 +220,6 @@ function AndroidJobRow(props: { job: () => Job }) {
         </View>
       ) : null}
     </View>
-  );
-}
-
-export function AndroidDraftSessionSheet(props: {
-  sessions: () => HostSession[];
-  problem: () => string | null;
-  current: () => string | null;
-  onChoose: (sessionId: string | null) => void;
-  onClose: () => void;
-}) {
-  const query = signal("");
-  const filtered = () => {
-    const q = query().trim().toLowerCase();
-    const list = props.sessions();
-    if (q === "") return list;
-    return list.filter(
-      (session) =>
-        session.title.toLowerCase().includes(q) ||
-        session.cwd.toLowerCase().includes(q) ||
-        session.sessionId.toLowerCase().includes(q),
-    );
-  };
-
-  return (
-    <M3Sheet
-      testID="draft-session-dialog"
-      title={t("sessions.startOn")}
-      close={props.onClose}
-      detents={["medium", "large"]}
-      defaultDetent="large"
-    >
-      <View style={{ flex: 1, minHeight: 0 }}>
-        <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
-          <M3SearchBar
-            testID="draft-session-search"
-            value={query()}
-            onChange={(value) => query.set(value)}
-            placeholder={t("sessions.placeholder")}
-          />
-        </View>
-        <M3ScrollForm>
-          {props.problem() !== null ? <M3Banner tone="error" message={props.problem() ?? ""} /> : null}
-          <M3Section title={t("sessions.group")}>
-            <M3ChoiceItem
-              testID="draft-session-fresh"
-              headline={t("sessions.fresh")}
-              supportingText={t("sessions.freshSubtitle")}
-              selected={props.current() === null}
-              onPress={() => {
-                props.onChoose(null);
-                props.onClose();
-              }}
-            />
-            <Each of={filtered()} key={(session) => session.sessionId}>
-              {(session) => (
-                <View>
-                  <M3Divider />
-                  <M3ChoiceItem
-                    testID={`draft-session-${session().sessionId}`}
-                    headline={session().title}
-                    supportingText={session().cwd}
-                    selected={props.current() === session().sessionId}
-                    onPress={() => {
-                      props.onChoose(session().sessionId);
-                      props.onClose();
-                    }}
-                  />
-                </View>
-              )}
-            </Each>
-          </M3Section>
-        </M3ScrollForm>
-      </View>
-    </M3Sheet>
   );
 }
 

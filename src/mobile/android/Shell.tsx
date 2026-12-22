@@ -32,16 +32,12 @@ import { preferredAgent, preferredModel } from "../../sessionPreference";
 import {
   activeEnvironmentId,
   agentPresetChoice,
-  chooseDraftSession,
   closeModelPicker,
   composerCompletionHidden,
   composerCompletionKey,
   composerThinkingLevel,
   currentShell,
   draft,
-  draftSessionId,
-  hostSessions,
-  hostSessionsProblem,
   modelMenuOpen,
   noteCompletionWord,
   now,
@@ -53,7 +49,6 @@ import {
   projectRepositories,
   refreshCommands,
   refreshWorkModes,
-  sessionPanel,
   startEnvironments,
   threadWorkMode,
 } from "../../appModel";
@@ -92,7 +87,6 @@ import { AndroidModelPickerSheet } from "./ModelPickerSheet";
 import { AndroidNewThreadSheet } from "./NewThreadSheet";
 import {
   AndroidBackgroundJobsSheet,
-  AndroidDraftSessionSheet,
   AndroidProjectFilterSheet,
   AndroidThreadDetailsSheet,
 } from "./Sheets";
@@ -566,16 +560,6 @@ export function AndroidShell() {
           onPickWorkMode={pickWorkMode}
           onRetryWorkModes={() => refreshWorkModes(true)}
           onClose={closeModelPicker}
-        />
-      ) : null}
-
-      {sessionPanel() ? (
-        <AndroidDraftSessionSheet
-          sessions={hostSessions}
-          problem={hostSessionsProblem}
-          current={draftSessionId}
-          onChoose={chooseDraftSession}
-          onClose={() => sessionPanel.set(false)}
         />
       ) : null}
 

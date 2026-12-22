@@ -168,8 +168,8 @@ the composer, message search and sheets agree.
 | Hover a model row | the model's full info card fades and settles by the press scale, `instant`, ease-out | `duration()` gives 0; the card appears and disappears at once |
 | Hover a control with a tooltip | the tooltip bubble fades and settles by the press scale, `instant`, ease-out (instant inside NSH's grace period) | `duration()` gives 0; the bubble appears and disappears at once |
 | The background-tasks control appears, and its panel opens or closes | none when the control appears; the panel fades and settles by the press scale, `instant`, ease-out | `duration()` gives 0; the panel appears and disappears at once |
-| The composer's rate and cache banner appears above the card | none: it is a reading that follows the thread's state, so it arrives with the layout commit rather than as an entrance | same |
-| The rate reading hands off from a turn's estimate to the agent's reported sum | none: the words change in the same slot, which keeps its place and does not leave the banner between turns or tool steps | same |
+| The composer's statistics appear centred in its context strip on desktop (and in the attached banner on a phone) once the active thread has a reading, and are absent while it has none | none: it is a reading that follows the thread's state, so it arrives with the layout commit rather than as an entrance | same |
+| The rate reading hands off from a turn's estimate to the agent's reported sum | none: the words change in the same slot, which keeps its place and does not empty the slot between turns or tool steps | same |
 | A draft image arrives or leaves | none of ours | same |
 | A question in an `ask` card is answered | the next question replaces it in place and the header's count says where the person is; no slide or fade, the card stays under the pointer | same |
 
@@ -202,7 +202,7 @@ the device's own navigation already carries the motion.
 
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
-| Open or close a modal sheet (model picker, new thread, thread details, project filter, background tasks, draft sessions) | iOS: native UIKit `pageSheet`; Android: NSH bottom sheet slides from the edge while the scrim fades | both appear and disappear at rest; no slide or fade |
+| Open or close a modal sheet (model picker, new thread, thread details, project filter, background tasks) | iOS: native UIKit `pageSheet`; Android: NSH bottom sheet slides from the edge while the scrim fades | both appear and disappear at rest; no slide or fade |
 | The Android model picker opens on the selected model and agent chip | the list and chip row jump to them with no scroll animation, so they arrive already at rest with the sheet | same |
 | Drag a sheet's grabber between detents | NSH `Sheet` / UIKit sheet follows the finger and settles to the nearest detent | the sheet jumps to the chosen detent |
 | Open a thread, draft, settings, machines, SSH keys, changes, scripts or search page, or go back | iOS: native UIKit push/pop and swipe back; Android: native stack push/pop and predictive back | both settle at once |

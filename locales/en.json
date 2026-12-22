@@ -242,16 +242,6 @@
     "eiName": "ei",
     "agyName": "Antigravity"
   },
-  "sessions": {
-    "group": "Conversation",
-    "placeholder": "Start fresh or continue one…",
-    "title": "Stored conversations for a new thread",
-    "search": "Search stored conversations",
-    "empty": "No stored conversations yet.",
-    "fresh": "Start fresh",
-    "freshSubtitle": "A new conversation in this project",
-    "startOn": "Start on"
-  },
   "permissions": {
     "title": "Permissions",
     "current": "Current: %{label}",
@@ -381,12 +371,10 @@
   },
   "composer": {
     "liveRate": "≈ %{rate}",
-    "rateIdle": "-- tok/s",
     "liveRateTooltip": "Estimated from the characters streamed so far: %{tokens} tokens in %{seconds}s",
     "cacheHit": "Cache hit %{percent}%",
     "totalTokens": "%{tokens} tok",
     "contextPercent": "%{percent}%",
-    "contextUnknown": "--%",
     "askAnything": "Ask anything. @ files, $ skills, / commands",
     "submitting": "Submitting…",
     "preparing": "Preparing…",
@@ -402,7 +390,6 @@
     }
   },
   "workspace": {
-    "title": "Workspace",
     "choose": "Choose workspace",
     "header": "WORKSPACE",
     "newWorktree": "New worktree",

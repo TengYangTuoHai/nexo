@@ -1108,7 +1108,7 @@ function readAttachWorktree(value: unknown): AttachWorktreeAnswer {
   };
 }
 
-/** One stored conversation, as the picker lists it. */
+/** One stored conversation, as the harness host lists it. */
 export type StoredSession = {
   sessionId: string;
   title: string;

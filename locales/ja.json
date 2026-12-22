@@ -242,16 +242,6 @@
     "eiName": "ei",
     "agyName": "Antigravity"
   },
-  "sessions": {
-    "group": "会話",
-    "placeholder": "新規または続きから…",
-    "title": "新しいスレッドの保存済み会話",
-    "search": "保存済みの会話を検索",
-    "empty": "保存済みの会話はまだありません。",
-    "fresh": "新規に始める",
-    "freshSubtitle": "このプロジェクトでの新しい会話",
-    "startOn": "開始する会話"
-  },
   "permissions": {
     "title": "権限",
     "current": "現在: %{label}",
@@ -381,12 +371,10 @@
   },
   "composer": {
     "liveRate": "≈ %{rate}",
-    "rateIdle": "-- tok/s",
     "liveRateTooltip": "流れてきた文字数からの推定：%{tokens} tokens / %{seconds}s",
     "cacheHit": "キャッシュヒット %{percent}%",
     "totalTokens": "%{tokens} tok",
     "contextPercent": "%{percent}%",
-    "contextUnknown": "--%",
     "askAnything": "何でも入力。@ ファイル、$ スキル、/ コマンド",
     "submitting": "送信中…",
     "preparing": "準備中…",
@@ -402,7 +390,6 @@
     }
   },
   "workspace": {
-    "title": "ワークスペース",
     "choose": "ワークスペースを選択",
     "header": "ワークスペース",
     "newWorktree": "新しい worktree",

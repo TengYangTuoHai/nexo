@@ -64,9 +64,8 @@ inbox (`pi.steer` is `session/prompt` with `mode: "steer"`), and the thread deta
 card shows the host's own usage meter (context and tokens), the composer's `/` list
 offers the host's own commands, a background job the agent started appears as a
 badged control at the header's right end and opens a panel with its last line of
-output, a Stop button and its log, a new
-thread can continue one of the conversations the harness already holds, and a
-harness thread can be forked into another one — see [docs/agents.md](docs/agents.md).
+output, a Stop button and its log, and a harness thread can be forked into another
+one — see [docs/agents.md](docs/agents.md).
 
 What the route does not offer is refused rather than faked, and the refusal is what
 a client shows:
@@ -1444,18 +1443,18 @@ of the model on screen cannot.
 
 Closed, the control still names the level the thread runs with — T3 Code's
 `describeComposerEffort` suffix, drawn by `ModelEffort` in the same module: the
-level's word after the model's name, in `text-muted-foreground` at `max-w-24
-truncate`, taking the label's own colour under the pointer or while the popover is
-open. It reads the thread's `thinkingLevel`, which the daemon mirrors from Pi's
+level's word after the model's name, in `text-muted-foreground`, taking the
+label's own colour under the pointer or while the popover is open. It reads the
+thread's `thinkingLevel`, which the daemon mirrors from Pi's
 `get_state`, so the word is there before the picker has ever been opened and changes
 when Pi accepts another level; a session that has not reported one shows no word. A draft
 shows the preference instead — the level its first prompt will run — because that is the
 one the picker is about to set.
 
-The trigger names the model without the route suffix an agent may append after ` · `
-(`GPT-6.2-Astra · SuperGPT · Macmini` reads as `GPT-6.2-Astra`), and caps the name at
-T3 Code's compact `max-w-42`. The picker's rows still carry the full name; the
-trigger's accessibility label does too.
+The trigger names the model with the whole display name the catalog carries, including
+the route suffix an agent may append after ` · ` (`GPT-6.2-Astra · SuperGPT · Macmini`
+stays whole), and is not held to a fixed width. The footer lets the name take the room
+it needs and only ellipsizes it when the window leaves the control too little space.
 
 The catalog is the agent's, not the app's: the composer asks for
 `get_available_models` (or the harness's `models/catalog`, through the same answer)

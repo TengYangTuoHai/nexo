@@ -481,3 +481,42 @@ test("a draft can star models and reopen the Favorites rail", async () => {
   expect(app.shows("text:Fake Model")).toBe(false);
   await app.keyboard.press("escape");
 }, 120_000);
+
+test("the closed model control keeps the full model name and thinking level", async () => {
+  const model = "DeepSeek V4.1 Flash 1017 · OpenCode Go";
+  for (const appearance of ["light", "dark"] as const) {
+    const app = await launch({
+      theme_appearance: appearance,
+      session_preference: JSON.stringify({
+        agent: "pi",
+        machines: {
+          local: {
+            model: {
+              agent: "pi",
+              provider: "opencode-go",
+              id: "deepseek-v4-flash-1017",
+              name: model,
+            },
+            thinkingLevel: "xhigh",
+          },
+        },
+      }),
+    });
+    await openLocalDraft(app);
+
+    /* A closed trigger names the whole catalog row, including the route an
+     * agent appends after " · ", and the whole thinking-level word. Neither
+     * is held to the old fixed width cap while the footer has room for it. */
+    await app.waitFor(`text:${model}`, { timeout: 30000 });
+    await app.waitFor("id:model-effort");
+    expect(app.shows(`id:model-control >> text:${model}`)).toBe(true);
+    expect(app.shows("text:Extra High")).toBe(true);
+
+    const name = app.layout(`text:${model}`);
+    const control = app.layout("id:model-control");
+    if (name === null || control === null) throw new Error("the closed model control is not laid out");
+    expect(name.width).toBeGreaterThan(168);
+    expect(control.clipped).toBe(false);
+    await app.screenshot(`shots/model-22-closed-full-name-${appearance}.png`);
+  }
+}, 90_000);
