@@ -64,7 +64,11 @@ def next_release(base):
 
 
 def base_from_nsh_json():
-    version = json.loads((ROOT / "nsh.json").read_text())["version"]
+    # `nsh.json` carries localized strings (iOS permission descriptions are Chinese
+    # and Japanese), so it is UTF-8 on every runner. A Windows runner's default
+    # encoding is the ANSI code page (GBK on the `nexo-windows` machine), which
+    # cannot decode it; the read must say UTF-8 rather than inherit the locale.
+    version = json.loads((ROOT / "nsh.json").read_text(encoding="utf-8"))["version"]
     parsed = version.split(".")
     if len(parsed) != 3 or not all(part.isdigit() for part in parsed):
         raise ValueError(f"nsh.json version {version!r} is not a MAJOR.MINOR.PATCH release")
@@ -87,7 +91,7 @@ def preview_version(tags, commit_count):
 
 
 def daemon_version():
-    manifest = tomllib.loads((ROOT / "crates/nexo-daemon/Cargo.toml").read_text())
+    manifest = tomllib.loads((ROOT / "crates/nexo-daemon/Cargo.toml").read_text(encoding="utf-8"))
     return manifest["package"]["version"]
 
 
@@ -112,9 +116,9 @@ def main(argv):
         print(version)
         return 0
     manifest_path = ROOT / "nsh.json"
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["version"] = version
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     # The base is what makes the number right, so it is reported: a checkout that
     # found no release tag fell back to `nsh.json`, and a preview derived from a
     # lagging file is the bug this script exists to avoid. The workflow fails on
