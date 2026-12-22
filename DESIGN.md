@@ -131,6 +131,8 @@ line. Where a screen's change has no motion, that is written with its reason.
 | A prompt is sent | the list jumps to its end at once; none of ours, the person just acted and waits for the row they sent | same |
 | A row is appended while the list is at its end | the list keeps its distance from the end; none of ours, and its estimate is a lower bound, so the newest row growing to its measured height does not pass the end and snap back | same |
 | Switching to a thread while its fresh snapshot is read | the cached transcript is held back; a working spinner turns beside the label that says the state | NSH's own: the arc still draws, and the label says the state in words |
+| A picture is enlarged (the lightbox) | NSH's `Dialog` fade; none of ours beyond it, and the picture arrives already at its frame — the size its box learned opens the fit, so there is no resize under the reader | same |
+| Closing the lightbox | a press off the picture is the system's close (the backdrop's), the fade out; no motion of ours | same |
 | Details panel opens or closes | `LayoutAnimation` for that commit, `base`, ease-in-out both ways | `duration()` gives 0; the panel jumps |
 | A dialog opens (settings, add project, palette) | none of ours today — NSH's `Dialog` owns the sheet | same |
 | A diff line | color and a rule at its edge, set at once; no motion, a dense data cell read at a glance | same |

@@ -436,7 +436,12 @@ export function MarkdownBody(props: {
     }
     const entry = markdownImageEntry(at.key);
     if (entry !== null) {
-      openImagePreview(entry.source);
+      /* The daemon read its header, so its size is known: hand it to the lightbox
+       * so the frame is right before the enlarged copy decodes. */
+      const size = entry.width !== null && entry.height !== null
+        ? { width: entry.width, height: entry.height }
+        : undefined;
+      openImagePreview(entry.source, size);
       return;
     }
     // A press on a picture that is not here asks again: the first read may have
