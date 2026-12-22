@@ -187,6 +187,10 @@ export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
   const hover = signal(false);
   const label = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
   let bodyRef: ScrollRef | null = null;
+  /* True from the moment the body is opened until the layout that opens it
+   * has put it at its end. Only the layouts after that are new lines arriving
+   * while it is open, which animate into view. */
+  let opening = false;
 
   const line = (color: string, dotColor: string, testId: string | undefined) => (
     <View style={{ flexDirection: "row", alignItems: "center", width: "100%", minWidth: 0 }}>
@@ -294,10 +298,11 @@ export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
             scrollsToTop={false}
             ref={(node) => {
               bodyRef = node;
+              opening = node !== null;
               // Open at the end, without a scroll: the newest reasoning is what a
-              // thought still being written is read from. The lines that arrive
-              // while it is open scroll it, as they land.
-              if (node !== null && running()) node.scrollToEnd({ animated: false });
+              // thought is read from, whether it is still being written or done.
+              // The lines that arrive while it is open scroll it, as they land.
+              if (node !== null) node.scrollToEnd({ animated: false });
             }}
             style={{
               maxHeight: THINK_BODY_MAX_HEIGHT,
@@ -311,7 +316,10 @@ export function ThinkRow(props: { row: () => ThoughtRow; running: boolean }) {
               testID={`think-details-${row().id}`}
               style={{ color: messageForeground(), fontSize: THINK_BODY_FONT_SIZE, lineHeight: THINK_BODY_LINE_HEIGHT }}
               onLayout={() => {
-                if (running()) bodyRef?.scrollToEnd({ animated: true });
+                const opened = opening;
+                opening = false;
+                if (!running() || bodyRef === null) return;
+                bodyRef.scrollToEnd({ animated: !opened });
               }}
             >
               {text()}

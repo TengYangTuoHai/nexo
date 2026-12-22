@@ -1,5 +1,6 @@
-/** The Think row's opened body: a thought still being written shows its newest
- * lines as it opens, and the lines that follow stay in view. Run with
+/** The Think row's opened body: a thought shows its newest lines as it opens,
+ * whether it is still being written or done, and the lines that follow a
+ * running one stay in view. Run with
  * `scripts/test.sh tests/think-row-ui.test.tsx --target macos` for the shots. */
 import { expect, open, test } from "nsh/test";
 import { openLocalDraft } from "./support/test-new-thread";
@@ -51,3 +52,25 @@ test("the thought a turn is writing opens at its end in the transcript", async (
   await app.waitFor("text:Show less");
   await app.screenshot("shots/think-row-3-turn.png");
 }, 120_000);
+
+test("a finished thought opens at its end too", async () => {
+  const app = await open("./support/think-row-probe.tsx", { platform: "macos", width: 720, height: 640 });
+  await app.waitFor("id:probe");
+  expect(app.shows("id:think-details-done")).toBe(false);
+
+  await app.press("id:think-row-done");
+  await app.waitFor("id:think-details-done");
+
+  const box = app.layout("id:think-scroll-done");
+  const text = app.layout("id:think-details-done");
+  if (box === null || text === null) throw new Error("the opened body is not laid out");
+
+  // No longer running: the newest lines show on the first frame all the same.
+  expect(text.clipped).toBe(true);
+  expect(text.y).toBeLessThan(box.y);
+  expect(Math.abs(box.y + box.height - (text.y + text.height))).toBeLessThanOrEqual(END_SLACK);
+  await app.screenshot("shots/think-row-4-finished.png");
+
+  await app.press("id:think-collapse-done");
+  await app.waitFor("id:think-details-done", { state: "gone" });
+});

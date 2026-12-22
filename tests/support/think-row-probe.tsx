@@ -18,6 +18,10 @@ function Probe() {
         row={() => ({ kind: "thought", id: "probe", at: null, text: THOUGHT.slice(0, written()).join("\n\n") })}
         running={true}
       />
+      <ThinkRow
+        row={() => ({ kind: "thought", id: "done", at: null, text: THOUGHT.slice(0, 40).join("\n\n") })}
+        running={false}
+      />
       <Text
         testID="probe-more"
         onPress={() => written.set(written() + 8)}
