@@ -11,6 +11,7 @@
 import {
   Keyboard,
   LayoutAnimation,
+  UrlScheme,
   View,
   cleanup,
   effect,
@@ -27,6 +28,7 @@ import { projectedShell } from "../../daemonProjection";
 import { completionToken } from "../../composerCompletion";
 import { environmentSessions, stopAllEnvironments } from "../../environments";
 import { appLanguage } from "../../i18n";
+import { parsePairLink } from "../../pairLink";
 import { availableWorkModes, WorkModeConfirmation } from "../../permissions";
 import { preferredAgent, preferredModel } from "../../sessionPreference";
 import {
@@ -63,6 +65,7 @@ import {
   AndroidMachineFormPage,
   AndroidMachinesPage,
   AndroidPairHostPage,
+  AndroidPairScanPage,
   AndroidPickJumpPage,
   androidChooseMachineKey,
   androidSelectedMachineKeyId,
@@ -70,6 +73,7 @@ import {
   beginAndroidMachineEdit,
   beginAndroidMachines,
   beginAndroidPair,
+  beginAndroidPairLink,
 } from "./MachinesPages";
 import {
   AndroidAddKeyPage,
@@ -244,6 +248,28 @@ export function AndroidShell() {
     beginAndroidMachines();
     push("machines");
   };
+
+  /* A scanned or tapped `nexo://pair` link opens the pairing form; the person
+   * still presses Pair, so the link only fills fields. */
+  const openPairLink = (url: string) => {
+    const link = parsePairLink(url);
+    if (link === null) return;
+    beginAndroidMachines();
+    beginAndroidPairLink(link);
+    if (stack.routes().includes("machines")) {
+      popTo("machines");
+    } else {
+      push("machines");
+    }
+    push("machines:pair");
+  };
+
+  effect(() => {
+    // A launch link is handed over while the listener registers; defer the form
+    // writes to their own run.
+    const stop = UrlScheme.on("open", ({ url }) => queueMicrotask(() => openPairLink(url)));
+    return stop;
+  });
 
   const toggleSidebar = () => {
     LayoutAnimation.configureNext({
@@ -429,7 +455,24 @@ export function AndroidShell() {
     }
 
     if (route === "machines:pair") {
-      return <AndroidPairHostPage onBack={pop} onPaired={() => popTo("machines")} />;
+      return (
+        <AndroidPairHostPage
+          onBack={pop}
+          onPaired={() => popTo("machines")}
+          onScan={() => push("machines:scan")}
+        />
+      );
+    }
+    if (route === "machines:scan") {
+      return (
+        <AndroidPairScanPage
+          onScanned={(link) => {
+            beginAndroidPairLink(link);
+            popTo("machines:pair");
+          }}
+          onBack={pop}
+        />
+      );
     }
 
     if (route === "machines:pick-jump") {

@@ -10,6 +10,10 @@
 //!   client tokens are NEVER accepted on loopback admin routes (`/api/lan/*`).
 //! * Pairing codes are 6 digits, single-use, expire in 5 minutes, and invalidate
 //!   after 5 wrong guesses.
+//! * The LAN listener serves only connections whose two ends are private
+//!   (loopback, RFC 1918, or 100.64/10), so a connection that arrives from a
+//!   public address is refused before the request reaches the API. The status
+//!   lists only the private, non-virtual interface addresses a phone can reach.
 
 use crate::httpd::{self, Outcome};
 use crate::instance;
@@ -19,8 +23,10 @@ use mdns_sd::{ServiceDaemon, ServiceInfo};
 use nexo_core::platform;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::ffi::CStr;
 use std::fs;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,6 +38,9 @@ pub const SERVICE_TYPE: &str = "_nexo._tcp.local.";
 pub const PAIR_CODE_TTL_MS: i64 = 5 * 60 * 1000;
 pub const MAX_PAIR_ATTEMPTS: u32 = 5;
 const ACCEPT_POLL: Duration = Duration::from_millis(25);
+/// A public scanner can open connections in a loop; one log line is enough to
+/// explain the refusal without letting it grow the log without bound.
+static PRIVATE_PEER_LOGGED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -187,7 +196,7 @@ impl Lan {
             .map(|r| r.bound_port)
             .unwrap_or(inner.config.port);
         let addresses: Vec<String> = if listening {
-            local_ipv4_addresses()
+            reachable_ipv4_addresses()
                 .into_iter()
                 .map(|ip| format!("{ip}:{port}"))
                 .collect()
@@ -468,6 +477,16 @@ fn spawn_lan_accept_loop(
                         let _ = stream.shutdown(std::net::Shutdown::Both);
                         break;
                     }
+                    let local = stream.local_addr().ok().map(|address| address.ip());
+                    if !private_connection(local, Some(peer.ip())) {
+                        if !PRIVATE_PEER_LOGGED.swap(true, Ordering::Relaxed) {
+                            crate::serve::log(&format!(
+                                "LAN connection from {peer} refused: both ends must be on a private network"
+                            ));
+                        }
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        continue;
+                    }
                     let lan = Arc::clone(&lan);
                     let context = Arc::clone(&context);
                     let tickets = Arc::clone(&tickets);
@@ -620,7 +639,72 @@ fn write_config(state_dir: &Path, config: &LanConfig) -> Result<(), String> {
         .map_err(|error| format!("write lan config: {error}"))
 }
 
-fn local_ipv4_addresses() -> Vec<Ipv4Addr> {
+/// A LAN listener only serves peers whose two ends are private. A router
+/// port-forward presents a public client address, and a cloud VM's public
+/// interface presents a public local address; both are refused before the
+/// request reaches the HTTP parser, so the pairing code is not the only lock.
+fn private_connection(local: Option<IpAddr>, remote: Option<IpAddr>) -> bool {
+    match (local, remote) {
+        (Some(local), Some(remote)) => private_address(local) && private_address(remote),
+        _ => false,
+    }
+}
+
+fn private_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => private_network(ip),
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(ip) => private_network(ip),
+            None => false,
+        },
+    }
+}
+
+/// RFC 1918, loopback, and the 100.64/10 space Tailscale and some carriers use.
+/// A link-local or public address is not something a phone can reach as a LAN
+/// address, so it is neither listed nor accepted.
+fn private_network(ip: Ipv4Addr) -> bool {
+    ip.is_private() || ip.is_loopback() || shared_address(ip)
+}
+
+fn shared_address(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    octets[0] == 100 && (64..=127).contains(&octets[1])
+}
+
+fn reachable_lan_address(ip: Ipv4Addr) -> bool {
+    !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() && private_network(ip)
+}
+
+/// Interfaces whose addresses only this machine, or a container or VM it hosts,
+/// can reach. A private address alone does not say whether it leaves the
+/// machine, and a phone cannot route to `docker0`.
+fn virtual_interface(name: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "docker", "veth", "virbr", "vmnet", "vboxnet", "vEthernet", "podman", "cni",
+        "flannel", "cali", "lxcbr", "lxdbr",
+    ];
+    if PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
+        return true;
+    }
+    // Docker names its bridges `br-` plus the first 12 hex digits of the network
+    // id. A host bridge such as `br-lan` carries the LAN address and stays.
+    if let Some(suffix) = name.strip_prefix("br-") {
+        return suffix.len() == 12 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit());
+    }
+    // macOS gives its VM and container frameworks bridge100 and up; bridge0 and
+    // a host bridge such as br0 or vmbr0 carry the LAN address and stay.
+    match name.strip_prefix("bridge") {
+        Some(suffix) => {
+            suffix.len() == 3
+                && suffix.as_bytes()[0] != b'0'
+                && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
+fn reachable_ipv4_addresses() -> Vec<Ipv4Addr> {
     #[cfg(unix)]
     {
         let mut addrs = Vec::new();
@@ -635,16 +719,23 @@ fn local_ipv4_addresses() -> Vec<Ipv4Addr> {
                 && unsafe { (*entry.ifa_addr).sa_family } == libc::AF_INET as libc::sa_family_t
                 && (entry.ifa_flags & libc::IFF_LOOPBACK as u32) == 0
                 && (entry.ifa_flags & libc::IFF_UP as u32) != 0
+                && !entry.ifa_name.is_null()
             {
-                let sin = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
-                let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
-                if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() && !addrs.contains(&ip) {
-                    addrs.push(ip);
+                let name = unsafe { CStr::from_ptr(entry.ifa_name) }.to_string_lossy();
+                if !virtual_interface(name.as_ref()) {
+                    let sin = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
+                    let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                    if reachable_lan_address(ip) && !addrs.contains(&ip) {
+                        addrs.push(ip);
+                    }
                 }
             }
             cur = entry.ifa_next;
         }
         unsafe { libc::freeifaddrs(ifap) };
+        // A tailnet or carrier CGNAT address reaches fewer devices than the LAN
+        // one; `sort_by_key` keeps interface order among equal addresses.
+        addrs.sort_by_key(|ip| shared_address(*ip));
         addrs
     }
     #[cfg(not(unix))]
@@ -670,5 +761,92 @@ mod tests {
     fn host_label_is_dns_safe() {
         assert_eq!(sanitize_host_label("My MacBook Pro!"), "my-macbook-pro");
         assert_eq!(sanitize_host_label("   "), "nexo-host");
+    }
+
+    #[test]
+    fn virtual_interfaces_are_not_listed_as_lan_addresses() {
+        for name in [
+            "docker0",
+            "br-1a2b3c4d5e6f",
+            "veth8f21",
+            "virbr0",
+            "vmnet8",
+            "vboxnet0",
+            "vEthernet (WSL)",
+            "podman0",
+            "cni0",
+            "flannel.1",
+            "cali123",
+            "lxcbr0",
+            "lxdbr0",
+            "bridge100",
+        ] {
+            assert!(virtual_interface(name), "{name}");
+        }
+        for name in [
+            "en0",
+            "eth0",
+            "wlan0",
+            "tailscale0",
+            "utun3",
+            "br-lan",
+            "br-1a2b3",
+            "br0",
+            "vmbr0",
+            "bridge0",
+            "bridge10",
+            "bridge1000",
+        ] {
+            assert!(!virtual_interface(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_private_addresses_can_reach_or_be_listed_by_the_lan_listener() {
+        for text in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.2",
+            "100.64.0.1",
+            "100.127.255.254",
+            "::ffff:192.168.1.2",
+        ] {
+            let ip: IpAddr = text.parse().expect(text);
+            assert!(private_address(ip), "{text}");
+        }
+        for text in [
+            "8.8.8.8",
+            "172.32.0.1",
+            "192.169.1.1",
+            "169.254.1.1",
+            "100.63.255.255",
+            "100.128.0.1",
+            "2001:db8::1",
+        ] {
+            let ip: IpAddr = text.parse().expect(text);
+            assert!(!private_address(ip), "{text}");
+        }
+
+        let lan = Some("192.168.1.2".parse().unwrap());
+        let public = Some("8.8.8.8".parse().unwrap());
+        assert!(private_connection(lan, lan));
+        assert!(!private_connection(lan, public));
+        assert!(!private_connection(public, lan));
+        assert!(!private_connection(None, lan));
+        assert!(!private_connection(lan, None));
+    }
+
+    #[test]
+    fn only_private_non_loopback_addresses_are_listed() {
+        for text in ["10.0.0.1", "192.168.1.2", "100.64.0.1"] {
+            let ip: Ipv4Addr = text.parse().expect(text);
+            assert!(reachable_lan_address(ip), "{text}");
+        }
+        for text in ["127.0.0.1", "0.0.0.0", "8.8.8.8", "169.254.1.1"] {
+            let ip: Ipv4Addr = text.parse().expect(text);
+            assert!(!reachable_lan_address(ip), "{text}");
+        }
     }
 }

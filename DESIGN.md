@@ -230,6 +230,7 @@ the device's own navigation already carries the motion.
 | Nearby host list updates after mDNS scan | none: rows appear and status text switches from `Scanning…` to the result | same |
 | Open a discovered host, manual LAN pair, SSH machine editor or SSH keys | iOS: native `NavStack` push with swipe back; Android: native `NavStack` push with predictive back | settles at once |
 | Press a host row, scan action or pair button | iOS: opacity dim on press; Android: native Material ripple | system reduced motion |
+| Open the pairing QR scanner; a code returns to the form | system camera preview; iOS: native `NavStack` push and back; Android: native push with predictive back; the form fields change in place | settles at once |
 | Desktop Settings → Environments LAN switch & pairing code | `Switch` track/thumb uses existing theme transition; pairing code and paired device rows appear in place | instant |
 
 ### What is deliberately not animated

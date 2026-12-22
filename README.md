@@ -36,6 +36,35 @@ collide with one that is already running. A configured port that cannot be bound
 makes the daemon refuse to start rather than silently choosing another, so a
 client never reaches an unrelated service on the port it expects.
 
+A machine with only the daemon — an SSH host, WSL, a server with no window — uses
+`nexo-daemon` itself for the pairing controls the desktop's
+Settings → Environments would otherwise offer:
+
+```sh
+nexo-daemon lan enable     # opt in; the choice persists in lan.json
+nexo-daemon lan status     # addresses, port, paired devices, active code
+nexo-daemon pair           # mint a fresh 6-digit code and print the address
+```
+
+`--state-dir` defaults to `NEXO_STATE_DIR`, then `~/.nexo`; `--json` prints the
+daemon's status answer for scripts. When the app publishes a remote daemon it
+also links `~/.local/bin/nexo-daemon` to that version, so a shell with
+`~/.local/bin` on `PATH` can call it by name over SSH. `~/.local/bin/nexo`
+remains the desktop app on Linux.
+
+The LAN listener only accepts a connection whose local and client addresses are
+both private (loopback, LAN, or tailnet), so a connection that arrives from a
+public address is refused before it reaches the API. `lan status` lists only
+those addresses and skips container/VM interfaces such as `docker0`.
+
+`nexo-daemon pair` also prints a `nexo://pair?host=…&port=…&code=…` link and its
+QR code. Scanning it with the phone's camera opens Nexo on the pairing form with
+the host, port and code filled in; the pairing form's **Scan QR code** action
+reads the same link with a live camera. The person still presses Pair. The app
+claims the `nexo` scheme (`nsh.json`), and a link or code is untrusted input that
+only fills the form. With more than one address, the link uses the first one (LAN
+before tailnet); the other addresses are printed for manual entry.
+
 ### DeepSeek Harness
 
 A thread can also run DeepSeek Harness, chosen when the thread is created. The

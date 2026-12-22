@@ -9,6 +9,9 @@
 import { Text, View, signal } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { t } from "nsh/i18n";
+import { AppSettings } from "nsh/mobile";
+import { ScanArea, ScannerView } from "nsh-scanner";
+import type { DetectedBarcode } from "nsh-scanner";
 import {
   beginEnvironments,
   clearLanError,
@@ -28,6 +31,8 @@ import {
   scanLan,
 } from "../../environments";
 import type { DiscoveredLanHost, EnvironmentSession, RemoteEnvironment } from "../../environments";
+import type { PairLink } from "../../pairLink";
+import { parsePairLink } from "../../pairLink";
 import { clearKeysError, refreshKeys, sshKeyName, sshKeys } from "../../sshKeys";
 import { m3, palette } from "../../theme";
 import { Icon, WorkingSpinner } from "../../ui";
@@ -47,6 +52,7 @@ import {
   M3TextField,
 } from "./ui";
 import lockIcon from "../../../assets/icons/lock.svg";
+import qrCodeIcon from "../../../assets/icons/qr-code.svg";
 import refreshIcon from "../../../assets/icons/refresh.svg";
 import serverIcon from "../../../assets/icons/server.svg";
 
@@ -91,6 +97,16 @@ export function beginAndroidPair(found: DiscoveredLanHost | null): void {
     pairPort.set(String(found.port));
     pairFromDiscovery.set(true);
   }
+}
+
+/** A `nexo://pair` link: fill the same form a discovered host fills. */
+export function beginAndroidPairLink(link: PairLink): void {
+  clearLanError();
+  pairName.set("");
+  pairHost.set(link.host);
+  pairPort.set(String(link.port));
+  pairCode.set(link.code);
+  pairFromDiscovery.set(false);
 }
 
 export function beginAndroidMachineEdit(row: RemoteEnvironment | null): void {
@@ -386,7 +402,7 @@ export function AndroidMachinesPage(props: {
   );
 }
 
-export function AndroidPairHostPage(props: { onBack: () => void; onPaired: () => void }) {
+export function AndroidPairHostPage(props: { onBack: () => void; onPaired: () => void; onScan: () => void }) {
   const pairNow = async () => {
     const portNum = Number(pairPort().trim());
     const ok = await pairLanHost(pairHost(), portNum, pairCode(), pairName());
@@ -401,6 +417,16 @@ export function AndroidPairHostPage(props: { onBack: () => void; onPaired: () =>
     >
       <M3ScrollForm>
         {lanError() !== null ? <M3Banner tone="error" message={lanError() ?? ""} /> : null}
+
+        <M3Section title={t("mobile.machinesSheet.scanTitle")}>
+          <M3ListItem
+            testID="pair-scan"
+            headline={t("mobile.machinesSheet.scanCode")}
+            supportingText={t("mobile.machinesSheet.scanHint")}
+            leading={<Icon src={qrCodeIcon} size={22} tint={m3.primary} />}
+            onPress={props.onScan}
+          />
+        </M3Section>
 
         <M3Section title={t("mobile.machinesSheet.hostSection")} footer={t("mobile.machinesSheet.hostFooter")}>
           <View style={{ padding: 16, gap: 14 }}>
@@ -461,6 +487,107 @@ export function AndroidPairHostPage(props: { onBack: () => void; onPaired: () =>
           onPress={() => void pairNow()}
         />
       </M3ScrollForm>
+    </M3Page>
+  );
+}
+
+/** The camera, for the QR code `nexo-daemon pair` prints. */
+export function AndroidPairScanPage(props: { onScanned: (link: PairLink) => void; onBack: () => void }) {
+  const error = signal<string | null>(null);
+  const hint = signal<string | null>(null);
+  const canOpenSettings = signal(false);
+  void AppSettings.available().then(canOpenSettings.set);
+
+  const scan = (codes: DetectedBarcode[]) => {
+    for (const code of codes) {
+      const link = parsePairLink(code.rawValue);
+      if (link !== null) {
+        props.onScanned(link);
+        return;
+      }
+    }
+    hint.set(t("mobile.machinesSheet.scanInvalid"));
+  };
+
+  const message = () => {
+    switch (error()) {
+      case "EACCES":
+        return t("mobile.machinesSheet.scanDenied");
+      case "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM":
+        return t("mobile.machinesSheet.scanUnavailable");
+      case "EBUSY":
+        return t("mobile.machinesSheet.scanBusy");
+      default:
+        return t("mobile.machinesSheet.scanFailed");
+    }
+  };
+
+  return (
+    <M3Page testID="pair-scan-page" title={t("mobile.machinesSheet.scanTitle")} onBack={props.onBack}>
+      <View style={{ flex: 1, minHeight: 0, backgroundColor: palette.mediaOverlayHover }}>
+        <ScannerView
+          class="flex-1 items-center justify-center"
+          formats={["qr_code"]}
+          accessibilityLabel={t("mobile.machinesSheet.scanTitle")}
+          onScan={({ codes }) => scan(codes)}
+          onError={({ code }) => error.set(code)}
+          onReady={() => error.set(null)}
+        >
+          <ScanArea class="aspect-square w-[72%] max-w-[420px]" maskStyle={{ backgroundColor: palette.scrim }}>
+            <View
+              style={{
+                width: "100%",
+                height: "100%",
+                borderWidth: 2,
+                borderColor: palette.mediaOverlayForeground,
+                borderRadius: 18,
+                pointerEvents: "none",
+              }}
+            />
+          </ScanArea>
+          <View style={{ position: "absolute", top: 16, left: 16, right: 16, alignItems: "center", pointerEvents: "none" }}>
+            <View
+              style={{
+                backgroundColor: palette.mediaOverlay,
+                borderRadius: 16,
+                paddingHorizontal: 14,
+                paddingVertical: 8,
+              }}
+            >
+              <M3Text color={palette.mediaOverlayForeground} style={{ textAlign: "center", lineHeight: 19 }}>
+                {hint() ?? t("mobile.machinesSheet.scanHint")}
+              </M3Text>
+            </View>
+          </View>
+          {error() !== null ? (
+            <View
+              style={{
+                position: "absolute",
+                left: 16,
+                right: 16,
+                bottom: 24,
+                gap: 12,
+                backgroundColor: palette.mediaOverlay,
+                borderRadius: 16,
+                padding: 16,
+              }}
+            >
+              <M3Text color={palette.mediaOverlayForeground} style={{ fontSize: 15, lineHeight: 20 }}>
+                {message()}
+              </M3Text>
+              {error() === "EACCES" && canOpenSettings() ? (
+                <M3Button
+                  testID="pair-scan-settings"
+                  title={t("mobile.machinesSheet.openSettings")}
+                  variant="filled"
+                  fullWidth
+                  onPress={() => void AppSettings.open().catch(() => {})}
+                />
+              ) : null}
+            </View>
+          ) : null}
+        </ScannerView>
+      </View>
     </M3Page>
   );
 }

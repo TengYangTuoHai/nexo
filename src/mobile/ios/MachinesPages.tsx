@@ -12,6 +12,9 @@ import { Text, View, signal } from "nsh";
 import type { HeaderItem } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
 import { t } from "nsh/i18n";
+import { AppSettings } from "nsh/mobile";
+import { ScanArea, ScannerView } from "nsh-scanner";
+import type { DetectedBarcode } from "nsh-scanner";
 import {
   beginEnvironments,
   clearLanError,
@@ -31,6 +34,8 @@ import {
   scanLan,
 } from "../../environments";
 import type { DiscoveredLanHost, EnvironmentSession, RemoteEnvironment } from "../../environments";
+import type { PairLink } from "../../pairLink";
+import { parsePairLink } from "../../pairLink";
 import { clearKeysError, refreshKeys, sshKeyName, sshKeys } from "../../sshKeys";
 import { palette } from "../../theme";
 import { Icon, WorkingSpinner } from "../../ui";
@@ -51,6 +56,7 @@ import {
   hapticNotification,
 } from "./ui";
 import lockIcon from "../../../assets/icons/lock.svg";
+import qrCodeIcon from "../../../assets/icons/qr-code.svg";
 import refreshIcon from "../../../assets/icons/refresh.svg";
 import serverIcon from "../../../assets/icons/server.svg";
 
@@ -95,6 +101,16 @@ export function beginIosPair(found: DiscoveredLanHost | null): void {
     pairPort.set(String(found.port));
     pairFromDiscovery.set(true);
   }
+}
+
+/** A `nexo://pair` link: fill the same form a discovered host fills. */
+export function beginIosPairLink(link: PairLink): void {
+  clearLanError();
+  pairName.set("");
+  pairHost.set(link.host);
+  pairPort.set(String(link.port));
+  pairCode.set(link.code);
+  pairFromDiscovery.set(false);
 }
 
 export function beginIosMachineEdit(row: RemoteEnvironment | null): void {
@@ -368,7 +384,7 @@ export function IosMachinesPage(props: {
   );
 }
 
-export function IosPairHostPage(props: { onPaired: () => void }) {
+export function IosPairHostPage(props: { onPaired: () => void; onScan: () => void }) {
   const pairNow = async () => {
     const portNum = Number(pairPort().trim());
     const ok = await pairLanHost(pairHost(), portNum, pairCode(), pairName());
@@ -403,6 +419,16 @@ export function IosPairHostPage(props: { onPaired: () => void }) {
     >
       <IosForm>
         {lanError() !== null ? <IosBanner message={lanError() ?? ""} /> : null}
+
+        <IosSection title={t("mobile.machinesSheet.scanTitle")}>
+          <IosLinkRow
+            testID="pair-scan"
+            title={t("mobile.machinesSheet.scanCode")}
+            subtitle={t("mobile.machinesSheet.scanHint")}
+            leading={<Icon src={qrCodeIcon} size={18} tint={c().accent} style={{ flexShrink: 0 }} />}
+            action={props.onScan}
+          />
+        </IosSection>
 
         <IosSection title={t("mobile.machinesSheet.hostSection")} footer={t("mobile.machinesSheet.hostFooter")}>
           <IosField
@@ -454,6 +480,108 @@ export function IosPairHostPage(props: { onPaired: () => void }) {
           />
         </IosSection>
       </IosForm>
+    </IosPage>
+  );
+}
+
+/** The camera, for the QR code `nexo-daemon pair` prints. */
+export function IosPairScanPage(props: { onScanned: (link: PairLink) => void }) {
+  const error = signal<string | null>(null);
+  const hint = signal<string | null>(null);
+  const canOpenSettings = signal(false);
+  void AppSettings.available().then(canOpenSettings.set);
+
+  const scan = (codes: DetectedBarcode[]) => {
+    for (const code of codes) {
+      const link = parsePairLink(code.rawValue);
+      if (link !== null) {
+        props.onScanned(link);
+        return;
+      }
+    }
+    hint.set(t("mobile.machinesSheet.scanInvalid"));
+  };
+
+  const message = () => {
+    switch (error()) {
+      case "EACCES":
+        return t("mobile.machinesSheet.scanDenied");
+      case "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM":
+        return t("mobile.machinesSheet.scanUnavailable");
+      case "EBUSY":
+        return t("mobile.machinesSheet.scanBusy");
+      default:
+        return t("mobile.machinesSheet.scanFailed");
+    }
+  };
+
+  return (
+    <IosPage
+      testID="pair-scan-page"
+      title={t("mobile.machinesSheet.scanTitle")}
+      backTitle={t("mobile.machinesSheet.pairHost")}
+      backgroundColor={palette.mediaOverlayHover}
+    >
+      <ScannerView
+        class="flex-1 items-center justify-center"
+        formats={["qr_code"]}
+        accessibilityLabel={t("mobile.machinesSheet.scanTitle")}
+        onScan={({ codes }) => scan(codes)}
+        onError={({ code }) => error.set(code)}
+        onReady={() => error.set(null)}
+      >
+        <ScanArea class="aspect-square w-[72%] max-w-[420px]" maskStyle={{ backgroundColor: palette.scrim }}>
+          <View
+            style={{
+              width: "100%",
+              height: "100%",
+              borderWidth: 2,
+              borderColor: palette.mediaOverlayForeground,
+              borderRadius: 18,
+              pointerEvents: "none",
+            }}
+          />
+        </ScanArea>
+        <View style={{ position: "absolute", top: 16, left: 16, right: 16, alignItems: "center", pointerEvents: "none" }}>
+          <View
+            style={{
+              backgroundColor: palette.mediaOverlay,
+              borderRadius: 16,
+              paddingHorizontal: 14,
+              paddingVertical: 8,
+            }}
+          >
+            <Text style={{ color: palette.mediaOverlayForeground, fontSize: 14, lineHeight: 19, textAlign: "center" }}>
+              {hint() ?? t("mobile.machinesSheet.scanHint")}
+            </Text>
+          </View>
+        </View>
+        {error() !== null ? (
+          <View
+            style={{
+              position: "absolute",
+              left: 16,
+              right: 16,
+              bottom: 24,
+              gap: 12,
+              backgroundColor: palette.mediaOverlay,
+              borderRadius: 16,
+              padding: 16,
+            }}
+          >
+            <Text style={{ color: palette.mediaOverlayForeground, fontSize: 15, lineHeight: 20 }}>{message()}</Text>
+            {error() === "EACCES" && canOpenSettings() ? (
+              <IosButton
+                testID="pair-scan-settings"
+                title={t("mobile.machinesSheet.openSettings")}
+                primary
+                fullWidth
+                action={() => void AppSettings.open().catch(() => {})}
+              />
+            ) : null}
+          </View>
+        ) : null}
+      </ScannerView>
     </IosPage>
   );
 }

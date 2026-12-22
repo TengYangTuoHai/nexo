@@ -12,6 +12,7 @@
 
 import {
   Keyboard,
+  UrlScheme,
   View,
   cleanup,
   effect,
@@ -27,6 +28,7 @@ import { projectedShell } from "../../daemonProjection";
 import { completionToken } from "../../composerCompletion";
 import { environmentSessions, stopAllEnvironments } from "../../environments";
 import { appLanguage } from "../../i18n";
+import { parsePairLink } from "../../pairLink";
 import { availableWorkModes, WorkModeConfirmation } from "../../permissions";
 import { preferredAgent, preferredModel } from "../../sessionPreference";
 import {
@@ -60,11 +62,13 @@ import {
   IosMachineFormPage,
   IosMachinesPage,
   IosPairHostPage,
+  IosPairScanPage,
   IosPickJumpPage,
   beginIosHttpDetail,
   beginIosMachineEdit,
   beginIosMachines,
   beginIosPair,
+  beginIosPairLink,
   iosChooseMachineKey,
   iosSelectedMachineKeyId,
 } from "./MachinesPages";
@@ -228,6 +232,28 @@ export function IosShell() {
     beginIosMachines();
     pushRoute("machines");
   };
+
+  /* A scanned or tapped `nexo://pair` link opens the pairing form; the person
+   * still presses Pair, so the link only fills fields. */
+  const openPairLink = (url: string) => {
+    const link = parsePairLink(url);
+    if (link === null) return;
+    beginIosMachines();
+    beginIosPairLink(link);
+    if (stack.routes().includes("machines")) {
+      popToRoute("machines");
+    } else {
+      pushRoute("machines");
+    }
+    pushRoute("machines:pair");
+  };
+
+  effect(() => {
+    // A launch link is handed over while the listener registers; defer the form
+    // writes to their own run.
+    const stop = UrlScheme.on("open", ({ url }) => queueMicrotask(() => openPairLink(url)));
+    return stop;
+  });
 
   const leaveConversation = () => {
     if (draftOpen()) draftOpen.set(false);
@@ -399,7 +425,22 @@ export function IosShell() {
     }
 
     if (route === "machines:pair") {
-      return <IosPairHostPage onPaired={() => popToRoute("machines")} />;
+      return (
+        <IosPairHostPage
+          onPaired={() => popToRoute("machines")}
+          onScan={() => pushRoute("machines:scan")}
+        />
+      );
+    }
+    if (route === "machines:scan") {
+      return (
+        <IosPairScanPage
+          onScanned={(link) => {
+            beginIosPairLink(link);
+            popToRoute("machines:pair");
+          }}
+        />
+      );
     }
 
     if (route === "machines:pick-jump") {

@@ -3,6 +3,9 @@
   "id": "dev.nexo.nsh",
   "version": "1.0.8",
   "nsh": ">=0.10",
+  "schemes": [
+    "nexo"
+  ],
   "application": {
     "quitMode": "lastWindowClosed"
   },
@@ -34,9 +37,18 @@
   "ios": {
     "infoPlist": {
       "NSLocalNetworkUsageDescription": "Nexo discovers and connects to Nexo hosts on your local network.",
+      "NSCameraUsageDescription": "Nexo scans a pairing QR code from the host.",
       "NSBonjourServices": [
         "_nexo._tcp"
       ]
+    },
+    "infoPlistStrings": {
+      "zh-Hans": {
+        "NSCameraUsageDescription": "Nexo 扫描主机显示的配对二维码。"
+      },
+      "ja": {
+        "NSCameraUsageDescription": "Nexo はホストが表示するペアリング QR コードをスキャンします。"
+      }
     }
   },
   "android": {
@@ -260,5 +272,8 @@
     "notifications": true,
     "openUrl": true,
     "statusBar": true
+  },
+  "dependencies": {
+    "nsh-scanner": "^0.2.0"
   }
 }

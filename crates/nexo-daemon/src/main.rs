@@ -1,22 +1,29 @@
 //! The daemon process: a CLI over [`nexo_daemon::serve`].
 //!
 //! ```text
-//! nexo-daemon run   --state-dir DIR [--pi-binary PATH] [--port PORT]   start; exits 2 if one runs already
-//! nexo-daemon stop  --state-dir DIR                                   SIGTERM the running instance
-//! nexo-daemon probe --state-dir DIR                                   print the live instance as JSON
-//! nexo-daemon compact --state-dir DIR                                 compact an offline store
+//! nexo-daemon run     [--state-dir DIR] [--pi-binary PATH] [--port PORT] [--lan]
+//! nexo-daemon stop    [--state-dir DIR]
+//! nexo-daemon probe   [--state-dir DIR]
+//! nexo-daemon compact [--state-dir DIR]
+//! nexo-daemon lan     status|enable|disable [--json] [--state-dir DIR]
+//! nexo-daemon pair    [--json] [--state-dir DIR]
 //! ```
+//!
+//! `--state-dir` defaults to `NEXO_STATE_DIR`, then `~/.nexo`.
 
 use nexo_daemon::config::{PORT_ENV, resolve_port};
+use nexo_daemon::control;
+use nexo_daemon::httpd;
+use nexo_daemon::pairing;
 use nexo_daemon::serve::{self, Config};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process;
 #[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 static TERMINATING: AtomicBool = AtomicBool::new(false);
@@ -41,7 +48,7 @@ fn main() {
     let action = args.first().map(String::as_str).unwrap_or("run");
     let state_dir = match flag(&args, "--state-dir") {
         Some(value) => PathBuf::from(value),
-        None => fail("BAD_ARGS", "--state-dir is required", 64),
+        None => default_state_dir(),
     };
 
     match action {
@@ -68,6 +75,8 @@ fn main() {
             Ok(deleted) => out(json!({ "ok": true, "deletedDraftEvents": deleted })),
             Err(error) => fail("COMPACT", &error.to_string(), 1),
         },
+        "lan" => run_lan(&args, &state_dir),
+        "pair" => run_pair(&args, &state_dir),
         other => fail("BAD_ARGS", &format!("unknown action '{other}'"), 64),
     }
 }
@@ -120,6 +129,256 @@ fn run(
     daemon.shutdown();
     serve::log("stopped");
     out(json!({ "ok": true, "stopped": true }))
+}
+
+/// The state directory the app would use, so a daemon-only host can name its
+/// commands without repeating `--state-dir`.
+fn default_state_dir() -> PathBuf {
+    match nexo_core::bootstrap::state_dir() {
+        Ok(path) => path,
+        Err(message) => fail("BAD_ARGS", &message, 64),
+    }
+}
+
+fn run_lan(args: &[String], state_dir: &Path) -> ! {
+    let as_json = args.iter().any(|arg| arg == "--json");
+    let status = match args.get(1).map(String::as_str) {
+        Some("status") => admin(state_dir, "GET", httpd::LAN_STATUS_PATH, None),
+        Some("enable") => admin(
+            state_dir,
+            "POST",
+            httpd::LAN_ENABLE_PATH,
+            Some(json!({ "enabled": true })),
+        ),
+        Some("disable") => admin(
+            state_dir,
+            "POST",
+            httpd::LAN_ENABLE_PATH,
+            Some(json!({ "enabled": false })),
+        ),
+        _ => fail("BAD_ARGS", "lan needs one of: status, enable, disable", 64),
+    };
+    if as_json {
+        out(status);
+    } else {
+        println!("{}", lan_status_text(&status));
+        process::exit(0)
+    }
+}
+
+fn run_pair(args: &[String], state_dir: &Path) -> ! {
+    let as_json = args.iter().any(|arg| arg == "--json");
+    let status = admin(state_dir, "POST", httpd::LAN_PAIR_CODE_PATH, None);
+    let link = pairing::link(&status);
+    if as_json {
+        let mut body = status;
+        body["pairingUrl"] = match link.as_deref() {
+            Some(link) => Value::String(link.to_owned()),
+            None => Value::Null,
+        };
+        out(body);
+    } else {
+        println!("{}", pair_text(&status, link.as_deref()));
+        process::exit(0)
+    }
+}
+
+/// Sends one admin request and turns every failure into this CLI's JSON error
+/// shape, so a script sees a stable `code` instead of a panic or empty stdout.
+fn admin(state_dir: &Path, method: &str, path: &str, body: Option<Value>) -> Value {
+    let reply = match control::request(state_dir, method, path, body.as_ref()) {
+        Ok(reply) => reply,
+        Err(control::Error::NoDescriptor) => fail(
+            "NOT_RUNNING",
+            &format!("no daemon is running in {}", state_dir.display()),
+            3,
+        ),
+        Err(control::Error::Unreachable) => fail(
+            "STALE_DESCRIPTOR",
+            "a descriptor exists but its endpoint does not answer",
+            3,
+        ),
+        Err(control::Error::Invalid(message)) => fail("ADMIN", &message, 3),
+    };
+    if !(200..300).contains(&reply.status)
+        || reply.body.get("ok").and_then(Value::as_bool) == Some(false)
+    {
+        fail_reply(reply)
+    } else {
+        reply.body
+    }
+}
+
+fn fail_reply(reply: control::Reply) -> ! {
+    let code = reply
+        .body
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or("ADMIN_FAILED");
+    let base = reply
+        .body
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("the daemon answered HTTP {}", reply.status));
+    let message = if code == "LAN_DISABLED" {
+        format!("{base}; run `nexo-daemon lan enable` first")
+    } else {
+        base
+    };
+    fail(code, &message, 1)
+}
+
+fn lan_status_text(status: &Value) -> String {
+    let enabled = status.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let listening = status
+        .get("listening")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let port = status.get("port").and_then(Value::as_u64).unwrap_or(0);
+    let addresses = string_list(status, "addresses");
+    let mut lines = Vec::new();
+    if !enabled {
+        lines.push("LAN access: off".to_owned());
+    } else if listening {
+        lines.push("LAN access: on".to_owned());
+        if addresses.is_empty() {
+            lines.push(format!("Addresses: none found (port {port})"));
+        } else {
+            lines.push(format!("Addresses: {}", addresses.join(", ")));
+        }
+    } else {
+        lines.push("LAN access: on, but not listening".to_owned());
+        if port > 0 {
+            lines.push(format!("Port: {port}"));
+        }
+    }
+    if let Some(error) = status
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+    {
+        lines.push(format!("Error: {error}"));
+    }
+    if enabled {
+        if let Some(code) = status
+            .get("activePairingCode")
+            .and_then(|value| value.get("code"))
+            .and_then(Value::as_str)
+        {
+            let expiry = match pairing_remaining(status) {
+                Some(remaining) => format!("expires in {remaining}"),
+                None => "expired".to_owned(),
+            };
+            lines.push(format!("Pairing code: {code} ({expiry})"));
+        }
+        let clients = client_names(status);
+        if clients.is_empty() {
+            lines.push("Paired devices: none".to_owned());
+        } else {
+            lines.push(format!("Paired devices: {}", clients.join(", ")));
+        }
+    }
+    lines.join("\n")
+}
+
+fn pair_text(status: &Value, link: Option<&str>) -> String {
+    let name = status
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("this computer");
+    let addresses = string_list(status, "addresses");
+    let port = status.get("port").and_then(Value::as_u64).unwrap_or(0);
+    let address = if addresses.is_empty() {
+        format!("none found (port {port})")
+    } else {
+        addresses.join(", ")
+    };
+    let code = status
+        .get("activePairingCode")
+        .and_then(|value| value.get("code"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let expiry = match pairing_remaining(status) {
+        Some(remaining) => format!("in {remaining}"),
+        None => "expired".to_owned(),
+    };
+    let mut lines = vec![
+        format!("Pairing with {name}."),
+        format!("Addresses: {address}"),
+        format!("Pairing code: {code}"),
+        format!("Expires: {expiry}"),
+    ];
+    match link {
+        Some(link) => {
+            lines.push(String::new());
+            lines.push(format!("Pairing link: {link}"));
+            lines.push(String::new());
+            lines.push("On the phone: scan this code, or add a machine → Pair host.".to_owned());
+            if let Some(qr) = pairing::terminal_qr(link) {
+                lines.push(String::new());
+                lines.push(qr);
+            }
+        }
+        None => {
+            lines.push(String::new());
+            lines.push(
+                "On the phone: Add machine → Pair host; enter an address above, its port, and the code."
+                    .to_owned(),
+            );
+        }
+    }
+    lines.join("\n")
+}
+
+fn string_list(status: &Value, key: &str) -> Vec<String> {
+    status
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn client_names(status: &Value) -> Vec<String> {
+    status
+        .get("clients")
+        .and_then(Value::as_array)
+        .map(|clients| {
+            clients
+                .iter()
+                .filter_map(|client| {
+                    client
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .or_else(|| client.get("id").and_then(Value::as_str))
+                        .map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// How long the active code has left, rounded up to the second.
+fn pairing_remaining(status: &Value) -> Option<String> {
+    let expires = status
+        .get("activePairingCode")?
+        .get("expiresAtMs")?
+        .as_i64()?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    let now = i64::try_from(now.as_millis()).ok()?;
+    let remaining = expires - now;
+    if remaining <= 0 {
+        return None;
+    }
+    let seconds = (remaining + 999) / 1000;
+    Some(format!("{}:{:02}", seconds / 60, seconds % 60))
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {

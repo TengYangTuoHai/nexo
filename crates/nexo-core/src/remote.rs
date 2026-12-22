@@ -1057,6 +1057,24 @@ fi
 [ "$(checksum "$directory/nexo-daemon")" = "$expected" ] || {
   printf '%s\n' 'An existing daemon for this version has different contents.' >&2; exit 1;
 }
+
+# A stable admin command for daemon-only hosts. `~/.local/bin/nexo` is the
+# desktop app on Linux, so the link keeps the daemon's own name. A command the
+# person put there themselves is left alone; ours moves with the daemon version.
+link_dir="$HOME/.local/bin"
+link="$link_dir/nexo-daemon"
+if [ ! -e "$link" ] && [ ! -L "$link" ]; then
+  mkdir -p "$link_dir"
+  ln -s "$directory/nexo-daemon" "$link" 2>/dev/null || true
+elif [ -L "$link" ]; then
+  current=$(readlink "$link" 2>/dev/null || true)
+  case "$current" in
+    "$base"/*/nexo-daemon)
+      rm -f "$link" 2>/dev/null || true
+      ln -s "$directory/nexo-daemon" "$link" 2>/dev/null || true
+      ;;
+  esac
+fi
 "#;
 
 pub(crate) fn shell_quote(value: &str) -> String {
@@ -1263,7 +1281,27 @@ mod tests {
         let first = run_install(home.path(), "0.1.0", binary, &checksum);
         assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
         assert_eq!(fs::read(&installed).unwrap(), binary);
+        #[cfg(unix)]
+        {
+            let link = home.path().join(".local/bin/nexo-daemon");
+            assert_eq!(fs::read_link(&link).unwrap(), installed);
+        }
         assert!(run_install(home.path(), "0.1.0", binary, &checksum).status.success());
+        let newer = b"#!/bin/sh\nprintf '%s' '{\"code\":\"NOT_RUNNING\",\"daemonVersion\":\"0.1.1\"}'\nexit 3\n";
+        let newer_checksum = format!("{:x}", Sha256::digest(newer));
+        assert!(
+            run_install(home.path(), "0.1.1", newer, &newer_checksum)
+                .status
+                .success()
+        );
+        #[cfg(unix)]
+        {
+            let link = home.path().join(".local/bin/nexo-daemon");
+            assert_eq!(
+                fs::read_link(&link).unwrap(),
+                home.path().join(".nexo/runtime/versions/0.1.1/nexo-daemon")
+            );
+        }
         let other = b"#!/bin/sh\nprintf '%s' '{\"code\":\"NOT_RUNNING\",\"daemonVersion\":\"0.1.0\"}'\nexit 3\n# different\n";
         let other_hash = format!("{:x}", Sha256::digest(other));
         let conflict = run_install(home.path(), "0.1.0", other, &other_hash);
@@ -1275,6 +1313,20 @@ mod tests {
         assert!(!mislabeled.status.success());
         assert!(String::from_utf8_lossy(&mislabeled.stderr).contains("binary reports 0.1.0"));
         assert!(!home.path().join(".nexo/runtime/versions/0.2.0/nexo-daemon").exists());
+    }
+
+    #[test]
+    fn installer_leaves_a_person_s_own_command_alone() {
+        use sha2::{Digest, Sha256};
+        let home = tempfile::tempdir().unwrap();
+        let link = home.path().join(".local/bin/nexo-daemon");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        fs::write(&link, "person's own command").unwrap();
+        let binary = b"#!/bin/sh\nprintf '%s' '{\"code\":\"NOT_RUNNING\",\"daemonVersion\":\"0.1.0\"}'\nexit 3\n";
+        let checksum = format!("{:x}", Sha256::digest(binary));
+        let installed = run_install(home.path(), "0.1.0", binary, &checksum);
+        assert!(installed.status.success(), "{}", String::from_utf8_lossy(&installed.stderr));
+        assert_eq!(fs::read_to_string(&link).unwrap(), "person's own command");
     }
 
     #[test]

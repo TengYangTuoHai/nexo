@@ -22,10 +22,12 @@
 //! calls synchronously; the daemon's job is transport, ordering and backpressure.
 
 pub mod config;
+pub mod control;
 pub mod hub;
 pub mod httpd;
 pub mod instance;
 pub mod lan;
+pub mod pairing;
 pub mod serve;
 pub mod session;
 pub mod tickets;
