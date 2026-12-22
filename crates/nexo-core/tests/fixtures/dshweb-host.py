@@ -4,6 +4,7 @@ import argparse
 import base64
 import hashlib
 import json
+import struct
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,11 +17,36 @@ parser.add_argument("--fail-catalog-once", action="store_true")
 parser.add_argument("--session-delay-ms", type=int, default=0)
 parser.add_argument("--selection-delay-ms", type=int, default=0)
 parser.add_argument("--fail-selection-once", action="store_true")
+parser.add_argument("--ask-question", action="store_true")
+parser.add_argument("--cancel-question", action="store_true")
+parser.add_argument("--answer-file")
 options, _ = parser.parse_known_args()
 lock = threading.Lock()
 catalog_calls = 0
 selection_calls = 0
 selection = {"provider": "fixture", "model": "fixture-model", "reasoningEffort": "high"}
+websocket = None
+websocket_lock = threading.Lock()
+question_sent = False
+
+
+def send_websocket(value):
+    """One unmasked server text frame carrying a JSON value."""
+    payload = json.dumps(value).encode()
+    frame = bytearray([0x81])
+    if len(payload) < 126:
+        frame.append(len(payload))
+    elif len(payload) <= 0xFFFF:
+        frame.append(126)
+        frame.extend(struct.pack(">H", len(payload)))
+    else:
+        frame.append(127)
+        frame.extend(struct.pack(">Q", len(payload)))
+    frame.extend(payload)
+    with websocket_lock:
+        socket = websocket
+    if socket is not None:
+        socket.sendall(frame)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -39,10 +65,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "Upgrade")
             self.send_header("Sec-WebSocket-Accept", accept)
             self.end_headers()
+            if options.ask_question:
+                global websocket
+                with websocket_lock:
+                    websocket = self.connection
+                send_websocket({"type": "item", "streamId": "fixture-events", "value": {
+                    "type": "ready", "clientId": "fixture-client",
+                }})
             # The adapter only needs an open stream socket for these tests. Unary
             # calls expose the session baseline and acknowledge the first prompt.
             while self.connection.recv(65536):
                 pass
+            with websocket_lock:
+                if websocket is self.connection:
+                    websocket = None
             self.close_connection = True
         else:
             self.send_response(303)
@@ -120,6 +156,47 @@ class Handler(BaseHTTPRequestHandler):
                 "updatedAt": 1700000000000,
                 "running": False,
             }]}
+        elif method == "$events/result":
+            # The daemon's answer to the question waterfall; the test reads it back.
+            if options.answer_file:
+                with Path(options.answer_file).open("a") as answer_file:
+                    answer_file.write(json.dumps(args) + "\n")
+        if method == "session/projections" and options.ask_question:
+            global question_sent
+            with lock:
+                if not question_sent:
+                    question_sent = True
+                    send_websocket({"type": "item", "streamId": "fixture-events", "value": {
+                        "type": "waterfall",
+                        "event": "user-questions/request",
+                        "eventId": "fixture-question-1",
+                        "agentId": "fixture-session",
+                        "request": {"questions": [
+                            {
+                                "id": "choice",
+                                "question": "Which way?",
+                                "header": "Choice",
+                                "options": [
+                                    {"label": "Fast", "description": "Smaller change."},
+                                    {"label": "Thorough"},
+                                ],
+                            },
+                            {
+                                "id": "extras",
+                                "question": "Which extras?",
+                                "options": [{"label": "Tests"}, {"label": "Docs"}],
+                                "multiSelect": True,
+                            },
+                            {"id": "note", "question": "Anything else?"},
+                        ]},
+                    }})
+                    if options.cancel_question:
+                        def cancel():
+                            time.sleep(0.5)
+                            send_websocket({"type": "item", "streamId": "fixture-events", "value": {
+                                "type": "cancel", "eventId": "fixture-question-1",
+                            }})
+                        threading.Thread(target=cancel, daemon=True).start()
         body = json.dumps({"result": result}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

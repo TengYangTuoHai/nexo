@@ -407,7 +407,9 @@ impl Host {
         // A host-wide frame names the session it is about: a decision the host
         // wants (`waterfall`, `agentId`), or a state it changed (`projection`,
         // `sessionId`). A baseline names sessions in a map, so every session
-        // decides for itself whether it is mentioned.
+        // decides for itself whether it is mentioned. A `cancel` names only the
+        // event it withdraws; broadcast it so whichever session showed that
+        // dialog can clear it.
         if let Some(session_id) = value
             .get("agentId")
             .or_else(|| value.get("sessionId"))
@@ -423,6 +425,17 @@ impl Host {
                 sink(value.clone());
             }
         } else if value["type"].as_str() == Some("baseline") {
+            let sinks: Vec<Sink> = self
+                .sessions
+                .lock()
+                .expect("sessions lock")
+                .values()
+                .cloned()
+                .collect();
+            for sink in sinks {
+                sink(value.clone());
+            }
+        } else if value["type"].as_str() == Some("cancel") {
             let sinks: Vec<Sink> = self
                 .sessions
                 .lock()

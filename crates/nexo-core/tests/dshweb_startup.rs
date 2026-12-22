@@ -294,3 +294,165 @@ fn a_resumed_session_can_send_even_when_the_catalog_is_unavailable() {
     assert_eq!(retried["data"]["levels"], json!(["low", "high"]));
     session.close();
 }
+
+#[test]
+fn a_user_question_is_shown_and_answered_in_the_hosts_shape() {
+    let scratch = Scratch::new("dsh-user-question");
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dshweb-host.py");
+    let answers = scratch.path().join("answers.jsonl");
+    let program = scratch.write(
+        "dsh-ask",
+        &format!(
+            "#!/bin/sh\nexec python3 '{}' --requests '{}' --ask-question --answer-file '{}'\n",
+            fixture.display(),
+            scratch.path().join("requests.jsonl").display(),
+            answers.display(),
+        ),
+    );
+    let config = HostConfig {
+        program,
+        path: std::env::var("PATH").unwrap_or_default(),
+    };
+    let (session, records) = DshSession::start(
+        &config,
+        1,
+        scratch.path(),
+        None,
+        DSH_WORKSPACE_WRITE.to_owned(),
+        None,
+    )
+    .expect("session opens");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let dialog = loop {
+        match records.recv_timeout(Duration::from_millis(200)) {
+            Ok(record) if record.value["type"] == json!("extension_ui_request") => {
+                break record.value;
+            }
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(error) => panic!("no question dialog: {error}"),
+        }
+        assert!(Instant::now() < deadline, "the question dialog never reached the fold");
+    };
+    assert_eq!(dialog["method"], json!("ask"));
+    assert_eq!(dialog["title"], json!("DeepSeek Harness is asking"));
+    let questions = dialog["questions"].as_array().expect("questions");
+    assert_eq!(questions.len(), 3);
+    assert_eq!(
+        questions[0]["options"][0],
+        json!({ "label": "Fast", "description": "Smaller change." })
+    );
+    assert_eq!(questions[1]["multiSelect"], json!(true));
+    assert_eq!(questions[2]["kind"], json!("text"));
+
+    let value = json!({
+        "answers": [
+            { "id": "choice", "answer": "Thorough" },
+            { "id": "extras", "answer": "Tests, Docs" },
+            { "id": "note", "answer": "Use the fast path" }
+        ]
+    })
+    .to_string();
+    session
+        .write(json!({
+            "type": "extension_ui_response",
+            "id": dialog["id"],
+            "value": value,
+        }))
+        .expect("the answer reaches the host");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let answer = loop {
+        if let Ok(text) = std::fs::read_to_string(&answers)
+            && let Some(line) = text.lines().next()
+        {
+            break serde_json::from_str::<Value>(line).expect("the recorded answer");
+        }
+        assert!(Instant::now() < deadline, "the host never received the answer");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(answer["clientId"], json!("fixture-client"));
+    assert_eq!(answer["eventId"], json!("fixture-question-1"));
+    assert_eq!(answer["outcome"]["kind"], json!("result"));
+    assert_eq!(
+        answer["outcome"]["value"]["answers"],
+        json!([
+            { "id": "choice", "selected": ["Thorough"] },
+            { "id": "extras", "selected": ["Tests", "Docs"] },
+            { "id": "note", "selected": [], "custom": "Use the fast path" }
+        ])
+    );
+    session.close();
+}
+
+#[test]
+fn a_withdrawn_user_question_clears_the_dialog_it_showed() {
+    let scratch = Scratch::new("dsh-user-question-cancel");
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dshweb-host.py");
+    let program = scratch.write(
+        "dsh-ask-cancel",
+        &format!(
+            "#!/bin/sh\nexec python3 '{}' --requests '{}' --ask-question --cancel-question\n",
+            fixture.display(),
+            scratch.path().join("requests.jsonl").display(),
+        ),
+    );
+    let config = HostConfig {
+        program,
+        path: std::env::var("PATH").unwrap_or_default(),
+    };
+    let (session, records) = DshSession::start(
+        &config,
+        1,
+        scratch.path(),
+        None,
+        DSH_WORKSPACE_WRITE.to_owned(),
+        None,
+    )
+    .expect("session opens");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let dialog = loop {
+        match records.recv_timeout(Duration::from_millis(200)) {
+            Ok(record) if record.value["type"] == json!("extension_ui_request") => {
+                break record.value;
+            }
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(error) => panic!("no question dialog: {error}"),
+        }
+        assert!(Instant::now() < deadline, "the question dialog never reached the fold");
+    };
+    let dialog_id = dialog["id"].as_str().expect("a dialog id").to_owned();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let cleared = loop {
+        match records.recv_timeout(Duration::from_millis(200)) {
+            Ok(record)
+                if record.value["type"] == json!("extension_ui_response")
+                    && record.value["cancelled"] == json!(true) =>
+            {
+                break record.value;
+            }
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(error) => panic!("no cancellation record: {error}"),
+        }
+        assert!(Instant::now() < deadline, "the withdrawn question stayed on screen");
+    };
+    assert_eq!(cleared["id"], json!(dialog_id));
+
+    let refused = ask(
+        &session,
+        json!({
+            "type": "extension_ui_response",
+            "id": dialog_id,
+            "cancelled": true,
+        }),
+    );
+    assert_eq!(refused["success"], json!(false));
+    session.close();
+}

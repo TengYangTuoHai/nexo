@@ -149,6 +149,170 @@ impl AgentPresetRow {
 /// The route a session runs with, until the host names one.
 type MaybeModel = Option<ModelRow>;
 
+/// One question of a hosted `user-questions/request`, kept in the shape needed to
+/// turn the daemon's one-string answer back into the host's structured answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskedQuestion {
+    pub id: String,
+    pub options: Vec<String>,
+    pub multi_select: bool,
+}
+
+impl AskedQuestion {
+    /// The host's answer item for a question the person skipped.
+    fn skipped(&self) -> Value {
+        json!({ "id": self.id, "selected": [] })
+    }
+
+    /// The host's answer item for one question. The daemon's `ask` dialog carries
+    /// one string per question, while the host distinguishes a chosen label from
+    /// free text and a multi-select carries a list. A string equal to one offered
+    /// label is a selection; anything else is the custom answer.
+    fn answer(&self, answer: &str) -> Value {
+        let (selected, custom) = self.split_answer(answer);
+        let mut item = serde_json::Map::new();
+        item.insert("id".to_owned(), json!(self.id));
+        item.insert("selected".to_owned(), json!(selected));
+        if let Some(custom) = custom {
+            item.insert("custom".to_owned(), json!(custom));
+        }
+        Value::Object(item)
+    }
+
+    fn split_answer(&self, answer: &str) -> (Vec<String>, Option<String>) {
+        if answer.is_empty() {
+            return (Vec::new(), None);
+        }
+        if self.options.is_empty() {
+            return (Vec::new(), Some(answer.to_owned()));
+        }
+        if self.multi_select {
+            if let Some(selected) = split_multi_select(answer, &self.options) {
+                return (selected, None);
+            }
+            return (Vec::new(), Some(answer.to_owned()));
+        }
+        if self.options.iter().any(|option| option == answer) {
+            (vec![answer.to_owned()], None)
+        } else {
+            (Vec::new(), Some(answer.to_owned()))
+        }
+    }
+}
+
+/// Reads the UI's joined multi-select answer back into the labels it chose. The
+/// daemon's `ask` answer is one string joined with `, `, and a label may itself
+/// contain `, `, so splitting on the delimiter would cut an option in two; match
+/// the labels this question actually offered instead.
+fn split_multi_select(answer: &str, options: &[String]) -> Option<Vec<String>> {
+    fn walk(rest: &str, options: &[&String], chosen: &mut Vec<String>) -> bool {
+        if rest.is_empty() {
+            return true;
+        }
+        for option in options {
+            if chosen.contains(option) {
+                continue;
+            }
+            let Some(after) = rest.strip_prefix(option.as_str()) else {
+                continue;
+            };
+            if !after.is_empty() && !after.starts_with(", ") {
+                continue;
+            }
+            chosen.push((*option).clone());
+            let remaining = after.strip_prefix(", ").unwrap_or("");
+            if walk(remaining, options, chosen) {
+                return true;
+            }
+            chosen.pop();
+        }
+        false
+    }
+
+    // A longer label wins over a shorter one that is its prefix; both parses are
+    // equally valid joins, and the longer one keeps an offered label whole.
+    let mut ordered: Vec<&String> = options.iter().collect();
+    ordered.sort_by_key(|option| std::cmp::Reverse(option.len()));
+    let mut chosen = Vec::new();
+    walk(answer, &ordered, &mut chosen).then_some(chosen)
+}
+
+/// A host waterfall this session has surfaced as a dialog, kept by the dialog id
+/// the client was shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingQuestion {
+    /// A tool permission decision, answered with `allowed-once` or `rejected`.
+    Approval { event_id: String },
+    /// A `user-questions/request`, answered with a structured answer batch.
+    Ask {
+        event_id: String,
+        questions: Vec<AskedQuestion>,
+    },
+}
+
+impl PendingQuestion {
+    /// The host's id for the event this dialog answers.
+    #[must_use]
+    pub fn event_id(&self) -> &str {
+        match self {
+            PendingQuestion::Approval { event_id } | PendingQuestion::Ask { event_id, .. } => {
+                event_id
+            }
+        }
+    }
+
+    /// The `$events/result` outcome for one `extension_ui_response` the daemon
+    /// sent back. Approval and question waterfalls answer in different shapes.
+    pub fn outcome(&self, cancelled: bool, value: Option<&str>) -> Result<Value, String> {
+        match self {
+            PendingQuestion::Approval { .. } => {
+                let allowed = !cancelled
+                    && value.is_some_and(|label| label.eq_ignore_ascii_case(ALLOW_LABEL));
+                Ok(json!({
+                    "kind": "result",
+                    "value": if allowed { "allowed-once" } else { "rejected" },
+                }))
+            }
+            PendingQuestion::Ask { questions, .. } => {
+                let answers: Vec<Value> = if cancelled {
+                    questions.iter().map(AskedQuestion::skipped).collect()
+                } else {
+                    let value = value
+                        .ok_or_else(|| "the question was answered without a value".to_owned())?;
+                    let parsed: Value = serde_json::from_str(value).map_err(|error| {
+                        format!("the answer was not the expected JSON: {error}")
+                    })?;
+                    let rows = parsed
+                        .get("answers")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| "the answer carried no answers array".to_owned())?;
+                    let mut by_id = HashMap::new();
+                    for row in rows {
+                        if let Some(id) = row.get("id").and_then(Value::as_str) {
+                            by_id.insert(
+                                id,
+                                row.get("answer").and_then(Value::as_str).unwrap_or(""),
+                            );
+                        }
+                    }
+                    questions
+                        .iter()
+                        .map(|question| {
+                            question.answer(
+                                by_id.get(question.id.as_str()).copied().unwrap_or(""),
+                            )
+                        })
+                        .collect()
+                };
+                Ok(json!({
+                    "kind": "result",
+                    "value": { "answers": answers },
+                }))
+            }
+        }
+    }
+}
+
 /// What one session has learned about itself.
 #[derive(Debug, Default)]
 pub struct Session {
@@ -175,7 +339,7 @@ pub struct Session {
     /// the row it belongs to.
     streamed: HashSet<String>,
     /// Decisions the host is waiting on, by the dialog id a client was shown.
-    questions: HashMap<String, String>,
+    questions: HashMap<String, PendingQuestion>,
     /// The prompts the host is holding, as it holds them: steering first, then the
     /// next turn's. Their ids are the host's, which is what an edit or a removal
     /// names.
@@ -598,9 +762,9 @@ impl Session {
             .map(str::to_owned);
     }
 
-    /// Removes the decision a dialog id was showing, returning the host's own id
-    /// for it. `None` means nothing was waiting on that question any more.
-    pub fn take_question(&mut self, dialog_id: &str) -> Option<String> {
+    /// Removes the decision a dialog id was showing. `None` means nothing was
+    /// waiting on that question any more.
+    pub fn take_question(&mut self, dialog_id: &str) -> Option<PendingQuestion> {
         self.questions.remove(dialog_id)
     }
 }
@@ -633,6 +797,10 @@ pub fn route(state: &Mutex<Session>, sink: &Sink, frame: Value) {
         "waterfall" => {
             let mut state = state.lock().expect("session state");
             waterfall(&mut state, &frame)
+        }
+        "cancel" => {
+            let mut state = state.lock().expect("session state");
+            cancelled(&mut state, frame.get("eventId").and_then(Value::as_str).unwrap_or(""))
         }
         "closed" => vec![json!({
             "type": "process_exit",
@@ -1089,9 +1257,12 @@ fn waterfall(state: &mut Session, frame: &Value) -> Vec<Value> {
         "approval/request" => {
             state.next_question += 1;
             let dialog_id = format!("dsh-q{}", state.next_question);
-            state
-                .questions
-                .insert(dialog_id.clone(), event_id.to_owned());
+            state.questions.insert(
+                dialog_id.clone(),
+                PendingQuestion::Approval {
+                    event_id: event_id.to_owned(),
+                },
+            );
             let tool = frame["request"]["toolName"]
                 .as_str()
                 .filter(|name| !name.is_empty())
@@ -1110,14 +1281,167 @@ fn waterfall(state: &mut Session, frame: &Value) -> Vec<Value> {
                 "options": [ALLOW_LABEL, DENY_LABEL],
             })]
         }
-        // A structured question needs an answer shape this daemon has no dialog
-        // for yet. Declining moves the host's chain on rather than leaving a turn
-        // blocked on a question nobody was shown.
+        "user-questions/request" => {
+            let Some((asked, questions)) = user_questions(&frame["request"]) else {
+                eprintln!("nexo-dsh: a user-questions/request carried no displayable question");
+                return Vec::new();
+            };
+            state.next_question += 1;
+            let dialog_id = format!("dsh-q{}", state.next_question);
+            state.questions.insert(
+                dialog_id.clone(),
+                PendingQuestion::Ask {
+                    event_id: event_id.to_owned(),
+                    questions: asked,
+                },
+            );
+            vec![json!({
+                "type": "extension_ui_request",
+                "id": dialog_id,
+                "method": "ask",
+                "title": format!("{} is asking", host::DISPLAY_NAME),
+                "questions": questions,
+            })]
+        }
         other => {
             eprintln!("nexo-dsh: declining a `{other}` the daemon cannot surface");
             Vec::new()
         }
     }
+}
+
+/// The host's structured questions, in the two forms the daemon's dialog needs:
+/// the `ask` questions the UI draws, and the smaller record that maps the answer
+/// strings back to the host's structured answer items.
+///
+/// The host's vocabulary is a selection plus optional custom text, so a question
+/// with options is a `select` with free text; one without is a text question.
+fn user_questions(request: &Value) -> Option<(Vec<AskedQuestion>, Vec<Value>)> {
+    let raw = request.get("questions").and_then(Value::as_array)?;
+    let mut asked = Vec::with_capacity(raw.len());
+    let mut records = Vec::with_capacity(raw.len());
+    for question in raw {
+        let Some(id) = question
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        let Some(prompt) = question
+            .get("question")
+            .and_then(Value::as_str)
+            .filter(|prompt| !prompt.trim().is_empty())
+        else {
+            continue;
+        };
+        let mut option_labels = Vec::new();
+        let mut options = Vec::new();
+        for entry in question
+            .get("options")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (label, description) = match entry {
+                Value::String(label) => (label.as_str(), None),
+                Value::Object(detail) => {
+                    let Some(label) = detail.get("label").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    (
+                        label,
+                        detail.get("description").and_then(Value::as_str),
+                    )
+                }
+                _ => continue,
+            };
+            if label.trim().is_empty() {
+                continue;
+            }
+            option_labels.push(label.to_owned());
+            let mut option = serde_json::Map::new();
+            option.insert("label".to_owned(), json!(label));
+            if let Some(description) = description.filter(|text| !text.trim().is_empty()) {
+                option.insert("description".to_owned(), json!(description));
+            }
+            options.push(Value::Object(option));
+        }
+        let multi_select = question
+            .get("multiSelect")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let text_question = option_labels.is_empty();
+        let mut record = serde_json::Map::new();
+        record.insert("id".to_owned(), json!(id));
+        record.insert(
+            "kind".to_owned(),
+            json!(if text_question { "text" } else { "select" }),
+        );
+        record.insert("prompt".to_owned(), json!(prompt));
+        if let Some(description) = question
+            .get("detail")
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+        {
+            record.insert("description".to_owned(), json!(description));
+        }
+        if let Some(header) = question
+            .get("header")
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+        {
+            record.insert("header".to_owned(), json!(header));
+        }
+        if !options.is_empty() {
+            record.insert("options".to_owned(), Value::Array(options));
+        }
+        if multi_select {
+            record.insert("multiSelect".to_owned(), json!(true));
+        }
+        // Like Claude's question card, a choice also accepts a custom answer. An
+        // approval intent is the host's fixed decision menu, not an invitation to
+        // type one: its caller only accepts an exact offered label.
+        let approval_intent = question
+            .get("intent")
+            .and_then(|intent| intent.get("kind"))
+            .and_then(Value::as_str)
+            == Some("approval");
+        record.insert(
+            "freeform".to_owned(),
+            json!(!text_question && !approval_intent),
+        );
+        asked.push(AskedQuestion {
+            id: id.to_owned(),
+            options: option_labels,
+            multi_select,
+        });
+        records.push(Value::Object(record));
+    }
+    (!records.is_empty()).then_some((asked, records))
+}
+
+/// The host settled or cancelled a pending waterfall without this daemon
+/// answering it: its deadline passed, another client answered, or its agent
+/// context was released. Clear the dialog a client may still be showing.
+fn cancelled(state: &mut Session, event_id: &str) -> Vec<Value> {
+    let dialogs: Vec<String> = state
+        .questions
+        .iter()
+        .filter(|(_, pending)| pending.event_id() == event_id)
+        .map(|(dialog, _)| dialog.clone())
+        .collect();
+    dialogs
+        .into_iter()
+        .map(|dialog| {
+            state.questions.remove(&dialog);
+            json!({
+                "type": "extension_ui_response",
+                "id": dialog,
+                "cancelled": true,
+            })
+        })
+        .collect()
 }
 
 /// The host's model catalog, flattened to the rows the picker draws, straight from
@@ -1681,8 +2005,235 @@ mod tests {
         assert_eq!(dialog["method"], json!("select"));
         assert_eq!(dialog["options"], json!([ALLOW_LABEL, DENY_LABEL]));
         let id = dialog["id"].as_str().expect("a dialog id").to_owned();
-        assert_eq!(state.take_question(&id).as_deref(), Some("evt-1"));
+        let pending = state.take_question(&id).expect("the pending decision");
+        assert_eq!(pending.event_id(), "evt-1");
+        assert!(matches!(pending, PendingQuestion::Approval { .. }));
         assert_eq!(state.take_question(&id), None, "an answer is taken once");
+    }
+
+    #[test]
+    fn a_user_question_becomes_the_ask_dialog() {
+        let mut state = session();
+        let records = waterfall(
+            &mut state,
+            &json!({
+                "type": "waterfall",
+                "eventId": "evt-2",
+                "event": "user-questions/request",
+                "request": {
+                    "questions": [
+                        {
+                            "id": "approach",
+                            "question": "Which approach should we use?",
+                            "header": "Approach",
+                            "detail": "Pick one.",
+                            "options": [
+                                { "label": "Fast", "description": "Smaller change." },
+                                { "label": "Thorough" }
+                            ]
+                        },
+                        {
+                            "id": "extras",
+                            "question": "Which extras do you want?",
+                            "options": [{ "label": "Tests" }, { "label": "Docs" }],
+                            "multiSelect": true
+                        },
+                        {
+                            "id": "note",
+                            "question": "Anything else?"
+                        }
+                    ]
+                },
+                "agentId": "session-1",
+            }),
+        );
+        assert_eq!(records.len(), 1);
+        let dialog = &records[0];
+        assert_eq!(dialog["type"], json!("extension_ui_request"));
+        assert_eq!(dialog["method"], json!("ask"));
+        assert_eq!(dialog["title"], json!("DeepSeek Harness is asking"));
+        let questions = dialog["questions"].as_array().expect("questions");
+        assert_eq!(questions.len(), 3);
+        assert_eq!(questions[0]["id"], json!("approach"));
+        assert_eq!(questions[0]["kind"], json!("select"));
+        assert_eq!(questions[0]["prompt"], json!("Which approach should we use?"));
+        assert_eq!(questions[0]["header"], json!("Approach"));
+        assert_eq!(questions[0]["description"], json!("Pick one."));
+        assert_eq!(questions[0]["freeform"], json!(true));
+        assert_eq!(
+            questions[0]["options"],
+            json!([
+                { "label": "Fast", "description": "Smaller change." },
+                { "label": "Thorough" }
+            ])
+        );
+        assert_eq!(questions[1]["multiSelect"], json!(true));
+        assert_eq!(questions[2]["kind"], json!("text"));
+        assert_eq!(questions[2]["freeform"], json!(false));
+        assert!(questions[2].get("options").is_none());
+
+        let id = dialog["id"].as_str().expect("a dialog id").to_owned();
+        let pending = state.take_question(&id).expect("the pending question");
+        assert_eq!(pending.event_id(), "evt-2");
+        assert!(matches!(pending, PendingQuestion::Ask { .. }));
+    }
+
+    #[test]
+    fn a_user_question_answer_takes_the_hosts_structured_shape() {
+        let mut state = session();
+        let records = waterfall(
+            &mut state,
+            &json!({
+                "type": "waterfall",
+                "eventId": "evt-3",
+                "event": "user-questions/request",
+                "request": {
+                    "questions": [
+                        {
+                            "id": "approach",
+                            "question": "Which approach?",
+                            "options": [{ "label": "Fast" }, { "label": "Thorough" }]
+                        },
+                        {
+                            "id": "extras",
+                            "question": "Which extras?",
+                            "options": [{ "label": "Tests" }, { "label": "Docs" }],
+                            "multiSelect": true
+                        },
+                        {
+                            "id": "note",
+                            "question": "Anything else?"
+                        }
+                    ]
+                },
+                "agentId": "session-1",
+            }),
+        );
+        let id = records[0]["id"].as_str().expect("a dialog id");
+        let pending = state.take_question(id).expect("the pending question");
+        let value = json!({
+            "answers": [
+                { "id": "approach", "answer": "Thorough" },
+                { "id": "extras", "answer": "Tests, Docs" },
+                { "id": "note", "answer": "Use the fast path" }
+            ]
+        })
+        .to_string();
+        let outcome = pending.outcome(false, Some(&value)).expect("an outcome");
+        assert_eq!(outcome["kind"], json!("result"));
+        assert_eq!(
+            outcome["value"]["answers"],
+            json!([
+                { "id": "approach", "selected": ["Thorough"] },
+                { "id": "extras", "selected": ["Tests", "Docs"] },
+                { "id": "note", "selected": [], "custom": "Use the fast path" }
+            ])
+        );
+    }
+
+    #[test]
+    fn a_custom_user_question_answer_is_not_forced_into_an_option() {
+        let mut state = session();
+        let records = waterfall(
+            &mut state,
+            &json!({
+                "type": "waterfall",
+                "eventId": "evt-4",
+                "event": "user-questions/request",
+                "request": {
+                    "questions": [{
+                        "id": "approach",
+                        "question": "Which approach?",
+                        "options": [{ "label": "Fast" }, { "label": "Thorough" }]
+                    }],
+                },
+                "agentId": "session-1",
+            }),
+        );
+        let id = records[0]["id"].as_str().expect("a dialog id");
+        let pending = state.take_question(id).expect("the pending question");
+        let value = json!({
+            "answers": [{ "id": "approach", "answer": "Something else entirely" }]
+        })
+        .to_string();
+        let outcome = pending.outcome(false, Some(&value)).expect("an outcome");
+        assert_eq!(
+            outcome["value"]["answers"][0],
+            json!({ "id": "approach", "selected": [], "custom": "Something else entirely" })
+        );
+    }
+
+    #[test]
+    fn a_question_option_with_a_comma_stays_one_multi_select_choice() {
+        assert_eq!(
+            split_multi_select(
+                "Plan, then go, Tests",
+                &[
+                    "Plan, then go".to_owned(),
+                    "Plan".to_owned(),
+                    "Tests".to_owned(),
+                ],
+            ),
+            Some(vec!["Plan, then go".to_owned(), "Tests".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_cancelled_user_question_clears_its_dialog_and_skips_every_question() {
+        let mut state = session();
+        let records = waterfall(
+            &mut state,
+            &json!({
+                "type": "waterfall",
+                "eventId": "evt-5",
+                "event": "user-questions/request",
+                "request": {
+                    "questions": [
+                        { "id": "approach", "question": "Which approach?",
+                          "options": [{ "label": "Fast" }] },
+                        { "id": "note", "question": "Anything else?" }
+                    ],
+                },
+                "agentId": "session-1",
+            }),
+        );
+        let id = records[0]["id"].as_str().expect("a dialog id");
+        let pending = state.take_question(id).expect("the pending question");
+        let outcome = pending.outcome(true, None).expect("an outcome");
+        assert_eq!(
+            outcome["value"]["answers"],
+            json!([
+                { "id": "approach", "selected": [] },
+                { "id": "note", "selected": [] }
+            ])
+        );
+
+        // A host withdrawal arrives by event id, not dialog id; the session finds
+        // the dialog it showed and tells the fold it is gone.
+        let records = waterfall(
+            &mut state,
+            &json!({
+                "type": "waterfall",
+                "eventId": "evt-6",
+                "event": "user-questions/request",
+                "request": {
+                    "questions": [{ "id": "again", "question": "Again?" }],
+                },
+                "agentId": "session-1",
+            }),
+        );
+        let id = records[0]["id"].as_str().expect("a dialog id").to_owned();
+        let cleared = cancelled(&mut state, "evt-6");
+        assert_eq!(
+            cleared,
+            vec![json!({
+                "type": "extension_ui_response",
+                "id": id,
+                "cancelled": true,
+            })]
+        );
+        assert_eq!(state.take_question(&id), None);
+        assert!(cancelled(&mut state, "evt-6").is_empty());
     }
 
     #[test]

@@ -17,9 +17,12 @@
 //!   `assistant/message`; the text was already sent, so the committed copy only
 //!   closes the row — including a step that said nothing and only called a tool.
 //! * **A decision is the client's.** When Harness wants to run something its
-//!   sandbox does not cover, it asks the client (a `waterfall` on the host-wide
-//!   events stream) and waits. The daemon turns that into its dialog and answers
-//!   with `$events/result`.
+//!   sandbox does not cover, or its `ask_user_question` tool needs an answer, it
+//!   asks the client (a `waterfall` on the host-wide events stream) and waits.
+//!   The daemon turns either into its dialog and answers with `$events/result`:
+//!   an approval decision, or for user questions the host's structured answer
+//!   batch, keyed by the question id and split into selected labels and custom
+//!   text.
 //! * **Work modes are the host's presets.** `workspace-write` and
 //!   `danger-full-access` are the stock table and bundle the sandbox and the
 //!   approval policy; a profile may configure others (including `read-only`), and
@@ -778,25 +781,18 @@ impl DshSession {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let value = record.get("value").and_then(Value::as_str);
-        let allowed = !cancelled
-            && value.is_some_and(|label| label.eq_ignore_ascii_case(ALLOW_LABEL));
-        let event_id = {
+        let question = {
             let mut state = self.state.lock().expect("session state");
             state.take_question(dialog_id)
         };
-        let Some(event_id) = event_id else {
+        let Some(question) = question else {
             return Ok(json!({
                 "success": false,
                 "error": "that question has already been answered or replaced",
             }));
         };
-        self.host.answer(
-            &event_id,
-            json!({
-                "kind": "result",
-                "value": if allowed { "allowed-once" } else { "rejected" },
-            }),
-        )?;
+        let outcome = question.outcome(cancelled, value)?;
+        self.host.answer(question.event_id(), outcome)?;
         Ok(json!({ "success": true }))
     }
 }
