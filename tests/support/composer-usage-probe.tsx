@@ -1,11 +1,13 @@
-/** A synthetic desktop thread with token, cache and context readings, so the
- * composer's stats and context ring can be reviewed without a real agent.
- * Opened from `tests/composer-stats-ui.test.tsx`. */
+/** A synthetic thread with token, cache and context readings, so the composer's
+ * stats and context ring can be reviewed without a real agent: on a desktop over
+ * the isolated daemon, and on a phone, which has no local daemon to start, over
+ * the projection alone. Opened from `tests/composer-stats-ui.test.tsx`. */
 import { cleanup, effect, mount, signal, Text, View } from "nsh";
 import { dismissThread, openThread, projects, scopeProject } from "../../src/appModel";
 import { Composer } from "../../src/composerView";
 import { applySnapshot, clearProjection } from "../../src/daemonProjection";
 import { commandsForEnvironment, environmentSession, startEnvironment, stopEnvironment } from "../../src/environments";
+import { localDaemon } from "../../src/platform";
 import type { Snapshot } from "../../src/protocol";
 import { PROTOCOL_FIXTURES } from "../../src/protocolFixtures";
 import { activeThreadId } from "../../src/threads";
@@ -97,12 +99,16 @@ function Probe() {
     if (launched) return;
     launched = true;
     void (async () => {
-      await startEnvironment("local");
-      const daemon = commandsForEnvironment("local");
-      if (daemon === null) throw new Error(environmentSession("local")?.error ?? "Expected the isolated daemon");
-      /* The probe owns the projection; no live snapshot may replace it. */
-      daemon.subscribe = () => new Promise<void>(() => {});
-      daemon.unsubscribe = () => {};
+      /* A phone has no local daemon (`localDaemon` is the desktop's): the
+       * projection below is the whole source of the readings there. */
+      if (localDaemon) {
+        await startEnvironment("local");
+        const daemon = commandsForEnvironment("local");
+        if (daemon === null) throw new Error(environmentSession("local")?.error ?? "Expected the isolated daemon");
+        /* The probe owns the projection; no live snapshot may replace it. */
+        daemon.subscribe = () => new Promise<void>(() => {});
+        daemon.unsubscribe = () => {};
+      }
       projects.set({ [project.id]: project });
       applySnapshot(shellSnapshot());
       openThread(THREAD);

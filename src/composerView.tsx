@@ -316,6 +316,33 @@ const RUNTIME_DIALOG_MESSAGE_MAX_HEIGHT = 160;
  * bound, so a question with many described options still leaves the composer in
  * view rather than growing to the window's height. */
 const RUNTIME_DIALOG_ASK_MAX_HEIGHT = 320;
+/** The width from which a phone's or tablet's context strip has room to hold
+ * the workspace, the centred readings and the permissions on one line, as the
+ * desktop strip does. Below it (a portrait phone) the readings take a centred
+ * line directly under the card, above that strip. */
+const INLINE_STATS_MIN_WIDTH = 640;
+
+/* The compact composer: with nothing attached and a draft that fits one line, a
+ * phone or tablet draws the composer as one pill-height row instead of the card.
+ * The row is the card's footer with the input laid over its middle: the attach
+ * control, the agent's logo and the action keep their places and their views, so
+ * growing past one line moves nothing and takes no focus away. */
+const COMPACT_HEIGHT = ios ? 44 : 48;
+const COMPACT_INSET = 4;
+const COMPACT_GAP = 2;
+const COMPACT_ATTACH = ios ? 44 : 40;
+const COMPACT_MODEL = ios ? 44 : 40;
+const COMPACT_SEND = ios ? 44 : 40;
+/** One line of the compact input's text, and so the input's own height there. */
+const COMPACT_LINE_HEIGHT = ios ? 22 : EDITOR_LINE_HEIGHT;
+/** Where the input's band starts and ends in the compact row: after the attach
+ * control, and before the model's logo and the action. */
+const COMPACT_INPUT_LEFT = COMPACT_INSET + COMPACT_ATTACH + COMPACT_GAP;
+const COMPACT_INPUT_RIGHT =
+  COMPACT_INSET + COMPACT_MODEL + COMPACT_GAP + COMPACT_SEND + COMPACT_GAP;
+/** A draft longer than this cannot fit one line at any phone's width, so it is
+ * expanded without measuring it. */
+const COMPACT_MEASURE_MAX_CHARS = 400;
 /** The context ring's hole, cut out of its conic fill: the gradient's channels
  * are coverage, not paint. The stroke spans the outer 92% to 68% of the radius,
  * wide enough to read at the ring's 12pt size. */
@@ -421,13 +448,13 @@ export function CompletionRowView(props: { row: () => CompletionRow }) {
 }
 
 /* DSH's composer readings: how fast the thread's agent generates, how much of
- * the prompt its provider served from cache, and how full the context is. On a
- * desktop they sit centred in the composer's context strip, between the workspace
- * and the permissions. The phone keeps T3 Code's attached banner above the card
- * (`ComposerBanner.Attachment` + `NoticeCard`, matching
- * `extensionStatusBannerItem`): inset 22pt from the card's corners, top-rounded
- * only, and tucked 17pt behind its top edge with the seam shadow cast upward
- * from the card.
+ * the prompt its provider served from cache, and how full the context is. They
+ * sit below the composer card, centred: on the context strip's own line between
+ * the workspace and the permissions wherever that strip has room for all three
+ * (a desktop, a tablet, a phone in landscape), and on a line of their own under
+ * the card on a portrait phone, whose strip has no room for them beside those two.
+ * The reading is the thread's, not the composer draft's, so it belongs under the
+ * input on every platform rather than in a banner above it.
  *
  * The speed is one slot: while a turn runs its responses' streamed estimate stays
  * there across tool steps, and once the turn ends the agent's reported sum takes
@@ -436,7 +463,7 @@ export function CompletionRowView(props: { row: () => CompletionRow }) {
  * The live one is timed over the streaming stretches of the run and counted from
  * its characters, so the reading marks it as an estimate; the settled one is the
  * agent's own numbers. A thread whose agent reports neither simply has no stats. */
-function ComposerStats(props: { inline?: boolean }) {
+function ComposerStats() {
   /* The window follows the turn: its first frame opens it, every frame grows it,
    * a tool gap pauses the clock without dropping the reading, and the run's end
    * closes it only so the next run opens a fresh window. It lives in the module
@@ -518,136 +545,64 @@ function ComposerStats(props: { inline?: boolean }) {
    * still follows the turn as it changes. */
   const hasReading = () =>
     speed() !== null || tokenTotal() !== null || cacheHit() !== null || context() !== null;
-  const inline = props.inline === true;
-  const seamShade = () => {
-    const clear = withAlpha(palette.shadow, 0);
-    const shade = withAlpha(palette.shadow, 0.24);
-    return `linear-gradient(to top, ${clear} 0px, ${clear} 17px, ${shade} 17px, ${clear} 27px)`;
-  };
   return (
     <If when={hasReading()}>
       <View
-        class={inline ? "flex-row items-center justify-center" : "w-full"}
-        style={
-          inline
-            ? { alignItems: "center", justifyContent: "center" }
-            : {
-                width: "100%",
-                paddingHorizontal: ios ? 14 : 22,
-                marginBottom: ios ? 6 : -17,
-              }
-        }
+        testID="composer-stats"
+        class="flex-row items-center justify-center"
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "center",
+          columnGap: 12,
+          rowGap: 2,
+        }}
       >
-        <View
-          testID="composer-stats"
-          class={inline ? "flex-row items-center justify-center" : "w-full flex-row items-center justify-center overflow-hidden"}
-          style={
-            inline
-              ? {
-                  flexDirection: "row",
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  columnGap: 12,
-                  rowGap: 2,
-                }
-              : android
-              ? {
-                  width: "100%",
-                  flexDirection: "row",
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  columnGap: 12,
-                  rowGap: 2,
-                  paddingHorizontal: 12,
-                  paddingTop: 5,
-                  paddingBottom: 22,
-                  borderRadius: 18,
-                  borderWidth: 1,
-                  borderColor: m3.outlineVariant,
-                  backgroundColor: m3.surfaceContainer,
-                  overflow: "hidden",
-                }
-              : ios
-                ? {
-                    width: "100%",
-                    flexDirection: "row",
-                    flexWrap: "wrap",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    columnGap: 10,
-                    rowGap: 2,
-                    paddingHorizontal: 0,
-                    paddingVertical: 0,
-                    backgroundColor: "transparent",
-                  }
-                : {
-                    width: "100%",
-                    flexDirection: "row",
-                    flexWrap: "wrap",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    columnGap: 16,
-                    rowGap: 2,
-                    paddingHorizontal: 12,
-                    paddingTop: 4,
-                    paddingBottom: 21,
-                    borderRadius: 16,
-                    borderWidth: 1,
-                    borderColor: palette.border,
-                    backgroundColor: withAlpha(palette.card, 0.8),
-                    backgroundImage: seamShade(),
-                    backdropFilter: "blur(12px) saturate(1.14)",
-                    overflow: "hidden",
-                  }
-          }
-        >
-          <If when={speed()}>
-            {(reading) => (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                <Icon src={gaugeIcon} size={13} tint={statsTint()} />
-                <StatsReading
-                  testID={reading().kind === "live" ? "composer-stats-live" : "composer-stats-rate"}
-                  label={reading().label}
-                  tooltip={
-                    reading().kind === "live"
-                      ? t("composer.liveRateTooltip", { tokens: reading().tokens, seconds: reading().seconds })
-                      : t("transcript.tokenRateTooltip", { tokens: reading().tokens, seconds: reading().seconds })
-                  }
-                />
-              </View>
-            )}
-          </If>
-          <If when={tokenTotal() !== null || cacheHit() !== null}>
+        <If when={speed()}>
+          {(reading) => (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
-              <Icon src={databaseIcon} size={13} tint={statsTint()} />
-              <If when={tokenTotal()}>{(label) => (
-                <StatsReading testID="composer-stats-tokens" label={label()} />
-              )}</If>
-              <If when={tokenTotal() !== null && cacheHit() !== null}>
-                <Text style={{ color: withAlpha(statsTint(), 0.5), fontSize: 12, lineHeight: 24, marginHorizontal: 2 }}>
-                  ·
-                </Text>
-              </If>
-              <If when={cacheHit()}>{(percent) => (
-                <StatsReading
-                  testID="composer-stats-cache"
-                  label={t("composer.cacheHit", { percent: percent() })}
-                />
-              )}</If>
-            </View>
-          </If>
-          <If when={context() !== null}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
-              <ContextRing percent={context() ?? 0} />
+              <Icon src={gaugeIcon} size={13} tint={statsTint()} />
               <StatsReading
-                testID="composer-stats-context"
-                label={t("composer.contextPercent", { percent: context() ?? 0 })}
+                testID={reading().kind === "live" ? "composer-stats-live" : "composer-stats-rate"}
+                label={reading().label}
+                tooltip={
+                  reading().kind === "live"
+                    ? t("composer.liveRateTooltip", { tokens: reading().tokens, seconds: reading().seconds })
+                    : t("transcript.tokenRateTooltip", { tokens: reading().tokens, seconds: reading().seconds })
+                }
               />
             </View>
-          </If>
-        </View>
+          )}
+        </If>
+        <If when={tokenTotal() !== null || cacheHit() !== null}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+            <Icon src={databaseIcon} size={13} tint={statsTint()} />
+            <If when={tokenTotal()}>{(label) => (
+              <StatsReading testID="composer-stats-tokens" label={label()} />
+            )}</If>
+            <If when={tokenTotal() !== null && cacheHit() !== null}>
+              <Text style={{ color: withAlpha(statsTint(), 0.5), fontSize: 12, lineHeight: 24, marginHorizontal: 2 }}>
+                ·
+              </Text>
+            </If>
+            <If when={cacheHit()}>{(percent) => (
+              <StatsReading
+                testID="composer-stats-cache"
+                label={t("composer.cacheHit", { percent: percent() })}
+              />
+            )}</If>
+          </View>
+        </If>
+        <If when={context() !== null}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+            <ContextRing percent={context() ?? 0} />
+            <StatsReading
+              testID="composer-stats-context"
+              label={t("composer.contextPercent", { percent: context() ?? 0 })}
+            />
+          </View>
+        </If>
       </View>
     </If>
   );
@@ -718,7 +673,9 @@ function composerHasDraft(): boolean {
  * prompt to the daemon cannot make the footer's right edge jump: T3 Code's single
  * round action, not a send button that disappears beside a separate progress row
  * and a Stop that arrives later. */
-function ComposerActionButton() {
+/** The composer's action control. `compact` drops the footer's own spacing: the
+ * compact row's gap already separates it from the model's logo. */
+function ComposerActionButton(props: { compact?: boolean }) {
   const action = () => resolveComposerAction({
     locked: submissionLocked(),
     preparation: submissionPreparation(),
@@ -824,7 +781,7 @@ function ComposerActionButton() {
               width: 40,
               height: 40,
               flexShrink: 0,
-              marginLeft: 8,
+              marginLeft: props.compact === true ? 0 : 8,
               alignItems: "center",
               justifyContent: "center",
               borderRadius: 20,
@@ -838,7 +795,7 @@ function ComposerActionButton() {
                 width: 44,
                 height: 44,
                 flexShrink: 0,
-                marginLeft: 2,
+                marginLeft: props.compact === true ? 0 : 2,
                 alignItems: "center",
                 justifyContent: "center",
               }
@@ -846,7 +803,7 @@ function ComposerActionButton() {
                 width: 32,
                 height: 32,
                 flexShrink: 0,
-                marginLeft: 8,
+                marginLeft: props.compact === true ? 0 : 8,
                 alignItems: "center",
                 justifyContent: "center",
                 borderRadius: 16,
@@ -896,6 +853,51 @@ function ComposerActionButton() {
   );
 }
 
+/** The compact row's model control: the agent's own mark, opening the picker the
+ * full control opens. The one-line row has no room for the model's name, so the
+ * name and its thinking level live in the accessible name and the tooltip. */
+function ComposerModelLogo() {
+  const agent = () => currentShell()?.agent ?? preferredAgent(activeEnvironmentId());
+  const label = () => {
+    const level = composerThinkingLevel();
+    return level === null ? composerModelName() : `${composerModelName()}, ${thinkingLevelLabel(level)}`;
+  };
+  return (
+    <View
+      testID="model-control"
+      accessibilityLabel={label()}
+      accessibilityState={{ hasPopup: true, expanded: modelMenuOpen() }}
+      disabled={submissionLocked()}
+      onPress={openModelPicker}
+      tooltip={tip(label())}
+      hoverStyle={{ backgroundColor: palette.accent }}
+      style={{
+        width: COMPACT_MODEL,
+        height: COMPACT_MODEL,
+        flexShrink: 0,
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: COMPACT_MODEL / 2,
+      }}
+    >
+      {/* The action's own circle: the model picker's background in a circle the
+       * size of the send button, the agent's mark inside it. */}
+      <View
+        style={{
+          width: ios ? 34 : COMPACT_MODEL,
+          height: ios ? 34 : COMPACT_MODEL,
+          borderRadius: (ios ? 34 : COMPACT_MODEL) / 2,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: android ? m3.surfaceContainerHighest : iosTheme.fill,
+        }}
+      >
+        <PiMark size={18} {...agentMark(agent())} />
+      </View>
+    </View>
+  );
+}
+
 export function Composer(props: { autoFocus?: boolean }) {
   let input: ViewRef | null = null;
   let lastFocusRequest = focusComposerRequest();
@@ -912,9 +914,66 @@ export function Composer(props: { autoFocus?: boolean }) {
   const notice = () => draftImageError() ?? draftFileError() ?? tooLong();
   const workModeAgent = () => currentShell()?.agent ?? preferredAgent(activeEnvironmentId());
   const tooLong = () => promptLengthError(promptWithTerminalContext(draft(), draftTerminalContextText()));
+  const inlineStats = () => !mobile || windowSize().width >= INLINE_STATS_MIN_WIDTH;
+  /* The compact row's question is whether the draft wraps at the width the input
+   * has there. An invisible copy of the draft is laid out at exactly that width —
+   * never at whatever width the current layout gives the input — so the answer
+   * cannot change because the answer changed the layout. */
+  const composerWidth = signal(0);
+  const draftFitHeight = signal(Number.POSITIVE_INFINITY);
+  /* An input method's composition must not be interrupted by the row's own
+   * re-layout: a phone's dictation arrives as composing text, and morphing the
+   * row under it ends the dictation. The row keeps the layout it had when the
+   * composition started, and takes the new one when the composition ends. */
+  let pinnedCompact: boolean | null = null;
+  const composing = signal(false);
+  const measuringDraft = () =>
+    mobile && draft() !== "" && draft().length <= COMPACT_MEASURE_MAX_CHARS && !draft().includes("\n");
+  const measureWidth = () =>
+    Math.max(0, composerWidth() - COMPACT_INPUT_LEFT - COMPACT_INPUT_RIGHT - 8);
+  /* One pill-height row while nothing is attached and the draft fits one line;
+   * anything else is the card, exactly as it was. The offline row and the draft's
+   * notice are the card's own, so they keep it too. */
+  const desiredCompact = () => {
+    if (!mobile || !ready()) return false;
+    if (draftImages().length > 0 || draftFiles().length > 0 || draftTerminalContexts().length > 0) return false;
+    if (notice() !== null) return false;
+    if (draft() === "") return true;
+    if (!measuringDraft()) return false;
+    return draftFitHeight() <= (ios ? 22 : EDITOR_LINE_HEIGHT) + 1;
+  };
+  const compactComposer = () => (composing() ? pinnedCompact ?? false : desiredCompact());
 
   return (
-    <View class="w-full" style={{ width: "100%" }}>
+    <View
+      class="w-full"
+      style={{ width: "100%", position: "relative" }}
+      onLayout={(event) => composerWidth.set(event.bounds.size.width)}
+    >
+      {/* The draft measuring itself at the compact width (see `compactComposer`):
+       * invisible, out of the way of presses, and out of the accessibility tree. */}
+      <If when={measuringDraft() && measureWidth() > 0}>
+        <View
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={{
+            position: "absolute",
+            left: 0,
+            top: 0,
+            width: measureWidth(),
+            opacity: 0,
+            pointerEvents: "none",
+          }}
+        >
+          <Text
+            testID="composer-draft-fit"
+            style={{ fontSize: ios ? 16 : 14, lineHeight: ios ? 22 : EDITOR_LINE_HEIGHT }}
+            onLayout={(event) => draftFitHeight.set(event.bounds.size.height)}
+          >
+            {draft()}
+          </Text>
+        </View>
+      </If>
       <If when={pendingDialog() !== null}>
         <RuntimeDialogCard question={pendingDialog()!} />
       </If>
@@ -979,7 +1038,6 @@ export function Composer(props: { autoFocus?: boolean }) {
           </Text>
         </View>
       </If>
-      {mobile ? <ComposerStats /> : null}
       <View
         testID="composer-card"
         class="w-full flex-col overflow-hidden"
@@ -996,7 +1054,8 @@ export function Composer(props: { autoFocus?: boolean }) {
             ? {
                 width: "100%",
                 zIndex: 1,
-                borderRadius: 24,
+                position: "relative",
+                borderRadius: compactComposer() ? 999 : 24,
                 borderWidth: droppingFiles() ? 2 : 0,
                 borderColor: droppingFiles() ? m3.primary : "transparent",
                 backgroundColor: m3.surfaceContainerHigh,
@@ -1005,7 +1064,8 @@ export function Composer(props: { autoFocus?: boolean }) {
               ? {
                   width: "100%",
                   zIndex: 1,
-                  borderRadius: 24,
+                  position: "relative",
+                  borderRadius: compactComposer() ? 999 : 24,
                   borderWidth: droppingFiles() ? 1.5 : 0.5,
                   borderColor: droppingFiles() ? iosTheme.accent : iosTheme.composerBorder,
                   backgroundColor: iosTheme.composerBg,
@@ -1013,7 +1073,8 @@ export function Composer(props: { autoFocus?: boolean }) {
               : {
                   width: "100%",
                   zIndex: 1,
-                  borderRadius: 16,
+                  position: "relative",
+                  borderRadius: compactComposer() ? 999 : 16,
                   borderWidth: 1,
                   borderColor: droppingFiles() ? palette.primary : palette.border,
                   backgroundColor: palette.card,
@@ -1107,16 +1168,22 @@ export function Composer(props: { autoFocus?: boolean }) {
           </View>
         </If>
         <View
-          class="w-full"
-          style={{
-            width: "100%",
-            paddingHorizontal: ios ? 14 : 16,
-            paddingTop: ios ? 10 : 14,
-            paddingBottom: ios ? 4 : 8,
-          }}
+          style={
+            compactComposer()
+              ? {
+                  width: "100%",
+                  height: COMPACT_HEIGHT,
+                  justifyContent: "center",
+                }
+              : {
+                  width: "100%",
+                  paddingTop: ios ? 10 : 14,
+                  paddingBottom: ios ? 4 : 8,
+                }
+          }
         >
           <If when={draftTerminalContexts().length > 0}>
-            <View testID="composer-terminal-contexts" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingBottom: 8 }}>
+            <View testID="composer-terminal-contexts" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, paddingBottom: 8, paddingHorizontal: ios ? 14 : 16 }}>
               <Each of={draftTerminalContexts()} key={(context) => context.id}>
                 {(context) => (
                   <View
@@ -1141,7 +1208,7 @@ export function Composer(props: { autoFocus?: boolean }) {
           <If when={draftImages().length > 0}>
             <View
               testID="composer-images"
-              style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingBottom: 10 }}
+              style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingBottom: 10, paddingHorizontal: ios ? 14 : 16 }}
             >
               <Each of={draftImages()} key={(image) => image.id}>
                 {(image) => <DraftImage image={image} />}
@@ -1151,7 +1218,7 @@ export function Composer(props: { autoFocus?: boolean }) {
           <If when={draftFiles().length > 0}>
             <View
               testID="composer-files"
-              style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingBottom: 10 }}
+              style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingBottom: 10, paddingHorizontal: ios ? 14 : 16 }}
             >
               <Each of={draftFiles()} key={(file) => file.id}>
                 {(file) => <DraftFile file={file} />}
@@ -1177,15 +1244,32 @@ export function Composer(props: { autoFocus?: boolean }) {
             /* The text field is a native view that takes its own presses, so a tap
              * on it is the input's focus, never a press a popover over it hears. */
             onFocus={writingInComposer}
+            onCompositionChange={(event) => {
+              if (event.composing) {
+                /* The layout the row has now is the one the composition keeps. */
+                if (pinnedCompact === null) pinnedCompact = desiredCompact();
+                composing.set(true);
+              } else if (composing()) {
+                pinnedCompact = null;
+                composing.set(false);
+              }
+            }}
             placeholder={t("composer.askAnything")}
             multiline
             submitBehavior="submit"
             autoFocus={props.autoFocus ?? true}
             style={{
               width: "100%",
-              minHeight: ios ? 36 : MIN_EDITOR_HEIGHT,
-              maxHeight: MAX_EDITOR_HEIGHT,
-              padding: ios ? 2 : 4,
+              /* Android centers the glyphs in the field, so there the field is the
+               * whole pill and the text sits on its centre; iOS draws a field from
+               * its top, so there it is one line, centered by the row around it. */
+              minHeight: compactComposer() ? (android ? COMPACT_HEIGHT : COMPACT_LINE_HEIGHT) : ios ? 36 : MIN_EDITOR_HEIGHT,
+              maxHeight: compactComposer() ? (android ? COMPACT_HEIGHT : COMPACT_LINE_HEIGHT) : MAX_EDITOR_HEIGHT,
+              paddingTop: compactComposer() ? 0 : ios ? 2 : 4,
+              paddingBottom: compactComposer() ? 0 : ios ? 2 : 4,
+              paddingLeft: compactComposer() ? COMPACT_INPUT_LEFT : (ios ? 14 : 16) + (ios ? 2 : 4),
+              paddingRight: compactComposer() ? COMPACT_INPUT_RIGHT : (ios ? 14 : 16) + (ios ? 2 : 4),
+              textAlignVertical: compactComposer() ? "center" : undefined,
               color: ios ? iosTheme.label : palette.foreground,
               placeholderColor: ios ? iosTheme.tertiaryLabel : palette.placeholder,
               caretColor: ios ? iosTheme.accent : palette.primary,
@@ -1203,8 +1287,24 @@ export function Composer(props: { autoFocus?: boolean }) {
             flexDirection: "row",
             alignItems: "center",
             width: "100%",
-            paddingHorizontal: ios ? 8 : android ? 10 : 8,
-            paddingBottom: ios ? 6 : android ? 10 : 8,
+            ...(compactComposer()
+              ? {
+                  position: "absolute",
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: COMPACT_HEIGHT,
+                  paddingHorizontal: COMPACT_INSET,
+                  gap: COMPACT_GAP,
+                  zIndex: 1,
+                  /* The row is laid over the input's own row there: its buttons
+                   * take the presses, the space between them belongs to the input. */
+                  pointerEvents: "box-none",
+                }
+              : {
+                  paddingHorizontal: ios ? 8 : android ? 10 : 8,
+                  paddingBottom: ios ? 6 : android ? 10 : 8,
+                }),
           }}
         >
           <View
@@ -1222,7 +1322,7 @@ export function Composer(props: { autoFocus?: boolean }) {
               alignItems: "center",
               justifyContent: "center",
               borderRadius: android ? 20 : ios ? 22 : 8,
-              marginRight: ios ? 2 : 8,
+              marginRight: compactComposer() ? 0 : ios ? 2 : 8,
             }}
           >
             {ios ? (
@@ -1244,32 +1344,65 @@ export function Composer(props: { autoFocus?: boolean }) {
           </View>
 
           <View class="flex-1 flex-row items-center justify-end" style={{ flexDirection: "row", alignItems: "center", flex: 1, minWidth: 0, justifyContent: "flex-end", gap: 2 }}>
-            <ComposerControl
-              testID="model-control"
-              expanded={modelMenuOpen()}
+            {/* The picker anchors to this wrapper rather than to whichever
+             * control is in it, so the compact row and the card hand the picker
+             * the same view and switching between them moves nothing. */}
+            <View
               ref={(node) => {
                 setModelControl(node);
               }}
-              onPress={openModelPicker}
-              onHoverChange={(hovered) => modelControlHover.set(hovered)}
-              label={composerModelName()}
-              disabled={submissionLocked()}
-              suffix={
-                <ModelEffort
-                  level={composerThinkingLevel()}
-                  bright={modelMenuOpen() || modelControlHover()}
+              style={{ flexShrink: compactComposer() ? 0 : 1, minWidth: 0, alignItems: "center", justifyContent: "center" }}
+            >
+              {compactComposer() ? (
+                <ComposerModelLogo />
+              ) : (
+                <ComposerControl
+                  testID="model-control"
+                  expanded={modelMenuOpen()}
+                  onPress={openModelPicker}
+                  onHoverChange={(hovered) => modelControlHover.set(hovered)}
+                  label={composerModelName()}
+                  disabled={submissionLocked()}
+                  suffix={
+                    <ModelEffort
+                      level={composerThinkingLevel()}
+                      bright={modelMenuOpen() || modelControlHover()}
+                    />
+                  }
+                  icon={<PiMark size={16} {...agentMark(currentShell()?.agent ?? preferredAgent(activeEnvironmentId()))} />}
                 />
-              }
-              icon={<PiMark size={16} {...agentMark(currentShell()?.agent ?? preferredAgent(activeEnvironmentId()))} />}
-            />
+              )}
+            </View>
           </View>
 
-          <ComposerActionButton />
+          <ComposerActionButton compact={compactComposer()} />
         </View>
       </View>
 
+      {/* A portrait phone's context strip has no room for the readings beside the
+          workspace and the permissions, so there they take the line directly
+          under the card; a tablet and a desktop put them in the strip itself. */}
+      {mobile && !inlineStats() ? (
+        <View
+          testID="composer-stats-row"
+          style={{
+            width: "100%",
+            alignItems: "center",
+            justifyContent: "center",
+            paddingHorizontal: ios ? 6 : 8,
+            paddingTop: ios ? 2 : 6,
+          }}
+        >
+          <ComposerStats />
+        </View>
+      ) : null}
+
       {/* T3 Code's context strip: the workspace and branch on the left, the
-          stats centred between them, and permissions at the right edge. */}
+          stats centred between them, and permissions at the right edge. The two
+          sides share the free space in equal columns so the readings sit on the
+          strip's own centre; a column narrower than its words (a portrait
+          tablet's strip) ellipsizes the workspace label rather than pushing the
+          readings off that centre. */}
       <View
         testID="composer-context"
         class="flex-row items-center w-full"
@@ -1279,8 +1412,11 @@ export function Composer(props: { autoFocus?: boolean }) {
           alignItems: "center",
           width: "100%",
           paddingHorizontal: ios ? 6 : 8,
-          paddingTop: ios ? 4 : 8,
-          paddingBottom: ios ? 0 : 8,
+          /* The row sits half of its 4pt bottom padding lower than a symmetric
+           * split would put it: those 2pt move from below the row to above it,
+           * so the strip keeps its height and the words sit nearer the bottom. */
+          paddingTop: ios ? 2 : 6,
+          paddingBottom: ios ? 0 : 2,
           gap: ios ? 6 : 8,
           rowGap: mobile ? 4 : undefined,
         }}
@@ -1290,34 +1426,34 @@ export function Composer(props: { autoFocus?: boolean }) {
             flexDirection: "row",
             alignItems: "center",
             gap: ios ? 6 : 8,
-            flexGrow: mobile ? 0 : 1,
-            flexBasis: mobile ? "auto" : 0,
+            flexGrow: inlineStats() ? 1 : 0,
+            flexBasis: inlineStats() ? 0 : "auto",
             flexShrink: 1,
             minWidth: 0,
           }}
         >
           <WorkspaceControl />
           <If when={currentShell() !== null && (currentShell()!.branch !== null || currentShell()!.worktreePath !== null)}>
-            <Text style={{ color: palette.mutedForeground, fontSize: 12, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>
+            <Text style={{ color: palette.mutedForeground, fontSize: 12, flexShrink: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis" }}>
               {currentShell()!.branch ?? formatWorktreePathForDisplay(currentShell()!.worktreePath!)}
             </Text>
           </If>
         </View>
-        {mobile ? null : (
+        {inlineStats() ? (
           <View style={{ flexShrink: 0, alignItems: "center", justifyContent: "center" }}>
-            <ComposerStats inline />
+            <ComposerStats />
           </View>
-        )}
+        ) : null}
         <View
           style={{
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "flex-end",
-            flexGrow: mobile ? 0 : 1,
-            flexBasis: mobile ? "auto" : 0,
+            flexGrow: inlineStats() ? 1 : 0,
+            flexBasis: inlineStats() ? 0 : "auto",
             flexShrink: 1,
             minWidth: 0,
-            marginLeft: mobile ? "auto" : undefined,
+            marginLeft: mobile && !inlineStats() ? "auto" : undefined,
           }}
         >
         <PopupMenu
@@ -1439,7 +1575,8 @@ export function WorkspaceControl() {
             paddingHorizontal: ios ? 10 : 6,
             paddingVertical: ios ? 0 : 4,
             borderRadius: ios ? 8 : 6,
-            flexShrink: 0,
+            flexShrink: 1,
+            minWidth: 0,
           }}
         >
           <Icon
@@ -1448,7 +1585,7 @@ export function WorkspaceControl() {
             tint={tint()}
             style={{ flexShrink: 0 }}
           />
-          <Text style={{ color: tint(), fontSize: 12 }}>{label()}</Text>
+          <Text style={{ color: tint(), fontSize: 12, flexShrink: 1, minWidth: 0, numberOfLines: 1, textOverflow: "ellipsis" }}>{label()}</Text>
         </View>
       }
     >

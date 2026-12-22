@@ -169,6 +169,19 @@ edge stay put. The wait is the button's own spinner, not a separate progress row
 that takes the line and hands it back; the word for it (the existing `Preparing…`,
 `Starting agent…` or `Submitting…`) is the control's label and tooltip.
 
+A phone or tablet keeps the composer at one pill-height row while nothing is
+attached and the draft fits one line: the attach control at the left end, the
+input between them, then the agent's logo in the action's own circle on the
+model picker's background, and the action at the right end. The input is one
+field in both layouts: it spans the row's width in the card and in the pill, and
+only its height, its inset and the controls around it change. In the pill the
+footer lies over the input's ends, the space between the controls belonging to
+the input. The row does not morph while the input method is composing — a
+phone's dictation arrives as composing text — so the switch to the card waits
+for the composition to end, and the caret and keyboard stay where they were.
+The model's name and thinking level are the logo's accessible name and tooltip
+in that row.
+
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
 | A phone sends a prompt | the system keyboard dismisses through `Keyboard.dismiss()` | the system's own dismissal |
@@ -182,7 +195,8 @@ that takes the line and hands it back; the word for it (the existing `Preparing�
 | Hover a model row | the model's full info card fades and settles by the press scale, `instant`, ease-out | `duration()` gives 0; the card appears and disappears at once |
 | Hover a control with a tooltip | the tooltip bubble fades and settles by the press scale, `instant`, ease-out (instant inside NSH's grace period) | `duration()` gives 0; the bubble appears and disappears at once |
 | The background-tasks control appears, and its panel opens or closes | none when the control appears; the panel fades and settles by the press scale, `instant`, ease-out | `duration()` gives 0; the panel appears and disappears at once |
-| The composer's statistics appear centred in its context strip on desktop (and in the attached banner on a phone) once the active thread has a reading, and are absent while it has none | none: it is a reading that follows the thread's state, so it arrives with the layout commit rather than as an entrance | same |
+| The composer's statistics appear centred under the card once the active thread has a reading: on the context strip's own line between the workspace and the permissions wherever the strip holds all three (a desktop, a tablet, a landscape phone), and on a portrait phone, whose strip is too narrow for them beside those two, on a centred line of their own between the card and the strip. They are absent while the thread has none | none: it is a reading that follows the thread's state, so it arrives with the layout commit rather than as an entrance | same |
+| The composer's one pill row grows into the card when the draft wraps to a second line, and shrinks back to the row when it fits one again | none: the row and the card are the same views with their spacing and the input's band changing, so nothing else moves and the caret stays | same |
 | The rate reading hands off from a turn's estimate to the agent's reported sum | none: the words change in the same slot, which keeps its place and does not empty the slot between turns or tool steps | same |
 | A draft image arrives or leaves | none of ours | same |
 | A question in an `ask` card is answered | the next question replaces it in place and the header's count says where the person is; no slide or fade, the card stays under the pointer | same |
