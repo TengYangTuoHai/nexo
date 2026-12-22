@@ -1,26 +1,29 @@
-"""What a preview release is called: the next patch after the last release, plus
+"""What a preview release is called: the release version it is on the way to, plus
 the commit's number.
 
-A preview has to sort above every release published so far and below the release it
-is on the way to: above, or a person who switched to previews is never offered one;
-below, or a person who switches back is pinned ahead of the release line, and
-`nsh-updater` silently stops offering them releases (`version <= current` is "up to
-date"). `<next patch>-preview.<commit count>` is both, because semver orders a
-pre-release under its own release.
+Versions follow semantic versioning, `MAJOR.MINOR.PATCH`; `README.md` states which
+level a change takes (MAJOR breaks compatibility, MINOR adds a capability, PATCH
+otherwise). A preview is a pre-release of the next release, so it has to sort above
+every release published so far and below the release it is on the way to: above, or
+a person who switched to previews is never offered one; below, or a person who
+switches back is pinned ahead of the release line, and `nsh-updater` silently stops
+offering them releases (`version <= current` is "up to date"). Semver orders a
+pre-release under its own release, so `<target>-preview.<commit count>` is both.
 
-The base comes from the highest published `v<MAJOR>.<MINOR>.<PATCH>` tag, not from
-`nsh.json`. `nsh.json` declares the release the branch is on, which lags whatever is
-already published — a preview derived from it would eventually sort *below* the
-newest release and the channel would go quiet with nothing reporting an error. Tags
-are also self-correcting in the other direction: once `1.0.9` is published the next
-preview is `1.0.10-preview.<n>`, so the line keeps moving without anyone bumping a
-number by hand.
+The target comes from two places. The highest published `v<MAJOR>.<MINOR>.<PATCH>`
+tag is the floor: without a higher declaration, the next patch after it is the
+target. `nsh.json` may declare one of the next patch, minor or major versions above
+that tag. Bumping it is how a maintainer chooses a larger level, so previews of a
+minor change already read `1.1.0-preview.<n>` instead of another `1.0.9-preview.<n>`.
+A declaration behind the newest tag would sort the preview below a published release
+and is refused. Tags, not `nsh.json`, are the released truth: the branch cannot
+declare that a larger level is already out.
 
 The version lives in `nsh.json` and nowhere else (`nsh update-manifest` reads it
 from there, and refuses an archive whose name does not repeat it), so this script
 writes it into the checkout it is run in. The write is never committed and never
 reaches `main`: the workflow runs it on the runner's own checkout after settling
-which commit is being built, so `main` keeps declaring the release it is on.
+which commit is being built, so `main` keeps declaring the target release.
 """
 
 import argparse
@@ -37,6 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # and the daemon's (`daemon-v0.1.7`) are not release tags and must not move the base,
 # or a preview would be derived from another preview.
 RELEASE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+VERSION_NUMBER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 
 def output(*args):
@@ -57,37 +61,78 @@ def releases_from_git():
     return output("git", "tag", "--list", "v[0-9]*").splitlines()
 
 
-def next_release(base):
-    """`(1, 0, 8)` -> `1.0.9`: the release a preview is on the way to."""
+def next_release(base, level="patch"):
+    """The next release at `level`: `(1, 0, 8)` -> `1.0.9`, `1.1.0` or `2.0.0`."""
     major, minor, patch = base
-    return f"{major}.{minor}.{patch + 1}"
+    if level == "patch":
+        return f"{major}.{minor}.{patch + 1}"
+    if level == "minor":
+        return f"{major}.{minor + 1}.0"
+    if level == "major":
+        return f"{major + 1}.0.0"
+    raise ValueError(f"unknown release level {level!r}")
 
 
-def base_from_nsh_json():
+def declared_version():
+    """The target release `nsh.json` declares, as `MAJOR.MINOR.PATCH` text."""
     # `nsh.json` carries localized strings (iOS permission descriptions are Chinese
     # and Japanese), so it is UTF-8 on every runner. A Windows runner's default
     # encoding is the ANSI code page (GBK on the `nexo-windows` machine), which
     # cannot decode it; the read must say UTF-8 rather than inherit the locale.
     version = json.loads((ROOT / "nsh.json").read_text(encoding="utf-8"))["version"]
-    parsed = version.split(".")
-    if len(parsed) != 3 or not all(part.isdigit() for part in parsed):
+    match = VERSION_NUMBER.match(version)
+    if match is None:
         raise ValueError(f"nsh.json version {version!r} is not a MAJOR.MINOR.PATCH release")
-    return tuple(int(part) for part in parsed)
+    return version
 
 
-def preview_version(tags, commit_count):
+def release_target(tags, declared):
+    """The release a preview is on the way to, as `(version, provenance)`.
+
+    `declared` is `nsh.json`'s version, which must be the next patch, minor or
+    major release after the newest published tag. It is allowed to be equal to
+    that tag (the next patch then becomes the target) or one step ahead of it;
+    ahead by more than one step would skip a level, and behind would sort the
+    preview below a published release.
+    """
+    match = VERSION_NUMBER.match(declared)
+    if match is None:
+        raise ValueError(f"nsh.json version {declared!r} is not a MAJOR.MINOR.PATCH release")
+    declared_numbers = tuple(int(part) for part in match.groups())
+    released = release_tags(tags)
+    if not released:
+        # No published release is known (a shallow checkout, or the first
+        # release). The file is the only statement of the line there is.
+        return next_release(declared_numbers), "nsh.json (no release tag)"
+    latest = released[-1]
+    latest_text = ".".join(str(part) for part in latest)
+    if declared_numbers < latest:
+        raise ValueError(
+            f"nsh.json version {declared} is behind the newest release v{latest_text}; "
+            "a preview of it would sort below that release"
+        )
+    if declared_numbers == latest:
+        return next_release(latest), f"tag v{latest_text} -> next patch"
+    allowed = {next_release(latest, level) for level in ("patch", "minor", "major")}
+    if declared not in allowed:
+        raise ValueError(
+            f"nsh.json version {declared} is not the next patch, minor or major "
+            f"after v{latest_text}"
+        )
+    return declared, f"tag v{latest_text} -> {declared} (nsh.json)"
+
+
+def preview_version(tags, declared, commit_count):
     """The version a preview of this commit is published under.
 
-    `tags` is every tag the checkout knows; the highest release among them decides
-    the base. A checkout with no release tag at all — a shallow clone, or the very
-    first release — falls back to `nsh.json`, which is then the only statement of
-    the line there is.
+    `tags` is every tag the checkout knows; the highest release among them sets
+    the floor. `declared` is `nsh.json`'s target, which may name the next minor
+    or major instead of the automatic next patch.
     """
     if commit_count <= 0:
         raise ValueError(f"commit count {commit_count} does not name a commit")
-    released = release_tags(tags)
-    base = released[-1] if released else base_from_nsh_json()
-    return f"{next_release(base)}-preview.{commit_count}"
+    target, _ = release_target(tags, declared)
+    return f"{target}-preview.{commit_count}"
 
 
 def daemon_version():
@@ -111,7 +156,8 @@ def main(argv):
     args = parser.parse_args(argv)
     tags = args.tags if args.tags is not None else releases_from_git()
     count = int(output("git", "rev-list", "--count", "HEAD"))
-    version = preview_version(tags, count)
+    declared = declared_version()
+    version = preview_version(tags, declared, count)
     if args.check:
         print(version)
         return 0
@@ -119,12 +165,11 @@ def main(argv):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["version"] = version
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    # The base is what makes the number right, so it is reported: a checkout that
-    # found no release tag fell back to `nsh.json`, and a preview derived from a
-    # lagging file is the bug this script exists to avoid. The workflow fails on
-    # that rather than publishing a number that will not sort.
-    released = release_tags(tags)
-    print(f"base:             {'tag v' + '.'.join(map(str, released[-1])) if released else 'nsh.json (no release tag)'}")
+    # Where the target came from is what makes the number right, so it is reported:
+    # a checkout that found no release tag fell back to `nsh.json`, and the
+    # workflow fails on that rather than publishing a number that will not sort.
+    _, provenance = release_target(tags, declared)
+    print(f"base:             {provenance}")
     print(f"nsh.json version: {version}")
     print(f"daemon version:   {daemon_version()}")
     return 0

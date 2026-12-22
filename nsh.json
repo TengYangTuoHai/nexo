@@ -1,7 +1,7 @@
 {
   "name": "Nexo",
   "id": "dev.nexo.nsh",
-  "version": "1.0.8",
+  "version": "1.1.0",
   "nsh": ">=0.10",
   "schemes": [
     "nexo"
@@ -14,7 +14,7 @@
     "zh",
     "ja"
   ],
-  "build": 8,
+  "build": 9,
   "updater": {
     "github": "TengYangTuoHai/nexo",
     "channels": {

@@ -324,11 +324,10 @@ every application archive. `dist/Nexo.app` is the last macOS bundle built; use
 the architecture-named archives for distribution. The app and standalone daemon
 packages come from the same build; keep matching versions together.
 
-For a desktop release, bump `version` and `build` in `nsh.json` and bump the daemon
-version in `crates/nexo-daemon/Cargo.toml` when its code or dependencies change,
-and update `Cargo.lock`. A UI-only release can reuse the published daemon.
-Releases ship as patch bumps in both lines (1.0.x app, 0.1.x daemon), and going
-forward they keep that cadence.
+For a desktop release, set `version` to the target release and raise `build` in
+`nsh.json` (see [Version numbers](#version-numbers)), and bump the daemon version
+in `crates/nexo-daemon/Cargo.toml` when its code or dependencies change, and
+update `Cargo.lock`. A UI-only release can reuse the published daemon.
 
 The daemon version is its protocol identity, not a release label. A window reuses
 a live daemon whose version equals its own without inspecting the binary, so new
@@ -439,6 +438,47 @@ the Mac take turns. A runner runs repository code as that user, so no workflow a
 pull request can reach asks for its label: only a push to `main` (preview) and a
 manual dispatch (release) do.
 
+### Version numbers
+
+The app's version follows semantic versioning, `MAJOR.MINOR.PATCH`. Choose the
+level from what changes for a person who already has the previous release, not
+from how many commits or files the work touches:
+
+- **MAJOR** for an incompatible change: data, state or a configuration an older
+  version cannot read; an update-key change; a supported platform or architecture
+  dropped; a capability people rely on removed. A redesign that keeps all of that
+  compatible is minor, not major.
+- **MINOR** for a backward-compatible capability: a new screen or setting, a newly
+  supported client, service or platform, or a new workflow inside an existing one.
+- **PATCH** for fixes, performance, copy, tests, refactors and dependency updates
+  that add no capability and break none.
+
+Each release bumps one level and zeroes the numbers to its right: `1.0.8` goes to
+`1.0.9`, `1.1.0` or `2.0.0`. It never skips a level and never has a fourth numeric
+part; the level is the first thing the version tells a reader, and the build number
+or preview suffix does not replace it.
+
+`nsh.json`'s `version` makes the choice. It names the target release, and when that
+target is the next minor or major rather than the next patch, change it when that
+work begins (and raise `build`, the Android version code, with it) so the work's
+first preview already reads `1.1.0-preview.N`, not another `1.0.9-preview.N`. When
+`version` equals the newest published `vMAJOR.MINOR.PATCH` tag, previews take the
+next patch automatically, so a patch line needs no declaration until the release
+itself. A declared version must be exactly the next patch, minor or major after
+that tag; a skipped or lagging one fails the preview instead of sorting in the
+wrong place. Before dispatching the release workflow, set `version` to that
+release's number: the workflow reads it from the commit's `nsh.json`.
+
+The `v<version>` tag, the archives and the update manifest all carry that version.
+The `-preview.<commit count>` suffix is only the ordering of previews of the target
+before it is released; semver places it below the release, so moving from a
+preview to the release is an upgrade.
+
+The daemon's version is not a release level. It is the protocol identity windows
+compare, so any change to daemon sources bumps it one patch
+(`scripts/daemon_version.py`); the app's MAJOR/MINOR/PATCH choice does not drive
+it.
+
 ### Updates
 
 An installed app updates itself. `nsh.json`'s `"updater"` names this repository
@@ -508,23 +548,25 @@ A preview needs a version that sorts above every published release and below the
 it is on the way to. Above, or a preview install is never offered another; below, or
 a person who switches back is stuck ahead of the release line, where `nsh-updater`
 silently stops offering them releases (`version <= current` reads as "up to date").
-`<next patch>-preview.<commit count>` is both, because semver orders a pre-release
-under its own release.
+The target release plus `-preview.<commit count>` is both, because semver orders a
+pre-release under its own release.
 
-The base is the highest published `v<MAJOR>.<MINOR>.<PATCH>` tag, not `nsh.json`'s
-version. `nsh.json` names the release the branch is on, and that lags what is already
-published: a preview derived from it eventually sorts *below* the newest release and
-the channel goes quiet with nothing reporting a failure. Tags are also self-correcting
-in the other direction — publishing `1.0.9` makes the next preview `1.0.10-preview.<n>`
-— so the line keeps moving without anyone bumping a number by hand. Both jobs fail
-rather than publish a preview whose base did not come from a tag.
+The target is the next patch after the newest published
+`v<MAJOR>.<MINOR>.<PATCH>` tag, unless `nsh.json` declares the next minor or major
+above it (see "Version numbers"). The tag is the floor, not `nsh.json`'s version: a
+file left behind the newest release would sort the preview below it and the channel
+would go quiet with nothing reporting a failure, so the script refuses that. Tags
+also keep a patch line moving: once `1.0.9` is published, and with `nsh.json` still
+at `1.0.9`, the next preview is `1.0.10-preview.<n>` without anyone editing a
+number. The workflow fails rather than publish a preview whose target did not come
+from a tag and an allowed declaration above it.
 
 `scripts/preview-version.py` writes that version into `nsh.json`, which is what the
 version has to come from: `nsh update-manifest` reads it there and refuses an archive
 named for another version. The write is uncommitted on purpose — it names a build, not
-a commit — and `main` never carries it: each runner runs the script on its own
-checkout after settling which commit is being built, and the publishing job checks
-that every runner wrote the same number.
+a commit — and `main` never carries the preview suffix: each runner runs the script
+on its own checkout after settling which commit is being built, and the publishing
+job checks that every runner wrote the same number.
 
 Three tags can come out of a run. The app archives go under the preview version's
 own tag (`v1.0.9-preview.270`), which never changes again. The daemon archives go

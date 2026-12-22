@@ -7,9 +7,9 @@
 # the app archives under `v<version>`, the daemon archives under
 # `daemon-v<daemon version>`, and the channel's manifest under `preview`. What
 # is new here is only where the version comes from — `scripts/preview-version.py`
-# writes `<next patch>-preview.<commit count>` into a branch of its own, because
+# writes `<target release>-preview.<commit count>` into a branch of its own, because
 # `nsh update-manifest` reads the version from `nsh.json` and refuses an archive
-# named for another one, and `main` must keep declaring the release it is on.
+# named for another one, and `main` must keep declaring the target release.
 name: Preview
 on:
   push:
@@ -90,8 +90,9 @@ jobs:
           fetch-depth: 0
       # The version is decided here, once per runner, from the commit being built:
       # every platform must write the same number, and the manifest job checks that
-      # they did. A preview derived from `nsh.json` instead of a release tag sorts
-      # against the wrong line, so this fails rather than publish one.
+      # they did. Its target is the next patch after the newest release tag, or the
+      # next minor/major declared above it in `nsh.json`; without the tag the number
+      # sorts against the wrong line, so this fails rather than publish one.
       - name: Settle the preview version
         run: |
           python3 scripts/preview-version.py | tee "$RUNNER_TEMP/version.txt"
@@ -415,9 +416,10 @@ jobs:
             echo "this checkout derives $written, the runners built $version" >&2
             exit 1
           fi
-          # A preview must sort above every published release. It does when the base
-          # is the highest release tag; it would not if anything about this checkout
-          # made the script fall back, and a channel that goes quiet reports nothing.
+          # A preview must sort above every published release. The target is the
+          # newest release tag's next patch or an allowed declared bump above it; it
+          # would not be if anything about this checkout made the script fall back
+          # or accept a lagging file, and a channel that goes quiet reports nothing.
           newest=$(git tag --list 'v[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -1)
           if [[ -z "$newest" ]]; then
             echo 'No release tag found: cannot prove the preview sorts above the releases' >&2
