@@ -18,7 +18,7 @@
  * where a check could do nothing.
  */
 
-import { signal } from "nsh";
+import { signal, untracked } from "nsh";
 import { AndroidUpdater } from "nexo/native";
 import { checkForUpdate, downloadUpdate, installAndRestart, installOnQuit, shellInfo } from "nsh/updater";
 import { STABLE_CHANNEL, readStoredChannel, rememberChannel, updateChannel } from "./updateChannel";
@@ -209,10 +209,21 @@ export function openAndroidInstallSettings(): void {
   if (!result.ok) note({ phase: "failed", message: result.message ?? "could not open the settings page" });
 }
 
-/** Called when the app comes back to the foreground: if it was waiting for the
- * unknown-sources permission and the person granted it, open the installer. */
+/**
+ * Called when the app comes back to the foreground: if it was waiting for the
+ * unknown-sources permission and the person granted it, open the installer.
+ *
+ * The caller is an effect watching the app's lifecycle, so the phase is read
+ * untracked: this function writes the same state, and a resume that finds the
+ * permission still missing writes "permission" again. An effect that read what
+ * it writes would run itself again, and the runtime ends that as a potential
+ * infinite loop — the failure a finished download showed instead of asking for
+ * the permission.
+ */
 export function resumeAndroidUpdate(): void {
-  if (!android || state().phase !== "permission") return;
+  if (!android) return;
+  const phase = untracked(() => state().phase);
+  if (phase !== "permission") return;
   void attemptAndroidInstall(false);
 }
 
