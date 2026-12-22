@@ -36,7 +36,13 @@ pub const ENVIRONMENTS_FILE: &str = "environments.json";
 /// Readiness and tickets, the same routes the local daemon answers.
 const READINESS_PATH: &str = "/.well-known/nexo/environment";
 pub(crate) const TICKET_PATH: &str = "/api/auth/websocket-ticket";
-const FORWARD_TIMEOUT: Duration = Duration::from_millis(6_000);
+/// How long ssh may spend on one address before trying the next. A host with an
+/// unreachable address (usually IPv6) answers only after this much time.
+const SSH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a freshly spawned tunnel may take to answer. It starts before ssh
+/// has connected, so it must outlast the connect timeout plus the readiness
+/// probe; a shorter wait killed ssh while it was still falling back to IPv4.
+const FORWARD_TIMEOUT: Duration = Duration::from_secs(16);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
 const SSH_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const SSH_OUTPUT_LIMIT: u64 = 64 * 1024;
@@ -620,19 +626,19 @@ fn close_session(target: &str) {
 /// way to answer one — a key or agent is required), fail loudly when the forward
 /// cannot be made, and give up on a dead link. Host-key checking stays ssh's own;
 /// nothing here accepts an unknown host key.
-fn ssh_options() -> Vec<&'static str> {
+fn ssh_options() -> Vec<String> {
     vec![
-        "-T",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ConnectTimeout=10",
-        "-o",
-        "ExitOnForwardFailure=yes",
-        "-o",
-        "ServerAliveInterval=15",
-        "-o",
-        "ServerAliveCountMax=3",
+        "-T".to_owned(),
+        "-o".to_owned(),
+        "BatchMode=yes".to_owned(),
+        "-o".to_owned(),
+        format!("ConnectTimeout={}", SSH_CONNECT_TIMEOUT.as_secs()),
+        "-o".to_owned(),
+        "ExitOnForwardFailure=yes".to_owned(),
+        "-o".to_owned(),
+        "ServerAliveInterval=15".to_owned(),
+        "-o".to_owned(),
+        "ServerAliveCountMax=3".to_owned(),
     ]
 }
 
@@ -1216,9 +1222,15 @@ mod tests {
     #[test]
     fn the_tunnel_binds_loopback_and_asks_ssh_to_fail_loudly() {
         let options = ssh_options();
-        assert!(options.contains(&"BatchMode=yes"));
-        assert!(options.contains(&"ExitOnForwardFailure=yes"));
-        assert!(options.contains(&"ServerAliveInterval=15"));
+        let has = |option: &str| options.iter().any(|candidate| candidate == option);
+        assert!(has("BatchMode=yes"));
+        assert!(has("ExitOnForwardFailure=yes"));
+        assert!(has("ServerAliveInterval=15"));
+        assert!(has("ConnectTimeout=10"));
+        assert!(
+            FORWARD_TIMEOUT > SSH_CONNECT_TIMEOUT,
+            "the forward must outlast ssh's connect timeout so an unreachable address can fall back"
+        );
         // The forward string is built in spawn_tunnel; this asserts the shape the
         // GUI relies on without starting ssh.
         let forward = format!("127.0.0.1:{local}:127.0.0.1:{remote}", local = 1234, remote = 5678);
