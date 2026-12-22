@@ -1021,16 +1021,12 @@ function Sidebar(props: { openMessageSearch: () => void }) {
           <If when={pinned().length > 0}>
             <View testID="sidebar-pinned">
               <SectionHeader id="pinned" label={t("sidebar.pinned")} count={pinned().length} />
-              <Each of={pinned()} key={(shell) => shell.id}>
-                {(shell) => <ThreadRow shell={shell} />}
-              </Each>
+              <ThreadRowGroup shells={pinned} />
             </View>
           </If>
           <If when={idle().length > 0}>
             <SectionHeader id="active" label={t("sidebar.active")} count={idle().length} />
-            <Each of={idle()} key={(shell) => shell.id}>
-              {(shell) => <ThreadRow shell={shell} />}
-            </Each>
+            <ThreadRowGroup shells={idle} />
           </If>
           <If when={connection() === "ready" && view().total === 0}>
             <Text style={{ color: palette.mutedForeground, fontSize: 13, paddingHorizontal: 10, paddingTop: 14, lineHeight: 20 }}>
@@ -1054,9 +1050,7 @@ function Sidebar(props: { openMessageSearch: () => void }) {
               onToggle={() => workingShelfUserClosed.set(workingOpen())}
             />
             <Scroll testID="sidebar-working-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }} onScroll={loadMoreOnScroll}>
-              <Each of={workingRows()} key={(shell) => shell.id}>
-                {(shell) => <ThreadRow shell={shell} />}
-              </Each>
+              <ThreadRowGroup shells={workingRows} />
             </Scroll>
           </If>
           <If when={settled().listed.length > 0}>
@@ -1068,9 +1062,7 @@ function Sidebar(props: { openMessageSearch: () => void }) {
               onToggle={() => settledShelfOpen.set(!settledShelfOpen())}
             />
             <Scroll testID="sidebar-settled-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }} onScroll={loadMoreOnScroll}>
-              <Each of={settledRows()} key={(shell) => shell.id}>
-                {(shell) => <ThreadRow shell={shell} />}
-              </Each>
+              <ThreadRowGroup shells={settledRows} />
               <If when={settledShelfOpen() && settled().olderCount > 0}>
                 <Text style={{ color: palette.mutedForeground, fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
                   {settled().olderCount === 1
@@ -1091,9 +1083,7 @@ function Sidebar(props: { openMessageSearch: () => void }) {
               onToggle={() => archivedShelfOpen.set(!archivedShelfOpen())}
             />
             <Scroll testID="sidebar-archived-rows" style={{ maxHeight: shelfRowsMax(), minHeight: 0 }} onScroll={loadMoreOnScroll}>
-              <Each of={archivedRows()} key={(shell) => shell.id}>
-                {(shell) => <ThreadRow shell={shell} />}
-              </Each>
+              <ThreadRowGroup shells={archivedRows} />
               <If when={archivedShelfOpen() && archived().olderCount > 0}>
                 <Text style={{ color: palette.mutedForeground, fontSize: 12, paddingHorizontal: 10, paddingTop: 6, paddingBottom: 10 }}>
                   {archived().olderCount === 1
@@ -1705,6 +1695,25 @@ function SidebarDraftRow() {
           </Text>
         </View>
       </View>
+    </View>
+  );
+}
+
+/* The space between two thread rows: the list's own 4pt step, repeated by every
+ * group so a row's rounded surface keeps an edge to read against. */
+const ROW_GAP = 4;
+
+/** One group of thread rows, a gap apart. A row's surface is the row's own box, so
+ * the space between two of them belongs to the group: without it, the row on screen
+ * and the row under the pointer meet at their rounded edges and read as one block
+ * instead of two rows. The Active rows, the pinned shelf and every docking shelf
+ * draw through here, so the rhythm is one value, not each container's own. */
+function ThreadRowGroup(props: { shells: () => ThreadShell[] }) {
+  return (
+    <View style={{ gap: ROW_GAP }}>
+      <Each of={props.shells()} key={(shell) => shell.id}>
+        {(shell) => <ThreadRow shell={shell} />}
+      </Each>
     </View>
   );
 }
