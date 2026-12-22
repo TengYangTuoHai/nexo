@@ -66,6 +66,9 @@ import type {
   ThreadPage,
   ThreadShell,
   TranscriptPage,
+  TodoItem,
+  TodoList,
+  TodoStatus,
   Welcome,
   SetupPhase,
   SetupStage,
@@ -349,6 +352,7 @@ const THREAD_STATUSES = [
 const RUNTIME_STATES = ["absent", "starting", "running", "waiting", "stopping", "gone"] as const;
 const AGENT_KINDS = ["pi", "dsh", "codex", "claude", "omp", "ei", "agy"] as const;
 const JOB_STATUSES = ["running", "stopping", "completed", "killed", "failed"] as const;
+const TODO_STATUSES = ["pending", "in_progress", "completed"] as const;
 const DIALOG_KINDS = ["select", "confirm", "input", "editor", "ask"] as const;
 const ASK_KINDS = ["select", "text"] as const;
 const MESSAGE_ROLES = ["user", "assistant", "system"] as const;
@@ -726,6 +730,24 @@ export function checkQueue(value: unknown, path = "value"): Queue {
   };
 }
 
+export function checkTodoItem(value: unknown, path = "value"): TodoItem {
+  const object = record(value, path);
+  return {
+    content: requiredString(object, "content", path),
+    status: enumValue(field(object, "status", path), TODO_STATUSES, `${path}.status`) as TodoStatus,
+  };
+}
+
+/** The whole todo list one thread currently shows; the latest snapshot wins. */
+export function checkTodoList(value: unknown, path = "value"): TodoList {
+  const object = record(value, path);
+  return {
+    threadId: requiredString(object, "threadId", path),
+    items: optionalList(object, "items", path, checkTodoItem),
+    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+  };
+}
+
 /** One stage of a worktree setup. The id stays an open string: the stages are the
  * workspace service's decision, not something the wire should have to know. */
 function checkSetupStage(value: unknown, path: string): SetupStage {
@@ -828,6 +850,8 @@ export function checkEventBody(value: unknown, path = "value"): EventBody {
       return { kind, queue: checkQueue(field(object, "queue", path), `${path}.queue`) };
     case "usageReplace":
       return { kind, usage: checkUsage(field(object, "usage", path), `${path}.usage`) };
+    case "todoReplace":
+      return { kind, todos: checkTodoList(field(object, "todos", path), `${path}.todos`) };
     case "jobUpsert":
       return { kind, job: checkJob(field(object, "job", path), `${path}.job`) };
     case "jobRemove":
@@ -890,6 +914,11 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
   /* Absent on a daemon that has not heard of usage rows yet; absent and `null`
    * both mean the thread has reported nothing, which is the exact answer. */
   const usage = "usage" in object ? object["usage"] : null;
+  /* Absent on a daemon that does not carry todos yet; absent and `null` both
+   * mean the thread has never written a list. */
+  const todos = "todos" in object && object["todos"] !== null
+    ? checkTodoList(object["todos"], `${path}.todos`)
+    : null;
   /* Absent on a daemon that has never reported a job, which is an empty roster. */
   const jobs = "jobs" in object ? object["jobs"] : [];
   const runtime = field(object, "runtime", path);
@@ -906,6 +935,7 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
     transcript: transcript === null ? null : checkTranscriptPage(transcript, `${path}.transcript`),
     queue: queue === null ? null : checkQueue(queue, `${path}.queue`),
     usage: usage === null ? null : checkUsage(usage, `${path}.usage`),
+    todos,
     jobs: "jobs" in object ? optionalList(object, "jobs", path, checkJob) : [],
     runtime: runtime === null ? null : checkRuntime(runtime, `${path}.runtime`),
     runtimes,

@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -221,6 +221,12 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
         // before this existed carried text only.
         18 => connection
             .execute_batch("ALTER TABLE calls ADD COLUMN details_json TEXT")
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // A thread keeps the latest todo snapshot beside its row: the whole list
+        // replaces the previous one, and a snapshot has to carry it without
+        // folding the event log. Nullable for threads that never wrote a list.
+        19 => connection
+            .execute_batch("ALTER TABLE threads ADD COLUMN todos_json TEXT")
             .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(
             "no migration is defined for schema {other}"

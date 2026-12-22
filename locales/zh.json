@@ -271,6 +271,19 @@
     "dshAutoConfirmDescription": "自动审查不使用沙箱。在每次工具调用之前，与当前智能体相同的模型会进行审查；审查拒绝的调用由你批准或拒绝。此功能仍属实验性，可能误放行或误拒绝，并会消耗额外 token。",
     "dshAutoConfirmEnable": "启用自动审查"
   },
+  "todo": {
+    "title": "任务",
+    "progress": {
+      "done": "%{done} 已完成",
+      "active": "%{active} 进行中",
+      "pending": "%{pending} 待处理"
+    },
+    "status": {
+      "completed": "已完成",
+      "inProgress": "进行中",
+      "pending": "待处理"
+    }
+  },
   "transcript": {
     "loading": "正在加载对话…",
     "copyMessage": "复制消息",

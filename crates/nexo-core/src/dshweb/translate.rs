@@ -402,6 +402,9 @@ pub struct Session {
     /// The sub-calls each `run_code` program dispatched, by the program's own call
     /// id. A program drops its list when its result lands.
     subcalls: HashMap<String, Vec<PtcCall>>,
+    /// The last plan-mode value a durable `plan/mode` event stated, so a repeated
+    /// write does not add another notice to the transcript.
+    plan_active: Option<bool>,
     /// More of what each printed, for a panel that opens on one job. Bounded: a job
     /// that printed for an hour must not keep an hour of bytes.
     job_logs: std::collections::HashMap<String, String>,
@@ -891,19 +894,23 @@ fn snapshot(state: &mut Session, frame: &Value) -> Vec<Value> {
     {
         state.id = id.to_owned();
     }
+    let mut records = Vec::new();
     if let Some(projections) = frame.get("projections")
         && let Some(values) = projections.get("values")
     {
         // Session snapshots leave the separately loaded picker catalog intact.
         adopt_values(state, values);
+        if let Some(todos) = values.get("todos").filter(|todos| todos.is_array()) {
+            records.push(todos_update(todos));
+        }
     }
     /* A resumed conversation already has a work mode, and the row has to follow it:
      * the daemon's record of a thread it has never run would otherwise disagree with
      * the conversation it just adopted. */
-    match &state.preset {
-        Some(preset) => vec![json!({ "type": "work_mode_update", "mode": preset })],
-        None => Vec::new(),
+    if let Some(preset) = &state.preset {
+        records.push(json!({ "type": "work_mode_update", "mode": preset }));
     }
+    records
 }
 
 fn adopt_values(state: &mut Session, values: &Value) {
@@ -953,6 +960,7 @@ fn projection(state: &mut Session, frame: &Value) -> Vec<Value> {
     let mut queues = false;
     let mut usage = false;
     let mut preset_changed: Option<String> = None;
+    let mut todos_changed: Option<Value> = None;
     for change in changes {
         let key = change["key"].as_str().unwrap_or("");
         let value = &change["val"];
@@ -987,6 +995,9 @@ fn projection(state: &mut Session, frame: &Value) -> Vec<Value> {
                 state.adopt_inbox(value);
                 queues = true;
             }
+            "todos" if value.is_array() || value.is_null() => {
+                todos_changed = Some(value.clone());
+            }
             _ => {}
         }
     }
@@ -1002,6 +1013,9 @@ fn projection(state: &mut Session, frame: &Value) -> Vec<Value> {
     }
     if usage && !state.meter.is_empty() {
         records.push(usage_record(state));
+    }
+    if let Some(todos) = todos_changed {
+        records.push(todos_update(&todos));
     }
     records
 }
@@ -1212,6 +1226,211 @@ fn ptc_dispatch_settled(state: &mut Session, event: &Value) -> Vec<Value> {
     vec![ptc_update(root, &calls)]
 }
 
+/// One daemon-owned line for the transcript: a retry, a plan change, a todo
+/// update or a goal change. It is not agent prose and never enters model
+/// context; the fold draws it as a system notice row.
+fn notice(text: impl Into<String>) -> Value {
+    json!({ "type": "notice", "text": text.into() })
+}
+
+fn clip_notice(text: &str, max_chars: usize) -> String {
+    crate::projection::raw::clip(text, max_chars)
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or(text).trim()
+}
+
+/* Every durable event type the installed Harness defines, including the ones
+ * plugin packages merge into SessionEventMap. A new event from a host upgrade
+ * is logged rather than silently dropped; adding it here makes the omission
+ * visible in this one list. */
+const KNOWN_SESSION_EVENTS: &[&str] = &[
+    "action-cards/decision",
+    "agent-preset/selected",
+    "agent/inbox/spliced",
+    "approval/asked",
+    "approval/decided",
+    "approval/policy",
+    "assistant/attempt",
+    "assistant/message",
+    "command/done",
+    "command/run",
+    "compaction/end",
+    "compaction/prune",
+    "compaction/start",
+    "compaction/summary",
+    "deliverables/presented",
+    "developer/message",
+    "feedback/message-delete",
+    "feedback/message-put",
+    "feedback/record",
+    "goal/change",
+    "image/offload",
+    "job/registered",
+    "job/settled",
+    "llm/retry",
+    "llm/retry-started",
+    "model/selection",
+    "permission/preset",
+    "plan/mode",
+    "request/context",
+    "request/header",
+    "sandbox/mode",
+    "schedule/change",
+    "session-log-deepseek/delivery-accepted",
+    "session/end-seed",
+    "session/title",
+    "session/title-llm-request",
+    "step/end",
+    "step/start",
+    "subagent/catalog",
+    "subagent/descriptor",
+    "subagent/model-selection-policy",
+    "system/message",
+    "team/member",
+    "team/message/delivered",
+    "team/message/queued",
+    "team/mode",
+    "team/task",
+    "todo/write",
+    "tool-workflow/agent-end",
+    "tool-workflow/agent-start",
+    "tool-workflow/run-end",
+    "tool-workflow/run-start",
+    "tool/call",
+    "tool/ptc-dispatch",
+    "tool/ptc-dispatch-start",
+    "tool/result",
+    "turn/end",
+    "turn/start",
+    "user/message",
+    "web/deepseek-search-llm-request",
+    "working-directory/change",
+    "workspace-root/change",
+    "workspace/changes",
+];
+
+fn known_session_event(kind: &str) -> bool {
+    KNOWN_SESSION_EVENTS.contains(&kind)
+}
+
+/// The line one scheduled model retry leaves in the chain: the provider's
+/// failure and when the next attempt starts.
+fn retry_notice(data: &Value) -> Value {
+    let failure = data.get("failure").unwrap_or(&Value::Null);
+    let code = failure
+        .get("code")
+        .and_then(Value::as_str)
+        .filter(|code| !code.is_empty());
+    let failure_message = failure
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|message| !message.is_empty());
+    let message = match (code, failure_message) {
+        (Some("AUTH"), _) => "authentication failed",
+        (_, Some(message)) => message,
+        (_, None) => "the model request failed",
+    };
+    let retry = data.get("retry").and_then(Value::as_u64).unwrap_or(1);
+    let attempt = match data.get("maxRetries").and_then(Value::as_u64) {
+        Some(max) => format!("{retry}/{max}"),
+        None => retry.to_string(),
+    };
+    let mut text = format!("Retrying model request (attempt {attempt})");
+    if let Some(code) = code {
+        text.push_str(&format!(" [{code}]"));
+    }
+    text.push_str(": ");
+    text.push_str(first_line(message));
+    if let Some(delay) = data.get("delayMs").and_then(Value::as_u64).filter(|delay| *delay > 0) {
+        text.push_str(&format!(" (next attempt in {:.1}s)", delay as f64 / 1000.0));
+    }
+    notice(clip_notice(&text, 600))
+}
+
+/// One todo snapshot as the daemon's whole-list record. The fold keeps the latest
+/// list as thread state; it is not a transcript row, so changing it never pushes
+/// the conversation around.
+fn todos_update(todos: &Value) -> Value {
+    let items: Vec<Value> = todos
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let content = item.get("content").and_then(Value::as_str)?.trim();
+                    if content.is_empty() {
+                        return None;
+                    }
+                    let status = match item.get("status").and_then(Value::as_str).unwrap_or("pending") {
+                        "completed" | "in_progress" => item.get("status").and_then(Value::as_str)?,
+                        _ => "pending",
+                    };
+                    Some(json!({ "content": content, "status": status }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({ "type": "todos_update", "todos": items })
+}
+
+/// One goal mutation as a notice. The snapshot is complete, so this reads the
+/// objective and phase the event states rather than keeping a second goal copy.
+fn goal_notice(data: &Value) -> Option<Value> {
+    let operation = data.get("operation").and_then(Value::as_str).unwrap_or("");
+    if operation == "clear" {
+        return Some(notice("Goal cleared"));
+    }
+    let goal = data.get("goal")?;
+    let objective = goal
+        .get("objective")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if objective.is_empty() {
+        return None;
+    }
+    let label = match operation {
+        "complete" => "Goal completed",
+        "block" => "Goal blocked",
+        "pause" => "Goal paused",
+        "resume" => "Goal resumed",
+        "edit" => "Goal updated",
+        "create" => "Goal",
+        _ => "Goal",
+    };
+    let blocked = goal
+        .get("blockedReason")
+        .and_then(|reason| reason.as_str().or_else(|| reason.get("message").and_then(Value::as_str)))
+        .filter(|reason| !reason.trim().is_empty());
+    let text = match blocked {
+        Some(reason) => format!("{label}: {objective} — {}", first_line(reason)),
+        None => format!("{label}: {objective}"),
+    };
+    Some(notice(clip_notice(&text, 800)))
+}
+
+/// Keeps the plan-mode flag and reports only a real transition.
+fn plan_notice(state: &mut Session, data: &Value) -> Vec<Value> {
+    let active = data.get("active").and_then(Value::as_bool).unwrap_or(false);
+    if state.plan_active == Some(active) {
+        return Vec::new();
+    }
+    state.plan_active = Some(active);
+    vec![notice(if active { "Plan mode is on" } else { "Plan mode is off" })]
+}
+
+/// Adopts one route from an event and reports whether the app-visible model or
+/// effort changed, so the sidebar and picker follow the session's own log.
+fn adopt_route(state: &mut Session, selection: &Value) -> bool {
+    let before_model = state.model_value();
+    let before_effort = state.effort.clone();
+    state.adopt_selection(selection);
+    state.model_value() != before_model || state.effort != before_effort
+}
+
 /// One durable event of the journal.
 fn event(state: &mut Session, event: &Value) -> Vec<Value> {
     let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
@@ -1226,19 +1445,51 @@ fn event(state: &mut Session, event: &Value) -> Vec<Value> {
             // A program's sub-calls are only worth keeping while it runs; a turn
             // that ended without their result must not leave them to the next one.
             state.subcalls.clear();
-            let reason = data["reason"]["kind"].as_str().unwrap_or("completed");
-            if matches!(reason, "completed" | "max-tokens") {
-                vec![json!({ "type": "agent_settled" })]
-            } else {
-                vec![json!({
+            let reason = data.get("reason").cloned().unwrap_or(Value::Null);
+            let kind = reason.get("kind").and_then(Value::as_str).unwrap_or("completed");
+            match kind {
+                "completed" | "max-tokens" | "blocked" | "forked" => {
+                    vec![json!({ "type": "agent_settled" })]
+                }
+                "aborted" => vec![json!({ "type": "agent_aborted" })],
+                "error" => {
+                    let failure = reason.get("error").unwrap_or(&Value::Null);
+                    let message = failure
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|message| !message.is_empty())
+                        .unwrap_or("DeepSeek Harness ended the turn with an error");
+                    let code = failure.get("code").and_then(Value::as_str).filter(|code| !code.is_empty());
+                    let text = match code {
+                        Some("AUTH") => "Authentication failed for the model route.".to_owned(),
+                        Some(code) if !message.contains(code) => format!("{message} ({code})"),
+                        _ => message.to_owned(),
+                    };
+                    vec![json!({
+                        "type": "agent_failed",
+                        "error": clip_notice(&text, 2_000),
+                    })]
+                }
+                "interrupted" => vec![json!({
                     "type": "agent_failed",
-                    "error": format!(
-                        "{} ended the turn: {reason}",
-                        host::DISPLAY_NAME
-                    ),
-                })]
+                    "error": "The DSH process exited before this turn finished.",
+                })],
+                other => vec![json!({
+                    "type": "agent_failed",
+                    "error": format!("{} ended the turn: {other}", host::DISPLAY_NAME),
+                })],
             }
         }
+        // A failed model attempt carries streamed blocks that must not survive
+        // into the retried step; the fold drops its draft. The retry itself
+        // then says why and when the next attempt starts.
+        "assistant/attempt" => vec![json!({ "type": "live_reset" })],
+        "llm/retry" => vec![retry_notice(&data)],
+        "llm/retry-started" => Vec::new(),
+        // Steps are boundaries, not rows: the transcript groups the thinking
+        // and calls each assistant message carries.
+        "step/start" | "step/end" => Vec::new(),
         // A landed compaction: the host summarised the earlier transcript and
         // replaced it for its own context. The rows stay on screen; the summary
         // and what it replaced become the marker the transcript draws. The
@@ -1375,7 +1626,61 @@ fn event(state: &mut Session, event: &Value) -> Vec<Value> {
             }
             _ => Vec::new(),
         },
-        _ => Vec::new(),
+        "model/selection" => {
+            if adopt_route(state, &data) {
+                vec![state_record(state)]
+            } else {
+                Vec::new()
+            }
+        }
+        "request/header" => {
+            let config = data.get("header").and_then(|header| header.get("config"));
+            match config {
+                Some(config) if adopt_route(state, config) => vec![state_record(state)],
+                _ => Vec::new(),
+            }
+        }
+        "request/context" => {
+            let Some(window) = data.get("contextWindow").and_then(Value::as_u64) else {
+                return Vec::new();
+            };
+            if state.meter.context_size == Some(window) {
+                return Vec::new();
+            }
+            state.meter.context_size = Some(window);
+            vec![usage_record(state)]
+        }
+        "permission/preset" => {
+            let Some(preset) = data.get("preset").and_then(Value::as_str).filter(|preset| !preset.is_empty()) else {
+                return Vec::new();
+            };
+            if state.preset.as_deref() == Some(preset) {
+                return Vec::new();
+            }
+            state.preset = Some(preset.to_owned());
+            vec![json!({ "type": "work_mode_update", "mode": preset })]
+        }
+        "agent-preset/selected" => {
+            if let Some(preset) = data.get("agentPreset").and_then(Value::as_str).filter(|preset| !preset.is_empty()) {
+                state.agent_preset = Some(preset.to_owned());
+            }
+            Vec::new()
+        }
+        "plan/mode" => plan_notice(state, &data),
+        "todo/write" => vec![todos_update(data.get("todos").unwrap_or(&Value::Null))],
+        "goal/change" => goal_notice(&data).into_iter().collect(),
+        /* Durable records whose effect already reaches this app by its own route:
+         * tool results and sub-calls, the job roster stream, command responses,
+         * interactive approval waterfalls, permission projections, the compaction
+         * summary, or the model catalog. Context messages, feedback, schedules,
+         * team/workflow internals and child-session metadata have no transcript or
+         * control in this app; they are still known so a newer host logs only a
+         * genuinely new event type. */
+        kind if known_session_event(kind) => Vec::new(),
+        other => {
+            eprintln!("nexo-dsh: an unhandled session event `{other}`");
+            Vec::new()
+        }
     }
 }
 
@@ -2708,5 +3013,239 @@ mod tests {
         assert_eq!(settled[0]["status"], json!("completed"));
         assert_eq!(settled[0]["completedAt"], json!(1_700_000_002_000i64));
         assert!(state.open_job_ids().is_empty());
+    }
+
+    #[test]
+    fn every_installed_harness_session_event_has_a_handler() {
+        assert_eq!(KNOWN_SESSION_EVENTS.len(), 63);
+        for kind in KNOWN_SESSION_EVENTS {
+            assert!(known_session_event(kind), "{kind}");
+            let mut state = session();
+            let _ = event(&mut state, &json!({ "type": kind, "data": {} }));
+        }
+        assert!(!known_session_event("a/new-event"));
+    }
+
+    #[test]
+    fn a_failed_attempt_resets_the_draft_and_a_retry_leaves_a_notice() {
+        let mut state = session();
+        let reset = event(
+            &mut state,
+            &json!({ "type": "assistant/attempt", "data": { "stream": [] } }),
+        );
+        assert_eq!(reset, vec![json!({ "type": "live_reset" })]);
+
+        let retry = event(
+            &mut state,
+            &json!({
+                "type": "llm/retry",
+                "data": {
+                    "retry": 2,
+                    "maxRetries": 5,
+                    "delayMs": 1500,
+                    "failure": { "message": "rate limited", "code": "RATE_LIMIT" },
+                },
+            }),
+        );
+        assert_eq!(retry[0]["type"], json!("notice"));
+        let text = retry[0]["text"].as_str().expect("notice text");
+        assert!(text.contains("attempt 2/5"), "{text}");
+        assert!(text.contains("RATE_LIMIT"), "{text}");
+        assert!(text.contains("rate limited"), "{text}");
+        assert!(text.contains("1.5s"), "{text}");
+
+        assert!(event(&mut state, &json!({ "type": "llm/retry-started", "data": {} })).is_empty());
+    }
+
+    #[test]
+    fn a_turn_end_keeps_the_reasons_apart() {
+        let mut state = session();
+        let aborted = event(
+            &mut state,
+            &json!({ "type": "turn/end", "data": { "reason": { "kind": "aborted" } } }),
+        );
+        assert_eq!(aborted[0]["type"], json!("agent_aborted"));
+
+        let blocked = event(
+            &mut state,
+            &json!({ "type": "turn/end", "data": { "reason": { "kind": "blocked" } } }),
+        );
+        assert_eq!(blocked[0]["type"], json!("agent_settled"));
+
+        let failed = event(
+            &mut state,
+            &json!({
+                "type": "turn/end",
+                "data": { "reason": { "kind": "error", "error": {
+                    "message": "quota exhausted", "code": "RATE_LIMIT",
+                } } },
+            }),
+        );
+        assert_eq!(failed[0]["type"], json!("agent_failed"));
+        assert_eq!(failed[0]["error"], json!("quota exhausted (RATE_LIMIT)"));
+
+        let auth = event(
+            &mut state,
+            &json!({
+                "type": "turn/end",
+                "data": { "reason": { "kind": "error", "error": {
+                    "message": "Bearer sk-secret rejected", "code": "AUTH",
+                } } },
+            }),
+        );
+        assert_eq!(
+            auth[0]["error"],
+            json!("Authentication failed for the model route.")
+        );
+
+        let interrupted = event(
+            &mut state,
+            &json!({ "type": "turn/end", "data": { "reason": { "kind": "interrupted" } } }),
+        );
+        assert_eq!(
+            interrupted[0]["error"],
+            json!("The DSH process exited before this turn finished.")
+        );
+    }
+
+    #[test]
+    fn route_permission_plan_todo_and_goal_events_reach_the_state_or_chain() {
+        let mut state = session();
+        let routed = event(
+            &mut state,
+            &json!({
+                "type": "model/selection",
+                "data": {
+                    "provider": "deepseek", "model": "deepseek-v4",
+                    "reasoningEffort": "high",
+                },
+            }),
+        );
+        assert_eq!(routed[0]["type"], json!("response"));
+        assert_eq!(routed[0]["data"]["model"]["id"], json!("deepseek-v4"));
+        assert_eq!(routed[0]["data"]["thinkingLevel"], json!("high"));
+        assert!(event(
+            &mut state,
+            &json!({ "type": "model/selection", "data": {
+                "provider": "deepseek", "model": "deepseek-v4",
+                "reasoningEffort": "high",
+            } }),
+        ).is_empty());
+
+        let header = event(
+            &mut state,
+            &json!({
+                "type": "request/header",
+                "data": { "header": { "config": {
+                    "provider": "deepseek", "model": "deepseek-v5",
+                    "reasoningEffort": "low",
+                } } },
+            }),
+        );
+        assert_eq!(header[0]["data"]["model"]["id"], json!("deepseek-v5"));
+        assert_eq!(header[0]["data"]["thinkingLevel"], json!("low"));
+
+        let context = event(
+            &mut state,
+            &json!({
+                "type": "request/context",
+                "data": { "provider": "deepseek", "model": "deepseek-v5",
+                          "contextWindow": 128000 },
+            }),
+        );
+        assert_eq!(context[0]["type"], json!("usage_update"));
+        assert_eq!(context[0]["contextSize"], json!(128000));
+
+        let preset = event(
+            &mut state,
+            &json!({ "type": "permission/preset", "data": { "preset": "workspace-write" } }),
+        );
+        assert_eq!(preset[0], json!({ "type": "work_mode_update", "mode": "workspace-write" }));
+        assert!(event(
+            &mut state,
+            &json!({ "type": "permission/preset", "data": { "preset": "workspace-write" } }),
+        ).is_empty());
+
+        let selected = event(
+            &mut state,
+            &json!({ "type": "agent-preset/selected", "data": { "agentPreset": "ptc" } }),
+        );
+        assert!(selected.is_empty());
+        assert_eq!(state.agent_preset.as_deref(), Some("ptc"));
+
+        let plan = event(
+            &mut state,
+            &json!({ "type": "plan/mode", "data": { "active": true } }),
+        );
+        assert_eq!(plan[0]["text"], json!("Plan mode is on"));
+        assert!(event(
+            &mut state,
+            &json!({ "type": "plan/mode", "data": { "active": true } }),
+        ).is_empty());
+        let off = event(
+            &mut state,
+            &json!({ "type": "plan/mode", "data": { "active": false } }),
+        );
+        assert_eq!(off[0]["text"], json!("Plan mode is off"));
+
+        let todos = event(
+            &mut state,
+            &json!({
+                "type": "todo/write",
+                "data": { "todos": [
+                    { "content": "Read the parser", "status": "completed" },
+                    { "content": "Patch the fold", "status": "in_progress" },
+                    { "content": "Run the tests", "status": "pending" },
+                ] },
+            }),
+        );
+        assert_eq!(todos[0]["type"], json!("todos_update"));
+        assert_eq!(
+            todos[0]["todos"],
+            json!([
+                { "content": "Read the parser", "status": "completed" },
+                { "content": "Patch the fold", "status": "in_progress" },
+                { "content": "Run the tests", "status": "pending" },
+            ])
+        );
+        let projected = projection(
+            &mut state,
+            &json!({ "changes": [{
+                "key": "todos",
+                "val": [{ "content": "Ship it", "status": "in_progress" }],
+            }] }),
+        );
+        assert_eq!(projected[0]["type"], json!("todos_update"));
+        assert_eq!(projected[0]["todos"][0]["content"], json!("Ship it"));
+        let opened = snapshot(
+            &mut state,
+            &json!({ "header": { "id": "s-1" }, "projections": { "values": {
+                "todos": [{ "content": "From snapshot", "status": "pending" }],
+            } } }),
+        );
+        assert!(opened.iter().any(|record| record["type"] == json!("todos_update")
+            && record["todos"][0]["content"] == json!("From snapshot")), "{opened:?}");
+
+        let goal = event(
+            &mut state,
+            &json!({
+                "type": "goal/change",
+                "data": { "operation": "create", "goal": {
+                    "objective": "Ship DSH event coverage", "phase": "active",
+                } },
+            }),
+        );
+        assert_eq!(
+            goal[0]["text"],
+            json!("Goal: Ship DSH event coverage")
+        );
+        let cleared = event(
+            &mut state,
+            &json!({
+                "type": "goal/change",
+                "data": { "operation": "clear", "cleared": "goal-1" },
+            }),
+        );
+        assert_eq!(cleared[0]["text"], json!("Goal cleared"));
     }
 }

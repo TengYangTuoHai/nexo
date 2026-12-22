@@ -8,7 +8,7 @@
 use crate::error::StoreError;
 use nexo_proto::entities::{
     AgentKind, Call, Job, JobStatus, LatestMessage, Message, Model, Project, Queue, QueuedPrompt,
-    Run, RunStatus, Runtime, StoredFile, ThreadShell, Usage, WorktreeSetup,
+    Run, RunStatus, Runtime, StoredFile, ThreadShell, TodoList, Usage, WorktreeSetup,
 };
 use nexo_proto::seq::Seq;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -395,6 +395,20 @@ pub fn read_usage(row: &Row) -> Result<Usage, StoreError> {
         cache_write_tokens: count(6)?,
         through_seq: seq_from_row(row, 7)?,
     })
+}
+
+/* -------------------------------------------------------------------- todos ---- */
+
+pub fn write_todos(connection: &Connection, todos: &TodoList) -> Result<(), StoreError> {
+    connection.execute(
+        "UPDATE threads SET todos_json = ?1 WHERE id = ?2",
+        params![to_json(todos)?, todos.thread_id],
+    )?;
+    Ok(())
+}
+
+pub fn read_todos(row: &Row) -> Result<TodoList, StoreError> {
+    from_json(row.get(0)?, "a thread's todo list")
 }
 
 /* --------------------------------------------------------------------- runs ---- */

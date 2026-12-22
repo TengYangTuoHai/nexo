@@ -542,6 +542,26 @@ pub fn notification(state: &mut Session, method: &str, params: &Value) -> Transl
         }
         "item/started" => item_started(state, params, &mut out.records),
         "item/completed" => item_completed(state, params, &mut out.records),
+        "turn/plan/updated" => {
+            if let Some(plan) = params["plan"].as_array() {
+                let todos: Vec<Value> = plan
+                    .iter()
+                    .filter_map(|step| {
+                        let content = step.get("step").and_then(Value::as_str)?.trim();
+                        if content.is_empty() {
+                            return None;
+                        }
+                        let status = match step.get("status").and_then(Value::as_str).unwrap_or("pending") {
+                            "completed" => "completed",
+                            "inProgress" | "in_progress" => "in_progress",
+                            _ => "pending",
+                        };
+                        Some(json!({ "content": content, "status": status }))
+                    })
+                    .collect();
+                out.records.push(json!({ "type": "todos_update", "todos": todos }));
+            }
+        }
         "item/agentMessage/delta" => {
             if let Some(delta) = params["delta"].as_str().filter(|text| !text.is_empty()) {
                 out.records.push(text_delta(delta));
@@ -1828,5 +1848,45 @@ mod tests {
             sandbox_for("something else"),
             ("workspace-write", "on-request")
         );
+    }
+
+    #[test]
+    fn a_turn_plan_update_becomes_the_threads_todo_list() {
+        let mut state = session();
+        let out = notification(
+            &mut state,
+            "turn/plan/updated",
+            &json!({
+                "threadId": "t-1",
+                "turnId": "turn-1",
+                "explanation": null,
+                "plan": [
+                    { "step": "Read the parser", "status": "completed" },
+                    { "step": "Patch the fold", "status": "inProgress" },
+                    { "step": "Run the tests", "status": "pending" },
+                ],
+            }),
+        );
+        let record = out
+            .records
+            .iter()
+            .find(|record| record["type"] == json!("todos_update"))
+            .expect("a todos update");
+        assert_eq!(
+            record["todos"],
+            json!([
+                { "content": "Read the parser", "status": "completed" },
+                { "content": "Patch the fold", "status": "in_progress" },
+                { "content": "Run the tests", "status": "pending" },
+            ])
+        );
+
+        let cleared = notification(
+            &mut state,
+            "turn/plan/updated",
+            &json!({ "plan": [] }),
+        );
+        assert_eq!(cleared.records[0]["type"], json!("todos_update"));
+        assert_eq!(cleared.records[0]["todos"], json!([]));
     }
 }

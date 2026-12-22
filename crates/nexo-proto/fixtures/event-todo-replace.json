@@ -1,0 +1,29 @@
+{
+  "atMs": 1700000000000,
+  "body": {
+    "kind": "todoReplace",
+    "todos": {
+      "items": [
+        {
+          "content": "Read the parser",
+          "status": "completed"
+        },
+        {
+          "content": "Patch the fold",
+          "status": "in_progress"
+        },
+        {
+          "content": "Run the tests",
+          "status": "pending"
+        }
+      ],
+      "threadId": "t-1",
+      "throughSeq": 11
+    }
+  },
+  "commandId": null,
+  "epoch": null,
+  "epochSeq": null,
+  "seq": 11,
+  "threadId": "t-1"
+}

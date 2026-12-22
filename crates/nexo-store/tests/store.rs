@@ -10,7 +10,7 @@ use nexo_proto::entities::{
     AgentKind, Call, CallState, Dialog, DialogKind, IdCounters, LatestMessage, Message,
     MessageContent, MessageRole, Model, PI_FULL_ACCESS, PromptIntent, Queue, QueuedPrompt, Run,
     RunStatus, Runtime, RuntimeState, SetupPhase, SetupStage, SetupStageStatus, ThreadShell,
-    ThreadStatus, WorktreeSetup,
+    ThreadStatus, TodoItem, TodoList, TodoStatus, WorktreeSetup,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::pages::PageRequest;
@@ -653,6 +653,85 @@ fn a_threads_spend_survives_a_reopen() {
         .snapshot("s-1", &Scope::Thread { thread_id: THREAD.to_owned() })
         .expect("snapshot");
     assert_eq!(snapshot.usage.expect("usage in the snapshot").context_size, Some(200_000));
+}
+
+#[test]
+fn a_threads_todo_list_replaces_whole_and_survives_a_reopen() {
+    let dir = TempDir::new("todos");
+    let store = dir.open();
+    open_thread(&store, START);
+    let first = TodoList {
+        thread_id: THREAD.to_owned(),
+        items: vec![
+            TodoItem {
+                content: "Read the parser".to_owned(),
+                status: TodoStatus::Completed,
+            },
+            TodoItem {
+                content: "Patch the fold".to_owned(),
+                status: TodoStatus::InProgress,
+            },
+        ],
+        through_seq: Seq::ZERO,
+    };
+    store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![EventBody::TodoReplace { todos: first }],
+        ))
+        .expect("append");
+    let snapshot = store
+        .snapshot("s-1", &Scope::Thread { thread_id: THREAD.to_owned() })
+        .expect("snapshot");
+    let saved = snapshot.todos.expect("todos in the snapshot");
+    assert_eq!(saved.items.len(), 2);
+    assert_eq!(saved.items[1].content, "Patch the fold");
+    assert_eq!(saved.items[1].status, TodoStatus::InProgress);
+    assert!(saved.through_seq.get() > 0);
+
+    drop(store);
+    let reopened = dir.open();
+    let second = TodoList {
+        thread_id: THREAD.to_owned(),
+        items: vec![TodoItem {
+            content: "Run the tests".to_owned(),
+            status: TodoStatus::Pending,
+        }],
+        through_seq: Seq::ZERO,
+    };
+    reopened
+        .append(Append::new(
+            THREAD,
+            START + 2,
+            vec![EventBody::TodoReplace { todos: second }],
+        ))
+        .expect("append");
+    let snapshot = reopened
+        .snapshot("s-2", &Scope::Thread { thread_id: THREAD.to_owned() })
+        .expect("snapshot");
+    let saved = snapshot.todos.expect("todos after reopen");
+    assert_eq!(saved.items.len(), 1);
+    assert_eq!(saved.items[0].content, "Run the tests");
+    assert_eq!(saved.items[0].status, TodoStatus::Pending);
+
+    reopened
+        .append(Append::new(
+            THREAD,
+            START + 3,
+            vec![EventBody::TodoReplace {
+                todos: TodoList {
+                    thread_id: THREAD.to_owned(),
+                    items: Vec::new(),
+                    through_seq: Seq::ZERO,
+                },
+            }],
+        ))
+        .expect("append");
+    let snapshot = reopened
+        .snapshot("s-3", &Scope::Thread { thread_id: THREAD.to_owned() })
+        .expect("snapshot");
+    assert!(snapshot.todos.expect("empty todos").items.is_empty());
 }
 
 #[test]

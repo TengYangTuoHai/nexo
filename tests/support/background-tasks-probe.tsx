@@ -50,6 +50,7 @@ const snapshot: Snapshot = {
   runtime: null,
   runtimes: [],
   usage: null,
+  todos: null,
   jobs: [],
   setup: null,
 };

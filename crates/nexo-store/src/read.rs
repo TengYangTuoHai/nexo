@@ -12,7 +12,7 @@
 use crate::error::StoreError;
 use crate::rows;
 use nexo_proto::entities::{
-    Call, Job, Message, Project, Queue, Runtime, ThreadShell, Usage, WorktreeSetup,
+    Call, Job, Message, Project, Queue, Runtime, ThreadShell, TodoList, Usage, WorktreeSetup,
 };
 use nexo_proto::events::{EventBody, ThreadEvent};
 use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
@@ -484,16 +484,17 @@ pub fn snapshot(
             thread_page_in_project(connection, &page_request, project_id.as_deref())?
         }
     };
-    let (transcript, queue, usage, jobs, runtime, setup) = match scope {
+    let (transcript, queue, usage, todos, jobs, runtime, setup) = match scope {
         // A shell scope lists rows; it never carries one thread's transcript,
         // queue, usage, jobs, runtime or in-flight checkout. The runtimes of the
         // rows it lists travel in `runtimes`, so a shell subscriber can see a
         // question that is waiting on a person.
-        Scope::Shell { .. } => (None, None, None, Vec::new(), None, None),
+        Scope::Shell { .. } => (None, None, None, None, Vec::new(), None, None),
         Scope::Thread { thread_id } => (
             Some(transcript_page(connection, thread_id, &transcript_request)?),
             rows::read_queue(connection, thread_id)?,
             read_usage(connection, thread_id)?,
+            read_todos(connection, thread_id)?,
             read_jobs(connection, thread_id)?,
             read_runtime(connection, thread_id)?,
             read_setup(connection, thread_id)?,
@@ -512,11 +513,22 @@ pub fn snapshot(
         transcript,
         queue,
         usage,
+        todos,
         jobs,
         runtime,
         runtimes,
         setup,
     })
+}
+
+/// The latest todo list one thread wrote, or `None` before its first write.
+pub fn read_todos(connection: &Connection, thread_id: &str) -> Result<Option<TodoList>, StoreError> {
+    rows::one(
+        connection,
+        "SELECT todos_json FROM threads WHERE id = ?1 AND todos_json IS NOT NULL",
+        [thread_id],
+        rows::read_todos,
+    )
 }
 
 /// The runtime row of each thread in one shell page, so its question (a dialog

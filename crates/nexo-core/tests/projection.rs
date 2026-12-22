@@ -11,6 +11,7 @@ use nexo_core::projection::{MESSAGES_PER_THREAD, Projector, raw};
 use nexo_proto::entities::{
     AgentKind, AskOption, AskQuestionKind, CallState, ContentBlock, DialogKind, JobStatus,
     MessageContent, PromptImage, PromptIntent, RunStatus, RuntimeState, StoredFile, ThreadStatus,
+    TodoStatus,
 };
 use nexo_proto::events::EventBody;
 use serde_json::{Value, json};
@@ -1419,6 +1420,179 @@ fn a_running_program_updates_its_subcalls_without_settling() {
     let state = projector.thread(T1).expect("thread");
     assert_eq!(state.calls[0].state, CallState::Done);
     assert_eq!(state.calls[0].details.as_ref().expect("subcalls")["subCalls"][0]["state"], json!("done"));
+}
+
+#[test]
+fn a_retry_drops_the_failed_draft_and_keeps_its_notice() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "failed attempt"}}),
+    );
+    let failed_id = projector
+        .thread(T1)
+        .and_then(|state| state.live.draft.as_ref())
+        .expect("a live draft")
+        .id
+        .clone();
+    let removed = fold(&mut projector, &mut clock, json!({"type": "live_reset"}));
+    assert!(removed.iter().any(|event| matches!(
+        event,
+        EventBody::MessageRemove { message_id } if message_id == &failed_id
+    )), "{removed:?}");
+    assert!(projector.thread(T1).expect("thread").live.draft.is_none());
+
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "notice", "text": "Retrying model request (attempt 1/2): rate limited"}),
+    );
+    let state = projector.thread(T1).expect("thread");
+    assert!(state.messages.iter().any(|message| {
+        message.role == nexo_proto::entities::MessageRole::System
+            && message.content == MessageContent::Text("Retrying model request (attempt 1/2): rate limited".to_owned())
+    }));
+}
+
+#[test]
+fn an_aborted_turn_ends_interrupted_rather_than_failed() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "partial"}}),
+    );
+    fold(&mut projector, &mut clock, json!({"type": "agent_aborted"}));
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.shell.status, ThreadStatus::Interrupted);
+    assert_eq!(state.shell.run.as_ref().expect("run").status, RunStatus::Interrupted);
+    assert!(state.live.draft.is_none());
+    assert!(state.messages.iter().any(|message| message.role == nexo_proto::entities::MessageRole::Assistant));
+}
+
+#[test]
+fn a_todo_write_replaces_the_threads_list_whole() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "todos_update", "todos": [
+            {"content": "Read the parser", "status": "completed"},
+            {"content": "Patch the fold", "status": "in_progress"},
+        ]}),
+    );
+    assert!(matches!(
+        &events[0],
+        EventBody::TodoReplace { todos }
+            if todos.thread_id == T1
+                && todos.items.len() == 2
+                && todos.items[1].status == TodoStatus::InProgress
+    ), "{events:?}");
+    assert_eq!(projector.thread(T1).expect("thread").todos.items.len(), 2);
+    assert!(projector.thread(T1).expect("thread").messages.is_empty());
+
+    // The host repeats a list on both its todo event and its projection update;
+    // the second copy is a no-op, not a second todo event.
+    let repeated = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "todos_update", "todos": [
+            {"content": "Read the parser", "status": "completed"},
+            {"content": "Patch the fold", "status": "in_progress"},
+        ]}),
+    );
+    assert!(repeated.is_empty(), "{repeated:?}");
+
+    let cleared = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "todos_update", "todos": []}),
+    );
+    assert!(matches!(
+        &cleared[0],
+        EventBody::TodoReplace { todos } if todos.items.is_empty()
+    ));
+    assert!(projector.thread(T1).expect("thread").todos.items.is_empty());
+}
+
+#[test]
+fn plan_tools_from_other_agents_replace_the_todo_list() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    // Claude Code's TodoWrite arrives as a tool_use block in the assistant message.
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "message_end", "message": {"role": "assistant", "content": [
+            {"type": "toolCall", "id": "todo-1", "name": "TodoWrite", "arguments": {
+                "todos": [
+                    {"content": "Read the parser", "status": "completed"},
+                    {"content": "Patch the fold", "status": "in_progress"},
+                    {"content": "Run the tests", "status": "pending"},
+                ],
+            }},
+        ]}}),
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        EventBody::TodoReplace { todos } if todos.items.len() == 3
+    )), "{events:?}");
+    assert_eq!(
+        projector.thread(T1).expect("thread").todos.items[1].status,
+        TodoStatus::InProgress
+    );
+
+    // omp's RPC announces the same TodoWrite as a tool start first; the same list
+    // is not applied twice.
+    let repeated = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_start", "toolCallId": "todo-1", "toolName": "TodoWrite", "args": {
+            "todos": [
+                {"content": "Read the parser", "status": "completed"},
+                {"content": "Patch the fold", "status": "in_progress"},
+                {"content": "Run the tests", "status": "pending"},
+            ],
+        }}),
+    );
+    assert!(!repeated.iter().any(|event| matches!(event, EventBody::TodoReplace { .. })));
+
+    // omp's update_plan uses step/status, with Codex's camelCase inProgress.
+    let plan = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_start", "toolCallId": "plan-1", "toolName": "update_plan", "args": {
+            "plan": [
+                {"step": "Draft the plan", "status": "completed"},
+                {"step": "Implement the plan", "status": "inProgress"},
+                {"step": "Verify the plan", "status": "pending"},
+            ],
+        }}),
+    );
+    assert!(plan.iter().any(|event| matches!(
+        event,
+        EventBody::TodoReplace { todos }
+            if todos.items.len() == 3
+                && todos.items[1].content == "Implement the plan"
+                && todos.items[1].status == TodoStatus::InProgress
+    )), "{plan:?}");
+
+    let cleared = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_start", "toolCallId": "todo-2", "toolName": "TodoWrite", "args": {"todos": []}}),
+    );
+    assert!(matches!(
+        cleared.iter().find(|event| matches!(event, EventBody::TodoReplace { .. })),
+        Some(EventBody::TodoReplace { todos }) if todos.items.is_empty()
+    ));
+    assert!(projector.thread(T1).expect("thread").todos.items.is_empty());
 }
 
 /* ------------------------------------------------------------- run state ---- */

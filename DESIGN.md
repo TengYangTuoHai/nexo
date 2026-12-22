@@ -124,6 +124,7 @@ line. Where a screen's change has no motion, that is written with its reason.
 | A row's running state changes (running → done) | color only, `instant` | instant |
 | A tool in a process chain returns a picture | none of ours: the box joins the chain's grid with the layout commit at the size the picture's header states, "Loading image…" inside it until the bytes arrive, then the picture replaces it in place | same |
 | A program sub-call arrives under its running code card | none: the row is appended inside the open card with the layout commit, the way any tool row joins an open chain, so the card grows by the line it gained rather than animating a list | same |
+| A retry, plan or goal notice arrives | none: the daemon-owned line joins the flow with the layout commit, read in place like a status, not animated in | same |
 | A picture a reply's Markdown names arrives | none: the block takes no room until it is here, with the size its header states, then the picture is drawn at once, so the reply does not resize under the reader | same |
 | Hover a turn on the transcript minimap | the strip's scale and tone change, `instant`, ease-out, and its preview appears with the pointer | the strip changes at once; the preview appears at once |
 | Jump to a turn from the transcript minimap | the list scrolls once to the turn's row; none of ours, the list owns the scroll | the list jumps to the row |
@@ -182,8 +183,19 @@ for the composition to end, and the caret and keyboard stay where they were.
 The model's name and thinking level are the logo's accessible name and tooltip
 in that row.
 
+When the thread has a todo list, Harness's todo dock sits above the composer:
+a checklist lead, the title, a progress line counting completed, in-progress and
+pending items, and a disclosure chevron. It starts collapsed so a long plan
+costs one line until opened; the expanded list scrolls inside a capped height and
+each item carries a status dot and one line that ellipsizes rather than wrapping.
+The dock is hidden while the list is empty. The list is thread state, not a
+transcript row, so task changes never push the conversation around; the header
+is the only disclosure, with no pointer-hover expansion.
+
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
+| The todo dock appears or leaves when the thread's list becomes non-empty or empty | none: the panel joins or leaves the composer stack with the layout commit | same |
+| Expand or fold the todo dock | its disclosure glyph rotates, `instant`, ease-in-out; the task list joins beneath the header with the layout commit | instant; the glyph rests and the list appears at rest |
 | A phone sends a prompt | the system keyboard dismisses through `Keyboard.dismiss()` | the system's own dismissal |
 | The action control changes state (ready, steer, queue, stop, waiting) | fill and glyph swap, `instant`, a soft settle; the control keeps its slot and size, so neither the footer nor its neighbors move | instant; each glyph or spinner rests at its final frame |
 | A prompt becomes a submission attempt | the same control turns into its disabled spinner in place; no separate progress row appears or leaves, and the input keeps the rest of the card | the spinner still draws, and its label still names the wait |

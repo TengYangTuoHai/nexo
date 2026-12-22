@@ -648,6 +648,7 @@ fn project(transaction: &Transaction, body: &EventBody) -> Result<(), StoreError
         EventBody::CallUpsert { call } => rows::write_call(transaction, call),
         EventBody::QueueReplace { queue } => rows::write_queue(transaction, queue),
         EventBody::UsageReplace { usage } => rows::write_usage(transaction, usage),
+        EventBody::TodoReplace { todos } => rows::write_todos(transaction, todos),
         EventBody::JobUpsert { job } => rows::write_job(transaction, job),
         EventBody::JobRemove { job_id } => {
             transaction.execute("DELETE FROM jobs WHERE id = ?1", [job_id])?;
@@ -675,6 +676,7 @@ fn kind_of(body: &EventBody) -> &'static str {
         EventBody::CallUpsert { .. } => "callUpsert",
         EventBody::QueueReplace { .. } => "queueReplace",
         EventBody::UsageReplace { .. } => "usageReplace",
+        EventBody::TodoReplace { .. } => "todoReplace",
         EventBody::JobUpsert { .. } => "jobUpsert",
         EventBody::JobRemove { .. } => "jobRemove",
         EventBody::MessageRemove { .. } => "messageRemove",
@@ -705,6 +707,7 @@ fn kind_of_entity(key: &EntityKey) -> &'static str {
         EntityKey::Call(_) => "call",
         EntityKey::Queue(_) => "queue",
         EntityKey::Usage(_) => "usage",
+        EntityKey::Todos(_) => "todos",
         EntityKey::Job(_) => "job",
         EntityKey::Setup(_) => "setup",
     }

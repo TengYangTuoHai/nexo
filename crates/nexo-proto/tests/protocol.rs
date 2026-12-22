@@ -78,6 +78,7 @@ fn parse(dir: &Path, name: &str) {
             check::<entities::Runtime>(value)
         }
         "worktree-setup-running" => check::<entities::WorktreeSetup>(value),
+        "todo-list" => check::<entities::TodoList>(value),
         "thread-shell" | "thread-shell-worktree" => check::<entities::ThreadShell>(value),
         "project" => check::<entities::Project>(value),
         "pi-program-named" | "pi-program-searched" => check::<entities::PiProgram>(value),
@@ -88,6 +89,7 @@ fn parse(dir: &Path, name: &str) {
         "receipt-completed" | "receipt-unknown" => check::<CommandReceipt>(value),
         "event-interrupted" => check::<ThreadEvent>(value),
         "event-worktree-setup" => check::<ThreadEvent>(value),
+        "event-todo-replace" => check::<ThreadEvent>(value),
         other => panic!("no type is mapped for the fixture {other}"),
     }
 }

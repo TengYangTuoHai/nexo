@@ -93,13 +93,16 @@ export type ChatMessage = {
   durationMs?: number | null;
 };
 
-/** One ordered piece of a message. A system row carries only a compaction. */
+/** One ordered piece of a message. A system row carries a compaction or a notice. */
 export type MessagePart =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
   | { kind: "call"; call: ToolCallRow }
   | { kind: "image"; src: string }
-  | { kind: "compaction"; compaction: CompactionInfo };
+  | { kind: "compaction"; compaction: CompactionInfo }
+  /** A daemon-owned line that is neither agent prose nor a prompt: a model
+   * retry, plan mode change, todo update or goal change. */
+  | { kind: "notice"; text: string };
 
 /** What an agent said about a context compaction: the summary it left (empty
  * when it shared none), how many rows the summary replaced and how large the

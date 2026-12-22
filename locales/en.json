@@ -271,6 +271,19 @@
     "dshAutoConfirmDescription": "Auto review runs without a sandbox. Before every tool call, the same model as the current agent reviews whether to allow it; you approve or reject each call it denies. This feature is experimental, can falsely allow or deny actions, and uses additional tokens.",
     "dshAutoConfirmEnable": "Enable Auto review"
   },
+  "todo": {
+    "title": "To-dos",
+    "progress": {
+      "done": "%{done} completed",
+      "active": "%{active} in progress",
+      "pending": "%{pending} pending"
+    },
+    "status": {
+      "completed": "Completed",
+      "inProgress": "In progress",
+      "pending": "Pending"
+    }
+  },
   "transcript": {
     "loading": "Loading conversation…",
     "copyMessage": "Copy message",

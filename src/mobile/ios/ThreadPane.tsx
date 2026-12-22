@@ -22,6 +22,7 @@ import {
 } from "../../appModel";
 import { Composer } from "../../composerView";
 import { QueuedRuns } from "../../queuedRuns";
+import { TodoPanel } from "../../todoPanel";
 import { Transcript } from "../../transcript";
 import { IosEmptyState, IosHeaderButton, IosPage, c } from "./ui";
 import infoIcon from "../../../assets/icons/info.svg";
@@ -87,6 +88,7 @@ function IosThreadBody(props: { id: string; showSubtitle?: boolean }) {
         }}
       >
         <If when={!isDraft()}>
+          <TodoPanel />
           <QueuedRuns />
         </If>
         <Composer autoFocus={isDraft()} />

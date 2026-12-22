@@ -640,6 +640,35 @@ impl JobStatus {
     }
 }
 
+/// One entry of a thread's plan, as DeepSeek Harness's `todo/write` states it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoItem {
+    pub content: String,
+    pub status: TodoStatus,
+}
+
+/// How far along one todo entry is. Kept in Harness's own wire spelling so a
+/// session's durable todo list reads back unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+/// The whole todo list one thread currently shows. The latest snapshot wins,
+/// never a diff: an entry can be added, renamed, reordered, or removed between
+/// two writes, so a client only ever replaces the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoList {
+    pub thread_id: ThreadId,
+    pub items: Vec<TodoItem>,
+    pub through_seq: Seq,
+}
+
 /// What a thread's agent has spent, and how full its context is.
 ///
 /// Two different questions in one row, because they arrive together and are read

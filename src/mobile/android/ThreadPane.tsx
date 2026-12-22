@@ -18,6 +18,7 @@ import {
 } from "../../appModel";
 import { Composer } from "../../composerView";
 import { QueuedRuns } from "../../queuedRuns";
+import { TodoPanel } from "../../todoPanel";
 import { Transcript } from "../../transcript";
 import { m3 } from "../../theme";
 import { M3EmptyState, M3IconButton, M3TopAppBar } from "./ui";
@@ -132,6 +133,7 @@ export function AndroidThreadPane(props: {
             paddingBottom: Math.max(insets().bottom + 14, keyboardFrame().height > 0 ? keyboardFrame().height + 8 : 16),
           }}
         >
+          {!isDraft() ? <TodoPanel /> : null}
           {!isDraft() ? <QueuedRuns /> : null}
           <Composer autoFocus={isDraft()} />
         </View>

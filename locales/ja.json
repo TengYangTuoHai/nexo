@@ -271,6 +271,19 @@
     "dshAutoConfirmDescription": "自動審査はサンドボックスなしで実行します。すべてのツール呼び出しの前に、現在のエージェントと同じモデルが許可可否を審査し、審査が拒否した呼び出しはあなたが承認または拒否します。この機能は実験的であり、誤って許可・拒否する場合があり、追加のトークンを消費します。",
     "dshAutoConfirmEnable": "自動審査を有効にする"
   },
+  "todo": {
+    "title": "ToDo",
+    "progress": {
+      "done": "%{done}件完了",
+      "active": "%{active}件進行中",
+      "pending": "%{pending}件保留中"
+    },
+    "status": {
+      "completed": "完了",
+      "inProgress": "進行中",
+      "pending": "保留中"
+    }
+  },
   "transcript": {
     "loading": "会話を読み込み中…",
     "copyMessage": "メッセージをコピー",

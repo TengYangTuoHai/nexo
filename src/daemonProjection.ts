@@ -33,6 +33,7 @@ import type {
   ThreadPage,
   TranscriptPage,
   Job,
+  TodoItem,
   ThreadShell as ProtocolThreadShell,
   Usage,
   WorktreeSetup,
@@ -104,6 +105,8 @@ type Row = {
   usage: Usage | null;
   /** The background jobs the thread's agent still lists, newest first. */
   jobs: Job[];
+  /** The thread's current todo list, whole-value: the latest snapshot wins. */
+  todos: TodoItem[];
   /** Bumped whenever anything the transcript's row model can read changes:
    * messages, runs, the shell. A cheap signal for the memo keyed on it, and
    * it costs nothing to bump. */
@@ -125,6 +128,7 @@ type Row = {
  * revision. */
 const NO_MESSAGES: ChatMessage[] = [];
 const NO_QUEUE: QueuedPrompt[] = [];
+const NO_TODOS: readonly TodoItem[] = [];
 
 const rows = new Map<string, Row>();
 const order: string[] = [];
@@ -434,18 +438,24 @@ function callFromProtocol(call: Call): ToolCallRow {
  * than disappearing. */
 function partsOf(message: Message, carried: readonly ToolCallRow[]): MessagePart[] | undefined {
   if (message.role === "system") {
-    if (typeof message.content === "string") return undefined;
+    if (typeof message.content === "string") {
+      const text = message.content.trim();
+      return text === "" ? undefined : [{ kind: "notice", text }];
+    }
     const parts: MessagePart[] = [];
     for (const block of message.content) {
-      if (block.type !== "compaction") continue;
-      parts.push({
-        kind: "compaction",
-        compaction: {
-          summary: block.summary,
-          items: block.items,
-          tokensBefore: block.tokensBefore,
-        },
-      });
+      if (block.type === "compaction") {
+        parts.push({
+          kind: "compaction",
+          compaction: {
+            summary: block.summary,
+            items: block.items,
+            tokensBefore: block.tokensBefore,
+          },
+        });
+      } else if (block.type === "text" && block.text.trim() !== "") {
+        parts.push({ kind: "notice", text: block.text.trim() });
+      }
     }
     return parts.length > 0 ? parts : undefined;
   }
@@ -546,6 +556,7 @@ function rowFor(threadId: string, environmentId: EnvironmentId = "local"): Row {
       queue: null,
       usage: null,
       jobs: [],
+      todos: [],
       viewVersion: 0,
       messagesVersion: 0,
       messagesCache: null,
@@ -705,6 +716,7 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
     row.setup = snapshot.setup;
     row.queue = snapshot.queue;
     row.usage = snapshot.usage;
+    row.todos = snapshot.todos?.items ?? [];
     row.jobs = snapshot.jobs;
     if (snapshot.transcript) {
       row.messages = [];
@@ -831,7 +843,8 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
   const entity = body.kind === "threadUpsert" || body.kind === "runUpsert" ? "shell"
     : body.kind === "messageUpsert" ? `message:${body.message.id}`
     : body.kind === "messageRemove" ? `message:${body.messageId}`
-    : body.kind === "callUpsert" ? `call:${body.call.id}` : body.kind;
+    : body.kind === "callUpsert" ? `call:${body.call.id}`
+    : body.kind === "todoReplace" ? "todos" : body.kind;
   if (!accept(event.threadId, entity, event.seq)) return;
   switch (body.kind) {
     case "threadUpsert": {
@@ -853,6 +866,10 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
     }
     case "callUpsert": {
       upsertCall(rowFor(body.call.threadId, environmentId), body.call);
+      break;
+    }
+    case "todoReplace": {
+      rowFor(body.todos.threadId, environmentId).todos = body.todos.items;
       break;
     }
     case "messageRemove": {
@@ -1176,6 +1193,13 @@ export function projectedQueue(id: string): QueuedPrompt[] {
 export function projectedQueueRevision(id: string): number {
   revision();
   return Number(rows.get(id)?.queue?.throughSeq ?? 0);
+}
+
+/** The thread's current todo list, empty before its first write or after a
+ * clearing write. The todo panel hides itself on the empty answer. */
+export function projectedTodos(id: string): readonly TodoItem[] {
+  revision();
+  return rows.get(id)?.todos ?? NO_TODOS;
 }
 
 /** The sidebar's views. Each one is `threads.ts`'s own rule over the projected

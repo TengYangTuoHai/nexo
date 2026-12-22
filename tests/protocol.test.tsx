@@ -29,6 +29,7 @@ import {
   checkSubscribe,
   checkThreadEvent,
   checkThreadPage,
+  checkTodoList,
   checkTranscriptPage,
   checkWorktreeSetup,
   checkPiProgram,
@@ -76,6 +77,7 @@ const decoders: Record<string, (value: unknown) => unknown> = {
   "queue-two-rows": checkQueue,
   "queue-empty": checkQueue,
   "worktree-setup-running": checkWorktreeSetup,
+  "todo-list": checkTodoList,
   "runtime-running": (value) => checkThreadEvent(asEvent(value)),
   "runtime-gone": (value) => checkThreadEvent(asEvent(value)),
   "runtime-waiting-dialog": (value) =>
@@ -93,6 +95,7 @@ const decoders: Record<string, (value: unknown) => unknown> = {
   "receipt-unknown": checkReceipt,
   "event-interrupted": checkThreadEvent,
   "event-worktree-setup": checkThreadEvent,
+  "event-todo-replace": checkThreadEvent,
 };
 
 /** A runtime is carried inside an event, so wrap it the way the wire does. */

@@ -669,6 +669,7 @@ pub fn snapshot_thread() -> Snapshot {
         transcript: Some(transcript_page()),
         queue: Some(queue_two_rows()),
         usage: Some(usage_reported()),
+        todos: Some(todo_list()),
         jobs: vec![job_running()],
         runtime: Some(runtime_running()),
         runtimes: Vec::new(),
@@ -686,10 +687,44 @@ pub fn snapshot_shell() -> Snapshot {
         transcript: None,
         queue: None,
         usage: None,
+        todos: None,
         jobs: Vec::new(),
         runtime: None,
         runtimes: vec![runtime_running()],
         setup: None,
+    }
+}
+
+pub fn todo_list() -> TodoList {
+    TodoList {
+        thread_id: "t-1".to_owned(),
+        items: vec![
+            TodoItem {
+                content: "Read the parser".to_owned(),
+                status: TodoStatus::Completed,
+            },
+            TodoItem {
+                content: "Patch the fold".to_owned(),
+                status: TodoStatus::InProgress,
+            },
+            TodoItem {
+                content: "Run the tests".to_owned(),
+                status: TodoStatus::Pending,
+            },
+        ],
+        through_seq: seq(11),
+    }
+}
+
+pub fn event_todo_replace() -> ThreadEvent {
+    ThreadEvent {
+        seq: seq(11),
+        epoch: None,
+        epoch_seq: None,
+        thread_id: "t-1".to_owned(),
+        at_ms: AT,
+        command_id: None,
+        body: EventBody::TodoReplace { todos: todo_list() },
     }
 }
 
@@ -993,6 +1028,7 @@ pub fn valid() -> Vec<(&'static str, Value)> {
         ("runtime-running", named(&runtime_running())),
         ("runtime-waiting-dialog", named(&runtime_waiting_dialog())),
         ("runtime-gone", named(&runtime_gone())),
+        ("todo-list", named(&todo_list())),
         ("thread-shell", named(&thread_shell())),
         ("thread-shell-worktree", named(&thread_shell_worktree())),
         ("project", named(&project())),
@@ -1010,6 +1046,7 @@ pub fn valid() -> Vec<(&'static str, Value)> {
         ("event-interrupted", named(&event_interrupted())),
         ("worktree-setup-running", named(&worktree_setup_running())),
         ("event-worktree-setup", named(&event_worktree_setup())),
+        ("event-todo-replace", named(&event_todo_replace())),
     ]
 }
 

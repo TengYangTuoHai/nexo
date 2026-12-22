@@ -317,6 +317,24 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "truncated": false
       },
       "throughSeq": 12,
+      "todos": {
+        "items": [
+          {
+            "content": "Read the parser",
+            "status": "completed"
+          },
+          {
+            "content": "Patch the fold",
+            "status": "in_progress"
+          },
+          {
+            "content": "Run the tests",
+            "status": "pending"
+          }
+        ],
+        "threadId": "t-1",
+        "throughSeq": 11
+      },
       "transcript": {
         "calls": [
           {
@@ -513,6 +531,7 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
         "truncated": false
       },
       "throughSeq": 12,
+      "todos": null,
       "transcript": null,
       "usage": null
     }
@@ -1118,6 +1137,24 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "threadId": "t-2",
     "throughSeq": 20
   },
+  "todo-list": {
+    "items": [
+      {
+        "content": "Read the parser",
+        "status": "completed"
+      },
+      {
+        "content": "Patch the fold",
+        "status": "in_progress"
+      },
+      {
+        "content": "Run the tests",
+        "status": "pending"
+      }
+    ],
+    "threadId": "t-1",
+    "throughSeq": 11
+  },
   "thread-shell": {
     "agent": "pi",
     "archivedAtMs": null,
@@ -1511,6 +1548,35 @@ export const PROTOCOL_FIXTURES: Record<string, unknown> = {
     "epoch": null,
     "epochSeq": null,
     "seq": 31,
+    "threadId": "t-1"
+  },
+  "event-todo-replace": {
+    "atMs": 1700000000000,
+    "body": {
+      "kind": "todoReplace",
+      "todos": {
+        "items": [
+          {
+            "content": "Read the parser",
+            "status": "completed"
+          },
+          {
+            "content": "Patch the fold",
+            "status": "in_progress"
+          },
+          {
+            "content": "Run the tests",
+            "status": "pending"
+          }
+        ],
+        "threadId": "t-1",
+        "throughSeq": 11
+      }
+    },
+    "commandId": null,
+    "epoch": null,
+    "epochSeq": null,
+    "seq": 11,
     "threadId": "t-1"
   },
 };

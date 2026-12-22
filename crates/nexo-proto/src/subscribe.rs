@@ -18,7 +18,7 @@
 //! snapshot, delta or transaction batch. A slow subscriber gets `resyncRequired`
 //! instead of an incomplete stream.
 
-use crate::entities::{Job, Queue, Runtime, StoreId, ThreadId, Usage, WorktreeSetup};
+use crate::entities::{Job, Queue, Runtime, StoreId, ThreadId, TodoList, Usage, WorktreeSetup};
 use crate::events::ThreadEvent;
 use crate::pages::ThreadPage;
 use crate::pages::TranscriptPage;
@@ -68,6 +68,10 @@ pub struct Snapshot {
     pub queue: Option<Queue>,
     /// What the thread's agent has spent, for a thread subscription.
     pub usage: Option<Usage>,
+    /// The thread's current todo list, for a thread subscription. Absent for a
+    /// shell subscription and for a thread that has never written one.
+    #[serde(default)]
+    pub todos: Option<TodoList>,
     /// The background jobs the thread's agent still lists, newest first.
     pub jobs: Vec<Job>,
     /// The runtime of the one thread a thread subscription opens.

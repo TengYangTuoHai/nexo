@@ -104,6 +104,28 @@ logs those sub-calls beside the program as `tool/ptc-dispatch-start` /
 `tool/ptc-dispatch`; the daemon folds them into the program's details, so the tree
 survives a reload and a resumed thread draws the same rows.
 
+The rest of Harness's durable events have handlers too. A failed model attempt
+drops its streamed draft before the retry, and a retry, a plan-mode switch or a
+goal change leaves a quiet daemon-owned notice row in the flow. `todo/write`
+replaces the thread's todo list instead of adding transcript rows: the composer
+draws Harness's collapsible todo dock above its input, collapsed by default and
+hidden while the list is empty, with the same completed / in-progress / pending
+summary and status dots. The list persists with the thread and reaches a
+reconnecting window in its snapshot. The same dock is fed by the other agents:
+Claude Code's `TodoWrite`, omp's `TodoWrite` and `update_plan` (and the same
+tool shapes from Pi extensions), Codex's `turn/plan/updated` notification, and
+Antigravity's ACP `plan` update all replace the same thread list; a tool that
+carries a complete list is read at call start or from its assistant block, and
+a later identical snapshot is dropped instead of bouncing a second event.
+Turn endings keep cancellation, provider
+error and process interruption apart; model-selection, request-header,
+permission-preset and agent-preset records keep the thread's route and
+composition current. Events that already reach the window through another path
+(the job roster, command responses, approval dialogs, the compaction summary)
+and events for Harness features this app does not draw are named handlers that
+add no row rather than silently falling into the unknown-event branch, which now
+logs the event type.
+
 What the route does not offer is refused rather than faked, and the refusal is what
 a client shows:
 

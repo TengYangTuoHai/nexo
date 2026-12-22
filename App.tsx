@@ -372,6 +372,7 @@ import {
   tip,
 } from "./src/ui";
 import { QueuedRuns } from "./src/queuedRuns";
+import { TodoPanel } from "./src/todoPanel";
 import { BackgroundTasks } from "./src/backgroundTasks";
 import { Transcript } from "./src/transcript";
 import { Composer } from "./src/composerView";
@@ -735,6 +736,7 @@ function DesktopShell() {
               <Transcript />
               <View style={{ width: "100%", alignItems: "center", paddingHorizontal: LANE_MIN_INSET }}>
                 <View style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH }}>
+                  <TodoPanel />
                   <QueuedRuns />
                   <Composer />
                 </View>

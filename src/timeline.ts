@@ -250,6 +250,16 @@ export type CompactionRow = {
   tokensBefore: number | null;
 };
 
+/** A daemon-owned line in the flow: a model retry, plan mode change, todo
+ * update or goal change. It is not agent prose, so it carries no reply actions
+ * and never opens or closes a process group of its own. */
+export type NoticeRow = {
+  kind: "notice";
+  id: string;
+  at: number | null;
+  text: string;
+};
+
 export type TranscriptMessageRow = UserMessageRow | AssistantMessageRow | AssistantImagesRow;
 export type TranscriptRow =
   | TranscriptMessageRow
@@ -257,6 +267,7 @@ export type TranscriptRow =
   | ProcessRow
   | TurnFoldRow
   | CompactionRow
+  | NoticeRow
   | { kind: "working"; id: string };
 
 export type LiveMessage = {
@@ -851,7 +862,7 @@ type AssistantLeaf = {
 };
 const assistantLeafCache = new WeakMap<ChatMessage, { parts: readonly MessagePart[]; leaf: AssistantLeaf }>();
 const userLeafCache = new WeakMap<ChatMessage, { parts: readonly MessagePart[] | undefined; leaf: UserMessageRow }>();
-const compactionLeafCache = new WeakMap<ChatMessage, { parts: readonly MessagePart[] | undefined; rows: CompactionRow[] }>();
+const systemLeafCache = new WeakMap<ChatMessage, { parts: readonly MessagePart[] | undefined; rows: (CompactionRow | NoticeRow)[] }>();
 /* The copy a fold owns of a cached assistant row. Kept per row and fold so a
  * rebuild that folds the same row hands the list the object it already has,
  * instead of a fresh copy every event. */
@@ -865,25 +876,36 @@ function foldedLeaf(row: AssistantMessageRow, foldId: string): AssistantMessageR
   return copy;
 }
 
-/* A system message is the daemon's compaction marker. It is cached like the other
- * leaves: an unrelated projection update rebuilds the row list, not this row. */
-function compactionRowsOf(stored: ChatMessage): CompactionRow[] {
+/* A system message is a daemon marker: a compaction or a notice. It is cached
+ * like the other leaves: an unrelated projection update rebuilds the row list,
+ * not this row. */
+function systemRowsOf(stored: ChatMessage): (CompactionRow | NoticeRow)[] {
   const parts = stored.parts;
-  const cached = compactionLeafCache.get(stored);
+  const cached = systemLeafCache.get(stored);
   if (cached !== undefined && cached.parts === parts) return cached.rows;
-  const rows: CompactionRow[] = [];
+  const rows: (CompactionRow | NoticeRow)[] = [];
   for (const [index, part] of (parts ?? []).entries()) {
-    if (part.kind !== "compaction") continue;
-    rows.push({
-      kind: "compaction",
-      id: parts !== undefined && parts.length === 1 ? stored.id : `${stored.id}:compaction:${index}`,
-      at: stored.at,
-      summary: part.compaction.summary,
-      items: part.compaction.items,
-      tokensBefore: part.compaction.tokensBefore,
-    });
+    if (part.kind === "compaction") {
+      rows.push({
+        kind: "compaction",
+        id: parts !== undefined && parts.length === 1 ? stored.id : `${stored.id}:compaction:${index}`,
+        at: stored.at,
+        summary: part.compaction.summary,
+        items: part.compaction.items,
+        tokensBefore: part.compaction.tokensBefore,
+      });
+    } else if (part.kind === "notice") {
+      const text = part.text.trim();
+      if (text === "") continue;
+      rows.push({
+        kind: "notice",
+        id: parts !== undefined && parts.length === 1 ? stored.id : `${stored.id}:notice:${index}`,
+        at: stored.at,
+        text,
+      });
+    }
   }
-  compactionLeafCache.set(stored, { parts, rows });
+  systemLeafCache.set(stored, { parts, rows });
   return rows;
 }
 
@@ -917,8 +939,8 @@ function assistantLeaf(stored: ChatMessage): AssistantLeaf {
       });
       continue;
     }
-    // A compaction belongs to a system row, which never takes this path.
-    if (part.kind === "compaction") continue;
+    // A compaction or notice belongs to a system row, which never takes this path.
+    if (part.kind === "compaction" || part.kind === "notice") continue;
     if (part.text.trim() === "") continue;
     const id = textRowId(stored.id, textIndex++);
     const isFinalText = index === lastTextIndex;
@@ -1125,7 +1147,7 @@ export function transcriptRows(
         turnStartedAt ??= stored.at;
         turnEndedAt = Math.max(turnEndedAt ?? stored.at, stored.at);
       }
-      for (const row of compactionRowsOf(stored)) turnRows.push(row);
+      for (const row of systemRowsOf(stored)) turnRows.push(row);
       return;
     }
     if (stored?.role === "user") {
@@ -1230,8 +1252,8 @@ export function transcriptRows(
         });
         continue;
       }
-      // A compaction belongs to a system row, which never takes this path.
-      if (part.kind === "compaction") continue;
+      // A compaction or notice belongs to a system row, which never takes this path.
+      if (part.kind === "compaction" || part.kind === "notice") continue;
       if (part.text.trim() === "") continue;
       flushRun(false);
       if (at !== null) {

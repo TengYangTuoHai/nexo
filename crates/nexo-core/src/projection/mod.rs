@@ -29,7 +29,8 @@ use nexo_proto::entities::{
     AgentKind, AskOption, AskQuestion, AskQuestionKind, Call, CallState, ContentBlock, Dialog,
     DialogKind, IdCounters, Job, JobStatus, LatestMessage, Message, MessageContent, MessageRole,
     Model, PromptImage, PromptIntent, Queue, QueuedPrompt, Run, RunStatus, Runtime, RuntimeState,
-    StoredFile, ThreadShell, ThreadStatus, Usage, WorkMode, work_mode_for_agent,
+    StoredFile, ThreadShell, ThreadStatus, TodoItem, TodoList, TodoStatus, Usage, WorkMode,
+    work_mode_for_agent,
 };
 use nexo_proto::events::EventBody;
 use nexo_proto::seq::Seq;
@@ -206,6 +207,9 @@ pub struct ThreadState {
     /// thread that has not run a turn has no usage, which is not the same claim
     /// as having spent nothing.
     pub usage: Option<Usage>,
+    /// The thread's current todo list, whole-value: Harness's `todo/write`
+    /// records a complete replacement each time.
+    pub todos: TodoList,
     /// The background jobs the agent still lists. A job is a row of its own while
     /// the host remembers it, and disappears when the host forgets it.
     pub jobs: Vec<Job>,
@@ -269,6 +273,11 @@ impl ThreadState {
                 through_seq: Seq::ZERO,
             },
             usage: None,
+            todos: TodoList {
+                thread_id: id.to_owned(),
+                items: Vec::new(),
+                through_seq: Seq::ZERO,
+            },
             jobs: Vec::new(),
             runtime: Runtime {
                 id: format!("{id}-rt"),
@@ -383,6 +392,11 @@ impl Projector {
                     through_seq: nexo_proto::seq::Seq::ZERO,
                 },
                 usage: None,
+                todos: TodoList {
+                    thread_id: thread_id.clone(),
+                    items: Vec::new(),
+                    through_seq: Seq::ZERO,
+                },
                 jobs: Vec::new(),
                 runtime: Runtime {
                     id: format!("{thread_id}-rt"),
@@ -447,10 +461,14 @@ impl Projector {
             "tool_execution_update" => apply_tool_update(state, record),
             "agent_start" => apply_agent_start(state, at_ms),
             "agent_settled" => apply_agent_settled(state, at_ms),
+            "agent_aborted" => apply_agent_aborted(state, at_ms),
             "process_exit" => apply_process_exit(state, record, at_ms),
             "agent_failed" => apply_agent_failed(state, record, at_ms),
+            "live_reset" => apply_live_reset(state, at_ms),
+            "notice" => apply_notice(state, record, at_ms),
             "bridge_error" => apply_bridge_error(state, record),
             "usage_update" => apply_usage(state, record),
+            "todos_update" => apply_todos(state, record),
             "work_mode_update" => apply_work_mode(state, record),
             "thinking_level_changed" => apply_thinking_level(state, record),
             "job_update" => apply_job(state, record),
@@ -2071,6 +2089,11 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
                 };
                 upsert_call(state, &call);
                 events.push(EventBody::CallUpsert { call });
+                if let Some(items) = todo_items_from_tool(&spec.name, spec.arguments.as_ref())
+                    && let Some(todo) = replace_todos(state, items)
+                {
+                    events.push(todo);
+                }
             }
             state
                 .live
@@ -2224,6 +2247,11 @@ fn apply_tool_start(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<
         .unwrap_or("a tool")
         .to_owned();
     let arguments = record.get("args").filter(|args| args.is_object()).cloned();
+    // A plan tool replaces the thread's todo list as it is called. Hooked here
+    // as well as in message_end because a host can announce a call either way
+    // first; replace_todos drops the second copy as unchanged.
+    let todo_event = todo_items_from_tool(&name, arguments.as_ref())
+        .and_then(|items| replace_todos(state, items));
 
     // Pi announces the call twice: in the assistant row that asked for it, and as
     // the tool starts. Whichever came first owns the call, and the row it names
@@ -2232,7 +2260,7 @@ fn apply_tool_start(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<
     // else is dropped when the turn ends, and dropping a row takes its calls with
     // it. That is how a finished call disappeared from the transcript.
     if find_call(state, &id).is_some() {
-        return Vec::new();
+        return todo_event.into_iter().collect();
     }
 
     let message_id = draft(state, at_ms).id.clone();
@@ -2260,12 +2288,14 @@ fn apply_tool_start(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<
         },
         at_ms,
     );
-    vec![
+    let mut events = vec![
         EventBody::CallUpsert { call },
         EventBody::MessageUpsert {
             message: state.live.draft.clone().expect("draft opened above"),
         },
-    ]
+    ];
+    events.extend(todo_event);
+    events
 }
 
 fn apply_tool_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
@@ -2399,6 +2429,77 @@ fn apply_agent_start(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
     events.extend(run_upsert(state));
     events.push(thread_upsert(state));
     events.push(runtime_upsert(state));
+    events
+}
+
+/// Drops a failed model attempt's streamed draft before its retry starts.
+///
+/// The next attempt streams from scratch; letting the failed attempt's text stay
+/// would splice two replies into one row. Only the draft is discarded, never a
+/// committed message.
+fn apply_live_reset(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
+    let mut events = Vec::new();
+    let draft_id = state.live.draft.as_ref().map(|draft| draft.id.clone());
+    drop_draft(state, &mut events);
+    if let Some(id) = draft_id {
+        Arc::make_mut(&mut state.calls).retain(|call| call.message_id != id);
+    }
+    state.live.live_calls.clear();
+    state.live.fresh_thinking_block = false;
+    state.live.thinking_block_index = None;
+    state.live.stop_reason = None;
+    if !events.is_empty() {
+        touch(state, at_ms);
+    }
+    events
+}
+
+/// Adds a daemon-owned notice row (retry, plan mode, todo list or goal) to the
+/// transcript. The row carries text only and never enters model context.
+fn apply_notice(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {
+    let Some(text) = record
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    else {
+        return Vec::new();
+    };
+    let row = push_message(
+        state,
+        MessageRole::System,
+        MessageContent::Text(text.to_owned()),
+        at_ms,
+        None,
+        None,
+    );
+    touch(state, at_ms);
+    vec![
+        EventBody::MessageUpsert { message: row },
+        thread_upsert(state),
+    ]
+}
+
+/// A cancelled turn is a stop the person asked for, not a provider failure: the
+/// row keeps what was already streamed and the run ends interrupted.
+fn apply_agent_aborted(state: &mut ThreadState, at_ms: i64) -> Vec<EventBody> {
+    let mut events = Vec::new();
+    finalize_draft(state, at_ms, &mut events);
+    state.live = LiveTurn::default();
+    if let Some(run) = state
+        .shell
+        .run
+        .as_mut()
+        .filter(|run| run.is_open() || run.outcome_unknown)
+    {
+        run.status = RunStatus::Interrupted;
+        run.completed_at_ms = Some(at_ms);
+        run.outcome_unknown = false;
+    }
+    state.shell.status = ThreadStatus::Interrupted;
+    touch(state, at_ms);
+    events.extend(run_upsert(state));
+    events.push(thread_upsert(state));
     events
 }
 
@@ -2703,6 +2804,83 @@ fn apply_usage(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
     }
     state.usage = Some(usage.clone());
     vec![EventBody::UsageReplace { usage }]
+}
+
+/// Replaces the thread's todo list when a canonical snapshot differs. An
+/// unchanged write is a no-op, so a host that reports the same list twice (an
+/// event and a projection, or a message and a tool start) cannot bounce a
+/// second event back.
+fn replace_todos(state: &mut ThreadState, items: Vec<TodoItem>) -> Option<EventBody> {
+    if state.todos.items == items {
+        return None;
+    }
+    let todos = TodoList {
+        thread_id: state.shell.id.clone(),
+        items,
+        through_seq: Seq::ZERO,
+    };
+    state.todos = todos.clone();
+    Some(EventBody::TodoReplace { todos })
+}
+
+fn parse_todo_status(raw: &str) -> TodoStatus {
+    match raw {
+        "completed" | "done" => TodoStatus::Completed,
+        "in_progress" | "inProgress" | "in-progress" | "active" => TodoStatus::InProgress,
+        _ => TodoStatus::Pending,
+    }
+}
+
+fn parse_todo_items(items: &[Value], content_key: &str) -> Vec<TodoItem> {
+    items
+        .iter()
+        .filter_map(|item| {
+            let content = item
+                .get(content_key)
+                .or_else(|| item.get("content"))
+                .and_then(Value::as_str)?
+                .trim();
+            if content.is_empty() {
+                return None;
+            }
+            Some(TodoItem {
+                content: content.to_owned(),
+                status: parse_todo_status(
+                    item.get("status").and_then(Value::as_str).unwrap_or("pending"),
+                ),
+            })
+        })
+        .collect()
+}
+
+/// The canonical todo snapshot a plan tool carries in its arguments.
+///
+/// Claude Code, omp and compatible Pi extensions call their list tool
+/// `TodoWrite` with a `todos` array; Codex and omp's planning tool is
+/// `update_plan` with a `plan` array of steps. Both carry content and status;
+/// only the field names and Codex's camelCase `inProgress` differ. Any other
+/// tool, or a malformed argument object, leaves the list alone.
+fn todo_items_from_tool(name: &str, args: Option<&Value>) -> Option<Vec<TodoItem>> {
+    let args = args?;
+    let (field, content_key) = match name.to_ascii_lowercase().as_str() {
+        "todowrite" | "todo_write" | "write_todos" => ("todos", "content"),
+        "update_plan" | "updateplan" => ("plan", "step"),
+        "todo" if args.get("todos").is_some() => ("todos", "content"),
+        _ => return None,
+    };
+    let items = args.get(field)?.as_array()?;
+    Some(parse_todo_items(items, content_key))
+}
+
+/// Replaces a thread's todo list with the complete snapshot a translator
+/// recorded. The latest snapshot wins; the fold keeps it as thread state.
+fn apply_todos(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
+    let items = record
+        .get("todos")
+        .and_then(Value::as_array)
+        .map(|items| parse_todo_items(items, "content"))
+        .unwrap_or_default();
+    replace_todos(state, items).into_iter().collect()
 }
 
 fn apply_ui_request(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {

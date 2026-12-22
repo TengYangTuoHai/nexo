@@ -194,6 +194,21 @@ export type Usage = {
   throughSeq: Seq,
 };
 
+export type TodoStatus = "pending"
+  | "in_progress"
+  | "completed";
+
+export type TodoItem = {
+  content: string,
+  status: TodoStatus,
+};
+
+export type TodoList = {
+  threadId: string,
+  items: Array<TodoItem>,
+  throughSeq: Seq,
+};
+
 export type LatestMessage = {
   id: string,
   role: MessageRole,
@@ -760,6 +775,10 @@ export type EventBody = {
   usage: Usage,
 }
   | {
+  "kind": "todoReplace",
+  todos: TodoList,
+}
+  | {
   "kind": "jobUpsert",
   job: Job,
 }
@@ -901,6 +920,11 @@ export type Snapshot = {
    * What the thread's agent has spent, for a thread subscription.
    */
   usage: Usage | null,
+  /**
+   * The thread's current todo list, for a thread subscription. Absent for a
+   * shell subscription and for a thread that has never written one.
+   */
+  todos: TodoList | null,
   /**
    * The background jobs the thread's agent still lists, newest first.
    */

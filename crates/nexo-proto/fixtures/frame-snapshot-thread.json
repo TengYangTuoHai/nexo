@@ -132,6 +132,24 @@
       "truncated": false
     },
     "throughSeq": 12,
+    "todos": {
+      "items": [
+        {
+          "content": "Read the parser",
+          "status": "completed"
+        },
+        {
+          "content": "Patch the fold",
+          "status": "in_progress"
+        },
+        {
+          "content": "Run the tests",
+          "status": "pending"
+        }
+      ],
+      "threadId": "t-1",
+      "throughSeq": 11
+    },
     "transcript": {
       "calls": [
         {

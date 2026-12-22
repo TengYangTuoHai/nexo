@@ -506,6 +506,26 @@ pub fn notification(state: &mut Session, method: &str, params: &Value) -> Transl
         // dropping `user_message_chunk` also prevents history snapshots from
         // duplicating transcript rows.
         "user_message_chunk" => {}
+        "plan" => {
+            if let Some(entries) = update.get("entries").and_then(Value::as_array) {
+                let todos: Vec<Value> = entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let content = entry.get("content").and_then(Value::as_str)?.trim();
+                        if content.is_empty() {
+                            return None;
+                        }
+                        let status = match entry.get("status").and_then(Value::as_str).unwrap_or("pending") {
+                            "completed" => "completed",
+                            "in_progress" | "inProgress" => "in_progress",
+                            _ => "pending",
+                        };
+                        Some(json!({ "content": content, "status": status }))
+                    })
+                    .collect();
+                out.records.push(json!({ "type": "todos_update", "todos": todos }));
+            }
+        }
         "tool_call" => {
             state.flush_blocks(&mut out.records);
             handle_tool_update(state, update, &mut out.records);
@@ -1331,5 +1351,34 @@ mod tests {
         let formatted = format_rpc_error("User is not authenticated");
         assert!(formatted.contains("agy login"));
         assert!(formatted.contains("agy acp --login"));
+    }
+
+    #[test]
+    fn translates_a_plan_update_into_the_threads_todo_list() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        let out = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "plan",
+                    "entries": [
+                        { "content": "Read the parser", "priority": "high", "status": "completed" },
+                        { "content": "Patch the fold", "priority": "medium", "status": "in_progress" },
+                        { "content": "Run the tests", "priority": "low", "status": "pending" }
+                    ]
+                }
+            }),
+        );
+        assert_eq!(out.records.len(), 1);
+        assert_eq!(out.records[0]["type"], json!("todos_update"));
+        assert_eq!(
+            out.records[0]["todos"],
+            json!([
+                { "content": "Read the parser", "status": "completed" },
+                { "content": "Patch the fold", "status": "in_progress" },
+                { "content": "Run the tests", "status": "pending" },
+            ])
+        );
     }
 }

@@ -380,6 +380,7 @@ function shellSnapshot(items: ThreadShell[], throughSeq = ++nextSequence): Snaps
     runtime: null,
     runtimes: [],
     usage: null,
+    todos: null,
     jobs: [],
     setup: null,
   };
@@ -398,6 +399,7 @@ function threadSnapshot(shell: ThreadShell, transcript: TranscriptPage, throughS
     runtime: null,
     runtimes: [],
     usage: null,
+    todos: null,
     jobs: [],
     setup: null,
   };
