@@ -40,21 +40,23 @@ export function agentName(agent: AgentKind): string {
   return t(`agents.${agent}Name`);
 }
 
-/** Each vendor's own color, named once: dsh and codex ship a neutral glyph, claude
- * its clay. A brand color is data about which vendor a row names, not a state the
- * app is in, so it is not a palette role and stays identical in both appearances —
- * a vendor's logo recolored by the window's theme would be a different vendor's logo. */
+/** Each vendor's own color, named once: dsh is DeepSeek's blue whale, codex ships
+ * a neutral glyph and claude its clay. A brand color is data about which vendor a
+ * row names, not a state the app is in, so it is not a palette role and stays
+ * identical in both appearances — a vendor's logo recolored by the window's theme
+ * would be a different vendor's logo. */
 const BRAND_TINT = {
   neutral: "#a1a1a1",
+  dsh: "#4D6BFE",
   claude: "#d97757",
 } as const;
 
 /** The mark to draw for a thread of this agent, and the tint a monochrome one
  * needs. Pi's, omp's, ei's and agy's marks carry their own colours — omp's and
- * agy's are gradients, so a tint would flatten them to one — and the other marks
- * are solid shapes, so the window decides what colour each takes. */
+ * agy's are gradients, so a tint would flatten them to one — while the solid
+ * shapes take the vendor's colour named in BRAND_TINT. */
 export function agentMark(agent: AgentKind): { src: ImageAsset; tint?: string } {
-  if (agent === "dsh") return { src: dshMark, tint: BRAND_TINT.neutral };
+  if (agent === "dsh") return { src: dshMark, tint: BRAND_TINT.dsh };
   if (agent === "codex") return { src: codexMark, tint: BRAND_TINT.neutral };
   if (agent === "claude") return { src: claudeMark, tint: BRAND_TINT.claude };
   if (agent === "omp") return { src: ompMark };

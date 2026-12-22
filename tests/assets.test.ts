@@ -5,6 +5,7 @@ import claudeMark from "../assets/claude-mark.svg";
 import dshMark from "../assets/dsh-mark.svg";
 import ompMark from "../assets/omp-mark.svg";
 import piMark from "../assets/pi-mark.svg";
+import { agentMark } from "../src/agents";
 
 /** An asset's intrinsic size must be small enough to sit in a row.
  *
@@ -19,4 +20,13 @@ test("an agent's mark measures at a size a row can hold", () => {
     expect(mark.size.width).toBeLessThanOrEqual(96);
     expect(mark.size.height).toBeLessThanOrEqual(96);
   }
+});
+
+/** DeepSeek's own whale, in the brand blue the official site's favicon paints it.
+ * The asset stays monochrome; the brand colour belongs to the vendor, not the
+ * window's theme. */
+test("the harness's whale keeps DeepSeek's blue in both appearances", () => {
+  const mark = agentMark("dsh");
+  expect(mark.src).toBe(dshMark);
+  expect(mark.tint).toBe("#4D6BFE");
 });
