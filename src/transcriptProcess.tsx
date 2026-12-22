@@ -456,6 +456,10 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
     marginBottom: GROUP_BODY_GAP,
   });
   let bodyRef: ScrollRef | null = null;
+  /* True from the moment the body is opened until the layout that opens it
+   * has put it at its end. Only the layouts after that are new steps arriving
+   * while it is open, which animate into view. */
+  let opening = false;
   const open = () => expandedProcessGroups().includes(row().id);
   const hover = signal(false);
   const color = computed(() => (hover() ? palette.foreground : palette.mutedForeground));
@@ -553,6 +557,11 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
               scrollsToTop={false}
               ref={(node) => {
                 bodyRef = node;
+                opening = node !== null;
+                // Open at the end, without a scroll: the newest step is what a
+                // chain is read from, whether it is still running or done. The
+                // steps that arrive while it is open scroll it, as they land.
+                if (node !== null) node.scrollToEnd({ animated: false });
               }}
               style={{
                 marginTop: 4,
@@ -570,7 +579,10 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
                 {(item) => (
                   <View
                     onLayout={() => {
-                      if (row().running) bodyRef?.scrollToEnd();
+                      const opened = opening;
+                      opening = false;
+                      if (!row().running || bodyRef === null) return;
+                      bodyRef.scrollToEnd({ animated: !opened });
                     }}
                   >
                     <GroupItem item={item} />

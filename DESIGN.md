@@ -115,7 +115,7 @@ line. Where a screen's change has no motion, that is written with its reason.
 | --- | --- | --- |
 | Hover a process, think or group row | its text and glyph change color, `instant`, ease-out | instant |
 | Expand or fold a process group, a think block, a compaction row | disclosure glyph rotates and cross-fades with the title, `instant`, ease-in-out | instant, both glyphs at rest |
-| Open a think block's body | none of ours: its first frame is at its end, with no scroll through the lines | same |
+| Open a think block's or a process chain's body | none of ours: its first frame is at its end, with no scroll through the lines | same |
 | A turn's timestamp is revealed by the pointer | opacity, `instant`, ease-out | instant |
 | A finished reply's actions (copy, rate, time) | opacity, `fast`, ease-out | instant |
 | Reply arriving: the caret at the last block | a breathing pulse at its own period, linear, infinite | caret rests, still visible; the state is already said in words |
