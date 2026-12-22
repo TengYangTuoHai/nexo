@@ -187,6 +187,9 @@ export class DaemonClient {
         && !this.capabilities.includes("messageSearch")) {
       return Promise.reject(new Error("This environment's daemon needs an update to search messages."));
     }
+    if (method === "threads.imageFile" && !this.capabilities.includes("imageFiles")) {
+      return Promise.reject(new Error("This environment's daemon needs an update to show images by path."));
+    }
     if ((method === "workspace.deliveryStatus" || method === "workspace.commit" || method === "workspace.push" || method === "workspace.pullRequest")
         && !this.capabilities.includes("gitDelivery")) {
       return Promise.reject(new Error("This environment's daemon needs an update for Git delivery."));

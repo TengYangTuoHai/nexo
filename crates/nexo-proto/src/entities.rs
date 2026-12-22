@@ -1174,6 +1174,35 @@ pub struct CallImage {
     pub data: String,
 }
 
+/// The bytes of one image file a reply named by path.
+///
+/// A reply written by an agent that took a screenshot points at it on the machine
+/// it ran on (`![shot](/…/shot.png)`), and the window cannot read a local file:
+/// local media loads only under `capabilities.fs.read`, which this app does not
+/// ask for. This is the answer to `threads.imageFile`: the daemon reads the file
+/// and answers in the shape a tool call's image already has, so the window draws
+/// both from a `data:` URI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageFile {
+    pub thread_id: ThreadId,
+    /// The file the daemon read, absolute on its machine: a relative destination
+    /// was resolved against the thread's workspace, which is where the agent ran.
+    pub path: String,
+    pub mime_type: String,
+    /// The decoded length, so a client can tell an image too large to be sent
+    /// from one that is missing.
+    #[ts(type = "number")]
+    pub bytes: u64,
+    /// The size the file's header states, when this build reads it. A client sizes
+    /// the box with it so the row does not resize under the reader when the picture
+    /// lands; an image whose header this build cannot read has none.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// Base64 of the file's bytes.
+    pub data: String,
+}
+
 /// What the agent has queued for itself. Pi's queue is a list of plain strings,
 /// so the daemon mints an id per row and keeps it while a rewrite leaves the same
 /// text in the same queue — otherwise a row being edited would jump to another

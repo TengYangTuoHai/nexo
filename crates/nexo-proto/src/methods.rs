@@ -108,6 +108,12 @@ pub enum Method {
     /// names an image instead of carrying it, and a window asks for it when the row
     /// is on screen — so opening a thread costs its rows, not its screenshots.
     ThreadsImage,
+    /// The bytes of one image file a reply named by path. A reply that points at a
+    /// screenshot on this machine writes its path, which the window cannot read
+    /// (local media is read under `capabilities.fs.read`, which this app does not
+    /// ask for): the daemon reads it instead, and answers the same way it answers a
+    /// tool call's reference.
+    ThreadsImageFile,
     ThreadsSearchMessages,
     ThreadsSearchMessage,
     /// Names the checkout a project is, so the daemon can start a thread's Pi
@@ -164,7 +170,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 78] = [
+pub const METHODS: [Method; 79] = [
     Method::CommandsGet,
     Method::ThreadsSubmit,
     Method::PiSend,
@@ -208,6 +214,7 @@ pub const METHODS: [Method; 78] = [
     Method::ThreadsSetWorkMode,
     Method::ThreadsMessages,
     Method::ThreadsImage,
+    Method::ThreadsImageFile,
     Method::ThreadsSearchMessages,
     Method::ThreadsSearchMessage,
     Method::ProjectsRegister,
@@ -292,6 +299,7 @@ impl Method {
             Method::ThreadsSetWorkMode => "threads.setWorkMode",
             Method::ThreadsMessages => "threads.messages",
             Method::ThreadsImage => "threads.image",
+            Method::ThreadsImageFile => "threads.imageFile",
             Method::ThreadsSearchMessages => "threads.searchMessages",
             Method::ThreadsSearchMessage => "threads.searchMessage",
             Method::ProjectsRegister => "projects.register",
@@ -341,6 +349,7 @@ impl Method {
                 | Method::ThreadsList
                 | Method::ThreadsMessages
                 | Method::ThreadsImage
+                | Method::ThreadsImageFile
                 | Method::ThreadsSearchMessages
                 | Method::ThreadsSearchMessage
                 | Method::PiAvailableModels

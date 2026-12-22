@@ -123,6 +123,7 @@ line. Where a screen's change has no motion, that is written with its reason.
 | Working spinner | NSH `createMotion` "spin", infinite | NSH's own: the arc still draws, the row says the state in words |
 | A row's running state changes (running → done) | color only, `instant` | instant |
 | A tool in a process chain returns a picture | none of ours: the box joins the chain's grid with the layout commit at the size the picture's header states, "Loading image…" inside it until the bytes arrive, then the picture replaces it in place | same |
+| A picture a reply's Markdown names arrives | none: the block takes no room until it is here, with the size its header states, then the picture is drawn at once, so the reply does not resize under the reader | same |
 | Hover a turn on the transcript minimap | the strip's scale and tone change, `instant`, ease-out, and its preview appears with the pointer | the strip changes at once; the preview appears at once |
 | Jump to a turn from the transcript minimap | the list scrolls once to the turn's row; none of ours, the list owns the scroll | the list jumps to the row |
 | A new message lands, the list scrolls | none of ours: the list keeps its distance from the end | same |

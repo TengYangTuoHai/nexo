@@ -14,8 +14,8 @@ use nexo_core::runtime::RuntimeHandle;
 use nexo_core::workspace_changes::ReadError;
 use nexo_proto::DEFAULT_PROJECT_ID;
 use nexo_proto::entities::{
-    AgentKind, CallImage, DialogKind, PromptFile, PromptImage, PromptIntent, Queue, QueuedPrompt,
-    StoredFile, WorkModeOption, work_mode_for_agent,
+    AgentKind, CallImage, DialogKind, ImageFile, PromptFile, PromptImage, PromptIntent, Queue,
+    QueuedPrompt, StoredFile, WorkModeOption, work_mode_for_agent,
 };
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::error::{Error, ErrorCode, Retry};
@@ -30,8 +30,15 @@ use nexo_proto::{
 use nexo_store::Claim;
 use serde_json::{Value, json};
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
+
+/// The most image bytes one `threads.imageFile` answer carries: base64 spends
+/// four bytes on every three, and the envelope has to fit in the frame around
+/// them. A file past it is refused before it is read, so the daemon does not hold
+/// a picture no socket can send.
+const MAX_IMAGE_FILE_BYTES: u64 = (MAX_FRAME_BYTES as u64 - 16 * 1024) / 4 * 3;
 
 /// One prompt a queue rewrite re-sends, with the intent its transcript row should
 /// carry when Pi echoes it back.
@@ -591,6 +598,99 @@ impl Service {
                 .unwrap_or("application/octet-stream")
                 .to_owned(),
             bytes: bytes.len() as u64,
+            data,
+        })
+    }
+
+    /// The bytes of one image file a reply named by path.
+    ///
+    /// A read, like `call_image`: a window asks when the picture is drawn and
+    /// again after a reconnect, and neither may write a receipt. A relative
+    /// destination is resolved against the thread's workspace — the directory the
+    /// agent ran in, which is the one its relative link means.
+    ///
+    /// What it serves is bounded by what a picture is, not by where it sits: only
+    /// a regular file whose own bytes are one of the formats this build reads is
+    /// answered, so a reply that names a document, a directory or a device gets a
+    /// refusal instead of an opaque blob in an image box.
+    fn image_file(&self, thread_id: &str, path: &str) -> Result<ImageFile, ServiceError> {
+        if path.is_empty() || path.contains('\0') {
+            return Err(ServiceError::BadRequest(
+                "an image file needs a path".to_owned(),
+            ));
+        }
+        let shell = self
+            .store
+            .thread(thread_id)?
+            .filter(|shell| !shell.is_deleted())
+            .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
+        let named = Path::new(path);
+        let candidate = if named.is_absolute() {
+            named.to_path_buf()
+        } else {
+            let workspace = match self.workspace_for(&shell) {
+                Ok(workspace) => workspace,
+                // A thread that has not been given a place to run has no directory
+                // a relative destination could mean.
+                Err(ServiceError::Runtime(nexo_core::runtime::RuntimeError::NotStarted)) => {
+                    return Err(ServiceError::BadRequest(format!(
+                        "{path:?} is relative and this thread has no workspace yet"
+                    )));
+                }
+                Err(error) => return Err(error),
+            };
+            workspace.join(named)
+        };
+        let file = fs::canonicalize(&candidate).map_err(|error| {
+            ServiceError::NotFound(format!("{}: {error}", candidate.display()))
+        })?;
+        let info = fs::metadata(&file)
+            .map_err(|error| ServiceError::NotFound(format!("{}: {error}", file.display())))?;
+        if !info.is_file() {
+            return Err(ServiceError::BadRequest(format!(
+                "{} is not a regular file",
+                file.display()
+            )));
+        }
+        if info.len() > MAX_IMAGE_FILE_BYTES {
+            return Err(ServiceError::BadRequest(format!(
+                "{} is {} bytes, past the {} bytes one answer carries",
+                file.display(),
+                info.len(),
+                MAX_IMAGE_FILE_BYTES
+            )));
+        }
+        // The read is bounded as well: a file that grows between the stat and the
+        // read must not grow the answer.
+        let mut bytes = Vec::new();
+        fs::File::open(&file)
+            .and_then(|handle| handle.take(MAX_IMAGE_FILE_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|error| ServiceError::NotFound(format!("{}: {error}", file.display())))?;
+        if bytes.len() as u64 > MAX_IMAGE_FILE_BYTES {
+            return Err(ServiceError::BadRequest(format!(
+                "{} grew past the {} bytes one answer carries",
+                file.display(),
+                MAX_IMAGE_FILE_BYTES
+            )));
+        }
+        let mime_type = nexo_store::blobs::image_mime(&bytes).ok_or_else(|| {
+            ServiceError::BadRequest(format!(
+                "{} is not an image this build reads (PNG, GIF, JPEG or WebP)",
+                file.display()
+            ))
+        })?;
+        let (width, height) = match nexo_store::blobs::image_dimensions(&bytes) {
+            Some((width, height)) => (Some(width), Some(height)),
+            None => (None, None),
+        };
+        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        Ok(ImageFile {
+            thread_id: thread_id.to_owned(),
+            path: file.to_string_lossy().into_owned(),
+            mime_type: mime_type.to_owned(),
+            bytes: bytes.len() as u64,
+            width,
+            height,
             data,
         })
     }
@@ -1560,6 +1660,12 @@ impl Service {
                 let thread_id = thread_of(&request.payload)?;
                 let reference = str_field(&request.payload, "ref")?;
                 let image = self.call_image(&thread_id, &reference)?;
+                Ok(serde_json::to_value(image).expect("an image is JSON"))
+            }
+            Method::ThreadsImageFile => {
+                let thread_id = thread_of(&request.payload)?;
+                let path = str_field(&request.payload, "path")?;
+                let image = self.image_file(&thread_id, &path)?;
                 Ok(serde_json::to_value(image).expect("an image is JSON"))
             }
             Method::PiGetMessages => {

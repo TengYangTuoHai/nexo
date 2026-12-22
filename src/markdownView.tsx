@@ -17,12 +17,22 @@
  */
 
 import { t } from "nsh/i18n";
-import { createAnimatedValue, Easing, effect, openUrl, View } from "nsh";
+import { createAnimatedValue, Easing, effect, Image, openUrl, signal, Text, View } from "nsh";
+import type { PixelSize } from "nsh";
 import { TextView } from "nsh/base";
-import type { TextViewClasses, TextViewStyles } from "nsh/base";
+import type { TextViewClasses, TextViewImage, TextViewStyles } from "nsh/base";
+import { connection } from "./appModel";
+import {
+  ensureMarkdownImage,
+  localImageTarget,
+  markdownImageEntry,
+  markdownImageFailure,
+  readFailure,
+} from "./markdownImages";
 import { palette, withAlpha } from "./theme";
 import { EASE, loops } from "./motion";
 import { openImagePreview } from "./transcriptImages";
+import { tip } from "./ui";
 
 /** T3 Code's `.chat-markdown` body: `text-sm leading-relaxed`, the foreground at
  * 90% (`text-foreground/[calc(90%+…)]`), which is the colour the transcript's own
@@ -67,6 +77,11 @@ const TABLE_HEADER_PADDING_Y = 8.8;
 /** `.chat-markdown table { font-size: 0.875rem }`, one step under the prose. */
 const TABLE_FONT_SIZE = 14;
 const TABLE_LINE_HEIGHT = 21;
+
+/** The frame a picture sits in: `rounded-lg border`, with the palette's border
+ * colour. Painted here rather than by the text view, because the app draws its
+ * images itself (a local one is not a URL the text view could load). */
+const IMAGE_RADIUS = 8;
 
 /** T3 Code's `.chat-markdown`, part by part. The text view's own typography is
  * its default reading measure (15pt on 25.5pt lines); every part of it is set
@@ -163,12 +178,6 @@ function markdownStyles(): TextViewStyles {
       color: palette.foreground,
     },
     footnotes: { color: palette.mutedForeground, fontSize: 12 },
-    image: {
-      borderRadius: 8,
-      borderWidth: 1,
-      borderColor: palette.border,
-      cursor: "zoom-in",
-    },
   };
 }
 
@@ -284,6 +293,122 @@ function StreamingCaret() {
   );
 }
 
+/** The size already measured for `src`, or `null` while it is still being read. */
+function measuredSize(
+  measured: { src: string; size: PixelSize } | null,
+  src: string | null,
+): PixelSize | null {
+  return measured !== null && measured.src === src ? measured.size : null;
+}
+
+/** One picture of a reply, drawn where the text view puts it.
+ *
+ * The text view's own rendering loads a destination as a URL, and a reply from an
+ * agent writes a screenshot's path on this machine, which is not one the view may
+ * load (see `markdownImages`): the daemon answers those bytes, and this draws them
+ * from a `data:` URI. A destination that is a URL, an `asset:/` file or a `data:`
+ * URI is the view's to load, and this only gives it the size the text view would
+ * have given it — its natural size, at most as wide as the text.
+ *
+ * A picture whose bytes are not here yet takes no room, as the text view's own
+ * does while it reads an image's header; one that cannot be read leaves its alt
+ * text, which is also the text view's fallback. A size written into the Markdown
+ * itself (`<img width>`, not `![alt](src)`) is not carried: a reply's pictures are
+ * screenshots, and their own size is the size they read at. */
+function MarkdownImage(props: { image: TextViewImage }) {
+  const image = () => props.image;
+  const target = () => localImageTarget(image().src);
+  const entry = () => {
+    const at = target();
+    return at === null ? null : markdownImageEntry(at.key);
+  };
+  const source = () => {
+    const at = target();
+    return at === null ? image().src : entry()?.source ?? null;
+  };
+  /* A path is read through the daemon; reading the connection too is what retries
+   * a picture of a thread that was opened while its daemon was still connecting. */
+  effect(() => {
+    const at = target();
+    if (at === null || connection() === "disconnected") return;
+    ensureMarkdownImage(at);
+  });
+  /* A source the view loads itself is measured here once, from its header: the
+   * text view sizes a picture before it draws it, so the reply does not resize
+   * under the reader when the picture lands. A local one arrives with its size. */
+  const measured = signal<{ src: string; size: PixelSize } | null>(null);
+  const unreadable = signal<{ src: string; message: string } | null>(null);
+  const size = (): PixelSize | null => {
+    const current = entry();
+    if (current !== null && current.width !== null && current.height !== null) {
+      return { width: current.width, height: current.height };
+    }
+    return measuredSize(measured(), source());
+  };
+  effect(() => {
+    const src = source();
+    if (src === null || size() !== null) return;
+    let live = true;
+    void Image.getSize(src).then(
+      (size) => { if (live) measured.set({ src, size }); },
+      (error: unknown) => { if (live) unreadable.set({ src, message: readFailure(error) }); },
+    );
+    return () => { live = false; };
+  });
+  const failure = () => {
+    const at = target();
+    const unread = unreadable();
+    // A picture whose bytes arrived but do not decode is unreadable too.
+    if (unread !== null && unread.src === source()) return unread.message;
+    if (at !== null) return entry() !== null ? null : markdownImageFailure(at.key);
+    return null;
+  };
+  const width = () => size()?.width ?? 0;
+  const ratio = () => {
+    const current = size();
+    return current !== null && current.height > 0 ? current.width / current.height : 1;
+  };
+  const alt = () => (image().alt ?? "").trim();
+  return (
+    <If when={failure() !== null} else={
+      <If when={size() !== null} else={<View style={{ width: 0, height: 0 }} />}>
+        <View
+          testID="markdown-image"
+          style={{
+            width: width(),
+            maxWidth: "100%",
+            aspectRatio: ratio(),
+            borderRadius: IMAGE_RADIUS,
+            borderWidth: 1,
+            borderColor: palette.border,
+            backgroundColor: palette.accent,
+            overflow: "hidden",
+            cursor: "zoom-in",
+          }}
+        >
+          <Image
+            src={source() ?? ""}
+            onError={() => {
+              const src = source();
+              if (src !== null) unreadable.set({ src, message: t("transcript.image.failed") });
+            }}
+            style={{ width: "100%", height: "100%", objectFit: "contain" }}
+          />
+        </View>
+      </If>
+    }>
+      <If when={alt() !== ""} else={<View style={{ width: 0, height: 0 }} />}>
+        <Text
+          tooltip={failure() === null ? undefined : tip(`${t("transcript.image.failed")} · ${failure()}`)}
+          style={{ color: palette.mutedForeground }}
+        >
+          {alt()}
+        </Text>
+      </If>
+    </If>
+  );
+}
+
 /** One turn's Markdown, as T3 Code's `ChatMarkdown` shows it: prose on the
  * canvas, no bubble of its own. `streaming` tells the parser the text is still
  * arriving, so syntax its end leaves open (`**bold`, an open fence, a table
@@ -301,6 +426,23 @@ export function MarkdownBody(props: {
   /* Everything is read from `props` where it is drawn: a reply that streams into
    * the same text view grows through these bindings, not through a new element. */
   const leading = () => LEADING_HEADING.test(props.text);
+  /* A path in a reply is not a URL the view can load; the module that keeps those
+   * pictures answers a press with the bytes it read (see `markdownImages`). */
+  const pressImage = (event: { image: TextViewImage }): void => {
+    const at = localImageTarget(event.image.src);
+    if (at === null) {
+      openImagePreview(event.image.src);
+      return;
+    }
+    const entry = markdownImageEntry(at.key);
+    if (entry !== null) {
+      openImagePreview(entry.source);
+      return;
+    }
+    // A press on a picture that is not here asks again: the first read may have
+    // run before the agent wrote the file.
+    ensureMarkdownImage(at);
+  };
   return (
     <TextView
       testID={props.testID}
@@ -315,8 +457,9 @@ export function MarkdownBody(props: {
       selectable
       links="report"
       streamingCaret={props.streaming ? <StreamingCaret /> : undefined}
+      renderImage={(image) => <MarkdownImage image={image} />}
       onLinkPress={(event) => openMarkdownLink(event.url)}
-      onImagePress={(event) => openImagePreview(event.image.src)}
+      onImagePress={pressImage}
       codeBlockActions={[{ id: "copy", label: t("markdown.copyCode") }]}
       style={{
         width: "100%",

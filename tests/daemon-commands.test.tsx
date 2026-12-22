@@ -541,6 +541,35 @@ describe("pictures a tool reported", () => {
     const failure = await failureOf(() => new DaemonCommands(transport).callImage("t-1", "a".repeat(64) + ".bin"));
     expect(failure.code).toBe("BAD_ANSWER");
   });
+
+  test("a path a reply named is asked for as written, and answered with its bytes", async () => {
+    const transport = new FakeTransport();
+    const image = {
+      threadId: "t-1",
+      path: "/work/shots/a.png",
+      mimeType: "image/png",
+      bytes: 3,
+      width: 120,
+      height: 60,
+      data: "AAEC",
+    };
+    transport.replies(image);
+    const answer = await new DaemonCommands(transport).imageFile("t-1", "./shots/a.png");
+    expect(answer).toEqual(image);
+    expect(transport.only().method).toBe("threads.imageFile");
+    /* The daemon resolves a relative destination against the thread's workspace,
+     * so the client sends it as the reply wrote it. */
+    expect(transport.only().payload).toEqual({ threadId: "t-1", path: "./shots/a.png" });
+  });
+
+  test("a path answer with no file path is refused rather than drawn empty", async () => {
+    const transport = new FakeTransport();
+    transport.replies({
+      threadId: "t-1", mimeType: "image/png", bytes: 3, width: null, height: null, data: "AAEC",
+    });
+    const failure = await failureOf(() => new DaemonCommands(transport).imageFile("t-1", "a.png"));
+    expect(failure.code).toBe("BAD_ANSWER");
+  });
 });
 
 describe("the timeout decision is the client's, not this file's", () => {

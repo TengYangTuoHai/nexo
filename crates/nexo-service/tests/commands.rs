@@ -962,6 +962,72 @@ fn a_prompt_with_an_image_pi_cannot_decode_is_refused() {
     assert!(harness.transcript(&thread_id).is_empty());
 }
 
+#[test]
+fn an_image_a_reply_names_by_path_is_read_from_its_workspace() {
+    let mut harness = Harness::new("image-file");
+    let thread_id = harness.open_thread("Show me the screenshot");
+    let shot = harness.workspace.join("shot.png");
+    std::fs::write(&shot, png_header(120, 60)).expect("a test screenshot");
+
+    // An absolute destination names the file as the reply wrote it.
+    let answer = harness.request(
+        "cmd-image-absolute",
+        Method::ThreadsImageFile,
+        json!({"threadId": thread_id, "path": shot}),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let absolute = answer.data.expect("an image");
+    assert_eq!(absolute["mimeType"], json!("image/png"));
+    assert_eq!(absolute["width"], json!(120));
+    assert_eq!(absolute["height"], json!(60));
+    assert_eq!(absolute["path"], json!(shot.canonicalize().unwrap()));
+    assert!(!absolute["data"].as_str().expect("base64").is_empty());
+
+    // A relative one is the thread's workspace's, which is where the agent ran.
+    let answer = harness.request(
+        "cmd-image-relative",
+        Method::ThreadsImageFile,
+        json!({"threadId": thread_id, "path": "shot.png"}),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let relative = answer.data.expect("an image");
+    assert_eq!(relative["path"], absolute["path"]);
+    assert_eq!(relative["data"], absolute["data"]);
+
+    // A file whose own bytes are not a picture is refused rather than boxed.
+    let notes = harness.workspace.join("notes.txt");
+    std::fs::write(&notes, b"not a picture").expect("a test file");
+    let answer = harness.request(
+        "cmd-image-text",
+        Method::ThreadsImageFile,
+        json!({"threadId": thread_id, "path": notes}),
+    );
+    assert!(!answer.ok, "{answer:?}");
+    assert!(
+        answer.error.expect("an error").message.contains("not an image"),
+        "a refusal says what it would not read"
+    );
+
+    // And a path that names nothing is missing, not an empty picture.
+    let answer = harness.request(
+        "cmd-image-missing",
+        Method::ThreadsImageFile,
+        json!({"threadId": thread_id, "path": harness.workspace.join("gone.png")}),
+    );
+    assert!(!answer.ok, "{answer:?}");
+}
+
+/// A PNG header carrying a size, for a test file that reads as an image without
+/// carrying a whole picture.
+fn png_header(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes
+}
+
 /* ----------------------------------------------------------------- receipts ---- */
 
 #[test]

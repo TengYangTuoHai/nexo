@@ -123,7 +123,6 @@ import {
   workModeCatalogAgent,
   type PermissionMode,
 } from "./permissions";
-import { MarkdownBody, promptHasList } from "./markdownView";
 import {
   beginSettings,
   notePiDraft,

@@ -1651,6 +1651,7 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "threads.setWorkMode",
   "threads.messages",
   "threads.image",
+  "threads.imageFile",
   "threads.searchMessages",
   "threads.searchMessage",
   "projects.register",

@@ -49,6 +49,7 @@ pub const CAPABILITIES: &[&str] = &[
     "projectRepository",
     "workspaceChanges",
     "workspaceFiles",
+    "imageFiles",
     "projectScripts",
     "messageSearch",
     "gitDelivery",

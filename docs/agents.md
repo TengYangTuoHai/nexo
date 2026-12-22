@@ -40,6 +40,16 @@ so a screenshot costs every frame that lists the call nothing. An agent whose im
 arrive some other way reads inline in the transcript, and every page that mentions
 them carries them.
 
+A reply's own Markdown can name a picture by path instead (`![shot](/…/shot.png)`),
+which is what an agent that took a screenshot writes. The window cannot load that:
+nsh reads local media only under `capabilities.fs.read`, and this app grants none —
+the window reads nothing from the disk, the daemon does. So the daemon reads the file
+for it (`threads.imageFile`), resolving a relative destination against the thread's
+workspace, the directory the agent ran in; the answer has the shape a tool call's
+image already has, and the transcript draws both from a `data:` URI. Only a regular
+file whose own bytes are an image this build reads is answered, so a reply that names
+a document, a directory or a device is refused rather than boxed.
+
 The epoch on a source record is not a label. `source_records` dedupes by
 `(epoch, epoch_seq)` and keeps that key for the life of the state directory, so an
 epoch has to name one process generation for good: a generation that restarts at 1

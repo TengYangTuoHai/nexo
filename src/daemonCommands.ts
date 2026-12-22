@@ -39,11 +39,13 @@ import {
   checkThreadShell,
   checkThreadPage,
   checkCallImage,
+  checkImageFile,
   checkTranscriptPage,
 } from "./protocolCheck";
 import type {
   AgentKind,
   CallImage,
+  ImageFile,
   JsonValue,
   WorkMode,
   Method,
@@ -636,6 +638,17 @@ export class DaemonCommands {
    * answer is the same image a content-addressed reference names. */
   callImage(threadId: string, ref: string): Promise<CallImage> {
     return this.call("threads.image", { threadId, ref }, checkCallImage);
+  }
+
+  /** The bytes of one image file a reply named by path.
+   *
+   * A reply that points at a screenshot on this machine writes its path, and the
+   * window cannot read a local file (local media loads only under
+   * `capabilities.fs.read`, which this app does not ask for). The daemon reads it
+   * and answers in the shape `callImage` already has, so both draw from a `data:`
+   * URI. A relative path is resolved by the daemon against the thread's workspace. */
+  imageFile(threadId: string, path: string): Promise<ImageFile> {
+    return this.call("threads.imageFile", { threadId, path }, checkImageFile);
   }
 
   /* ----------------------------------------------------------- projects ---- */

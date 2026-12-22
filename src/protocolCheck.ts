@@ -26,6 +26,7 @@ import type {
   ErrorCode,
   EventBody,
   Hello,
+  ImageFile,
   JsonValue,
   LatestMessage,
   Message,
@@ -120,6 +121,7 @@ export const METHODS: readonly Method[] = [
   "threads.setWorkMode",
   "threads.messages",
   "threads.image",
+  "threads.imageFile",
   "threads.searchMessages",
   "threads.searchMessage",
   "projects.register",
@@ -777,6 +779,20 @@ export function checkCallImage(value: unknown, path = "value"): CallImage {
     ref: requiredString(object, "ref", path),
     mimeType: requiredString(object, "mimeType", path),
     bytes: number(object, "bytes", path),
+    data: requiredString(object, "data", path),
+  };
+}
+
+/** The bytes of one image file a reply named by path (`threads.imageFile`). */
+export function checkImageFile(value: unknown, path = "value"): ImageFile {
+  const object = record(value, path);
+  return {
+    threadId: requiredString(object, "threadId", path),
+    path: requiredString(object, "path", path),
+    mimeType: requiredString(object, "mimeType", path),
+    bytes: number(object, "bytes", path),
+    width: optionalNumber(object, "width", path),
+    height: optionalNumber(object, "height", path),
     data: requiredString(object, "data", path),
   };
 }

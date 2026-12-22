@@ -214,6 +214,7 @@ pub fn typescript_types() -> String {
         decl::<entities::CallState>(),
         decl::<entities::Call>(),
         decl::<entities::CallImage>(),
+        decl::<entities::ImageFile>(),
         decl::<entities::QueuedPrompt>(),
         decl::<entities::Queue>(),
         decl::<entities::WorktreeSetup>(),

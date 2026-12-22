@@ -592,6 +592,32 @@ export type CallImage = {
   data: string,
 };
 
+export type ImageFile = {
+  threadId: string,
+  /**
+   * The file the daemon read, absolute on its machine: a relative destination
+   * was resolved against the thread's workspace, which is where the agent ran.
+   */
+  path: string,
+  mimeType: string,
+  /**
+   * The decoded length, so a client can tell an image too large to be sent
+   * from one that is missing.
+   */
+  bytes: number,
+  /**
+   * The size the file's header states, when this build reads it. A client sizes
+   * the box with it so the row does not resize under the reader when the picture
+   * lands; an image whose header this build cannot read has none.
+   */
+  width: number | null,
+  height: number | null,
+  /**
+   * Base64 of the file's bytes.
+   */
+  data: string,
+};
+
 export type QueuedPrompt = {
   id: string,
   /**
@@ -1122,6 +1148,7 @@ export type Method =
   | "threads.setWorkMode"
   | "threads.messages"
   | "threads.image"
+  | "threads.imageFile"
   | "threads.searchMessages"
   | "threads.searchMessage"
   | "projects.register"
