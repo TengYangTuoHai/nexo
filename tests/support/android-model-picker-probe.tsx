@@ -16,8 +16,13 @@ const CLAUDE: CatalogModel[] = [
   { agent: "claude", provider: "anthropic", id: "claude-sonnet", name: "Claude Sonnet", levels: ["low", "medium", "high"] },
 ];
 
+const DSH: CatalogModel[] = [
+  { agent: "dsh", provider: "magpie", id: "flash", name: "DeepSeek Flash", levels: ["low", "high", "max"] },
+];
+
 noteAvailableModels("pi", { models: PI });
 noteAvailableModels("claude", { models: CLAUDE });
+noteAvailableModels("dsh", { models: DSH });
 noteWorkModes(
   {
     modes: [
@@ -32,6 +37,7 @@ void restoreThemeAppearance();
 
 const sheetOpen = signal(true);
 const picked = signal<CatalogModel | null>(null);
+const selected = signal<CatalogModel | null>(PI[0]);
 const level = signal<string | null>("high");
 const mode = signal("autoAcceptEdits");
 
@@ -46,13 +52,19 @@ function Probe() {
       <Text testID="picked-mode" style={{ color: m3.onSurface }}>
         {mode()}
       </Text>
+      <Text testID="picked-level" style={{ color: m3.onSurface }}>
+        {level() ?? "none"}
+      </Text>
       {sheetOpen() ? (
         <AndroidModelPickerSheet
           agent="pi"
           hasThread={false}
-          current={PI[0]!}
+          current={selected()}
           currentLevel={level()}
-          onPickModel={(model) => picked.set(model)}
+          onPickModel={(model) => {
+            picked.set(model);
+            selected.set(model);
+          }}
           onPickLevel={(pickedLevel) => level.set(pickedLevel)}
           agentPreset={() => null}
           onPickAgentPreset={() => {}}

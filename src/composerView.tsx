@@ -332,6 +332,10 @@ const COMPACT_INSET = 4;
 const COMPACT_GAP = 2;
 const COMPACT_ATTACH = ios ? 44 : 40;
 const COMPACT_MODEL = ios ? 44 : 40;
+/** Android's compact picker is the full 40pt agent circle itself, unlike iOS's
+ * 34pt circle inside a 44pt hit target, so its right side takes a small inset
+ * from the action beside it. */
+const COMPACT_MODEL_TRAILING = android ? 4 : 0;
 const COMPACT_SEND = ios ? 44 : 40;
 /** One line of the compact input's text, and so the input's own height there. */
 const COMPACT_LINE_HEIGHT = ios ? 22 : EDITOR_LINE_HEIGHT;
@@ -339,7 +343,7 @@ const COMPACT_LINE_HEIGHT = ios ? 22 : EDITOR_LINE_HEIGHT;
  * control, and before the model's logo and the action. */
 const COMPACT_INPUT_LEFT = COMPACT_INSET + COMPACT_ATTACH + COMPACT_GAP;
 const COMPACT_INPUT_RIGHT =
-  COMPACT_INSET + COMPACT_MODEL + COMPACT_GAP + COMPACT_SEND + COMPACT_GAP;
+  COMPACT_INSET + COMPACT_MODEL + COMPACT_MODEL_TRAILING + COMPACT_GAP + COMPACT_SEND + COMPACT_GAP;
 /** A draft longer than this cannot fit one line at any phone's width, so it is
  * expanded without measuring it. */
 const COMPACT_MEASURE_MAX_CHARS = 400;
@@ -872,8 +876,9 @@ function ComposerModelLogo() {
       tooltip={tip(label())}
       hoverStyle={{ backgroundColor: palette.accent }}
       style={{
-        width: COMPACT_MODEL,
+        width: COMPACT_MODEL + COMPACT_MODEL_TRAILING,
         height: COMPACT_MODEL,
+        paddingRight: COMPACT_MODEL_TRAILING,
         flexShrink: 0,
         alignItems: "center",
         justifyContent: "center",
@@ -883,6 +888,7 @@ function ComposerModelLogo() {
       {/* The action's own circle: the model picker's background in a circle the
        * size of the send button, the agent's mark inside it. */}
       <View
+        testID="model-logo"
         style={{
           width: ios ? 34 : COMPACT_MODEL,
           height: ios ? 34 : COMPACT_MODEL,
@@ -1260,16 +1266,16 @@ export function Composer(props: { autoFocus?: boolean }) {
             autoFocus={props.autoFocus ?? true}
             style={{
               width: "100%",
-              /* Android centers the glyphs in the field, so there the field is the
-               * whole pill and the text sits on its centre; iOS draws a field from
-               * its top, so there it is one line, centered by the row around it. */
-              minHeight: compactComposer() ? (android ? COMPACT_HEIGHT : COMPACT_LINE_HEIGHT) : ios ? 36 : MIN_EDITOR_HEIGHT,
-              maxHeight: compactComposer() ? (android ? COMPACT_HEIGHT : COMPACT_LINE_HEIGHT) : MAX_EDITOR_HEIGHT,
+              /* A compact field is its one line and the row centers that line
+               * vertically. NSH Android draws multiline text from the field's top
+               * even with `textAlignVertical`, so a pill-height field would put the
+               * glyphs above the pill's centre. */
+              minHeight: compactComposer() ? COMPACT_LINE_HEIGHT : ios ? 36 : MIN_EDITOR_HEIGHT,
+              maxHeight: compactComposer() ? COMPACT_LINE_HEIGHT : MAX_EDITOR_HEIGHT,
               paddingTop: compactComposer() ? 0 : ios ? 2 : 4,
               paddingBottom: compactComposer() ? 0 : ios ? 2 : 4,
               paddingLeft: compactComposer() ? COMPACT_INPUT_LEFT : (ios ? 14 : 16) + (ios ? 2 : 4),
               paddingRight: compactComposer() ? COMPACT_INPUT_RIGHT : (ios ? 14 : 16) + (ios ? 2 : 4),
-              textAlignVertical: compactComposer() ? "center" : undefined,
               color: ios ? iosTheme.label : palette.foreground,
               placeholderColor: ios ? iosTheme.tertiaryLabel : palette.placeholder,
               caretColor: ios ? iosTheme.accent : palette.primary,

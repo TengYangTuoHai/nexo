@@ -87,7 +87,8 @@ export type AndroidModelPickerSheetProps = {
 
 function isCurrentModel(entry: CatalogModel, current: ThreadModel | null): boolean {
   if (current === null) return false;
-  return entry.provider === current.provider && entry.id === current.id;
+  return entry.provider === current.provider && entry.id === current.id
+    && (!("agent" in current) || current.agent === undefined || entry.agent === current.agent);
 }
 
 function modelKey(model: CatalogModel): string {
@@ -158,6 +159,33 @@ export function AndroidModelPickerSheet(props: AndroidModelPickerSheetProps) {
 
   const rows = computed(() => filterModels(offered(), query()));
 
+  /* What the draft's thinking section is offering: its current route when that
+   * row is in view, otherwise the first route the list shows. Before any model
+   * is picked, switching to DSH's rail therefore offers DSH's declared levels
+   * instead of claiming they arrive with the first message. */
+  const draftRouteInView = (): CatalogModel | null => {
+    if (props.hasThread) return null;
+    const list = rows();
+    if (list.length === 0) return null;
+    if (props.current !== null) {
+      const current = props.current;
+      const selected = list.find((entry) => isCurrentModel(entry, current));
+      if (selected !== undefined) return selected;
+    }
+    return list[0] ?? null;
+  };
+
+  const routeInViewIsCurrent = (): boolean => {
+    const target = draftRouteInView();
+    return target !== null && isCurrentModel(target, props.current);
+  };
+
+  const pickLevel = (level: string): void => {
+    const target = draftRouteInView();
+    if (target !== null && !isCurrentModel(target, props.current)) props.onPickModel(target);
+    props.onPickLevel(level);
+  };
+
   const thinkingLevels = computed<{ levels: string[]; note: ThinkingNote | null }>(() => {
     if (props.hasThread) {
       const live = availableThinkingLevels();
@@ -166,8 +194,8 @@ export function AndroidModelPickerSheet(props: AndroidModelPickerSheetProps) {
       if (declared !== null && declared.length > 0) return { levels: [], note: "loading" };
       return { levels: [], note: catalogFetching() ? "loading" : "none" };
     }
-    const declared = declaredLevels(props.current);
-    if (declared === null) return { levels: [], note: "afterFirstTurn" };
+    const declared = declaredLevels(draftRouteInView() ?? props.current);
+    if (declared === null) return { levels: [], note: catalogFetching() ? "loading" : "afterFirstTurn" };
     return { levels: declared, note: declared.length === 0 ? "none" : null };
   });
 
@@ -367,13 +395,13 @@ export function AndroidModelPickerSheet(props: AndroidModelPickerSheetProps) {
                     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, padding: 10 }}>
                       <Each of={thinkingLevels().levels} key={(level) => level}>
                         {(level) => {
-                          const selected = () => props.currentLevel === level();
+                          const selected = () => routeInViewIsCurrent() && props.currentLevel === level();
                           return (
                             <M3FilterChip
                               testID={`thinking-level-${level()}`}
                               label={thinkingLevelLabel(level())}
                               selected={selected()}
-                              onPress={() => props.onPickLevel(level())}
+                              onPress={() => pickLevel(level())}
                             />
                           );
                         }}

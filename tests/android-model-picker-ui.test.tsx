@@ -30,6 +30,25 @@ test("Android draft model picker searches across agents and closes on pick", asy
   expect(app.shows("text:Claude Sonnet")).toBe(true);
 }, 90000);
 
+/** A draft with no model yet can choose DSH's thinking level straight from the
+ * list, without sending a first message. Choosing the level picks the route the
+ * level belongs to. */
+test("Android draft picker offers DSH thinking levels before a model is picked", async () => {
+  const app = await open("./support/android-model-picker-probe.tsx", { platform: "android", width: 412, height: 915 });
+  await app.waitFor("id:model-picker", { timeout: 15000 });
+  await app.press("id:model-source-dsh");
+  await app.waitFor("id:model-row-dsh-magpie-flash", { timeout: 15000 });
+  await app.waitFor("id:thinking-level-high", { timeout: 15000 });
+  expect(app.shows("text:Available after the first message")).toBe(false);
+  expect(app.shows("text:Low")).toBe(true);
+  expect(app.shows("text:Max")).toBe(true);
+
+  await app.press("id:thinking-level-high");
+  await app.waitFor("text:DeepSeek Flash", { timeout: 15000 });
+  expect(app.shows("id:picked-model")).toBe(true);
+  expect(app.shows("text:high")).toBe(true);
+}, 90000);
+
 /** Android's permission page uses the shared M3 permission list, opens at the
  * medium detent, and closes the picker after a pick. */
 test("Android draft model picker permission page selects and closes", async () => {

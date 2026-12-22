@@ -81,7 +81,8 @@ export type IosModelPickerSheetProps = {
 
 function isCurrentModel(entry: CatalogModel, current: ThreadModel | null): boolean {
   if (current === null) return false;
-  return entry.provider === current.provider && entry.id === current.id;
+  return entry.provider === current.provider && entry.id === current.id
+    && (!("agent" in current) || current.agent === undefined || entry.agent === current.agent);
 }
 
 export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
@@ -104,10 +105,41 @@ export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
 
   const rows = computed(() => filterModels(offered(), query()));
 
+  /* A draft's thinking pills belong to the route in view: its current model when
+   * that row is here, otherwise the first row shown. Switching to DSH therefore
+   * offers its declared levels before a model has been picked or a turn sent. */
+  const draftRouteInView = (): CatalogModel | null => {
+    if (props.hasThread) return null;
+    const list = rows();
+    if (list.length === 0) return null;
+    if (props.current !== null) {
+      const current = props.current;
+      const selected = list.find((entry) => isCurrentModel(entry, current));
+      if (selected !== undefined) return selected;
+    }
+    return list[0] ?? null;
+  };
+
+  const routeInViewIsCurrent = (): boolean => {
+    const target = draftRouteInView();
+    return target !== null && isCurrentModel(target, props.current);
+  };
+
+  const pickLevel = (level: string): void => {
+    const target = draftRouteInView();
+    if (target !== null && !isCurrentModel(target, props.current)) props.onPickModel(target);
+    props.onPickLevel(level);
+  };
+
   const thinkingLevels = computed(() => {
     if (props.hasThread) return { levels: availableThinkingLevels(), note: null as null | "afterFirstTurn" | "none" };
-    const declared = declaredLevels(props.current);
-    if (declared === null) return { levels: [] as string[], note: "afterFirstTurn" as const };
+    const declared = declaredLevels(draftRouteInView() ?? props.current);
+    if (declared === null) {
+      return {
+        levels: [] as string[],
+        note: (catalogFetching() ? "loading" : "afterFirstTurn") as "loading" | "afterFirstTurn",
+      };
+    }
     return { levels: declared, note: declared.length === 0 ? ("none" as const) : null };
   });
 
@@ -235,7 +267,7 @@ export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
                       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, padding: 12 }}>
                         <Each of={thinkingLevels().levels} key={(level) => level}>
                           {(level) => {
-                            const selected = () => props.currentLevel === level();
+                            const selected = () => routeInViewIsCurrent() && props.currentLevel === level();
                             return (
                               <Button
                                 testID={`thinking-level-${level()}`}
@@ -243,7 +275,7 @@ export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
                                 selected={selected()}
                                 onPress={() => {
                                   hapticSelection();
-                                  props.onPickLevel(level());
+                                  pickLevel(level());
                                 }}
                                 activeStyle={{ opacity: 0.55 }}
                                 style={{
@@ -274,7 +306,11 @@ export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
                     ) : (
                       <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}>
                         <IosLabel size={13} tone="muted">
-                          {thinkingLevels().note === "none" ? t("model.noLevels") : t("model.levelsAfterFirstTurn")}
+                          {thinkingLevels().note === "none"
+                            ? t("model.noLevels")
+                            : thinkingLevels().note === "loading"
+                              ? t("model.loadingLevels")
+                              : t("model.levelsAfterFirstTurn")}
                         </IosLabel>
                       </View>
                     )}

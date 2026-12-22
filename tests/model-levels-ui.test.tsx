@@ -54,3 +54,22 @@ test("a draft offers the levels its route declares, and says when there are none
   await app.wait(300);
   expect(app.shows("text:Available after the first message")).toBe(true);
 });
+
+test("a draft with no model yet offers the levels of the route on screen", async () => {
+  const app = await open("./support/model-levels-probe.tsx", { platform: "macos", width: 900, height: 760 });
+  await app.waitFor("id:model-picker");
+  await app.waitFor("text:DeepSeek Flash");
+
+  await app.press("id:clear-model");
+  await app.wait(200);
+  expect(app.shows("id:route-cleared")).toBe(true);
+  expect(app.shows("text:Low")).toBe(true);
+  expect(app.shows("text:Max")).toBe(true);
+  expect(app.shows("text:Available after the first message")).toBe(false);
+  await app.screenshot("shots/model-draft-no-model-levels.png");
+
+  /* The level belongs to the route, so choosing it also picks that route. */
+  await app.press("text:High");
+  await app.wait(200);
+  expect(app.texts()).toContain("high");
+});

@@ -187,7 +187,7 @@ export type ModelPickerProps = {
  * to offer, which of the two reasons to say. */
 type ColumnLevels = {
   levels: string[];
-  note: null | "afterFirstTurn" | "none";
+  note: null | "afterFirstTurn" | "none" | "loading";
 };
 
 /** The levels of the model the picker is on.
@@ -204,7 +204,9 @@ function pickerLevels(
 ): ColumnLevels {
   if (isThread) return { levels: availableThinkingLevels(), note: null };
   const declared = declaredLevels(current);
-  if (declared === null) return { levels: [], note: "afterFirstTurn" };
+  if (declared === null) {
+    return { levels: [], note: catalogFetching() ? "loading" : "afterFirstTurn" };
+  }
   return { levels: declared, note: declared.length === 0 ? "none" : null };
 }
 
@@ -238,6 +240,24 @@ export function ModelPicker(props: ModelPickerProps) {
     const at = index();
     listRef?.scrollTo({ y: at * ROW_HEIGHT, animated: false });
   });
+
+  /* A draft's thinking column follows the route on screen, not only the model
+   * already chosen: before a model is picked that is the highlighted row, so
+   * opening DSH's catalog offers its routes' levels immediately. Picking a level
+   * for another route also picks that route, because the level belongs to it. */
+  const draftRouteInView = (): CatalogModel | null =>
+    props.hasThread ? null : rows()[index()] ?? null;
+  const thinkingModel = (): ThreadModel | CatalogModel | null =>
+    draftRouteInView() ?? props.current;
+  const thinkingLevel = (): string | null => {
+    const model = draftRouteInView();
+    return model !== null && !isCurrent(model, props.current) ? null : props.currentLevel;
+  };
+  const pickLevel = (level: string): void => {
+    const model = draftRouteInView();
+    if (model !== null && !isCurrent(model, props.current)) props.onPickModel(model);
+    props.onPickLevel(level);
+  };
 
   /* The keystrokes the picker owns while it is open. `when: "always"` because
    * the search field has the keyboard: Return picks a row instead of submitting,
@@ -365,10 +385,14 @@ export function ModelPicker(props: ModelPickerProps) {
           </View>
 
           <ThinkingColumn
-            levels={() => pickerLevels(props.hasThread, props.current)}
-            currentLevel={props.currentLevel}
-            modelName={() => catalogModelName(scopeAgent(), props.current) ?? ""}
-            onPickLevel={props.onPickLevel}
+            levels={() => pickerLevels(props.hasThread, thinkingModel())}
+            currentLevel={thinkingLevel()}
+            modelName={() => {
+              const model = thinkingModel();
+              const agent = model !== null && "agent" in model && model.agent !== undefined ? model.agent : scopeAgent();
+              return catalogModelName(agent, model) ?? "";
+            }}
+            onPickLevel={pickLevel}
           />
         </View>
 
@@ -780,7 +804,13 @@ function ThinkingColumn(props: {
   const note = (): string | null => {
     const { note } = props.levels();
     if (note === null) return null;
-    return t(note === "none" ? "model.noLevels" : "model.levelsAfterFirstTurn");
+    return t(
+      note === "none"
+        ? "model.noLevels"
+        : note === "loading"
+          ? "model.loadingLevels"
+          : "model.levelsAfterFirstTurn",
+    );
   };
   return (
     <View

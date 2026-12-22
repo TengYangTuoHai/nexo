@@ -954,8 +954,14 @@ function Sidebar(props: { openMessageSearch: () => void }) {
   const settled = () => view().settled;
   const settledListed = () => settled().listed;
   const archived = () => view().archived;
+  /* The top groups open by default and remember the person's own folds, as the
+   * Working, Settled and Archived shelves do. */
+  const pinnedShelfOpen = signal(true);
+  const activeShelfOpen = signal(true);
   /** A collapsed shelf still shows the thread you are looking at. */
   const routeRow = (shells: ThreadShell[]) => shells.filter((shell) => shell.id === activeThreadId());
+  const pinnedRows = () => (pinnedShelfOpen() ? pinned() : routeRow(pinned()));
+  const activeRows = () => (activeShelfOpen() ? idle() : routeRow(idle()));
   /** The Working shelf opens itself while it has tasks; a close the person made by
    * hand here is final. Settled and Archived stay collapsed until you open them. */
   const workingOpen = () => !workingShelfUserClosed() && working().length > 0;
@@ -1020,13 +1026,25 @@ function Sidebar(props: { openMessageSearch: () => void }) {
           </If>
           <If when={pinned().length > 0}>
             <View testID="sidebar-pinned">
-              <SectionHeader id="pinned" label={t("sidebar.pinned")} count={pinned().length} />
-              <ThreadRowGroup shells={pinned} />
+              <SectionHeader
+                id="pinned"
+                label={t("sidebar.pinned")}
+                count={pinned().length}
+                expanded={pinnedShelfOpen()}
+                onToggle={() => pinnedShelfOpen.set(!pinnedShelfOpen())}
+              />
+              <ThreadRowGroup shells={pinnedRows} />
             </View>
           </If>
           <If when={idle().length > 0}>
-            <SectionHeader id="active" label={t("sidebar.active")} count={idle().length} />
-            <ThreadRowGroup shells={idle} />
+            <SectionHeader
+              id="active"
+              label={t("sidebar.active")}
+              count={idle().length}
+              expanded={activeShelfOpen()}
+              onToggle={() => activeShelfOpen.set(!activeShelfOpen())}
+            />
+            <ThreadRowGroup shells={activeRows} />
           </If>
           <If when={connection() === "ready" && view().total === 0}>
             <Text style={{ color: palette.mutedForeground, fontSize: 13, paddingHorizontal: 10, paddingTop: 14, lineHeight: 20 }}>
