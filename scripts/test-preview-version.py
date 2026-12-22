@@ -94,6 +94,11 @@ check("the line returns to patches after a minor release",
 check("the next minor can be declared after a minor release",
       module.preview_version(["v1.0.8", "v1.1.0"], "1.2.0", 275)
       == "1.2.0-preview.275")
+# A runner rewrites `nsh.json` with the preview number, then the packaging
+# steps ask for the version again; the written suffix must still read back as
+# that release's target.
+check("a written preview version reads back as its target",
+      module.version_base("1.1.0-preview.419") == "1.1.0")
 
 # --- the orderings that matter ----------------------------------------------
 check("above every published release", less("1.0.8", first) and less("1.0.9", after))
@@ -119,6 +124,12 @@ for name, tags, declared in [
     try:
         module.preview_version(tags, declared, 3)
         failures.append(f"accepted {name}: {declared}")
+    except ValueError:
+        pass
+for malformed in ["1.1.0-preview", "1.1.0-rc.1"]:
+    try:
+        module.version_base(malformed)
+        failures.append(f"accepted a malformed version: {malformed}")
     except ValueError:
         pass
 try:

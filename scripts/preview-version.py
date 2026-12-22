@@ -41,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # or a preview would be derived from another preview.
 RELEASE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 VERSION_NUMBER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+VERSION_WITH_PREVIEW = re.compile(r"^(\d+\.\d+\.\d+)(?:-preview\.\d+)?$")
 
 
 def output(*args):
@@ -73,6 +74,20 @@ def next_release(base, level="patch"):
     raise ValueError(f"unknown release level {level!r}")
 
 
+def version_base(version):
+    """The `MAJOR.MINOR.PATCH` a version or a preview of it names.
+
+    A runner's own copy of `nsh.json` holds the preview version after this
+    script has written it, and the packaging steps call the script again; the
+    written suffix must read back as the same target, not as a malformed
+    declaration.
+    """
+    match = VERSION_WITH_PREVIEW.match(version)
+    if match is None:
+        raise ValueError(f"nsh.json version {version!r} is not a MAJOR.MINOR.PATCH release")
+    return match.group(1)
+
+
 def declared_version():
     """The target release `nsh.json` declares, as `MAJOR.MINOR.PATCH` text."""
     # `nsh.json` carries localized strings (iOS permission descriptions are Chinese
@@ -80,10 +95,7 @@ def declared_version():
     # encoding is the ANSI code page (GBK on the `nexo-windows` machine), which
     # cannot decode it; the read must say UTF-8 rather than inherit the locale.
     version = json.loads((ROOT / "nsh.json").read_text(encoding="utf-8"))["version"]
-    match = VERSION_NUMBER.match(version)
-    if match is None:
-        raise ValueError(f"nsh.json version {version!r} is not a MAJOR.MINOR.PATCH release")
-    return version
+    return version_base(version)
 
 
 def release_target(tags, declared):
