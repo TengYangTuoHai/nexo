@@ -329,6 +329,7 @@
     "next": "下一步",
     "questionProgress": "%{current} / %{total}",
     "subagent": "子代理",
+    "program": "程序",
     "stop": "停止生成",
     "queueMessage": "加入队列",
     "steerMessage": "插入当前回合",
@@ -342,6 +343,7 @@
       "write": "正在写入文件",
       "edit": "正在编辑文件",
       "commands": "正在执行命令",
+      "code": "正在运行代码",
       "tools": "正在调用工具"
     },
     "tool": {
@@ -350,6 +352,7 @@
       "bash": "Bash",
       "write": "写入",
       "edit": "编辑",
+      "code": "代码",
       "others": "工具调用"
     },
     "run": {
@@ -601,6 +604,7 @@
     "write": "写入了文件",
     "edit": "编辑了文件",
     "commands": "执行了命令",
+    "code": "运行了程序",
     "tools": "调用了工具",
     "thoughts": "思考 ×%{count}",
     "counts": {
@@ -623,6 +627,10 @@
       "commands": {
         "one": "执行了 %{count} 个命令",
         "many": "执行了 %{count} 个命令"
+      },
+      "code": {
+        "one": "运行了 %{count} 个程序",
+        "many": "运行了 %{count} 个程序"
       },
       "tools": {
         "one": "调用了 %{count} 次工具",

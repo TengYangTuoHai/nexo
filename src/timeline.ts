@@ -76,7 +76,7 @@ export type AssistantActionsRow = {
 
 /** What kind of row a tool call makes — DeepSeek Harness's `ToolRowVariant`,
  * narrowed to the tools the agents here expose. */
-export type ToolVariant = "read" | "search" | "bash" | "write" | "edit" | "others";
+export type ToolVariant = "read" | "search" | "bash" | "write" | "edit" | "code" | "others";
 
 export function toolVariant(name: string): ToolVariant {
   switch (name.toLowerCase()) {
@@ -98,6 +98,11 @@ export function toolVariant(name: string): ToolVariant {
     case "filechange":
     case "notebookedit":
       return "edit";
+    /* A `run_code` program is not a shell command or one of the file tools: its
+       body is the source it runs, and the calls it dispatches hang under it. */
+    case "run_code":
+    case "cua_run_code":
+      return "code";
     case "webfetch":
       return "read";
     default:
@@ -107,7 +112,7 @@ export function toolVariant(name: string): ToolVariant {
 
 /** What a step-process group counts a call as — DeepSeek Harness's
  * `ProcessActivity`, narrowed to the tools this app classifies. */
-export type ProcessActivity = "read" | "search" | "write" | "edit" | "commands" | "tools";
+export type ProcessActivity = "read" | "search" | "write" | "edit" | "commands" | "code" | "tools";
 
 function activityOf(variant: ToolVariant): ProcessActivity {
   switch (variant) {
@@ -121,6 +126,8 @@ function activityOf(variant: ToolVariant): ProcessActivity {
       return "edit";
     case "bash":
       return "commands";
+    case "code":
+      return "code";
     default:
       return "tools";
   }
@@ -184,6 +191,14 @@ export type CallRow = {
   images?: readonly ToolImage[];
   /** The steps a subagent took while its parent call ran. */
   subagent?: readonly SubagentStep[];
+  /** The program a `run_code` call ran, in its own source rather than as the
+   * arguments JSON that carries it. */
+  code?: string;
+  /** The language the call's description names, when it names one. */
+  language?: string;
+  /** The tools a program dispatched while it ran, in dispatch order. A sub-call
+   * is the same row as a root call, so a nested program opens the same way. */
+  subcalls?: readonly CallRow[];
 };
 
 /** One reasoning block in a step-process group. */
@@ -317,6 +332,12 @@ function arg(args: Record<string, unknown> | null, key: string): string {
 
 function callLabel(name: string, variant: ToolVariant, args: Record<string, unknown> | null,
   command: string, path: string, pattern: string): string {
+  if (variant === "code") {
+    /* A program's own description is the line a reader needs; the source itself
+       belongs in the card, not in the collapsed row. */
+    const description = arg(args, "description");
+    return description === "" ? name : firstLine(description);
+  }
   if (variant === "bash") {
     const description = arg(args, "description");
     if (description !== "") return firstLine(description);
@@ -544,6 +565,112 @@ function subagentOf(details: Record<string, unknown> | null | undefined): Subage
   return steps;
 }
 
+/** The language a program's description names, when it names one. */
+function codeLanguage(args: Record<string, unknown> | null): string | undefined {
+  const described = /`([^`]+)`/.exec(arg(args, "description"))?.[1]?.trim().toLowerCase();
+  if (described === undefined) return undefined;
+  if (described === "typescript" || described === "javascript") return "TypeScript";
+  if (described === "python") return "Python";
+  if (described === "rust") return "Rust";
+  return undefined;
+}
+
+/** One sub-call as the translator recorded it on its program's details. */
+type SubcallValue = {
+  id: string;
+  parent: string;
+  name: string;
+  args: Record<string, unknown> | null;
+  running: boolean;
+  failed: boolean;
+  output?: string;
+  details?: Record<string, unknown>;
+};
+
+function subcallValue(value: unknown): SubcallValue | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.id !== "string" || raw.id === "") return null;
+  if (typeof raw.name !== "string" || raw.name === "") return null;
+  const state = typeof raw.state === "string" ? raw.state : "";
+  const args = raw.arguments !== null && typeof raw.arguments === "object" && !Array.isArray(raw.arguments)
+    ? raw.arguments as Record<string, unknown>
+    : null;
+  const output = typeof raw.output === "string" && raw.output !== "" ? raw.output : undefined;
+  const details = raw.details !== null && typeof raw.details === "object" && !Array.isArray(raw.details)
+    ? raw.details as Record<string, unknown>
+    : undefined;
+  return {
+    id: raw.id,
+    parent: typeof raw.parentId === "string" ? raw.parentId : "",
+    name: raw.name,
+    args,
+    running: state === "running",
+    failed: state === "failed",
+    ...(output === undefined ? {} : { output }),
+    ...(details === undefined ? {} : { details }),
+  };
+}
+
+/* A program's sub-calls arrive as one flat list with a parent per entry, which is
+ * what lets a nested program keep its own children. The tree here is the reading
+ * side of that list; a cycle or a chain deeper than this is drawn without its
+ * further children rather than hanging the transcript. */
+const SUBCALL_DEPTH_MAX = 32;
+
+function subcallsOf(details: Record<string, unknown> | null | undefined, rootId: string): CallRow[] {
+  const values = details?.subCalls;
+  if (!Array.isArray(values)) return [];
+  const entries: SubcallValue[] = [];
+  const seen = new Set<string>();
+  for (const value of values) {
+    const entry = subcallValue(value);
+    if (entry === null || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    entries.push(entry);
+  }
+  if (entries.length === 0) return [];
+  const rows = new Map<string, CallRow>();
+  for (const entry of entries) {
+    rows.set(entry.id, callRow({
+      id: entry.id,
+      name: entry.name,
+      args: entry.args,
+      failed: entry.failed,
+      running: entry.running,
+      ...(entry.output === undefined ? {} : { output: entry.output }),
+      ...(entry.details === undefined ? {} : { details: entry.details }),
+    }));
+  }
+  const children = new Map<string, CallRow[]>();
+  for (const entry of entries) {
+    const parent = entry.parent === "" ? rootId : entry.parent;
+    if (parent === entry.id) continue;
+    const row = rows.get(entry.id);
+    if (row === undefined) continue;
+    const siblings = children.get(parent);
+    if (siblings === undefined) children.set(parent, [row]);
+    else siblings.push(row);
+  }
+  const attach = (row: CallRow, depth: number, visited: ReadonlySet<string>): CallRow => {
+    const kids = children.get(row.id) ?? [];
+    if (kids.length === 0 || depth >= SUBCALL_DEPTH_MAX) return row;
+    const next = new Set(visited);
+    next.add(row.id);
+    const nested = kids.filter((kid) => !next.has(kid.id)).map((kid) => attach(kid, depth + 1, next));
+    return nested.length === 0 ? row : { ...row, subcalls: nested };
+  };
+  return entries
+    .filter((entry) => {
+      const parent = entry.parent === "" ? rootId : entry.parent;
+      return parent === rootId || !rows.has(parent);
+    })
+    .flatMap((entry) => {
+      const row = rows.get(entry.id);
+      return row === undefined ? [] : [attach(row, 0, new Set())];
+    });
+}
+
 export function callRow(call: CallSource, at: number | null = null): CallRow {
   const cached = renderedCalls.get(call);
   if (cached !== undefined && cached.at === at) return cached;
@@ -556,9 +683,12 @@ export function callRow(call: CallSource, at: number | null = null): CallRow {
       || arg(changes[0] ?? null, "path")
     : "";
   const pattern = variant === "search" ? arg(args, "pattern") || arg(args, "path") || arg(args, "query") : "";
+  const code = variant === "code" ? arg(args, "code") : "";
+  const language = variant === "code" ? codeLanguage(args) : undefined;
   const offset = variant === "read" ? args?.offset : undefined;
   const images = imagesOf(call.details);
   const subagent = subagentOf(call.details);
+  const subcalls = subcallsOf(call.details, call.id);
   let input: string | undefined;
   let diff: CallDiff | null | undefined;
   const row: CallRow = {
@@ -571,7 +701,7 @@ export function callRow(call: CallSource, at: number | null = null): CallRow {
     failed: call.failed,
     running: call.running,
     ...(call.output ? { output: call.output } : {}),
-    get input() { return input ??= formatToolBody(args); },
+    get input() { return input ??= (code !== "" ? code : formatToolBody(args)); },
     get diff() {
       if (diff === undefined) {
         diff = (changes.length > 0 ? fileChangeDiff(changes)
@@ -583,10 +713,13 @@ export function callRow(call: CallSource, at: number | null = null): CallRow {
     ...(command !== "" ? { command } : {}),
     ...(path !== "" ? { path } : {}),
     ...(pattern !== "" ? { pattern } : {}),
+    ...(code !== "" ? { code } : {}),
+    ...(language === undefined ? {} : { language }),
     ...(detailOf(call.name, call.details) ? { detail: detailOf(call.name, call.details) } : {}),
     ...(typeof offset === "number" && Number.isInteger(offset) && offset >= 1 ? { offset } : {}),
     ...(images.length > 0 ? { images } : {}),
     ...(subagent.length > 0 ? { subagent } : {}),
+    ...(subcalls.length > 0 ? { subcalls } : {}),
   };
   renderedCalls.set(call, row);
   return row;
@@ -611,8 +744,12 @@ function textRowId(messageId: string, textIndex: number): string {
 /** The pictures a chain's calls returned, in call order. */
 function processImages(items: readonly (ThoughtRow | CallRow)[]): ToolImage[] {
   const images: ToolImage[] = [];
+  const visit = (call: CallRow) => {
+    if (call.images) images.push(...call.images);
+    for (const sub of call.subcalls ?? []) visit(sub);
+  };
   for (const item of items) {
-    if (item.kind === "call" && item.images) images.push(...item.images);
+    if (item.kind === "call") visit(item);
   }
   return images;
 }
@@ -622,21 +759,42 @@ function activityCounts(items: readonly (ThoughtRow | CallRow)[]): { kind: Proce
     commands: 0,
     edit: 0,
     write: 0,
+    code: 0,
     read: 1,
     search: 1,
     tools: 2,
   };
   const counts = new Map<ProcessActivity, { count: number; first: number }>();
-  for (const [index, item] of items.entries()) {
-    if (item.kind !== "call") continue;
-    const kind = activityOf(item.variant);
+  const add = (kind: ProcessActivity, index: number) => {
     const seen = counts.get(kind);
     if (seen) seen.count += 1;
     else counts.set(kind, { count: 1, first: index });
+  };
+  /* A program's sub-calls are what the chain actually did, so they count beside
+     the program itself; a turn that ran one program and five commands should say
+     so rather than only "wrote code". */
+  const visit = (call: CallRow, index: number) => {
+    add(activityOf(call.variant), index);
+    for (const sub of call.subcalls ?? []) visit(sub, index);
+  };
+  for (const [index, item] of items.entries()) {
+    if (item.kind !== "call") continue;
+    visit(item, index);
   }
   return [...counts.entries()]
     .sort((a, b) => priority[a[0]] - priority[b[0]] || a[1].first - b[1].first)
     .map(([kind, { count }]) => ({ kind, count }));
+}
+
+/** The call that is moving now, preferring a program's sub-call over the program
+ * that is waiting on it. */
+function runningLeaf(call: CallRow): CallRow | null {
+  if (!call.running) return null;
+  for (const sub of call.subcalls ?? []) {
+    const leaf = runningLeaf(sub);
+    if (leaf !== null) return leaf;
+  }
+  return call;
 }
 
 function liveActivity(items: readonly (ThoughtRow | CallRow)[]): {
@@ -644,7 +802,9 @@ function liveActivity(items: readonly (ThoughtRow | CallRow)[]): {
   detail: string;
 } {
   for (const item of items) {
-    if (item.kind === "call" && item.running) return { activity: activityOf(item.variant), detail: item.label };
+    if (item.kind !== "call") continue;
+    const leaf = runningLeaf(item);
+    if (leaf !== null) return { activity: activityOf(leaf.variant), detail: leaf.label };
   }
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const item = items[i]!;

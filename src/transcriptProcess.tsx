@@ -20,6 +20,7 @@ import ellipsisIcon from "../assets/icons/ellipsis.svg";
 import { Icon } from "./ui";
 import dshBrowseIcon from "../assets/icons/dsh-browse.svg";
 import dshChevronIcon from "../assets/icons/dsh-chevron-down.svg";
+import dshCodeIcon from "../assets/icons/dsh-code.svg";
 import dshEditIcon from "../assets/icons/dsh-edit.svg";
 import dshSearchIcon from "../assets/icons/dsh-search.svg";
 import dshSparkleIcon from "../assets/icons/dsh-sparkle.svg";
@@ -117,6 +118,7 @@ const CARD_FONT_SIZE = 11;
 const CARD_LINE_HEIGHT = 19;
 const TERMINAL_LINE_HEIGHT = 18;
 const TERMINAL_OUTPUT_MAX_HEIGHT = 224;
+const CODE_MAX_HEIGHT = 320;
 const DIFF_LINE_HEIGHT = 19;
 const IO_LINE_HEIGHT = 16;
 const SEARCH_LINE_HEIGHT = 22;
@@ -143,6 +145,7 @@ const ACTIVITY_ICONS: Record<ProcessActivity | "thinking", ImageAsset> = {
   write: dshEditIcon,
   edit: dshEditIcon,
   commands: dshApiIcon,
+  code: dshCodeIcon,
   tools: dshSparkleIcon,
 };
 
@@ -152,6 +155,7 @@ const TOOL_ICONS: Record<ToolVariant, ImageAsset> = {
   bash: dshApiIcon,
   write: dshEditIcon,
   edit: dshEditIcon,
+  code: dshCodeIcon,
   others: dshSparkleIcon,
 };
 
@@ -973,6 +977,7 @@ function ToolCard(props: { call: () => CallRow }) {
   const variant = () => {
     const row = call();
     if ((row.images?.length ?? 0) > 0) return "io";
+    if (row.variant === "code" && row.code !== undefined) return "code";
     if (row.variant === "bash" && row.command !== undefined) return "terminal";
     if (row.diff !== undefined) return "diff";
     if (row.variant === "read" && row.path !== undefined) return "read";
@@ -983,6 +988,7 @@ function ToolCard(props: { call: () => CallRow }) {
     <Each of={[variant()]} key={(kind) => kind}>
       {(kind) => {
         switch (kind()) {
+          case "code": return <CodeCard call={call} />;
           case "terminal": return <TerminalCard call={call} />;
           case "diff": return <DiffCard call={call} />;
           case "read": return <ReadCard call={call} />;
@@ -1004,6 +1010,105 @@ function cardSurface() {
     borderRadius: 16,
     overflow: "hidden" as const,
   };
+}
+
+/** A `run_code` program: the source it ran, what it printed, and the tools it
+ * dispatched under it. A sub-call is the same row as any other call, so opening
+ * one opens its own card rather than a second kind of summary. */
+function CodeCard(props: { call: () => CallRow }) {
+  const call = () => props.call();
+  const subcalls = () => call().subcalls ?? [];
+  const hasOutput = () => (call().output !== undefined && call().output !== "")
+    || call().failed
+    || call().running;
+  return (
+    <View testID={`tool-card-${call().id}`} style={{ ...cardSurface(), borderWidth: 0.5, borderColor: palette.border }}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          paddingVertical: 8,
+          paddingHorizontal: 12,
+          backgroundColor: palette.codeHeader,
+        }}
+      >
+        <Text
+          style={{
+            color: palette.mutedForeground,
+            fontFamily: "monospace",
+            fontSize: CARD_FONT_SIZE,
+            lineHeight: IO_LINE_HEIGHT,
+          }}
+        >
+          {call().language ?? t("transcript.program")}
+        </Text>
+        <If when={call().failed}>
+          <Text
+            style={{
+              color: palette.error,
+              backgroundColor: palette.codeBackground,
+              borderRadius: 999,
+              paddingHorizontal: 8,
+              fontSize: 12,
+              lineHeight: IO_LINE_HEIGHT,
+              flexShrink: 0,
+            }}
+          >
+            {t("transcript.failed")}
+          </Text>
+        </If>
+      </View>
+      <Scroll scrollsToTop={false} style={{ maxHeight: CODE_MAX_HEIGHT, padding: 12 }}>
+        <Text
+          style={{
+            color: palette.foreground,
+            fontFamily: "monospace",
+            fontSize: CARD_FONT_SIZE,
+            lineHeight: CARD_LINE_HEIGHT,
+          }}
+        >
+          {call().code}
+        </Text>
+      </Scroll>
+      <If when={hasOutput()}>
+        <View style={{ height: 0.5, backgroundColor: palette.border }} />
+        <View style={{ flexDirection: "row", gap: 14, padding: 12, alignItems: "flex-start" }}>
+          <Text
+            style={{
+              color: palette.mutedForeground,
+              fontFamily: "monospace",
+              fontSize: CARD_FONT_SIZE,
+              lineHeight: IO_LINE_HEIGHT,
+              flexShrink: 0,
+            }}
+          >
+            OUT
+          </Text>
+          <Scroll scrollsToTop={false} style={{ flex: 1, minWidth: 0, maxHeight: 150 }}>
+            <Text
+              style={{
+                color: call().failed ? palette.error : palette.foreground,
+                fontFamily: "monospace",
+                fontSize: CARD_FONT_SIZE,
+                lineHeight: IO_LINE_HEIGHT,
+              }}
+            >
+              {call().output ?? (call().running ? t("transcript.running") : t("transcript.noOutput"))}
+            </Text>
+          </Scroll>
+        </View>
+      </If>
+      <If when={subcalls().length > 0}>
+        <View style={{ height: 0.5, backgroundColor: palette.border }} />
+        <View style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 2 }}>
+          <Each of={subcalls()} key={(sub) => sub.id}>
+            {(sub) => <ToolRowView call={sub} />}
+          </Each>
+        </View>
+      </If>
+    </View>
+  );
 }
 
 function TerminalCard(props: { call: () => CallRow }) {
@@ -1521,4 +1626,3 @@ function LiveLabel(props: { label: string; testId: string }) {
     </View>
   );
 }
-

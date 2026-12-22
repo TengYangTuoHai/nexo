@@ -96,6 +96,14 @@ badged control at the header's right end and opens a panel with its last line of
 output, a Stop button and its log, and a harness thread can be forked into another
 one — see [docs/agents.md](docs/agents.md).
 
+In a `ptc` session the transcript follows the program instead of flattening it. A
+`run_code` call opens as its own source, with what the program returned, and every
+tool the program dispatched is nested under it as the same call row a direct tool
+gets — including a nested program, whose children hang under it in turn. Harness
+logs those sub-calls beside the program as `tool/ptc-dispatch-start` /
+`tool/ptc-dispatch`; the daemon folds them into the program's details, so the tree
+survives a reload and a resumed thread draws the same rows.
+
 What the route does not offer is refused rather than faked, and the refusal is what
 a client shows:
 

@@ -329,6 +329,7 @@
     "next": "Next",
     "questionProgress": "%{current} / %{total}",
     "subagent": "Subagent",
+    "program": "Program",
     "stop": "Stop generation",
     "queueMessage": "Queue message",
     "steerMessage": "Steer message",
@@ -342,6 +343,7 @@
       "write": "Writing files",
       "edit": "Editing files",
       "commands": "Running commands",
+      "code": "Running code",
       "tools": "Calling tools"
     },
     "tool": {
@@ -350,6 +352,7 @@
       "bash": "Bash",
       "write": "Write",
       "edit": "Edit",
+      "code": "Code",
       "others": "Tool call"
     },
     "run": {
@@ -601,6 +604,7 @@
     "write": "Wrote files",
     "edit": "Edited files",
     "commands": "Ran commands",
+    "code": "Ran programs",
     "tools": "Called tools",
     "thoughts": "Thoughts ×%{count}",
     "counts": {
@@ -623,6 +627,10 @@
       "commands": {
         "one": "Ran %{count} command",
         "many": "Ran %{count} commands"
+      },
+      "code": {
+        "one": "Ran %{count} program",
+        "many": "Ran %{count} programs"
       },
       "tools": {
         "one": "Used %{count} tool",

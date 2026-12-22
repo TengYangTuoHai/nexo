@@ -91,6 +91,54 @@ pub struct CommandRow {
     pub source: Option<String>,
 }
 
+/// One tool a `run_code` program dispatched, as the pair of PTC events describes
+/// it.
+///
+/// Harness logs these beside the program rather than in the assistant message:
+/// they never enter model context, so a `tool/call` never names them. The row for
+/// the program carries them, which is what lets the chain show what the program
+/// ran instead of only the program text.
+#[derive(Debug, Clone)]
+struct PtcCall {
+    id: String,
+    /// The dispatch that made this call: the program itself, or another sub-call
+    /// when one program calls another.
+    parent: String,
+    name: String,
+    arguments: Value,
+    /// `running`, `done` or `failed`, in the vocabulary the transcript's call rows
+    /// already use.
+    state: &'static str,
+    output: Option<String>,
+    details: Option<Value>,
+    started_at: Stamp,
+    ended_at: Stamp,
+}
+
+impl PtcCall {
+    fn record(&self) -> Value {
+        json!({
+            "id": self.id,
+            "parentId": self.parent,
+            "name": self.name,
+            "arguments": self.arguments,
+            "state": self.state,
+            "output": self.output,
+            "details": self.details,
+            "startedAtMs": self.started_at,
+            "endedAtMs": self.ended_at,
+        })
+    }
+}
+
+/// How many programs one session tracks sub-calls for at once. A program's
+/// sub-calls are dropped when its result lands, so this only bounds a turn that
+/// starts programs without settling them.
+const PTC_ROOTS_MAX: usize = 32;
+/// How much of one sub-call's text a row keeps, the same budget a root call's
+/// output has.
+const PTC_OUTPUT_CHARS: usize = 2_000;
+
 /// A token figure the host may or may not have reported.
 type Count = Option<u64>;
 
@@ -351,6 +399,9 @@ pub struct Session {
     pub commands: Vec<CommandRow>,
     /// The jobs the host listed last, with the tail of what each printed.
     jobs: Vec<JobRow>,
+    /// The sub-calls each `run_code` program dispatched, by the program's own call
+    /// id. A program drops its list when its result lands.
+    subcalls: HashMap<String, Vec<PtcCall>>,
     /// More of what each printed, for a panel that opens on one job. Bounded: a job
     /// that printed for an hour must not keep an hour of bytes.
     job_logs: std::collections::HashMap<String, String>,
@@ -998,6 +1049,169 @@ fn state_record(state: &Session) -> Value {
     })
 }
 
+/// A non-empty field of one event's payload.
+fn field<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
+    data.get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+}
+
+/// The text of one PTC outcome: text blocks joined, anything else named rather
+/// than dropped, clipped like any other tool output.
+fn ptc_output(content: Option<&Value>) -> Option<String> {
+    let mut parts = Vec::new();
+    for block in content?.as_array()? {
+        let kind = block.get("type").and_then(Value::as_str).unwrap_or("");
+        if let Some(text) = block.get("text").and_then(Value::as_str) {
+            if !text.is_empty() {
+                parts.push(text.to_owned());
+            }
+        } else if !kind.is_empty() {
+            parts.push(format!("[{kind}]"));
+        }
+    }
+    let text = parts.join("\n");
+    (!text.trim().is_empty()).then(|| crate::projection::raw::clip(&text, PTC_OUTPUT_CHARS))
+}
+
+/// The one line a failed sub-call still has when its content is empty.
+fn ptc_failure(error: Option<&Value>) -> Option<String> {
+    let error = error?;
+    let name = error
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("Error");
+    let code = error.get("code").and_then(Value::as_str).unwrap_or("");
+    Some(if code.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}: {code}")
+    })
+}
+
+/// The details a program's result publishes: its own presentation metadata with
+/// the sub-calls it dispatched beside it, under one key.
+fn details_with_subcalls(meta: Option<&Value>, subcalls: Option<Vec<PtcCall>>) -> Option<Value> {
+    let subcalls = subcalls.filter(|calls| !calls.is_empty());
+    match (meta, subcalls) {
+        (Some(Value::Object(map)), Some(calls)) => {
+            let mut map = map.clone();
+            map.insert(
+                "subCalls".to_owned(),
+                Value::Array(calls.iter().map(PtcCall::record).collect()),
+            );
+            Some(Value::Object(map))
+        }
+        (Some(Value::Object(map)), None) => Some(Value::Object(map.clone())),
+        (Some(meta), Some(calls)) => Some(json!({
+            "presentation": meta,
+            "subCalls": calls.iter().map(PtcCall::record).collect::<Vec<_>>(),
+        })),
+        (Some(meta), None) => Some(meta.clone()),
+        (None, Some(calls)) => Some(json!({
+            "subCalls": calls.iter().map(PtcCall::record).collect::<Vec<_>>(),
+        })),
+        (None, None) => None,
+    }
+}
+
+/// Records one start or settle, keeping the order the program dispatched them.
+fn record_ptc(state: &mut Session, root: &str, call: PtcCall) {
+    if !state.subcalls.contains_key(root) && state.subcalls.len() >= PTC_ROOTS_MAX {
+        return;
+    }
+    let calls = state.subcalls.entry(root.to_owned()).or_default();
+    match calls.iter_mut().find(|existing| existing.id == call.id) {
+        Some(existing) => *existing = call,
+        None => calls.push(call),
+    }
+}
+
+/// The one record that publishes a program's sub-calls: a partial result, not an
+/// end, so the program itself keeps running.
+fn ptc_update(root: &str, calls: &[PtcCall]) -> Value {
+    json!({
+        "type": "tool_execution_update",
+        "toolCallId": root,
+        "details": {
+            "subCalls": calls.iter().map(PtcCall::record).collect::<Vec<_>>(),
+        },
+    })
+}
+
+/// The start time a sub-call's earlier event recorded, when this is its settle.
+fn ptc_started(state: &Session, root: &str, id: &str) -> Stamp {
+    state
+        .subcalls
+        .get(root)
+        .and_then(|calls| calls.iter().find(|call| call.id == id))
+        .and_then(|call| call.started_at)
+}
+
+/// One `tool/ptc-dispatch-start`: a tool the program has just begun to run.
+fn ptc_dispatch_start(state: &mut Session, event: &Value) -> Vec<Value> {
+    let data = event.get("data").unwrap_or(&Value::Null);
+    let (Some(root), Some(id)) = (field(data, "rootCallId"), field(data, "subCallId")) else {
+        return Vec::new();
+    };
+    let call = PtcCall {
+        id: id.to_owned(),
+        parent: field(data, "parentCallId").unwrap_or(root).to_owned(),
+        name: field(data, "name").unwrap_or("a tool").to_owned(),
+        arguments: data
+            .get("arguments")
+            .filter(|value| value.is_object())
+            .cloned()
+            .unwrap_or(Value::Null),
+        state: "running",
+        output: None,
+        details: None,
+        started_at: event.get("time").and_then(Value::as_i64),
+        ended_at: None,
+    };
+    record_ptc(state, root, call);
+    let calls = state.subcalls.get(root).cloned().unwrap_or_default();
+    vec![ptc_update(root, &calls)]
+}
+
+/// One `tool/ptc-dispatch`: the same tool settled, with what it returned.
+fn ptc_dispatch_settled(state: &mut Session, event: &Value) -> Vec<Value> {
+    let data = event.get("data").unwrap_or(&Value::Null);
+    let (Some(root), Some(id)) = (field(data, "rootCallId"), field(data, "subCallId")) else {
+        return Vec::new();
+    };
+    let time = event.get("time").and_then(Value::as_i64);
+    let failed = data
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let output = ptc_output(data.get("content")).or_else(|| {
+        if failed {
+            ptc_failure(data.get("error"))
+        } else {
+            None
+        }
+    });
+    let call = PtcCall {
+        id: id.to_owned(),
+        parent: field(data, "parentCallId").unwrap_or(root).to_owned(),
+        name: field(data, "name").unwrap_or("a tool").to_owned(),
+        arguments: data
+            .get("arguments")
+            .filter(|value| value.is_object())
+            .cloned()
+            .unwrap_or(Value::Null),
+        state: if failed { "failed" } else { "done" },
+        output,
+        details: data.get("meta").filter(|value| !value.is_null()).cloned(),
+        started_at: ptc_started(state, root, id).or(time),
+        ended_at: time,
+    };
+    record_ptc(state, root, call);
+    let calls = state.subcalls.get(root).cloned().unwrap_or_default();
+    vec![ptc_update(root, &calls)]
+}
+
 /// One durable event of the journal.
 fn event(state: &mut Session, event: &Value) -> Vec<Value> {
     let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
@@ -1009,6 +1223,9 @@ fn event(state: &mut Session, event: &Value) -> Vec<Value> {
         }
         "turn/end" => {
             state.turn_open = false;
+            // A program's sub-calls are only worth keeping while it runs; a turn
+            // that ended without their result must not leave them to the next one.
+            state.subcalls.clear();
             let reason = data["reason"]["kind"].as_str().unwrap_or("completed");
             if matches!(reason, "completed" | "max-tokens") {
                 vec![json!({ "type": "agent_settled" })]
@@ -1102,13 +1319,27 @@ fn event(state: &mut Session, event: &Value) -> Vec<Value> {
                 return Vec::new();
             };
             let failed = data["message"]["isError"].as_bool().unwrap_or(false);
+            let details = details_with_subcalls(
+                data.get("meta").filter(|value| !value.is_null()),
+                state.subcalls.remove(id),
+            );
+            let result = json!({
+                "content": data["message"]["content"].clone(),
+                "details": details,
+            });
             vec![json!({
                 "type": "tool_execution_end",
                 "toolCallId": id,
                 "isError": failed,
-                "result": { "content": data["message"]["content"].clone() },
+                "result": result,
             })]
         }
+        // A program's sub-call is a call of its own while the program runs, but it
+        // never enters the assistant message: Harness logs it here instead. Both
+        // halves publish the program's whole list, so the row is one value rather
+        // than a sequence a client has to splice.
+        "tool/ptc-dispatch-start" => ptc_dispatch_start(state, event),
+        "tool/ptc-dispatch" => ptc_dispatch_settled(state, event),
         // The user's own prompt, echoed when the host delivers it into a turn —
         // immediately for a turn start, later for a queued one. That is the row the
         // transcript shows, and the intent it was sent with comes from the daemon's
@@ -1743,6 +1974,110 @@ mod tests {
         );
         assert_eq!(ended[0]["type"], json!("tool_execution_end"));
         assert_eq!(ended[0]["isError"], json!(false));
+    }
+
+    #[test]
+    fn a_program_reports_the_subcalls_it_dispatched_and_the_result_keeps_them() {
+        let mut state = session();
+        event(
+            &mut state,
+            &json!({
+                "type": "tool/call",
+                "data": {
+                    "callId": "run-1",
+                    "name": "run_code",
+                    "arguments": "{\"code\":\"tools.bash({command: 'ls'})\",\"description\":\"List files\"}",
+                },
+            }),
+        );
+        let started = event(
+            &mut state,
+            &json!({
+                "type": "tool/ptc-dispatch-start",
+                "time": 10,
+                "data": {
+                    "rootCallId": "run-1",
+                    "parentCallId": "run-1",
+                    "subCallId": "run-1:ptc:1",
+                    "name": "bash",
+                    "arguments": { "command": "ls" },
+                },
+            }),
+        );
+        // The program itself keeps running; the update only says what it called.
+        assert_eq!(started[0]["type"], json!("tool_execution_update"));
+        assert_eq!(started[0]["toolCallId"], json!("run-1"));
+        assert_eq!(started[0]["details"]["subCalls"][0]["id"], json!("run-1:ptc:1"));
+        assert_eq!(started[0]["details"]["subCalls"][0]["state"], json!("running"));
+
+        let settled = event(
+            &mut state,
+            &json!({
+                "type": "tool/ptc-dispatch",
+                "time": 12,
+                "data": {
+                    "rootCallId": "run-1",
+                    "parentCallId": "run-1",
+                    "subCallId": "run-1:ptc:1",
+                    "name": "bash",
+                    "arguments": { "command": "ls" },
+                    "isError": false,
+                    "content": [{ "type": "text", "text": "a.txt\n" }],
+                },
+            }),
+        );
+        let called = &settled[0]["details"]["subCalls"][0];
+        assert_eq!(called["state"], json!("done"));
+        assert_eq!(called["output"], json!("a.txt\n"));
+        assert_eq!(called["startedAtMs"], json!(10));
+        assert_eq!(called["endedAtMs"], json!(12));
+
+        let ended = event(
+            &mut state,
+            &json!({
+                "type": "tool/result",
+                "data": {
+                    "meta": { "language": "typescript" },
+                    "message": {
+                        "toolCallId": "run-1",
+                        "isError": false,
+                        "content": [{ "type": "text", "text": "listed" }],
+                    },
+                },
+            }),
+        );
+        let details = &ended[0]["result"]["details"];
+        assert_eq!(details["language"], json!("typescript"));
+        assert_eq!(details["subCalls"][0]["name"], json!("bash"));
+        assert!(state.subcalls.get("run-1").is_none(), "a settled program drops its list");
+    }
+
+    #[test]
+    fn a_failed_subcall_still_names_its_error() {
+        let mut state = session();
+        event(
+            &mut state,
+            &json!({
+                "type": "tool/ptc-dispatch",
+                "data": {
+                    "rootCallId": "run-1",
+                    "parentCallId": "run-1",
+                    "subCallId": "run-1:ptc:1",
+                    "name": "bash",
+                    "arguments": { "command": "false" },
+                    "isError": true,
+                    "content": [],
+                    "error": { "name": "ToolError", "code": "NONZERO_EXIT" },
+                },
+            }),
+        );
+        let update = ptc_update(
+            "run-1",
+            state.subcalls.get("run-1").expect("the dispatched call"),
+        );
+        let call = &update["details"]["subCalls"][0];
+        assert_eq!(call["state"], json!("failed"));
+        assert_eq!(call["output"], json!("ToolError: NONZERO_EXIT"));
     }
 
     #[test]

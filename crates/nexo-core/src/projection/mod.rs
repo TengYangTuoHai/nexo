@@ -444,6 +444,7 @@ impl Projector {
             }
             "tool_execution_start" => apply_tool_start(state, record, at_ms),
             "tool_execution_end" => apply_tool_end(state, record, at_ms),
+            "tool_execution_update" => apply_tool_update(state, record),
             "agent_start" => apply_agent_start(state, at_ms),
             "agent_settled" => apply_agent_settled(state, at_ms),
             "process_exit" => apply_process_exit(state, record, at_ms),
@@ -2286,6 +2287,36 @@ fn apply_tool_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<Ev
         .filter(|details| !details.is_null())
         .cloned();
     update_call(state, call_id, failed, &output, details, at_ms)
+}
+
+/// Replaces a running call's presentation details without settling it.
+///
+/// A `run_code` program reports each sub-call it dispatches this way: the program
+/// is still running, but the row that draws it has more to show. The update is
+/// dropped for a call this fold never saw, because there is no row to change and
+/// inventing one would put a call in a message that never asked for it.
+fn apply_tool_update(state: &mut ThreadState, record: &Value) -> Vec<EventBody> {
+    let call_id = record
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if call_id.is_empty() {
+        return Vec::new();
+    }
+    let Some(mut call) = find_call(state, call_id) else {
+        return Vec::new();
+    };
+    if let Some(details) = record.get("details").filter(|details| !details.is_null()) {
+        call.details = Some(details.clone());
+    }
+    call.through_seq = Seq::ZERO;
+    upsert_call(state, &call);
+    for live in state.live.live_calls.iter_mut() {
+        if live.id == call_id {
+            *live = call.clone();
+        }
+    }
+    vec![EventBody::CallUpsert { call }]
 }
 
 /// Records how a call ended. The answer belongs to the live row while the run is

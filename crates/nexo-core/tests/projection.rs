@@ -1364,6 +1364,63 @@ fn a_tool_result_message_updates_the_call_rather_than_the_transcript() {
     assert_eq!(state.calls[0].output.as_deref(), Some("App.tsx\n"));
 }
 
+#[test]
+fn a_running_program_updates_its_subcalls_without_settling() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    fold(&mut projector, &mut clock, json!({"type": "agent_start"}));
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_start", "toolCallId": "run-1", "toolName": "run_code", "args": {"code": "tools.bash({command: 'ls'})", "description": "List files"}}),
+    );
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "tool_execution_update",
+            "toolCallId": "run-1",
+            "details": { "subCalls": [{
+                "id": "run-1:ptc:1", "parentId": "run-1", "name": "bash",
+                "arguments": { "command": "ls" }, "state": "running",
+                "output": null, "details": null, "startedAtMs": 5, "endedAtMs": null,
+            }] },
+        }),
+    );
+    {
+        let state = projector.thread(T1).expect("thread");
+        assert_eq!(state.calls[0].state, CallState::Running);
+        assert_eq!(
+            state.calls[0].details.as_ref().expect("subcalls")["subCalls"][0]["name"],
+            json!("bash")
+        );
+        assert_eq!(state.live.live_calls[0].details.as_ref().expect("live subcalls")["subCalls"][0]["state"], json!("running"));
+    }
+    // The update must not invent a call for an id the fold never saw.
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({"type": "tool_execution_update", "toolCallId": "absent", "details": {"subCalls": []}}),
+    );
+    assert!(events.is_empty());
+
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "tool_execution_end", "toolCallId": "run-1", "isError": false,
+            "result": { "content": [{ "type": "text", "text": "listed" }], "details": { "subCalls": [{
+                "id": "run-1:ptc:1", "parentId": "run-1", "name": "bash",
+                "arguments": { "command": "ls" }, "state": "done",
+                "output": "a.txt", "details": null, "startedAtMs": 5, "endedAtMs": 8,
+            }] } },
+        }),
+    );
+    let state = projector.thread(T1).expect("thread");
+    assert_eq!(state.calls[0].state, CallState::Done);
+    assert_eq!(state.calls[0].details.as_ref().expect("subcalls")["subCalls"][0]["state"], json!("done"));
+}
+
 /* ------------------------------------------------------------- run state ---- */
 
 #[test]

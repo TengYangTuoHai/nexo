@@ -329,6 +329,7 @@
     "next": "次へ",
     "questionProgress": "%{current} / %{total}",
     "subagent": "サブエージェント",
+    "program": "プログラム",
     "stop": "生成を停止",
     "queueMessage": "キューに追加",
     "steerMessage": "実行中のターンに挿入",
@@ -342,6 +343,7 @@
       "write": "ファイルを書き込み中",
       "edit": "ファイルを編集中",
       "commands": "コマンドを実行中",
+      "code": "コードを実行中",
       "tools": "ツールを呼び出し中"
     },
     "tool": {
@@ -350,6 +352,7 @@
       "bash": "Bash",
       "write": "書き込み",
       "edit": "編集",
+      "code": "コード",
       "others": "ツール呼び出し"
     },
     "run": {
@@ -601,6 +604,7 @@
     "write": "ファイルを書き込み",
     "edit": "ファイルを編集",
     "commands": "コマンドを実行",
+    "code": "プログラムを実行",
     "tools": "ツールを呼び出し",
     "thoughts": "思考 ×%{count}",
     "counts": {
@@ -623,6 +627,10 @@
       "commands": {
         "one": "%{count} 個のコマンドを実行しました",
         "many": "%{count} 個のコマンドを実行しました"
+      },
+      "code": {
+        "one": "%{count} 個のプログラムを実行しました",
+        "many": "%{count} 個のプログラムを実行しました"
       },
       "tools": {
         "one": "%{count} 回ツールを呼び出しました",
