@@ -14,6 +14,7 @@ import {
   View,
   cleanup,
   effect,
+  keyboardFrame,
   lifecycle,
   localeSettings,
   signal,
@@ -125,6 +126,19 @@ export function AndroidShell() {
 
   startEnvironments();
   beginUpdateCheck();
+
+  /* Android brings the soft keyboard back with the window for the field that
+   * still held the focus when the app left. If the keyboard was already put
+   * away before leaving, give the focus up too, so returning does not raise it
+   * again; a keyboard that was up is the system's to show again. */
+  let keyboardWasUp = false;
+  effect(() => {
+    if (lifecycle() === "active") {
+      keyboardWasUp = keyboardFrame().height > 0;
+      return;
+    }
+    if (!keyboardWasUp) Keyboard.dismiss();
+  });
 
   effect(() => {
     if (lifecycle() !== "active") return;

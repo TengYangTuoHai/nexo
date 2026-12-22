@@ -148,7 +148,13 @@ line. Where a screen's change has no motion, that is written with its reason.
 On a phone, a prompt that becomes a submission attempt dismisses the software
 keyboard. The shared dispatch path does this, so Return, the send button and the
 alternate-send shortcut agree. A draft rejected before dispatch keeps the
-keyboard for the edit, and desktop composers keep their focus.
+keyboard for the edit, and desktop composers keep their focus. Android also
+gives up the focused field as the app leaves the foreground when the keyboard
+was already closed: its window would otherwise bring the soft keyboard back on
+return, even after the person had dismissed it, so no field they put the
+keyboard away for raises it again. A keyboard still up when the app leaves is
+left to the system to restore. The Android shell does this for every field, so
+the composer, message search and sheets agree.
 
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
