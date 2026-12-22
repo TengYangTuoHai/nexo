@@ -156,7 +156,17 @@ impl DshSession {
         if let Some(previous) = self.follow.lock().expect("follow lock").take() {
             self.host.close_stream(&previous);
         }
-        let sink = Arc::clone(&self.records);
+        /* Harness names a tool result's image by a durable attachment reference;
+         * the transcript draws data URIs, so read each image's bytes through
+         * the host before the result reaches the fold. */
+        let records = Arc::clone(&self.records);
+        let host = Arc::clone(&self.host);
+        let session = session_id.clone();
+        let sink: Sink = Arc::new(move |mut record: Value| {
+            let images = result_images(&host, &session, &record);
+            attach_result_images(&mut record, images);
+            records(record);
+        });
         let state = Arc::clone(&self.state);
         let stream = self.host.open_stream(
             "session/follow",
@@ -1163,6 +1173,77 @@ fn record_sink(boot_id: &str, generation: u64) -> (Sink, Receiver<Record>, Strin
     (sink, records, epoch)
 }
 
+/// The image attachments a Harness tool result names: its content blocks carry
+/// durable `attachment` references instead of bytes. Any other record, or a
+/// result without an image block, names none.
+fn result_attachment_refs(record: &Value) -> Vec<Value> {
+    if record.get("type").and_then(Value::as_str) != Some("tool_execution_end") {
+        return Vec::new();
+    }
+    let Some(blocks) = record.pointer("/result/content").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("image"))
+        .filter_map(|block| block.get("attachment").filter(|attachment| attachment.is_object()).cloned())
+        .collect()
+}
+
+/// Reads a tool result's attachment references through the host's own
+/// `session/attachment` method, as the Harness web client does, into the
+/// `{ data, mimeType }` shape the transcript's image cards draw. A read that
+/// fails leaves that image off rather than holding back the result.
+fn result_images(host: &Host, session_id: &str, record: &Value) -> Vec<Value> {
+    let mut images = Vec::new();
+    for attachment in result_attachment_refs(record) {
+        let declared = attachment
+            .get("mediaType")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let answer = host.rpc(
+            "session/attachment",
+            json!({ "request": { "sessionId": session_id, "attachment": attachment } }),
+        );
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(error) => {
+                eprintln!("nexo-dsh: could not read a tool result's image: {error}");
+                continue;
+            }
+        };
+        let data = answer.get("data").and_then(Value::as_str).unwrap_or_default();
+        let mime = answer
+            .pointer("/attachment/mediaType")
+            .and_then(Value::as_str)
+            .unwrap_or(&declared);
+        if !data.is_empty() && !mime.is_empty() {
+            images.push(json!({ "data": data, "mimeType": mime }));
+        }
+    }
+    images
+}
+
+/// Puts the images read from a tool result beside its text, in the same
+/// `details.images` place the other agents' tool results carry them, where the
+/// process chain's image grid looks for them.
+fn attach_result_images(record: &mut Value, images: Vec<Value>) {
+    if images.is_empty() {
+        return;
+    }
+    let Some(result) = record.get_mut("result").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let details = result
+        .entry("details")
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if !details.is_object() {
+        *details = Value::Object(serde_json::Map::new());
+    }
+    details["images"] = Value::Array(images);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1220,5 +1301,50 @@ mod tests {
             first, later,
             "a new host's first generation reuses the old host's stream"
         );
+    }
+
+    #[test]
+    fn a_tool_results_image_attachment_is_read_into_details_images() {
+        let mut record = json!({
+            "type": "tool_execution_end",
+            "toolCallId": "call-1",
+            "isError": false,
+            "result": { "content": [
+                { "type": "text", "text": "Read image: cat.png (1x1)" },
+                { "type": "image", "attachment": {
+                    "attachmentId": "cat", "mediaType": "image/png",
+                    "bytes": 68, "width": 1, "height": 1, "name": "cat.png",
+                } },
+            ] },
+        });
+        assert_eq!(result_attachment_refs(&record), vec![json!({
+            "attachmentId": "cat", "mediaType": "image/png",
+            "bytes": 68, "width": 1, "height": 1, "name": "cat.png",
+        })]);
+
+        attach_result_images(&mut record, vec![json!({
+            "data": "aGVsbG8=", "mimeType": "image/png",
+        })]);
+        assert_eq!(record["result"]["details"]["images"], json!([
+            { "data": "aGVsbG8=", "mimeType": "image/png" },
+        ]));
+        // The result's text is still in place beside the images.
+        assert_eq!(record["result"]["content"][0]["text"], json!("Read image: cat.png (1x1)"));
+    }
+
+    #[test]
+    fn a_record_without_images_leaves_the_result_alone() {
+        let mut record = json!({
+            "type": "tool_execution_end",
+            "toolCallId": "call-2",
+            "isError": false,
+            "result": { "content": [{ "type": "text", "text": "plain" }] },
+        });
+        assert!(result_attachment_refs(&record).is_empty());
+        attach_result_images(&mut record, Vec::new());
+        assert_eq!(record["result"], json!({ "content": [{ "type": "text", "text": "plain" }] }));
+
+        let other = json!({ "type": "message_end", "message": {} });
+        assert!(result_attachment_refs(&other).is_empty());
     }
 }

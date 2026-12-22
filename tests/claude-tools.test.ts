@@ -16,6 +16,8 @@ test("Claude's tools land in the rows the transcript draws", () => {
   expect(toolVariant("NotebookEdit")).toBe("edit");
   expect(toolVariant("WebSearch")).toBe("search");
   expect(toolVariant("WebFetch")).toBe("read");
+  /* DeepSeek Harness names its image-reading tool `read_image`. */
+  expect(toolVariant("read_image")).toBe("read");
 
   const notebook = callRow(
     call({ name: "NotebookEdit", args: { notebook_path: "/repo/notes.ipynb" } }),
@@ -30,6 +32,10 @@ test("Claude's tools land in the rows the transcript draws", () => {
   const fetch = callRow(call({ name: "WebFetch", args: { url: "https://example.com" } }));
   expect(fetch.variant).toBe("read");
   expect(fetch.path).toBe("https://example.com");
+
+  const image = callRow(call({ name: "read_image", args: { file_path: "/repo/cat.png" } }));
+  expect(image.variant).toBe("read");
+  expect(image.path).toBe("/repo/cat.png");
 });
 
 test("a call carries the images and subagent steps its result reported", () => {

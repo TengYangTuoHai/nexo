@@ -81,6 +81,7 @@ export type ToolVariant = "read" | "search" | "bash" | "write" | "edit" | "other
 export function toolVariant(name: string): ToolVariant {
   switch (name.toLowerCase()) {
     case "read":
+    case "read_image":
       return "read";
     case "grep":
     case "find":
