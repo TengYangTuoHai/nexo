@@ -574,6 +574,24 @@ export type Call = {
   throughSeq: Seq,
 };
 
+export type CallImage = {
+  threadId: string,
+  /**
+   * The reference the details used, unchanged.
+   */
+  ref: string,
+  mimeType: string,
+  /**
+   * The decoded length, so a client can tell an image too large to be sent
+   * from one that is missing.
+   */
+  bytes: number,
+  /**
+   * Base64 of the image's bytes.
+   */
+  data: string,
+};
+
 export type QueuedPrompt = {
   id: string,
   /**
@@ -1103,6 +1121,7 @@ export type Method =
   | "threads.pin"
   | "threads.setWorkMode"
   | "threads.messages"
+  | "threads.image"
   | "threads.searchMessages"
   | "threads.searchMessage"
   | "projects.register"

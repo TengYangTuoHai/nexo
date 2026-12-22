@@ -1152,6 +1152,28 @@ pub enum CallState {
     Failed,
 }
 
+/// The bytes behind one image a tool call reported.
+///
+/// A call's details name an image (`details.images[].ref`) instead of carrying
+/// its pixels, so a transcript page, a live update and a replay stay small. This
+/// is the answer to `threads.image`: the one frame that carries them, asked for
+/// by a window when the row is on screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CallImage {
+    pub thread_id: ThreadId,
+    /// The reference the details used, unchanged.
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub mime_type: String,
+    /// The decoded length, so a client can tell an image too large to be sent
+    /// from one that is missing.
+    #[ts(type = "number")]
+    pub bytes: u64,
+    /// Base64 of the image's bytes.
+    pub data: String,
+}
+
 /// What the agent has queued for itself. Pi's queue is a list of plain strings,
 /// so the daemon mints an id per row and keeps it while a rewrite leaves the same
 /// text in the same queue — otherwise a row being edited would jump to another

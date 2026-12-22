@@ -17,6 +17,7 @@ use harness::{
     Client, Harness, START, expect, fake_pi_path, http_status, message, request, shell, ticket,
     wait_until,
 };
+use base64::Engine;
 use nexo_core::testkit::{Scratch, fake_pi};
 use nexo_daemon::serve::{self, Config};
 use nexo_proto::envelope::{ClientFrame, Hello, ServerFrame};
@@ -750,6 +751,109 @@ fn a_text_message_split_across_a_multibyte_character_decodes() {
     let frame = client.read().expect("pong");
     assert!(matches!(frame, ServerFrame::Pong { .. }), "{frame:?}");
     harness.shutdown();
+}
+
+#[test]
+fn the_screenshots_a_tool_read_stay_out_of_the_frames_that_list_them() {
+    let harness = Harness::new("screenshot-frames");
+    let mut client = harness.client();
+    harness.open_thread("t-shots");
+    /* A tool that reads a screenshot reports its pixels, and they use to travel
+     * inside the call's details: every frame that named the call carried a
+     * megabyte of base64, so a thread of four of them could not be opened at all
+     * (the snapshot was past `MAX_FRAME_BYTES`, the daemon refused it, the socket
+     * ended, and the client asked again forever). The bytes belong beside the
+     * thread; the frames name them and a window asks for one when it draws it. */
+    let mut image = png_header(600, 400);
+    image.extend(std::iter::repeat(b'x').take(2_500_000));
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&image);
+    for index in 1..=4usize {
+        harness
+            .store()
+            .append(Append::new(
+                "t-shots",
+                START + index as i64,
+                vec![
+                    EventBody::MessageUpsert {
+                        message: message("t-shots", &format!("t-shots-m{index}"), index),
+                    },
+                    EventBody::CallUpsert {
+                        call: nexo_proto::entities::Call {
+                            id: format!("t-shots-c{index}"),
+                            thread_id: "t-shots".to_owned(),
+                            message_id: format!("t-shots-m{index}"),
+                            name: "read_image".to_owned(),
+                            arguments: None,
+                            state: nexo_proto::entities::CallState::Done,
+                            output: None,
+                            details: Some(json!({
+                                "images": [{ "data": encoded, "mimeType": "image/png" }],
+                            })),
+                            started_at_ms: Some(START),
+                            ended_at_ms: Some(START + index as i64),
+                            through_seq: nexo_proto::seq::Seq::ZERO,
+                        },
+                    },
+                ],
+            ))
+            .expect("append a screenshot the agent read");
+    }
+
+    client.subscribe(
+        "s-thread",
+        Scope::Thread {
+            thread_id: "t-shots".to_owned(),
+        },
+        None,
+    );
+    let Some(ServerFrame::Snapshot { snapshot }) =
+        client.until(&|frame| matches!(frame, ServerFrame::Snapshot { .. }))
+    else {
+        panic!("the daemon never answered the thread subscription");
+    };
+    let transcript = snapshot.transcript.expect("a thread snapshot carries its transcript");
+    assert_eq!(transcript.messages.len(), 4, "every row fits the opening page");
+    assert!(!transcript.truncated);
+    let reference = transcript.calls[0].details.as_ref().expect("details")["images"][0]
+        .get("ref")
+        .and_then(Value::as_str)
+        .expect("the details name the image")
+        .to_owned();
+    assert!(
+        transcript.calls[0].details.as_ref().expect("details")["images"][0]
+            .get("data")
+            .is_none(),
+        "the pixels left the row"
+    );
+
+    // The handshake finishes: the socket that answered is still the one here.
+    let synchronized = client.until(&|frame| matches!(frame, ServerFrame::Synchronized { .. }));
+    assert!(synchronized.is_some(), "the subscription reached its live position");
+
+    // The window asks for the bytes when it draws the row, and gets them whole.
+    let answer = request(
+        &mut client,
+        "shot-1",
+        Method::ThreadsImage,
+        json!({ "threadId": "t-shots", "ref": reference }),
+    );
+    assert!(answer.ok, "{:?}", answer.error);
+    let answered = answer.data.expect("an image");
+    assert_eq!(answered["ref"], json!(reference));
+    assert_eq!(answered["mimeType"], json!("image/png"));
+    assert_eq!(answered["bytes"], json!(image.len()));
+    assert_eq!(answered["data"], json!(encoded));
+    harness.shutdown();
+}
+
+/// A PNG header carrying a size, for a test image that reads as one.
+fn png_header(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes
 }
 
 #[test]

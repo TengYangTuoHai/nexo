@@ -20,4 +20,5 @@ libc = "0.2"
 mdns-sd = { version = "0.23.1", default-features = false }
 
 [dev-dependencies]
+base64 = "0.22"
 tungstenite = "0.24"

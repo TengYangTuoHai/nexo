@@ -31,6 +31,15 @@ Two rules the record shape carries, and that a translator must respect:
   dropped: this daemon owns the conversation, and replaying the host's copy would
   duplicate every row of a resumed session.
 
+A tool's structured result (`details`) is kept whole, because a client draws a
+tool-specific card from it. Pictures are the one part a translator has to report in
+the shape the daemon lifts out: `details.images` is a list of
+`{ "data": <base64>, "mimeType": "image/…" }`. The store writes those bytes beside
+the thread, names them in the row (`ref`), and serves them on demand (`threads.image`),
+so a screenshot costs every frame that lists the call nothing. An agent whose images
+arrive some other way reads inline in the transcript, and every page that mentions
+them carries them.
+
 The epoch on a source record is not a label. `source_records` dedupes by
 `(epoch, epoch_seq)` and keeps that key for the life of the state directory, so an
 epoch has to name one process generation for good: a generation that restarts at 1

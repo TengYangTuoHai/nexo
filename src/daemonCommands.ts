@@ -38,10 +38,12 @@ import {
   checkProject,
   checkThreadShell,
   checkThreadPage,
+  checkCallImage,
   checkTranscriptPage,
 } from "./protocolCheck";
 import type {
   AgentKind,
+  CallImage,
   JsonValue,
   WorkMode,
   Method,
@@ -625,6 +627,15 @@ export class DaemonCommands {
     input: { cursor?: string; limit?: number } = {},
   ): Promise<TranscriptPage> {
     return this.call("threads.messages", { threadId, ...input }, checkTranscriptPage);
+  }
+
+  /** The bytes behind one image a tool call reported.
+   *
+   * A row names its picture instead of carrying it, so a transcript page stays a
+   * page. This is asked when the row is drawn, and again after a reconnect; the
+   * answer is the same image a content-addressed reference names. */
+  callImage(threadId: string, ref: string): Promise<CallImage> {
+    return this.call("threads.image", { threadId, ref }, checkCallImage);
   }
 
   /* ----------------------------------------------------------- projects ---- */

@@ -63,3 +63,30 @@ test("a read image opens the same lightbox as any transcript image", async () =>
   await app.waitFor("id:image-lightbox", { state: "gone", timeout: 15000 });
   app.dispose();
 });
+
+test("a picture the daemon names draws when its bytes are here, and says so while they are not", async () => {
+  const app = await open("./support/process-images-probe.tsx", {
+    platform: "macos",
+    width: 720,
+    height: 560,
+    colorScheme: "light",
+  });
+  await app.waitFor("id:process-images-probe-named");
+  /* One reference has its bytes already (the cache is what a fetch writes into),
+   * the other does not: two boxes, one picture. */
+  await app.waitFor("id:process-probe-named-read-image-0");
+  await app.waitFor("id:process-probe-named-read-image-1");
+  await app.waitUntil(() => app.texts().includes("Loading image…"), { timeout: 10000 });
+  await app.wait(400);
+  await app.screenshot("shots/process-images-named.png");
+
+  /* The box is the same image view as any transcript picture: it opens the
+   * lightbox once its bytes are there. */
+  await app.press("id:process-probe-named-read-image-0");
+  await app.waitFor("id:image-lightbox", { timeout: 15000 });
+  expect(app.shows("id:image-lightbox")).toBe(true);
+  await app.screenshot("shots/process-images-named-lightbox.png");
+  await app.press("id:image-lightbox-close");
+  await app.waitFor("id:image-lightbox", { state: "gone", timeout: 15000 });
+  app.dispose();
+}, 60_000);

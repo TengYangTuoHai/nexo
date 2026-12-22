@@ -60,6 +60,17 @@ pub const MAX_PROMPT_ATTACHMENT_BYTES: usize = 4 * 1024 * 1024;
 /// How many entities one page carries at most.
 pub const MAX_PAGE_ITEMS: usize = 200;
 
+/// How much of a transcript the snapshot behind an open thread carries.
+///
+/// A page may hold [`MAX_PAGE_ITEMS`] rows and [`MAX_PAGE_BYTES`] of payload, but
+/// that is the ceiling a client that asks for history is allowed, not what opening
+/// a thread should cost. A window shows one screen, and pages backwards from it
+/// with `threads.messages`; asking for the ceiling made every open pay for a page
+/// the screen never draws — on a thread whose tool calls carry screenshots, the
+/// whole 6 MiB, in the frame that gates the first paint.
+pub const OPENING_TRANSCRIPT_ITEMS: usize = 40;
+pub const OPENING_TRANSCRIPT_BYTES: usize = 1024 * 1024;
+
 /// Maximum relevant events scanned for a scoped resume. Gaps caused by other
 /// subscriptions do not count; over-budget recovery becomes a fresh snapshot.
 pub const RESUME_MAX_GAP: u64 = 1_000;

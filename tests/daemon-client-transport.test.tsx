@@ -460,6 +460,29 @@ function initialize(socket: FakeSocket, snapshot: Snapshot, wireId = lastSubscri
 }
 
 describe("recovery boundaries", () => {
+  test("a view the daemon keeps dropping becomes an error, not a spinner", async () => {
+    const { client, sockets } = await reconnecting();
+    const read = client.subscribe("s-thread", { kind: "thread", threadId: "t-1" });
+    const failure = read.then(() => null, (error: unknown) => error as Error);
+    await flush();
+    /* Every connection greets, is asked for the view, and dies before answering it:
+     * that is what a real daemon does when the frame it built is over the bound. A
+     * reconnect is the right answer once; asking forever is the spinner that never
+     * ends, so the read has to become an error the window can say out loud. */
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      await waitUntil(() => sockets.length >= attempt);
+      const socket = sockets[attempt - 1];
+      await waitUntil(() => socket.sent.some(frame => frame.kind === "subscribe"));
+      socket.fail("frame over the bound");
+      await flush();
+    }
+
+    const error = await failure;
+    expect(error?.message).toContain("dropped the connection");
+    expect(sockets.at(-1)!.sent.filter(frame => frame.kind === "subscribe").length).toBe(0);
+    await client.stop();
+  });
+
   test("replacing the store invalidates every baseline and preserves an action's unknown outcome", async () => {
     const sockets: FakeSocket[] = [];
     let invalidated = 0;

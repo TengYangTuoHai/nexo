@@ -91,21 +91,46 @@ export function openImagePreview(src: string): void {
   previewImage.set(src);
 }
 
-export function MessageImage(props: { src: string; index: number; compact: boolean; prefix?: string }) {
-  const failed = () => imageFailed(props.src);
-  const retry = () => imageRetry(props.src);
-  const fit = () => props.compact ? null : singleFit(imageDimensions(props.src));
+/** One picture in the transcript.
+ *
+ * `src` is `null` while the bytes are still being fetched — a tool result names its
+ * image now, and the row asks for the bytes when it is drawn. `expected` is the
+ * size the daemon read from the image header, so the box is already the right shape
+ * when the picture lands instead of resizing under the reader. `failed` is a fetch
+ * that failed, which the box offers to retry the same way it offers for a broken
+ * image. */
+export function MessageImage(props: {
+  src: string | null;
+  index: number;
+  compact: boolean;
+  prefix?: string;
+  expected?: { width: number; height: number };
+  failed?: boolean;
+  onRetry?: () => void;
+}) {
+  const source = () => props.src ?? "";
+  const failed = () => props.failed === true || (props.src !== null && imageFailed(props.src));
+  const retry = () => {
+    if (props.onRetry !== undefined) props.onRetry();
+    else if (props.src !== null) retryImage(props.src);
+  };
+  /* The attempt count is read, never advanced, while drawing: it is only the key
+   * that makes a retried image mount afresh. Advancing it belongs to a press. */
+  const attempts = () => props.src === null ? 0 : imageRetry(props.src);
+  const fit = () => props.compact ? null
+    : singleFit(imageDimensions(source()) ?? props.expected);
   const width = () => props.compact ? TILE_SIZE : fit()!.width;
   const height = () => props.compact ? TILE_SIZE : fit()!.height;
   const open = () => {
-    if (failed()) retryImage(props.src);
-    else openImagePreview(props.src);
+    if (failed()) retry();
+    else if (props.src !== null) openImagePreview(props.src);
   };
   const contextMenu = (pagePosition: { x: number; y: number }) => {
-    if (failed()) return;
+    if (failed() || props.src === null) return;
+    const src = props.src;
     void Menu.popup([
-      { label: t("transcript.image.open"), onSelect: () => openImagePreview(props.src) },
-      { label: t("transcript.image.copy"), onSelect: () => { void Clipboard.writeImage(props.src).catch(() => {}); } },
+      { label: t("transcript.image.open"), onSelect: () => openImagePreview(src) },
+      { label: t("transcript.image.copy"), onSelect: () => { void Clipboard.writeImage(src).catch(() => {}); } },
     ], pagePosition);
   };
   return (
@@ -138,22 +163,24 @@ export function MessageImage(props: { src: string; index: number; compact: boole
         </Text>
       </If>
       <If when={!failed()}>
-        <Each of={[props.src]} key={() => `${props.src}:${retry()}`}>
-          {(src) => (
-            <Image
-              src={src()}
-              onLoad={(event) => noteImageSize(src(), event.size)}
-              onError={() => noteImageError(src())}
-              style={{
-                width: "100%",
-                height: "100%",
-                objectFit: "cover",
-                objectPosition: fit()?.objectPosition ?? "center",
-              }}
-            />
-          )}
-        </Each>
-        <If when={!imageLoaded(props.src)}>
+        <If when={props.src !== null}>
+          <Each of={[source()]} key={() => `${source()}:${attempts()}`}>
+            {(src) => (
+              <Image
+                src={src()}
+                onLoad={(event) => noteImageSize(src(), event.size)}
+                onError={() => noteImageError(src())}
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "cover",
+                  objectPosition: fit()?.objectPosition ?? "center",
+                }}
+              />
+            )}
+          </Each>
+        </If>
+        <If when={!imageLoaded(source())}>
           <Text style={{
             position: "absolute",
             color: palette.mutedForeground,

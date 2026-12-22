@@ -142,6 +142,25 @@ export type SubagentStep =
   | { kind: "text"; text: string }
   | { kind: "call"; name: string; text: string | null };
 
+/** One picture a tool result carried.
+ *
+ * The daemon writes a screenshot beside the thread and names it, so a transcript
+ * page, a live update and a replay stay small; the bytes are asked for when the
+ * row is drawn. `data` is the older inline form, still worth drawing: a row read
+ * from a store that has not moved its images out yet carries it.
+ */
+export type ToolImage =
+  | { kind: "data"; src: string }
+  | {
+      kind: "ref";
+      ref: string;
+      mimeType: string;
+      bytes: number;
+      /** The size the daemon read from the image header, when it could. */
+      width?: number;
+      height?: number;
+    };
+
 /** One tool call as the transcript draws it. */
 export type CallRow = {
   kind: "call";
@@ -161,8 +180,8 @@ export type CallRow = {
   diff?: CallDiff;
   /** A short, tool-specific line drawn from ei's structured result. */
   detail?: string;
-  /** Pictures a tool result carried, as data URIs. */
-  images?: readonly string[];
+  /** Pictures a tool result carried, in the form the daemon sent them. */
+  images?: readonly ToolImage[];
   /** The steps a subagent took while its parent call ran. */
   subagent?: readonly SubagentStep[];
 };
@@ -191,7 +210,7 @@ export type ProcessRow = {
   endedAt: number | null;
   /** Pictures the chain's tools returned, in the order their calls ran. Drawn
    * outside the chain's disclosure so the images a step read stay in reach. */
-  images?: readonly string[];
+  images?: readonly ToolImage[];
   foldId?: string;
 };
 
@@ -466,17 +485,37 @@ function detailOf(name: string, details: Record<string, unknown> | null | undefi
   return undefined;
 }
 
-/** The images a tool result carried, as data URIs the transcript can draw. */
-function imagesOf(details: Record<string, unknown> | null | undefined): string[] {
+/** The pictures a tool result carried, in the form it carried them.
+ *
+ * A current daemon names a file written beside the thread (`ref`) and states the
+ * header's size; an older one still inlines the bytes (`data`). Both are drawn by
+ * the same row — the first fetches its bytes when it is on screen.
+ */
+function imagesOf(details: Record<string, unknown> | null | undefined): ToolImage[] {
   const images = details?.images;
   if (!Array.isArray(images)) return [];
-  const out: string[] = [];
+  const out: ToolImage[] = [];
   for (const image of images) {
     if (!image || typeof image !== "object") continue;
-    const data = "data" in image ? (image as { data: unknown }).data : undefined;
     const mimeType = "mimeType" in image ? (image as { mimeType: unknown }).mimeType : undefined;
-    if (typeof data !== "string" || data === "" || typeof mimeType !== "string" || mimeType === "") continue;
-    out.push(imageSource({ data, mimeType }));
+    if (typeof mimeType !== "string" || mimeType === "") continue;
+    const reference = "ref" in image ? (image as { ref: unknown }).ref : undefined;
+    if (typeof reference === "string" && reference !== "") {
+      const bytes = "bytes" in image ? (image as { bytes: unknown }).bytes : undefined;
+      const width = "width" in image ? (image as { width: unknown }).width : undefined;
+      const height = "height" in image ? (image as { height: unknown }).height : undefined;
+      out.push({
+        kind: "ref",
+        ref: reference,
+        mimeType,
+        bytes: typeof bytes === "number" ? bytes : 0,
+        ...(typeof width === "number" && typeof height === "number" ? { width, height } : {}),
+      });
+      continue;
+    }
+    const data = "data" in image ? (image as { data: unknown }).data : undefined;
+    if (typeof data !== "string" || data === "") continue;
+    out.push({ kind: "data", src: imageSource({ data, mimeType }) });
   }
   return out;
 }
@@ -570,8 +609,8 @@ function textRowId(messageId: string, textIndex: number): string {
 }
 
 /** The pictures a chain's calls returned, in call order. */
-function processImages(items: readonly (ThoughtRow | CallRow)[]): string[] {
-  const images: string[] = [];
+function processImages(items: readonly (ThoughtRow | CallRow)[]): ToolImage[] {
+  const images: ToolImage[] = [];
   for (const item of items) {
     if (item.kind === "call" && item.images) images.push(...item.images);
   }

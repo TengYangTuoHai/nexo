@@ -213,6 +213,7 @@ pub fn typescript_types() -> String {
         decl::<entities::Message>(),
         decl::<entities::CallState>(),
         decl::<entities::Call>(),
+        decl::<entities::CallImage>(),
         decl::<entities::QueuedPrompt>(),
         decl::<entities::Queue>(),
         decl::<entities::WorktreeSetup>(),

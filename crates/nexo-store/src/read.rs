@@ -12,7 +12,7 @@
 use crate::error::StoreError;
 use crate::rows;
 use nexo_proto::entities::{
-    Job, Message, Project, Queue, Runtime, ThreadShell, Usage, WorktreeSetup,
+    Call, Job, Message, Project, Queue, Runtime, ThreadShell, Usage, WorktreeSetup,
 };
 use nexo_proto::events::{EventBody, ThreadEvent};
 use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
@@ -201,12 +201,24 @@ pub fn transcript_page(
         None => i64::MAX,
     };
 
+    // A message and its calls are one unit of the page: the wire carries both, and
+    // a call's details can be megabytes on their own — a tool that read an image
+    // keeps the pixels here, whole, because a card is drawn from them. The budget
+    // therefore counts the pair. Counting messages alone let an image-heavy thread
+    // build a page whose frame was past `MAX_FRAME_BYTES`, which the daemon refuses
+    // to write: it dropped the socket instead, every reconnect asked for the same
+    // page, and the thread only ever showed its spinner.
     let mut messages: Vec<Message> = Vec::new();
+    let mut calls_of: Vec<Vec<Call>> = Vec::new();
     let mut used_bytes = 0usize;
     let mut truncated = false;
     let mut last_rowid = before_rowid;
 
     {
+        let mut calls_statement = connection.prepare(&format!(
+            "SELECT {} FROM calls WHERE message_id = ?1 ORDER BY rowid",
+            rows::CALL_COLUMNS
+        ))?;
         let mut statement = connection.prepare(&format!(
             "SELECT {}, rowid FROM messages WHERE thread_id = ?1 AND rowid < ?2 ORDER BY rowid DESC",
             rows::MESSAGE_COLUMNS
@@ -215,7 +227,14 @@ pub fn transcript_page(
         while let Some(row) = rows.next()? {
             let rowid: i64 = row.get("rowid")?;
             let message = rows::read_message(row)?;
-            let size = serialized_size(&message)?;
+            let calls = calls_of_message(&mut calls_statement, &message.id)?;
+            let mut size = serialized_size(&message)?;
+            for call in &calls {
+                size += serialized_size(call)?;
+            }
+            // The first row is taken whatever it weighs: a page that stopped before
+            // it held anything would say the thread has no transcript, and the client
+            // would have nothing to page back from.
             if !messages.is_empty() && (messages.len() >= limit || used_bytes + size > max_bytes) {
                 truncated = true;
                 break;
@@ -223,31 +242,15 @@ pub fn transcript_page(
             used_bytes += size;
             last_rowid = rowid;
             messages.push(message);
+            calls_of.push(calls);
         }
     }
 
     messages.reverse();
-
-    // The calls belonging to the messages on this page, so a page cannot end
-    // between a call and its result.
-    let mut calls = Vec::new();
-    if !messages.is_empty() {
-        let placeholders = messages
-            .iter()
-            .map(|_| "?")
-            .collect::<Vec<&str>>()
-            .join(",");
-        let mut statement = connection.prepare(&format!(
-            "SELECT {} FROM calls WHERE message_id IN ({placeholders}) ORDER BY rowid",
-            rows::CALL_COLUMNS
-        ))?;
-        let mut rows = statement.query(rusqlite::params_from_iter(
-            messages.iter().map(|message| message.id.as_str()),
-        ))?;
-        while let Some(row) = rows.next()? {
-            calls.push(rows::read_call(row)?);
-        }
-    }
+    // The calls belonging to the messages on this page, in the order their messages
+    // asked for them, so a page cannot end between a call and its result.
+    calls_of.reverse();
+    let calls: Vec<Call> = calls_of.into_iter().flatten().collect();
 
     let total = connection.query_row(
         "SELECT count(*) FROM messages WHERE thread_id = ?1",
@@ -285,6 +288,23 @@ pub fn transcript_page(
         calls,
         runs: (!runs.is_empty()).then_some(runs),
     })
+}
+
+/// The calls one message asked for, in the order it asked. Read through
+/// the prepared statement it is handed, one message at a time: a page needs each
+/// message's own weight before it can decide whether that message fits, and
+/// preparing that query per message cost more than the read itself (measured:
+/// 2.2 ms to 5.1 ms for a 200-row page).
+fn calls_of_message(
+    statement: &mut rusqlite::Statement<'_>,
+    message_id: &str,
+) -> Result<Vec<Call>, StoreError> {
+    let mut rows = statement.query([message_id])?;
+    let mut calls = Vec::new();
+    while let Some(row) = rows.next()? {
+        calls.push(rows::read_call(row)?);
+    }
+    Ok(calls)
 }
 
 /* ------------------------------------------------------------------ events ---- */
@@ -441,6 +461,14 @@ pub fn snapshot(
         limit: Some(nexo_proto::MAX_PAGE_ITEMS as u32),
         max_bytes: Some(nexo_proto::MAX_PAGE_BYTES as u32),
     };
+    // A shell lists rows the sidebar draws at once, so its page is the page
+    // bound. A thread's transcript is paged backwards by the window, so the
+    // snapshot carries an opening screen and nothing more.
+    let transcript_request = PageRequest {
+        cursor: None,
+        limit: Some(nexo_proto::OPENING_TRANSCRIPT_ITEMS as u32),
+        max_bytes: Some(nexo_proto::OPENING_TRANSCRIPT_BYTES as u32),
+    };
     let threads = match scope {
         Scope::Thread { thread_id } => {
             let items: Vec<_> = thread_by_id(connection, thread_id)?.into_iter().collect();
@@ -463,7 +491,7 @@ pub fn snapshot(
         // question that is waiting on a person.
         Scope::Shell { .. } => (None, None, None, Vec::new(), None, None),
         Scope::Thread { thread_id } => (
-            Some(transcript_page(connection, thread_id, &page_request)?),
+            Some(transcript_page(connection, thread_id, &transcript_request)?),
             rows::read_queue(connection, thread_id)?,
             read_usage(connection, thread_id)?,
             read_jobs(connection, thread_id)?,

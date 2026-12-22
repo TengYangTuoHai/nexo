@@ -17,6 +17,7 @@ use nexo_proto::pages::PageRequest;
 use nexo_proto::receipt::{ReceiptState, Replay};
 use nexo_proto::seq::Seq;
 use nexo_proto::subscribe::{Scope, Subscribe};
+use base64::Engine;
 use nexo_store::{Append, Claim, InitialView, Store, StoreOptions};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -191,6 +192,16 @@ fn page(limit: u32) -> PageRequest {
         limit: Some(limit),
         max_bytes: None,
     }
+}
+
+/// A PNG header carrying nothing but the size a client draws a placeholder from.
+fn png_bytes(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes
 }
 
 #[test]
@@ -1189,6 +1200,99 @@ fn a_byte_bound_stops_a_page_and_says_so() {
 }
 
 #[test]
+fn a_page_counts_the_calls_it_carries_against_its_byte_bound() {
+    let dir = TempDir::new("call-bytes");
+    let store = dir.open();
+    open_thread(&store, START);
+    /* A tool that reads an image keeps the pixels in the call's details, so one
+     * call weighs megabytes while its message is a sentence. A budget that counted
+     * only messages let such a page past `MAX_FRAME_BYTES` — four of them would be
+     * ten megabytes — and the daemon then refused the frame instead of answering. */
+    let pixels = "x".repeat(2_500_000);
+    for index in 0..4 {
+        let id = format!("m-{index}");
+        store
+            .append(Append::new(
+                THREAD,
+                START + index,
+                vec![
+                    EventBody::MessageUpsert {
+                        message: message(&id, &format!("Read screenshot {index}"), START + index),
+                    },
+                    EventBody::CallUpsert {
+                        call: Call {
+                            name: "read_image".to_owned(),
+                            state: CallState::Done,
+                            ended_at_ms: Some(START + index),
+                            details: Some(json!({ "images": [{ "data": pixels }] })),
+                            ..call(&format!("c-{index}"), &id)
+                        },
+                    },
+                ],
+            ))
+            .expect("append");
+    }
+
+    let page = store.transcript_page(THREAD, page(10)).expect("page");
+    assert!(page.truncated, "the byte bound stopped the page");
+    assert_eq!(page.messages.len(), 2, "two calls fit inside the budget");
+    assert_eq!(page.calls.len(), 2, "calls travel with the messages they belong to");
+    assert!(page.next_cursor.is_some());
+
+    let bytes = serde_json::to_string(&page).expect("serialize").len();
+    assert!(
+        bytes <= nexo_proto::MAX_FRAME_BYTES,
+        "a page must fit one frame, and this one is {bytes} bytes"
+    );
+    assert!(
+        bytes > nexo_proto::MAX_PAGE_BYTES / 2,
+        "the calls were counted, so the page is near its budget: {bytes} bytes"
+    );
+}
+
+#[test]
+fn a_page_takes_its_newest_row_even_when_that_row_alone_is_over_budget() {
+    let dir = TempDir::new("one-heavy-row");
+    let store = dir.open();
+    open_thread(&store, START);
+    let pixels = "x".repeat(6_500_000);
+    store
+        .append(Append::new(
+            THREAD,
+            START,
+            vec![
+                EventBody::MessageUpsert {
+                    message: message("m-1", "Read one screenshot", START),
+                },
+                EventBody::CallUpsert {
+                    call: Call {
+                        name: "read_image".to_owned(),
+                        state: CallState::Done,
+                        ended_at_ms: Some(START + 1),
+                        details: Some(json!({ "images": [{ "data": pixels }] })),
+                        ..call("c-1", "m-1")
+                    },
+                },
+            ],
+        ))
+        .expect("append");
+
+    /* An empty page would say the thread has no transcript, and the client would
+     * have no cursor to page back from. One row past the page budget is still one
+     * frame; the envelope's headroom is what that leans on. */
+    let page = store.transcript_page(THREAD, page(10)).expect("page");
+    assert!(!page.truncated, "there was nothing older to leave out");
+    assert_eq!(page.messages.len(), 1);
+    assert_eq!(page.calls.len(), 1);
+    assert!(page.next_cursor.is_none());
+    let bytes = serde_json::to_string(&page).expect("serialize").len();
+    assert!(
+        bytes <= nexo_proto::MAX_FRAME_BYTES,
+        "one row still has to fit a frame: {bytes} bytes"
+    );
+}
+
+#[test]
 fn a_cursor_from_another_thread_is_refused_rather_than_misread() {
     let dir = TempDir::new("cursor");
     let store = dir.open();
@@ -1271,6 +1375,173 @@ fn a_call_keeps_its_structured_details_across_a_store_roundtrip() {
     assert_eq!(page.calls[0].details, Some(details));
 }
 
+#[test]
+fn a_call_image_is_written_beside_the_thread_and_named_in_every_frame() {
+    let dir = TempDir::new("call-image");
+    let store = dir.open();
+    open_thread(&store, START);
+    let image = png_bytes(1_200, 800);
+    let appended = store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![
+                EventBody::MessageUpsert {
+                    message: message("m-1", "Reading the screenshot", START + 1),
+                },
+                EventBody::CallUpsert {
+                    call: Call {
+                        name: "read_image".to_owned(),
+                        state: CallState::Done,
+                        ended_at_ms: Some(START + 1),
+                        details: Some(json!({
+                            "images": [{
+                                "data": base64::engine::general_purpose::STANDARD.encode(&image),
+                                "mimeType": "image/png",
+                            }],
+                        })),
+                        ..call("c-1", "m-1")
+                    },
+                },
+            ],
+        ))
+        .expect("append");
+
+    /* The live update is what a subscribed window applies, so it must name the
+     * file too — otherwise every screenshot read during a session is a megabyte
+     * pushed through one frame. */
+    let EventBody::CallUpsert { call: live } = &appended.events[1].body else {
+        panic!("the call is the second event");
+    };
+    let named = &live.details.as_ref().expect("details")["images"][0];
+    let name = named["ref"].as_str().expect("a reference");
+    assert!(named.get("data").is_none(), "the pixels left the event");
+    assert_eq!(named["width"], json!(1_200));
+    assert_eq!(named["height"], json!(800));
+    assert_eq!(named["bytes"], json!(image.len()));
+
+    // The row a page reads is the same form.
+    let page = store.transcript_page(THREAD, page(10)).expect("page");
+    assert_eq!(
+        page.calls[0].details.as_ref().expect("details")["images"][0]["ref"],
+        json!(name)
+    );
+    // And the bytes are beside the thread, under the reference.
+    let path = dir
+        .path()
+        .join("attachments")
+        .join(THREAD)
+        .join("images")
+        .join(name);
+    assert_eq!(std::fs::read(&path).expect("the image file"), image);
+}
+
+#[test]
+fn a_store_from_before_images_were_files_moves_them_out_when_it_opens() {
+    let dir = TempDir::new("backfill-images");
+    let image = png_bytes(640, 480);
+    let inline = json!({
+        "images": [{
+            "data": base64::engine::general_purpose::STANDARD.encode(&image),
+            "mimeType": "image/png",
+        }],
+    });
+    {
+        let store = dir.open();
+        open_thread(&store, START);
+        store
+            .append(Append::new(
+                THREAD,
+                START + 1,
+                vec![
+                    EventBody::MessageUpsert {
+                        message: message("m-1", "Reading the screenshot", START + 1),
+                    },
+                    EventBody::CallUpsert {
+                        call: Call {
+                            name: "read_image".to_owned(),
+                            state: CallState::Done,
+                            details: Some(inline.clone()),
+                            ..call("c-1", "m-1")
+                        },
+                    },
+                ],
+            ))
+            .expect("append");
+    }
+
+    /* Put the store back the way an older build left it: the row and the log both
+     * carry the pixels inline, and nothing has recorded the move yet. */
+    let database = dir.path().join("store.db");
+    {
+        let connection = rusqlite::Connection::open(&database).expect("open the file");
+        connection
+            .execute("UPDATE calls SET details_json = ?1", [inline.to_string()])
+            .expect("inline row");
+        let payload: String = connection
+            .query_row(
+                "SELECT payload_json FROM events WHERE kind = 'callUpsert'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the call event");
+        let mut event: nexo_proto::events::ThreadEvent =
+            serde_json::from_str(&payload).expect("event");
+        let nexo_proto::events::EventBody::CallUpsert { call } = &mut event.body else {
+            panic!("the event names a call");
+        };
+        call.details = Some(inline.clone());
+        connection
+            .execute(
+                "UPDATE events SET payload_json = ?1 WHERE kind = 'callUpsert'",
+                [serde_json::to_string(&event).expect("event json")],
+            )
+            .expect("inline log");
+        connection
+            .execute("DELETE FROM metadata WHERE key = 'inline_images_extracted'", [])
+            .expect("forget the pass");
+    }
+
+    let store = dir.open();
+    let page = store.transcript_page(THREAD, page(10)).expect("page");
+    let named = &page.calls[0].details.as_ref().expect("details")["images"][0];
+    let name = named["ref"].as_str().expect("a reference");
+    assert!(named.get("data").is_none(), "the row moved its pixels out");
+    assert_eq!(
+        std::fs::read(
+            dir.path()
+                .join("attachments")
+                .join(THREAD)
+                .join("images")
+                .join(name)
+        )
+        .expect("the image file"),
+        image
+    );
+    let replay = store.events_after(
+        &Scope::Thread {
+            thread_id: THREAD.to_owned(),
+        },
+        Seq::ZERO,
+        100,
+        1 << 20,
+    );
+    let replayed = replay.expect("replay").0;
+    let replayed_call = replayed
+        .iter()
+        .find_map(|event| match &event.body {
+            EventBody::CallUpsert { call } => Some(call),
+            _ => None,
+        })
+        .expect("the replay names the call");
+    assert!(
+        replayed_call.details.as_ref().expect("details")["images"][0]
+            .get("data")
+            .is_none(),
+        "the log moved its pixels out too"
+    );
+}
+
 /* ------------------------------------------------------------- snapshot and
 replay ---- */
 
@@ -1338,6 +1609,70 @@ fn a_snapshot_names_one_position_for_everything_in_it() {
         RuntimeState::Running
     );
     assert_eq!(snapshot.store_id, store.store_id());
+}
+
+/// A window shows one screen. Opening a thread must cost that screen, not the
+/// page a client is allowed to ask for: the snapshot is what gates the first paint,
+/// and it arrives in one frame.
+#[test]
+fn a_thread_snapshot_carries_an_opening_screen_and_a_cursor_for_the_rest() {
+    let dir = TempDir::new("opening-page");
+    let store = dir.open();
+    open_thread(&store, START);
+    for index in 1..=90 {
+        store
+            .append(Append::new(
+                THREAD,
+                START + index,
+                vec![EventBody::MessageUpsert {
+                    message: message(
+                        &format!("m-{index}"),
+                        &format!("row {index}"),
+                        START + index,
+                    ),
+                }],
+            ))
+            .expect("append a row");
+    }
+
+    let snapshot = store
+        .snapshot(
+            "sub-open",
+            &Scope::Thread {
+                thread_id: THREAD.to_owned(),
+            },
+        )
+        .expect("snapshot");
+    let transcript = snapshot.transcript.expect("transcript");
+    assert_eq!(
+        transcript.messages.len(),
+        nexo_proto::OPENING_TRANSCRIPT_ITEMS,
+        "the opening page is one screen's worth, not the page ceiling"
+    );
+    assert!(transcript.truncated, "there are older rows to page back to");
+    assert!(
+        transcript.messages.last().is_some_and(|message| message.id == "m-90"),
+        "the opening page ends at the newest row"
+    );
+
+    /* The cursor walks backwards from there, so the same thread reads whole. */
+    let mut seen = transcript.messages.len();
+    let mut cursor = transcript.next_cursor;
+    while let Some(after) = cursor {
+        let page = store
+            .transcript_page(
+                THREAD,
+                PageRequest {
+                    cursor: Some(after),
+                    limit: None,
+                    max_bytes: None,
+                },
+            )
+            .expect("older page");
+        seen += page.messages.len();
+        cursor = page.next_cursor;
+    }
+    assert_eq!(seen, 90, "every row is reachable from the opening page");
 }
 
 #[test]

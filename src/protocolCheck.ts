@@ -57,6 +57,7 @@ import type {
   ResyncRequired,
   Replay,
   Snapshot,
+  CallImage,
   StoreInfo,
   Subscribe,
   ThreadEvent,
@@ -118,6 +119,7 @@ export const METHODS: readonly Method[] = [
   "threads.pin",
   "threads.setWorkMode",
   "threads.messages",
+  "threads.image",
   "threads.searchMessages",
   "threads.searchMessage",
   "projects.register",
@@ -765,6 +767,17 @@ export function checkTranscriptPage(value: unknown, path = "value"): TranscriptP
     throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
     truncated: boolean(object, "truncated", path),
     totalMessages: number(object, "totalMessages", path),
+  };
+}
+
+export function checkCallImage(value: unknown, path = "value"): CallImage {
+  const object = record(value, path);
+  return {
+    threadId: requiredString(object, "threadId", path),
+    ref: requiredString(object, "ref", path),
+    mimeType: requiredString(object, "mimeType", path),
+    bytes: number(object, "bytes", path),
+    data: requiredString(object, "data", path),
   };
 }
 

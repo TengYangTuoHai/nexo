@@ -81,6 +81,8 @@ type Subscription = {
   cursor: number | null;
   synchronized: boolean;
   resyncs: number;
+  /** Sockets lost before this subscription ever got its first view. */
+  drops: number;
   resolve: () => void;
   reject: (error: Error) => void;
 };
@@ -95,6 +97,11 @@ const HEARTBEAT_INTERVAL_MS = 30_000;
  * request timeout alone cannot tell a slow daemon from a wedged connection: a
  * daemon busy with a query still answers pings, a wedged socket does not. */
 const HEARTBEAT_TIMEOUT_MS = 10_000;
+/** How many sockets one subscription may lose before it has ever been given a
+ * view. A daemon that answers a subscription by refusing the frame drops the
+ * socket, and the reconnect asks for the same view again; after this many, the
+ * answer is not coming and the person is told so instead of watching a spinner. */
+const MAX_SUBSCRIPTION_DROPS = 2;
 
 /** Whether a payload names a thread. The agent catalog is the one method whose
  * payload either names one or asks about an agent that has none. */
@@ -242,7 +249,7 @@ export class DaemonClient {
     if (!this.connection || this.state !== "live") return Promise.reject(new Error("the daemon is not connected"));
     return new Promise<void>((resolve, reject) => {
       const subscription: Subscription = { id, wireId: "", scope, cursor: null,
-        synchronized: false, resyncs: 0, resolve, reject };
+        synchronized: false, resyncs: 0, drops: 0, resolve, reject };
       this.subscriptions.set(id, subscription);
       void this.sendSubscribe(subscription).catch(error => {
         this.unsubscribe(id);
@@ -413,7 +420,14 @@ export class DaemonClient {
     for (const pending of this.requests.values()) {
       if (!pending.mutation || !pending.sent) this.finish(pending, this.lost(pending, detail));
     }
-    for (const subscription of this.subscriptions.values()) subscription.synchronized = false;
+    for (const subscription of this.subscriptions.values()) {
+      subscription.synchronized = false;
+      /* A socket that ended before this subscription's first view is not a resume:
+       * nothing was read, so reconnecting asks for the whole thing again. Counting
+       * those is what tells "the daemon keeps refusing this view" apart from "a link
+       * wobbled once". */
+      if (subscription.cursor === null) subscription.drops += 1;
+    }
     this.scheduleReconnect(this.generation, 0, detail);
   }
 
@@ -430,6 +444,13 @@ export class DaemonClient {
       if (generation !== this.generation) return;
       void this.open(generation).then(() => {
         for (const subscription of this.subscriptions.values()) {
+          if (subscription.drops > MAX_SUBSCRIPTION_DROPS) {
+            subscription.reject(new Error(
+              "the daemon dropped the connection before this view could be read",
+            ));
+            this.unsubscribe(subscription.id);
+            continue;
+          }
           void this.sendSubscribe(subscription).catch(error => subscription.reject(asError(error)));
         }
         void this.reconcile(generation);

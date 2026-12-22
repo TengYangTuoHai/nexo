@@ -24,7 +24,22 @@ import dshEditIcon from "../assets/icons/dsh-edit.svg";
 import dshSearchIcon from "../assets/icons/dsh-search.svg";
 import dshSparkleIcon from "../assets/icons/dsh-sparkle.svg";
 import dshThinkIcon from "../assets/icons/dsh-think.svg";
-import { CONTENT_MAX_WIDTH, now, runningThoughtId, runStartedAt } from "./appModel";
+import {
+  activeEnvironmentId,
+  connection,
+  CONTENT_MAX_WIDTH,
+  now,
+  runningThoughtId,
+  runStartedAt,
+} from "./appModel";
+import { activeThreadId } from "./threads";
+import {
+  callImageFailure,
+  callImageKey,
+  callImageSource,
+  ensureCallImage,
+  retryCallImage,
+} from "./callImages";
 import { palette, withAlpha } from "./theme";
 import { EASE, MOTION, duration, loops } from "./motion";
 import {
@@ -42,6 +57,7 @@ import type {
   ProcessRow,
   SubagentStep,
   ThoughtRow,
+  ToolImage,
   ToolVariant,
   TurnFoldRow,
 } from "./timeline";
@@ -598,6 +614,65 @@ export function StepProcessGroup(props: { row: () => ProcessRow }) {
   );
 }
 
+/** One picture a tool result carried, in the form the daemon sent it.
+ *
+ * An inline picture is drawn as it is. A referenced one is fetched the first time
+ * its row is drawn — the bytes are on the daemon beside the thread, and asking for
+ * them here is what keeps them out of every frame that lists the call. The box is
+ * sized from the header the daemon read, so the picture does not resize the row
+ * under the reader when it lands. */
+function CallImage(props: { image: () => ToolImage; index: number; compact: boolean; prefix: string }) {
+  const image = () => props.image();
+  const threadId = () => activeThreadId();
+  const environment = () => activeEnvironmentId();
+  const key = () => {
+    const current = image();
+    const thread = threadId();
+    return current.kind === "ref" && thread !== null
+      ? callImageKey(environment(), thread, current.ref)
+      : null;
+  };
+  effect(() => {
+    const current = image();
+    const thread = threadId();
+    // Reading the connection too is what retries the pictures of a thread that
+    // was opened while its daemon was still connecting.
+    const ready = connection();
+    if (current.kind !== "ref" || thread === null || ready === "disconnected") return;
+    ensureCallImage(callImageKey(environment(), thread, current.ref), environment(), thread, current.ref);
+  });
+  const source = () => {
+    const current = image();
+    if (current.kind === "data") return current.src;
+    const cacheKey = key();
+    return cacheKey === null ? null : callImageSource(cacheKey);
+  };
+  const failure = () => {
+    const cacheKey = key();
+    return cacheKey === null ? null : callImageFailure(cacheKey);
+  };
+  const expected = () => {
+    const current = image();
+    return current.kind === "ref" && current.width !== undefined && current.height !== undefined
+      ? { width: current.width, height: current.height }
+      : undefined;
+  };
+  return (
+    <MessageImage
+      src={source()}
+      index={props.index}
+      compact={props.compact}
+      prefix={props.prefix}
+      expected={expected()}
+      failed={failure() !== null}
+      onRetry={() => {
+        const cacheKey = key();
+        if (cacheKey !== null) retryCallImage(cacheKey);
+      }}
+    />
+  );
+}
+
 /** The pictures a chain's tools read, drawn below the chain rather than inside
  * each tool's card, so they stay in reach while the chain's steps are closed. */
 function ProcessImages(props: { row: () => ProcessRow }) {
@@ -617,9 +692,9 @@ function ProcessImages(props: { row: () => ProcessRow }) {
         }}
       >
         <Each of={images()} key={(_, index) => String(index)}>
-          {(src, index) => (
-            <MessageImage
-              src={src()}
+          {(image, index) => (
+            <CallImage
+              image={image}
               index={index()}
               compact={images().length > 1}
               prefix={`process-${row().id}-read`}

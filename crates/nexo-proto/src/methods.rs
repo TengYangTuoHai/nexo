@@ -104,6 +104,10 @@ pub enum Method {
     /// it, which is why the value is the row's and not a window's.
     ThreadsSetWorkMode,
     ThreadsMessages,
+    /// The bytes behind one reference in a tool call's details. A transcript page
+    /// names an image instead of carrying it, and a window asks for it when the row
+    /// is on screen — so opening a thread costs its rows, not its screenshots.
+    ThreadsImage,
     ThreadsSearchMessages,
     ThreadsSearchMessage,
     /// Names the checkout a project is, so the daemon can start a thread's Pi
@@ -160,7 +164,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 77] = [
+pub const METHODS: [Method; 78] = [
     Method::CommandsGet,
     Method::ThreadsSubmit,
     Method::PiSend,
@@ -203,6 +207,7 @@ pub const METHODS: [Method; 77] = [
     Method::ThreadsPin,
     Method::ThreadsSetWorkMode,
     Method::ThreadsMessages,
+    Method::ThreadsImage,
     Method::ThreadsSearchMessages,
     Method::ThreadsSearchMessage,
     Method::ProjectsRegister,
@@ -286,6 +291,7 @@ impl Method {
             Method::ThreadsPin => "threads.pin",
             Method::ThreadsSetWorkMode => "threads.setWorkMode",
             Method::ThreadsMessages => "threads.messages",
+            Method::ThreadsImage => "threads.image",
             Method::ThreadsSearchMessages => "threads.searchMessages",
             Method::ThreadsSearchMessage => "threads.searchMessage",
             Method::ProjectsRegister => "projects.register",
@@ -334,6 +340,7 @@ impl Method {
             Method::CommandsGet
                 | Method::ThreadsList
                 | Method::ThreadsMessages
+                | Method::ThreadsImage
                 | Method::ThreadsSearchMessages
                 | Method::ThreadsSearchMessage
                 | Method::PiAvailableModels

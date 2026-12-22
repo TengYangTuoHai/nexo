@@ -282,10 +282,55 @@ test("a process chain carries the pictures its tools returned", () => {
   );
 
   expect(groups(rows).map((row) => row.images)).toEqual([[
-    "data:image/png;base64,aW1hZ2U=",
-    "data:image/jpeg;base64,b3RoZXI=",
+    { kind: "data", src: "data:image/png;base64,aW1hZ2U=" },
+    { kind: "data", src: "data:image/jpeg;base64,b3RoZXI=" },
   ]]);
   /* A chain's pictures stay with the chain when a completed turn folds its work. */
   expect(visibleTranscriptRows(rows, []).some((row) => row.kind === "process")).toBe(false);
   expect(visibleTranscriptRows(rows, ["turn:u1"]).filter((row) => row.kind === "process")).toHaveLength(1);
+});
+
+test("a picture the daemon names is a reference the row resolves later", () => {
+  const named: ToolCallRow = {
+    id: "read-shot",
+    name: "read_image",
+    args: { file_path: "/work/shot.png" },
+    at: 2_000,
+    failed: false,
+    running: false,
+    details: {
+      images: [{
+        ref: "a".repeat(64) + ".bin",
+        mimeType: "image/png",
+        bytes: 964_321,
+        width: 1784,
+        height: 1376,
+      }],
+    },
+  };
+  const rows = transcriptRows(
+    [
+      user("u1", "what is on screen", 1_000),
+      {
+        ...assistant("a1", "Done.", 3_000),
+        parts: [{ kind: "call", call: named }, { kind: "text", text: "Done." }],
+      },
+    ],
+    null,
+    false,
+  );
+
+  /* The row carries the reference and the header's size, not the pixels: the
+   * transcript can size the box before the bytes arrive, and asks for them when
+   * the row is drawn. */
+  expect(groups(rows).map((row) => row.images)).toEqual([[
+    {
+      kind: "ref",
+      ref: "a".repeat(64) + ".bin",
+      mimeType: "image/png",
+      bytes: 964_321,
+      width: 1784,
+      height: 1376,
+    },
+  ]]);
 });

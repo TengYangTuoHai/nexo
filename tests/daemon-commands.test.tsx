@@ -518,6 +518,31 @@ describe("the calls send what the daemon's method table asks for", () => {
   });
 })
 
+describe("pictures a tool reported", () => {
+  test("a reference is asked for by thread and name, and answered in one frame", async () => {
+    const transport = new FakeTransport();
+    const image = {
+      threadId: "t-1",
+      ref: "a".repeat(64) + ".bin",
+      mimeType: "image/png",
+      bytes: 3,
+      data: "AAEC",
+    };
+    transport.replies(image);
+    const answer = await new DaemonCommands(transport).callImage("t-1", image.ref);
+    expect(answer).toEqual(image);
+    expect(transport.only().method).toBe("threads.image");
+    expect(transport.only().payload).toEqual({ threadId: "t-1", ref: image.ref });
+  });
+
+  test("an answer that is not an image is refused rather than drawn empty", async () => {
+    const transport = new FakeTransport();
+    transport.replies({ threadId: "t-1", ref: "a".repeat(64) + ".bin", mimeType: "image/png" });
+    const failure = await failureOf(() => new DaemonCommands(transport).callImage("t-1", "a".repeat(64) + ".bin"));
+    expect(failure.code).toBe("BAD_ANSWER");
+  });
+});
+
 describe("the timeout decision is the client's, not this file's", () => {
   test("a request the daemon never answers is reported as unknown over a real client", async () => {
     /* The real `DaemonClient`, with a socket that answers the handshake and then

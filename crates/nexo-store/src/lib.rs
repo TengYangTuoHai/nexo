@@ -25,6 +25,7 @@
 //! does not know who is listening — [`Store::set_listener`] is a post-commit
 //! notification, not a subscription.
 
+pub mod blobs;
 mod error;
 mod maintenance;
 mod read;
@@ -56,6 +57,10 @@ use worker::DbWorker;
 /// Who hears about a commit.
 pub type CommitListener = Arc<dyn Fn(&[ThreadEvent]) + Send + Sync>;
 
+/// The metadata key that records the one-time move of inline call images out of
+/// the rows and the log (see [`blobs`]).
+const INLINE_IMAGES_EXTRACTED: &str = "inline_images_extracted";
+
 /// Where the store keeps itself, and what it should call itself.
 pub struct StoreOptions<'a> {
     /// The daemon's state directory. The database is `store.db` inside it.
@@ -71,6 +76,9 @@ pub struct StoreOptions<'a> {
 pub struct Store {
     worker: DbWorker,
     state_path: PathBuf,
+    /// The daemon's state directory, where a call's images live beside the thread
+    /// they belong to (see [`blobs`]).
+    state_dir: PathBuf,
     store_id: StoreId,
     daemon_version: String,
     listener: Arc<Mutex<Option<CommitListener>>>,
@@ -87,13 +95,27 @@ impl Store {
             .map_err(|error| StoreError::Io(options.state_dir.display().to_string(), error))?;
         let path = options.state_dir.join("store.db");
         let worker = DbWorker::open(&path)?;
+        let state_dir = options.state_dir.to_path_buf();
+        let backfill = state_dir.clone();
         let store_id = worker.call(move |conn| {
             schema::migrate(conn)?;
-            schema::ensure_store_id(conn)
+            let store_id = schema::ensure_store_id(conn)?;
+            // A store written before call images lived beside the thread still holds
+            // them inline, in its rows and in its log. Moving them out is a one-time
+            // pass, recorded so a later start does not scan for nothing; the write
+            // path keeps new rows free of them.
+            if read::setting(conn, INLINE_IMAGES_EXTRACTED)?.is_none() {
+                let transaction = conn.unchecked_transaction()?;
+                blobs::extract_inline_everywhere(&transaction, &backfill)?;
+                rows::write_setting(&transaction, INLINE_IMAGES_EXTRACTED, Some("1"))?;
+                transaction.commit()?;
+            }
+            Ok(store_id)
         })?;
         Ok(Store {
             worker,
             state_path: path,
+            state_dir,
             store_id,
             daemon_version: options.daemon_version.to_owned(),
             listener: Arc::new(Mutex::new(None)),

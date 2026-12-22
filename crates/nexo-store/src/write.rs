@@ -123,9 +123,10 @@ impl crate::Store {
     /// Appends a batch in one transaction and returns what it committed.
     pub fn append(&self, append: Append) -> Result<Appended, StoreError> {
         let listener = self.listener_slot();
+        let state_dir = self.state_dir.clone();
         self.worker.call(move |connection| {
             let transaction = connection.unchecked_transaction()?;
-            let appended = append_batch(&transaction, &append)?;
+            let appended = append_batch(&transaction, &append, &state_dir)?;
             transaction.commit()?;
             notify(&listener, &appended.events);
             Ok(appended)
@@ -136,12 +137,13 @@ impl crate::Store {
     /// them together and must not be half-visible.
     pub fn append_all(&self, batches: Vec<Append>) -> Result<Vec<Appended>, StoreError> {
         let listener = self.listener_slot();
+        let state_dir = self.state_dir.clone();
         self.worker.call(move |connection| {
             let transaction = connection.unchecked_transaction()?;
             let mut out = Vec::with_capacity(batches.len());
             let mut committed = Vec::new();
             for batch in &batches {
-                let appended = append_batch(&transaction, batch)?;
+                let appended = append_batch(&transaction, batch, &state_dir)?;
                 committed.extend(appended.events.iter().cloned());
                 out.push(appended);
             }
@@ -361,6 +363,7 @@ impl crate::Store {
     /// sees a consistent picture.
     pub fn recover(&self, at_ms: i64) -> Result<Vec<ThreadEvent>, StoreError> {
         let listener = self.listener_slot();
+        let state_dir = self.state_dir.clone();
         self.worker.call(move |connection| {
             let transaction = connection.unchecked_transaction()?;
 
@@ -423,7 +426,8 @@ impl crate::Store {
                     });
                 }
                 published.extend(
-                    append_batch(&transaction, &Append::new(thread_id, at_ms, bodies))?.events,
+                    append_batch(&transaction, &Append::new(thread_id, at_ms, bodies), &state_dir)?
+                        .events,
                 );
             }
 
@@ -455,6 +459,7 @@ impl crate::Store {
                     append_batch(
                         &transaction,
                         &Append::new(run.thread_id.clone(), at_ms, bodies),
+                        &state_dir,
                     )?
                     .events,
                 );
@@ -482,6 +487,7 @@ impl crate::Store {
                                     runtime: Box::new(runtime),
                                 }],
                             ),
+                            &state_dir,
                         )?
                         .events,
                     );
@@ -523,7 +529,11 @@ fn notify(slot: &std::sync::Mutex<Option<crate::CommitListener>>, events: &[Thre
     }
 }
 
-fn append_batch(transaction: &Transaction, append: &Append) -> Result<Appended, StoreError> {
+fn append_batch(
+    transaction: &Transaction,
+    append: &Append,
+    state_dir: &std::path::Path,
+) -> Result<Appended, StoreError> {
     if let Some(source) = &append.source {
         if !sources::claim(transaction, &source.epoch, &append.earlier_sources, source.epoch_seq)? {
             return Ok(Appended {
@@ -554,6 +564,15 @@ fn append_batch(transaction: &Transaction, append: &Append) -> Result<Appended, 
             .next()
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         let mut body = body.clone();
+        // A tool result's screenshots leave the details here, before the event is
+        // serialised: the row, the live update and the replay a reconnecting window
+        // asks for all read this one form. The bytes go beside the thread; what
+        // stays is a reference a client resolves when the row is on screen.
+        if let EventBody::CallUpsert { call } = &mut body {
+            if let Some(details) = call.details.as_mut() {
+                crate::blobs::extract_inline_images(details, state_dir, &append.thread_id);
+            }
+        }
         // The store, not the projector, is what gives an entity its position.
         body.set_through_seq(seq);
         let event = ThreadEvent {

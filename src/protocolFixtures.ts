@@ -1650,6 +1650,7 @@ export const PROTOCOL_METHOD_NAMES: string[] = [
   "threads.pin",
   "threads.setWorkMode",
   "threads.messages",
+  "threads.image",
   "threads.searchMessages",
   "threads.searchMessage",
   "projects.register",

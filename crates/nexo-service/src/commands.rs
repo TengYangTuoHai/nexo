@@ -14,8 +14,8 @@ use nexo_core::runtime::RuntimeHandle;
 use nexo_core::workspace_changes::ReadError;
 use nexo_proto::DEFAULT_PROJECT_ID;
 use nexo_proto::entities::{
-    AgentKind, DialogKind, PromptFile, PromptImage, PromptIntent, Queue, QueuedPrompt, StoredFile,
-    WorkModeOption, work_mode_for_agent,
+    AgentKind, CallImage, DialogKind, PromptFile, PromptImage, PromptIntent, Queue, QueuedPrompt,
+    StoredFile, WorkModeOption, work_mode_for_agent,
 };
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::error::{Error, ErrorCode, Retry};
@@ -24,8 +24,8 @@ use nexo_proto::pages::PageRequest;
 use nexo_proto::receipt::Replay;
 use nexo_proto::seq::Seq;
 use nexo_proto::{
-    MAX_PROMPT_ATTACHMENT_BYTES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_FILES, MAX_PROMPT_IMAGE_BYTES,
-    MAX_PROMPT_IMAGES,
+    MAX_FRAME_BYTES, MAX_PROMPT_ATTACHMENT_BYTES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_FILES,
+    MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES,
 };
 use nexo_store::Claim;
 use serde_json::{Value, json};
@@ -514,10 +514,7 @@ impl Service {
         if files.is_empty() {
             return Ok(Vec::new());
         }
-        let directory = self
-            .state_dir
-            .join("attachments")
-            .join(safe_thread_component(thread_id));
+        let directory = nexo_store::blobs::thread_directory(&self.state_dir, thread_id);
         fs::create_dir_all(&directory).map_err(|error| {
             ServiceError::BadRequest(format!("could not store attached files: {error}"))
         })?;
@@ -554,11 +551,48 @@ impl Service {
     }
 
     fn remove_thread_attachments(&self, thread_id: &str) {
-        let directory = self
-            .state_dir
-            .join("attachments")
-            .join(safe_thread_component(thread_id));
+        let directory = nexo_store::blobs::thread_directory(&self.state_dir, thread_id);
         let _ = fs::remove_dir_all(directory);
+    }
+
+    /// The bytes behind one reference in a call's details.
+    ///
+    /// A read: a window asks when the row is on screen and asks again after a
+    /// reconnect, and neither may write a receipt or start anything. The answer
+    /// travels in one frame, so an image past that bound is refused with a message
+    /// here rather than dropped by the socket halfway through.
+    fn call_image(&self, thread_id: &str, reference: &str) -> Result<CallImage, ServiceError> {
+        if !nexo_store::blobs::is_ref_name(reference) {
+            return Err(ServiceError::BadRequest(format!(
+                "{reference:?} is not an image reference"
+            )));
+        }
+        let bytes = nexo_store::blobs::read_image(&self.state_dir, thread_id, reference).map_err(
+            |error| {
+                ServiceError::NotFound(format!(
+                    "this thread holds no image {reference}: {error}"
+                ))
+            },
+        )?;
+        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        // The frame carries the JSON envelope around the base64, and the envelope
+        // is small but not nothing.
+        let envelope = 16 * 1024;
+        if data.len() + envelope > MAX_FRAME_BYTES {
+            return Err(ServiceError::BadRequest(format!(
+                "the image is {} bytes, past what one frame carries",
+                bytes.len()
+            )));
+        }
+        Ok(CallImage {
+            thread_id: thread_id.to_owned(),
+            reference: reference.to_owned(),
+            mime_type: nexo_store::blobs::image_mime(&bytes)
+                .unwrap_or("application/octet-stream")
+                .to_owned(),
+            bytes: bytes.len() as u64,
+            data,
+        })
     }
 
     /// Resolves a `storedFiles` path to the file it names, refusing anything
@@ -579,7 +613,7 @@ impl Service {
         if !candidate.is_absolute() || !candidate.is_file() {
             return Err(outside());
         }
-        let root = self.state_dir.join("attachments");
+        let root = nexo_store::blobs::attachments_root(&self.state_dir);
         let canonical_root = fs::canonicalize(&root).map_err(|_| outside())?;
         let canonical = fs::canonicalize(candidate).map_err(|_| outside())?;
         if !canonical.starts_with(&canonical_root) {
@@ -1522,6 +1556,12 @@ impl Service {
                     .transcript_page(&thread_id, page_request(&request.payload))?;
                 Ok(serde_json::to_value(page).expect("a page is JSON"))
             }
+            Method::ThreadsImage => {
+                let thread_id = thread_of(&request.payload)?;
+                let reference = str_field(&request.payload, "ref")?;
+                let image = self.call_image(&thread_id, &reference)?;
+                Ok(serde_json::to_value(image).expect("an image is JSON"))
+            }
             Method::PiGetMessages => {
                 self.guard_preparation(request)?;
                 let thread_id = thread_of(&request.payload)?;
@@ -2393,23 +2433,7 @@ fn safe_file_name(name: &str) -> String {
     }
 }
 
-fn safe_thread_component(thread_id: &str) -> String {
-    let cleaned: String = thread_id
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if cleaned.is_empty() {
-        "thread".to_owned()
-    } else {
-        cleaned
-    }
-}
+
 
 /// The RPC record that sends a prompt to Pi, with the images it carries.
 pub(crate) fn prompt_record(kind: &str, text: &str, images: &[PromptImage]) -> Value {
