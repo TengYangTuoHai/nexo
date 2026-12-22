@@ -269,7 +269,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $version = & py -3 scripts/preview-version.py --check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $version.Trim() | Set-Content -FilePath "$env:RUNNER_TEMP\preview-version.txt" -Encoding ascii
+          $version.Trim() | Set-Content -Path "$env:RUNNER_TEMP\preview-version.txt" -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x86_64
