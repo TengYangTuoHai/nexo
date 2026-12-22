@@ -3,6 +3,7 @@ import {
   MAX_PROMPT_CHARS,
   promptHistoryEntries,
   promptLengthError,
+  resolveComposerAction,
   resolveDispatchMode,
   stepPromptHistory,
 } from "../src/composer";
@@ -13,6 +14,30 @@ describe("dispatch mode", () => {
     expect(resolveDispatchMode({ running: false, alternateModifier: true })).toBe("send");
     expect(resolveDispatchMode({ running: true, alternateModifier: false })).toBe("steer");
     expect(resolveDispatchMode({ running: true, alternateModifier: true })).toBe("queue");
+  });
+});
+
+describe("the composer's one action", () => {
+  const idle = { locked: false, preparation: null, running: false, hasDraft: true, alternateModifier: false };
+
+  test("an idle composer sends, and a running one steers or queues", () => {
+    expect(resolveComposerAction(idle)).toEqual({ phase: "send", mode: "send" });
+    expect(resolveComposerAction({ ...idle, running: true })).toEqual({ phase: "send", mode: "steer" });
+    expect(resolveComposerAction({ ...idle, running: true, alternateModifier: true }))
+      .toEqual({ phase: "send", mode: "queue" });
+  });
+
+  test("a running turn with an empty composer is Stop", () => {
+    expect(resolveComposerAction({ ...idle, running: true, hasDraft: false })).toEqual({ phase: "stop" });
+  });
+
+  test("a submission wait owns the control, whoever else is asking", () => {
+    const waiting = { ...idle, locked: true, running: true, hasDraft: false };
+    expect(resolveComposerAction(waiting)).toEqual({ phase: "submitting", preparation: null });
+    expect(resolveComposerAction({ ...waiting, preparation: "preparing" }))
+      .toEqual({ phase: "submitting", preparation: "preparing" });
+    expect(resolveComposerAction({ ...waiting, preparation: "starting" }))
+      .toEqual({ phase: "submitting", preparation: "starting" });
   });
 });
 

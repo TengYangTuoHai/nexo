@@ -17,6 +17,28 @@ export function resolveDispatchMode(input: { running: boolean; alternateModifier
   return input.alternateModifier ? "queue" : "steer";
 }
 
+/** What the composer's one action control is doing. Send, the steer/queue variants
+ * of it, the wait for a submission the daemon has accepted but not yet run, and a
+ * live run's Stop are the same control in the same slot; only its glyph, fill and
+ * accessible name change. Keeping the decision here, apart from the view, is what
+ * lets a unit test name every state without drawing one. */
+export type ComposerAction =
+  | { phase: "send"; mode: DispatchMode }
+  | { phase: "stop" }
+  | { phase: "submitting"; preparation: "preparing" | "starting" | null };
+
+export function resolveComposerAction(input: {
+  locked: boolean;
+  preparation: "preparing" | "starting" | null;
+  running: boolean;
+  hasDraft: boolean;
+  alternateModifier: boolean;
+}): ComposerAction {
+  if (input.locked) return { phase: "submitting", preparation: input.preparation };
+  if (input.running && !input.hasDraft) return { phase: "stop" };
+  return { phase: "send", mode: resolveDispatchMode(input) };
+}
+
 /** The in-card notice T3 Code shows over 120,000 characters, or null when the
  * prompt still fits. */
 export function promptLengthError(text: string): string | null {

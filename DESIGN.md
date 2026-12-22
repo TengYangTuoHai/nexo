@@ -127,6 +127,7 @@ line. Where a screen's change has no motion, that is written with its reason.
 | Jump to a turn from the transcript minimap | the list scrolls once to the turn's row; none of ours, the list owns the scroll | the list jumps to the row |
 | A new message lands, the list scrolls | none of ours: the list keeps its distance from the end | same |
 | A prompt is sent | the list jumps to its end at once; none of ours, the person just acted and waits for the row they sent | same |
+| A row is appended while the list is at its end | the list keeps its distance from the end; none of ours, and its estimate is a lower bound, so the newest row growing to its measured height does not pass the end and snap back | same |
 | Switching to a thread while its fresh snapshot is read | the cached transcript is held back; a working spinner turns beside the label that says the state | NSH's own: the arc still draws, and the label says the state in words |
 | Details panel opens or closes | `LayoutAnimation` for that commit, `base`, ease-in-out both ways | `duration()` gives 0; the panel jumps |
 | A dialog opens (settings, add project, palette) | none of ours today — NSH's `Dialog` owns the sheet | same |
@@ -157,12 +158,20 @@ keyboard away for raises it again. A keyboard still up when the app leaves is
 left to the system to restore. The Android shell does this for every field, so
 the composer, message search and sheets agree.
 
+The composer has one action control. Send, its steer and queue variants, a
+submission's wait, and a live run's Stop are the same button in the same slot:
+its glyph, fill and accessible name change while its size and the footer's right
+edge stay put. The wait is the button's own spinner, not a separate progress row
+that takes the line and hands it back; the word for it (the existing `Preparing…`,
+`Starting agent…` or `Submitting…`) is the control's label and tooltip.
+
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
 | A phone sends a prompt | the system keyboard dismisses through `Keyboard.dismiss()` | the system's own dismissal |
-| Send button becomes ready, or changes glyph for queue/steer/stop | background color and glyph size, `instant`, a soft settle | instant |
-| Hover the send button | wash deepens and it grows past its size, `instant`, a soft settle; it does not move its neighbors | same |
-| The send button's press | none today: it changes glyph and fill with the draft's state, and the hover growth already answers the pointer | same |
+| The action control changes state (ready, steer, queue, stop, waiting) | fill and glyph swap, `instant`, a soft settle; the control keeps its slot and size, so neither the footer nor its neighbors move | instant; each glyph or spinner rests at its final frame |
+| A prompt becomes a submission attempt | the same control turns into its disabled spinner in place; no separate progress row appears or leaves, and the input keeps the rest of the card | the spinner still draws, and its label still names the wait |
+| Hover the action control | wash deepens and it grows past its size, `instant`, a soft settle; it does not move its neighbors | same |
+| The action control's press | none today: it changes glyph and fill with the draft's state, and the hover growth already answers the pointer | same |
 | An attachment chip's remove button is revealed by the pointer | opacity, `instant` | instant |
 | The model picker's trigger | color only, `instant` | instant |
 | The model picker, the project filter and the preset popover close | the surface fades and settles by the press scale, `instant`, ease-out; the overlay stops taking input as it leaves | `duration()` gives 0; the overlay is gone at once |

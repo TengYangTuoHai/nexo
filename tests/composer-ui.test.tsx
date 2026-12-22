@@ -40,6 +40,13 @@ test("the composer during a real Pi turn", async () => {
   await app.type("id:composer-input", "List the files in this folder, then stop.");
   await app.keyboard.press("enter");
   await app.waitFor("id:composer-stop", { timeout: 15000 });
+  /* The run and the draft share one action control: Stop is that control in its
+   * run state, not a second button that arrives after the send button leaves. */
+  expect(app.shows("id:composer-submission-progress")).toBe(false);
+  expect(app.count("id:composer-send")).toBe(0);
+  expect(app.count("id:composer-stop")).toBe(1);
+  const stop = app.layout("id:composer-stop");
+  expect(stop).not.toBeNull();
   await app.screenshot("shots/composer-running.png");
 
   /* T3 Code: text in the composer turns Stop back into a send button, which
@@ -48,6 +55,11 @@ test("the composer during a real Pi turn", async () => {
   await app.wait(200);
   expect(app.shows("id:composer-stop")).toBe(false);
   expect(app.shows("id:composer-send")).toBe(true);
+  /* The state changed; the control did not move or resize in the footer. */
+  const steer = app.layout("id:composer-send");
+  expect(steer).not.toBeNull();
+  expect({ x: steer!.x, y: steer!.y, width: steer!.width, height: steer!.height })
+    .toEqual({ x: stop!.x, y: stop!.y, width: stop!.width, height: stop!.height });
   await app.screenshot("shots/composer-steer.png");
 
   await app.keyboard.press("mod+enter");

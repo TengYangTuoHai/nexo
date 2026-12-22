@@ -74,6 +74,13 @@ const ROW_GAP = 16;
 const ROW_JOINT_GAP = 4;
 const COLLAPSED_PROMPT_HEIGHT = 176;
 const FOLLOW_END_THRESHOLD = 120;
+/* The list estimates rows it has not measured at the height of a one-line reply.
+ * It is end-anchored, so an overestimate leaves a gap under the newest row that
+ * collapses when the row measures (the list snaps back past the end, which reads
+ * as a twitch when a reply starts); an underestimate lets that row grow downward
+ * while the end stays put. A one-line reply is the lower bound, not an average,
+ * for that reason. */
+const ROW_SIZE_ESTIMATE = 36;
 /* Every event in the projection re-runs this computed — the projection is
  * shared by every thread's sidebar row, not just the one on screen. Without
  * the memo, an event that touched none of what the transcript reads (a job
@@ -481,7 +488,7 @@ export function Transcript(props: { compact?: boolean }) {
                 }}
                 each={rows()}
                 keyExtractor={(row) => row.id}
-                estimatedItemSize={96}
+                estimatedItemSize={ROW_SIZE_ESTIMATE}
                 smoothWheel
                 initialScrollAtEnd
                 maintainVisibleContentPosition={{ autoscrollToBottomThreshold: FOLLOW_END_THRESHOLD }}

@@ -138,7 +138,7 @@ import {
   MAX_PROMPT_CHARS,
   promptHistoryEntries,
   promptLengthError,
-  resolveDispatchMode,
+  resolveComposerAction,
   stepPromptHistory,
 } from "./composer";
 import {
@@ -703,6 +703,199 @@ function StatsReading(props: { testID: string; label: string; tooltip?: string }
   );
 }
 
+/** Whether the composer holds anything a send would carry: text, or a terminal
+ * context that rides with it. The action control and the dispatch path must agree,
+ * so both ask this. */
+function composerHasDraft(): boolean {
+  return draft().trim() !== "" || draftTerminalContexts().length > 0;
+}
+
+/** The composer's one action control.
+ *
+ * Send, its steer and queue variants, the wait for a submission the daemon has
+ * accepted, and a live run's Stop are all this control. It keeps its slot and its
+ * silhouette while only the glyph, fill and accessible name change, so handing a
+ * prompt to the daemon cannot make the footer's right edge jump: T3 Code's single
+ * round action, not a send button that disappears beside a separate progress row
+ * and a Stop that arrives later. */
+function ComposerActionButton() {
+  const action = () => resolveComposerAction({
+    locked: submissionLocked(),
+    preparation: submissionPreparation(),
+    running: runInFlight(),
+    hasDraft: composerHasDraft(),
+    alternateModifier: alternateModifier(),
+  });
+  const submitting = () => action().phase === "submitting";
+  const stopping = () => action().phase === "stop";
+  const canSend = () => connection() === "ready" && composerHasDraft();
+  const disabled = () => submitting() || (action().phase === "send" && projectActionBusy());
+  /* The words are the existing interface language for each state: the two send
+   * variants, Stop, and the three waits a submission can be in. `Preparing…` and
+   * `Starting agent…` stay the app's own terms; the control's label and tooltip
+   * are where they still appear once the progress row is gone. */
+  const label = () => {
+    const current = action();
+    if (current.phase === "submitting") {
+      return current.preparation === "preparing"
+        ? t("composer.preparing")
+        : current.preparation === "starting" ? t("composer.starting") : t("composer.submitting");
+    }
+    if (current.phase === "stop") return t("transcript.stop");
+    return current.mode === "queue"
+      ? t("transcript.queueMessage")
+      : current.mode === "steer" ? t("transcript.steerMessage") : t("transcript.submitMessage");
+  };
+  /* The test id names the state for a test, not a second control: the node is the
+   * same one throughout. `composer-send` and `composer-stop` keep the meanings the
+   * app's tests already give them; the wait has its own id because neither of those
+   * two is true while the daemon has the prompt. */
+  const testID = () => submitting()
+    ? "composer-submitting"
+    : stopping() ? "composer-stop" : "composer-send";
+  const glyph = () => {
+    const current = action();
+    if (current.phase === "stop") return stopIcon;
+    if (current.phase === "send" && current.mode !== "send") {
+      return current.mode === "queue" ? listPlusIcon : cornerUpRightIcon;
+    }
+    return arrowUpIcon;
+  };
+  const glyphSize = () => {
+    const current = action();
+    if (current.phase === "stop") return android ? 14 : ios ? 13 : 12;
+    if (current.phase === "submitting") return android ? 18 : ios ? 16 : 14;
+    return android ? 18 : current.mode === "send" ? 14 : 16;
+  };
+  const glyphTint = () => {
+    const current = action();
+    if (current.phase === "submitting") {
+      return android ? m3.onSurfaceVariant : ios ? iosTheme.secondaryLabel : palette.mutedForeground;
+    }
+    if (current.phase === "stop") {
+      return android ? m3.onError : ios ? palette.onData : palette.primaryForeground;
+    }
+    if (!canSend()) {
+      return android ? m3.onSurfaceVariant : ios ? iosTheme.tertiaryLabel : palette.mutedForeground;
+    }
+    return android ? m3.onPrimary : ios ? palette.onData : palette.primaryForeground;
+  };
+  const surface = () => {
+    const current = action();
+    if (current.phase === "stop") return android ? m3.error : palette.error;
+    const filled = canSend();
+    if (android) return filled ? m3.primary : m3.surfaceContainerHighest;
+    return filled ? palette.primary : palette.muted;
+  };
+  const hoverSurface = () => {
+    if (stopping()) return withAlpha(palette.error, 0.9);
+    return canSend() ? withAlpha(palette.primary, 0.9) : palette.muted;
+  };
+  const shadow = () => stopping()
+    ? withAlpha(palette.error, 0.24)
+    : canSend() ? withAlpha(palette.primary, 0.24) : "transparent";
+  const press = () => {
+    const current = action();
+    if (current.phase === "stop") stopRun();
+    else if (current.phase === "send") dispatchPrompt(alternateModifier());
+  };
+  return (
+    <View
+      testID={testID()}
+      role="button"
+      disabled={disabled()}
+      onPress={press}
+      onPressDown={(event) => {
+        if (action().phase === "send") {
+          alternateModifier.set(event.modifiers.platform || event.modifiers.control);
+        }
+      }}
+      onPressUp={() => alternateModifier.set(false)}
+      accessibilityLabel={label()}
+      accessibilityState={{ busy: submitting() }}
+      tooltip={tip(label())}
+      class="items-center justify-center"
+      android={android ? { ripple: { color: m3.ripple } } : undefined}
+      hoverStyle={{ backgroundColor: hoverSurface(), transform: "scale(1.05)" }}
+      activeStyle={ios ? { opacity: 0.65 } : undefined}
+      style={
+        android
+          ? {
+              width: 40,
+              height: 40,
+              flexShrink: 0,
+              marginLeft: 8,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: 20,
+              backgroundColor: surface(),
+              transitionProperty: "background-color, transform, opacity",
+              transitionDuration: duration(MOTION.instant),
+              transitionTimingFunction: EASE.settle,
+            }
+          : ios
+            ? {
+                width: 44,
+                height: 44,
+                flexShrink: 0,
+                marginLeft: 2,
+                alignItems: "center",
+                justifyContent: "center",
+              }
+            : {
+                width: 32,
+                height: 32,
+                flexShrink: 0,
+                marginLeft: 8,
+                alignItems: "center",
+                justifyContent: "center",
+                borderRadius: 16,
+                backgroundColor: surface(),
+                transitionProperty: "background-color, transform, opacity",
+                transitionDuration: duration(MOTION.instant),
+                transitionTimingFunction: EASE.settle,
+                boxShadow: [
+                  { x: 0, y: 1, blur: 2, color: shadow() },
+                  { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
+                ],
+              }
+      }
+    >
+      {ios ? (
+        <View
+          style={{
+            width: 34,
+            height: 34,
+            borderRadius: 17,
+            backgroundColor: stopping() ? iosTheme.destructive : canSend() ? iosTheme.accent : iosTheme.fill,
+            alignItems: "center",
+            justifyContent: "center",
+            transitionProperty: "background-color",
+            transitionDuration: duration(MOTION.instant),
+            transitionTimingFunction: EASE.settle,
+          }}
+        >
+          <If when={submitting()}>
+            <WorkingSpinner size={16} tint={glyphTint()} />
+          </If>
+          <If when={!submitting()}>
+            <Icon src={glyph()} size={glyphSize()} tint={glyphTint()} />
+          </If>
+        </View>
+      ) : (
+        <If when={submitting()}>
+          <WorkingSpinner size={glyphSize()} tint={glyphTint()} />
+        </If>
+      )}
+      {!ios ? (
+        <If when={!submitting()}>
+          <Icon src={glyph()} size={glyphSize()} tint={glyphTint()} />
+        </If>
+      ) : null}
+    </View>
+  );
+}
+
 export function Composer(props: { autoFocus?: boolean }) {
   let input: ViewRef | null = null;
   let lastFocusRequest = focusComposerRequest();
@@ -714,17 +907,9 @@ export function Composer(props: { autoFocus?: boolean }) {
   });
   const droppingFiles = signal(false);
   const ready = () => connection() === "ready";
-  const running = () => runInFlight();
-  const hasDraft = () => draft().trim() !== "" || draftTerminalContexts().length > 0;
   /* What the draft says about itself: a paste it refused, or a prompt over Pi's
    * limit. One line, because either one is the reason a send would be lost. */
   const notice = () => draftImageError() ?? draftFileError() ?? tooLong();
-  /* T3 Code: Stop while the composer holds text stays a send button, so a steer
-   * is one click away; only an empty composer shows the red stop. */
-  const showStop = () => running() && !hasDraft() && !submissionLocked();
-  const submissionLabel = () => submissionPreparation() === "preparing" ? t("composer.preparing")
-    : submissionPreparation() === "starting" ? t("composer.starting") : t("composer.submitting");
-  const mode = () => resolveDispatchMode({ running: running(), alternateModifier: alternateModifier() });
   const workModeAgent = () => currentShell()?.agent ?? preferredAgent(activeEnvironmentId());
   const tooLong = () => promptLengthError(promptWithTerminalContext(draft(), draftTerminalContextText()));
 
@@ -1079,172 +1264,7 @@ export function Composer(props: { autoFocus?: boolean }) {
             />
           </View>
 
-          <If when={submissionLocked()}>
-            <View
-              testID="composer-submission-progress"
-              accessibilityLabel={submissionLabel()}
-              style={{ flexDirection: "row", alignItems: "center", gap: 6, marginLeft: 8, height: 32 }}
-            >
-              <WorkingSpinner size={14} tint={palette.mutedForeground} />
-              <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{submissionLabel()}</Text>
-            </View>
-          </If>
-          <If when={showStop()}>
-            <View
-              testID="composer-stop"
-              onPress={stopRun}
-              accessibilityLabel={t("transcript.stop")}
-              class="items-center justify-center"
-              android={android ? { ripple: { color: m3.ripple } } : undefined}
-              hoverStyle={{ backgroundColor: palette.error }}
-              activeStyle={ios ? { opacity: 0.65 } : undefined}
-              style={
-                android
-                  ? {
-                      width: 40,
-                      height: 40,
-                      flexShrink: 0,
-                      marginLeft: 8,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      borderRadius: 20,
-                      backgroundColor: m3.error,
-                    }
-                  : ios
-                    ? {
-                        width: 44,
-                        height: 44,
-                        flexShrink: 0,
-                        marginLeft: 2,
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }
-                    : {
-                        width: 32,
-                        height: 32,
-                        flexShrink: 0,
-                        marginLeft: 8,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        borderRadius: 16,
-                        backgroundColor: palette.error,
-                        boxShadow: [
-                          { x: 0, y: 1, blur: 2, color: withAlpha(palette.error, 0.24) },
-                          { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
-                        ],
-                      }
-              }
-            >
-              {ios ? (
-                <View
-                  style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: 17,
-                    backgroundColor: iosTheme.destructive,
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  <Icon src={stopIcon} size={13} tint={palette.onData} />
-                </View>
-              ) : (
-                <Icon src={stopIcon} size={android ? 14 : 12} tint={android ? m3.onError : palette.primaryForeground} />
-              )}
-            </View>
-          </If>
-          <If when={!showStop() && !submissionLocked()}>
-            <View
-              testID="composer-send"
-              disabled={projectActionBusy()}
-              onPress={() => dispatchPrompt(alternateModifier())}
-              onPressDown={(event) => alternateModifier.set(event.modifiers.platform || event.modifiers.control)}
-              onPressUp={() => alternateModifier.set(false)}
-              accessibilityLabel={running() ? (mode() === "queue" ? t("transcript.queueMessage") : t("transcript.steerMessage")) : t("transcript.submitMessage")}
-              class="items-center justify-center"
-              android={android ? { ripple: { color: m3.ripple } } : undefined}
-              hoverStyle={{ backgroundColor: ready() && hasDraft() ? withAlpha(palette.primary, 0.9) : palette.muted, transform: "scale(1.05)" }}
-              activeStyle={ios ? { opacity: 0.65 } : undefined}
-              style={
-                android
-                  ? {
-                      width: 40,
-                      height: 40,
-                      flexShrink: 0,
-                      marginLeft: 8,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      borderRadius: 20,
-                      backgroundColor: ready() && hasDraft() ? m3.primary : m3.surfaceContainerHighest,
-                      transitionProperty: "background-color, transform",
-                      transitionDuration: duration(MOTION.instant),
-                      transitionTimingFunction: EASE.settle,
-                    }
-                  : ios
-                    ? {
-                        width: 44,
-                        height: 44,
-                        flexShrink: 0,
-                        marginLeft: 2,
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }
-                    : {
-                        width: 32,
-                        height: 32,
-                        flexShrink: 0,
-                        marginLeft: 8,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        borderRadius: 16,
-                        backgroundColor: ready() && hasDraft() ? palette.primary : palette.muted,
-                        transitionProperty: "background-color, transform",
-                        transitionDuration: duration(MOTION.instant),
-                        transitionTimingFunction: EASE.settle,
-                        boxShadow: [
-                          { x: 0, y: 1, blur: 2, color: ready() && hasDraft() ? withAlpha(palette.primary, 0.24) : "transparent" },
-                          { x: 0, y: 1, blur: 0, color: palette.glint, inset: true },
-                        ],
-                      }
-              }
-            >
-              {ios ? (
-                <View
-                  style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: 17,
-                    backgroundColor: ready() && hasDraft() ? iosTheme.accent : iosTheme.fill,
-                    alignItems: "center",
-                    justifyContent: "center",
-                    transitionProperty: "background-color",
-                    transitionDuration: duration(MOTION.instant),
-                    transitionTimingFunction: EASE.settle,
-                  }}
-                >
-                  <Icon
-                    src={running() ? (mode() === "queue" ? listPlusIcon : cornerUpRightIcon) : arrowUpIcon}
-                    size={16}
-                    tint={ready() && hasDraft() ? palette.onData : iosTheme.tertiaryLabel}
-                  />
-                </View>
-              ) : (
-                <Icon
-                  src={running() ? (mode() === "queue" ? listPlusIcon : cornerUpRightIcon) : arrowUpIcon}
-                  size={android ? 18 : running() ? 16 : 14}
-                  tint={
-                    android
-                      ? ready() && hasDraft()
-                        ? m3.onPrimary
-                        : m3.onSurfaceVariant
-                      : ready() && hasDraft()
-                        ? palette.primaryForeground
-                        : palette.mutedForeground
-                  }
-                />
-              )}
-            </View>
-          </If>
+          <ComposerActionButton />
         </View>
       </View>
 
