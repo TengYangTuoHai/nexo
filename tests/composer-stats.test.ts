@@ -169,11 +169,30 @@ test("the reading stays after the run ends until a new run can replace it", () =
   expect(streamOutput("t-1", 60_900)).toEqual({ tokens: 18, elapsedMs: 900, current: true });
   endStream("t-1", 60_900);
 
-  /* Another thread has its own window; the old one does not leak into it. */
+  /* Another thread has its own window; the old thread keeps its reading. */
   expect(streamOutput("t-2", 61_000)).toBeNull();
   observeStream("t-2", "r-3", "m-3", 36, 61_000);
   expect(streamOutput("t-2", 62_000)).toEqual({ tokens: 36, elapsedMs: 1_000, current: true });
-  expect(streamOutput("t-1", 62_000)).toBeNull();
+  expect(streamOutput("t-1", 62_000)).toEqual({ tokens: 18, elapsedMs: 900, current: true });
+  clearStream();
+});
+
+test("a thread keeps its reading while the screen visits another thread", () => {
+  clearStream();
+  observeStream("t-1", "r-1", "m-1", 0, 10_000);
+  observeStream("t-1", "r-1", "m-1", 72, 10_900);
+  expect(streamOutput("t-1", 11_000)).toEqual({ tokens: 72, elapsedMs: 1_000, current: true });
+  /* The screen leaves t-1: its clock stops, its reading stays. */
+  endStream("t-1", 11_000);
+
+  observeStream("t-2", "r-2", "m-2", 0, 20_000);
+  observeStream("t-2", "r-2", "m-2", 36, 20_900);
+  expect(streamOutput("t-2", 21_000)).toEqual({ tokens: 36, elapsedMs: 1_000, current: true });
+  /* A stream in another thread cannot take t-1's reading away. */
+  expect(streamOutput("t-1", 21_000)).toEqual({ tokens: 72, elapsedMs: 1_000, current: true });
+
+  /* And a finished thread keeps it for the next visit as well. */
+  expect(streamOutput("t-1", 50_000)).toEqual({ tokens: 72, elapsedMs: 1_000, current: true });
   clearStream();
 });
 

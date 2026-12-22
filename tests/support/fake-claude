@@ -76,6 +76,15 @@ while IFS= read -r line; do
             content=$(printf '%s' "$line" | sed -n 's/.*"content":\(\[[^]]*\]\).*/\1/p')
             printf '{"type":"user","isReplay":true,"message":{"role":"user","content":%s},"parent_tool_use_id":null,"session_id":"%s"}\n' "$content" "$session"
             printf '{"type":"stream_event","event":{"type":"message_start"},"parent_tool_use_id":null}\n'
+            if printf '%s' "$line" | grep -q 'tps hold'; then
+                # A short held turn whose agent reports no response timing, so the
+                # composer's speed is the estimate it measured while the turn ran.
+                printf '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Held reply long enough to measure."}},"parent_tool_use_id":null}\n'
+                sleep 3
+                printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Held reply long enough to measure."}],"stop_reason":"end_turn"},"parent_tool_use_id":null,"session_id":"%s"}\n' "$session"
+                printf '{"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":12,"output_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"modelUsage":{},"permission_denials":[],"session_id":"%s"}\n' "$session"
+                continue
+            fi
             if printf '%s' "$line" | grep -q 'queue hold'; then
                 # A turn held open long enough for a UI test to work on the
                 # daemon's queue. The daemon writes the queued prompts only after

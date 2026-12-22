@@ -12,10 +12,11 @@
  * stops.
  *
  * The window on the response in flight belongs to this module: it is a measurement
- * of the stream, not a copy of anything the daemon owns. A finished run keeps its
- * last reading on screen until another run opens or the thread leaves the screen,
- * and the number is resampled at most once a second so it reads as a rate rather
- * than flickering with every frame. */
+ * of the stream, not a copy of anything the daemon owns. Each thread has its own
+ * window, so leaving a thread and coming back keeps the reading its composer
+ * showed; a finished run keeps its last reading until another run opens. The
+ * number is resampled at most once a second so it reads as a rate rather than
+ * flickering with every frame. */
 
 import type { Usage } from "./protocol";
 import type { ChatMessage } from "./threads";
@@ -94,7 +95,6 @@ export type ShownReading = StreamReading & { current: boolean };
  * `activeSinceMs` is null during a tool call or after the run ends, which pauses
  * the clock without dropping the reading. */
 type Observation = {
-  threadId: string;
   runId: string | null;
   messageId: string;
   elapsedMs: number;
@@ -106,12 +106,13 @@ type Observation = {
   ended: boolean;
   /** The new run has not put its first reading in the slot yet. */
   fresh: boolean;
+  /** The reading last stated for this thread and the time bucket that stated it. */
+  shown: (StreamReading & { bucket: number }) | null;
 };
 
-let observation: Observation | null = null;
-
-/** The reading currently in the slot and the time bucket that put it there. */
-let shown: (StreamReading & { threadId: string; bucket: number }) | null = null;
+/** One window per thread that has streamed in this window. Kept after its thread
+ * leaves the screen so coming back finds the reading it showed before. */
+const windows = new Map<string, Observation>();
 
 function currentTokens(current: Observation): number {
   return current.settledTokens + Math.max(0, current.messageSeen - current.messageBase);
@@ -129,9 +130,8 @@ function readingOf(current: Observation, atMs: number): StreamReading | null {
   return { tokens, elapsedMs };
 }
 
-function rememberShown(threadId: string, reading: StreamReading, atMs: number): void {
-  shown = {
-    threadId,
+function rememberShown(current: Observation, reading: StreamReading, atMs: number): void {
+  current.shown = {
     tokens: reading.tokens,
     elapsedMs: reading.elapsedMs,
     bucket: Math.floor(atMs / RATE_SAMPLE_MS),
@@ -139,9 +139,9 @@ function rememberShown(threadId: string, reading: StreamReading, atMs: number): 
 }
 
 /** Tells the window how much the turn's current response holds now. A different
- * thread starts from nothing; a different run keeps the previous reading in the
- * slot until the new one has something to say; a new response in the same run
- * adds what the previous one produced to the turn's totals. */
+ * run keeps the previous reading in the slot until the new one has something to
+ * say; a new response in the same run adds what the previous one produced to the
+ * turn's totals. */
 export function observeStream(
   threadId: string,
   runId: string | null,
@@ -149,8 +149,8 @@ export function observeStream(
   tokens: number,
   atMs: number,
 ): void {
-  const previous = observation;
-  if (previous !== null && previous.threadId === threadId && !previous.ended && previous.runId === runId) {
+  const previous = windows.get(threadId);
+  if (previous !== undefined && !previous.ended && previous.runId === runId) {
     if (previous.messageId === messageId) {
       /* A stream only grows; a re-read that repeats an earlier state is not news. */
       previous.messageSeen = Math.max(previous.messageSeen, tokens);
@@ -163,9 +163,7 @@ export function observeStream(
     if (previous.activeSinceMs === null) previous.activeSinceMs = atMs;
     return;
   }
-  if (previous === null || previous.threadId !== threadId) shown = null;
-  observation = {
-    threadId,
+  windows.set(threadId, {
     runId,
     messageId,
     elapsedMs: 0,
@@ -175,21 +173,22 @@ export function observeStream(
     messageSeen: tokens,
     ended: false,
     fresh: true,
-  };
+    shown: previous?.shown ?? null,
+  });
 }
 
 /** The run is between responses (a tool call, a permission prompt): bank the
  * streaming time so far and hold the reading where it is. */
 export function pauseStream(threadId: string, atMs: number): void {
-  const current = observation;
-  if (current === null || current.threadId !== threadId || current.ended) return;
+  const current = windows.get(threadId);
+  if (current === undefined || current.ended) return;
   if (current.activeSinceMs !== null) {
     current.elapsedMs += Math.max(0, atMs - current.activeSinceMs);
     current.activeSinceMs = null;
   }
   const reading = readingOf(current, atMs);
   if (reading !== null) {
-    rememberShown(threadId, reading, atMs);
+    rememberShown(current, reading, atMs);
     current.fresh = false;
   }
 }
@@ -197,20 +196,16 @@ export function pauseStream(threadId: string, atMs: number): void {
 /** The run is over. Its last reading stays in the slot until a new run replaces
  * it; the run is only marked closed so the next frame opens a fresh window. */
 export function endStream(threadId: string, atMs: number): void {
-  const current = observation;
-  if (current === null) return;
-  if (current.threadId !== threadId) {
-    clearStream();
-    return;
-  }
+  const current = windows.get(threadId);
+  if (current === undefined) return;
   pauseStream(threadId, atMs);
   current.ended = true;
 }
 
-/** Drops the window: the thread left the screen. */
-export function clearStream(): void {
-  observation = null;
-  shown = null;
+/** Drops every window, or the one thread's (a test starts from a clean slate). */
+export function clearStream(threadId?: string): void {
+  if (threadId === undefined) windows.clear();
+  else windows.delete(threadId);
 }
 
 /** What the thread's rate reading should state now, or null before any response
@@ -222,17 +217,18 @@ export function clearStream(): void {
  * turns. A paused or finished run keeps its last totals, and a streaming one is
  * resampled at most once a second. */
 export function streamOutput(threadId: string | null, atMs: number): ShownReading | null {
-  const current = observation;
-  if (current === null || threadId === null || current.threadId !== threadId) return null;
+  if (threadId === null) return null;
+  const current = windows.get(threadId);
+  if (current === undefined) return null;
   const reading = readingOf(current, atMs);
   if (reading === null) {
-    if (shown === null || shown.threadId !== threadId) return null;
-    return { tokens: shown.tokens, elapsedMs: shown.elapsedMs, current: false };
+    if (current.shown === null) return null;
+    return { tokens: current.shown.tokens, elapsedMs: current.shown.elapsedMs, current: false };
   }
-  const baseline = shown !== null && shown.threadId === threadId ? shown : null;
+  const baseline = current.shown;
   const bucket = Math.floor(atMs / RATE_SAMPLE_MS);
   if (baseline === null || current.fresh || baseline.bucket !== bucket) {
-    rememberShown(threadId, reading, atMs);
+    rememberShown(current, reading, atMs);
     current.fresh = false;
     return { ...reading, current: true };
   }

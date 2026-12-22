@@ -70,7 +70,7 @@ import { AddProjectDialog } from "./addProjectDialog";
 import { NewThreadDialog } from "./newThreadDialog";
 import { agentMark } from "./agents";
 import { completedDraft, completionToken } from "./composerCompletion";
-import { cacheHitPercent, clearStream, compactTokens, contextPercent, endStream, observeStream, pauseStream, streamedTokens, streamOutput, totalTokens } from "./composerStats";
+import { cacheHitPercent, compactTokens, contextPercent, endStream, observeStream, pauseStream, streamedTokens, streamOutput, totalTokens } from "./composerStats";
 import type { CompletionRow } from "./composerCompletion";
 import { SidebarProjectPanel } from "./sidebarProjectPanel";
 import { setLocale, t } from "nsh/i18n";
@@ -440,13 +440,19 @@ function ComposerStats(props: { inline?: boolean }) {
   /* The window follows the turn: its first frame opens it, every frame grows it,
    * a tool gap pauses the clock without dropping the reading, and the run's end
    * closes it only so the next run opens a fresh window. It lives in the module
-   * that measures, so the reading below only reports what it found. */
+   * that measures, so the reading below only reports what it found.
+   *
+   * Leaving the thread ends its window — its clock stops where the screen left
+   * it — while the reading the window showed stays on that thread for the next
+   * visit. Another thread's stream has a window of its own and cannot replace it. */
+  let followedThread: string | null = null;
   effect(() => {
     const threadId = activeThreadId();
-    if (threadId === null || threadLoading()) {
-      clearStream();
-      return;
+    if (followedThread !== threadId) {
+      if (followedThread !== null) endStream(followedThread, Date.now());
+      followedThread = threadId;
     }
+    if (threadId === null || threadLoading()) return;
     const live = liveRow();
     const inFlight = runInFlight();
     if (live === null) {
