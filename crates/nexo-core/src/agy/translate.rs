@@ -111,8 +111,10 @@ impl StepBlock {
 
 #[derive(Debug, Default)]
 struct ToolState {
-    name: String,
+    title: String,
+    kind: String,
     args: Value,
+    location: Option<(String, Option<u64>)>,
     output: String,
     started: bool,
     finished: bool,
@@ -866,29 +868,27 @@ fn handle_tool_update(state: &mut Session, update: &Value, records: &mut Vec<Val
         .and_then(Value::as_str)
         .filter(|text| !text.trim().is_empty())
     {
-        tool.name = title.to_owned();
-    } else if tool.name.is_empty()
-        && let Some(kind) = update.get("kind").and_then(Value::as_str)
+        tool.title = title.to_owned();
+    }
+    if let Some(kind) = update
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
     {
-        tool.name = kind.to_owned();
+        tool.kind = kind.to_owned();
     }
     if let Some(raw_input) = update.get("rawInput")
         && !raw_input.is_null()
     {
         tool.args = raw_input.clone();
     }
+    if tool.location.is_none() {
+        tool.location = first_location(update);
+    }
     if !tool.started {
         tool.started = true;
-        let name = if tool.name.is_empty() {
-            "tool".to_owned()
-        } else {
-            tool.name.clone()
-        };
-        let args = if tool.args.is_null() {
-            json!({})
-        } else {
-            tool.args.clone()
-        };
+        let name = canonical_tool_name(&tool.title, &tool.kind, &tool.args);
+        let args = normalize_tool_args(&name, &tool.title, &tool.args, tool.location.as_ref());
         records.push(json!({
             "type": "tool_execution_start",
             "toolCallId": id,
@@ -913,6 +913,247 @@ fn handle_tool_update(state: &mut Session, update: &Value, records: &mut Vec<Val
             },
         }));
     }
+}
+
+fn first_location(update: &Value) -> Option<(String, Option<u64>)> {
+    let loc = update.get("locations")?.as_array()?.first()?;
+    let path = loc
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())?;
+    let line = loc.get("line").and_then(Value::as_u64).filter(|n| *n >= 1);
+    Some((path.to_owned(), line))
+}
+
+fn mcp_tool_name(title: &str, raw_input: &Value) -> Option<String> {
+    let server = raw_input
+        .get("ServerName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let tool = raw_input
+        .get("ToolName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let (Some(server), Some(tool)) = (server, tool) {
+        return Some(format!("{server}:{tool}"));
+    }
+    if title.len() > 9 && title[..9].eq_ignore_ascii_case("MCP Tool ") {
+        return Some(title.to_owned());
+    }
+    None
+}
+
+fn is_raw_tool_label(title: &str) -> bool {
+    matches!(
+        title.to_ascii_lowercase().as_str(),
+        "read"
+            | "read_file"
+            | "read_image"
+            | "view_file"
+            | "view_file_outline"
+            | "view_code_item"
+            | "webfetch"
+            | "web_fetch"
+            | "read_url_content"
+            | "fetch"
+            | "grep"
+            | "grep_search"
+            | "find"
+            | "find_by_name"
+            | "glob"
+            | "ls"
+            | "list_dir"
+            | "websearch"
+            | "search_web"
+            | "search"
+            | "write"
+            | "write_file"
+            | "write_to_file"
+            | "create_file"
+            | "edit"
+            | "edit_file"
+            | "replace_file_content"
+            | "multi_replace_file_content"
+            | "multiedit"
+            | "notebookedit"
+            | "delete"
+            | "delete_file"
+            | "move"
+            | "move_file"
+            | "bash"
+            | "run_command"
+            | "command_status"
+            | "send_command_input"
+            | "execute"
+            | "tool"
+    )
+}
+
+fn canonical_tool_name(title: &str, kind: &str, raw_input: &Value) -> String {
+    let trimmed_title = title.trim();
+    if let Some(mcp) = mcp_tool_name(trimmed_title, raw_input) {
+        return mcp;
+    }
+    match trimmed_title.to_ascii_lowercase().as_str() {
+        "read_image" => return "read_image".to_owned(),
+        "read" | "read_file" | "view_file" | "view_file_outline" | "view_code_item" => {
+            return "read".to_owned();
+        }
+        "webfetch" | "web_fetch" | "read_url_content" | "fetch" => return "webfetch".to_owned(),
+        "websearch" | "search_web" => return "websearch".to_owned(),
+        "grep" | "grep_search" => return "grep".to_owned(),
+        "find" | "find_by_name" | "glob" => return "find".to_owned(),
+        "ls" | "list_dir" => return "ls".to_owned(),
+        "write" | "write_file" | "write_to_file" | "create_file" => return "write".to_owned(),
+        "edit"
+        | "edit_file"
+        | "replace_file_content"
+        | "multi_replace_file_content"
+        | "multiedit"
+        | "notebookedit"
+        | "delete_file"
+        | "move_file" => return "edit".to_owned(),
+        "bash" | "run_command" | "command_status" | "send_command_input" => {
+            return "bash".to_owned();
+        }
+        _ => {}
+    }
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "read" => "read".to_owned(),
+        "fetch" => "webfetch".to_owned(),
+        "search" => "grep".to_owned(),
+        "write" => "write".to_owned(),
+        "edit" | "delete" | "move" => "edit".to_owned(),
+        "execute" => "bash".to_owned(),
+        _ if !trimmed_title.is_empty() => trimmed_title.to_owned(),
+        _ if !kind.trim().is_empty() => kind.trim().to_owned(),
+        _ => "tool".to_owned(),
+    }
+}
+
+fn first_string_field<'a>(map: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    for key in keys {
+        if let Some(value) = map.get(*key).and_then(Value::as_str)
+            && !value.trim().is_empty()
+        {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn normalize_tool_args(
+    name: &str,
+    title: &str,
+    raw_input: &Value,
+    location: Option<&(String, Option<u64>)>,
+) -> Value {
+    let mut map = raw_input.as_object().cloned().unwrap_or_default();
+
+    if !map.contains_key("command")
+        && let Some(cmd) = first_string_field(&map, &["CommandLine", "cmd"]).map(str::to_owned)
+    {
+        map.insert("command".to_owned(), Value::String(cmd));
+    }
+
+    if !map.contains_key("path")
+        && !map.contains_key("file_path")
+        && !map.contains_key("notebook_path")
+        && !map.contains_key("url")
+    {
+        let path = first_string_field(
+            &map,
+            &[
+                "Path",
+                "TargetFile",
+                "AbsolutePath",
+                "FilePath",
+                "SearchPath",
+                "DirectoryPath",
+                "Url",
+            ],
+        )
+        .map(str::to_owned)
+        .or_else(|| location.map(|(path, _)| path.clone()));
+        if let Some(path) = path {
+            map.insert("path".to_owned(), Value::String(path));
+        }
+    }
+
+    if !map.contains_key("offset") {
+        let offset = map
+            .get("StartLine")
+            .and_then(Value::as_u64)
+            .filter(|n| *n >= 1)
+            .or_else(|| location.and_then(|(_, line)| *line));
+        if let Some(offset) = offset {
+            map.insert("offset".to_owned(), json!(offset));
+        }
+    }
+
+    if !map.contains_key("pattern")
+        && !map.contains_key("query")
+        && let Some(pattern) =
+            first_string_field(&map, &["Query", "SearchTerm", "Pattern"]).map(str::to_owned)
+    {
+        map.insert("pattern".to_owned(), Value::String(pattern));
+    }
+
+    if !map.contains_key("content")
+        && let Some(content) = first_string_field(&map, &["CodeContent"]).map(str::to_owned)
+    {
+        map.insert("content".to_owned(), Value::String(content));
+    }
+
+    if !map.contains_key("oldText") && !map.contains_key("old_string") {
+        if let Some(old) =
+            first_string_field(&map, &["Target", "TargetContent"]).map(str::to_owned)
+        {
+            map.insert("oldText".to_owned(), Value::String(old));
+        }
+    }
+    if !map.contains_key("newText") && !map.contains_key("new_string") {
+        if let Some(new) =
+            first_string_field(&map, &["Replacement", "ReplacementContent"]).map(str::to_owned)
+        {
+            map.insert("newText".to_owned(), Value::String(new));
+        }
+    }
+    if !map.contains_key("edits")
+        && let Some(edits) = map.get("Edits").and_then(Value::as_array)
+    {
+        let normalized: Vec<Value> = edits
+            .iter()
+            .filter_map(|item| {
+                let obj = item.as_object()?;
+                let old = first_string_field(obj, &["Target", "TargetContent", "oldText"])
+                    .unwrap_or("");
+                let new = first_string_field(obj, &["Replacement", "ReplacementContent", "newText"])
+                    .unwrap_or("");
+                Some(json!({ "oldText": old, "newText": new }))
+            })
+            .collect();
+        if !normalized.is_empty() {
+            map.insert("edits".to_owned(), Value::Array(normalized));
+        }
+    }
+
+    let trimmed_title = title.trim();
+    if name == "bash"
+        && !map.contains_key("description")
+        && !trimmed_title.is_empty()
+        && !is_raw_tool_label(trimmed_title)
+    {
+        map.insert(
+            "description".to_owned(),
+            Value::String(trimmed_title.to_owned()),
+        );
+    }
+
+    Value::Object(map)
 }
 
 fn chunk_text(content: &Value) -> String {
@@ -1245,7 +1486,7 @@ mod tests {
         );
         assert_eq!(tool_start.records[0]["type"], "message_end");
         assert_eq!(tool_start.records[1]["type"], "tool_execution_start");
-        assert_eq!(tool_start.records[1]["toolName"], "run_command");
+        assert_eq!(tool_start.records[1]["toolName"], "bash");
 
         let tool_end = notification(
             &mut session,
@@ -1410,5 +1651,102 @@ mod tests {
                 { "content": "Run the tests", "status": "pending" },
             ])
         );
+    }
+
+    #[test]
+    fn normalizes_agy_tool_calls_from_title_kind_and_locations() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+
+        let read_call = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-read",
+                    "title": "Inspect parser",
+                    "kind": "read",
+                    "locations": [{ "path": "/repo/src/main.rs", "line": 42 }],
+                    "rawInput": { "StartLine": 42 }
+                }
+            }),
+        );
+        assert_eq!(read_call.records[0]["toolName"], "read");
+        assert_eq!(read_call.records[0]["args"]["path"], "/repo/src/main.rs");
+        assert_eq!(read_call.records[0]["args"]["offset"], 42);
+
+        let edit_call = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-edit",
+                    "title": "edit_file",
+                    "kind": "edit",
+                    "rawInput": {
+                        "Path": "/repo/src/lib.rs",
+                        "Target": "old",
+                        "Replacement": "new"
+                    }
+                }
+            }),
+        );
+        assert_eq!(edit_call.records[0]["toolName"], "edit");
+        assert_eq!(edit_call.records[0]["args"]["path"], "/repo/src/lib.rs");
+        assert_eq!(edit_call.records[0]["args"]["oldText"], "old");
+        assert_eq!(edit_call.records[0]["args"]["newText"], "new");
+
+        let bash_call = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-bash",
+                    "title": "Run cargo test",
+                    "kind": "execute",
+                    "rawInput": { "CommandLine": "cargo test" }
+                }
+            }),
+        );
+        assert_eq!(bash_call.records[0]["toolName"], "bash");
+        assert_eq!(bash_call.records[0]["args"]["command"], "cargo test");
+        assert_eq!(bash_call.records[0]["args"]["description"], "Run cargo test");
+
+        let search_call = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-search",
+                    "title": "search_web",
+                    "kind": "search",
+                    "rawInput": { "Query": "acp protocol" }
+                }
+            }),
+        );
+        assert_eq!(search_call.records[0]["toolName"], "websearch");
+        assert_eq!(search_call.records[0]["args"]["pattern"], "acp protocol");
+
+        let mcp_call = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-mcp",
+                    "title": "MCP Tool lookup_color",
+                    "kind": "execute",
+                    "rawInput": {
+                        "ServerName": "colors",
+                        "ToolName": "lookup_color",
+                        "Arguments": { "name": "navy" }
+                    }
+                }
+            }),
+        );
+        assert_eq!(mcp_call.records[0]["toolName"], "colors:lookup_color");
     }
 }

@@ -81,19 +81,34 @@ export type ToolVariant = "read" | "search" | "bash" | "write" | "edit" | "code"
 export function toolVariant(name: string): ToolVariant {
   switch (name.toLowerCase()) {
     case "read":
+    case "read_file":
     case "read_image":
+    case "view_file":
+    case "view_file_outline":
+    case "view_code_item":
       return "read";
     case "grep":
+    case "grep_search":
     case "find":
+    case "find_by_name":
     case "glob":
     case "ls":
+    case "list_dir":
     case "websearch":
+    case "search_web":
       return "search";
     case "bash":
+    case "run_command":
       return "bash";
     case "write":
+    case "write_file":
+    case "write_to_file":
+    case "create_file":
       return "write";
     case "edit":
+    case "edit_file":
+    case "replace_file_content":
+    case "multi_replace_file_content":
     case "multiedit":
     case "filechange":
     case "notebookedit":
@@ -104,6 +119,8 @@ export function toolVariant(name: string): ToolVariant {
     case "cua_run_code":
       return "code";
     case "webfetch":
+    case "web_fetch":
+    case "read_url_content":
       return "read";
     default:
       return "others";
@@ -687,13 +704,17 @@ export function callRow(call: CallSource, at: number | null = null): CallRow {
   if (cached !== undefined && cached.at === at) return cached;
   const variant = toolVariant(call.name);
   const args = call.args;
-  const command = variant === "bash" ? arg(args, "command") : "";
+  const command = variant === "bash" ? arg(args, "command") || arg(args, "CommandLine") : "";
   const changes = variant === "edit" ? changeRecords(args) : [];
   const path = variant === "read" || variant === "write" || variant === "edit"
     ? arg(args, "path") || arg(args, "file_path") || arg(args, "notebook_path") || arg(args, "url")
+      || arg(args, "Path") || arg(args, "AbsolutePath") || arg(args, "TargetFile") || arg(args, "Url")
       || arg(changes[0] ?? null, "path")
     : "";
-  const pattern = variant === "search" ? arg(args, "pattern") || arg(args, "path") || arg(args, "query") : "";
+  const pattern = variant === "search"
+    ? arg(args, "pattern") || arg(args, "path") || arg(args, "query")
+      || arg(args, "Query") || arg(args, "SearchPath") || arg(args, "DirectoryPath")
+    : "";
   const code = variant === "code" ? arg(args, "code") : "";
   const language = variant === "code" ? codeLanguage(args) : undefined;
   const offset = variant === "read" ? args?.offset : undefined;
