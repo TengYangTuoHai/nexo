@@ -837,7 +837,6 @@ export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean })
     return call().failed && output !== undefined ? firstLine(output) : call().label;
   });
   const diff = () => call().diff;
-  const statColor = () => (open() || hover() ? undefined : color());
   const labelOnly = () => props.labelOnly === true;
 
   const headerGroup = (testId: string | undefined, copy: boolean) => (
@@ -943,7 +942,7 @@ export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean })
             <Text
               testID={`tool-diffstat-${call().id}`}
               style={{
-                color: statColor() ?? palette.success,
+                color: palette.success,
                 fontFamily: "monospace",
                 fontSize: 11,
                 lineHeight: WORK_LINE_HEIGHT,
@@ -953,7 +952,7 @@ export function ToolRowView(props: { call: () => CallRow; labelOnly?: boolean })
             </Text>
             <Text
               style={{
-                color: statColor() ?? palette.error,
+                color: palette.error,
                 fontFamily: "monospace",
                 fontSize: 11,
                 lineHeight: WORK_LINE_HEIGHT,
