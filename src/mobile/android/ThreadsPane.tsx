@@ -19,6 +19,7 @@ import { isSettled, projectedShell } from "../../daemonProjection";
 import { formatWorkingDuration, sidebarThreads } from "../../sidebar";
 import { environmentReady, environmentSession, environmentSessions, retryEnvironment } from "../../environments";
 import {
+  activeShelfOpen,
   allShells,
   archivedShelfOpen,
   canLoadMoreThreads,
@@ -33,6 +34,7 @@ import {
   now,
   openThread,
   pendingThreadActions,
+  pinnedShelfOpen,
   projectGroupLabels,
   projectGroups,
   projectName,
@@ -496,6 +498,8 @@ export function AndroidThreadsPane(props: {
   const insets = safeAreaInsets();
   const surface = () => (props.tablet ? m3.surfaceContainerLow : m3.surface);
   const searching = () => search().trim() !== "";
+  const pinnedExpanded = () => searching() || pinnedShelfOpen();
+  const activeExpanded = () => searching() || activeShelfOpen();
   const settledExpanded = () => searching() || settledShelfOpen();
   const archivedExpanded = () => searching() || archivedShelfOpen();
 
@@ -523,17 +527,21 @@ export function AndroidThreadsPane(props: {
     }
 
     if (it.pinned.length > 0) {
+      const expanded = pinnedExpanded();
       items.push({
         kind: "shelf",
         key: "shelf:pinned",
         shelf: "pinned",
         title: t("sidebar.pinned"),
         count: it.pinned.length,
-        collapsible: false,
-        expanded: true,
+        collapsible: !searching(),
+        expanded,
+        testID: "mobile-pinned-toggle",
       });
-      for (const shell of it.pinned) {
-        items.push({ kind: "thread", key: `thread:${shell.id}`, shell });
+      if (expanded) {
+        for (const shell of it.pinned) {
+          items.push({ kind: "thread", key: `thread:${shell.id}`, shell });
+        }
       }
     }
 
@@ -553,17 +561,21 @@ export function AndroidThreadsPane(props: {
     }
 
     if (it.active.length > 0) {
+      const expanded = activeExpanded();
       items.push({
         kind: "shelf",
         key: "shelf:active",
         shelf: "active",
         title: t("sidebar.active"),
         count: it.active.length,
-        collapsible: false,
-        expanded: true,
+        collapsible: !searching(),
+        expanded,
+        testID: "mobile-active-toggle",
       });
-      for (const shell of it.active) {
-        items.push({ kind: "thread", key: `thread:${shell.id}`, shell });
+      if (expanded) {
+        for (const shell of it.active) {
+          items.push({ kind: "thread", key: `thread:${shell.id}`, shell });
+        }
       }
     }
 
@@ -613,7 +625,11 @@ export function AndroidThreadsPane(props: {
   });
 
   const toggleShelf = (shelf: "pinned" | "working" | "active" | "settled" | "archived") => {
-    if (shelf === "settled") {
+    if (shelf === "pinned") {
+      pinnedShelfOpen.set(!pinnedShelfOpen());
+    } else if (shelf === "active") {
+      activeShelfOpen.set(!activeShelfOpen());
+    } else if (shelf === "settled") {
       const next = !settledShelfOpen();
       settledShelfOpen.set(next);
       if (next && canLoadMoreThreads()) void loadMoreThreads();

@@ -20,6 +20,7 @@ import { isSettled, projectedShell } from "../../daemonProjection";
 import { formatWorkingDuration, sidebarThreads } from "../../sidebar";
 import { environmentReady, environmentSession, environmentSessions, retryEnvironment } from "../../environments";
 import {
+  activeShelfOpen,
   allShells,
   archivedShelfOpen,
   canLoadMoreThreads,
@@ -34,6 +35,7 @@ import {
   now,
   openThread,
   pendingThreadActions,
+  pinnedShelfOpen,
   projectGroupLabels,
   projectGroups,
   projectName,
@@ -652,6 +654,8 @@ export function IosThreadsBody(props: {
   const insets = safeAreaInsets();
   const noMachines = () => environmentSessions().length === 0 && allShells().length === 0;
   const searching = () => search().trim() !== "";
+  const pinnedExpanded = () => searching() || pinnedShelfOpen();
+  const activeExpanded = () => searching() || activeShelfOpen();
   const settledExpanded = () => searching() || settledShelfOpen();
   const archivedExpanded = () => searching() || archivedShelfOpen();
 
@@ -697,16 +701,18 @@ export function IosThreadsBody(props: {
     }
 
     if (it.pinned.length > 0) {
+      const expanded = pinnedExpanded();
       items.push({
         kind: "shelf",
         key: "shelf:pinned",
         shelf: "pinned",
         title: t("sidebar.pinned"),
         count: it.pinned.length,
-        collapsible: false,
-        expanded: true,
+        collapsible: !searching(),
+        expanded,
+        testID: "mobile-pinned-toggle",
       });
-      pushGroup(it.pinned);
+      if (expanded) pushGroup(it.pinned);
     }
 
     if (it.working.length > 0) {
@@ -723,16 +729,18 @@ export function IosThreadsBody(props: {
     }
 
     if (it.active.length > 0) {
+      const expanded = activeExpanded();
       items.push({
         kind: "shelf",
         key: "shelf:active",
         shelf: "active",
         title: t("sidebar.active"),
         count: it.active.length,
-        collapsible: false,
-        expanded: true,
+        collapsible: !searching(),
+        expanded,
+        testID: "mobile-active-toggle",
       });
-      pushGroup(it.active);
+      if (expanded) pushGroup(it.active);
     }
 
     if (it.settled.listed.length > 0) {
@@ -773,7 +781,11 @@ export function IosThreadsBody(props: {
   });
 
   const toggleShelf = (shelf: "pinned" | "working" | "active" | "settled" | "archived") => {
-    if (shelf === "settled") {
+    if (shelf === "pinned") {
+      pinnedShelfOpen.set(!pinnedShelfOpen());
+    } else if (shelf === "active") {
+      activeShelfOpen.set(!activeShelfOpen());
+    } else if (shelf === "settled") {
       const next = !settledShelfOpen();
       settledShelfOpen.set(next);
       if (next && canLoadMoreThreads()) void loadMoreThreads();

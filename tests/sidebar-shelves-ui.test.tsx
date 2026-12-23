@@ -37,3 +37,36 @@ test("the Working shelf opens itself while a thread works, and the person's clos
   expect(app.shows("id:sidebar-thread-qa-row-3")).toBe(false);
   await app.screenshot("shots/sr-14b-working-closed.png");
 });
+
+test("Pinned and Active sections can be collapsed and reopened", async () => {
+  const app = await launch();
+
+  /* Both Pinned and Active start expanded. */
+  expect(app.shows("id:sidebar-thread-qa-row-4")).toBe(true);
+  expect(app.shows("id:sidebar-thread-qa-row-1")).toBe(true);
+  expect(app.shows("id:sidebar-thread-qa-row-2")).toBe(true);
+
+  /* Select an Active row so collapsing Pinned hides the pinned row completely. */
+  await app.press("id:sidebar-thread-qa-row-1");
+  await app.wait(300);
+
+  await app.press("id:sidebar-section-pinned");
+  await app.wait(300);
+  expect(app.shows("id:sidebar-thread-qa-row-4")).toBe(false);
+  await app.screenshot("shots/sr-15-pinned-collapsed.png");
+
+  /* Collapsing Active hides non-selected Active rows while keeping the routed row. */
+  await app.press("id:sidebar-section-active");
+  await app.wait(300);
+  expect(app.shows("id:sidebar-thread-qa-row-1")).toBe(true);
+  expect(app.shows("id:sidebar-thread-qa-row-2")).toBe(false);
+  await app.screenshot("shots/sr-16-active-collapsed.png");
+
+  /* Reopening both restores their rows. */
+  await app.press("id:sidebar-section-pinned");
+  await app.press("id:sidebar-section-active");
+  await app.wait(300);
+  expect(app.shows("id:sidebar-thread-qa-row-4")).toBe(true);
+  expect(app.shows("id:sidebar-thread-qa-row-2")).toBe(true);
+  await app.screenshot("shots/sr-17-pinned-active-reopened.png");
+});
