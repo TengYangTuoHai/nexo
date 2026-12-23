@@ -636,6 +636,11 @@ export function threadSubmissionPreparing(id: string): boolean {
 export const draftImageError = signal<string | null>(null);
 /** The last file a paste refused, and why. */
 export const draftFileError = signal<string | null>(null);
+/** The draft's own refusal line: the first reason a send would lose what is in
+ * the box. It is a window notification, shown as a toast. */
+export const composerNotice = computed<string | null>(() =>
+  draftImageError() ?? draftFileError() ?? promptLengthError(promptWithTerminalContext(draft(), draftTerminalContextText()))
+);
 /** Names one draft image. The ids only have to tell one from another while the
  * draft holds them; the daemon mints nothing for an attachment. */
 export let nextDraftImageId = 0;

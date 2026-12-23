@@ -213,6 +213,21 @@ is the only disclosure, with no pointer-hover expansion.
 | A draft image arrives or leaves | none of ours | same |
 | A question in an `ask` card is answered | the next question replaces it in place and the header's count says where the person is; no slide or fade, the card stays under the pointer | same |
 
+### Notifications (toasts)
+
+Window-level failures live in one toast stack over the shell: a command or stream
+failure, a startup failure with its two next steps, and an invalid draft. Desktop
+shows a card in the bottom-right corner and swipes right; a phone or tablet shows a
+capsule across the width above the composer and swipes down. Inline field and
+panel errors stay where the control that caused them is.
+
+| Change | Motion | Reduced motion |
+| --- | --- | --- |
+| A notification arrives | the card rises 8pt and fades in, `fast`, ease-out; the stack takes it as newest with its own spring reflow sized by `base` | `duration()` gives 0; it appears in its final place |
+| A toast's text or action changes in place | none: its words change, its slot and phase stay | same |
+| The pointer or a finger holds the stack | the layers expand by NSH's stack motion and their timeouts pause | the layers open at once; timeouts still pause |
+| A toast leaves by timeout, Escape, its close button or a swipe | it fades and narrows to 95% in place, `fast`, ease-out; a swipe follows the finger until release | it is gone at once |
+
 ### Settings dialog
 
 | Change | Motion | Reduced motion |

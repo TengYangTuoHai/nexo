@@ -12,7 +12,6 @@ import { DaemonCommands, DaemonFailure } from "./daemonCommands";
 import type { HarnessCredential } from "./daemonCommands";
 import { DEFAULT_PROJECT_ID } from "./protocol";
 import type { AgentKind, AskQuestion, Project, PromptImage } from "./protocol";
-import { promptWithTerminalContext } from "./terminalContext";
 import { tokenRateLabel } from "./timeline";
 
 import { startupProblem } from "./startupProblem";
@@ -137,7 +136,6 @@ import type {
 import {
   MAX_PROMPT_CHARS,
   promptHistoryEntries,
-  promptLengthError,
   resolveComposerAction,
   stepPromptHistory,
 } from "./composer";
@@ -256,12 +254,9 @@ import {
   admitDroppedAttachments,
   draft,
   draftEnvMode,
-  draftImageError,
   draftImages,
-  draftFileError,
   draftFiles,
   draftTerminalContexts,
-  draftTerminalContextText,
   writingInComposer,
   historyIndex,
   focusComposerRequest,
@@ -909,11 +904,7 @@ export function Composer(props: { autoFocus?: boolean }) {
   });
   const droppingFiles = signal(false);
   const ready = () => connection() === "ready";
-  /* What the draft says about itself: a paste it refused, or a prompt over Pi's
-   * limit. One line, because either one is the reason a send would be lost. */
-  const notice = () => draftImageError() ?? draftFileError() ?? tooLong();
   const workModeAgent = () => currentShell()?.agent ?? preferredAgent(activeEnvironmentId());
-  const tooLong = () => promptLengthError(promptWithTerminalContext(draft(), draftTerminalContextText()));
   const inlineStats = () => !mobile || windowSize().width >= INLINE_STATS_MIN_WIDTH;
   /* The compact row's question is whether the draft wraps at the width the input
    * has there. An invisible copy of the draft is laid out at exactly that width —
@@ -932,12 +923,12 @@ export function Composer(props: { autoFocus?: boolean }) {
   const measureWidth = () =>
     Math.max(0, composerWidth() - COMPACT_INPUT_LEFT - COMPACT_INPUT_RIGHT - 8);
   /* One pill-height row while nothing is attached and the draft fits one line;
-   * anything else is the card, exactly as it was. The offline row and the draft's
-   * notice are the card's own, so they keep it too. */
+   * anything else is the card, exactly as it was. The offline row is the card's
+   * own, so it keeps it too. A refused draft is a window toast now, so it takes
+   * no room out of the composer. */
   const desiredCompact = () => {
     if (!mobile || !ready()) return false;
     if (draftImages().length > 0 || draftFiles().length > 0 || draftTerminalContexts().length > 0) return false;
-    if (notice() !== null) return false;
     if (draft() === "") return true;
     if (!measuringDraft()) return false;
     return draftFitHeight() <= (ios ? 22 : EDITOR_LINE_HEIGHT) + 1;
@@ -1008,34 +999,6 @@ export function Composer(props: { autoFocus?: boolean }) {
               {(row) => <CompletionRowView row={row} />}
             </Each>
           </Scroll>
-        </View>
-      </If>
-      {/* What the draft refuses sits above the card, as T3 Code's composer banners
-       * do: the notice is about the whole draft, not the input row, so it stays
-       * out of the editor and the toolbar's way. */}
-      <If when={notice() !== null}>
-        <View
-          testID="composer-notice"
-          role="alert"
-          class="w-full flex-row"
-          style={{
-            width: "100%",
-            flexDirection: "row",
-            alignItems: "flex-start",
-            gap: 8,
-            marginBottom: 8,
-            paddingHorizontal: 12,
-            paddingVertical: 8,
-            borderRadius: 12,
-            borderWidth: 1,
-            borderColor: withAlpha(palette.error, 0.32),
-            backgroundColor: palette.errorSurface,
-          }}
-        >
-          <Icon src={circleAlertIcon} size={14} tint={palette.errorForeground} style={{ marginTop: 1, flexShrink: 0 }} />
-          <Text style={{ flex: 1, minWidth: 0, color: palette.errorForeground, fontSize: 12, lineHeight: 17 }}>
-            {notice()}
-          </Text>
         </View>
       </If>
       <View

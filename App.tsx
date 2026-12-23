@@ -64,6 +64,7 @@ import { SidebarProjectPanel } from "./src/sidebarProjectPanel";
 import { ClosingPresence } from "./src/ui/presence";
 import { TerminalPanel } from "./src/terminalPanel";
 import type { TerminalShortcuts } from "./src/terminalPanel";
+import { AppNotifications } from "./src/notifications";
 import {
   keepTerminalPanelWidth,
   restoreTerminalPanelWidth,
@@ -231,7 +232,6 @@ import {
   activeEnvironmentId,
   addDraftTerminalContext,
   connection,
-  connectionError,
   startupFailure,
   now,
   draft,
@@ -352,7 +352,6 @@ import {
   pendingDialog,
   answerDialog,
   startEnvironments,
-  retryStartup,
   copyStartupDetails,
   projectFilterControlView,
   modelControlView,
@@ -761,21 +760,6 @@ function DesktopShell() {
             </View>
           </If>
         </View>
-        <If when={startupFailure() !== null}>
-          <View testID="startup-failure" style={{ marginHorizontal: 24, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: withAlpha(palette.error, 0.5), backgroundColor: palette.errorSurface, padding: 16, gap: 8 }}>
-            <Text style={{ color: palette.errorForeground, fontSize: 14, fontWeight: "500" }}>{startupFailure()?.title ?? ""}</Text>
-            <Text style={{ color: palette.errorForeground, fontSize: 13 }}>{startupFailure()?.message ?? ""}</Text>
-            <View style={{ flexDirection: "row", gap: 16 }}>
-              <View testID="startup-retry" onPress={retryStartup}><Text style={{ color: palette.foreground, fontSize: 13 }}>{t("app.retryConnection")}</Text></View>
-              <View testID="startup-copy-details" onPress={copyStartupDetails}><Text style={{ color: palette.foreground, fontSize: 13 }}>{t("common.copyDetails")}</Text></View>
-            </View>
-          </View>
-        </If>
-        <If when={startupFailure() === null && connectionError().length > 0}>
-          <View class="mx-6 mb-3 rounded-xl border border-error bg-error-surface px-4 py-3" style={{ marginLeft: 24, marginRight: 24, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: withAlpha(palette.error, 0.5), backgroundColor: palette.errorSurface, paddingHorizontal: 16, paddingVertical: 12 }}>
-            <Text style={{ color: palette.errorForeground, fontSize: 13 }}>{connectionError()}</Text>
-          </View>
-        </If>
         </View>
         <If when={workspacePanel() !== null && currentShell() !== null}>
           <View style={{ width: changesWidth(), flexShrink: 0, borderLeftWidth: 1, borderLeftColor: palette.border }}>
@@ -913,6 +897,7 @@ function DesktopShell() {
       <DeleteThreadDialog />
       <DeleteProjectDialog />
       <WorkModeConfirmation />
+      <AppNotifications />
     </View>
   );
 }

@@ -28,6 +28,7 @@ import { projectedShell } from "../../daemonProjection";
 import { completionToken } from "../../composerCompletion";
 import { environmentSessions, stopAllEnvironments } from "../../environments";
 import { appLanguage } from "../../i18n";
+import { AppNotifications } from "../../notifications";
 import { parsePairLink } from "../../pairLink";
 import { availableWorkModes, WorkModeConfirmation } from "../../permissions";
 import { preferredAgent, preferredModel } from "../../sessionPreference";
@@ -577,6 +578,7 @@ export function IosShell() {
       ) : null}
 
       <WorkModeConfirmation />
+      <AppNotifications />
     </View>
   );
 }
