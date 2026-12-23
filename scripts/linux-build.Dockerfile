@@ -1,4 +1,8 @@
-FROM ubuntu:24.04
+# Pinned by manifest-list digest so a build never resolves a moving tag:
+# `package-linux-container.sh` only pulls this when it is not already on the
+# runner, and builds with --pull=false. Bump the digest (and let one build
+# pull it) when the base needs refreshing.
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential ca-certificates curl file git libgtk-4-dev pkg-config python3 \
