@@ -655,6 +655,130 @@ fn a_threads_spend_survives_a_reopen() {
     assert_eq!(snapshot.usage.expect("usage in the snapshot").context_size, Some(200_000));
 }
 
+fn usage_event(input: u64, output: u64, cache_read: u64, cache_write: u64) -> EventBody {
+    EventBody::UsageReplace {
+        usage: nexo_proto::entities::Usage {
+            thread_id: THREAD.to_owned(),
+            context_used: Some(1_000),
+            context_size: Some(200_000),
+            input_tokens: Some(input),
+            output_tokens: Some(output),
+            cache_read_tokens: Some(cache_read),
+            cache_write_tokens: Some(cache_write),
+            through_seq: Seq::ZERO,
+        },
+    }
+}
+
+#[test]
+fn usage_history_records_each_positive_delta_once_with_its_model() {
+    let dir = TempDir::new("usage-history");
+    let store = dir.open();
+    open_thread(&store, START);
+    let mut with_model = shell(START);
+    with_model.model = Some(Model {
+        provider: "anthropic".to_owned(),
+        id: "claude-test".to_owned(),
+        name: "Claude Test".to_owned(),
+    });
+    store
+        .append(Append::new(
+            THREAD,
+            START + 1,
+            vec![EventBody::ThreadUpsert {
+                thread: Box::new(with_model),
+            }],
+        ))
+        .expect("set the model");
+
+    store
+        .append(Append::new(THREAD, START + 10, vec![usage_event(100, 40, 10, 0)]))
+        .expect("first report");
+    // A repeated snapshot and a context-only change are not new spend.
+    store
+        .append(Append::new(THREAD, START + 20, vec![usage_event(100, 40, 10, 0)]))
+        .expect("repeat report");
+    store
+        .append(Append::new(THREAD, START + 25, vec![usage_event(100, 40, 10, 0)]))
+        .expect("context-only report");
+    // Each channel contributes its own increase.
+    store
+        .append(Append::new(THREAD, START + 30, vec![usage_event(150, 55, 25, 5)]))
+        .expect("grown report");
+    // A host that leaves a bucket out of one snapshot did not un-spend it: the
+    // next report counts only what grew past the bucket's own baseline.
+    store
+        .append(Append::new(
+            THREAD,
+            START + 35,
+            vec![EventBody::UsageReplace {
+                usage: nexo_proto::entities::Usage {
+                    thread_id: THREAD.to_owned(),
+                    context_used: Some(1_000),
+                    context_size: Some(200_000),
+                    input_tokens: Some(150),
+                    output_tokens: Some(55),
+                    cache_read_tokens: None,
+                    cache_write_tokens: Some(5),
+                    through_seq: Seq::ZERO,
+                },
+            }],
+        ))
+        .expect("intermittent bucket");
+    store
+        .append(Append::new(THREAD, START + 36, vec![usage_event(150, 55, 35, 5)]))
+        .expect("cache read returns");
+    // A session reset is lower, not negative spend; the next report counts from it.
+    store
+        .append(Append::new(THREAD, START + 40, vec![usage_event(20, 10, 0, 0)]))
+        .expect("reset report");
+    store
+        .append(Append::new(THREAD, START + 50, vec![usage_event(30, 12, 3, 4)]))
+        .expect("grown report after reset");
+
+    let records = store.usage_records(None, None).expect("history");
+    assert_eq!(records.len(), 4, "{records:?}");
+    let first = &records[0];
+    assert_eq!(first.at_ms, START + 10);
+    assert_eq!(first.thread_id, THREAD);
+    assert_eq!(first.project_id, PROJECT);
+    assert_eq!(first.project_label, PROJECT);
+    assert_eq!(first.agent, AgentKind::Pi);
+    assert_eq!(first.model_provider.as_deref(), Some("anthropic"));
+    assert_eq!(first.model_id.as_deref(), Some("claude-test"));
+    assert_eq!(
+        (first.input_tokens, first.output_tokens, first.cache_read_tokens, first.cache_write_tokens),
+        (100, 40, 10, 0)
+    );
+    let second = &records[1];
+    assert_eq!(second.at_ms, START + 30);
+    assert_eq!(
+        (second.input_tokens, second.output_tokens, second.cache_read_tokens, second.cache_write_tokens),
+        (50, 15, 15, 5)
+    );
+    let third = &records[2];
+    assert_eq!(third.at_ms, START + 36);
+    assert_eq!(
+        (third.input_tokens, third.output_tokens, third.cache_read_tokens, third.cache_write_tokens),
+        (0, 0, 10, 0)
+    );
+    let fourth = &records[3];
+    assert_eq!(fourth.at_ms, START + 50);
+    assert_eq!(
+        (fourth.input_tokens, fourth.output_tokens, fourth.cache_read_tokens, fourth.cache_write_tokens),
+        (10, 2, 3, 4)
+    );
+
+    let late = store.usage_records(Some(START + 25), None).expect("from bound");
+    assert_eq!(late.len(), 3);
+    let bounded = store
+        .usage_records(Some(START + 25), Some(START + 30))
+        .expect("bounded");
+    assert_eq!(bounded.len(), 1);
+    assert_eq!(bounded[0].at_ms, START + 30);
+    assert!(store.usage_records(Some(START + 51), None).expect("empty").is_empty());
+}
+
 #[test]
 fn a_threads_todo_list_replaces_whole_and_survives_a_reopen() {
     let dir = TempDir::new("todos");

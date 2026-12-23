@@ -189,6 +189,7 @@ function SegmentOption(props: {
   chosen: boolean;
   onPress: () => void;
   testIDPrefix: string;
+  large: boolean;
 }) {
   return (
     <View
@@ -200,8 +201,8 @@ function SegmentOption(props: {
       activeStyle={{ opacity: 0.85, transform: `scale(${SCALE.press})` }}
       style={{
         flex: 1,
-        height: 30,
-        borderRadius: 8,
+        height: props.large ? 44 : 30,
+        borderRadius: props.large ? 10 : 8,
         alignItems: "center",
         justifyContent: "center",
         backgroundColor: props.chosen ? palette.card : "transparent",
@@ -216,7 +217,7 @@ function SegmentOption(props: {
     >
       <Text
         style={{
-          fontSize: 12.5,
+          fontSize: props.large ? 14 : 12.5,
           fontWeight: props.chosen ? "600" : "500",
           color: props.chosen ? palette.foreground : palette.mutedForeground,
           letterSpacing: -0.1,
@@ -235,6 +236,8 @@ function SegmentOption(props: {
 export function SegmentedControl(props: {
   options: ReadonlyArray<{ id: string; label: () => string; chosen: () => boolean; onPress: () => void }>;
   testIDPrefix: string;
+  /** Phone-sized touch targets; the desktop and settings controls keep the compact row. */
+  large?: boolean;
 }) {
   return (
     <View
@@ -259,6 +262,7 @@ export function SegmentedControl(props: {
               chosen={option.chosen()}
               onPress={option.onPress}
               testIDPrefix={props.testIDPrefix}
+              large={props.large === true}
             />
           );
         }}

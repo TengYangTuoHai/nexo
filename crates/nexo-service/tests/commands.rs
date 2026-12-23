@@ -10,10 +10,12 @@ use nexo_core::runtime::RuntimeManager;
 use nexo_core::testkit::{Scratch, answers_in, asked_in, fake_pi, prompts_in};
 use nexo_proto::envelope::{Request, Response};
 use nexo_proto::error::Retry;
+use nexo_proto::events::EventBody;
 use nexo_proto::methods::Method;
 use nexo_proto::pages::PageRequest;
+use nexo_proto::seq::Seq;
 use nexo_service::Service;
-use nexo_store::{Store, StoreOptions};
+use nexo_store::{Append, Store, StoreOptions};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -58,6 +60,48 @@ fn concurrent_duplicate_sources_never_change_the_next_committed_draft() {
     let transcript = harness.transcript(&id);
     assert_eq!(transcript.len(), 1);
     assert_eq!(transcript[0]["content"][0]["text"], "AB");
+}
+
+#[test]
+fn usage_list_answers_recorded_history_and_refuses_a_bad_bound() {
+    let mut harness = Harness::new("usage-list");
+    let thread_id = harness.open_thread("Token spend");
+    let usage = |input: u64, output: u64| EventBody::UsageReplace {
+        usage: nexo_proto::entities::Usage {
+            thread_id: thread_id.clone(),
+            context_used: Some(500),
+            context_size: Some(200_000),
+            input_tokens: Some(input),
+            output_tokens: Some(output),
+            cache_read_tokens: Some(0),
+            cache_write_tokens: Some(0),
+            through_seq: Seq::ZERO,
+        },
+    };
+    harness.store.append(Append::new(&thread_id, START + 100, vec![usage(40, 10)])).unwrap();
+    harness.store.append(Append::new(&thread_id, START + 200, vec![usage(50, 15)])).unwrap();
+
+    let all = harness.request("cmd-usage-all", Method::UsageList, json!({}));
+    assert!(all.ok, "{all:?}");
+    let records = all.data.expect("data")["records"].as_array().cloned().expect("records");
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["inputTokens"], json!(40));
+    assert_eq!(records[1]["inputTokens"], json!(10));
+    assert_eq!(records[1]["outputTokens"], json!(5));
+    assert_eq!(records[0]["threadId"], json!(thread_id));
+
+    let late = harness.request(
+        "cmd-usage-late",
+        Method::UsageList,
+        json!({ "sinceMs": START + 150, "untilMs": START + 250 }),
+    );
+    assert!(late.ok, "{late:?}");
+    let late_records = late.data.expect("data")["records"].as_array().cloned().expect("records");
+    assert_eq!(late_records.len(), 1);
+    assert_eq!(late_records[0]["inputTokens"], json!(10));
+
+    let bad = harness.request("cmd-usage-bad", Method::UsageList, json!({ "sinceMs": "yesterday" }));
+    assert!(!bad.ok);
 }
 
 #[test]

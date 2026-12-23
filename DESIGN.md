@@ -263,6 +263,47 @@ the device's own navigation already carries the motion.
 | Open the pairing QR scanner; a code returns to the form | system camera preview; iOS: native `NavStack` push and back; Android: native push with predictive back; the form fields change in place | settles at once |
 | Desktop Settings → Environments LAN switch & pairing code | `Switch` track/thumb uses existing theme transition; pairing code and paired device rows appear in place | instant |
 
+## Usage dialog
+
+The Usage dialog is one page across the window's live environments. Its header
+owns the one period every number and chart reads. The activity calendar is the
+exception and says so in its header: it keeps a fixed 26-week window so it reads as
+a rhythm rather than becoming a one-column ribbon under the 7-day period. The
+overview says how much first, then threads, active days, reported updates and the
+cache-hit rate. The token mix is a donut because its four parts are a whole; the
+calendar is a heatmap because usage is a rhythm over days; the trend is stacked
+bars because agents are both a total and their composition; ranked share bars
+give models and projects a readable magnitude where a slice or tile would hide
+the small entries. All of these are NSH Plot marks (or one share bar for the
+ranked lists) and take the `chart-*` roles and `chart-empty`, never a semantic
+status colour. Hover and the plot's own arrow-key hover use the same tooltips.
+
+The ledger keeps token counts only. A dollar figure would need a price source
+this product does not own; estimating one here would put a number on screen that
+the code cannot defend. The records start with this build: a thread that has
+already spent before the upgrade is not backfilled, because the daemon's old
+meter has no timestamps, and placing that total on an invented day would be
+worse than saying in the dialog's footnote that history begins here. An agent
+that reports context but not tokens (agy) contributes no token rows; absence is
+not zero.
+
+On a phone the same dialog opens from Settings → Usage as a full-screen surface
+with touch-sized period segments and icon buttons; its cards stack, the trend runs
+full width, and the fixed-width calendar is the one region that scrolls sideways.
+
+### Usage dialog (motion inventory)
+
+| Change | Motion | Reduced motion |
+| --- | --- | --- |
+| Open or close the Usage dialog | none of ours — NSH's `Dialog` is `animation="none"`; the page appears and leaves at rest | same |
+| Change the period: the charts take new values | the plots' `update` step, `fast`, ease-out; labels and numbers swap in place at once | `duration()` gives 0; every mark is at its new value at once |
+| Read the window for the first time | the loading arc is NSH's `createMotion` spin, the same as the composer's Working spinner; its words say the state | the arc still draws, the words name the wait |
+| Hover or arrow between days, trend rows or pie slices | NSH Plot's hover fade, `instant`, ease-out; a pie slice lifts and the other slices dim by the app's hover share; the tooltip fades with it | the plot settles at once; the same slice, lift and tooltip are the state at rest |
+| Refresh while a report is on screen | the refresh control is disabled and the old report stays in the same places; new values then use the chart `update` step | old report stays; new values appear at once |
+| Focus a plot with Tab | NSH Plot's own focus ring, `instant`, ease-out | the ring appears at once |
+| Hover a period segment, Refresh or Close | the existing `SegmentedControl` / `IconButton` answer: wash, `instant`, ease-out; a press uses `SCALE` | instant |
+| Loading becomes empty or unavailable | the state swaps under the same header with no entrance wave | the same state appears at once |
+
 ### What is deliberately not animated
 
 Token counts, working durations, model prices and any value that updates many times a

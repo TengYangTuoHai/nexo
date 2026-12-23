@@ -54,4 +54,5 @@ pub const CAPABILITIES: &[&str] = &[
     "messageSearch",
     "gitDelivery",
     "terminal",
+    "usageHistory",
 ];

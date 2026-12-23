@@ -194,6 +194,29 @@ export type Usage = {
   throughSeq: Seq,
 };
 
+export type UsageRecord = {
+  /**
+   * When the daemon recorded the change.
+   */
+  atMs: number,
+  threadId: string,
+  projectId: string,
+  projectLabel: string,
+  agent: AgentKind,
+  /**
+   * The model's provider at the time of the change, when the thread had one.
+   */
+  modelProvider: string | null,
+  /**
+   * The model's id at the time of the change, when the thread had one.
+   */
+  modelId: string | null,
+  inputTokens: number,
+  outputTokens: number,
+  cacheReadTokens: number,
+  cacheWriteTokens: number,
+};
+
 export type TodoStatus = "pending"
   | "in_progress"
   | "completed";
@@ -1175,6 +1198,7 @@ export type Method =
   | "threads.imageFile"
   | "threads.searchMessages"
   | "threads.searchMessage"
+  | "usage.list"
   | "projects.register"
   | "projects.list"
   | "projects.browse"

@@ -1825,6 +1825,20 @@ impl Service {
                     .ok_or_else(|| ServiceError::NotFound("That message is no longer available.".into()))?;
                 Ok(json!(found))
             }
+            Method::UsageList => {
+                let bound = |key: &str| -> Result<Option<i64>, ServiceError> {
+                    match request.payload.get(key) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(value) => value.as_i64().map(Some).ok_or_else(|| {
+                            ServiceError::BadRequest(format!("{key} has to be a millisecond timestamp"))
+                        }),
+                    }
+                };
+                let since_ms = bound("sinceMs")?;
+                let until_ms = bound("untilMs")?;
+                let records = self.store.usage_records(since_ms, until_ms)?;
+                Ok(json!({ "records": records }))
+            }
             Method::EnvironmentInfo => {
                 let info = self.store.info()?;
                 Ok(serde_json::to_value(info).expect("store info is JSON"))

@@ -104,6 +104,7 @@ import {
   settingsEnvironmentId,
   SettingsDialog,
 } from "./src/settingsDialog";
+import { UsageDialog, closeUsage, openUsage, usageOpen } from "./src/usageDialog";
 import {
   clearThinkingLevels,
   noteAvailableModels,
@@ -549,6 +550,7 @@ function DesktopShell() {
     || sidebarPanel() !== null
     || renaming() !== null
     || settingsOpen()
+    || usageOpen()
     || modelMenuOpen()
     || permissionsMenu() !== null
     || pendingDialog() !== null
@@ -631,6 +633,10 @@ function DesktopShell() {
     }
     if (modelMenuOpen()) {
       closeModelPicker();
+      return;
+    }
+    if (usageOpen()) {
+      closeUsage();
       return;
     }
     if (settingsOpen()) {
@@ -890,6 +896,9 @@ function DesktopShell() {
           onRemoveProject={askDeleteProject}
         />
       </If>
+      <If when={usageOpen()}>
+        <UsageDialog />
+      </If>
       <ClosingPresence when={() => modelMenuOpen()}>
         {(closing) => (
           <ModelPicker
@@ -1119,7 +1128,16 @@ function Sidebar(props: { openMessageSearch: () => void }) {
               onPress={openSettings}
             />
             <IconGlyph src={gitBranchIcon} />
-            <IconGlyph src={chartIcon} />
+            <IconButton
+              src={chartIcon}
+              label={t("usageStats.title")}
+              testID="sidebar-usage"
+              expanded={usageOpen()}
+              onPress={() => {
+                closeSidebarPanel();
+                openUsage();
+              }}
+            />
           </View>
           <IconGlyph src={refreshIcon} />
         </View>

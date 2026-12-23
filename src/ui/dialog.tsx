@@ -31,6 +31,9 @@ export function Dialog(props: {
   accessibilityDescription?: string;
   role?: "dialog" | "alertdialog";
   animation?: "slide" | "fade" | "none";
+  /** False when the window's own Escape binding is what closes this dialog first. */
+  closeOnEscape?: boolean;
+  backdropTestID?: string;
   style?: StyleProp<ViewStyle>;
   backdropStyle?: StyleProp<ViewStyle>;
   onOpen?: () => void;
@@ -47,6 +50,8 @@ export function Dialog(props: {
       accessibilityDescription={props.accessibilityDescription}
       role={props.role}
       animation={props.animation}
+      closeOnEscape={props.closeOnEscape}
+      backdropTestID={props.backdropTestID}
       backdropStyle={props.backdropStyle ?? { backgroundColor: palette.scrim }}
       onOpen={props.onOpen}
       onClose={props.onClose}

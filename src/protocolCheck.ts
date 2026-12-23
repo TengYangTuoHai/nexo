@@ -127,6 +127,7 @@ export const METHODS: readonly Method[] = [
   "threads.imageFile",
   "threads.searchMessages",
   "threads.searchMessage",
+  "usage.list",
   "projects.register",
   "projects.list",
   "projects.browse",

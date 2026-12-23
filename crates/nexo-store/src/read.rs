@@ -12,7 +12,8 @@
 use crate::error::StoreError;
 use crate::rows;
 use nexo_proto::entities::{
-    Call, Job, Message, Project, Queue, Runtime, ThreadShell, TodoList, Usage, WorktreeSetup,
+    AgentKind, Call, Job, Message, Project, Queue, Runtime, ThreadShell, TodoList, Usage,
+    UsageRecord, WorktreeSetup,
 };
 use nexo_proto::events::{EventBody, ThreadEvent};
 use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
@@ -592,6 +593,51 @@ pub fn read_usage(connection: &Connection, thread_id: &str) -> Result<Option<Usa
         [thread_id],
         rows::read_usage,
     )
+}
+
+/// The recorded increases of every thread's usage meter, oldest first, optionally
+/// bounded by daemon time. The thread's project label is read live so a rename
+/// after the fact names the same project; the model stays the one recorded with
+/// the increase, because a later pick did not run then.
+pub fn read_usage_records(
+    connection: &Connection,
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
+) -> Result<Vec<UsageRecord>, StoreError> {
+    let mut statement = connection.prepare(
+        "SELECT r.at_ms, r.thread_id, t.project_id, COALESCE(p.label, t.project_id), \
+                t.agent, r.model_provider, r.model_id, \
+                r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_write_tokens \
+         FROM usage_records r \
+         JOIN threads t ON t.id = r.thread_id \
+         LEFT JOIN projects p ON p.id = t.project_id \
+         WHERE (?1 IS NULL OR r.at_ms >= ?1) AND (?2 IS NULL OR r.at_ms <= ?2) \
+         ORDER BY r.at_ms ASC, r.id ASC",
+    )?;
+    let count = |row: &rusqlite::Row<'_>, index: usize| -> Result<u64, rusqlite::Error> {
+        let value: i64 = row.get(index)?;
+        Ok(u64::try_from(value).unwrap_or(0))
+    };
+    let records = statement.query_map(params![since_ms, until_ms], |row| {
+        Ok(UsageRecord {
+            at_ms: row.get(0)?,
+            thread_id: row.get(1)?,
+            project_id: row.get(2)?,
+            project_label: row.get(3)?,
+            agent: AgentKind::from_stored(&row.get::<_, String>(4)?).unwrap_or_default(),
+            model_provider: row.get(5)?,
+            model_id: row.get(6)?,
+            input_tokens: count(row, 7)?,
+            output_tokens: count(row, 8)?,
+            cache_read_tokens: count(row, 9)?,
+            cache_write_tokens: count(row, 10)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for record in records {
+        out.push(record?);
+    }
+    Ok(out)
 }
 
 /// The worktree setup a thread has in flight, or the last one it finished. `None`

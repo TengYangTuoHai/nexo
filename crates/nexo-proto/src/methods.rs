@@ -116,6 +116,9 @@ pub enum Method {
     ThreadsImageFile,
     ThreadsSearchMessages,
     ThreadsSearchMessage,
+    /// The token-usage history this daemon has recorded, optionally limited to a
+    /// time range. A read: it changes nothing and is answered without a receipt.
+    UsageList,
     /// Names the checkout a project is, so the daemon can start a thread's Pi
     /// process there. A thread row says which project it belongs to and which
     /// worktree of it it runs in; only the project says where the rest live.
@@ -170,7 +173,7 @@ pub enum Method {
 }
 
 /// The whole table, in the order it reads in the docs.
-pub const METHODS: [Method; 79] = [
+pub const METHODS: [Method; 80] = [
     Method::CommandsGet,
     Method::ThreadsSubmit,
     Method::PiSend,
@@ -217,6 +220,7 @@ pub const METHODS: [Method; 79] = [
     Method::ThreadsImageFile,
     Method::ThreadsSearchMessages,
     Method::ThreadsSearchMessage,
+    Method::UsageList,
     Method::ProjectsRegister,
     Method::ProjectsList,
     Method::ProjectsBrowse,
@@ -302,6 +306,7 @@ impl Method {
             Method::ThreadsImageFile => "threads.imageFile",
             Method::ThreadsSearchMessages => "threads.searchMessages",
             Method::ThreadsSearchMessage => "threads.searchMessage",
+            Method::UsageList => "usage.list",
             Method::ProjectsRegister => "projects.register",
             Method::ProjectsList => "projects.list",
             Method::ProjectsBrowse => "projects.browse",
@@ -352,6 +357,7 @@ impl Method {
                 | Method::ThreadsImageFile
                 | Method::ThreadsSearchMessages
                 | Method::ThreadsSearchMessage
+                | Method::UsageList
                 | Method::PiAvailableModels
                 | Method::PiAvailableThinkingLevels
                 | Method::PiAvailableWorkModes
@@ -489,6 +495,7 @@ mod tests {
                         | "pi"
                         | "threads"
                         | "projects"
+                        | "usage"
                         | "workspace"
                         | "terminal"
                         | "subscribe"

@@ -614,7 +614,7 @@ fn append_batch(
                 params![seq.get() as i64, kind, id],
             )?;
         }
-        project(transaction, &event.body)?;
+        project(transaction, &event.body, event.at_ms)?;
         events.push(event);
     }
 
@@ -639,7 +639,7 @@ fn append_batch(
 
 /// Writes the entity rows an event describes. The log is the truth; these rows
 /// are why reading a page does not mean folding the thread's whole history.
-fn project(transaction: &Transaction, body: &EventBody) -> Result<(), StoreError> {
+fn project(transaction: &Transaction, body: &EventBody, at_ms: i64) -> Result<(), StoreError> {
     match body {
         EventBody::ThreadUpsert { thread } => rows::write_thread(transaction, thread),
         EventBody::RunUpsert { run } => rows::write_run(transaction, run),
@@ -647,7 +647,7 @@ fn project(transaction: &Transaction, body: &EventBody) -> Result<(), StoreError
         EventBody::MessageUpsert { message } => rows::write_message(transaction, message),
         EventBody::CallUpsert { call } => rows::write_call(transaction, call),
         EventBody::QueueReplace { queue } => rows::write_queue(transaction, queue),
-        EventBody::UsageReplace { usage } => rows::write_usage(transaction, usage),
+        EventBody::UsageReplace { usage } => rows::write_usage(transaction, usage, at_ms),
         EventBody::TodoReplace { todos } => rows::write_todos(transaction, todos),
         EventBody::JobUpsert { job } => rows::write_job(transaction, job),
         EventBody::JobRemove { job_id } => {

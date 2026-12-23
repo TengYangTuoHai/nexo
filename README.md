@@ -1423,6 +1423,40 @@ details rows depend on the following data and operations.
 | Usage limits, Context window | token usage per turn | Pi's RPC reports only each response's own usage (`message_end.usage`), which the transcript now uses for the reply's rate; the session file each thread already names (`sessionFile`) carries the same per-message counts, so a lazy read of it would do for the totals |
 | Servers, Automations, Lineage, Side chats | no Nexo subsystem at all | out of scope until those features exist |
 
+### Usage statistics
+
+The chart button in the sidebar footer opens **Usage** for every live environment,
+with a period of 7 days, 30 days, 90 days or 1 year. The dialog shows the total
+tokens with threads, active days, reported updates and the cache-hit rate; a token
+mix donut; a 26-week daily activity heatmap; a daily token trend stacked by agent;
+and ranked shares for agents, models and projects. Hover and the plot's arrow keys
+give each row its tooltip, and all charts follow the appearance. The period is one
+scope for every card; the activity calendar keeps its own fixed 26-week window and
+says so in its heading. On a phone, Settings → Usage opens the same page
+full-screen with touch-sized controls, stacked cards and a sideways-scrolling
+calendar.
+
+What the page sums is `usage_records` (schema 20). One row is a positive change to
+a thread's cumulative token meter: when `UsageReplace` commits, `nexo-store`
+subtracts the previous value in `usage_baselines` channel by channel, records the
+delta at the event's time with the thread's model then running, and replaces the
+displayed meter. A bucket omitted from one report keeps its baseline for the next;
+a lower value after a session reset starts a new baseline and records no negative
+spend. The projector sums Pi, omp and ei per-response `message_end.usage` into
+the same cumulative meter; Claude Code, Codex and DeepSeek
+Harness report cumulative `usage_update`s themselves. Antigravity reports only
+context, so it adds no token rows. History starts with this migration: an existing
+meter has no timestamps, and a total placed on an invented day would be worse than
+saying so. The dialog's footnote says this too. No dollar estimate is shown because
+the app has no price source to defend one.
+
+The wire read is `usage.list` (capability `usageHistory`), optionally bounded by
+`sinceMs` and `untilMs`. The window asks every live environment for the last 365
+days and sums local calendar days in `src/usageStats.ts`, because the timezone of
+the person reading it, not the remote daemon's, decides where a day begins. An
+older daemon without the capability is named in a notice, not sent a method it
+would close the socket on.
+
 ## Composer
 
 The composer mirrors T3 Code's (`apps/web/src/components/chat/ChatComposer.tsx`), with

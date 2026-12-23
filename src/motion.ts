@@ -42,6 +42,14 @@ export const EASE = {
   linear: "linear",
 } as const;
 
+/** The same two curves in the vocabulary NSH's animator takes (`Plot` motion),
+ * for native drawing that does not read CSS strings. */
+export const EASE_NATIVE = {
+  out: "easeOut",
+  inOut: "easeInOut",
+  settle: [0.22, 1, 0.36, 1] as [number, number, number, number],
+} as const;
+
 /** The press. A control answers a press by shrinking a little: enough to feel under
  * the pointer, not enough to move what is beside it. A control with an area to move
  * (a button, a segment, a rail entry) presses by `press`; a bare icon, whose whole

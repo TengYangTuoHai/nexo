@@ -151,7 +151,10 @@ export function IconButton(props: {
   expanded?: boolean;
   /** The view, for a popover that is placed against it. */
   ref?: (node: ViewRef) => void;
+  /** A phone-sized target instead of the compact desktop toolbar icon. */
+  large?: boolean;
 }) {
+  const size = props.large === true ? 44 : 32;
   return (
     <View
       ref={props.ref}
@@ -167,19 +170,19 @@ export function IconButton(props: {
       focusVisibleStyle={focusRing()}
       disabledStyle={{ opacity: 0.4 }}
       style={{
-        width: 32,
-        height: 32,
+        width: size,
+        height: size,
         flexShrink: 0,
         alignItems: "center",
         justifyContent: "center",
-        borderRadius: 8,
+        borderRadius: props.large === true ? 12 : 8,
         transitionProperty: "background-color, transform, opacity",
         transitionDuration: duration(MOTION.instant),
         transitionTimingFunction: EASE.settle,
         cursor: props.disabled === true ? "default" : "pointer",
       }}
     >
-      <Icon src={props.src} size={17} tint={props.tint ?? palette.iconMuted} />
+      <Icon src={props.src} size={props.large === true ? 20 : 17} tint={props.tint ?? palette.iconMuted} />
     </View>
   );
 }

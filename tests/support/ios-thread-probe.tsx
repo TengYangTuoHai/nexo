@@ -450,6 +450,7 @@ function Probe() {
                   stack.push("machines");
                 }}
                 onOpenLanguage={() => stack.push("settings:language")}
+                onOpenUsage={() => {}}
               />
             );
           }

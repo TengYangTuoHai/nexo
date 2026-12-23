@@ -138,6 +138,18 @@ export const palette = {
    * and a released one are the same app, so these say which package landed. */
   get development() { return token("development"); },
   get release() { return token("release"); },
+
+  /** Data series and charts: five categorical hues, two more for agents with a
+   * brand hue of their own, and the empty cell a heatmap shows for no usage.
+   * Mixed in both modes against `card`, so charts follow the appearance. */
+  get chart1() { return token("chart-1"); },
+  get chart2() { return token("chart-2"); },
+  get chart3() { return token("chart-3"); },
+  get chart4() { return token("chart-4"); },
+  get chart5() { return token("chart-5"); },
+  get chart6() { return token("chart-6"); },
+  get chart7() { return token("chart-7"); },
+  get chartEmpty() { return token("chart-empty"); },
 };
 
 /**
