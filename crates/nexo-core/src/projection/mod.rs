@@ -372,7 +372,7 @@ impl Projector {
     /// idle — reads [`Projector::ids`], so a thread that was loaded without one is a
     /// thread those sweeps never see, and a restarted daemon would quietly stop
     /// looking after the threads this process created.
-    pub fn hydrate(&mut self, shell: ThreadShell, counters: IdCounters) {
+    pub fn hydrate(&mut self, shell: ThreadShell, counters: IdCounters, usage: Option<Usage>) {
         let thread_id = shell.id.clone();
         let message_count = shell.message_count;
         let has_latest = shell.latest_message.is_some();
@@ -391,7 +391,7 @@ impl Projector {
                     follow_up: Vec::new(),
                     through_seq: nexo_proto::seq::Seq::ZERO,
                 },
-                usage: None,
+                usage,
                 todos: TodoList {
                     thread_id: thread_id.clone(),
                     items: Vec::new(),
@@ -1991,6 +1991,10 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
             // own. Recorded before the empty check: the row Pi sends for a failed
             // request can carry nothing to show.
             state.live.stop_reason = stop_reason.clone();
+            // Pi, omp and ei report one response's buckets on the assistant
+            // message itself (not a cumulative `usage_update`), so these are the
+            // agents whose message_end adds to the thread's running meter.
+            let reported_usage = reported_message_usage(state, message);
 
             if text.is_empty()
                 && calls.is_empty()
@@ -2001,6 +2005,9 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
                 // Pi's own final content is the authority on this message.
                 let mut events = Vec::new();
                 drop_draft(state, &mut events);
+                if let Some(usage) = reported_usage {
+                    events.push(merge_reported_usage(state, usage));
+                }
                 return events;
             }
 
@@ -2011,9 +2018,6 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
                 None => next_message_id(state, &state.shell.id.clone()),
             };
             let (output_tokens, duration_ms) = raw::response_timing(message);
-            let usage = (state.shell.agent == AgentKind::Ei)
-                .then(|| message.and_then(|message| usage_from_message(Some(message))))
-                .flatten();
             let mut content_blocks = blocks_from_content(content);
             if content_thoughts.is_empty() && !streamed_thinking.is_empty() {
                 let mut blocks = match content_blocks {
@@ -2101,19 +2105,8 @@ fn apply_message_end(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec
                 .retain(|call| !calls.iter().any(|spec| spec.id == call.id));
             touch(state, at_ms);
             events.push(EventBody::MessageUpsert { message: row });
-            if let Some(usage) = usage {
-                let mut usage = usage;
-                usage.thread_id = state.shell.id.clone();
-                if let Some(previous) = &state.usage {
-                    usage.input_tokens = add_counts(previous.input_tokens, usage.input_tokens);
-                    usage.output_tokens = add_counts(previous.output_tokens, usage.output_tokens);
-                    usage.cache_read_tokens = add_counts(previous.cache_read_tokens, usage.cache_read_tokens);
-                    usage.cache_write_tokens = add_counts(previous.cache_write_tokens, usage.cache_write_tokens);
-                    usage.context_used = previous.context_used;
-                    usage.context_size = previous.context_size;
-                }
-                state.usage = Some(usage.clone());
-                events.push(EventBody::UsageReplace { usage });
+            if let Some(usage) = reported_usage {
+                events.push(merge_reported_usage(state, usage));
             }
             events.push(thread_upsert(state));
             events
@@ -2232,6 +2225,33 @@ fn usage_from_message(message: Option<&Value>) -> Option<Usage> {
         through_seq: Seq::ZERO,
     };
     (!usage.is_empty()).then_some(usage)
+}
+
+/// The per-response usage a Pi-family assistant message carries, when this
+/// thread's agent is one that reports it there. Claude, Codex, DeepSeek Harness
+/// and agy send cumulative `usage_update` records instead; reading their message
+/// bodies as well would count the same tokens twice.
+fn reported_message_usage(state: &ThreadState, message: Option<&Value>) -> Option<Usage> {
+    matches!(state.shell.agent, AgentKind::Pi | AgentKind::Omp | AgentKind::Ei)
+        .then(|| message.and_then(|message| usage_from_message(Some(message))))
+        .flatten()
+}
+
+/// Adds one assistant response's buckets to the cumulative meter and returns the
+/// whole-row event the store projects. This is the same running total the agents
+/// that emit `usage_update` maintain for themselves.
+fn merge_reported_usage(state: &mut ThreadState, mut usage: Usage) -> EventBody {
+    usage.thread_id = state.shell.id.clone();
+    if let Some(previous) = &state.usage {
+        usage.input_tokens = add_counts(previous.input_tokens, usage.input_tokens);
+        usage.output_tokens = add_counts(previous.output_tokens, usage.output_tokens);
+        usage.cache_read_tokens = add_counts(previous.cache_read_tokens, usage.cache_read_tokens);
+        usage.cache_write_tokens = add_counts(previous.cache_write_tokens, usage.cache_write_tokens);
+        usage.context_used = previous.context_used;
+        usage.context_size = previous.context_size;
+    }
+    state.usage = Some(usage.clone());
+    EventBody::UsageReplace { usage }
 }
 
 fn apply_tool_start(state: &mut ThreadState, record: &Value, at_ms: i64) -> Vec<EventBody> {

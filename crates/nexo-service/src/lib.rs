@@ -204,7 +204,8 @@ impl Service {
         let mut projector = self.projector.lock().expect("projector lock");
         for shell in &shells {
             let counters = self.store.thread_counters(&shell.id)?;
-            projector.hydrate(shell.clone(), counters);
+            let usage = self.store.usage(&shell.id)?;
+            projector.hydrate(shell.clone(), counters, usage);
         }
         drop(projector);
         self.terminals.lock().unwrap().restore(&shells);

@@ -190,6 +190,9 @@ export class DaemonClient {
     if (method === "threads.imageFile" && !this.capabilities.includes("imageFiles")) {
       return Promise.reject(new Error("This environment's daemon needs an update to show images by path."));
     }
+    if (method === "usage.list" && !this.capabilities.includes("usageHistory")) {
+      return Promise.reject(new Error("This environment's daemon needs an update to show usage."));
+    }
     if ((method === "workspace.deliveryStatus" || method === "workspace.commit" || method === "workspace.push" || method === "workspace.pullRequest")
         && !this.capabilities.includes("gitDelivery")) {
       return Promise.reject(new Error("This environment's daemon needs an update for Git delivery."));

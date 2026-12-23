@@ -61,6 +61,7 @@ import { m3 } from "../../theme";
 import { AndroidThreadsPane } from "./ThreadsPane";
 import { ANDROID_DRAFT_ROUTE, AndroidTabletEmptyDetail, AndroidThreadPane } from "./ThreadPane";
 import { AndroidLanguagePage, AndroidSettingsPage } from "./SettingsPages";
+import { UsageDialog, openUsage, usageOpen } from "../../usageDialog";
 import {
   AndroidHttpMachinePage,
   AndroidMachineFormPage,
@@ -407,6 +408,7 @@ export function AndroidShell() {
             push("machines");
           }}
           onOpenLanguage={() => push("settings:language")}
+          onOpenUsage={() => openUsage()}
         />
       );
     }
@@ -609,6 +611,9 @@ export function AndroidShell() {
 
       <WorkModeConfirmation />
       <AppNotifications />
+      <If when={usageOpen()}>
+        <UsageDialog />
+      </If>
     </View>
   );
 }

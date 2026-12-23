@@ -138,7 +138,7 @@ describe("the shared fixture batch", () => {
 
   test("the method table is the one the Rust side generated", () => {
     expect([...METHODS]).toEqual(PROTOCOL_METHOD_NAMES);
-    expect(METHODS.length).toBe(79);
+    expect(METHODS.length).toBe(80);
   });
 });
 

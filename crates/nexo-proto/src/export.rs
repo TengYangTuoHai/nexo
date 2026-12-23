@@ -195,6 +195,7 @@ pub fn typescript_types() -> String {
         decl::<entities::Job>(),
         decl::<entities::JobStatus>(),
         decl::<entities::Usage>(),
+        decl::<entities::UsageRecord>(),
         decl::<entities::TodoStatus>(),
         decl::<entities::TodoItem>(),
         decl::<entities::TodoList>(),

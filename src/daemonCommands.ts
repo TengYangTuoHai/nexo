@@ -62,6 +62,7 @@ import type {
   ThreadShell,
   ThreadPage,
   TranscriptPage,
+  UsageRecord,
 } from "./protocol";
 import type { QueueRewriteItem } from "./composerQueue";
 
@@ -288,6 +289,25 @@ export class DaemonCommands {
 
   supportsTerminal(): boolean {
     return this.transport.supports?.("terminal") === true;
+  }
+
+  /** Whether this daemon answers the usage history read. Older daemons close a
+   * socket when a method is unknown, so callers check this before asking. */
+  supportsUsageHistory(): boolean {
+    return this.transport.supports?.("usageHistory") === true;
+  }
+
+  /** The token-usage increases recorded by this daemon, optionally within a
+   * daemon-time range. A read: it writes no receipt and changes nothing. */
+  listUsage(sinceMs?: number, untilMs?: number): Promise<UsageRecord[]> {
+    const payload: JsonValue = {};
+    if (sinceMs !== undefined) payload.sinceMs = sinceMs;
+    if (untilMs !== undefined) payload.untilMs = untilMs;
+    return this.call("usage.list", payload, (value) => {
+      const answer = object(value, "usage history");
+      if (!Array.isArray(answer.records)) throw new Error("records to be an array");
+      return answer.records.map(readUsageRecord);
+    });
   }
 
   listTerminals(threadId: string): Promise<TerminalSession[]> {
@@ -1255,6 +1275,29 @@ function readCatalog(value: unknown): CatalogAnswer {
 
 function readBranches(value: unknown): BranchesAnswer {
   return { branches: texts(object(value, "a branch list"), "branches") };
+}
+
+const USAGE_AGENTS: readonly AgentKind[] = ["pi", "dsh", "codex", "claude", "omp", "ei", "agy"];
+
+function readUsageRecord(value: unknown): UsageRecord {
+  const row = object(value, "a usage record");
+  const agent = row.agent;
+  if (typeof agent !== "string" || !USAGE_AGENTS.includes(agent as AgentKind)) {
+    throw new Error("a usage record's agent to be a known agent");
+  }
+  return {
+    atMs: whole(row, "atMs"),
+    threadId: text(row, "threadId"),
+    projectId: text(row, "projectId"),
+    projectLabel: text(row, "projectLabel"),
+    agent: agent as AgentKind,
+    modelProvider: optionalText(row, "modelProvider"),
+    modelId: optionalText(row, "modelId"),
+    inputTokens: whole(row, "inputTokens"),
+    outputTokens: whole(row, "outputTokens"),
+    cacheReadTokens: whole(row, "cacheReadTokens"),
+    cacheWriteTokens: whole(row, "cacheWriteTokens"),
+  };
 }
 
 function readWorkspaceChanges(value: unknown): WorkspaceChanges {

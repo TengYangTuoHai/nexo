@@ -357,7 +357,98 @@ pub fn read_job(row: &Row) -> Result<Job, StoreError> {
 
 /* -------------------------------------------------------------------- usage ---- */
 
-pub fn write_usage(connection: &Connection, usage: &Usage) -> Result<(), StoreError> {
+/// One bucket's growth since its last reported value, and the baseline to keep.
+/// A first report is all growth; a repeat or a lower value after a session reset
+/// is none. An absent bucket keeps the old baseline, because a host omitting a
+/// field in one snapshot does not mean its earlier count was never spent.
+fn usage_channel(previous: Option<i64>, next: Option<u64>) -> (u64, Option<i64>) {
+    match next {
+        None => (0, previous),
+        Some(next) => {
+            let counted = previous.and_then(|value| u64::try_from(value).ok());
+            let delta = match counted {
+                Some(previous) if next > previous => next - previous,
+                None => next,
+                _ => 0,
+            };
+            let baseline = i64::try_from(next).unwrap_or(i64::MAX);
+            (delta, Some(baseline))
+        }
+    }
+}
+
+pub fn write_usage(connection: &Connection, usage: &Usage, at_ms: i64) -> Result<(), StoreError> {
+    // A record is one observed *increase* of the cumulative meter. Agents report
+    // the same totals repeatedly (and context-only updates replace the row too),
+    // so writing a ledger row for every replace would count a turn many times.
+    let baseline = connection
+        .query_row(
+            "SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens \
+             FROM usage_baselines WHERE thread_id = ?1",
+            [&usage.thread_id],
+            |row| {
+                Ok((
+                    row.get::<_, Option<i64>>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let previous = baseline.unwrap_or((None, None, None, None));
+    let (input, input_baseline) = usage_channel(previous.0, usage.input_tokens);
+    let (output, output_baseline) = usage_channel(previous.1, usage.output_tokens);
+    let (cache_read, cache_read_baseline) = usage_channel(previous.2, usage.cache_read_tokens);
+    let (cache_write, cache_write_baseline) = usage_channel(previous.3, usage.cache_write_tokens);
+    connection.execute(
+        "INSERT INTO usage_baselines(thread_id, input_tokens, output_tokens, cache_read_tokens, \
+             cache_write_tokens) VALUES(?1,?2,?3,?4,?5) \
+         ON CONFLICT(thread_id) DO UPDATE SET input_tokens=excluded.input_tokens, \
+             output_tokens=excluded.output_tokens, cache_read_tokens=excluded.cache_read_tokens, \
+             cache_write_tokens=excluded.cache_write_tokens",
+        params![
+            usage.thread_id,
+            input_baseline,
+            output_baseline,
+            cache_read_baseline,
+            cache_write_baseline,
+        ],
+    )?;
+    if input + output + cache_read + cache_write > 0 {
+        // The thread row carries the model when this report was committed; a
+        // model is a fact about the turn, not something a later pick may rewrite.
+        let model = connection
+            .query_row(
+                "SELECT model_provider, model_id FROM threads WHERE id = ?1",
+                [&usage.thread_id],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((provider, model_id)) = model {
+            let count = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+            connection.execute(
+                "INSERT INTO usage_records(thread_id, at_ms, model_provider, model_id, \
+                     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    usage.thread_id,
+                    at_ms,
+                    provider,
+                    model_id,
+                    count(input),
+                    count(output),
+                    count(cache_read),
+                    count(cache_write),
+                ],
+            )?;
+        }
+    }
     connection.execute(
         "INSERT INTO usages(thread_id, context_used, context_size, input_tokens, output_tokens, \
              cache_read_tokens, cache_write_tokens, through_seq) \

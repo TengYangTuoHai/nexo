@@ -43,7 +43,8 @@ pub use write::{Append, Appended, Claim, Source};
 
 use nexo_proto::PROTOCOL_VERSION;
 use nexo_proto::entities::{
-    Message, Project, Queue, Runtime, StoreId, StoreInfo, ThreadShell, Usage, WorktreeSetup,
+    Message, Project, Queue, Runtime, StoreId, StoreInfo, ThreadShell, Usage, UsageRecord,
+    WorktreeSetup,
 };
 use nexo_proto::events::ThreadEvent;
 use nexo_proto::pages::{PageRequest, ThreadPage, TranscriptPage};
@@ -281,6 +282,18 @@ impl Store {
         let thread_id = thread_id.to_owned();
         self.worker
             .call(move |conn| read::read_usage(conn, &thread_id))
+    }
+
+    /// The recorded usage increases, oldest first, optionally limited to a time
+    /// range in daemon milliseconds. A projection read like the meter: it folds
+    /// no log and never changes the store.
+    pub fn usage_records(
+        &self,
+        since_ms: Option<i64>,
+        until_ms: Option<i64>,
+    ) -> Result<Vec<UsageRecord>, StoreError> {
+        self.worker
+            .call(move |conn| read::read_usage_records(conn, since_ms, until_ms))
     }
 
     pub fn setup(&self, thread_id: &str) -> Result<Option<WorktreeSetup>, StoreError> {

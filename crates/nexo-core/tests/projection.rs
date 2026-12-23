@@ -655,6 +655,105 @@ fn what_the_agent_spent_is_one_row_that_only_moves_when_it_changes() {
     assert!(empty.is_empty(), "{empty:?}");
 }
 
+#[test]
+fn a_pi_response_adds_its_usage_to_the_sessions_meter() {
+    let mut projector = Projector::new();
+    let mut clock = open_two(&mut projector);
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "First."}],
+                "usage": {"input": 100, "output": 20, "cacheRead": 30, "cacheWrite": 5},
+            },
+        }),
+    );
+    let usage = events
+        .iter()
+        .find_map(|event| match event {
+            EventBody::UsageReplace { usage } => Some(usage),
+            _ => None,
+        })
+        .expect("a usage row");
+    assert_eq!(usage.input_tokens, Some(100));
+    assert_eq!(usage.output_tokens, Some(20));
+    assert_eq!(usage.cache_read_tokens, Some(30));
+    assert_eq!(usage.cache_write_tokens, Some(5));
+
+    // Pi reports each response, not a cumulative session total; the projector
+    // maintains the meter the cumulative agents report themselves.
+    fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Second."}],
+                "usage": {"input": 40, "output": 10},
+            },
+        }),
+    );
+    let state = projector.thread(T1).expect("thread");
+    let usage = state.usage.as_ref().expect("the meter");
+    assert_eq!(usage.input_tokens, Some(140));
+    assert_eq!(usage.output_tokens, Some(30));
+    assert_eq!(usage.cache_read_tokens, Some(30));
+    assert_eq!(usage.cache_write_tokens, Some(5));
+
+    // A response that ended with no visible content still spent tokens.
+    let events = fold(
+        &mut projector,
+        &mut clock,
+        json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [],
+                "stopReason": "error",
+                "usage": {"input": 5, "output": 2},
+            },
+        }),
+    );
+    assert!(matches!(events.as_slice(), [EventBody::UsageReplace { .. }]), "{events:?}");
+    let state = projector.thread(T1).expect("thread");
+    let usage = state.usage.as_ref().expect("the meter");
+    assert_eq!(usage.input_tokens, Some(145));
+    assert_eq!(usage.output_tokens, Some(32));
+
+    // A daemon restart restores that running meter from the store, so the next
+    // response adds to the session rather than starting the count again.
+    let saved = projector.thread(T1).expect("thread");
+    let mut reloaded = Projector::new();
+    reloaded.hydrate(
+        saved.shell.clone(),
+        nexo_proto::entities::IdCounters {
+            next_message: 1,
+            next_run: 0,
+        },
+        saved.usage.clone(),
+    );
+    let mut later = Clock(1_700_000_100_000);
+    fold(
+        &mut reloaded,
+        &mut later,
+        json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "After restart."}],
+                "usage": {"input": 1, "output": 3},
+            },
+        }),
+    );
+    let usage = reloaded.thread(T1).expect("thread").usage.clone().expect("the meter");
+    assert_eq!(usage.input_tokens, Some(146));
+    assert_eq!(usage.output_tokens, Some(35));
+}
+
 /* ----------------------------------------------------------- lifecycle ---- */
 
 #[test]
@@ -1716,7 +1815,7 @@ fn a_thread_loaded_from_the_store_is_walked_by_the_sweeps() {
     let mut loaded = Projector::new();
     for (id, counters) in &counters {
         let row = rows.iter().find(|row| row.id == *id).expect("a row");
-        loaded.hydrate(row.clone(), *counters);
+        loaded.hydrate(row.clone(), *counters, None);
     }
     assert_eq!(
         loaded.ids(),
@@ -1760,7 +1859,7 @@ fn a_hydrated_row_keeps_its_preview_and_true_count_until_new_messages_arrive() {
         next_message: 11,
         next_run: 1,
     };
-    loaded.hydrate(row.clone(), id_counters);
+    loaded.hydrate(row.clone(), id_counters, None);
 
     loaded.rename(T1, "Renamed after restart", clock.at(100));
     let state = loaded.thread(T1).expect("thread");

@@ -730,6 +730,38 @@ impl Usage {
     }
 }
 
+/// One increase in a thread's reported token counts, with the model that was
+/// running when the daemon recorded it.
+///
+/// `Usage` is the session's running meter; this row is the durable history that
+/// meter cannot keep: the store writes one record for each positive change before
+/// replacing the meter, so the records add up to the meter without counting a
+/// cumulative snapshot twice. The thread's agent, project and live project label
+/// are joined when history is read, because those are not the record's to own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageRecord {
+    /// When the daemon recorded the change.
+    #[ts(type = "number")]
+    pub at_ms: i64,
+    pub thread_id: ThreadId,
+    pub project_id: ProjectId,
+    pub project_label: String,
+    pub agent: AgentKind,
+    /// The model's provider at the time of the change, when the thread had one.
+    pub model_provider: Option<String>,
+    /// The model's id at the time of the change, when the thread had one.
+    pub model_id: Option<String>,
+    #[ts(type = "number")]
+    pub input_tokens: u64,
+    #[ts(type = "number")]
+    pub output_tokens: u64,
+    #[ts(type = "number")]
+    pub cache_read_tokens: u64,
+    #[ts(type = "number")]
+    pub cache_write_tokens: u64,
+}
+
 /// The transcript preview a shell carries.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

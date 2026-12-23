@@ -35,11 +35,13 @@ import {
   M3SegmentedButton,
 } from "./ui";
 import serverIcon from "../../../assets/icons/server.svg";
+import chartIcon from "../../../assets/icons/chart.svg";
 
 export function AndroidSettingsPage(props: {
   onBack: () => void;
   onOpenMachines: () => void;
   onOpenLanguage: () => void;
+  onOpenUsage: () => void;
 }) {
   const currentLanguageLabel = () => {
     const lang = appLanguage();
@@ -140,6 +142,27 @@ export function AndroidSettingsPage(props: {
         </M3Section>
 
         <M3Section title={t("settings.general")}>
+          <M3ListItem
+            testID="mobile-settings-usage"
+            headline={t("usageStats.title")}
+            supportingText={t("usageStats.settingsSubtitle")}
+            leading={
+              <View
+                style={{
+                  width: 40,
+                  height: 40,
+                  borderRadius: 12,
+                  backgroundColor: m3.primaryContainer,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Icon src={chartIcon} size={20} tint={m3.onPrimaryContainer} />
+              </View>
+            }
+            onPress={props.onOpenUsage}
+          />
+          <M3Divider />
           <M3ListItem
             testID="mobile-settings-language"
             headline={t("settings.language.row")}

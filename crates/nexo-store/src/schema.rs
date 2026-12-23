@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
 /// The schema this build knows how to use.
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 
 /// Brings the file up to this build's schema.
 pub fn migrate(connection: &Connection) -> Result<(), StoreError> {
@@ -227,6 +227,35 @@ fn apply(connection: &Connection, target: i64) -> Result<(), StoreError> {
         // folding the event log. Nullable for threads that never wrote a list.
         19 => connection
             .execute_batch("ALTER TABLE threads ADD COLUMN todos_json TEXT")
+            .map_err(|error| StoreError::Migration(error.to_string())),
+        // Usage history: each positive change to a thread's cumulative meter is
+        // recorded once with its time and the model then running. The live meter
+        // stays on `usages`; this table is what survives its replacement, so a
+        // usage page can show days and models without folding the pruned log.
+        20 => connection
+            .execute_batch(
+                "CREATE TABLE usage_records (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    thread_id TEXT NOT NULL,
+                    at_ms INTEGER NOT NULL,
+                    model_provider TEXT,
+                    model_id TEXT,
+                    input_tokens INTEGER NOT NULL,
+                    output_tokens INTEGER NOT NULL,
+                    cache_read_tokens INTEGER NOT NULL,
+                    cache_write_tokens INTEGER NOT NULL
+                );
+                CREATE INDEX usage_records_at ON usage_records(at_ms, id);
+                CREATE TABLE usage_baselines (
+                    thread_id TEXT PRIMARY KEY,
+                    input_tokens INTEGER,
+                    output_tokens INTEGER,
+                    cache_read_tokens INTEGER,
+                    cache_write_tokens INTEGER
+                ) WITHOUT ROWID;
+                INSERT INTO usage_baselines(thread_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+                SELECT thread_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM usages;",
+            )
             .map_err(|error| StoreError::Migration(error.to_string())),
         other => Err(StoreError::Migration(format!(
             "no migration is defined for schema {other}"

@@ -127,6 +127,23 @@ they fold into one row that is replaced whole whenever either moves. An absent f
 stays absent: a thread that has not run a turn has no usage row, which is a different
 claim from having spent nothing.
 
+`usage_records` is the history a meter cannot keep. When a `UsageReplace` commits,
+the store computes each channel's delta against `usage_baselines`, writes one row if
+any channel grew — at the event's time, with the thread's model copied then — and
+replaces the meter. The baselines are separate from the displayed meter so a bucket
+one host leaves out of one report does not rebase the next report, and a lower
+number after a session reset starts a new baseline rather than a negative record.
+Pi, omp and ei sum their per-response `message_end.usage` in the projector; Claude
+Code, Codex and DeepSeek Harness report cumulative `usage_update`s themselves.
+Antigravity reports context but no token buckets, so it adds no token rows.
+Hydration also restores the meter: without it a restarted daemon would start a Pi
+thread's cumulative sum again. The agent and project label are joined at read time
+from the thread (a project rename follows); the model is the row's own snapshot
+because a later pick did not run the earlier turn. No dollar price is attached:
+the app has no price source, and an invented estimate would be worse than no
+number. History begins with migration 20; the old meter has no timestamps to
+backfill honestly.
+
 ## Verification
 
 Translation, framing and handshakes are covered by tests beside the code, so the

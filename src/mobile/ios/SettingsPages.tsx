@@ -25,10 +25,12 @@ import {
   c,
 } from "./ui";
 import serverIcon from "../../../assets/icons/server.svg";
+import chartIcon from "../../../assets/icons/chart.svg";
 
 export function IosSettingsPage(props: {
   onOpenMachines: () => void;
   onOpenLanguage: () => void;
+  onOpenUsage: () => void;
 }) {
   const currentLanguageLabel = () => {
     const lang = appLanguage();
@@ -100,6 +102,27 @@ export function IosSettingsPage(props: {
         </IosSection>
 
         <IosSection title={t("settings.general")}>
+          <IosLinkRow
+            testID="mobile-settings-usage"
+            title={t("usageStats.title")}
+            subtitle={t("usageStats.settingsSubtitle")}
+            leading={
+              <View
+                style={{
+                  width: 30,
+                  height: 30,
+                  borderRadius: 7,
+                  backgroundColor: c().accent,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <Icon src={chartIcon} size={16} tint={palette.onData} />
+              </View>
+            }
+            action={props.onOpenUsage}
+          />
+          <IosRule />
           <IosLinkRow
             testID="mobile-settings-language"
             title={t("settings.language.row")}

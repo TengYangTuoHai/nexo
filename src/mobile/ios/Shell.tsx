@@ -58,6 +58,7 @@ import {
 import { IosThreadsBody, IosThreadsSidebar, buildIosThreadsHeader } from "./ThreadsPane";
 import { IOS_DRAFT_ROUTE, IosEmptySplitPane, IosThreadPage, IosThreadSplitPane } from "./ThreadPane";
 import { IosLanguagePage, IosSettingsPage } from "./SettingsPages";
+import { UsageDialog, openUsage, usageOpen } from "../../usageDialog";
 import {
   IosHttpMachinePage,
   IosMachineFormPage,
@@ -379,6 +380,7 @@ export function IosShell() {
             pushRoute("machines");
           }}
           onOpenLanguage={() => pushRoute("settings:language")}
+          onOpenUsage={() => openUsage()}
         />
       );
     }
@@ -579,6 +581,9 @@ export function IosShell() {
 
       <WorkModeConfirmation />
       <AppNotifications />
+      <If when={usageOpen()}>
+        <UsageDialog />
+      </If>
     </View>
   );
 }
