@@ -478,9 +478,13 @@ impl AgySession {
         if model_id.trim().is_empty() {
             return Ok(json!({ "success": false, "error": "that model carries no id to send" }));
         }
-        let (session_id, has_config) = {
+        let (session_id, has_config, catalog_empty) = {
             let state = self.state.lock().expect("agy state");
-            (state.session_id.clone(), state.has_model_config())
+            (
+                state.session_id.clone(),
+                state.has_model_config(),
+                state.catalog.is_empty(),
+            )
         };
         let result = if has_config {
             self.rpc.request(
@@ -513,7 +517,10 @@ impl AgySession {
                 self.emit_state();
                 Ok(json!({ "success": true, "data": { "model": model } }))
             }
-            Err(err) => Ok(json!({ "success": false, "error": err })),
+            Err(err) => Ok(json!({
+                "success": false,
+                "error": translate::format_set_model_error(&err, catalog_empty),
+            })),
         }
     }
 

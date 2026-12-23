@@ -838,6 +838,20 @@ pub fn format_rpc_error(message: &str) -> String {
     }
 }
 
+/// Explains an `Unknown model ID` rejection when `agy` opened the session
+/// without any model catalog — typically because `agy` could not reach
+/// Antigravity's backend (network/proxy failure) during startup.
+#[must_use]
+pub fn format_set_model_error(message: &str, catalog_empty: bool) -> String {
+    if catalog_empty && message.to_ascii_lowercase().contains("unknown model") {
+        format!(
+            "{message} (Antigravity returned an empty model list when this session started — check network/proxy access to Google APIs or agy logs)"
+        )
+    } else {
+        message.to_owned()
+    }
+}
+
 fn handle_tool_update(state: &mut Session, update: &Value, records: &mut Vec<Value>) {
     let Some(id) = update
         .get("toolCallId")
@@ -1351,6 +1365,22 @@ mod tests {
         let formatted = format_rpc_error("User is not authenticated");
         assert!(formatted.contains("agy login"));
         assert!(formatted.contains("agy acp --login"));
+    }
+
+    #[test]
+    fn explains_unknown_model_when_session_started_with_empty_catalog() {
+        let explained = format_set_model_error("Unknown model ID: gemini-4-neon", true);
+        assert!(explained.contains("Unknown model ID: gemini-4-neon"));
+        assert!(explained.contains("empty model list"));
+
+        assert_eq!(
+            format_set_model_error("Unknown model ID: gemini-4-neon", false),
+            "Unknown model ID: gemini-4-neon"
+        );
+        assert_eq!(
+            format_set_model_error("Antigravity ACP server is closed", true),
+            "Antigravity ACP server is closed"
+        );
     }
 
     #[test]
