@@ -38,6 +38,9 @@ test("a phone's composer is one pill line until the draft needs a second", async
     expect(attach.x).toBeGreaterThanOrEqual(card.x);
     expect(attach.x + attach.width).toBeLessThanOrEqual(model.x + 1);
     expect(model.x + model.width).toBeLessThanOrEqual(send.x + 1);
+    if (platform === "android") {
+      expect(send.x - (model.x + model.width)).toBeGreaterThanOrEqual(5);
+    }
     expect(send.x + send.width).toBeLessThanOrEqual(card.x + card.width + 1);
     expect(Math.abs((attach.y + attach.height / 2) - (input.y + input.height / 2))).toBeLessThanOrEqual(2);
     expect(Math.abs((model.y + model.height / 2) - (input.y + input.height / 2))).toBeLessThanOrEqual(2);

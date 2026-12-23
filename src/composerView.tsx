@@ -2,7 +2,7 @@
  * The composer: the draft, its images, the queue and the controls under it.
  */
 
-import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, List, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
+import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, linkedSignal, List, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
@@ -75,7 +75,7 @@ import { SidebarProjectPanel } from "./sidebarProjectPanel";
 import { setLocale, t } from "nsh/i18n";
 import { android, ios, mobile, pointerHover } from "./platform";
 import { iosTheme, m3, restoreThemeAppearance, palette, withAlpha } from "./theme";
-import { EASE, MOTION, duration } from "./motion";
+import { EASE, EASE_NATIVE, MOTION, duration } from "./motion";
 import { appLanguage, restoreAppLanguage } from "./i18n";
 import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./modelPicker";
 import {
@@ -325,6 +325,7 @@ const INLINE_STATS_MIN_WIDTH = 640;
 const COMPACT_HEIGHT = ios ? 44 : 48;
 const COMPACT_INSET = 4;
 const COMPACT_GAP = 2;
+const COMPACT_SEND_GAP = ios ? 2 : 6;
 const COMPACT_ATTACH = ios ? 44 : 40;
 const COMPACT_MODEL = ios ? 44 : 40;
 const COMPACT_SEND = ios ? 44 : 40;
@@ -334,7 +335,7 @@ const COMPACT_LINE_HEIGHT = ios ? 22 : EDITOR_LINE_HEIGHT;
  * control, and before the model's logo and the action. */
 const COMPACT_INPUT_LEFT = COMPACT_INSET + COMPACT_ATTACH + COMPACT_GAP;
 const COMPACT_INPUT_RIGHT =
-  COMPACT_INSET + COMPACT_MODEL + COMPACT_GAP + COMPACT_SEND + COMPACT_GAP;
+  COMPACT_INSET + COMPACT_SEND + COMPACT_SEND_GAP + COMPACT_MODEL + COMPACT_GAP;
 /** A draft longer than this cannot fit one line at any phone's width, so it is
  * expanded without measuring it. */
 const COMPACT_MEASURE_MAX_CHARS = 400;
@@ -894,6 +895,7 @@ function ComposerModelLogo() {
 }
 
 export function Composer(props: { autoFocus?: boolean }) {
+  let card: ViewRef | null = null;
   let input: ViewRef | null = null;
   let lastFocusRequest = focusComposerRequest();
   effect(() => {
@@ -911,7 +913,11 @@ export function Composer(props: { autoFocus?: boolean }) {
    * never at whatever width the current layout gives the input — so the answer
    * cannot change because the answer changed the layout. */
   const composerWidth = signal(0);
-  const draftFitHeight = signal(Number.POSITIVE_INFINITY);
+  const draftEmpty = computed(() => draft() === "");
+  const draftFitHeight = linkedSignal(() => {
+    void draftEmpty();
+    return 0;
+  });
   /* An input method's composition must not be interrupted by the row's own
    * re-layout: a phone's dictation arrives as composing text, and morphing the
    * row under it ends the dictation. The row keeps the layout it had when the
@@ -934,6 +940,21 @@ export function Composer(props: { autoFocus?: boolean }) {
     return draftFitHeight() <= (ios ? 22 : EDITOR_LINE_HEIGHT) + 1;
   };
   const compactComposer = () => (composing() ? pinnedCompact ?? false : desiredCompact());
+  let lastCompact: boolean | null = null;
+  effect(() => {
+    const next = compactComposer();
+    if (lastCompact !== null && next !== lastCompact) {
+      const ms = duration(MOTION.fast);
+      if (ms > 0) {
+        card?.animateLayout({
+          type: "bezier",
+          duration: ms,
+          bezier: EASE_NATIVE.settle,
+        });
+      }
+    }
+    lastCompact = next;
+  });
 
   return (
     <View
@@ -1003,6 +1024,7 @@ export function Composer(props: { autoFocus?: boolean }) {
       </If>
       <View
         testID="composer-card"
+        ref={(node) => { card = node; }}
         class="w-full flex-col overflow-hidden"
         onFileDragEnter={(event) => {
           if (event.uris.length > 0 || event.mimeTypes.length > 0) droppingFiles.set(true);
@@ -1018,20 +1040,26 @@ export function Composer(props: { autoFocus?: boolean }) {
                 width: "100%",
                 zIndex: 1,
                 position: "relative",
-                borderRadius: compactComposer() ? 999 : 24,
+                borderRadius: compactComposer() ? COMPACT_HEIGHT / 2 : 24,
                 borderWidth: droppingFiles() ? 2 : 0,
                 borderColor: droppingFiles() ? m3.primary : "transparent",
                 backgroundColor: m3.surfaceContainerHigh,
+                transitionProperty: "border-radius, border-color",
+                transitionDuration: duration(MOTION.fast),
+                transitionTimingFunction: EASE.settle,
               }
             : ios
               ? {
                   width: "100%",
                   zIndex: 1,
                   position: "relative",
-                  borderRadius: compactComposer() ? 999 : 24,
+                  borderRadius: compactComposer() ? COMPACT_HEIGHT / 2 : 24,
                   borderWidth: droppingFiles() ? 1.5 : 0.5,
                   borderColor: droppingFiles() ? iosTheme.accent : iosTheme.composerBorder,
                   backgroundColor: iosTheme.composerBg,
+                  transitionProperty: "border-radius, border-color",
+                  transitionDuration: duration(MOTION.fast),
+                  transitionTimingFunction: EASE.settle,
                 }
               : {
                   width: "100%",
@@ -1237,7 +1265,10 @@ export function Composer(props: { autoFocus?: boolean }) {
               placeholderColor: ios ? iosTheme.tertiaryLabel : palette.placeholder,
               caretColor: ios ? iosTheme.accent : palette.primary,
               fontSize: ios ? 16 : 14,
-              lineHeight: ios ? 22 : EDITOR_LINE_HEIGHT,
+              /* Android puts extra lineHeight leading below the glyphs, so leaving
+               * it unset in the compact pill lets Gravity.CENTER_VERTICAL center
+               * the text on the font's own metrics instead of riding high. */
+              lineHeight: compactComposer() && android ? undefined : ios ? 22 : EDITOR_LINE_HEIGHT,
               backgroundColor: "transparent",
               borderWidth: 0,
             }}
@@ -1314,7 +1345,13 @@ export function Composer(props: { autoFocus?: boolean }) {
               ref={(node) => {
                 setModelControl(node);
               }}
-              style={{ flexShrink: compactComposer() ? 0 : 1, minWidth: 0, alignItems: "center", justifyContent: "center" }}
+              style={{
+                flexShrink: compactComposer() ? 0 : 1,
+                minWidth: 0,
+                alignItems: "center",
+                justifyContent: "center",
+                marginRight: compactComposer() ? COMPACT_SEND_GAP - COMPACT_GAP : 0,
+              }}
             >
               {compactComposer() ? (
                 <ComposerModelLogo />
