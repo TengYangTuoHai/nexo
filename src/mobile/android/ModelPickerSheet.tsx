@@ -9,13 +9,13 @@
  * agent chip when it opens.
  */
 
-import { Scroll, Text, View, computed, effect, safeAreaInsets, signal } from "nsh";
+import { Scroll, Text, View, effect, safeAreaInsets, signal } from "nsh";
 import type { SheetDetent, ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { AgentKind } from "../../protocol";
 import type { ThreadModel } from "../../threads";
-import { AGENT_CHOICES, agentMark, agentName } from "../../agents";
+import { agentMark, agentName } from "../../agents";
 import {
   agentPresetProblem,
   agentPresetsFetching,
@@ -24,16 +24,7 @@ import {
   type AgentPresetChoice,
 } from "../../agentPresets";
 import {
-  availableModels,
-  availableThinkingLevels,
   catalogFetching,
-  catalogModelName,
-  catalogModels,
-  catalogProblem,
-  declaredLevels,
-  filterModels,
-  providerLabelsShown,
-  railModels,
   thinkingLevelLabel,
   type CatalogModel,
   type RailKind,
@@ -49,6 +40,7 @@ import {
 } from "../../permissions";
 import { m3, palette } from "../../theme";
 import { Icon, WorkingSpinner } from "../../ui";
+import { createModelPickerModel, isCurrentModel, modelKey } from "../shared/modelPickerModel";
 import {
   M3Banner,
   M3ChoiceItem,
@@ -66,9 +58,6 @@ import checkIcon from "../../../assets/icons/check.svg";
 import starIcon from "../../../assets/icons/star.svg";
 import starFilledIcon from "../../../assets/icons/star-filled.svg";
 
-type PickerPage = "models" | "presets" | "permissions";
-type ThinkingNote = "afterFirstTurn" | "none" | "loading";
-
 export type AndroidModelPickerSheetProps = {
   agent: AgentKind;
   hasThread: boolean;
@@ -85,20 +74,23 @@ export type AndroidModelPickerSheetProps = {
   onClose: () => void;
 };
 
-function isCurrentModel(entry: CatalogModel, current: ThreadModel | null): boolean {
-  if (current === null) return false;
-  return entry.provider === current.provider && entry.id === current.id;
-}
-
-function modelKey(model: CatalogModel): string {
-  return `${model.agent}/${model.provider}/${model.id}`;
-}
-
 export function AndroidModelPickerSheet(props: AndroidModelPickerSheetProps) {
   const insets = safeAreaInsets();
-  const page = signal<PickerPage>("models");
-  const query = signal("");
-  const rail = signal<RailKind>(props.agent);
+  const picker = createModelPickerModel(props);
+  const {
+    page,
+    query,
+    rail,
+    visibleAgents,
+    rows,
+    thinkingLevels,
+    railProblem,
+    emptyMessage,
+    sectionTitle,
+    supportingLabel,
+    currentModelLabel,
+    title,
+  } = picker;
 
   const initialModelsDetent = (): SheetDetent =>
     props.hasThread || props.agent === "dsh" || props.agentPreset() !== null ? "large" : "medium";
@@ -137,77 +129,6 @@ export function AndroidModelPickerSheet(props: AndroidModelPickerSheetProps) {
     revealedModelKey = null;
   });
 
-  const visibleAgents = (): AgentKind[] =>
-    props.hasThread ? [props.agent] : AGENT_CHOICES.map((choice) => choice.id);
-
-  const searching = (): boolean => query().trim() !== "";
-  const searchingAllAgents = (): boolean =>
-    !props.hasThread && searching() && rail() !== "favorites";
-
-  const offered = computed<CatalogModel[]>(() => {
-    const activeRail = rail();
-    if (activeRail === "favorites") {
-      const base = props.hasThread ? catalogModels(props.agent) : availableModels();
-      return railModels(base, "favorites");
-    }
-    /* A draft's rail is a starting scope, not a hard filter: searching across
-     * all agents finds a model the person names even from another chip. */
-    if (searchingAllAgents()) return availableModels();
-    return railModels(catalogModels(activeRail), activeRail);
-  });
-
-  const rows = computed(() => filterModels(offered(), query()));
-
-  const thinkingLevels = computed<{ levels: string[]; note: ThinkingNote | null }>(() => {
-    if (props.hasThread) {
-      const live = availableThinkingLevels();
-      if (live.length > 0) return { levels: live, note: null };
-      const declared = declaredLevels(props.current);
-      if (declared !== null && declared.length > 0) return { levels: [], note: "loading" };
-      return { levels: [], note: catalogFetching() ? "loading" : "none" };
-    }
-    const declared = declaredLevels(props.current);
-    if (declared === null) return { levels: [], note: "afterFirstTurn" };
-    return { levels: declared, note: declared.length === 0 ? "none" : null };
-  });
-
-  const railProblem = (): string | null => {
-    if (searching() || rail() === "favorites") return null;
-    const active = rail();
-    if (active === "favorites") return null;
-    const problem = catalogProblem(active);
-    return problem !== null && problem !== "" ? problem : null;
-  };
-
-  const emptyMessage = (): string => {
-    if (catalogFetching()) return t("mobile.loadingModels");
-    if (searching()) return t("mobile.noModelsFound");
-    if (rail() === "favorites") return t("mobile.noFavoriteModels");
-    const problem = railProblem();
-    if (problem !== null) return problem;
-    return t("mobile.noCatalogModels");
-  };
-
-  const sectionTitle = (): string => {
-    if (searchingAllAgents()) return t("model.searchResults");
-    if (rail() === "favorites") return t("model.favorites");
-    return t("model.models");
-  };
-
-  const supportingLabel = (model: CatalogModel): string | null => {
-    const parts: string[] = [];
-    if (!props.hasThread && (searchingAllAgents() || rail() === "favorites")) {
-      parts.push(agentName(model.agent));
-    }
-    if (providerLabelsShown(model.agent)) parts.push(model.provider);
-    return parts.length === 0 ? null : parts.join(" · ");
-  };
-
-  const currentModelLabel = (): string | null => {
-    if (props.current === null) return null;
-    return catalogModelName(props.hasThread ? props.agent : null, props.current) ?? props.current.name;
-  };
-
   const sheetSubtitle = (): string | undefined => {
     if (page() === "permissions") {
       return t("permissions.current", { label: modeLabel(workModeOption(props.workMode(), props.agent)) });
@@ -215,12 +136,6 @@ export function AndroidModelPickerSheet(props: AndroidModelPickerSheetProps) {
     if (page() !== "models") return undefined;
     const name = currentModelLabel();
     return name === null ? undefined : `${t("model.current")} · ${name}`;
-  };
-
-  const title = (): string => {
-    if (page() === "presets") return t("presets.title");
-    if (page() === "permissions") return t("permissions.title");
-    return t("model.choose");
   };
 
   const permissionFooterValue = (): string => {

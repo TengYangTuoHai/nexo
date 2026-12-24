@@ -2,7 +2,7 @@
  * aspect ratio up to a 240pt long edge, several images become 64pt tiles, and
  * a press opens the image over the window. */
 
-import { Clipboard, Image, safeAreaInsets, signal, Text, View, windowSize } from "nsh";
+import { Clipboard, computed, Image, safeAreaInsets, signal, Text, View, windowSize } from "nsh";
 import type { Edges, Size } from "nsh";
 import { t } from "nsh/i18n";
 import { Dialog } from "nsh/base";
@@ -17,6 +17,8 @@ type ImageDimensions = { readonly width: number; readonly height: number };
 const TILE_SIZE = 64;
 const SINGLE_LONG_EDGE = 240;
 const IMAGE_RADIUS = 16;
+const MAX_IMAGE_ENTRIES = 256;
+const DATA_KEY_THRESHOLD = 256;
 
 const imageRevision = signal(0);
 const imageSizes = new Map<string, ImageDimensions>();
@@ -24,43 +26,107 @@ const imageErrors = new Set<string>();
 const imageRetries = new Map<string, number>();
 const previewImage = signal<string | null>(null);
 
+/** Short deterministic key for image metadata maps/sets.
+ *
+ * Long `data:` URIs can be multi-megabyte base64 strings; keeping them directly
+ * as Map/Set keys retains the entire decoded payload forever and defeats the
+ * byte budgets in `callImages.ts` and `markdownImages.ts`. Hashing the full
+ * string into a tiny primitive string avoids retaining any slice or reference
+ * to the backing buffer. */
+function imageKey(src: string): string {
+  if (src.length <= DATA_KEY_THRESHOLD || !src.startsWith("data:")) return src;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5 ^ src.length;
+  for (let i = 0; i < src.length; i += 1) {
+    const code = src.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `data:${src.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
+function setBoundedMap<V>(map: Map<string, V>, key: string, value: V): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > MAX_IMAGE_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function getBoundedMap<V>(map: Map<string, V>, key: string): V | undefined {
+  const value = map.get(key);
+  if (value === undefined) return undefined;
+  map.delete(key);
+  map.set(key, value);
+  return value;
+}
+
+function addBoundedSet(set: Set<string>, key: string): void {
+  if (set.has(key)) set.delete(key);
+  set.add(key);
+  while (set.size > MAX_IMAGE_ENTRIES) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
+
 function noteImageSize(src: string, dimensions: ImageDimensions): void {
-  const current = imageSizes.get(src);
-  if (current?.width === dimensions.width && current.height === dimensions.height) return;
-  imageSizes.set(src, dimensions);
+  const key = imageKey(src);
+  const current = imageSizes.get(key);
+  if (current?.width === dimensions.width && current.height === dimensions.height) {
+    setBoundedMap(imageSizes, key, current);
+    return;
+  }
+  setBoundedMap(imageSizes, key, dimensions);
   imageRevision.update((revision) => revision + 1);
 }
 
 function noteImageError(src: string): void {
-  if (imageErrors.has(src)) return;
-  imageErrors.add(src);
+  const key = imageKey(src);
+  if (imageErrors.has(key)) {
+    addBoundedSet(imageErrors, key);
+    return;
+  }
+  addBoundedSet(imageErrors, key);
   imageRevision.update((revision) => revision + 1);
 }
 
 function retryImage(src: string): void {
-  imageErrors.delete(src);
-  imageRetries.set(src, (imageRetries.get(src) ?? 0) + 1);
+  const key = imageKey(src);
+  imageErrors.delete(key);
+  setBoundedMap(imageRetries, key, (imageRetries.get(key) ?? 0) + 1);
   imageRevision.update((revision) => revision + 1);
 }
 
+function imageDimensionsByKey(key: string): ImageDimensions | undefined {
+  imageRevision();
+  return getBoundedMap(imageSizes, key);
+}
+
 function imageDimensions(src: string): ImageDimensions | undefined {
-  imageRevision();
-  return imageSizes.get(src);
+  return imageDimensionsByKey(imageKey(src));
 }
 
-function imageFailed(src: string): boolean {
+function imageFailedByKey(key: string): boolean {
   imageRevision();
-  return imageErrors.has(src);
+  if (!imageErrors.has(key)) return false;
+  addBoundedSet(imageErrors, key);
+  return true;
 }
 
-function imageRetry(src: string): number {
+function imageRetryByKey(key: string): number {
   imageRevision();
-  return imageRetries.get(src) ?? 0;
+  return getBoundedMap(imageRetries, key) ?? 0;
 }
 
-function imageLoaded(src: string): boolean {
+function imageLoadedByKey(key: string): boolean {
   imageRevision();
-  return imageSizes.has(src);
+  return getBoundedMap(imageSizes, key) !== undefined;
 }
 
 /** dsh's `singleFit`: the 240pt box keeps the image's ratio within 0.25–4,
@@ -115,21 +181,22 @@ export function MessageImage(props: {
   onRetry?: () => void;
 }) {
   const source = () => props.src ?? "";
-  const failed = () => props.failed === true || (props.src !== null && imageFailed(props.src));
+  const key = computed(() => imageKey(source()));
+  const failed = () => props.failed === true || (props.src !== null && imageFailedByKey(key()));
   const retry = () => {
     if (props.onRetry !== undefined) props.onRetry();
     else if (props.src !== null) retryImage(props.src);
   };
   /* The attempt count is read, never advanced, while drawing: it is only the key
    * that makes a retried image mount afresh. Advancing it belongs to a press. */
-  const attempts = () => props.src === null ? 0 : imageRetry(props.src);
+  const attempts = () => props.src === null ? 0 : imageRetryByKey(key());
   const fit = () => props.compact ? null
-    : singleFit(imageDimensions(source()) ?? props.expected);
+    : singleFit(imageDimensionsByKey(key()) ?? props.expected);
   const width = () => props.compact ? TILE_SIZE : fit()!.width;
   const height = () => props.compact ? TILE_SIZE : fit()!.height;
   const open = () => {
     if (failed()) retry();
-    else if (props.src !== null) openImagePreview(props.src, imageDimensions(source()) ?? props.expected);
+    else if (props.src !== null) openImagePreview(props.src, imageDimensionsByKey(key()) ?? props.expected);
   };
   const contextMenu = (pagePosition: { x: number; y: number }) => {
     if (failed() || props.src === null) return;
@@ -170,7 +237,7 @@ export function MessageImage(props: {
       </If>
       <If when={!failed()}>
         <If when={props.src !== null}>
-          <Each of={[source()]} key={() => `${source()}:${attempts()}`}>
+          <Each of={[source()]} key={() => `${key()}:${attempts()}`}>
             {(src) => (
               <Image
                 src={src()}
@@ -186,7 +253,7 @@ export function MessageImage(props: {
             )}
           </Each>
         </If>
-        <If when={!imageLoaded(source())}>
+        <If when={!imageLoadedByKey(key())}>
           <Text style={{
             position: "absolute",
             color: palette.mutedForeground,

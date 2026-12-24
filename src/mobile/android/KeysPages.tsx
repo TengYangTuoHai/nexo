@@ -5,21 +5,33 @@
  * inside a bottom sheet.
  */
 
-import { cleanup, Clipboard, Picker, View, signal } from "nsh";
-import { AlertDialog } from "nsh/base";
+import { cleanup, View } from "nsh";
 import { t } from "nsh/i18n";
+import { keysBusy, keysError, sshKeys } from "../../sshKeys";
 import {
-  clearKeysError,
-  deleteKey,
-  keysBusy,
-  keysError,
-  renameKey,
-  saveKey,
-  sshKey,
-  sshKeys,
-} from "../../sshKeys";
-import type { SshKey } from "../../sshKeys";
-import { remoteEnvironmentList } from "../../environments";
+  beginNewKey,
+  canSaveNewKey,
+  chooseNewKeyFile,
+  clearCopiedTimer,
+  copySelectedPublicKey,
+  keyNameDraft,
+  keySource,
+  keySubtitle,
+  newKeyFileError,
+  newKeyFileName,
+  newKeyName,
+  newKeyPassphrase,
+  newKeyPicking,
+  newKeyRevealed,
+  newKeyText,
+  openKeyDetail,
+  publicKeyCopied,
+  rememberSelectedKeyName,
+  removeSelectedKey,
+  saveNewKey,
+  selectedKey,
+  selectedKeyUsedBy,
+} from "../shared/keysModel";
 import { m3 } from "../../theme";
 import {
   M3Banner,
@@ -36,51 +48,7 @@ import {
   M3TextField,
 } from "./ui";
 
-const selected = signal<string | null>(null);
-const nameDraft = signal("");
-const copied = signal(false);
-let copiedTimer: ReturnType<typeof setTimeout> | null = null;
-
-function clearCopiedTimer(): void {
-  if (copiedTimer !== null) {
-    clearTimeout(copiedTimer);
-    copiedTimer = null;
-  }
-}
-
-const source = signal<"paste" | "file">("paste");
-const keyName = signal("");
-const keyText = signal("");
-const keyPassphrase = signal("");
-const keyFileName = signal<string | null>(null);
-const fileError = signal<string | null>(null);
-const revealed = signal(false);
-const picking = signal(false);
-
-export function openAndroidKeyDetail(id: string): void {
-  const key = sshKey(id);
-  selected.set(id);
-  nameDraft.set(key?.name ?? "");
-  clearCopiedTimer();
-  copied.set(false);
-  clearKeysError();
-}
-
-export function beginAndroidNewKey(): void {
-  source.set("paste");
-  keyName.set("");
-  keyText.set("");
-  keyPassphrase.set("");
-  keyFileName.set(null);
-  fileError.set(null);
-  revealed.set(false);
-  clearKeysError();
-}
-
-function subtitle(key: SshKey): string {
-  const print = key.fingerprint.length > 18 ? `${key.fingerprint.slice(0, 18)}…` : key.fingerprint;
-  return [key.type, print].filter((part) => part !== "").join(" · ");
-}
+export { openKeyDetail as openAndroidKeyDetail, beginNewKey as beginAndroidNewKey };
 
 export function AndroidKeysPage(props: {
   pick?: { current: string | null; onPick: (id: string) => void };
@@ -109,7 +77,7 @@ export function AndroidKeysPage(props: {
                   {index() === 0 ? null : <M3Divider />}
                   <M3ChoiceItem
                     headline={key().name}
-                    supportingText={subtitle(key())}
+                    supportingText={keySubtitle(key())}
                     selected={props.pick !== undefined && props.pick.current === key().id}
                     onPress={() => {
                       if (props.pick !== undefined) props.pick.onPick(key().id);
@@ -136,52 +104,15 @@ export function AndroidKeysPage(props: {
 }
 
 export function AndroidKeyDetailPage(props: { onBack: () => void; onRemoved: () => void }) {
-  const key = () => sshKey(selected());
-  const usedBy = () => {
-    const id = selected();
-    if (id === null) return [];
-    return remoteEnvironmentList()
-      .filter((row) => row.keyId === id)
-      .map((row) => row.name || row.target);
-  };
-
-  const remember = () => {
-    const id = selected();
-    if (id !== null) renameKey(id, nameDraft());
-  };
+  const key = selectedKey;
+  const usedBy = selectedKeyUsedBy;
 
   cleanup(() => {
     clearCopiedTimer();
   });
 
-  const copy = () => {
-    const publicKey = key()?.publicKey ?? "";
-    if (publicKey === "") return;
-    void Clipboard.writeText(publicKey).then((result) => {
-      if (result === "failed") return;
-      clearCopiedTimer();
-      copied.set(true);
-      copiedTimer = setTimeout(() => {
-        copiedTimer = null;
-        copied.set(false);
-      }, 1800);
-    });
-  };
-
-  const remove = async () => {
-    const id = selected();
-    if (id === null) return;
-    const confirm = await AlertDialog.show({
-      title: t("mobile.keys.removeKeyTitle"),
-      description: t("mobile.keys.removeKeyBody"),
-      actions: [
-        { label: t("common.cancel"), role: "cancel", id: "cancel" },
-        { label: t("mobile.keys.removeKey"), role: "destructive", id: "remove" },
-      ],
-    });
-    if (confirm.action !== "remove") return;
-    if (deleteKey(id)) props.onRemoved();
-  };
+  const copy = () => copySelectedPublicKey();
+  const remove = () => removeSelectedKey(props.onRemoved);
 
   return (
     <M3Page
@@ -198,10 +129,10 @@ export function AndroidKeyDetailPage(props: { onBack: () => void; onRemoved: () 
               testID="key-name"
               label={t("mobile.keys.name")}
               placeholder={t("mobile.keys.namePlaceholder")}
-              value={nameDraft()}
-              onChange={nameDraft.set}
-              onSubmit={remember}
-              onBlur={remember}
+              value={keyNameDraft()}
+              onChange={keyNameDraft.set}
+              onSubmit={rememberSelectedKeyName}
+              onBlur={rememberSelectedKeyName}
             />
           </View>
         </M3Section>
@@ -220,7 +151,7 @@ export function AndroidKeyDetailPage(props: { onBack: () => void; onRemoved: () 
               {key()?.publicKey ?? ""}
             </M3Text>
             <M3Button
-              title={copied() ? t("mobile.keys.copied") : t("mobile.keys.copyPublicKey")}
+              title={publicKeyCopied() ? t("mobile.keys.copied") : t("mobile.keys.copyPublicKey")}
               variant="tonal"
               disabled={(key()?.publicKey ?? "") === ""}
               onPress={copy}
@@ -254,34 +185,7 @@ export function AndroidKeyDetailPage(props: { onBack: () => void; onRemoved: () 
 }
 
 export function AndroidAddKeyPage(props: { onBack: () => void; onSaved: (id: string) => void }) {
-  const canSave = () => keyText().trim() !== "" && keysBusy() === null;
-
-  const chooseFile = async () => {
-    picking.set(true);
-    fileError.set(null);
-    try {
-      const picked = await Picker.pickFiles({ multiple: false });
-      const file = picked[0]?.file;
-      if (file === undefined) return;
-      if (file === null) {
-        fileError.set(t("mobile.keys.fileTooLarge", { name: picked[0].name }));
-        return;
-      }
-      const text = await file.text();
-      keyText.set(text);
-      keyFileName.set(file.name);
-      if (keyName().trim() === "") keyName.set(file.name);
-    } catch (failure: unknown) {
-      fileError.set(failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      picking.set(false);
-    }
-  };
-
-  const save = () => {
-    const id = saveKey({ name: keyName(), privateKey: keyText(), passphrase: keyPassphrase() });
-    if (id !== null) props.onSaved(id);
-  };
+  const save = () => saveNewKey(props.onSaved);
 
   return (
     <M3Page
@@ -295,7 +199,7 @@ export function AndroidAddKeyPage(props: { onBack: () => void; onSaved: (id: str
             title={t("mobile.save")}
             variant="filled"
             compact
-            disabled={!canSave()}
+            disabled={!canSaveNewKey()}
             onPress={save}
           />
         </View>
@@ -310,29 +214,29 @@ export function AndroidAddKeyPage(props: { onBack: () => void; onSaved: (id: str
               testID="key-name-field"
               label={t("mobile.keys.name")}
               placeholder={t("mobile.keys.namePlaceholder")}
-              value={keyName()}
-              onChange={keyName.set}
+              value={newKeyName()}
+              onChange={newKeyName.set}
             />
             <M3SegmentedButton
               options={[
                 [t("mobile.keys.paste"), "paste"],
                 [t("mobile.keys.file"), "file"],
               ] as const}
-              value={source()}
-              onChange={(value) => source.set(value)}
+              value={keySource()}
+              onChange={(value) => keySource.set(value)}
             />
           </View>
         </M3Section>
 
-        {source() === "paste" ? (
+        {keySource() === "paste" ? (
           <M3Section title={t("mobile.keys.privateKey")} footer={t("mobile.keys.privateKeyFooter")}>
             <View style={{ padding: 16 }}>
               <M3TextField
                 testID="key-text"
                 label={t("mobile.keys.privateKey")}
                 placeholder={t("mobile.keys.privateKeyPlaceholder")}
-                value={keyText()}
-                onChange={keyText.set}
+                value={newKeyText()}
+                onChange={newKeyText.set}
                 multiline
                 mono
               />
@@ -342,27 +246,27 @@ export function AndroidAddKeyPage(props: { onBack: () => void; onSaved: (id: str
           <M3Section title={t("mobile.keys.keyFile")} footer={t("mobile.keys.keyFileFooter")}>
             <View style={{ padding: 16, gap: 12 }}>
               <M3Button
-                title={keyFileName() ?? t("mobile.keys.chooseFile")}
+                title={newKeyFileName() ?? t("mobile.keys.chooseFile")}
                 variant="tonal"
                 fullWidth
-                disabled={picking()}
-                onPress={() => void chooseFile()}
+                disabled={newKeyPicking()}
+                onPress={() => void chooseNewKeyFile()}
               />
-              {keyText().trim() !== "" ? (
+              {newKeyText().trim() !== "" ? (
                 <View style={{ gap: 8 }}>
                   <M3Button
-                    title={revealed() ? t("mobile.keys.hideContents") : t("mobile.keys.showContents")}
+                    title={newKeyRevealed() ? t("mobile.keys.hideContents") : t("mobile.keys.showContents")}
                     variant="outlined"
-                    onPress={() => revealed.set(!revealed())}
+                    onPress={() => newKeyRevealed.set(!newKeyRevealed())}
                   />
-                  {revealed() ? (
+                  {newKeyRevealed() ? (
                     <M3Text size={11} mono color={m3.onSurfaceVariant} lines={10}>
-                      {keyText()}
+                      {newKeyText()}
                     </M3Text>
                   ) : null}
                 </View>
               ) : null}
-              {fileError() !== null ? <M3Banner tone="error" message={fileError() ?? ""} /> : null}
+              {newKeyFileError() !== null ? <M3Banner tone="error" message={newKeyFileError() ?? ""} /> : null}
             </View>
           </M3Section>
         )}
@@ -373,8 +277,8 @@ export function AndroidAddKeyPage(props: { onBack: () => void; onSaved: (id: str
               testID="key-passphrase"
               label={t("mobile.keys.passphrase")}
               placeholder={t("mobile.keys.passphrasePlaceholder")}
-              value={keyPassphrase()}
-              onChange={keyPassphrase.set}
+              value={newKeyPassphrase()}
+              onChange={newKeyPassphrase.set}
               secret
             />
           </View>

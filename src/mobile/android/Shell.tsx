@@ -11,54 +11,46 @@
 import {
   Keyboard,
   LayoutAnimation,
-  UrlScheme,
   View,
-  cleanup,
   effect,
   keyboardFrame,
   lifecycle,
-  localeSettings,
   signal,
   windowSize,
 } from "nsh";
 import { NavPage, NavStack, createNavStack } from "nsh/base";
-import { setLocale } from "nsh/i18n";
-import { activeThreadId, dismissWatchedDoneMark, setActiveThread } from "../../threads";
-import { projectedShell } from "../../daemonProjection";
-import { completionToken } from "../../composerCompletion";
-import { stopAllEnvironments } from "../../environments";
+import { activeThreadId } from "../../threads";
 import { mobileHasLiveMachine } from "../connected";
-import { appLanguage } from "../../i18n";
 import { AppNotifications } from "../../notifications";
-import { parsePairLink } from "../../pairLink";
 import { availableWorkModes, WorkModeConfirmation } from "../../permissions";
 import { preferredAgent, preferredModel } from "../../sessionPreference";
 import {
   activeEnvironmentId,
   agentPresetChoice,
   closeModelPicker,
-  composerCompletionHidden,
-  composerCompletionKey,
   composerThinkingLevel,
   currentShell,
-  draft,
   modelMenuOpen,
-  noteCompletionWord,
-  now,
   pickAgentPreset,
   pickModel,
   pickThinkingLevel,
   pickWorkMode,
-  prefetchModelCatalog,
-  projectRepositories,
-  refreshCommands,
   refreshWorkModes,
-  startEnvironments,
   threadWorkMode,
 } from "../../appModel";
 import { beginUpdateCheck, resumeAndroidUpdate } from "../../updater";
 import { MOTION, duration } from "../../motion";
 import { m3 } from "../../theme";
+import {
+  beginHttpDetail,
+  beginMachineEdit,
+  beginMachines,
+  beginPair,
+  beginPairLink,
+  chooseMachineKey,
+  selectedMachineKeyId,
+} from "../shared/machinesModel";
+import { attachMobileShellLifecycle } from "../shared/shellLifecycle";
 import { AndroidThreadsPane } from "./ThreadsPane";
 import { ANDROID_DRAFT_ROUTE, AndroidTabletEmptyDetail, AndroidThreadPane } from "./ThreadPane";
 import { AndroidLanguagePage, AndroidSettingsPage } from "./SettingsPages";
@@ -70,13 +62,6 @@ import {
   AndroidPairHostPage,
   AndroidPairScanPage,
   AndroidPickJumpPage,
-  androidChooseMachineKey,
-  androidSelectedMachineKeyId,
-  beginAndroidHttpDetail,
-  beginAndroidMachineEdit,
-  beginAndroidMachines,
-  beginAndroidPair,
-  beginAndroidPairLink,
 } from "./MachinesPages";
 import {
   AndroidAddKeyPage,
@@ -125,7 +110,6 @@ export function AndroidShell() {
   const isTablet = () => effectiveWidth() >= TABLET_MIN_WIDTH;
   const sidebarWidth = () => Math.min(360, Math.max(300, Math.round(effectiveWidth() * 0.34)));
 
-  startEnvironments();
   beginUpdateCheck();
 
   /* Android brings the soft keyboard back with the window for the field that
@@ -144,53 +128,6 @@ export function AndroidShell() {
   effect(() => {
     if (lifecycle() !== "active") return;
     resumeAndroidUpdate();
-  });
-
-  const ticker = setInterval(() => {
-    now.set(Date.now());
-  }, 1000);
-  cleanup(() => {
-    clearInterval(ticker);
-    projectRepositories.dispose();
-    void stopAllEnvironments();
-  });
-
-  effect(() => {
-    localeSettings();
-    const chosen = appLanguage();
-    setLocale(chosen === "system" ? null : chosen);
-  });
-
-  effect(() => {
-    if (activeThreadId() === null && !draftOpen()) return;
-    void prefetchModelCatalog();
-  });
-
-  effect(() => {
-    if (modelMenuOpen()) Keyboard.dismiss();
-  });
-
-  effect(() => {
-    if (activeThreadId() === null && !draftOpen()) return;
-    refreshWorkModes();
-  });
-
-  effect(() => {
-    if (lifecycle() !== "active") return;
-    const id = activeThreadId();
-    dismissWatchedDoneMark(id === null ? null : projectedShell(id), true);
-  });
-
-  effect(() => {
-    const token = completionToken(draft());
-    const word = token === null ? "" : `${token.kind}:${token.query}`;
-    const key = `${activeThreadId() ?? ""}:${word}`;
-    if (key !== composerCompletionKey()) {
-      composerCompletionKey.set(key);
-      composerCompletionHidden.set(false);
-    }
-    noteCompletionWord(token === null ? null : token.kind);
-    if (token !== null && token.kind !== "file") refreshCommands();
   });
 
   /* Synchronise active thread / draft with the navigation stack on phones, and
@@ -247,31 +184,14 @@ export function AndroidShell() {
     }
   };
 
-  const openMachinesDirect = () => {
-    beginAndroidMachines();
-    push("machines");
-  };
-
-  /* A scanned or tapped `nexo://pair` link opens the pairing form; the person
-   * still presses Pair, so the link only fills fields. */
-  const openPairLink = (url: string) => {
-    const link = parsePairLink(url);
-    if (link === null) return;
-    beginAndroidMachines();
-    beginAndroidPairLink(link);
-    if (stack.routes().includes("machines")) {
-      popTo("machines");
-    } else {
-      push("machines");
-    }
-    push("machines:pair");
-  };
-
-  effect(() => {
-    // A launch link is handed over while the listener registers; defer the form
-    // writes to their own run.
-    const stop = UrlScheme.on("open", ({ url }) => queueMicrotask(() => openPairLink(url)));
-    return stop;
+  const { openMachinesDirect, leaveConversation, openChanges, openScripts } = attachMobileShellLifecycle({
+    draftOpen,
+    closeSheet: () => sheet.set(""),
+    hasRoute: (route) => stack.routes().includes(route),
+    push,
+    popTo,
+    changesPrefix: CHANGES_PREFIX,
+    scriptsPrefix: SCRIPTS_PREFIX,
   });
 
   const toggleSidebar = () => {
@@ -282,23 +202,6 @@ export function AndroidShell() {
       delete: { type: "easeIn", property: "opacity" },
     });
     sidebarOpen.set(!sidebarOpen());
-  };
-
-  const leaveConversation = () => {
-    if (draftOpen()) draftOpen.set(false);
-    if (activeThreadId() !== null) setActiveThread(null);
-    closeModelPicker();
-    sheet.set("");
-  };
-
-  const openChanges = () => {
-    const id = activeThreadId();
-    if (id !== null) push(`${CHANGES_PREFIX}${id}`);
-  };
-
-  const openScripts = () => {
-    const id = activeThreadId();
-    if (id !== null) push(`${SCRIPTS_PREFIX}${id}`);
   };
 
   const renderMain = () => (
@@ -405,7 +308,7 @@ export function AndroidShell() {
         <AndroidSettingsPage
           onBack={pop}
           onOpenMachines={() => {
-            beginAndroidMachines();
+            beginMachines();
             push("machines");
           }}
           onOpenLanguage={() => push("settings:language")}
@@ -423,19 +326,19 @@ export function AndroidShell() {
         <AndroidMachinesPage
           onBack={pop}
           onAddSsh={() => {
-            beginAndroidMachineEdit(null);
+            beginMachineEdit(null);
             push("machines:edit");
           }}
           onEditSsh={(row) => {
-            beginAndroidMachineEdit(row);
+            beginMachineEdit(row);
             push("machines:edit");
           }}
           onOpenHttp={(target) => {
-            beginAndroidHttpDetail(target);
+            beginHttpDetail(target);
             push("machines:http");
           }}
           onPair={(found) => {
-            beginAndroidPair(found);
+            beginPair(found);
             push("machines:pair");
           }}
           onOpenKeys={() => push("keys")}
@@ -471,7 +374,7 @@ export function AndroidShell() {
       return (
         <AndroidPairScanPage
           onScanned={(link) => {
-            beginAndroidPairLink(link);
+            beginPairLink(link);
             popTo("machines:pair");
           }}
           onBack={pop}
@@ -487,9 +390,9 @@ export function AndroidShell() {
       return (
         <AndroidKeysPage
           pick={{
-            current: androidSelectedMachineKeyId(),
+            current: selectedMachineKeyId(),
             onPick: (id) => {
-              androidChooseMachineKey(id);
+              chooseMachineKey(id);
               pop();
             },
           }}
@@ -535,7 +438,7 @@ export function AndroidShell() {
         <AndroidAddKeyPage
           onBack={pop}
           onSaved={(id) => {
-            androidChooseMachineKey(id);
+            chooseMachineKey(id);
             popTo("machines:edit");
           }}
         />

@@ -5,13 +5,13 @@
  * bottom footer for work mode & permissions.
  */
 
-import { Scroll, Text, View, computed, safeAreaInsets, signal } from "nsh";
+import { Scroll, Text, View, safeAreaInsets } from "nsh";
 import type { JSX } from "nsh";
 import { Button } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { AgentKind } from "../../protocol";
 import type { ThreadModel } from "../../threads";
-import { AGENT_CHOICES, agentMark, agentName } from "../../agents";
+import { agentMark, agentName } from "../../agents";
 import {
   agentPresetProblem,
   agentPresetsFetching,
@@ -20,18 +20,8 @@ import {
   type AgentPresetChoice,
 } from "../../agentPresets";
 import {
-  availableModels,
-  availableThinkingLevels,
-  catalogFetching,
-  catalogModels,
-  catalogProblem,
-  declaredLevels,
-  filterModels,
-  providerLabelsShown,
-  railModels,
   thinkingLevelLabel,
   type CatalogModel,
-  type RailKind,
 } from "../../modelCatalog";
 import { isFavorite, toggleFavorite } from "../../modelFavorites";
 import {
@@ -43,7 +33,8 @@ import {
   type PermissionOption,
 } from "../../permissions";
 import { palette } from "../../theme";
-import { Icon } from "../../ui";
+import { Icon, WorkingSpinner } from "../../ui";
+import { createModelPickerModel, isCurrentModel, modelKey } from "../shared/modelPickerModel";
 import {
   IosButton,
   IosChoiceRow,
@@ -62,8 +53,6 @@ import checkIcon from "../../../assets/icons/check.svg";
 import starIcon from "../../../assets/icons/star.svg";
 import starFilledIcon from "../../../assets/icons/star-filled.svg";
 
-type PickerPage = "models" | "presets" | "permissions";
-
 export type IosModelPickerSheetProps = {
   agent: AgentKind;
   hasThread: boolean;
@@ -79,59 +68,14 @@ export type IosModelPickerSheetProps = {
   onClose: () => void;
 };
 
-function isCurrentModel(entry: CatalogModel, current: ThreadModel | null): boolean {
-  if (current === null) return false;
-  return entry.provider === current.provider && entry.id === current.id;
-}
-
 export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
   const insets = safeAreaInsets();
-  const page = signal<PickerPage>("models");
-  const query = signal("");
-  const rail = signal<RailKind>(props.agent);
-
-  const visibleAgents = (): AgentKind[] =>
-    props.hasThread ? [props.agent] : AGENT_CHOICES.map((choice) => choice.id);
-
-  const offered = computed<CatalogModel[]>(() => {
-    const activeRail = rail();
-    if (activeRail === "favorites") {
-      const base = props.hasThread ? catalogModels(props.agent) : availableModels();
-      return railModels(base, "favorites");
-    }
-    return railModels(catalogModels(activeRail), activeRail);
-  });
-
-  const rows = computed(() => filterModels(offered(), query()));
-
-  const thinkingLevels = computed(() => {
-    if (props.hasThread) return { levels: availableThinkingLevels(), note: null as null | "afterFirstTurn" | "none" };
-    const declared = declaredLevels(props.current);
-    if (declared === null) return { levels: [] as string[], note: "afterFirstTurn" as const };
-    return { levels: declared, note: declared.length === 0 ? ("none" as const) : null };
-  });
-
-  const emptyMessage = (): string => {
-    if (catalogFetching()) return t("mobile.loadingModels");
-    if (query().trim() !== "") return t("mobile.noModelsFound");
-    if (rail() === "favorites") return t("mobile.noFavoriteModels");
-    const activeRail = rail();
-    if (activeRail !== "favorites") {
-      const problem = catalogProblem(activeRail);
-      if (problem !== null && problem !== "") return problem;
-    }
-    return t("mobile.noCatalogModels");
-  };
-
-  const title = (): string => {
-    if (page() === "presets") return t("presets.title");
-    if (page() === "permissions") return t("permissions.title");
-    return t("model.choose");
-  };
+  const model = createModelPickerModel(props);
+  const { page, query, rail, visibleAgents, rows, thinkingLevels, emptyMessage, sectionTitle, supportingLabel, currentModelLabel, title } = model;
 
   const subtitle = (): string | undefined => {
-    if (page() !== "models" || props.current === null) return undefined;
-    return props.current.name;
+    if (page() !== "models") return undefined;
+    return currentModelLabel() ?? undefined;
   };
 
   const presetChoice = () => props.agentPreset();
@@ -273,15 +217,24 @@ export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
                       </View>
                     ) : (
                       <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}>
-                        <IosLabel size={13} tone="muted">
-                          {thinkingLevels().note === "none" ? t("model.noLevels") : t("model.levelsAfterFirstTurn")}
-                        </IosLabel>
+                        {thinkingLevels().note === "loading" ? (
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                            <WorkingSpinner size={14} tint={c().accent} />
+                            <IosLabel size={13} tone="muted">
+                              {t("model.loadingLevels")}
+                            </IosLabel>
+                          </View>
+                        ) : (
+                          <IosLabel size={13} tone="muted">
+                            {thinkingLevels().note === "none" ? t("model.noLevels") : t("model.levelsAfterFirstTurn")}
+                          </IosLabel>
+                        )}
                       </View>
                     )}
                   </IosSection>
                 ) : null}
 
-                <IosSection title={rail() === "favorites" ? t("model.favorites") : agentName(rail() as AgentKind)}>
+                <IosSection title={sectionTitle()}>
                   {rows().length === 0 ? (
                     <View style={{ padding: 16 }}>
                       <IosLabel size={14} tone="muted" lines={4}>
@@ -290,13 +243,13 @@ export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
                     </View>
                   ) : (
                     <View testID="model-list">
-                      <Each of={rows()} key={(model) => `${model.agent}/${model.provider}/${model.id}`}>
+                      <Each of={rows()} key={(entry) => modelKey(entry)}>
                         {(entry, at) => {
-                          const model = entry();
-                          const mark = agentMark(model.agent);
-                          const selected = () => isCurrentModel(model, props.current);
-                          const favorite = () => isFavorite(model);
-                          const showProvider = () => providerLabelsShown(model.agent);
+                          const item = entry();
+                          const mark = agentMark(item.agent);
+                          const selected = () => isCurrentModel(item, props.current);
+                          const favorite = () => isFavorite(item);
+                          const supporting = () => supportingLabel(item);
                           return (
                             <View>
                               {at() === 0 ? null : <IosRule />}
@@ -311,8 +264,8 @@ export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
                                 }}
                               >
                                 <Button
-                                  testID={`model-row-${model.agent}-${model.provider}-${model.id}`}
-                                  accessibilityLabel={model.name}
+                                  testID={`model-row-${item.agent}-${item.provider}-${item.id}`}
+                                  accessibilityLabel={item.name}
                                   selected={selected()}
                                   onPress={() => {
                                     hapticSelection();
@@ -332,11 +285,11 @@ export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
                                         textOverflow: "ellipsis",
                                       }}
                                     >
-                                      {model.name}
+                                      {item.name}
                                     </Text>
-                                    {showProvider() ? (
+                                    {supporting() !== null ? (
                                       <Text style={{ color: c().muted, fontSize: 12, numberOfLines: 1 }}>
-                                        {model.provider}
+                                        {supporting() ?? ""}
                                       </Text>
                                     ) : null}
                                   </View>
@@ -345,11 +298,11 @@ export function IosModelPickerSheet(props: IosModelPickerSheetProps) {
                                   ) : null}
                                 </Button>
                                 <Button
-                                  testID={`model-favorite-${model.agent}-${model.provider}-${model.id}`}
+                                  testID={`model-favorite-${item.agent}-${item.provider}-${item.id}`}
                                   accessibilityLabel={favorite() ? t("model.removeFavorite") : t("model.addFavorite")}
                                   onPress={() => {
                                     hapticSelection();
-                                    toggleFavorite(model);
+                                    toggleFavorite(item);
                                   }}
                                   activeStyle={{ opacity: 0.4 }}
                                   style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", flexShrink: 0 }}

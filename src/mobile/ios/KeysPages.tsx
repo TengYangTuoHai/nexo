@@ -6,22 +6,34 @@
  * Save action in the navigation bar on the Add Key form.
  */
 
-import { cleanup, Clipboard, Picker, View, signal } from "nsh";
+import { cleanup, View } from "nsh";
 import type { HeaderItem } from "nsh";
-import { AlertDialog } from "nsh/base";
 import { t } from "nsh/i18n";
+import { keysBusy, keysError, sshKeys } from "../../sshKeys";
 import {
-  clearKeysError,
-  deleteKey,
-  keysBusy,
-  keysError,
-  renameKey,
-  saveKey,
-  sshKey,
-  sshKeys,
-} from "../../sshKeys";
-import type { SshKey } from "../../sshKeys";
-import { remoteEnvironmentList } from "../../environments";
+  beginNewKey,
+  canSaveNewKey,
+  chooseNewKeyFile,
+  clearCopiedTimer,
+  copySelectedPublicKey,
+  keyNameDraft,
+  keySource,
+  keySubtitle,
+  newKeyFileError,
+  newKeyFileName,
+  newKeyName,
+  newKeyPassphrase,
+  newKeyPicking,
+  newKeyRevealed,
+  newKeyText,
+  openKeyDetail,
+  publicKeyCopied,
+  rememberSelectedKeyName,
+  removeSelectedKey,
+  saveNewKey,
+  selectedKey,
+  selectedKeyUsedBy,
+} from "../shared/keysModel";
 import {
   IosBanner,
   IosButton,
@@ -37,51 +49,7 @@ import {
   hapticNotification,
 } from "./ui";
 
-const selected = signal<string | null>(null);
-const nameDraft = signal("");
-const copied = signal(false);
-let copiedTimer: ReturnType<typeof setTimeout> | null = null;
-
-function clearCopiedTimer(): void {
-  if (copiedTimer !== null) {
-    clearTimeout(copiedTimer);
-    copiedTimer = null;
-  }
-}
-
-const source = signal<"paste" | "file">("paste");
-const keyName = signal("");
-const keyText = signal("");
-const keyPassphrase = signal("");
-const keyFileName = signal<string | null>(null);
-const fileError = signal<string | null>(null);
-const revealed = signal(false);
-const picking = signal(false);
-
-export function openIosKeyDetail(id: string): void {
-  const key = sshKey(id);
-  selected.set(id);
-  nameDraft.set(key?.name ?? "");
-  clearCopiedTimer();
-  copied.set(false);
-  clearKeysError();
-}
-
-export function beginIosNewKey(): void {
-  source.set("paste");
-  keyName.set("");
-  keyText.set("");
-  keyPassphrase.set("");
-  keyFileName.set(null);
-  fileError.set(null);
-  revealed.set(false);
-  clearKeysError();
-}
-
-function subtitle(key: SshKey): string {
-  const print = key.fingerprint.length > 18 ? `${key.fingerprint.slice(0, 18)}…` : key.fingerprint;
-  return [key.type, print].filter((part) => part !== "").join(" · ");
-}
+export { openKeyDetail as openIosKeyDetail, beginNewKey as beginIosNewKey };
 
 export function IosKeysPage(props: {
   pick?: { current: string | null; onPick: (id: string) => void };
@@ -111,7 +79,7 @@ export function IosKeysPage(props: {
                   {index() === 0 ? null : <IosRule />}
                   <IosChoiceRow
                     title={key().name}
-                    detail={subtitle(key())}
+                    detail={keySubtitle(key())}
                     selected={props.pick !== undefined && props.pick.current === key().id}
                     onPress={() => {
                       if (props.pick !== undefined) props.pick.onPick(key().id);
@@ -138,53 +106,15 @@ export function IosKeysPage(props: {
 }
 
 export function IosKeyDetailPage(props: { onRemoved: () => void }) {
-  const key = () => sshKey(selected());
-  const usedBy = () => {
-    const id = selected();
-    if (id === null) return [];
-    return remoteEnvironmentList()
-      .filter((row) => row.keyId === id)
-      .map((row) => row.name || row.target);
-  };
-
-  const remember = () => {
-    const id = selected();
-    if (id !== null) renameKey(id, nameDraft());
-  };
+  const key = selectedKey;
+  const usedBy = selectedKeyUsedBy;
 
   cleanup(() => {
     clearCopiedTimer();
   });
 
-  const copy = () => {
-    const publicKey = key()?.publicKey ?? "";
-    if (publicKey === "") return;
-    void Clipboard.writeText(publicKey).then((result) => {
-      if (result === "failed") return;
-      hapticNotification("success");
-      clearCopiedTimer();
-      copied.set(true);
-      copiedTimer = setTimeout(() => {
-        copiedTimer = null;
-        copied.set(false);
-      }, 1800);
-    });
-  };
-
-  const remove = async () => {
-    const id = selected();
-    if (id === null) return;
-    const confirm = await AlertDialog.show({
-      title: t("mobile.keys.removeKeyTitle"),
-      description: t("mobile.keys.removeKeyBody"),
-      actions: [
-        { label: t("common.cancel"), role: "cancel", id: "cancel" },
-        { label: t("mobile.keys.removeKey"), role: "destructive", id: "remove" },
-      ],
-    });
-    if (confirm.action !== "remove") return;
-    if (deleteKey(id)) props.onRemoved();
-  };
+  const copy = () => copySelectedPublicKey(() => hapticNotification("success"));
+  const remove = () => removeSelectedKey(props.onRemoved);
 
   return (
     <IosPage
@@ -197,10 +127,10 @@ export function IosKeyDetailPage(props: { onRemoved: () => void }) {
         <IosSection title={t("mobile.keys.name")}>
           <IosField
             placeholder={t("mobile.keys.namePlaceholder")}
-            value={nameDraft()}
-            onChange={nameDraft.set}
-            onSubmit={remember}
-            onBlur={remember}
+            value={keyNameDraft()}
+            onChange={keyNameDraft.set}
+            onSubmit={rememberSelectedKeyName}
+            onBlur={rememberSelectedKeyName}
             testID="key-name"
           />
         </IosSection>
@@ -219,7 +149,7 @@ export function IosKeyDetailPage(props: { onRemoved: () => void }) {
               {key()?.publicKey ?? ""}
             </IosLabel>
             <IosButton
-              title={copied() ? t("mobile.keys.copied") : t("mobile.keys.copyPublicKey")}
+              title={publicKeyCopied() ? t("mobile.keys.copied") : t("mobile.keys.copyPublicKey")}
               tonal
               fullWidth
               disabled={(key()?.publicKey ?? "") === ""}
@@ -256,43 +186,13 @@ export function IosKeyDetailPage(props: { onRemoved: () => void }) {
 }
 
 export function IosAddKeyPage(props: { onSaved: (id: string) => void }) {
-  const canSave = () => keyText().trim() !== "" && keysBusy() === null;
-
-  const chooseFile = async () => {
-    picking.set(true);
-    fileError.set(null);
-    try {
-      const picked = await Picker.pickFiles({ multiple: false });
-      const file = picked[0]?.file;
-      if (file === undefined) return;
-      if (file === null) {
-        fileError.set(t("mobile.keys.fileTooLarge", { name: picked[0].name }));
-        return;
-      }
-      const text = await file.text();
-      keyText.set(text);
-      keyFileName.set(file.name);
-      if (keyName().trim() === "") keyName.set(file.name);
-    } catch (failure: unknown) {
-      fileError.set(failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      picking.set(false);
-    }
-  };
-
-  const save = () => {
-    const id = saveKey({ name: keyName(), privateKey: keyText(), passphrase: keyPassphrase() });
-    if (id !== null) {
-      hapticNotification("success");
-      props.onSaved(id);
-    }
-  };
+  const save = () => saveNewKey(props.onSaved, () => hapticNotification("success"));
 
   const iosRightItems = (): HeaderItem[] => [
     {
       key: "save-key",
       label: t("mobile.save"),
-      disabled: !canSave(),
+      disabled: !canSaveNewKey(),
       onPress: save,
     },
   ];
@@ -306,7 +206,7 @@ export function IosAddKeyPage(props: { onSaved: (id: string) => void }) {
         <IosButton
           testID="save-key"
           title={t("mobile.save")}
-          disabled={!canSave()}
+          disabled={!canSaveNewKey()}
           action={save}
         />
       }
@@ -317,8 +217,8 @@ export function IosAddKeyPage(props: { onSaved: (id: string) => void }) {
         <IosSection title={t("mobile.keys.name")}>
           <IosField
             placeholder={t("mobile.keys.namePlaceholder")}
-            value={keyName()}
-            onChange={keyName.set}
+            value={newKeyName()}
+            onChange={newKeyName.set}
             testID="key-name-field"
           />
           <IosRule />
@@ -328,18 +228,18 @@ export function IosAddKeyPage(props: { onSaved: (id: string) => void }) {
                 [t("mobile.keys.paste"), "paste"],
                 [t("mobile.keys.file"), "file"],
               ] as const}
-              value={source()}
-              change={(value) => source.set(value)}
+              value={keySource()}
+              change={(value) => keySource.set(value)}
             />
           </View>
         </IosSection>
 
-        {source() === "paste" ? (
+        {keySource() === "paste" ? (
           <IosSection title={t("mobile.keys.privateKey")} footer={t("mobile.keys.privateKeyFooter")}>
             <IosField
               placeholder={t("mobile.keys.privateKeyPlaceholder")}
-              value={keyText()}
-              onChange={keyText.set}
+              value={newKeyText()}
+              onChange={newKeyText.set}
               testID="key-text"
               multiline
               mono
@@ -349,26 +249,26 @@ export function IosAddKeyPage(props: { onSaved: (id: string) => void }) {
           <IosSection title={t("mobile.keys.keyFile")} footer={t("mobile.keys.keyFileFooter")}>
             <View style={{ padding: 12, gap: 10 }}>
               <IosButton
-                title={keyFileName() ?? t("mobile.keys.chooseFile")}
+                title={newKeyFileName() ?? t("mobile.keys.chooseFile")}
                 tonal
                 fullWidth
-                disabled={picking()}
-                action={() => void chooseFile()}
+                disabled={newKeyPicking()}
+                action={() => void chooseNewKeyFile()}
               />
-              {keyText().trim() !== "" ? (
+              {newKeyText().trim() !== "" ? (
                 <View style={{ gap: 8 }}>
                   <IosButton
-                    title={revealed() ? t("mobile.keys.hideContents") : t("mobile.keys.showContents")}
-                    action={() => revealed.set(!revealed())}
+                    title={newKeyRevealed() ? t("mobile.keys.hideContents") : t("mobile.keys.showContents")}
+                    action={() => newKeyRevealed.set(!newKeyRevealed())}
                   />
-                  {revealed() ? (
+                  {newKeyRevealed() ? (
                     <IosLabel size={10} mono lines={10} tone="muted">
-                      {keyText()}
+                      {newKeyText()}
                     </IosLabel>
                   ) : null}
                 </View>
               ) : null}
-              {fileError() !== null ? <IosBanner message={fileError() ?? ""} /> : null}
+              {newKeyFileError() !== null ? <IosBanner message={newKeyFileError() ?? ""} /> : null}
             </View>
           </IosSection>
         )}
@@ -377,8 +277,8 @@ export function IosAddKeyPage(props: { onSaved: (id: string) => void }) {
           <IosField
             title={t("mobile.keys.passphrase")}
             placeholder={t("mobile.keys.passphrasePlaceholder")}
-            value={keyPassphrase()}
-            onChange={keyPassphrase.set}
+            value={newKeyPassphrase()}
+            onChange={newKeyPassphrase.set}
             testID="key-passphrase"
             secret
           />

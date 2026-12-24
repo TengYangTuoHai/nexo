@@ -103,6 +103,80 @@ const HEARTBEAT_TIMEOUT_MS = 10_000;
  * answer is not coming and the person is told so instead of watching a spinner. */
 const MAX_SUBSCRIPTION_DROPS = 2;
 
+const ACTION_METHOD_SET: ReadonlySet<Method> = new Set(ACTION_METHODS);
+
+type CapabilityRequirement = { readonly capability: string; readonly message: string };
+const METHOD_CAPABILITIES: Partial<Record<Method, CapabilityRequirement>> = {
+  "projects.browse": {
+    capability: "projectBrowse",
+    message: "This environment's daemon needs an update to browse folders.",
+  },
+  "projects.repository": {
+    capability: "projectRepository",
+    message: "This environment's daemon does not report repository identity.",
+  },
+  "workspace.changes": {
+    capability: "workspaceChanges",
+    message: "This environment's daemon needs an update to show workspace changes.",
+  },
+  "workspace.changePatch": {
+    capability: "workspaceChanges",
+    message: "This environment's daemon needs an update to show workspace changes.",
+  },
+  "workspace.files": {
+    capability: "workspaceFiles",
+    message: "This environment's daemon needs an update to offer workspace files.",
+  },
+  "projects.scripts": {
+    capability: "projectScripts",
+    message: "This environment's daemon needs an update to run project scripts.",
+  },
+  "projects.saveScripts": {
+    capability: "projectScripts",
+    message: "This environment's daemon needs an update to run project scripts.",
+  },
+  "workspace.runScript": {
+    capability: "projectScripts",
+    message: "This environment's daemon needs an update to run project scripts.",
+  },
+  "threads.searchMessages": {
+    capability: "messageSearch",
+    message: "This environment's daemon needs an update to search messages.",
+  },
+  "threads.searchMessage": {
+    capability: "messageSearch",
+    message: "This environment's daemon needs an update to search messages.",
+  },
+  "threads.imageFile": {
+    capability: "imageFiles",
+    message: "This environment's daemon needs an update to show images by path.",
+  },
+  "usage.list": {
+    capability: "usageHistory",
+    message: "This environment's daemon needs an update to show usage.",
+  },
+  "workspace.deliveryStatus": {
+    capability: "gitDelivery",
+    message: "This environment's daemon needs an update for Git delivery.",
+  },
+  "workspace.commit": {
+    capability: "gitDelivery",
+    message: "This environment's daemon needs an update for Git delivery.",
+  },
+  "workspace.push": {
+    capability: "gitDelivery",
+    message: "This environment's daemon needs an update for Git delivery.",
+  },
+  "workspace.pullRequest": {
+    capability: "gitDelivery",
+    message: "This environment's daemon needs an update for Git delivery.",
+  },
+  "threads.submit": {
+    capability: "submissionProgress",
+    message: "This environment's daemon needs an update to submit messages.",
+  },
+};
+
 /** Whether a payload names a thread. The agent catalog is the one method whose
  * payload either names one or asks about an agent that has none. */
 function namesThread(payload: JsonValue): boolean {
@@ -119,7 +193,7 @@ export class DaemonClient {
   private state: ConnectionState = "idle";
   private generation = 0;
   private storeId: string | null = null;
-  private capabilities: string[] = [];
+  private capabilities = new Set<string>();
   private writeTail: Promise<void> = Promise.resolve();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private receiptTimer: ReturnType<typeof setTimeout> | null = null;
@@ -130,7 +204,32 @@ export class DaemonClient {
 
   constructor(private readonly options: DaemonClientOptions) {}
   get connectionState(): ConnectionState { return this.state; }
-  supports(capability: string): boolean { return this.capabilities.includes(capability); }
+  supports(capability: string): boolean { return this.capabilities.has(capability); }
+
+  private capabilityError(method: Method, payload: JsonValue): string | null {
+    // Older daemons close the socket on an unknown method. Check their greeting
+    // before sending so an out-of-date remote does not lose its connection.
+    const required = METHOD_CAPABILITIES[method];
+    if (required !== undefined && !this.capabilities.has(required.capability)) {
+      return required.message;
+    }
+    /* A threadless catalog read is a later shape of the same method: a daemon
+     * that predates it answers as if no thread had been named. */
+    if (method === "pi.availableModels" && !namesThread(payload) && !this.capabilities.has("agentCatalog")) {
+      return "This environment's daemon needs an update to list an agent's models.";
+    }
+    if (method.startsWith("terminal.") && !this.capabilities.has("terminal")) {
+      return "This environment's daemon needs an update to open terminals.";
+    }
+    return null;
+  }
+
+  private clearReceiptTimer(): void {
+    if (this.receiptTimer !== null) {
+      clearTimeout(this.receiptTimer);
+      this.receiptTimer = null;
+    }
+  }
 
   async start(): Promise<Welcome> {
     if (this.state !== "idle" && this.state !== "down") throw new Error("the connection is already started");
@@ -145,7 +244,7 @@ export class DaemonClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.receiptTimer !== null) clearTimeout(this.receiptTimer);
+    this.clearReceiptTimer();
     this.stopHeartbeat();
     this.welcome?.reject(new Error("the connection was stopped"));
     this.welcome = null;
@@ -164,57 +263,15 @@ export class DaemonClient {
 
   request(method: Method, payload: JsonValue, options: RequestOptions = {}): Promise<Response> {
     if (!this.connection || this.state !== "live") return Promise.reject(new Error("the daemon is not connected"));
-    // Older daemons close the socket on an unknown method. Check their greeting
-    // before browsing so an out-of-date remote does not lose its connection.
-    if (method === "projects.browse" && !this.capabilities.includes("projectBrowse")) {
-      return Promise.reject(new Error("This environment's daemon needs an update to browse folders."));
-    }
-    if (method === "projects.repository" && !this.capabilities.includes("projectRepository")) {
-      return Promise.reject(new Error("This environment's daemon does not report repository identity."));
-    }
-    if ((method === "workspace.changes" || method === "workspace.changePatch")
-        && !this.capabilities.includes("workspaceChanges")) {
-      return Promise.reject(new Error("This environment's daemon needs an update to show workspace changes."));
-    }
-    if (method === "workspace.files" && !this.capabilities.includes("workspaceFiles")) {
-      return Promise.reject(new Error("This environment's daemon needs an update to offer workspace files."));
-    }
-    if ((method === "projects.scripts" || method === "projects.saveScripts" || method === "workspace.runScript")
-        && !this.capabilities.includes("projectScripts")) {
-      return Promise.reject(new Error("This environment's daemon needs an update to run project scripts."));
-    }
-    if ((method === "threads.searchMessages" || method === "threads.searchMessage")
-        && !this.capabilities.includes("messageSearch")) {
-      return Promise.reject(new Error("This environment's daemon needs an update to search messages."));
-    }
-    if (method === "threads.imageFile" && !this.capabilities.includes("imageFiles")) {
-      return Promise.reject(new Error("This environment's daemon needs an update to show images by path."));
-    }
-    if (method === "usage.list" && !this.capabilities.includes("usageHistory")) {
-      return Promise.reject(new Error("This environment's daemon needs an update to show usage."));
-    }
-    if ((method === "workspace.deliveryStatus" || method === "workspace.commit" || method === "workspace.push" || method === "workspace.pullRequest")
-        && !this.capabilities.includes("gitDelivery")) {
-      return Promise.reject(new Error("This environment's daemon needs an update for Git delivery."));
-    }
-    if (method === "threads.submit" && !this.capabilities.includes("submissionProgress")) {
-      return Promise.reject(new Error("This environment's daemon needs an update to submit messages."));
-    }
-    /* A threadless catalog read is a later shape of the same method: a daemon
-     * that predates it answers as if no thread had been named. */
-    if (method === "pi.availableModels" && !namesThread(payload) && !this.capabilities.includes("agentCatalog")) {
-      return Promise.reject(new Error("This environment's daemon needs an update to list an agent's models."));
-    }
-    if (method.startsWith("terminal.") && !this.supports("terminal")) {
-      return Promise.reject(new Error("This environment's daemon needs an update to open terminals."));
-    }
+    const capabilityError = this.capabilityError(method, payload);
+    if (capabilityError !== null) return Promise.reject(new Error(capabilityError));
     if (this.requests.size >= 128) return Promise.reject(new Error("too many pending daemon requests"));
     const commandId = options.commandId ?? randomUUID();
     const requestId = randomUUID();
     return new Promise<Response>((resolve, reject) => {
       const timeoutMs = options.timeoutMs ?? this.options.requestTimeoutMs ?? 30_000;
       const pending: Pending = {
-        requestId, commandId, method, payload, mutation: ACTION_METHODS.includes(method),
+        requestId, commandId, method, payload, mutation: ACTION_METHOD_SET.has(method),
         sent: false, storeId: this.storeId!, accepted: false, onAccepted: options.onAccepted, resolve, reject,
         timer: setTimeout(() => {
           this.finish(pending, pending.mutation && pending.sent
@@ -385,7 +442,7 @@ export class DaemonClient {
         for (const pending of this.requests.values()) this.finish(pending, this.lost(pending, "the daemon store changed"));
       }
       this.storeId = welcome.store.storeId;
-      this.capabilities = welcome.capabilities;
+      this.capabilities = new Set(welcome.capabilities);
       this.setState("live", endpoint);
       this.startHeartbeat(connection);
       return welcome;
@@ -420,6 +477,7 @@ export class DaemonClient {
   private dropConnection(connection: WebSocketConnection, detail: string): void {
     if (this.connection !== connection) return;
     this.connection = null;
+    this.clearReceiptTimer();
     this.stopHeartbeat();
     connection.dispose();
     if (this.welcome) { this.welcome.reject(new Error(detail)); return; }
@@ -443,7 +501,9 @@ export class DaemonClient {
       this.setState("down", failure.message);
       return;
     }
-    const wait = Math.min((this.options.reconnectBaseMs ?? 250) * 2 ** Math.min(attempt, 20), this.options.reconnectMaxMs ?? 30_000);
+    const max = this.options.reconnectMaxMs ?? 30_000;
+    const base = Math.min((this.options.reconnectBaseMs ?? 250) * 2 ** Math.min(attempt, 20), max);
+    const wait = Math.min(Math.round(base * (0.8 + Math.random() * 0.4)), max);
     this.setState("reconnecting", `${detail}; retrying in ${wait} ms`);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
@@ -533,6 +593,7 @@ export class DaemonClient {
         if (subscription.cursor !== frame.synchronized.throughSeq) throw new Error("synchronization does not match the applied view");
         subscription.synchronized = true;
         subscription.resyncs = 0;
+        subscription.drops = 0;
         subscription.resolve();
         break;
       case "resyncRequired":
@@ -575,7 +636,11 @@ export class DaemonClient {
       } catch { /* Disconnect/timeouts leave the original action's deadline intact. */ }
     }
     if (generation === this.generation && this.connection === connection && this.state === "live" && Array.from(this.requests.values()).some(p => p.mutation && p.sent)) {
-      this.receiptTimer = setTimeout(() => { void this.reconcile(generation, connection); }, 250);
+      this.clearReceiptTimer();
+      this.receiptTimer = setTimeout(() => {
+        this.receiptTimer = null;
+        void this.reconcile(generation, connection);
+      }, 250);
     }
   }
 

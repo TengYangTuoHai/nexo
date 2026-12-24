@@ -1,15 +1,9 @@
-import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, lifecycle, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
-import type { ImageAsset, JSX, ListRef, PressEvent, ScrollEvent, ScrollRef, ViewRef } from "nsh";
+import { cleanup, computed, effect, Image, keymap, lifecycle, localeSettings, mount, signal, Scroll, Text, View, windowSize } from "nsh";
+import type { ImageAsset, JSX, ScrollEvent } from "nsh";
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
-import type { MenuItem } from "nsh/desktop";
-import { Bootstrap } from "nexo/native";
-import { DaemonCommands, DaemonFailure } from "./src/daemonCommands";
-import { DEFAULT_PROJECT_ID } from "./src/protocol";
-import type { AgentKind, Project, PromptImage } from "./src/protocol";
 
 import { startupProblem } from "./src/startupProblem";
-import type { StartupProblem } from "./src/startupProblem";
 import { beginUpdateCheck } from "./src/updater";
 import {
   LOCAL_ENVIRONMENT,
@@ -17,44 +11,18 @@ import {
   environmentReady,
   environmentSession,
   environmentSessions,
-  retryEnvironment,
-  setEnvironmentHooks,
-  startAllEnvironments,
-  startEnvironment,
   stopAllEnvironments,
 } from "./src/environments";
 import {
-  applyEvents,
-  applyThreadPage,
-  clearProjection,
-  applySnapshot,
   isSettled,
-  isThreadWorking,
   lastActivityMs,
-  projectedQueue,
-  projectedQueueRevision,
-  projectedJobs,
   projectedUsage,
   projectedMessages,
-  projectedSetup,
   projectedShell,
-  projectedStreaming,
   projectedThreadIds,
 } from "./src/daemonProjection";
-import { formatWorkingDuration, nextThreadAfterClose, selectProjectScope, sidebarThreads } from "./src/sidebar";
-import { sidebarThreadMenu } from "./src/sidebarThreadMenu";
-import { projectMark } from "./src/projectIdentity";
-import { scopedProjectId } from "./src/environmentIdentity";
-import { expandProjectScope, groupProjects, selectedProjectGroups } from "./src/projectGrouping";
-import { ProjectRepositories } from "./src/projectRepositories";
-import {
-  readStoredSidebarWidth,
-  resolveInitialSidebarWidth,
-  resolveSidebarMaximumWidth,
-  resolveSidebarMinimumWidth,
-  storeSidebarWidth,
-} from "./src/sidebarWidth";
-import type { SidebarThreadAction } from "./src/sidebarThreadMenu";
+import { formatWorkingDuration, sidebarThreads } from "./src/sidebar";
+import { storeSidebarWidth } from "./src/sidebarWidth";
 import { SidebarThreadRename } from "./src/sidebarThreadRename";
 import { AddProjectDialog } from "./src/addProjectDialog";
 import { NewThreadDialog } from "./src/newThreadDialog";
@@ -80,111 +48,38 @@ import { apple, mobile } from "./src/platform";
 import { MobileShell } from "./src/mobile/Shell";
 import { appLanguage, restoreAppLanguage } from "./src/i18n";
 import { restoreAppTextScale } from "./src/textScale";
-import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./src/modelPicker";
+import { ModelPicker } from "./src/modelPicker";
 import {
   availableWorkModes,
   closePermissionsMenu,
-  defaultPermissionMode,
-  modeLabel,
-  noteWorkModes,
   permissionsMenu,
   WorkModeConfirmation,
-  workModeOption,
-  type PermissionMode,
 } from "./src/permissions";
-import { MarkdownBody, promptHasList } from "./src/markdownView";
 import {
   beginSettings,
   notePiDraft,
   notePiProgram,
   notePiRefusal,
-  notePiSaving,
   beginPiRead,
-  piDraft,
-  piSaving,
   settingsEnvironmentId,
   SettingsDialog,
 } from "./src/settingsDialog";
 import { UsageDialog, closeUsage, openUsage, usageOpen } from "./src/usageDialog";
-import {
-  clearThinkingLevels,
-  noteAvailableModels,
-  noteThinkingLevels,
-  setCatalogFetching,
-  thinkingLevelLabel,
-} from "./src/modelCatalog";
-import {
-  forgetModel,
-  forgetThinkingLevel,
-  preferredAgent,
-  preferredModel,
-  preferredThinkingLevel,
-  readStoredPreference,
-  rememberAgent,
-  rememberModel,
-  rememberThinkingLevel,
-} from "./src/sessionPreference";
-import { activeThreadId, dismissDoneMark, dismissWatchedDoneMark, doneMarkVisible, hasRunInFlight, restoreDoneMarks, setActiveThread, sidebarRunStatus } from "./src/threads";
+import { thinkingLevelLabel } from "./src/modelCatalog";
+import { preferredAgent, preferredModel } from "./src/sessionPreference";
+import { activeThreadId, dismissDoneMark, dismissWatchedDoneMark, doneMarkVisible, restoreDoneMarks, sidebarRunStatus } from "./src/threads";
 import { dockMenuItems } from "./src/dockMenu";
+import type { ThreadShell } from "./src/threads";
 import {
-  dismissThreadNotification,
-  quietThreadNotification,
-  startThreadNotifications,
-} from "./src/threadNotifications";
-import type {
-  ChatMessage,
-  EnvironmentId,
-  PendingRuntimeRequest,
-  PromptIntent,
-  ThreadShell,
-  ToolCallRow,
-} from "./src/threads";
-import {
-  MAX_PROMPT_CHARS,
-  promptHistoryEntries,
-  promptLengthError,
-  resolveDispatchMode,
-  stepPromptHistory,
-} from "./src/composer";
-import {
-  addPastedImages,
-  MAX_DRAFT_IMAGES,
-  promptImages,
-  releaseImages,
-} from "./src/promptImages";
-import type { ComposerImage } from "./src/promptImages";
-import {
-  editQueued,
-  followUpRows,
-  pendingSteerRows,
-  promoteQueued,
-  QUEUE_VISIBLE_ROWS,
-  requeueAfterEdit,
-  withoutQueued,
-  visibleQueueRows,
-} from "./src/composerQueue";
-import type { QueuedPrompt } from "./src/composerQueue";
-import {
-  branchNameFromPrompt,
   formatWorktreePathForDisplay,
-  resolveCurrentWorkspaceLabel,
   resolveEffectiveEnvMode,
-  resolveEnvModeLabel,
   resolveLockedWorkspaceLabel,
-  resolvePreviousWorktreeLabel,
-  resolvePreviousWorktreeSeed,
-  setupBlocksSend,
-  setupHeaderLabel,
-  setupStageLabel,
 } from "./src/workspace";
-import type { EnvMode, SetupSnapshot, SetupStage } from "./src/workspace";
 import piMark from "./assets/pi-mark.svg";
 import nexoIcon from "./assets/nexo-icon.png";
 import folderGit2Icon from "./assets/icons/folder-git-2.svg";
-import folderGitIcon from "./assets/icons/folder-git.svg";
 import folderIcon from "./assets/icons/folder.svg";
 import activityIcon from "./assets/icons/activity.svg";
-import arrowUpIcon from "./assets/icons/arrow-up.svg";
 import arrowLeftIcon from "./assets/icons/arrow-left.svg";
 import arrowRightIcon from "./assets/icons/arrow-right.svg";
 import calendarClockIcon from "./assets/icons/calendar-clock.svg";
@@ -193,37 +88,22 @@ import chevronDownIcon from "./assets/icons/chevron-down.svg";
 import checkIcon from "./assets/icons/check.svg";
 import clockIcon from "./assets/icons/clock.svg";
 import composeIcon from "./assets/icons/compose.svg";
-import copyIcon from "./assets/icons/copy.svg";
-import cornerUpRightIcon from "./assets/icons/corner-up-right.svg";
 import filterIcon from "./assets/icons/filter.svg";
 import fileTextIcon from "./assets/icons/file-text.svg";
 import folderPlusIcon from "./assets/icons/folder-plus.svg";
 import gitBranchIcon from "./assets/icons/git-branch.svg";
-import listPlusIcon from "./assets/icons/list-plus.svg";
 import messageSquareIcon from "./assets/icons/message-square.svg";
-import paperclipIcon from "./assets/icons/paperclip.svg";
 import panelRightIcon from "./assets/icons/panel-right.svg";
-import pencilIcon from "./assets/icons/pencil.svg";
 import pinIcon from "./assets/icons/pin.svg";
 import pinOffIcon from "./assets/icons/pin-off.svg";
 import undoIcon from "./assets/icons/undo-2.svg";
-import redo2Icon from "./assets/icons/redo-2.svg";
-import dshThinkIcon from "./assets/icons/dsh-think.svg";
-import dshBrowseIcon from "./assets/icons/dsh-browse.svg";
-import dshSearchIcon from "./assets/icons/dsh-search.svg";
-import dshEditIcon from "./assets/icons/dsh-edit.svg";
-import dshApiIcon from "./assets/icons/dsh-api.svg";
-import dshSparkleIcon from "./assets/icons/dsh-sparkle.svg";
-import dshChevronIcon from "./assets/icons/dsh-chevron-down.svg";
 import refreshIcon from "./assets/icons/refresh.svg";
 import searchIcon from "./assets/icons/search.svg";
 import serverIcon from "./assets/icons/server.svg";
 import monitorIcon from "./assets/icons/monitor.svg";
 import settingsIcon from "./assets/icons/settings.svg";
 import sidebarIcon from "./assets/icons/sidebar.svg";
-import spinnerIcon from "./assets/icons/spinner.svg";
 import squareMenuIcon from "./assets/icons/square-menu.svg";
-import stopIcon from "./assets/icons/stop.svg";
 import xIcon from "./assets/icons/x.svg";
 import {
   BAR_HEIGHT,
@@ -239,7 +119,6 @@ import {
   busy,
   runInFlight,
   historyIndex,
-  queue,
   queuedFollowUps,
   editingQueueRow,
   search,
@@ -251,9 +130,7 @@ import {
   addProjectEnvironment,
   projectActionBusy,
   projectActionError,
-  projectFilterControl,
   modelMenuOpen,
-  modelControl,
   settingsOpen,
   sidebarOpen,
   sidebarWidth,
@@ -335,9 +212,9 @@ import {
   startRename,
   commitRename,
   changeThreadState,
-  settle,
   cancelRename,
   allShells,
+  startClockTicker,
   dispatchPrompt,
   composerCompletionHidden,
   composerCompletionKey,
@@ -359,7 +236,6 @@ import {
   projectFilterControlView,
   modelControlView,
   setProjectFilterControl,
-  setModelControl,
   beginSettingsRead,
   settingsReadIsCurrent,
   invalidateSettingsReads,
@@ -528,12 +404,10 @@ function DesktopShell() {
       });
   });
 
-  const ticker = setInterval(() => {
-    now.set(Date.now());
-  }, 1000);
+  const stopClockTicker = startClockTicker();
   cleanup(() => {
     invalidateSettingsReads();
-    clearInterval(ticker);
+    stopClockTicker();
     projectRepositories.dispose();
     /* Each daemon outlives the window — another window may have it open — so this
      * closes our sockets and nothing else. The SSH forwards, by contrast, are this
@@ -557,25 +431,29 @@ function DesktopShell() {
     || pendingDialog() !== null
     || messageSearchOpen();
 
-  keymap.bind("mod+b", toggleSidebar);
-  keymap.bind("mod+j", toggleTerminal, { when: "always" });
-  keymap.bind("mod+alt+b", toggleTerminal, { when: "always" });
-  keymap.bind("mod+n", () => {
-    const actions = terminalShortcuts();
-    if (actions === null) newThreadFromSidebar();
-    else actions.newTab();
-  }, { when: "always" });
+  const unbindKeys: Array<() => void> = [
+    keymap.bind("mod+b", toggleSidebar),
+    keymap.bind("mod+j", toggleTerminal, { when: "always" }),
+    keymap.bind("mod+alt+b", toggleTerminal, { when: "always" }),
+    keymap.bind("mod+n", () => {
+      const actions = terminalShortcuts();
+      if (actions === null) newThreadFromSidebar();
+      else actions.newTab();
+    }, { when: "always" }),
+  ];
   if (!apple) {
     // On Windows and Linux Ctrl+letter is the terminal's own input (Ctrl+D is
     // EOF, Ctrl+N history, Ctrl+W delete-word, Ctrl+J newline); shortcuts
     // that stay usable while a terminal has focus use Ctrl+Shift instead.
-    keymap.bind("mod+shift+t", () => {
+    unbindKeys.push(keymap.bind("mod+shift+t", () => {
       const actions = terminalShortcuts();
       if (actions !== null) actions.newTab();
-    }, { when: "always" });
+    }, { when: "always" }));
   }
-  keymap.bind("mod+shift+n", () => newThreadFromSidebar(true), { when: "always" });
-  keymap.bind("mod+shift+f", () => messageSearchOpen.set(true), { when: "always" });
+  unbindKeys.push(
+    keymap.bind("mod+shift+n", () => newThreadFromSidebar(true), { when: "always" }),
+    keymap.bind("mod+shift+f", () => messageSearchOpen.set(true), { when: "always" }),
+  );
   effect(() => {
     const actions = terminalShortcuts();
     if (actions === null) return;
@@ -588,28 +466,38 @@ function DesktopShell() {
 
   /* A bound keystroke is taken from the input, so ArrowUp/ArrowDown are bound
    * only while a recall can actually happen: an empty draft, or one still
-   * holding a recalled prompt. Otherwise the caret keeps moving normally. */
-  effect(() => {
-    if (composerShortcutBlocked()) return;
+   * holding a recalled prompt. Otherwise the caret keeps moving normally.
+   * Split into computed booleans so typing in a non-empty draft or streaming
+   * assistant tokens never unbind and rebind the global handlers. */
+  const hasPromptHistory = computed(() => {
     const id = activeThreadId();
-    const entries = promptHistoryEntries(id === null ? [] : projectedMessages(id));
-    if (entries.length === 0) return;
-    const recalled = historyIndex() !== null;
-    if (!recalled && draft().trim() !== "") return;
-    const removeUp = keymap.bind("up", () => recallPrompt("backward"), { when: "always" });
-    if (!recalled) return removeUp;
-    const removeDown = keymap.bind("down", () => recallPrompt("forward"), { when: "always" });
-    return () => {
-      removeUp();
-      removeDown();
-    };
+    if (id === null) return false;
+    return projectedMessages(id).some((message) => message.role === "user" && message.text.trim() !== "");
+  });
+  const canRecallUp = computed(() =>
+    !composerShortcutBlocked()
+    && (historyIndex() !== null || draft().trim() === "")
+    && hasPromptHistory()
+  );
+  const canRecallDown = computed(() =>
+    !composerShortcutBlocked()
+    && historyIndex() !== null
+    && hasPromptHistory()
+  );
+  effect(() => {
+    if (!canRecallUp()) return;
+    return keymap.bind("up", () => recallPrompt("backward"), { when: "always" });
+  });
+  effect(() => {
+    if (!canRecallDown()) return;
+    return keymap.bind("down", () => recallPrompt("forward"), { when: "always" });
   });
 
   /* ⌘/Ctrl+Return is T3 Code's `composer.sendAlternate`: the other dispatch.
    * `when: "always"` because the composer's input takes Return itself. */
-  keymap.bind("mod+enter", () => {
+  unbindKeys.push(keymap.bind("mod+enter", () => {
     if (!composerShortcutBlocked()) dispatchPrompt(true);
-  }, { when: "always" });
+  }, { when: "always" }));
   /* Esc: a rename in the header is what Esc leaves first; then a queued prompt
    * being edited; then Pi's RPC docs: clear the queue, abort, give the text back. */
   function escapeComposer() {
@@ -665,20 +553,25 @@ function DesktopShell() {
   /* Both shortcuts address the card's rows. A steering prompt is not one of them:
    * it is already in the transcript, and pulling it out of Pi's queue is what Esc
    * does, which hands its words back to the composer along with the rest. */
-  keymap.bind("mod+shift+enter", () => {
-    if (composerShortcutBlocked()) return;
-    const next = queuedFollowUps()[0];
-    if (next !== undefined) sendQueuedNow(next);
-  }, { when: "always" });
-  keymap.bind("alt+up", () => {
-    if (composerShortcutBlocked()) return;
-    const rows = queuedFollowUps();
-    const latest = rows[rows.length - 1];
-    if (latest !== undefined) beginQueueEdit(latest);
-  }, { when: "always" });
-  /* T3 Code's `composer.mode`: the permission selector's shortcut, taken from the
-   * composer's input the way the send keys are. */
-  keymap.bind("mod+shift+a", openPermissionSelector, { when: "always" });
+  unbindKeys.push(
+    keymap.bind("mod+shift+enter", () => {
+      if (composerShortcutBlocked()) return;
+      const next = queuedFollowUps()[0];
+      if (next !== undefined) sendQueuedNow(next);
+    }, { when: "always" }),
+    keymap.bind("alt+up", () => {
+      if (composerShortcutBlocked()) return;
+      const rows = queuedFollowUps();
+      const latest = rows[rows.length - 1];
+      if (latest !== undefined) beginQueueEdit(latest);
+    }, { when: "always" }),
+    /* T3 Code's `composer.mode`: the permission selector's shortcut, taken from the
+     * composer's input the way the send keys are. */
+    keymap.bind("mod+shift+a", openPermissionSelector, { when: "always" }),
+  );
+  cleanup(() => {
+    for (const unbind of unbindKeys) unbind();
+  });
 
   return (
     <View class="flex-1 flex-row bg-background text-foreground" style={{ backgroundColor: palette.background }}>
@@ -2090,7 +1983,6 @@ function ThreadHoverCard(props: { shell: () => ThreadShell }) {
     </View>
   );
 }
-
 
 /* The window opens in the appearance, language and done-mark dismissals the
  * last one was left in. Reading them is one storage read each, and mounting

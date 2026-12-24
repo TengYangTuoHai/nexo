@@ -4,19 +4,16 @@
  * same state, so it lives here rather than in either one.
  */
 
-import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, Keyboard, keymap, LayoutAnimation, List, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
-import type { JSX, PressEvent, ScrollRef, ViewRef } from "nsh";
-import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
-import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
+import { Clipboard, computed, effect, Keyboard, signal } from "nsh";
+import { Menu } from "nsh/desktop";
 import type { MenuItem } from "nsh/desktop";
 import { Bootstrap } from "nexo/native";
-import { readFile, stat } from "fs/promises";
 import { localDaemon, mobile } from "./platform";
 import { DaemonCommands, DaemonFailure, submissionFailureDetails } from "./daemonCommands";
 import type { SubmitInput } from "./daemonCommands";
 import { SubmissionDraft } from "./composerSubmission";
 import type { SubmissionRemoval } from "./composerSubmission";
-import { formatTerminalContexts, promptWithTerminalContext, TERMINAL_CONTEXT_LIMIT } from "./terminalContext";
+import { formatTerminalContexts, promptWithTerminalContext } from "./terminalContext";
 import type { TerminalContext } from "./terminalContext";
 import { ThreadSubscription } from "./threadSubscription";
 import { DEFAULT_PROJECT_ID } from "./protocol";
@@ -30,27 +27,21 @@ import {
   environmentReady,
   environmentSession,
   environmentSessions,
-  retryEnvironment,
   setEnvironmentHooks,
   startAllEnvironments,
   startEnvironment,
-  stopAllEnvironments,
 } from "./environments";
 import {
-  applyEvents,
   applyTranscriptPage,
   applyThreadPage,
-  clearProjection,
   projectedThreadPaging,
   projectedThreadSnapshotEpoch,
-  applySnapshot,
   isSettled,
   isThreadWorking,
   lastActivityMs,
   projectedQueue,
   projectedQueueRevision,
   projectedJobs,
-  projectedUsage,
   projectedMessages,
   projectedMessagePaging,
   projectedHasMessage,
@@ -58,26 +49,14 @@ import {
   projectedRuntime,
   projectedShell,
   projectedStreaming,
-  projectedThreadIds,
 } from "./daemonProjection";
 import { nextThreadAfterClose, selectProjectScope, sidebarThreads } from "./sidebar";
 import { sidebarThreadMenu } from "./sidebarThreadMenu";
-import { projectMark } from "./projectIdentity";
 import { scopedProjectId } from "./environmentIdentity";
 import { expandProjectScope, groupProjects, selectedProjectGroups } from "./projectGrouping";
 import { ProjectRepositories } from "./projectRepositories";
-import {
-  readStoredSidebarWidth,
-  resolveInitialSidebarWidth,
-  resolveSidebarMaximumWidth,
-  resolveSidebarMinimumWidth,
-  storeSidebarWidth,
-} from "./sidebarWidth";
 import type { SidebarThreadAction } from "./sidebarThreadMenu";
-import { SidebarThreadRename } from "./sidebarThreadRename";
-import { AddProjectDialog } from "./addProjectDialog";
-import { NewThreadDialog } from "./newThreadDialog";
-import { AGENT_CHOICES, agentMark } from "./agents";
+import { AGENT_CHOICES } from "./agents";
 import {
   availableAgentPresets,
   beginAgentPresetsRead,
@@ -102,39 +81,21 @@ import {
   type CompletionRow,
   type CompletionToken,
 } from "./composerCompletion";
-import { SidebarProjectPanel } from "./sidebarProjectPanel";
 import { clearTranscriptDisclosure } from "./transcriptState";
-import { setLocale, t } from "nsh/i18n";
+import { t } from "nsh/i18n";
 import { randomUUID } from "crypto";
-import { restoreThemeAppearance, palette, withAlpha } from "./theme";
-import { MOTION, duration } from "./motion";
-import { appLanguage, restoreAppLanguage } from "./i18n";
-import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./modelPicker";
+import { beginModelPicker, focusModel } from "./modelPicker";
 import {
   availableWorkModes,
   beginWorkModesRead,
   closePermissionsMenu,
   defaultWorkModeFor,
   failWorkModesRead,
-  modeLabel,
   noteWorkModes,
   permissionsMenu,
-  workModeOption,
   workModeCatalogAgent,
   type PermissionMode,
 } from "./permissions";
-import {
-  beginSettings,
-  notePiDraft,
-  notePiProgram,
-  notePiRefusal,
-  notePiSaving,
-  beginPiRead,
-  piDraft,
-  piSaving,
-  settingsEnvironmentId,
-  SettingsDialog,
-} from "./settingsDialog";
 import {
   clearCatalogFetching,
   clearThinkingLevels,
@@ -147,13 +108,11 @@ import {
   noteThinkingLevels,
   resetCatalogs,
   setCatalogFetching,
-  thinkingLevelLabel,
   thinkingLevelsEpoch,
   type CatalogModel,
 } from "./modelCatalog";
 import { readStoredFavorites } from "./modelFavorites";
 import {
-  forgetModel,
   forgetThinkingLevel,
   preferredAgent,
   preferredModel,
@@ -165,7 +124,7 @@ import {
   rememberThinkingLevel,
   rememberWorkMode,
 } from "./sessionPreference";
-import { activeThreadId, hasDefaultThreadTitle, hasRunInFlight, liveBackgroundJobs, setActiveThread, sidebarRunStatus } from "./threads";
+import { activeThreadId, hasDefaultThreadTitle, hasRunInFlight, setActiveThread } from "./threads";
 import {
   dismissThreadNotification,
   quietThreadNotification,
@@ -174,30 +133,21 @@ import {
 import type {
   ChatMessage,
   EnvironmentId,
-  PendingRuntimeRequest,
-  PromptIntent,
   ThreadShell,
-  ToolCallRow,
 } from "./threads";
 import {
-  MAX_PROMPT_CHARS,
   promptHistoryEntries,
   promptLengthError,
   resolveDispatchMode,
   stepPromptHistory,
 } from "./composer";
 import {
-  addPastedImages,
   imageSource,
-  MAX_DRAFT_IMAGES,
   promptImages,
   releaseImages,
 } from "./promptImages";
 import type { ComposerImage } from "./promptImages";
 import {
-  addPastedFiles,
-  MAX_DRAFT_FILES,
-  MAX_DRAFT_FILE_BYTES,
   MAX_DRAFT_ATTACHMENT_BYTES,
   promptFiles,
 } from "./promptFiles";
@@ -207,83 +157,140 @@ import {
   followUpRows,
   pendingSteerRows,
   promoteQueued,
-  QUEUE_VISIBLE_ROWS,
   requeueAfterEdit,
   withoutQueued,
-  visibleQueueRows,
 } from "./composerQueue";
 import type { QueuedPrompt, QueueRewrite } from "./composerQueue";
+import { branchNameFromPrompt, resolvePreviousWorktreeSeed } from "./workspace";
+import type { EnvMode } from "./workspace";
+import { allShells, now } from "./model/clock";
+import { commandsForThread, connectionError, reportFailure } from "./model/errors";
+import { settingsOpen } from "./model/settings";
 import {
-  branchNameFromPrompt,
-  formatWorktreePathForDisplay,
-  resolveCurrentWorkspaceLabel,
-  resolveEffectiveEnvMode,
-  resolveEnvModeLabel,
-  resolveLockedWorkspaceLabel,
-  resolvePreviousWorktreeLabel,
-  resolvePreviousWorktreeSeed,
-  setupBlocksSend,
-  setupHeaderLabel,
-  setupStageLabel,
-} from "./workspace";
-import type { EnvMode, SetupSnapshot, SetupStage } from "./workspace";
-import piMark from "../assets/pi-mark.svg";
-import nexoIcon from "../assets/nexo-icon.png";
-import folderGit2Icon from "../assets/icons/folder-git-2.svg";
-import folderGitIcon from "../assets/icons/folder-git.svg";
-import folderIcon from "../assets/icons/folder.svg";
-import activityIcon from "../assets/icons/activity.svg";
-import arrowUpIcon from "../assets/icons/arrow-up.svg";
-import arrowLeftIcon from "../assets/icons/arrow-left.svg";
-import arrowRightIcon from "../assets/icons/arrow-right.svg";
-import calendarClockIcon from "../assets/icons/calendar-clock.svg";
-import chartIcon from "../assets/icons/chart.svg";
-import chevronDownIcon from "../assets/icons/chevron-down.svg";
-import checkIcon from "../assets/icons/check.svg";
-import clockIcon from "../assets/icons/clock.svg";
-import composeIcon from "../assets/icons/compose.svg";
-import copyIcon from "../assets/icons/copy.svg";
-import cornerUpRightIcon from "../assets/icons/corner-up-right.svg";
-import filterIcon from "../assets/icons/filter.svg";
-import fileTextIcon from "../assets/icons/file-text.svg";
-import folderPlusIcon from "../assets/icons/folder-plus.svg";
-import gitBranchIcon from "../assets/icons/git-branch.svg";
-import listPlusIcon from "../assets/icons/list-plus.svg";
-import messageSquareIcon from "../assets/icons/message-square.svg";
-import paperclipIcon from "../assets/icons/paperclip.svg";
-import panelBottomIcon from "../assets/icons/panel-bottom.svg";
-import panelRightIcon from "../assets/icons/panel-right.svg";
-import pencilIcon from "../assets/icons/pencil.svg";
-import pinIcon from "../assets/icons/pin.svg";
-import pinOffIcon from "../assets/icons/pin-off.svg";
-import undoIcon from "../assets/icons/undo-2.svg";
-import redo2Icon from "../assets/icons/redo-2.svg";
-import dshChevronIcon from "../assets/icons/dsh-chevron-down.svg";
-import refreshIcon from "../assets/icons/refresh.svg";
-import searchIcon from "../assets/icons/search.svg";
-import serverIcon from "../assets/icons/server.svg";
-import monitorIcon from "../assets/icons/monitor.svg";
-import settingsIcon from "../assets/icons/settings.svg";
-import sidebarIcon from "../assets/icons/sidebar.svg";
-import spinnerIcon from "../assets/icons/spinner.svg";
-import squareMenuIcon from "../assets/icons/square-menu.svg";
-import stopIcon from "../assets/icons/stop.svg";
-import xIcon from "../assets/icons/x.svg";
+  composerDrafts,
+  composerSessionKey,
+  composerStillOwns,
+  composerView,
+  currentComposerRevision,
+  DRAFT_KEY,
+  draft,
+  draftFiles,
+  draftFileError,
+  draftImageError,
+  draftImages,
+  draftTerminalContexts,
+  draftTerminalContextText,
+  editingQueueRow,
+  emptyTerminalDraft,
+  focusComposerRequest,
+  historyIndex,
+  loadComposerDraft,
+  saveComposerDraft,
+  setTerminalDraft,
+  terminalDraftKey,
+  transcriptFollowRequest,
+  updateStoredComposerDraft,
+  changeComposerDraft,
+} from "./model/composerDrafts";
+import { dropDraftFiles, dropDraftImages } from "./model/attachments";
+import { backgroundJobsFor } from "./model/backgroundJobs";
+import { pendingDialogFor, submitDialogAnswer } from "./model/dialogs";
 
-/** The app draws its own title bar, so the system's bar goes away; the window
- * controls stay in the area `titleBar()` reports. T3 Code's `--workspace-topbar-
- * height` is 52pt, and its sidebar header and chat header share it. macOS answers
- * a request above 44pt with its regular chrome — 66pt tall, 40pt for a shorter
- * one — so 52 is not a height this window can have; the bars take what AppKit
- * actually gives them, from one constant, which keeps them on the same line. */
-export const BAR_HEIGHT = 66;
-/** The bar's height at the platform's actual value, which the window's request for
- * a bar of `BAR_HEIGHT` can round. */
-export const barHeight = () => titleBar().height || BAR_HEIGHT;
-/** T3 Code's `--workspace-gutter` at `sm` and up: 1.25rem, the header's padding. */
-export const GUTTER = 20;
-/** T3 Code's `--thread-details-panel-width`: 17.5rem. */
-export const DETAILS_WIDTH = 280;
+export { allShells, hasLiveTiming, now, relativeTime, startClockTicker } from "./model/clock";
+export {
+  activeShelfOpen,
+  archivedShelfOpen,
+  BAR_HEIGHT,
+  barHeight,
+  CONTENT_MAX_WIDTH,
+  DETAILS_WIDTH,
+  detailsOpen,
+  EDITOR_LINE_HEIGHT,
+  GUTTER,
+  LANE_MIN_INSET,
+  MAX_EDITOR_HEIGHT,
+  MIN_EDITOR_HEIGHT,
+  modelControl,
+  modelControlHover,
+  modelControlView,
+  pinnedShelfOpen,
+  projectFilterControl,
+  projectFilterControlView,
+  setModelControl,
+  setProjectFilterControl,
+  settledShelfOpen,
+  SHELF_ROWS_MAX,
+  SHELF_ROWS_MIN,
+  sidebarBrandWidth,
+  sidebarHeight,
+  sidebarMaxWidth,
+  sidebarMinWidth,
+  sidebarOpen,
+  sidebarWidth,
+  titleHover,
+  toggleDetails,
+  toggleSidebar,
+  workingShelfUserClosed,
+} from "./model/desktopChrome";
+export { commandsForThread, connectionError, reportFailure } from "./model/errors";
+export {
+  beginSettingsRead,
+  invalidateSettingsReads,
+  openSettings,
+  savePiProgram,
+  settingsOpen,
+  settingsReadIsCurrent,
+} from "./model/settings";
+export {
+  addDraftTerminalContext,
+  changeComposerDraft,
+  draft,
+  draftFileError,
+  draftFiles,
+  draftImageError,
+  draftImages,
+  draftTerminalContexts,
+  draftTerminalContextText,
+  composerNotice,
+  editingQueueRow,
+  focusComposerRequest,
+  historyIndex,
+  nextDraftFileId,
+  nextDraftImageId,
+  removeDraftTerminalContext,
+  sidebarDraftText,
+  transcriptFollowRequest,
+} from "./model/composerDrafts";
+export {
+  admitDraftFiles,
+  admitDraftImages,
+  admitDroppedAttachments,
+  dropDraftFiles,
+  dropDraftImages,
+  pickDraftAttachments,
+  pickDraftImages,
+  removeDraftFile,
+  removeDraftImage,
+} from "./model/attachments";
+export type { DroppedAttachments } from "./model/attachments";
+export {
+  expandedJob,
+  jobInputs,
+  jobLogBusy,
+  jobLogs,
+  killBackgroundJob,
+  sendJobInput,
+  setJobInput,
+  toggleJobLog,
+} from "./model/backgroundJobs";
+export {
+  dialogAnswer,
+  dialogAnswerFor,
+  dialogAskAnswers,
+  dialogBusy,
+  setDialogAskAnswer,
+} from "./model/dialogs";
+export type { DialogAskDraft } from "./model/dialogs";
 
 /* The environments. Each one runs its own daemon, so there is one socket and one
  * shell subscription per environment, and a row says which daemon owns it. The
@@ -321,180 +328,9 @@ export const connection = computed(() => {
   if (session.status === "down") return "disconnected";
   return "starting";
 });
-/** One command failure, shown until the next action clears it. It is the window's
- * own error, unlike an environment's connection error, which belongs to the row. */
-export const connectionError = signal("");
 /** A native startup failure is independent of command errors. Opening settings
  * must not overwrite its cause, and only a new startup attempt clears it. */
 export const startupFailure = signal<StartupProblem | null>(null);
-/** Ticks so the working-exit grace and the row timestamps stay current. */
-export const now = signal(Date.now());
-export const draft = signal("");
-/** The composer's box, kept per session: its text, images, files, paste notice,
- * the recall it came from, the queue row being edited, and the terminal
- * contexts attached to it. The composer shows the current session's box through
- * these globals; the store holds every other session's box, so a switch away and
- * back never carries one session's draft into another. */
-type ComposerDraftState = {
-  text: string;
-  images: ComposerImage[];
-  files: ComposerFile[];
-  imageError: string | null;
-  fileError: string | null;
-  historyIndex: number | null;
-  editingQueueRow: QueuedPrompt | null;
-  terminalContexts: readonly TerminalContext[];
-};
-const DRAFT_KEY = "draft";
-const composerDrafts = signal(new Map<string, ComposerDraftState>());
-const terminalDraftKey = (environment: EnvironmentId, id: string) => JSON.stringify([environment, id]);
-const emptyTerminalDraft: readonly TerminalContext[] = [];
-
-function emptyComposerDraft(): ComposerDraftState {
-  return { text: "", images: [], files: [], imageError: null, fileError: null, historyIndex: null, editingQueueRow: null, terminalContexts: [] };
-}
-
-/** One session's store key: its environment and id, or the threadless draft's
- * own slot. A thread whose row has not arrived has no key yet and holds no saved
- * box — the same rule the terminal contexts follow. */
-function composerSessionKey(threadId: string | null): string {
-  if (threadId === null) return DRAFT_KEY;
-  const shell = projectedShell(threadId);
-  return shell === null ? `thread:${threadId}` : terminalDraftKey(shell.environmentId, threadId);
-}
-
-/** Writes the live box into the store under the session leaving the composer. */
-function saveComposerDraft(key: string): void {
-  const drafts = new Map(composerDrafts());
-  const record: ComposerDraftState = {
-    text: draft(),
-    images: [...draftImages()],
-    files: [...draftFiles()],
-    imageError: draftImageError(),
-    fileError: draftFileError(),
-    historyIndex: historyIndex(),
-    editingQueueRow: editingQueueRow(),
-    terminalContexts: drafts.get(key)?.terminalContexts ?? [],
-  };
-  if (isEmptyComposerDraft(record)) drafts.delete(key);
-  else drafts.set(key, record);
-  composerDrafts.set(drafts);
-}
-
-/** Reads the current session's saved box back into the live signals. A session
- * with no saved box opens empty — what the fixed reset gave a new thread. */
-function loadComposerDraft(): void {
-  const id = activeThreadId();
-  const drafts = composerDrafts();
-  const key = composerSessionKey(id);
-  const record = id === null
-    ? drafts.get(DRAFT_KEY)
-    : (drafts.get(key) ?? drafts.get(`thread:${id}`));
-  const next = record ?? emptyComposerDraft();
-  draft.set(next.text);
-  draftImages.set([...next.images]);
-  draftFiles.set([...next.files]);
-  draftImageError.set(next.imageError);
-  draftFileError.set(next.fileError);
-  historyIndex.set(next.historyIndex);
-  editingQueueRow.set(next.editingQueueRow);
-}
-
-function isEmptyComposerDraft(record: ComposerDraftState): boolean {
-  return record.text === "" && record.images.length === 0 && record.files.length === 0
-    && record.imageError === null && record.fileError === null && record.historyIndex === null
-    && record.editingQueueRow === null && record.terminalContexts.length === 0;
-}
-
-/** Updates one session's saved box without loading it into the live signals.
- * Used by a reply or queue callback that belongs to a session the person has
- * since left, so it lands in that session rather than the one on screen. */
-function updateStoredComposerDraft(key: string, update: (record: ComposerDraftState) => void): void {
-  const drafts = new Map(composerDrafts());
-  const current = drafts.get(key) ?? emptyComposerDraft();
-  const next: ComposerDraftState = {
-    ...current,
-    images: [...current.images],
-    files: [...current.files],
-    terminalContexts: [...current.terminalContexts],
-  };
-  update(next);
-  if (isEmptyComposerDraft(next)) drafts.delete(key);
-  else drafts.set(key, next);
-  composerDrafts.set(drafts);
-}
-
-/** Whether the composer is still showing the session and view an async action
- * started from. A different thread, draft or view owns the live signals now. */
-function composerStillOwns(threadId: string | null, view: number): boolean {
-  return activeThreadId() === threadId && composerView() === view;
-}
-
-/** Single-line preview of the threadless new-session draft while another thread
- * is shown. Empty when the draft itself is open or nothing has been typed. */
-export const sidebarDraftText = computed(() => {
-  if (activeThreadId() === null) return "";
-  return (composerDrafts().get(DRAFT_KEY)?.text ?? "").trim().replace(/\s+/g, " ");
-});
-
-const activeTerminalDraftKey = computed(() => {
-  const shell = currentShell();
-  return shell === null ? null : terminalDraftKey(shell.environmentId, shell.id);
-});
-export const draftTerminalContexts = computed(() => {
-  const key = activeTerminalDraftKey();
-  if (key === null) return emptyTerminalDraft;
-  return composerDrafts().get(key)?.terminalContexts ?? emptyTerminalDraft;
-});
-export const draftTerminalContextText = computed(() => formatTerminalContexts(draftTerminalContexts()));
-export const focusComposerRequest = signal(0);
-/** Bumped when a prompt is sent: the transcript jumps to its end so the sent row
- * is in view whatever the reader had scrolled to. A request rather than a flag,
- * so every send is seen, and one send's jump is not repeated on a later mount. */
-export const transcriptFollowRequest = signal(0);
-let nextTerminalContext = 0;
-
-function setTerminalDraft(key: string | null, contexts: readonly TerminalContext[]): void {
-  if (key === null) return;
-  const drafts = new Map(composerDrafts());
-  const prior = drafts.get(key);
-  const record: ComposerDraftState = prior === undefined ? emptyComposerDraft() : { ...prior };
-  record.terminalContexts = contexts;
-  if (isEmptyComposerDraft(record)) drafts.delete(key);
-  else drafts.set(key, record);
-  composerDrafts.set(drafts);
-}
-
-export function addDraftTerminalContext(key: string | null, terminalId: string, label: string, text: string): void {
-  if (key !== activeTerminalDraftKey() || !text) return;
-  const contexts = draftTerminalContexts();
-  if (!contexts.some((context) => context.terminalId === terminalId && context.text === text)) {
-    if (contexts.length >= TERMINAL_CONTEXT_LIMIT) {
-      connectionError.set(t("terminal.contextLimit", { limit: TERMINAL_CONTEXT_LIMIT }));
-      return;
-    }
-    ++composerRevision;
-    setTerminalDraft(key, [...contexts, { id: String(++nextTerminalContext), terminalId, label, text }]);
-  }
-  focusComposerRequest.set(focusComposerRequest() + 1);
-}
-
-export function removeDraftTerminalContext(id: string): void {
-  const key = activeTerminalDraftKey();
-  if (key === null) return;
-  ++composerRevision;
-  setTerminalDraft(key, draftTerminalContexts().filter((context) => context.id !== id));
-}
-
-/** Images pasted or picked into the draft. They travel with its text: a send takes
- * both, and an image that cannot go says why in `draftImageError` instead of
- * disappearing. */
-export const draftImages = signal<ComposerImage[]>([]);
-/** Files pasted or picked into the draft. They travel with its text and images. */
-export const draftFiles = signal<ComposerFile[]>([]);
-/** Input/navigation revisions protect a submission's snapshot from later editing. */
-const composerView = signal(0);
-let composerRevision = 0;
 /** The current input still explicitly asks for initial options after a known
  * undispatched failure. The next attempt reads the current selection afresh. */
 let composerNeedsInitialSelection = false;
@@ -591,11 +427,6 @@ function endThreadRead(): void {
   readingThread.set(null);
 }
 
-export function changeComposerDraft(value: string): void {
-  ++composerRevision;
-  draft.set(value);
-}
-
 function leaveSubmissionComposer(): void {
   const echoes = submissionEchoes();
   const retained = echoes.filter((echo) => echo.acceptedMessageId === null || !echoIsOnScreen(echo));
@@ -632,19 +463,6 @@ export function threadSubmissionPreparing(id: string): boolean {
   return status === "preparing" || status === "starting" || status === "queued"
     || (activeThreadId() === id && submissionTransportPending());
 }
-/** The last image a paste refused, and why. Cleared by the next paste or removal. */
-export const draftImageError = signal<string | null>(null);
-/** The last file a paste refused, and why. */
-export const draftFileError = signal<string | null>(null);
-/** The draft's own refusal line: the first reason a send would lose what is in
- * the box. It is a window notification, shown as a toast. */
-export const composerNotice = computed<string | null>(() =>
-  draftImageError() ?? draftFileError() ?? promptLengthError(promptWithTerminalContext(draft(), draftTerminalContextText()))
-);
-/** Names one draft image. The ids only have to tell one from another while the
- * draft holds them; the daemon mints nothing for an attachment. */
-export let nextDraftImageId = 0;
-export let nextDraftFileId = 0;
 /** Whether the thread on screen has a run going. Read from the daemon's row — the
  * run's status is what says so, including the `queued` stretch between a send and
  * Pi's `agent_start` — so there is no second, optimistic copy of it here. */
@@ -666,8 +484,6 @@ export const runInFlight = computed(() => {
 });
 /** ⌘/Ctrl held on the primary button, which flips steer and queue as T3 Code's does. */
 export const alternateModifier = signal(false);
-/** Which recalled prompt the draft holds (null: the draft is the user's own). */
-export const historyIndex = signal<number | null>(null);
 /** The thread on screen's queue, as the daemon mirrors it. Pi reports both queues
  * in full, so the newest one is the whole answer; the ids it carries are what
  * "Send now" addresses a row by. */
@@ -681,8 +497,6 @@ export const pendingSteers = computed(() => pendingSteerRows(queue()));
 /** The queue card's rows: the prompts that wait for the whole turn, which is what
  * keeps them out of the transcript until they run. */
 export const queuedFollowUps = computed(() => followUpRows(queue()));
-/** A queued prompt whose text is sitting in the composer to be rewritten. */
-export const editingQueueRow = signal<QueuedPrompt | null>(null);
 /** A queue change is in flight. The daemon answers a replacement with the queue it
  * ended up holding, so this only stops two edits being sent at once; the mirror
  * itself is the daemon's, not something this window waits to agree with. */
@@ -717,112 +531,19 @@ export const projectScope = signal<string[]>([]);
 export const addProjectEnvironment = signal<EnvironmentId>(LOCAL_ENVIRONMENT);
 export const projectActionBusy = signal(false);
 export const projectActionError = signal("");
-export let projectFilterControl: ViewRef | null = null;
-export function setProjectFilterControl(node: ViewRef | null): void {
-  projectFilterControl = node;
-}
-/** The view the shell last drew for it; popovers anchor to it. */
-export function projectFilterControlView(): ViewRef | null {
-  return projectFilterControl;
-}
-
-/** The model picker, open or not. T3 Code's popover is placed against the
- * composer's own control, which hands over its view as its ref. The ref is a
- * plain variable, not a signal: it arrives during layout, and setting a signal
- * then would re-render the view that carries it. */
+/** The model picker, open or not. */
 export const modelMenuOpen = signal(false);
-export let modelControl: ViewRef | null = null;
-export function setModelControl(node: ViewRef | null): void {
-  modelControl = node;
-}
-/** The view the shell last drew for it; popovers anchor to it. */
-export function modelControlView(): ViewRef | null {
-  return modelControl;
-}
-
-/** Whether the pointer is over the model control. T3 Code brightens the trigger's
- * effort word with the trigger itself (`group-hover/model-trigger:text-foreground`),
- * and nsh's native hover style reaches one view, not its children, so the trigger
- * reports the pointer and the word follows it. */
-export const modelControlHover = signal(false);
-/** Whether the settings dialog is open. What the dialog *shows* lives with it
- * (`src/settingsDialog.tsx`): a dialog's content is its own reactive root, so a
- * value handed to it as a prop would be the one it opened with. */
-export const settingsOpen = signal(false);
-export const sidebarOpen = signal(true);
-/** The width the user drags the sidebar to, and the widest this window can give it:
- * T3 Code's `sidebarWidth` and `resolveThreadSidebarMaximumWidth`, read again as the
- * window is resized. The panel keeps wanting this width while a narrow window makes
- * it shrink, and takes it back when there is room — T3 Code's clamped CSS variable
- * does the same. */
-export const sidebarWidth = signal(resolveInitialSidebarWidth(null, windowSize().width));
-/** T3 Code's `brandWidth`: what the sidebar's brand row needs to stay whole, read
- * off the probe the root draws. Zero until the first layout. */
-export const sidebarBrandWidth = signal(0);
-/** An open shelf's rows scroll inside this box, so a long shelf cannot take the
- * thread list's room: the shelves share 45% of the sidebar, one shelf at most this. */
-export const SHELF_ROWS_MIN = 120;
-export const SHELF_ROWS_MAX = 320;
-/** T3 Code's `sidebarMinimumWidth` and `sidebarMaximumWidth`: the floor is 13rem or
- * the brand row, whichever is wider, and the ceiling is what the window leaves the
- * chat lane over that floor. */
-export const sidebarMinWidth = computed(() => resolveSidebarMinimumWidth(sidebarBrandWidth()));
-export const sidebarMaxWidth = computed(() => resolveSidebarMaximumWidth(windowSize().width, sidebarMinWidth()));
-/* The width a previous window left behind, once per launch: reading it is a step
- * off the render path, and a window that opens before it lands only ever starts at
- * the default. */
-
-void readStoredSidebarWidth().then((stored) => {
-  if (stored === null) return;
-  sidebarWidth.set(resolveInitialSidebarWidth(stored, windowSize().width));
-});
-/* The model and level a previous window picked last, read once per launch beside
- * the sidebar's width: a session that starts before it lands uses Pi's defaults. */
+/* The model and level a previous window picked last, read once per launch: a
+ * session that starts before it lands uses Pi's defaults. */
 void readStoredPreference(LOCAL_ENVIRONMENT);
 void readStoredFavorites();
-/** T3 Code's thread details panel, opened from the header's panel controls. */
-export const detailsOpen = signal(false);
 /** A title edit belongs to one row and surface; sidebar edits never change the route. */
 export const renaming = signal<{ id: string; title: string; surface: "header" | "sidebar" } | null>(null);
 export const pendingThreadActions = signal<string[]>([]);
-/** T3 Code reveals the title's chevron only while the pointer is over the title. */
-export const titleHover = signal(false);
-/** The sidebar's own height: the open shelves' shared scroll budget is a share of it. */
-export const sidebarHeight = signal(0);
-/** Pinned and Active start open and can be folded by hand. T3 keeps the remaining
- * shelves bottom-anchored: the Working shelf opens itself while it has tasks; Settled
- * and Archived stay collapsed until you open them. The user's own close of the Working
- * shelf is final for this launch: a task landing must not reopen it. */
-export const pinnedShelfOpen = signal(true);
-export const activeShelfOpen = signal(true);
-export const workingShelfUserClosed = signal(false);
-export const settledShelfOpen = signal(false);
-export const archivedShelfOpen = signal(false);
 /** The thread whose deletion this window is asking about, by its id: the dialog
  * reads the row from the projection rather than holding a copy of it, so what it
  * names is what the sidebar shows at the moment the question is asked. */
 export const deletingThread = signal<string | null>(null);
-/** Slide the sidebar in and out, animating the frames the next commit moves. */
-export function toggleSidebar() {
-  LayoutAnimation.configureNext({
-    duration: duration(MOTION.base),
-    update: { type: "easeInEaseOut" },
-    create: { type: "easeOut", property: "opacity" },
-    delete: { type: "easeIn", property: "opacity" },
-  });
-  sidebarOpen.set(!sidebarOpen());
-}
-
-/** The same slide for the details panel. */
-export function toggleDetails() {
-  LayoutAnimation.configureNext({
-    duration: duration(MOTION.base),
-    update: { type: "easeInEaseOut" },
-    create: { type: "easeOut", property: "opacity" },
-    delete: { type: "easeIn", property: "opacity" },
-  });
-  detailsOpen.set(!detailsOpen());
-}
 
 export const projectId = signal<string | null>(null);
 export const projectLabel = signal<string | null>(null);
@@ -878,12 +599,6 @@ export const projectTitle = (id: string) => {
 /** The environment that owns a project, `null` while its row has not arrived. */
 export const projectEnvironment = (id: string | null | undefined): EnvironmentId | null =>
   id === null || id === undefined ? null : (projects()[id]?.environmentId ?? null);
-/** The commands for a thread, chosen by the daemon that owns its row. */
-export function commandsForThread(id: string | null): DaemonCommands | null {
-  if (id === null) return null;
-  const shell = projectedShell(id);
-  return shell === null ? null : commandsForEnvironment(shell.environmentId);
-}
 /** The commands for a project, chosen by the daemon that listed it. */
 export function commandsForProject(id: string | null): DaemonCommands | null {
   const environment = projectEnvironment(id);
@@ -1192,26 +907,6 @@ export async function loadOlderMessages(captureAnchor?: () => Promise<(() => voi
     if (messagePageRequest() === request) messagePageRequest.set(null);
   }
 }
-/* The editor's box, from T3 Code's `max-h-52 min-h-[calc(2lh+8px)] leading-relaxed`
- * at its 14px prompt size: 4px of padding either side, two lines at rest. */
-export const EDITOR_LINE_HEIGHT = 22.75;
-export const MIN_EDITOR_HEIGHT = 2 * EDITOR_LINE_HEIGHT + 8;
-export const MAX_EDITOR_HEIGHT = 208;
-/* T3 Code's `--chat-content-max-width`: 46rem of conversation and composer. */
-export const CONTENT_MAX_WIDTH = 736;
-/** T3 Code's `px-6`: the lane keeps this much off the chat area's edges when it has
- * to narrow. */
-export const LANE_MIN_INSET = 24;
-
-export function relativeTime(atMs: number): string {
-  const minutes = Math.max(0, Math.round((now() - atMs) / 60_000));
-  if (minutes < 1) return "now";
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.round(hours / 24)}d`;
-}
-
 /** The thread on screen, as the daemon's row says it. `null` before the daemon
  * has answered, and for a thread the daemon does not have. */
 export function currentShell(): ThreadShell | null {
@@ -1936,75 +1631,6 @@ export function composerThinkingLevel(): string | null {
   return activeThreadId() === null ? preferredThinkingLevel(activeEnvironmentId()) : null;
 }
 
-/* The settings dialog. One setting lives here: which Pi the daemon starts. It is
- * the daemon's row, read when the dialog opens and written back through a command,
- * so two windows cannot end up running two different builds of Pi. */
-
-/** Opens the dialog from the sidebar's control, or closes it again.
- *
- * The read happens on open rather than at startup: the answer is a couple of `stat`
- * calls the daemon makes, not something worth doing before the transcript is on
- * screen, and a panel that opened with a stale path would show a program the daemon
- * had stopped using. */
-export function openSettings() {
-  if (settingsOpen()) {
-    settingsOpen.set(false);
-    return;
-  }
-  closePermissionsMenu();
-  settingsOpen.set(true);
-}
-
-let settingsReadGeneration = 0;
-
-/** Starts one read of Pi's program for settings, and returns its generation: a
- * response is shown only while it is still the newest read. */
-export function beginSettingsRead(): number {
-  return ++settingsReadGeneration;
-}
-
-/** Whether a response belongs to the newest settings read. */
-export function settingsReadIsCurrent(generation: number): boolean {
-  return generation === settingsReadGeneration;
-}
-
-/** Makes every response in flight stale, as closing the page does. */
-export function invalidateSettingsReads(): void {
-  ++settingsReadGeneration;
-}
-
-/** Names the Pi in the field, or clears the setting when the field is empty.
- *
- * The panel stays open on a refusal and shows the daemon's words: a rejected path is
- * something to fix and retry, and closing would throw away both the draft and the
- * reason. On success the panel redraws from the answer, which is the daemon saying
- * what it would exec now — not what this window typed into it. */
-export function savePiProgram() {
-  const environmentId = settingsEnvironmentId();
-  const daemon = commandsForEnvironment(environmentId);
-  if (daemon === null || !environmentReady(environmentId) || piSaving()) return;
-  const generation = settingsReadGeneration;
-  const named = piDraft().trim();
-  notePiSaving(true);
-  notePiRefusal(null);
-  void daemon
-    .setPiProgram(named === "" ? null : named)
-    .then((program) => {
-      if (generation === settingsReadGeneration) notePiProgram(program);
-    })
-    .catch((error: unknown) => {
-      if (generation !== settingsReadGeneration) return;
-      notePiRefusal(
-        error instanceof DaemonFailure
-          ? error.message
-          : t("errors.methodFailed", { method: "environment.setPiProgram", detail: error instanceof Error ? error.message : String(error) }),
-      );
-    })
-    .finally(() => {
-      if (generation === settingsReadGeneration) notePiSaving(false);
-    });
-}
-
 /* The header's thread actions, T3 Code's `ChatHeader` menu: a single click on the
  * title opens it, a double click renames, and a right click on the breadcrumb
  * opens it at the pointer. The click is delayed past the rename interval so a
@@ -2274,16 +1900,6 @@ export function cancelRename() {
   renaming.set(null);
 }
 
-/** Every thread's row, for the workspace choices that span threads. */
-export function allShells(): ThreadShell[] {
-  const shells: ThreadShell[] = [];
-  for (const id of projectedThreadIds()) {
-    const shell = projectedShell(id);
-    if (shell !== null) shells.push(shell);
-  }
-  return shells;
-}
-
 /** Re-reads the selected thread's workspace: repository, branch and branches.
  *
  * The daemon answers, so this is a promise and never blocks the thread that draws
@@ -2359,183 +1975,6 @@ export function removeActiveWorktree() {
 export function shorten(text: string): string {
   const clean = text.replace(/\s+/g, " ").trim();
   return clean.length > 32 ? `${clean.slice(0, 32)}…` : clean || t("sidebar.newThread");
-}
-
-/* What a failed command means for the window. The daemon's message is written for
- * a person, so it is shown rather than replaced; the two cases where the code
- * changes what the app does are named here rather than at every call site. */
-export function reportFailure(method: string, error: unknown): void {
-  if (error instanceof DaemonFailure) {
-    /* A thread with no process has nothing to abort and no queue to clear. That is
-     * an answer, not a fault to show, and Esc is the key that hits it most often. */
-    if (error.code === "RUNTIME_GONE" && (method === "pi.abort" || method === "pi.clearQueue")) {
-      return;
-    }
-    connectionError.set(error.message);
-    return;
-  }
-  const detail = error instanceof Error ? error.message : String(error);
-  connectionError.set(t("errors.methodFailed", { method, detail }));
-}
-
-/** Takes the images a paste or the picker brought. Files that are not images are
- * left to the input, so a paste of text and a picture still puts its text in. */
-export function admitDraftImages(files: readonly File[]) {
-  if (files.length === 0) return;
-  const intake = addPastedImages(draftImages(), files, () => `image-${++nextDraftImageId}`);
-  ++composerRevision;
-  draftImages.set(intake.images);
-  draftImageError.set(intake.error);
-}
-
-/** Opens the system's image picker: the paperclip's own way in, beside a paste. */
-export function pickDraftImages() {
-  void Picker.pickImages({ multiple: true, limit: MAX_DRAFT_IMAGES })
-    .then((picked) => admitDraftImages(picked.map((entry) => entry.file)))
-    .catch((error: unknown) => {
-      draftImageError.set(error instanceof Error ? error.message : String(error));
-    });
-}
-
-/** Takes the files a paste or the picker brought. Images stay with the image
- * intake, which owns their previews and formats. */
-export function admitDraftFiles(files: readonly File[]) {
-  if (files.length === 0) return;
-  const intake = addPastedFiles(draftFiles(), files, () => `file-${++nextDraftFileId}`);
-  ++composerRevision;
-  draftFiles.set(intake.files);
-  draftFileError.set(intake.error);
-}
-
-/** A dropped or pasted-from-the-file-manager file arrives as a `file:` URL on
- * the desktops. The drop or paste grants that path to the app, so `fs` reads it
- * without a broader grant; the web delivers read `File`s instead. */
-const DROPPED_FILE_TYPES: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-  pdf: "application/pdf",
-  json: "application/json",
-  md: "text/markdown",
-  txt: "text/plain",
-};
-
-function droppedFileType(name: string, mime: string): string {
-  if (mime !== "") return mime;
-  const dot = name.lastIndexOf(".");
-  if (dot < 0) return "";
-  return DROPPED_FILE_TYPES[name.slice(dot + 1).toLowerCase()] ?? "";
-}
-
-function filePathFromUri(uri: string): string | null {
-  if (!uri.startsWith("file:")) return null;
-  try {
-    const path = decodeURIComponent(new URL(uri).pathname);
-    return /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path;
-  } catch {
-    return null;
-  }
-}
-
-export type DroppedAttachments = {
-  uris: readonly string[];
-  mimeTypes?: readonly string[];
-  files?: readonly { file: File | null; type: string; status: "read" | "tooLarge" }[];
-};
-
-/** Takes the files a drag from the file manager dropped on the composer (or a
- * paste of copied files, which offers the same URLs): images keep their own
- * intake and everything else becomes a file card. */
-export async function admitDroppedAttachments(dropped: DroppedAttachments): Promise<void> {
-  const files: File[] = [];
-  let error: string | null = null;
-  for (const entry of dropped.files ?? []) {
-    if (entry.status === "tooLarge") {
-      error = t("errors.fileTooLarge");
-    } else if (entry.file !== null) {
-      files.push(entry.file);
-    }
-  }
-  for (let index = 0; index < dropped.uris.length; index += 1) {
-    const path = filePathFromUri(dropped.uris[index]);
-    if (path === null) continue;
-    try {
-      const info = await stat(path);
-      if (!info.isFile()) continue;
-      if (info.size > MAX_DRAFT_FILE_BYTES) {
-        error = t("errors.fileTooLarge");
-        continue;
-      }
-      const name = path.split(/[\\/]/).filter((part) => part !== "").pop() ?? "file";
-      const bytes = await readFile(path);
-      files.push(new File([bytes], name, { type: droppedFileType(name, dropped.mimeTypes?.[index] ?? "") }));
-    } catch (failure) {
-      error = failure instanceof Error ? failure.message : String(failure);
-    }
-  }
-  if (files.length > 0) {
-    admitDraftImages(files);
-    admitDraftFiles(files);
-  }
-  if (error !== null) draftFileError.set(error);
-}
-
-/** The paperclip's way in for every file kind: images keep their own intake,
- * everything else becomes a file card. */
-export function pickDraftAttachments() {
-  void Picker.pickFiles({ multiple: true, limit: MAX_DRAFT_FILES + MAX_DRAFT_IMAGES, maxSize: MAX_DRAFT_FILE_BYTES })
-    .then((picked) => {
-      const files = picked
-        .map((entry) => entry.file)
-        .filter((file): file is File => file !== null);
-      admitDraftImages(files);
-      admitDraftFiles(files);
-      if (picked.some((entry) => entry.status === "tooLarge")) {
-        draftFileError.set(t("errors.fileTooLarge"));
-      }
-    })
-    .catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : String(error);
-      draftImageError.set(message);
-      draftFileError.set(message);
-    });
-}
-
-/** Removes one image from the draft, giving back the preview it held. */
-export function removeDraftImage(id: string) {
-  const image = draftImages().find((entry) => entry.id === id);
-  if (image === undefined) return;
-  ++composerRevision;
-  releaseImages([image]);
-  draftImages.set(draftImages().filter((entry) => entry !== image));
-  draftImageError.set(null);
-}
-
-export function removeDraftFile(id: string) {
-  const file = draftFiles().find((entry) => entry.id === id);
-  if (file === undefined) return;
-  ++composerRevision;
-  draftFiles.set(draftFiles().filter((entry) => entry !== file));
-  draftFileError.set(null);
-}
-
-/** Lets the draft go of the images it is done with: they were sent, or the draft
- * they were in was replaced. One pasted since the send stays. */
-export function dropDraftImages(dropped: readonly ComposerImage[]) {
-  if (dropped.length === 0) return;
-  const ids = new Set(dropped.map((image) => image.id));
-  releaseImages(dropped);
-  draftImages.set(draftImages().filter((image) => !ids.has(image.id)));
-  draftImageError.set(null);
-}
-
-export function dropDraftFiles(dropped: readonly ComposerFile[]) {
-  if (dropped.length === 0) return;
-  const ids = new Set(dropped.map((file) => file.id));
-  draftFiles.set(draftFiles().filter((file) => !ids.has(file.id)));
-  draftFileError.set(null);
 }
 
 /** Sends the draft, choosing how as T3 Code's composer does: a new turn while
@@ -2634,7 +2073,7 @@ async function dispatchPromptWithImages(prompt: string, alternateModifier: boole
 function composerInput() {
   return {
     view: composerView(),
-    revision: composerRevision,
+    revision: currentComposerRevision(),
     text: draft(),
     images: draftImages(),
     files: draftFiles(),
@@ -3074,66 +2513,10 @@ export function forkThread(id: string): void {
     });
 }
 
-/** Which background job's log is open, and the logs read so far. One at a time, and
- * read when opened: a log is not part of the row a subscription carries. */
-export const expandedJob = signal<string | null>(null);
-export const jobLogs = signal<Record<string, string>>({});
-export const jobLogBusy = signal(false);
-/** What a person typed into a running job's stdin, keyed by job id. */
-export const jobInputs = signal<Record<string, string>>({});
-export function setJobInput(jobId: string, value: string): void {
-  jobInputs.set({ ...jobInputs(), [jobId]: value });
-}
-
-/** Opens one job's log, reading it the first time. */
-export function toggleJobLog(jobId: string): void {
-  if (expandedJob() === jobId) {
-    expandedJob.set(null);
-    return;
-  }
-  expandedJob.set(jobId);
-  if (jobLogs()[jobId] !== undefined) return;
-  const id = activeThreadId();
-  const daemon = commandsForThread(id);
-  if (id === null || daemon === null) return;
-  jobLogBusy.set(true);
-  void daemon
-    .jobOutput(id, jobId)
-    .then((answer) => {
-      jobLogs.set({ ...jobLogs(), [jobId]: answer.output ?? "" });
-    })
-    .catch((error: unknown) => reportFailure("pi.jobOutput", error))
-    .finally(() => jobLogBusy.set(false));
-}
-
 /** The background work the thread on screen is running now, newest first: the
- * jobs still doing something. A settled job is history, not work in progress, so
- * it does not appear in the header's background-tasks control — see
- * `liveBackgroundJobs`. */
+ * jobs still doing something. */
 export function backgroundJobs(): ReturnType<typeof projectedJobs> {
-  const id = activeThreadId();
-  return id === null || threadLoading() ? [] : liveBackgroundJobs(projectedJobs(id));
-}
-
-/** Answers a background job that is waiting on stdin. The job keeps running
- * after the write, so it stays in the list until the agent says it ended. */
-export function sendJobInput(jobId: string, input: string, close = false): void {
-  const id = activeThreadId();
-  const daemon = commandsForThread(id);
-  if (id === null || daemon === null) return;
-  void daemon
-    .jobInput(id, jobId, input, close)
-    .catch((error: unknown) => reportFailure("pi.jobInput", error));
-}
-
-/** Stops one background job. The list follows the agent, so this only asks. */
-export function killBackgroundJob(jobId: string): void {
-  const id = activeThreadId();
-  const daemon = commandsForThread(id);
-  if (id === null || daemon === null) return;
-  void daemon
-    .killJob(id, jobId)
-    .catch((error: unknown) => reportFailure("pi.killJob", error));
+  return backgroundJobsFor(threadLoading());
 }
 
 /** Whether this thread's session still has to be put on the remembered choice.
@@ -3332,49 +2715,12 @@ export function sendQueuedNow(row: QueuedPrompt) {
   });
 }
 
-/** The text typed into Pi's `input` / `editor` question, and the question it was
- * typed for. The id is what says whether the text still applies: a new question
- * starts with nothing typed, and an answer already sent is not kept around to be
- * sent again. */
-export const dialogAnswer = signal("");
-export const dialogAnswerFor = signal<string | null>(null);
-/** One question's draft in an `ask` card: the chosen option labels — several
- * when the question is multi-select — and the text typed in its other/text
- * field. The card owns this state. */
-export type DialogAskDraft = { choices: string[]; text: string };
-/** Drafts in an `ask`, keyed by the dialog and the question's own id so a new
- * question starts blank rather than keeping an old answer. */
-export const dialogAskAnswers = signal<Record<string, DialogAskDraft>>({});
-export function setDialogAskAnswer(id: string, draft: DialogAskDraft): void {
-  dialogAskAnswers.set({ ...dialogAskAnswers(), [id]: draft });
-}
-/** An answer is on its way to the daemon. The question leaves the row when the
- * daemon takes it, so this only covers the stretch before that. */
-export const dialogBusy = signal(false);
+/** The question the thread on screen is blocked on, `null` when it is not blocked. */
+export const pendingDialog = computed(() => pendingDialogFor(threadLoading()));
 
-/** The question the thread on screen is blocked on, `null` when it is not blocked.
- * The runtime row owns it, so there is nothing here to clear: answering it, Pi
- * resolving its own timeout, and the process dying all take it away. */
-export const pendingDialog = computed(() =>
-  threadLoading() ? null : currentShell()?.pendingRuntimeRequest ?? null);
-
-/** Answers the question Pi is blocked on, and lets the runtime row say it is gone.
- *
- * The daemon refuses an answer for a question it no longer holds — another window
- * got there first, or Pi's own timeout passed and it decided alone. Both are
- * answers rather than faults, and the daemon's words say which; the card goes away
- * either way, because the row says the question is gone. */
+/** Answers the question Pi is blocked on, and lets the runtime row say it is gone. */
 export function answerDialog(answer: { cancelled?: boolean; confirmed?: boolean; value?: string; answers?: { id: string; answer: string }[] }) {
-  const id = activeThreadId();
-  const question = pendingDialog();
-  const daemon = commandsForThread(id);
-  if (id === null || question === null || daemon === null || dialogBusy()) return;
-  dialogBusy.set(true);
-  dialogAnswerFor.set(question.id);
-  void daemon
-    .answerDialog(id, question.id, answer)
-    .catch((error: unknown) => reportFailure("pi.answerDialog", error))
-    .then(() => dialogBusy.set(false));
+  submitDialogAnswer(threadLoading(), answer);
 }
 
 /** Drops the rows of one environment after its store changed or it went away. The

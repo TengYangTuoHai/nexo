@@ -11,60 +11,39 @@
 
 import { List, Text, View, computed, safeAreaInsets } from "nsh";
 import type { HeaderItem, JSX } from "nsh";
-import { AlertDialog, Button, ContextMenu } from "nsh/base";
-import type { MenuButtonItem } from "nsh/base";
+import { Button, ContextMenu } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { ThreadShell } from "../../threads";
-import { activeThreadId, archiveActionAllowed, doneMarkVisible, isThreadWorking, lastActivityMs, sidebarRunStatus } from "../../threads";
-import { isSettled, projectedShell } from "../../daemonProjection";
-import { formatWorkingDuration, sidebarThreads } from "../../sidebar";
-import { environmentSessions, retryEnvironment } from "../../environments";
+import { activeThreadId } from "../../threads";
+import { isSettled } from "../../daemonProjection";
 import {
-  activeShelfOpen,
-  archivedShelfOpen,
-  canLoadMoreThreads,
-  changeThreadState,
-  confirmDeleteThread,
   environmentLabel,
-  forkThread,
-  loadMoreThreads,
   loadMoreThreadsNearEnd,
-  loadingThreads,
-  now,
   openThread,
   pendingThreadActions,
-  pinnedShelfOpen,
   projectName,
   projectScope,
-  relativeTime,
-  runThreadCommand,
   search,
-  settle,
-  settledShelfOpen,
   sidebarDraftProjectLabel,
-  sidebarEnvironmentLabels,
 } from "../../appModel";
+import { mobileConnectedShells, mobileDraftText, mobileSelectedGroups } from "../connected";
 import {
-  mobileConnectedProjects,
-  mobileConnectedShells,
-  mobileDraftText,
-  mobileExpandedProjectScope,
-  mobileHasLiveMachine,
-  mobileProjectGroupLabels,
-  mobileProjectGroups,
-  mobileSelectedGroups,
-} from "../connected";
+  buildThreadListItems,
+  isThreadsSearching,
+  mobileThreadsStatus,
+  mobileThreadsView,
+  runStatusModel,
+  runThreadContextAction,
+  showConnectionProblem,
+  threadActivityLabel,
+  threadContextItems,
+  toggleShelf,
+} from "../shared/threadsListModel";
+import type { ThreadContextIcon, ThreadListItem } from "../shared/threadsListModel";
 import { agentMark, agentName } from "../../agents";
-import { canForkConversation } from "../../agentKinds";
 import { palette } from "../../theme";
 import { Icon, PiMark, ProjectMark, WorkingSpinner } from "../../ui";
-import {
-  IosEmptyState,
-  IosHeaderButton,
-  IosSearchBar,
-  c,
-  hapticSelection,
-} from "./ui";
+import { IosEmptyState, IosHeaderButton, IosSearchBar, c, hapticSelection } from "./ui";
 import checkIcon from "../../../assets/icons/check.svg";
 import chevronDownIcon from "../../../assets/icons/chevron-down.svg";
 import chevronRightIcon from "../../../assets/icons/chevron-right.svg";
@@ -80,21 +59,32 @@ import settingsIcon from "../../../assets/icons/settings.svg";
 import squarePenIcon from "../../../assets/icons/square-pen.svg";
 import xIcon from "../../../assets/icons/x.svg";
 
+const IOS_MENU_SYMBOLS: Record<ThreadContextIcon, string> = {
+  pin: "pin",
+  unpin: "pin.slash",
+  rename: "pencil",
+  settle: "checkmark.circle",
+  unsettle: "arrow.uturn.backward",
+  archive: "archivebox",
+  unarchive: "tray.and.arrow.up",
+  fork: "arrow.branch",
+  delete: "trash",
+};
+
 /** The run's state or completed mark, aligned with desktop and Android. */
 function RunStatusBadge(props: { shell: ThreadShell }) {
-  const state = () => sidebarRunStatus(props.shell, now());
-  const done = () => state() === null && doneMarkVisible(props.shell);
+  const status = () => runStatusModel(props.shell);
   const runTint = () => {
-    const tone = state()?.tone;
+    const tone = status().state?.tone;
     if (tone === "input") return palette.warning;
     if (tone === "working") return c().working;
     return c().muted;
   };
-  const runIcon = () => (state()?.tone === "input" ? circleAlertIcon : clockIcon);
+  const runIcon = () => (status().state?.tone === "input" ? circleAlertIcon : clockIcon);
 
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
-      <If when={done()}>
+      <If when={status().done}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
           <Icon src={checkIcon} size={12} tint={palette.success} />
           <Text style={{ fontSize: 12, fontWeight: "600", color: palette.success, numberOfLines: 1 }}>
@@ -102,127 +92,21 @@ function RunStatusBadge(props: { shell: ThreadShell }) {
           </Text>
         </View>
       </If>
-      <If when={state() !== null}>
+      <If when={status().state !== null}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-          <If when={state()?.tone === "working"}>
+          <If when={status().state?.tone === "working"}>
             <WorkingSpinner size={12} tint={c().working} />
           </If>
-          <If when={state()?.tone !== "working"}>
+          <If when={status().state?.tone !== "working"}>
             <Icon src={runIcon()} size={12} tint={runTint()} />
           </If>
           <Text style={{ fontSize: 12, fontWeight: "500", color: runTint(), numberOfLines: 1 }}>
-            {state() === null ? "" : t(`transcript.run.${state()!.label}`)}
+            {status().label}
           </Text>
         </View>
       </If>
     </View>
   );
-}
-
-function threadContextItems(shell: ThreadShell): MenuButtonItem[] {
-  const settled = isSettled(shell);
-  const pinned = shell.pinnedAt !== null;
-  const archived = shell.archivedAt !== null;
-  const archiveAllowed = archiveActionAllowed(shell, isThreadWorking(shell, now()));
-  return [
-    {
-      id: "pin",
-      label: pinned ? t("threadMenu.unpin") : t("threadMenu.pin"),
-      icon: pinned ? "pin.slash" : "pin",
-    },
-    {
-      id: "rename",
-      label: t("threadMenu.rename"),
-      icon: "pencil",
-    },
-    {
-      id: "settle",
-      label: settled ? t("threadMenu.unsettle") : t("threadMenu.settle"),
-      icon: settled ? "arrow.uturn.backward" : "checkmark.circle",
-    },
-    {
-      id: "archive",
-      label: archived ? t("threadMenu.unarchive") : t("threadMenu.archive"),
-      icon: archived ? "tray.and.arrow.up" : "archivebox",
-      disabled: !archiveAllowed,
-    },
-    ...(canForkConversation(shell.agent)
-      ? [{
-          id: "fork",
-          label: t("threadMenu.fork"),
-          icon: "arrow.branch",
-        }]
-      : []),
-    {
-      id: "danger",
-      label: "",
-      inline: true,
-      items: [
-        {
-          id: "delete",
-          label: t("threadMenu.delete"),
-          icon: "trash",
-          destructive: true,
-        },
-      ],
-    },
-  ];
-}
-
-async function runThreadContextAction(shell: ThreadShell, actionId: string): Promise<void> {
-  if (actionId === "pin") {
-    changeThreadState(shell.id, shell.pinnedAt !== null ? "unpin" : "pin");
-    return;
-  }
-  if (actionId === "settle") {
-    settle(shell.id, !isSettled(shell));
-    return;
-  }
-  if (actionId === "archive") {
-    // A native menu can outlive the row's state; read the current row and refuse
-    // archiving a thread whose run is still going, as the sidebar does.
-    const current = projectedShell(shell.id) ?? shell;
-    if (!archiveActionAllowed(current, isThreadWorking(current, now()))) return;
-    changeThreadState(shell.id, current.archivedAt !== null ? "unarchive" : "archive");
-    return;
-  }
-  if (actionId === "fork") {
-    forkThread(shell.id);
-    return;
-  }
-  if (actionId === "rename") {
-    const result = await AlertDialog.show({
-      title: t("threadMenu.rename"),
-      input: {
-        defaultValue: shell.title,
-        placeholder: t("dialogs.rename.label"),
-        selectTextOnFocus: true,
-        required: true,
-      },
-      actions: [
-        { label: t("common.cancel"), role: "cancel", id: "cancel" },
-        { label: t("mobile.save"), id: "save" },
-      ],
-    });
-    const next = result.value?.trim() ?? "";
-    if (result.action === "save" && next !== "" && next !== shell.title) {
-      runThreadCommand(shell.id, "threads.rename", (daemon) => daemon.renameThread(shell.id, next));
-    }
-    return;
-  }
-  if (actionId === "delete") {
-    const result = await AlertDialog.show({
-      title: t("dialogs.deleteThread.title", { title: shell.title }),
-      description: t("dialogs.deleteThread.body"),
-      actions: [
-        { label: t("common.cancel"), role: "cancel", id: "cancel" },
-        { label: t("common.delete"), role: "destructive", id: "delete" },
-      ],
-    });
-    if (result.action === "delete") {
-      confirmDeleteThread(shell.id);
-    }
-  }
 }
 
 function ThreadRow(props: {
@@ -233,19 +117,11 @@ function ThreadRow(props: {
   onPress: () => void;
 }) {
   const settled = () => isSettled(props.shell);
-  const run = () => sidebarRunStatus(props.shell, now());
-  const activityLabel = () => {
-    const current = run();
-    if (current !== null && current.tone !== "input" && current.startedAtMs !== null) {
-      return formatWorkingDuration(now() - current.startedAtMs);
-    }
-    return relativeTime(lastActivityMs(props.shell));
-  };
 
   return (
     <ContextMenu
       title={props.shell.title}
-      items={threadContextItems(props.shell)}
+      items={threadContextItems(props.shell, (icon) => ({ icon: IOS_MENU_SYMBOLS[icon] }))}
       onSelect={({ id }) => {
         void runThreadContextAction(props.shell, id);
       }}
@@ -341,7 +217,7 @@ function ThreadRow(props: {
                     numberOfLines: 1,
                   }}
                 >
-                  {activityLabel()}
+                  {threadActivityLabel(props.shell)}
                 </Text>
                 <View
                   testID={`thread-row-agent-${props.shell.id}`}
@@ -440,52 +316,6 @@ function ShelfHeaderRow(props: {
   );
 }
 
-type ThreadListItem =
-  | { kind: "search"; key: string }
-  | { kind: "empty"; key: string }
-  | { kind: "draft"; key: string }
-  | {
-      kind: "shelf";
-      key: string;
-      shelf: "pinned" | "working" | "active" | "settled" | "archived";
-      title: string;
-      count: number;
-      collapsible: boolean;
-      expanded: boolean;
-      testID?: string;
-    }
-  | { kind: "thread"; key: string; shell: ThreadShell; first: boolean; last: boolean }
-  | { kind: "loading"; key: string };
-
-export async function showIosConnectionProblem(onMachines: () => void): Promise<void> {
-  const failed = environmentSessions().filter((session) => session.status === "down");
-  if (failed.length === 0) {
-    onMachines();
-    return;
-  }
-  const detail = failed
-    .map((session) => `${session.label}: ${session.error || t("mobile.machinesSheet.statusNotConnected")}`)
-    .join("\n");
-  const result = await AlertDialog.show({
-    title: t("mobile.machinesSheet.statusNotConnected"),
-    description: detail,
-    actions: [
-      { label: t("common.cancel"), role: "cancel", id: "cancel" },
-      { label: t("mobile.manageMachines"), id: "manage" },
-      { label: t("mobile.machinesSheet.reconnect"), id: "reconnect" },
-    ],
-  });
-  if (result.action === "reconnect") {
-    for (const session of failed) {
-      void retryEnvironment(session.id);
-    }
-    return;
-  }
-  if (result.action === "manage") {
-    onMachines();
-  }
-}
-
 /** Reactive navigation-bar items for the phone root `NavPage`. */
 export function buildIosThreadsHeader(callbacks: {
   onNewThread: () => void;
@@ -498,17 +328,8 @@ export function buildIosThreadsHeader(callbacks: {
   left: JSX.Element | undefined;
   right: JSX.Element;
 } {
-  const noMachines = environmentSessions().length === 0;
-  const hasLive = mobileHasLiveMachine();
-  const failedSessions = environmentSessions().filter((session) => session.status === "down");
-  const connectingSessions = environmentSessions().filter(
-    (session) => session.status === "connecting" || session.status === "reconnecting",
-  );
-  const showFilter = !noMachines && mobileProjectGroups().length > 1;
-  const filterCount = mobileSelectedGroups().length;
-  const filterActive = filterCount > 0;
-  const hasFailed = !noMachines && failedSessions.length > 0;
-  const hasConnecting = !noMachines && !hasFailed && connectingSessions.length > 0;
+  const { hasLive, hasFailed, hasConnecting, showFilter, filterCount, filterActive } =
+    mobileThreadsStatus();
 
   const iosLeftItems: HeaderItem[] = [];
   if (hasFailed) {
@@ -516,7 +337,7 @@ export function buildIosThreadsHeader(callbacks: {
       key: "offline-machines-button",
       symbol: "exclamationmark.triangle.fill",
       label: t("mobile.machinesSheet.statusNotConnected"),
-      onPress: () => void showIosConnectionProblem(callbacks.onMachines),
+      onPress: () => void showConnectionProblem(callbacks.onMachines),
     });
   } else if (hasConnecting) {
     iosLeftItems.push({
@@ -564,7 +385,7 @@ export function buildIosThreadsHeader(callbacks: {
             label={t("mobile.machinesSheet.statusNotConnected")}
             icon={circleAlertIcon}
             tint={c().failed}
-            onPress={() => void showIosConnectionProblem(callbacks.onMachines)}
+            onPress={() => void showConnectionProblem(callbacks.onMachines)}
           />
         ) : hasConnecting ? (
           <IosHeaderButton
@@ -621,157 +442,17 @@ export function IosThreadsBody(props: {
   onMachines: () => void;
 }) {
   const insets = safeAreaInsets();
-  const noMachines = () => environmentSessions().length === 0;
-  const hasLive = () => mobileHasLiveMachine();
-  const connectingOnly = () =>
-    !hasLive() &&
-    environmentSessions().some((session) => session.status === "connecting" || session.status === "reconnecting");
-  const searching = () => search().trim() !== "";
-  const pinnedExpanded = () => searching() || pinnedShelfOpen();
-  const activeExpanded = () => searching() || activeShelfOpen();
-  const settledExpanded = () => searching() || settledShelfOpen();
-  const archivedExpanded = () => searching() || archivedShelfOpen();
+  const status = () => mobileThreadsStatus();
+  const searching = () => isThreadsSearching();
 
-  const view = computed(() =>
-    sidebarThreads(
-      mobileConnectedShells(),
-      mobileConnectedProjects(),
-      mobileExpandedProjectScope(),
-      search(),
-      now(),
-      sidebarEnvironmentLabels(),
-      mobileProjectGroupLabels(),
-      Infinity,
-    ),
+  const view = computed(() => mobileThreadsView());
+  const listItems = computed<ThreadListItem[]>(() =>
+    buildThreadListItems(view(), { includeSearchAndEmpty: true }),
   );
-
-  const empty = () => view().total === 0 && !loadingThreads() && mobileDraftText().length === 0;
-
-  const listItems = computed<ThreadListItem[]>(() => {
-    const it = view();
-    const items: ThreadListItem[] = [{ kind: "search", key: "search-bar" }];
-
-    if (empty()) {
-      items.push({ kind: "empty", key: "empty-state" });
-      return items;
-    }
-
-    const pushGroup = (shells: ThreadShell[]) => {
-      for (let i = 0; i < shells.length; i++) {
-        const shell = shells[i]!;
-        items.push({
-          kind: "thread",
-          key: `thread:${shell.id}`,
-          shell,
-          first: i === 0,
-          last: i === shells.length - 1,
-        });
-      }
-    };
-
-    if (mobileDraftText().length > 0) {
-      items.push({ kind: "draft", key: "draft" });
-    }
-
-    if (it.pinned.length > 0) {
-      const expanded = pinnedExpanded();
-      items.push({
-        kind: "shelf",
-        key: "shelf:pinned",
-        shelf: "pinned",
-        title: t("sidebar.pinned"),
-        count: it.pinned.length,
-        collapsible: !searching(),
-        expanded,
-        testID: "mobile-pinned-toggle",
-      });
-      if (expanded) pushGroup(it.pinned);
-    }
-
-    if (it.working.length > 0) {
-      items.push({
-        kind: "shelf",
-        key: "shelf:working",
-        shelf: "working",
-        title: t("sidebar.working"),
-        count: it.working.length,
-        collapsible: false,
-        expanded: true,
-      });
-      pushGroup(it.working);
-    }
-
-    if (it.active.length > 0) {
-      const expanded = activeExpanded();
-      items.push({
-        kind: "shelf",
-        key: "shelf:active",
-        shelf: "active",
-        title: t("sidebar.active"),
-        count: it.active.length,
-        collapsible: !searching(),
-        expanded,
-        testID: "mobile-active-toggle",
-      });
-      if (expanded) pushGroup(it.active);
-    }
-
-    if (it.settled.listed.length > 0) {
-      const expanded = settledExpanded();
-      items.push({
-        kind: "shelf",
-        key: "shelf:settled",
-        shelf: "settled",
-        title: t("sidebar.settled"),
-        count: it.settled.listed.length,
-        collapsible: !searching(),
-        expanded,
-        testID: "mobile-settled-toggle",
-      });
-      if (expanded) pushGroup(it.settled.listed);
-    }
-
-    if (it.archived.listed.length > 0) {
-      const expanded = archivedExpanded();
-      items.push({
-        kind: "shelf",
-        key: "shelf:archived",
-        shelf: "archived",
-        title: t("sidebar.archived"),
-        count: it.archived.listed.length,
-        collapsible: !searching(),
-        expanded,
-        testID: "mobile-archived-toggle",
-      });
-      if (expanded) pushGroup(it.archived.listed);
-    }
-
-    if (loadingThreads()) {
-      items.push({ kind: "loading", key: "loading" });
-    }
-
-    return items;
-  });
-
-  const toggleShelf = (shelf: "pinned" | "working" | "active" | "settled" | "archived") => {
-    if (shelf === "pinned") {
-      pinnedShelfOpen.set(!pinnedShelfOpen());
-    } else if (shelf === "active") {
-      activeShelfOpen.set(!activeShelfOpen());
-    } else if (shelf === "settled") {
-      const next = !settledShelfOpen();
-      settledShelfOpen.set(next);
-      if (next && canLoadMoreThreads()) void loadMoreThreads();
-    } else if (shelf === "archived") {
-      const next = !archivedShelfOpen();
-      archivedShelfOpen.set(next);
-      if (next && canLoadMoreThreads()) void loadMoreThreads();
-    }
-  };
 
   return (
     <View style={{ flex: 1, minHeight: 0, backgroundColor: c().groupedSurface }}>
-      <If when={noMachines()}>
+      <If when={status().noMachines}>
         <IosEmptyState
           icon={serverIcon}
           title={t("mobile.connectMachineTitle")}
@@ -781,7 +462,7 @@ export function IosThreadsBody(props: {
         />
       </If>
 
-      <If when={!noMachines()}>
+      <If when={!status().noMachines}>
         <List
           testID="threads-list"
           each={listItems()}
@@ -852,22 +533,22 @@ export function IosThreadsBody(props: {
                 if (item.kind === "empty") {
                   return (
                     <View style={{ paddingTop: 64 }}>
-                      <If when={!hasLive()}>
+                      <If when={!status().hasLive}>
                         <IosEmptyState
                           testID="mobile-no-connected-machines"
                           icon={serverIcon}
                           title={
-                            connectingOnly()
+                            status().connectingOnly
                               ? t("mobile.machinesSheet.statusConnecting")
                               : t("mobile.machinesSheet.statusNotConnected")
                           }
-                          body={connectingOnly() ? t("mobile.connectingBody") : t("mobile.disconnectedBody")}
+                          body={status().connectingOnly ? t("mobile.connectingBody") : t("mobile.disconnectedBody")}
                           actionTitle={t("mobile.manageMachines")}
                           actionPrimary={false}
                           onAction={props.onMachines}
                         />
                       </If>
-                      <If when={hasLive()}>
+                      <If when={status().hasLive}>
                         <IosEmptyState
                           icon={messageSquareIcon}
                           title={mobileConnectedShells().length === 0 ? t("mobile.noThreadsYet") : t("mobile.noMatchingThreads")}
@@ -986,16 +667,7 @@ export function IosThreadsSidebar(props: {
   onMachines: () => void;
 }) {
   const insets = safeAreaInsets();
-  const noMachines = () => environmentSessions().length === 0;
-  const hasLive = () => mobileHasLiveMachine();
-  const failedSessions = () => environmentSessions().filter((session) => session.status === "down");
-  const connectingSessions = () =>
-    environmentSessions().filter((session) => session.status === "connecting" || session.status === "reconnecting");
-  const showFilter = () => !noMachines() && mobileProjectGroups().length > 1;
-  const filterCount = () => mobileSelectedGroups().length;
-  const filterActive = () => filterCount() > 0;
-  const hasFailed = () => !noMachines() && failedSessions().length > 0;
-  const hasConnecting = () => !noMachines() && !hasFailed() && connectingSessions().length > 0;
+  const status = () => mobileThreadsStatus();
 
   return (
     <View
@@ -1037,16 +709,16 @@ export function IosThreadsSidebar(props: {
           {t("mobile.threads")}
         </Text>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 0, flexShrink: 0 }}>
-          <If when={hasFailed()}>
+          <If when={status().hasFailed}>
             <IosHeaderButton
               testID="offline-machines-button"
               label={t("mobile.machinesSheet.statusNotConnected")}
               icon={circleAlertIcon}
               tint={c().failed}
-              onPress={() => void showIosConnectionProblem(props.onMachines)}
+              onPress={() => void showConnectionProblem(props.onMachines)}
             />
           </If>
-          <If when={hasConnecting()}>
+          <If when={status().hasConnecting}>
             <IosHeaderButton
               testID="connecting-machines-button"
               label={t("mobile.machinesSheet.statusConnecting")}
@@ -1055,13 +727,13 @@ export function IosThreadsSidebar(props: {
               onPress={props.onMachines}
             />
           </If>
-          <If when={showFilter()}>
+          <If when={status().showFilter}>
             <IosHeaderButton
               testID="mobile-project-filter"
               label={t("sidebar.filter")}
               icon={filterIcon}
-              tint={filterActive() ? c().accent : c().muted}
-              badge={filterActive() ? filterCount() : undefined}
+              tint={status().filterActive ? c().accent : c().muted}
+              badge={status().filterActive ? status().filterCount : undefined}
               onPress={props.onFilterProjects}
             />
           </If>
@@ -1071,7 +743,7 @@ export function IosThreadsSidebar(props: {
             icon={settingsIcon}
             onPress={props.onSettings}
           />
-          <If when={hasLive()}>
+          <If when={status().hasLive}>
             <IosHeaderButton
               testID="new-thread"
               label={t("sidebar.newThread")}

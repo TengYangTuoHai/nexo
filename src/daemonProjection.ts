@@ -17,6 +17,7 @@
  */
 
 import { signal } from "nsh";
+import type { Signal } from "nsh";
 import { scopedProjectId } from "./environmentIdentity";
 import { DEFAULT_PROJECT_ID } from "./protocol";
 import type {
@@ -64,6 +65,8 @@ import {
 } from "./threads";
 
 /** One thread's row and transcript, as the UI wants them. */
+type VersionSignal = Signal<number>;
+
 type Row = {
   shell: ThreadShell;
   /** The daemon that owns this row. Thread ids are UUIDs from one store; the tag
@@ -77,6 +80,13 @@ type Row = {
   messages: ChatMessage[];
   messageIndex: Map<string, number>;
   runs: Map<string, { run: Run; seq: number }>;
+  /** Per-entity accepted sequence numbers for this thread, so retiring or
+   * pruning a thread is O(1) instead of scanning a window-global map. */
+  versions: Map<string, number>;
+  /** Fine-grained reactive signals for this row, bumped at most once per batch. */
+  shellSignal: VersionSignal;
+  transcriptSignal: VersionSignal;
+  metaSignal: VersionSignal;
   nextCursor: string | null;
   snapshotSeq: number;
   generation: number;
@@ -120,6 +130,13 @@ type Row = {
   streamingCache: { live: Message | null; carried: ChatMessage | undefined; result: StreamingRow | null } | null;
   shellCache: { shell: ThreadShell; dialog: Dialog | null | undefined; result: ThreadShell } | null;
   queueCache: { queue: Queue; value: QueuedPrompt[] } | null;
+  setupCache: { setup: WorktreeSetup; value: SetupSnapshot } | null;
+  latestRunCache: {
+    shell: ThreadShell;
+    runId: string;
+    status: Run["status"];
+    value: Pick<Run, "status" | "startedAtMs" | "completedAtMs">;
+  } | null;
   reportedCache: { version: number; liveId: string | null; totals: ReportedOutput } | null;
 };
 
@@ -128,12 +145,44 @@ type Row = {
  * revision. */
 const NO_MESSAGES: ChatMessage[] = [];
 const NO_QUEUE: QueuedPrompt[] = [];
+const NO_JOBS: Job[] = [];
 const NO_TODOS: readonly TodoItem[] = [];
 
 const rows = new Map<string, Row>();
 const order: string[] = [];
-const versions = new Map<string, number>();
+/** Last accepted `"shell"` seq for deleted threads so older updates cannot
+ * resurrect a row once its `Row` (and `row.versions`) has been removed. */
+const retiredShellSeqs = new Map<string, number>();
 let nextGeneration = 0;
+
+function bump(sig: VersionSignal): void {
+  sig.update((value) => value + 1);
+}
+
+function bumpRowSignals(row: Row): void {
+  bump(row.shellSignal);
+  bump(row.transcriptSignal);
+  bump(row.metaSignal);
+}
+
+type DirtyBatch = {
+  shellsGlobal: boolean;
+  shell: Set<Row>;
+  transcript: Set<Row>;
+  meta: Set<Row>;
+};
+
+function newBatch(): DirtyBatch {
+  return { shellsGlobal: false, shell: new Set(), transcript: new Set(), meta: new Set() };
+}
+
+function flushBatch(batch: DirtyBatch): void {
+  if (batch.shellsGlobal) bump(shellsRevision);
+  for (const row of batch.shell) bump(row.shellSignal);
+  for (const row of batch.transcript) bump(row.transcriptSignal);
+  for (const row of batch.meta) bump(row.metaSignal);
+}
+
 /** Each environment's shell paging cursor. A subscription is per daemon, so its
  * cursor is too; one environment's page must never advance another's. */
 const shellPages = new Map<EnvironmentId, { cursor: string | null; generation: number; project: string | null }>();
@@ -145,18 +194,29 @@ function shellPage(environmentId: EnvironmentId) {
   }
   return page;
 }
-function versionKey(threadId: string, entity: string): string { return `${threadId}:${entity}`; }
-function accept(threadId: string, entity: string, seq: number): boolean {
-  const key = versionKey(threadId, entity);
-  if ((versions.get(key) ?? -1) >= seq) return false;
-  versions.set(key, seq);
+function acceptOnRow(row: Row, entity: string, seq: number): boolean {
+  if ((row.versions.get(entity) ?? -1) >= seq) return false;
+  row.versions.set(entity, seq);
   return true;
 }
-function forgetVersions(threadId: string, keepShell = false): void {
-  const prefix = `${threadId}:`;
-  for (const key of versions.keys()) {
-    if (key.startsWith(prefix) && (!keepShell || key !== `${prefix}shell`)) versions.delete(key);
+function accept(threadId: string, entity: string, seq: number): boolean {
+  const row = rows.get(threadId);
+  if (row !== undefined) return acceptOnRow(row, entity, seq);
+  if (entity === "shell") {
+    if ((retiredShellSeqs.get(threadId) ?? -1) >= seq) return false;
+    retiredShellSeqs.set(threadId, seq);
+    return true;
   }
+  return true;
+}
+function forgetRowVersions(row: Row, keepShell = false): void {
+  if (!keepShell) {
+    row.versions.clear();
+    return;
+  }
+  const shellSeq = row.versions.get("shell");
+  row.versions.clear();
+  if (shellSeq !== undefined) row.versions.set("shell", shellSeq);
 }
 /** Takes a thread out of this window's projection for good.
  *
@@ -165,11 +225,19 @@ function forgetVersions(threadId: string, keepShell = false): void {
  * Everything else the thread owned — its transcript, its runtime, its queue — goes
  * with it, because a deleted thread has no screen that can show them.
  */
-function retireThread(threadId: string): void {
-  forgetVersions(threadId, true);
-  if (!rows.delete(threadId)) return;
+function retireThread(threadId: string): boolean {
+  const row = rows.get(threadId);
+  if (row === undefined) return false;
+  const shellSeq = row.versions.get("shell");
+  if (shellSeq !== undefined) {
+    const prior = retiredShellSeqs.get(threadId);
+    if (prior === undefined || shellSeq > prior) retiredShellSeqs.set(threadId, shellSeq);
+  }
+  bumpRowSignals(row);
+  rows.delete(threadId);
   const at = order.indexOf(threadId);
   if (at >= 0) order.splice(at, 1);
+  return true;
 }
 function reindex(row: Row): void {
   row.messageIndex.clear();
@@ -215,10 +283,10 @@ function shellOf(row: Row): ThreadShell {
   return result;
 }
 
-/** Bumped on every change so `computed` selectors re-run. The map itself is not a
- * signal: a UI that re-read a whole transcript on each keystroke would pay for a
- * copy it does not need. */
-const revision = signal(0);
+/** Bumped only when thread list membership/order changes or any thread's shell
+ * or runtime dialog changes. Streaming transcript deltas and metadata updates
+ * wake only the owning row's fine-grained signal instead of the whole sidebar. */
+const shellsRevision = signal(0);
 
 /* --------------------------------------------------------- shell observers ---- */
 
@@ -538,10 +606,16 @@ function assertThreadOwner(threadId: string, environmentId: EnvironmentId): void
   }
 }
 
-function rowFor(threadId: string, environmentId: EnvironmentId = "local"): Row {
+function rowFor(threadId: string, environmentId: EnvironmentId = "local", batch?: DirtyBatch): Row {
   assertThreadOwner(threadId, environmentId);
   let row = rows.get(threadId);
   if (!row) {
+    const versions = new Map<string, number>();
+    const retiredShellSeq = retiredShellSeqs.get(threadId);
+    if (retiredShellSeq !== undefined) {
+      versions.set("shell", retiredShellSeq);
+      retiredShellSeqs.delete(threadId);
+    }
     row = {
       shell: emptyShell(threadId, environmentId),
       environmentId,
@@ -549,13 +623,17 @@ function rowFor(threadId: string, environmentId: EnvironmentId = "local"): Row {
       messages: [],
       messageIndex: new Map(),
       runs: new Map(),
+      versions,
+      shellSignal: signal(0),
+      transcriptSignal: signal(0),
+      metaSignal: signal(0),
       nextCursor: null, snapshotSeq: -1, generation: ++nextGeneration, snapshotEpoch: 0,
       streaming: null,
       waitingCalls: new Map(),
       setup: null,
       queue: null,
       usage: null,
-      jobs: [],
+      jobs: NO_JOBS,
       todos: [],
       viewVersion: 0,
       messagesVersion: 0,
@@ -563,10 +641,13 @@ function rowFor(threadId: string, environmentId: EnvironmentId = "local"): Row {
       streamingCache: null,
       shellCache: null,
       queueCache: null,
+      setupCache: null,
+      latestRunCache: null,
       reportedCache: null,
     };
     rows.set(threadId, row);
     order.push(threadId);
+    if (batch !== undefined) batch.shellsGlobal = true;
   }
   return row;
 }
@@ -638,7 +719,7 @@ function upsertMessage(row: Row, message: Message): void {
   if (!wasLive) row.messagesVersion += 1;
 }
 
-function upsertCall(row: Row, call: Call): void {
+function upsertCall(row: Row, call: Call): boolean {
   const rendered = callFromProtocol(call);
   const index = row.messageIndex.get(call.messageId);
   const message = index === undefined ? undefined : row.messages[index];
@@ -656,15 +737,17 @@ function upsertCall(row: Row, call: Call): void {
     // The array itself is tied to the version and stays.
     row.streamingCache = null;
     row.viewVersion += 1;
-    return;
+    return true;
   }
   row.waitingCalls.set(call.id, call);
+  return false;
 }
 
-function rememberRun(row: Row, run: Run, seq: number): void {
-  if (run.threadId !== row.shell.id || (row.runs.get(run.id)?.seq ?? -1) >= seq) return;
+function rememberRun(row: Row, run: Run, seq: number): boolean {
+  if (run.threadId !== row.shell.id || (row.runs.get(run.id)?.seq ?? -1) >= seq) return false;
   row.runs.set(run.id, { run, seq });
   row.viewVersion += 1;
+  return true;
 }
 
 function replaceShell(row: Row, shell: ProtocolThreadShell, scoped: boolean, seq = shell.throughSeq): void {
@@ -690,25 +773,33 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
   if (snapshot.scope.kind === "thread") {
     const id = snapshot.scope.threadId;
     const shell = snapshot.threads.items.find((entry) => entry.id === id);
-    const row = rowFor(id, environmentId);
-    if (snapshot.throughSeq < row.snapshotSeq) return;
+    const existing = rows.get(id);
+    if (existing !== undefined && snapshot.throughSeq < existing.snapshotSeq) return;
     if (!shell) {
       // A thread scope is that thread's whole story, so a snapshot that names one
       // and carries no row for it is the daemon's answer that the thread is gone —
       // a deleted thread is left out of every read that offers an action on it.
       retireThread(id);
-      revision.set(revision() + 1);
+      bump(shellsRevision);
       return;
     }
+    const created = existing === undefined;
+    const row = rowFor(id, environmentId);
+    const prevDialog = row.runtime?.dialog ?? null;
+    let shellChanged = created;
     row.snapshotSeq = snapshot.throughSeq;
     row.generation = ++nextGeneration;
     row.snapshotEpoch += 1;
     row.nextCursor = snapshot.transcript?.nextCursor ?? null;
-    if (accept(id, "shell", snapshot.throughSeq)) replaceShell(row, shell, scoped, snapshot.throughSeq);
+    if (acceptOnRow(row, "shell", snapshot.throughSeq)) {
+      replaceShell(row, shell, scoped, snapshot.throughSeq);
+      shellChanged = true;
+    }
     // The runtime row is part of a thread scope's answer, and so is the question
     // it may be holding: `null` means the process is waiting on nothing.
-    forgetVersions(id, true);
+    forgetRowVersions(row, true);
     row.runtime = snapshot.runtime;
+    if ((snapshot.runtime?.dialog ?? null) !== prevDialog) shellChanged = true;
     // A thread snapshot answers the setup question too: `null` is "this thread
     // has never made a checkout", not "no opinion". The queue is answered the same
     // way, and a snapshot that carries none is a thread whose process has queued
@@ -717,7 +808,7 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
     row.queue = snapshot.queue;
     row.usage = snapshot.usage;
     row.todos = snapshot.todos?.items ?? [];
-    row.jobs = snapshot.jobs;
+    row.jobs = snapshot.jobs.length === 0 ? NO_JOBS : snapshot.jobs;
     if (snapshot.transcript) {
       row.messages = [];
       row.messageIndex.clear();
@@ -727,39 +818,51 @@ export function applySnapshot(snapshot: Snapshot, environmentId: EnvironmentId =
       row.streaming = null;
       row.waitingCalls.clear();
       for (const message of snapshot.transcript.messages) {
-        versions.set(versionKey(id, `message:${message.id}`), message.throughSeq);
+        row.versions.set(`message:${message.id}`, message.throughSeq);
         upsertMessage(row, message);
       }
       for (const call of snapshot.transcript.calls ?? []) {
-        versions.set(versionKey(id, `call:${call.id}`), call.throughSeq);
+        row.versions.set(`call:${call.id}`, call.throughSeq);
         upsertCall(row, call);
       }
       row.viewVersion += 1;
       row.messagesVersion += 1;
     }
     publishShellChange(environmentId, row);
-    revision.set(revision() + 1);
+    if (shellChanged) {
+      bump(row.shellSignal);
+      bump(shellsRevision);
+    }
+    bump(row.transcriptSignal);
+    bump(row.metaSignal);
     return;
   }
 
+  const batch = newBatch();
   const page = shellPage(environmentId);
   page.cursor = snapshot.threads.nextCursor;
   page.project = snapshot.scope.projectId;
   page.generation = ++nextGeneration;
-  mergeThreadPage(snapshot.threads, environmentId, scoped, snapshot.runtimes, snapshot.throughSeq);
+  mergeThreadPage(snapshot.threads, environmentId, scoped, snapshot.runtimes, snapshot.throughSeq, batch);
   if (snapshot.threads.nextCursor === null && !snapshot.threads.truncated) {
     const listed = new Set(snapshot.threads.items.map(shell => shell.id));
-    for (const id of [...order]) {
+    const expectedProject = page.project === null ? null : (scoped ? scopedProjectId(environmentId, page.project) : page.project);
+    let pruned = false;
+    for (let index = order.length - 1; index >= 0; index -= 1) {
+      const id = order[index]!;
       const row = rows.get(id)!;
       if (row.environmentId !== environmentId) continue;
-      if (listed.has(id) || (page.project !== null && row.shell.project !== (scoped ? scopedProjectId(environmentId, page.project) : page.project))
-        || (versions.get(versionKey(id, "shell")) ?? -1) > snapshot.throughSeq) continue;
+      if (listed.has(id) || (expectedProject !== null && row.shell.project !== expectedProject)
+        || (row.versions.get("shell") ?? -1) > snapshot.throughSeq) continue;
+      bumpRowSignals(row);
       rows.delete(id);
-      forgetVersions(id);
-      order.splice(order.indexOf(id), 1);
+      order.splice(index, 1);
+      pruned = true;
     }
+    if (pruned) batch.shellsGlobal = true;
   }
-  revision.set(revision() + 1);
+  batch.shellsGlobal = true;
+  flushBatch(batch);
 }
 
 /** Applies a shell page's rows, and — for a snapshot — the runtime rows of the
@@ -772,19 +875,30 @@ function mergeThreadPage(
   scoped = false,
   runtimes: readonly Runtime[] = [],
   snapshotSeq: number | null = null,
+  batch?: DirtyBatch,
 ): void {
   const byThread = new Map(runtimes.map((runtime) => [runtime.threadId, runtime]));
   for (const shell of page.items) {
     let row = rows.get(shell.id);
     let changed = false;
     if (accept(shell.id, "shell", shell.throughSeq)) {
-      row = rowFor(shell.id, environmentId);
+      row = rowFor(shell.id, environmentId, batch);
       replaceShell(row, shell, scoped);
+      batch?.shell.add(row);
+      batch?.transcript.add(row);
+      if (batch !== undefined) batch.shellsGlobal = true;
       changed = true;
     }
     if (snapshotSeq !== null && row !== undefined && row.environmentId === environmentId) {
-      if (accept(shell.id, "runtimeUpsert", snapshotSeq)) {
-        row.runtime = byThread.get(shell.id) ?? null;
+      if (acceptOnRow(row, "runtimeUpsert", snapshotSeq)) {
+        const nextRuntime = byThread.get(shell.id) ?? null;
+        const dialogChanged = (row.runtime?.dialog ?? null) !== (nextRuntime?.dialog ?? null);
+        row.runtime = nextRuntime;
+        batch?.meta.add(row);
+        if (dialogChanged) {
+          batch?.shell.add(row);
+          if (batch !== undefined) batch.shellsGlobal = true;
+        }
         changed = true;
       }
     }
@@ -792,20 +906,28 @@ function mergeThreadPage(
   }
 }
 export function projectedThreadPaging(environmentId: EnvironmentId = "local"): { cursor: string | null; generation: number; projectId: string | null } {
-  revision();
+  shellsRevision();
   const page = shellPage(environmentId);
   return { cursor: page.cursor, generation: page.generation, projectId: page.project };
 }
 export function projectedMessagePaging(id: string): { cursor: string | null; generation: number } {
-  revision(); const row = rows.get(id);
-  return { cursor: row?.nextCursor ?? null, generation: row?.generation ?? 0 };
+  const row = rows.get(id);
+  if (row === undefined) {
+    shellsRevision();
+    return { cursor: null, generation: 0 };
+  }
+  row.transcriptSignal();
+  return { cursor: row.nextCursor, generation: row.generation };
 }
 export function applyThreadPage(page: ThreadPage, cursor: string, generation: number, environmentId: EnvironmentId = "local"): void {
   const state = shellPage(environmentId);
   if (state.cursor !== cursor || state.generation !== generation) return;
   for (const thread of page.items) assertThreadOwner(thread.id, environmentId);
-  mergeThreadPage(page, environmentId, arguments.length > 3); state.cursor = page.nextCursor;
-  revision.set(revision() + 1);
+  const batch = newBatch();
+  mergeThreadPage(page, environmentId, arguments.length > 3, [], null, batch);
+  state.cursor = page.nextCursor;
+  batch.shellsGlobal = true;
+  flushBatch(batch);
 }
 export function applyTranscriptPage(page: TranscriptPage, cursor: string, generation: number): boolean {
   const row = rows.get(page.threadId);
@@ -813,12 +935,12 @@ export function applyTranscriptPage(page: TranscriptPage, cursor: string, genera
   const newIds: string[] = [];
   for (const run of page.runs ?? []) rememberRun(row, run, page.throughSeq);
   for (const message of page.messages) {
-    if (!accept(page.threadId, `message:${message.id}`, message.throughSeq)) continue;
+    if (!acceptOnRow(row, `message:${message.id}`, message.throughSeq)) continue;
     if (!row.messageIndex.has(message.id)) newIds.push(message.id);
     upsertMessage(row, message);
   }
   for (const call of page.calls ?? []) {
-    if (accept(page.threadId, `call:${call.id}`, call.throughSeq)) upsertCall(row, call);
+    if (acceptOnRow(row, `call:${call.id}`, call.throughSeq)) upsertCall(row, call);
   }
   if (newIds.length > 0) {
     const added = new Set(newIds);
@@ -829,17 +951,22 @@ export function applyTranscriptPage(page: TranscriptPage, cursor: string, genera
     row.messagesVersion += 1;
   }
   row.nextCursor = page.nextCursor;
-  revision.set(revision() + 1);
+  bump(row.transcriptSignal);
   return true;
 }
 
 /** Applies one entity update. Whole rows, so order between events does not matter
  * beyond a call waiting for the message it belongs to. */
-export function applyEvent(event: ThreadEvent, notify = true, environmentId: EnvironmentId = "local"): void {
+function applyEventInternal(
+  event: ThreadEvent,
+  environmentId: EnvironmentId,
+  scoped: boolean,
+  batch: DirtyBatch,
+): void {
   assertThreadOwner(event.threadId, environmentId);
   const body = event.body;
-  const row = rows.get(event.threadId);
-  if (body.kind !== "threadUpsert" && event.seq <= (row?.snapshotSeq ?? -1)) return;
+  const existing = rows.get(event.threadId);
+  if (body.kind !== "threadUpsert" && event.seq <= (existing?.snapshotSeq ?? -1)) return;
   const entity = body.kind === "threadUpsert" || body.kind === "runUpsert" ? "shell"
     : body.kind === "messageUpsert" ? `message:${body.message.id}`
     : body.kind === "messageRemove" ? `message:${body.messageId}`
@@ -852,29 +979,41 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
         // The daemon keeps a deleted thread's row because its log points at it, so
         // this update is how a window that was behind learns the row is gone: not a
         // missing row, which it could not tell from a page it was never given.
-        retireThread(body.thread.id);
+        if (retireThread(body.thread.id)) batch.shellsGlobal = true;
         break;
       }
-      const row = rowFor(body.thread.id, environmentId);
-      replaceShell(row, body.thread, arguments.length > 2, event.seq);
+      const row = rowFor(body.thread.id, environmentId, batch);
+      replaceShell(row, body.thread, scoped, event.seq);
+      batch.shell.add(row);
+      batch.transcript.add(row);
+      batch.shellsGlobal = true;
       publishShellChange(environmentId, row);
       break;
     }
     case "messageUpsert": {
-      upsertMessage(rowFor(body.message.threadId, environmentId), body.message);
+      const row = rowFor(body.message.threadId, environmentId, batch);
+      row.versions.set(entity, event.seq);
+      upsertMessage(row, body.message);
+      batch.transcript.add(row);
       break;
     }
     case "callUpsert": {
-      upsertCall(rowFor(body.call.threadId, environmentId), body.call);
+      const row = rowFor(body.call.threadId, environmentId, batch);
+      row.versions.set(entity, event.seq);
+      if (upsertCall(row, body.call)) batch.transcript.add(row);
       break;
     }
     case "todoReplace": {
-      rowFor(body.todos.threadId, environmentId).todos = body.todos.items;
+      const row = rowFor(body.todos.threadId, environmentId, batch);
+      row.versions.set(entity, event.seq);
+      row.todos = body.todos.items;
+      batch.meta.add(row);
       break;
     }
     case "messageRemove": {
       // The event names a message; the thread it belongs to is the envelope's.
-      const row = rowFor(event.threadId, environmentId);
+      const row = rowFor(event.threadId, environmentId, batch);
+      row.versions.set(entity, event.seq);
       row.messages = row.messages.filter((entry) => entry.id !== body.messageId);
       reindex(row);
       if (row.streaming?.id === body.messageId) row.streaming = null;
@@ -883,13 +1022,16 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
       }
       row.viewVersion += 1;
       row.messagesVersion += 1;
+      batch.transcript.add(row);
       break;
     }
     case "runUpsert": {
       // A run is part of its thread's row; the thread row carries it. A run event
       // on its own updates the same fields without touching the rest.
-      const row = rowFor(body.run.threadId, environmentId);
-      if (row.snapshotSeq >= 0) rememberRun(row, body.run, event.seq);
+      const row = rowFor(body.run.threadId, environmentId, batch);
+      if (row.snapshotSeq >= 0 && rememberRun(row, body.run, event.seq)) {
+        batch.transcript.add(row);
+      }
       const shell = row.shell;
       const active = ACTIVE_RUN.has(body.run.status);
       const endedAt = ENDED_RUN.has(body.run.status)
@@ -905,6 +1047,8 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
         latestRunCompletedAt: iso(body.run.completedAtMs),
         runEndedAt: iso(endedAt),
       };
+      batch.shell.add(row);
+      batch.shellsGlobal = true;
       publishShellChange(environmentId, row);
       break;
     }
@@ -916,85 +1060,119 @@ export function applyEvent(event: ThreadEvent, notify = true, environmentId: Env
       // be conjured into it. The rest of what a runtime says is T6c's own signal.
       const row = rows.get(body.runtime.threadId);
       if (row === undefined || row.environmentId !== environmentId) break;
+      const dialogChanged = (row.runtime?.dialog ?? null) !== (body.runtime.dialog ?? null);
       row.runtime = body.runtime;
+      batch.meta.add(row);
+      if (dialogChanged) {
+        batch.shell.add(row);
+        batch.shellsGlobal = true;
+      }
       publishShellChange(environmentId, row);
       break;
     }
-    case "usageReplace":
-      rowFor(body.usage.threadId, environmentId).usage = body.usage;
+    case "usageReplace": {
+      const row = rowFor(body.usage.threadId, environmentId, batch);
+      row.versions.set(entity, event.seq);
+      row.usage = body.usage;
+      batch.meta.add(row);
       break;
+    }
     case "jobUpsert": {
-      const row = rowFor(body.job.threadId, environmentId);
+      const row = rowFor(body.job.threadId, environmentId, batch);
+      row.versions.set(entity, event.seq);
       const at = row.jobs.findIndex((job) => job.id === body.job.id);
       // Newest first, the order the roster list is read in.
-      if (at >= 0) row.jobs[at] = body.job;
-      else row.jobs = [...row.jobs, body.job].sort((a, b) => b.startedAtMs - a.startedAtMs);
+      if (at >= 0) {
+        const next = row.jobs.slice();
+        next[at] = body.job;
+        row.jobs = next;
+      } else {
+        row.jobs = [...row.jobs, body.job].sort((a, b) => b.startedAtMs - a.startedAtMs);
+      }
+      batch.meta.add(row);
       break;
     }
     case "jobRemove": {
-      const row = rowFor(event.threadId, environmentId);
-      row.jobs = row.jobs.filter((job) => job.id !== body.jobId);
+      const row = rowFor(event.threadId, environmentId, batch);
+      row.versions.set(entity, event.seq);
+      const next = row.jobs.filter((job) => job.id !== body.jobId);
+      row.jobs = next.length === 0 ? NO_JOBS : next;
+      batch.meta.add(row);
       break;
     }
-    case "queueReplace":
+    case "queueReplace": {
       // Pi reports both queues in full, so the newest one replaces the mirror;
       // there is no per-item add/remove to apply.
-      rowFor(body.queue.threadId, environmentId).queue = body.queue;
+      const row = rowFor(body.queue.threadId, environmentId, batch);
+      row.versions.set(entity, event.seq);
+      row.queue = body.queue;
+      batch.meta.add(row);
       break;
+    }
     case "interrupted":
     case "bridgeError":
       // Read by the parts of the UI that show a queue, not by a sidebar row. T6c
       // wires those to their own signals; a sidebar row must not pretend to carry
       // what the protocol keeps separate.
       break;
-    case "worktreeSetup":
+    case "worktreeSetup": {
       // A whole snapshot, never a stage delta, so the newest one is the answer.
-      rowFor(body.setup.threadId, environmentId).setup = body.setup;
+      const row = rowFor(body.setup.threadId, environmentId, batch);
+      row.versions.set(entity, event.seq);
+      row.setup = body.setup;
+      batch.meta.add(row);
       break;
+    }
   }
-  if (notify) revision.set(revision() + 1);
+}
+
+export function applyEvent(event: ThreadEvent, notify = true, environmentId: EnvironmentId = "local"): void {
+  const batch = newBatch();
+  applyEventInternal(event, environmentId, arguments.length > 2, batch);
+  if (notify) flushBatch(batch);
 }
 
 /** One published revision for a complete committed transaction. */
 export function applyEvents(events: ThreadEvent[], environmentId: EnvironmentId = "local"): void {
   for (const event of events) assertThreadOwner(event.threadId, environmentId);
-  for (const event of events) {
-    if (arguments.length > 1) applyEvent(event, false, environmentId);
-    else applyEvent(event, false);
-  }
-  if (events.length > 0) revision.set(revision() + 1);
+  const scoped = arguments.length > 1;
+  const batch = newBatch();
+  for (const event of events) applyEventInternal(event, environmentId, scoped, batch);
+  flushBatch(batch);
 }
 
 /** Drops one environment's rows, or every environment's when none is named. */
 export function clearProjection(environmentId?: EnvironmentId): void {
   if (environmentId === undefined) {
+    for (const row of rows.values()) bumpRowSignals(row);
     rows.clear();
-    versions.clear();
+    retiredShellSeqs.clear();
     order.length = 0;
     shellPages.clear();
-    revision.set(revision() + 1);
+    bump(shellsRevision);
     return;
   }
-  for (const id of [...order]) {
+  for (let index = order.length - 1; index >= 0; index -= 1) {
+    const id = order[index]!;
     const row = rows.get(id);
     if (row?.environmentId !== environmentId) continue;
+    bumpRowSignals(row);
     rows.delete(id);
-    forgetVersions(id);
-    order.splice(order.indexOf(id), 1);
+    order.splice(index, 1);
   }
   shellPages.delete(environmentId);
-  revision.set(revision() + 1);
+  bump(shellsRevision);
 }
 
 /* ---------------------------------------------------------------- selectors ---- */
 
-/** Reads the revision so a `computed` over these re-runs on a change. */
+/** Reads the shells revision so a `computed` over thread list membership re-runs on a change. */
 export function projectionRevision(): number {
-  return revision();
+  return shellsRevision();
 }
 
 export function projectedThreadIds(): string[] {
-  revision();
+  shellsRevision();
   return [...order];
 }
 
@@ -1002,20 +1180,35 @@ export function projectedThreadIds(): string[] {
  * to the row's own content — messages, runs, the shell — cheap enough to key
  * a memo on. */
 export function projectedViewVersion(id: string): number {
-  revision();
-  return rows.get(id)?.viewVersion ?? 0;
+  const row = rows.get(id);
+  if (row === undefined) {
+    shellsRevision();
+    return 0;
+  }
+  row.transcriptSignal();
+  return row.viewVersion;
 }
 
 /** The background jobs one thread's agent still lists, newest first. */
 export function projectedJobs(id: string): Job[] {
-  revision();
-  return rows.get(id)?.jobs ?? [];
+  const row = rows.get(id);
+  if (row === undefined) {
+    shellsRevision();
+    return NO_JOBS;
+  }
+  row.metaSignal();
+  return row.jobs.length === 0 ? NO_JOBS : row.jobs;
 }
 
 /** What one thread's agent has spent, or `null` before it has reported anything. */
 export function projectedUsage(id: string): Usage | null {
-  revision();
-  return rows.get(id)?.usage ?? null;
+  const row = rows.get(id);
+  if (row === undefined) {
+    shellsRevision();
+    return null;
+  }
+  row.metaSignal();
+  return row.usage;
 }
 
 /** The tokens and the time a thread's finished responses reported, summed. */
@@ -1031,9 +1224,12 @@ const NO_OUTPUT: ReportedOutput = { tokens: 0, durationMs: 0 };
  * is still being written — the upsert that ends a draft keeps the version it grew
  * under, so the live id is what says its figures have arrived. */
 export function projectedReportedOutput(id: string): ReportedOutput {
-  revision();
   const row = rows.get(id);
-  if (row === undefined) return NO_OUTPUT;
+  if (row === undefined) {
+    shellsRevision();
+    return NO_OUTPUT;
+  }
+  row.transcriptSignal();
   const liveId = row.streaming?.id ?? null;
   const cache = row.reportedCache;
   if (cache !== null && cache.version === row.messagesVersion && cache.liveId === liveId) return cache.totals;
@@ -1053,9 +1249,13 @@ export function projectedReportedOutput(id: string): ReportedOutput {
 }
 
 export function projectedShell(id: string): ThreadShell | null {
-  revision();
   const row = rows.get(id);
-  return row === undefined ? null : shellOf(row);
+  if (row === undefined) {
+    shellsRevision();
+    return null;
+  }
+  row.shellSignal();
+  return shellOf(row);
 }
 
 /** How many snapshots of this thread have landed. A shell row describes its
@@ -1063,16 +1263,25 @@ export function projectedShell(id: string): ThreadShell | null {
  * opens and its loading state ends when the epoch moves, so a thread read before
  * still has its transcript cached but it is not this read's answer. */
 export function projectedThreadSnapshotEpoch(id: string): number {
-  revision();
-  return rows.get(id)?.snapshotEpoch ?? 0;
+  const row = rows.get(id);
+  if (row === undefined) {
+    shellsRevision();
+    return 0;
+  }
+  row.transcriptSignal();
+  return row.snapshotEpoch;
 }
 
 /** The runtime row for a thread, or `null` while the daemon has none. Read by the
  * composer's command catalog so it re-asks when a process appears or restarts. */
 export function projectedRuntime(id: string): Runtime | null {
-  revision();
   const row = rows.get(id);
-  return row === undefined ? null : row.runtime;
+  if (row === undefined) {
+    shellsRevision();
+    return null;
+  }
+  row.metaSignal();
+  return row.runtime;
 }
 
 /** The finished rows of a thread's transcript.
@@ -1082,9 +1291,12 @@ export function projectedRuntime(id: string): Runtime | null {
  * as a stored row would show a half sentence as a finished reply. `projectedStreaming`
  * hands it over instead, and the timeline keeps it as its own live row. */
 export function projectedMessages(id: string): ChatMessage[] {
-  revision();
   const row = rows.get(id);
-  if (row === undefined) return NO_MESSAGES;
+  if (row === undefined) {
+    shellsRevision();
+    return NO_MESSAGES;
+  }
+  row.transcriptSignal();
   const liveId = row.streaming?.id ?? null;
   const cache = row.messagesCache;
   if (cache !== null && cache.version === row.messagesVersion && cache.liveId === liveId) return cache.messages;
@@ -1096,23 +1308,40 @@ export function projectedMessages(id: string): ChatMessage[] {
 }
 
 export function projectedHasMessage(threadId: string, messageId: string): boolean {
-  revision();
-  return rows.get(threadId)?.messageIndex.has(messageId) ?? false;
+  const row = rows.get(threadId);
+  if (row === undefined) {
+    shellsRevision();
+    return false;
+  }
+  row.transcriptSignal();
+  return row.messageIndex.has(messageId);
 }
 
 export function projectedRun(threadId: string, runId: string): Pick<Run, "status" | "startedAtMs" | "completedAtMs"> | undefined {
-  revision();
   const row = rows.get(threadId);
-  const shell = row?.shell;
-  if (shell?.latestRunId === runId && shell.status !== "idle") {
-    return {
-      status: shell.status === "rolled_back" ? "rolledBack"
-        : row?.runtime?.dialog && shell.status === "running" ? "waiting" : shell.status,
+  if (row === undefined) {
+    shellsRevision();
+    return undefined;
+  }
+  row.transcriptSignal();
+  row.shellSignal();
+  const shell = row.shell;
+  if (shell.latestRunId === runId && shell.status !== "idle") {
+    const status: Run["status"] = shell.status === "rolled_back" ? "rolledBack"
+      : row.runtime?.dialog && shell.status === "running" ? "waiting" : shell.status;
+    const cache = row.latestRunCache;
+    if (cache !== null && cache.shell === shell && cache.runId === runId && cache.status === status) {
+      return cache.value;
+    }
+    const value = {
+      status,
       startedAtMs: shell.latestRunStartedAt === null ? null : Date.parse(shell.latestRunStartedAt),
       completedAtMs: shell.latestRunCompletedAt === null ? null : Date.parse(shell.latestRunCompletedAt),
     };
+    row.latestRunCache = { shell, runId, status, value };
+    return value;
   }
-  return row?.runs.get(runId)?.run;
+  return row.runs.get(runId)?.run;
 }
 
 /** The reply Pi is still writing, or `null` when it is not writing one.
@@ -1138,10 +1367,14 @@ export type StreamingRow = {
 };
 
 export function projectedStreaming(id: string): StreamingRow | null {
-  revision();
   const row = rows.get(id);
-  const live = row?.streaming;
-  if (row === undefined || live === null || live === undefined) return null;
+  if (row === undefined) {
+    shellsRevision();
+    return null;
+  }
+  row.transcriptSignal();
+  const live = row.streaming;
+  if (live === null) return null;
   const index = row.messageIndex.get(live.id);
   const carried = index === undefined ? undefined : row.messages[index];
   const cache = row.streamingCache;
@@ -1164,9 +1397,19 @@ export function projectedStreaming(id: string): StreamingRow | null {
  * projection holds, in the shape the card already draws. Derived rather than
  * stored, so there is one copy of the state. */
 export function projectedSetup(id: string): SetupSnapshot | null {
-  revision();
-  const setup = rows.get(id)?.setup;
-  return setup === null || setup === undefined ? null : setupSnapshotFromProtocol(setup);
+  const row = rows.get(id);
+  if (row === undefined) {
+    shellsRevision();
+    return null;
+  }
+  row.metaSignal();
+  const setup = row.setup;
+  if (setup === null || setup === undefined) return null;
+  const cache = row.setupCache;
+  if (cache !== null && cache.setup === setup) return cache.value;
+  const value = setupSnapshotFromProtocol(setup);
+  row.setupCache = { setup, value };
+  return value;
 }
 
 /** One thread's queue in the shape the composer draws.
@@ -1175,9 +1418,12 @@ export function projectedSetup(id: string): SetupSnapshot | null {
  * by id: a position is something another window may have already moved. A whole-queue
  * edit still goes by position, which is what `index` is for. */
 export function projectedQueue(id: string): QueuedPrompt[] {
-  revision();
   const row = rows.get(id);
-  if (row === undefined) return NO_QUEUE;
+  if (row === undefined) {
+    shellsRevision();
+    return NO_QUEUE;
+  }
+  row.metaSignal();
   const queue = row.queue;
   if (queue === null || queue === undefined) return NO_QUEUE;
   const cache = row.queueCache;
@@ -1191,15 +1437,25 @@ export function projectedQueue(id: string): QueuedPrompt[] {
  * edits the queue sends this back as `expectedQueueRevision`; if the daemon has
  * moved on, another window changed it first. */
 export function projectedQueueRevision(id: string): number {
-  revision();
-  return Number(rows.get(id)?.queue?.throughSeq ?? 0);
+  const row = rows.get(id);
+  if (row === undefined) {
+    shellsRevision();
+    return 0;
+  }
+  row.metaSignal();
+  return Number(row.queue?.throughSeq ?? 0);
 }
 
 /** The thread's current todo list, empty before its first write or after a
  * clearing write. The todo panel hides itself on the empty answer. */
 export function projectedTodos(id: string): readonly TodoItem[] {
-  revision();
-  return rows.get(id)?.todos ?? NO_TODOS;
+  const row = rows.get(id);
+  if (row === undefined) {
+    shellsRevision();
+    return NO_TODOS;
+  }
+  row.metaSignal();
+  return row.todos;
 }
 
 /** The sidebar's views. Each one is `threads.ts`'s own rule over the projected
@@ -1221,7 +1477,7 @@ export function projectedPinned(): ThreadShell[] {
 }
 
 function projectedRows(): ThreadShell[] {
-  revision();
+  shellsRevision();
   return order.map((id) => shellOf(rows.get(id)!));
 }
 

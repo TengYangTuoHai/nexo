@@ -5,6 +5,7 @@ import { Scroll, Text, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { Job } from "../../protocol";
+import { compactTokens } from "../../composerStats";
 import { isSettled, projectedShell, projectedUsage } from "../../daemonProjection";
 import { archiveActionAllowed, isThreadWorking } from "../../threads";
 import {
@@ -44,12 +45,6 @@ import {
   IosSheet,
   c,
 } from "./ui";
-
-function formatTokens(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
-  return `${tokens}`;
-}
 
 export function IosProjectFilterSheet(props: { close: () => void }) {
   const chosenIds = () => mobileSelectedGroups().map((group) => group.id);
@@ -253,9 +248,9 @@ export function IosThreadDetailsSheet(props: {
     const report = usage();
     const used = report?.contextUsed ?? null;
     const size = report?.contextSize ?? null;
-    if (used !== null && size !== null) return `${formatTokens(used)} / ${formatTokens(size)}`;
-    if (used !== null) return formatTokens(used);
-    if (size !== null) return t("usage.of", { size: formatTokens(size) });
+    if (used !== null && size !== null) return `${compactTokens(used)} / ${compactTokens(size)}`;
+    if (used !== null) return compactTokens(used);
+    if (size !== null) return t("usage.of", { size: compactTokens(size) });
     return t("usage.notReported");
   };
 
@@ -264,11 +259,11 @@ export function IosThreadDetailsSheet(props: {
     if (report === null) return t("usage.notReported");
     const parts: string[] = [];
     if (report.inputTokens !== null && report.inputTokens !== undefined)
-      parts.push(t("usage.input", { tokens: formatTokens(report.inputTokens) }));
+      parts.push(t("usage.input", { tokens: compactTokens(report.inputTokens) }));
     if (report.outputTokens !== null && report.outputTokens !== undefined)
-      parts.push(t("usage.output", { tokens: formatTokens(report.outputTokens) }));
+      parts.push(t("usage.output", { tokens: compactTokens(report.outputTokens) }));
     if (report.cacheReadTokens !== null && report.cacheReadTokens !== undefined && report.cacheReadTokens > 0)
-      parts.push(t("usage.cached", { tokens: formatTokens(report.cacheReadTokens) }));
+      parts.push(t("usage.cached", { tokens: compactTokens(report.cacheReadTokens) }));
     return parts.length === 0 ? t("usage.notReported") : parts.join(" · ");
   };
 

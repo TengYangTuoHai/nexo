@@ -12,50 +12,41 @@
 
 import {
   Keyboard,
-  UrlScheme,
   View,
-  cleanup,
   effect,
-  lifecycle,
-  localeSettings,
   signal,
   windowSize,
 } from "nsh";
 import { NavStack, createNavStack } from "nsh/base";
-import { setLocale, t } from "nsh/i18n";
-import { activeThreadId, dismissWatchedDoneMark, setActiveThread } from "../../threads";
-import { projectedShell } from "../../daemonProjection";
-import { completionToken } from "../../composerCompletion";
-import { stopAllEnvironments } from "../../environments";
+import { t } from "nsh/i18n";
+import { activeThreadId, setActiveThread } from "../../threads";
 import { mobileHasLiveMachine } from "../connected";
-import { appLanguage } from "../../i18n";
 import { AppNotifications } from "../../notifications";
-import { parsePairLink } from "../../pairLink";
 import { availableWorkModes, WorkModeConfirmation } from "../../permissions";
 import { preferredAgent, preferredModel } from "../../sessionPreference";
 import {
   activeEnvironmentId,
   agentPresetChoice,
   closeModelPicker,
-  composerCompletionHidden,
-  composerCompletionKey,
   composerThinkingLevel,
   currentShell,
-  draft,
   modelMenuOpen,
-  noteCompletionWord,
-  now,
   pickAgentPreset,
   pickModel,
   pickThinkingLevel,
   pickWorkMode,
-  prefetchModelCatalog,
-  projectRepositories,
-  refreshCommands,
-  refreshWorkModes,
-  startEnvironments,
   threadWorkMode,
 } from "../../appModel";
+import {
+  beginHttpDetail,
+  beginMachineEdit,
+  beginMachines,
+  beginPair,
+  beginPairLink,
+  chooseMachineKey,
+  selectedMachineKeyId,
+} from "../shared/machinesModel";
+import { attachMobileShellLifecycle } from "../shared/shellLifecycle";
 import { IosThreadsBody, IosThreadsSidebar, buildIosThreadsHeader } from "./ThreadsPane";
 import { IOS_DRAFT_ROUTE, IosEmptySplitPane, IosThreadPage, IosThreadSplitPane } from "./ThreadPane";
 import { IosLanguagePage, IosSettingsPage } from "./SettingsPages";
@@ -67,13 +58,6 @@ import {
   IosPairHostPage,
   IosPairScanPage,
   IosPickJumpPage,
-  beginIosHttpDetail,
-  beginIosMachineEdit,
-  beginIosMachines,
-  beginIosPair,
-  beginIosPairLink,
-  iosChooseMachineKey,
-  iosSelectedMachineKeyId,
 } from "./MachinesPages";
 import {
   IosAddKeyPage,
@@ -113,55 +97,6 @@ export function IosShell() {
 
   const viewportWidth = () => measuredWidth() ?? windowSize().width;
   const wide = () => viewportWidth() >= WIDE_BREAKPOINT;
-
-  startEnvironments();
-
-  const ticker = setInterval(() => {
-    now.set(Date.now());
-  }, 1000);
-  cleanup(() => {
-    clearInterval(ticker);
-    projectRepositories.dispose();
-    void stopAllEnvironments();
-  });
-
-  effect(() => {
-    localeSettings();
-    const chosen = appLanguage();
-    setLocale(chosen === "system" ? null : chosen);
-  });
-
-  effect(() => {
-    if (activeThreadId() === null && !draftOpen()) return;
-    void prefetchModelCatalog();
-  });
-
-  effect(() => {
-    if (modelMenuOpen()) Keyboard.dismiss();
-  });
-
-  effect(() => {
-    if (activeThreadId() === null && !draftOpen()) return;
-    refreshWorkModes();
-  });
-
-  effect(() => {
-    if (lifecycle() !== "active") return;
-    const id = activeThreadId();
-    dismissWatchedDoneMark(id === null ? null : projectedShell(id), true);
-  });
-
-  effect(() => {
-    const token = completionToken(draft());
-    const word = token === null ? "" : `${token.kind}:${token.query}`;
-    const key = `${activeThreadId() ?? ""}:${word}`;
-    if (key !== composerCompletionKey()) {
-      composerCompletionKey.set(key);
-      composerCompletionHidden.set(false);
-    }
-    noteCompletionWord(token === null ? null : token.kind);
-    if (token !== null && token.kind !== "file") refreshCommands();
-  });
 
   /* Keep the pushed thread route aligned with `activeThreadId` / `draftOpen`
    * on compact widths, and fold it back into the right split pane when wide. */
@@ -231,49 +166,15 @@ export function IosShell() {
     }
   };
 
-  const openMachinesDirect = () => {
-    beginIosMachines();
-    pushRoute("machines");
-  };
-
-  /* A scanned or tapped `nexo://pair` link opens the pairing form; the person
-   * still presses Pair, so the link only fills fields. */
-  const openPairLink = (url: string) => {
-    const link = parsePairLink(url);
-    if (link === null) return;
-    beginIosMachines();
-    beginIosPairLink(link);
-    if (stack.routes().includes("machines")) {
-      popToRoute("machines");
-    } else {
-      pushRoute("machines");
-    }
-    pushRoute("machines:pair");
-  };
-
-  effect(() => {
-    // A launch link is handed over while the listener registers; defer the form
-    // writes to their own run.
-    const stop = UrlScheme.on("open", ({ url }) => queueMicrotask(() => openPairLink(url)));
-    return stop;
+  const { openMachinesDirect, leaveConversation, openChanges, openScripts } = attachMobileShellLifecycle({
+    draftOpen,
+    closeSheet: () => sheet.set(""),
+    hasRoute: (route) => stack.routes().includes(route),
+    push: pushRoute,
+    popTo: popToRoute,
+    changesPrefix: CHANGES_PREFIX,
+    scriptsPrefix: SCRIPTS_PREFIX,
   });
-
-  const leaveConversation = () => {
-    if (draftOpen()) draftOpen.set(false);
-    if (activeThreadId() !== null) setActiveThread(null);
-    closeModelPicker();
-    sheet.set("");
-  };
-
-  const openChanges = () => {
-    const id = activeThreadId();
-    if (id !== null) pushRoute(`${CHANGES_PREFIX}${id}`);
-  };
-
-  const openScripts = () => {
-    const id = activeThreadId();
-    if (id !== null) pushRoute(`${SCRIPTS_PREFIX}${id}`);
-  };
 
   const renderRoute = (route: string) => {
     if (route === ROOT_ROUTE) {
@@ -377,7 +278,7 @@ export function IosShell() {
       return (
         <IosSettingsPage
           onOpenMachines={() => {
-            beginIosMachines();
+            beginMachines();
             pushRoute("machines");
           }}
           onOpenLanguage={() => pushRoute("settings:language")}
@@ -394,19 +295,19 @@ export function IosShell() {
       return (
         <IosMachinesPage
           onAddSsh={() => {
-            beginIosMachineEdit(null);
+            beginMachineEdit(null);
             pushRoute("machines:edit");
           }}
           onEditSsh={(row) => {
-            beginIosMachineEdit(row);
+            beginMachineEdit(row);
             pushRoute("machines:edit");
           }}
           onOpenHttp={(target) => {
-            beginIosHttpDetail(target);
+            beginHttpDetail(target);
             pushRoute("machines:http");
           }}
           onPair={(found) => {
-            beginIosPair(found);
+            beginPair(found);
             pushRoute("machines:pair");
           }}
           onOpenKeys={() => pushRoute("keys")}
@@ -440,7 +341,7 @@ export function IosShell() {
       return (
         <IosPairScanPage
           onScanned={(link) => {
-            beginIosPairLink(link);
+            beginPairLink(link);
             popToRoute("machines:pair");
           }}
         />
@@ -455,9 +356,9 @@ export function IosShell() {
       return (
         <IosKeysPage
           pick={{
-            current: iosSelectedMachineKeyId(),
+            current: selectedMachineKeyId(),
             onPick: (id) => {
-              iosChooseMachineKey(id);
+              chooseMachineKey(id);
               popRoute();
             },
           }}
@@ -500,7 +401,7 @@ export function IosShell() {
       return (
         <IosAddKeyPage
           onSaved={(id) => {
-            iosChooseMachineKey(id);
+            chooseMachineKey(id);
             popToRoute("machines:edit");
           }}
         />

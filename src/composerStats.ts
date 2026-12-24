@@ -52,18 +52,161 @@ function isWideScript(code: number): boolean {
   );
 }
 
+/** Counts wide-script and narrow characters in `text[start..end)` by index,
+ * avoiding per-character string allocations while keeping surrogate pairs
+ * aligned with code-point iteration. */
+function countTextUnits(text: string, start = 0, end = text.length): { wide: number; narrow: number } {
+  let wide = 0;
+  let narrow = 0;
+  for (let i = start; i < end; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < end) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        narrow += 1;
+        i += 1;
+        continue;
+      }
+    }
+    if (isWideScript(code)) wide += 1;
+    else narrow += 1;
+  }
+  return { wide, narrow };
+}
+
 /** The tokens a piece of streamed text stands for, estimated from its characters.
  *
  * An estimate is the point: Pi reports no token count while it writes, and a
  * character script carries about one token per character while Latin text carries
  * a fraction of one. */
 export function estimateTokens(text: string): number {
+  const { wide, narrow } = countTextUnits(text);
+  return wide + narrow / CHARS_PER_TOKEN;
+}
+
+const STREAM_PART_CACHE_LIMIT = 64;
+const SIGNATURE_LEN = 16;
+
+type PartTokenCache = {
+  kind: "text" | "thinking";
+  length: number;
+  wide: number;
+  narrow: number;
+  head: string;
+  mid: string;
+  tail: string;
+  lastCode: number;
+};
+
+/** Materialize a tiny flat signature string so cached entries never hold a
+ * sliced-string reference to a large streaming buffer. */
+function flatSlice(text: string, start: number, end: number): string {
+  const clampedStart = Math.max(0, start);
+  const clampedEnd = Math.min(text.length, end);
+  const codes: number[] = [];
+  for (let i = clampedStart; i < clampedEnd; i += 1) codes.push(text.charCodeAt(i));
+  return String.fromCharCode(...codes);
+}
+
+function signatureMatches(text: string, cached: PartTokenCache): boolean {
+  const len = cached.length;
+  if (text.length < len) return false;
+  const headLen = Math.min(SIGNATURE_LEN, len);
+  for (let i = 0; i < headLen; i += 1) {
+    if (text.charCodeAt(i) !== cached.head.charCodeAt(i)) return false;
+  }
+  if (len > SIGNATURE_LEN) {
+    const midStart = len >> 1;
+    const midLen = cached.mid.length;
+    for (let i = 0; i < midLen; i += 1) {
+      if (text.charCodeAt(midStart + i) !== cached.mid.charCodeAt(i)) return false;
+    }
+    const tailStart = len - cached.tail.length;
+    for (let i = 0; i < cached.tail.length; i += 1) {
+      if (text.charCodeAt(tailStart + i) !== cached.tail.charCodeAt(i)) return false;
+    }
+  }
+  return true;
+}
+
+function makePartCache(kind: "text" | "thinking", text: string, wide: number, narrow: number): PartTokenCache {
+  const len = text.length;
+  const headLen = Math.min(SIGNATURE_LEN, len);
+  const midStart = len >> 1;
+  const midLen = len > SIGNATURE_LEN ? Math.min(SIGNATURE_LEN, len - midStart) : 0;
+  const tailLen = len > SIGNATURE_LEN ? Math.min(SIGNATURE_LEN, len) : 0;
+  return {
+    kind,
+    length: len,
+    wide,
+    narrow,
+    head: flatSlice(text, 0, headLen),
+    mid: flatSlice(text, midStart, midStart + midLen),
+    tail: flatSlice(text, len - tailLen, len),
+    lastCode: len > 0 ? text.charCodeAt(len - 1) : 0,
+  };
+}
+
+const streamPartCaches = new Map<string, PartTokenCache[]>();
+
+/** Incremental variant of `streamedTokens` for a message being streamed.
+ *
+ * When a text/thinking part grows by appending deltas, only the newly appended
+ * suffix `[prevLen .. text.length)` is scanned instead of rescanning from 0.
+ * If text shrinks or its cached prefix signature changes, it falls back to a
+ * full scan of that part. */
+export function streamedTokensFor(messageId: string, parts: ChatMessage["parts"]): number {
+  if (parts === undefined) return 0;
+  let cached = streamPartCaches.get(messageId);
+  if (cached !== undefined) {
+    streamPartCaches.delete(messageId);
+    streamPartCaches.set(messageId, cached);
+  } else {
+    cached = [];
+    streamPartCaches.set(messageId, cached);
+    while (streamPartCaches.size > STREAM_PART_CACHE_LIMIT) {
+      const oldest = streamPartCaches.keys().next().value;
+      if (oldest === undefined) break;
+      streamPartCaches.delete(oldest);
+    }
+  }
   let wide = 0;
   let narrow = 0;
-  for (const character of text) {
-    if (isWideScript(character.codePointAt(0) ?? 0)) wide += 1;
-    else narrow += 1;
+  let textIndex = 0;
+  for (const part of parts) {
+    if (part.kind !== "text" && part.kind !== "thinking") continue;
+    const text = part.text;
+    const prev = cached[textIndex];
+    if (prev !== undefined && prev.kind === part.kind && signatureMatches(text, prev)) {
+      if (text.length === prev.length) {
+        wide += prev.wide;
+        narrow += prev.narrow;
+      } else {
+        let scanStart = prev.length;
+        let partWide = prev.wide;
+        let partNarrow = prev.narrow;
+        // If the previous chunk ended on a lone high surrogate, re-scan it with
+        // the newly appended low surrogate so the pair counts as one character.
+        if (prev.length > 0 && prev.lastCode >= 0xd800 && prev.lastCode <= 0xdbff) {
+          scanStart -= 1;
+          partNarrow -= 1;
+        }
+        const delta = countTextUnits(text, scanStart, text.length);
+        partWide += delta.wide;
+        partNarrow += delta.narrow;
+        cached[textIndex] = makePartCache(part.kind, text, partWide, partNarrow);
+        wide += partWide;
+        narrow += partNarrow;
+      }
+    } else {
+      const counted = countTextUnits(text);
+      cached[textIndex] = makePartCache(part.kind, text, counted.wide, counted.narrow);
+      wide += counted.wide;
+      narrow += counted.narrow;
+    }
+    textIndex += 1;
   }
+  if (cached.length > textIndex) cached.length = textIndex;
   return wide + narrow / CHARS_PER_TOKEN;
 }
 
@@ -200,12 +343,19 @@ export function endStream(threadId: string, atMs: number): void {
   if (current === undefined) return;
   pauseStream(threadId, atMs);
   current.ended = true;
+  streamPartCaches.delete(current.messageId);
 }
 
 /** Drops every window, or the one thread's (a test starts from a clean slate). */
 export function clearStream(threadId?: string): void {
-  if (threadId === undefined) windows.clear();
-  else windows.delete(threadId);
+  if (threadId === undefined) {
+    windows.clear();
+    streamPartCaches.clear();
+    return;
+  }
+  const current = windows.get(threadId);
+  if (current !== undefined) streamPartCaches.delete(current.messageId);
+  windows.delete(threadId);
 }
 
 /** What the thread's rate reading should state now, or null before any response

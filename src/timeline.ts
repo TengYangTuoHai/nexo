@@ -718,6 +718,7 @@ export function callRow(call: CallSource, at: number | null = null): CallRow {
   const code = variant === "code" ? arg(args, "code") : "";
   const language = variant === "code" ? codeLanguage(args) : undefined;
   const offset = variant === "read" ? args?.offset : undefined;
+  const detail = detailOf(call.name, call.details);
   const images = imagesOf(call.details);
   const subagent = subagentOf(call.details);
   const subcalls = subcallsOf(call.details, call.id);
@@ -747,7 +748,7 @@ export function callRow(call: CallSource, at: number | null = null): CallRow {
     ...(pattern !== "" ? { pattern } : {}),
     ...(code !== "" ? { code } : {}),
     ...(language === undefined ? {} : { language }),
-    ...(detailOf(call.name, call.details) ? { detail: detailOf(call.name, call.details) } : {}),
+    ...(detail ? { detail } : {}),
     ...(typeof offset === "number" && Number.isInteger(offset) && offset >= 1 ? { offset } : {}),
     ...(images.length > 0 ? { images } : {}),
     ...(subagent.length > 0 ? { subagent } : {}),
@@ -997,6 +998,91 @@ function lastReplyId(rows: readonly TranscriptRow[]): string | null {
   return null;
 }
 
+type PrefixRunState = {
+  runId: string;
+  status: RunStatus | undefined;
+  startedAtMs: number | null | undefined;
+  completedAtMs: number | null | undefined;
+};
+
+type PrefixCache = {
+  messageCount: number;
+  messages: readonly ChatMessage[];
+  rows: readonly TranscriptRow[];
+  lastRunId: string | null;
+  hasRunContext: boolean;
+  runStates: readonly PrefixRunState[];
+};
+
+let lastPrefix: PrefixCache | null = null;
+
+function startsNewTurn(message: ChatMessage | LiveMessage, lastRunId: string | null): boolean {
+  const stored = "role" in message ? message : null;
+  if (stored?.role === "system") return false;
+  if (stored?.role === "user") {
+    if (isSteerIntent(stored.intent)) return Boolean(stored.runId) && lastRunId !== null && stored.runId !== lastRunId;
+    return !stored.runId || stored.runId !== lastRunId;
+  }
+  return Boolean(message.runId) && lastRunId !== null && message.runId !== lastRunId;
+}
+
+function canReusePrefix(
+  cache: PrefixCache,
+  messages: readonly ChatMessage[],
+  live: LiveMessage | null,
+  liveIndex: number,
+  context: RunContext | null,
+): boolean {
+  if (cache.hasRunContext !== (context !== null)) return false;
+  if (messages.length < cache.messageCount) return false;
+  if (live !== null && liveIndex < cache.messageCount) return false;
+  if (live !== null && liveIndex === cache.messageCount) {
+    if (!startsNewTurn(live, cache.lastRunId)) return false;
+  } else if (cache.messageCount < messages.length) {
+    if (!startsNewTurn(messages[cache.messageCount]!, cache.lastRunId)) return false;
+  } else {
+    return false;
+  }
+  for (let index = 0; index < cache.messageCount; index += 1) {
+    if (messages[index] !== cache.messages[index]) return false;
+  }
+  if (context !== null) {
+    for (const entry of cache.runStates) {
+      const current = context.find(entry.runId);
+      if (
+        current?.status !== entry.status
+        || current?.startedAtMs !== entry.startedAtMs
+        || current?.completedAtMs !== entry.completedAtMs
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function groupUserRows(rows: TranscriptRow[], startIndex: number): TranscriptRow[] {
+  for (let index = startIndex; index < rows.length; index += 1) {
+    const row = rows[index]!;
+    if (row.kind !== "user") continue;
+    const previous = rows[index - 1];
+    const next = rows[index + 1];
+    const groupedWithPrevious = previous?.kind === "user";
+    /* Stored rows only look ahead to another stored row; pending rows look
+     * ahead through their own list. The last pending row does not join the
+     * local echo that follows it, matching the durable handover. */
+    const groupedWithNext = next?.kind === "user"
+      && (row.pending !== true ? next.pending !== true : next.pending === true && next.echo !== true);
+    if (!groupedWithPrevious && !groupedWithNext) continue;
+    rows[index] = {
+      ...row,
+      groupedWithPrevious,
+      groupedWithNext,
+    };
+  }
+  return rows;
+}
+
 /** The rows on screen: the thread's messages, the live reply, and the prompts
  * the host is holding. Thinking and tool calls join a step-process group, prose
  * stands outside it, and a completed turn folds its steps and its earlier prose
@@ -1008,7 +1094,24 @@ export function transcriptRows(
   pendingSteers: readonly PendingSteer[] = [],
   localSubmission: LocalSubmission | null = null,
 ): TranscriptRow[] {
-  const rows: TranscriptRow[] = [];
+  const context = typeof runs === "boolean" ? null : runs;
+  const pendingRunId = context?.latestId ?? null;
+  const inFlight = typeof runs === "boolean" ? runs : runs.inFlight;
+  const openingPrompt = localSubmission !== null && !isSteerIntent(localSubmission.intent);
+  const liveIndex = live?.index ?? messages.length;
+
+  const reused = lastPrefix !== null && canReusePrefix(lastPrefix, messages, live, liveIndex, context)
+    ? lastPrefix
+    : null;
+  const rows: TranscriptRow[] = reused !== null ? reused.rows.slice() : [];
+  const startIndex = reused !== null ? reused.messageCount : 0;
+  const groupedStart = rows.length;
+  const prefixRunStates: PrefixRunState[] = reused !== null ? reused.runStates.slice() : [];
+  let nextPrefix: { messageCount: number; rowCount: number; lastRunId: string | null; runStateCount: number } | null = null;
+  let currentMessageIndex = startIndex;
+  let pushingLive = false;
+  let liveSeen = false;
+
   let turnId = "t0";
   let turnRunId: string | null = null;
   let stopReason: string | null = null;
@@ -1023,10 +1126,6 @@ export function transcriptRows(
   let interleavedInput = false;
   let turnHasLive = false;
   let hasSteered = false;
-  const context = typeof runs === "boolean" ? null : runs;
-  const pendingRunId = context?.latestId ?? null;
-  const inFlight = typeof runs === "boolean" ? runs : runs.inFlight;
-  const openingPrompt = localSubmission !== null && !isSteerIntent(localSubmission.intent);
 
   const stamp = (at: number | null) => {
     if (at === null) return;
@@ -1070,6 +1169,14 @@ export function transcriptRows(
       : last && pendingRunId !== null && !openingPrompt
         ? context?.find(pendingRunId) : undefined;
     const status = outcome?.status;
+    if (!last && !liveSeen && turnRunId !== null) {
+      prefixRunStates.push({
+        runId: turnRunId,
+        status,
+        startedAtMs: outcome?.startedAtMs,
+        completedAtMs: outcome?.completedAtMs,
+      });
+    }
     const current = last && !openingPrompt && (pendingRunId === null || turnRunId === null || turnRunId === pendingRunId);
     const open = status === "waiting" || status === "running" || status === "starting"
       || status === "preparing" || status === "queued"
@@ -1136,7 +1243,23 @@ export function transcriptRows(
   const enterRun = (id: string | null | undefined, rowId: string, startsTurn: boolean) => {
     if (turnRows.length === 0 && run.length === 0 || (id && turnRunId && id !== turnRunId)
         || (startsTurn && (!id || id !== turnRunId))) {
+      const priorRunId = turnRunId;
+      const hadRows = turnRows.length > 0 || run.length > 0;
       closeTurn();
+      if (
+        hadRows
+        && !liveSeen
+        && !pushingLive
+        && rows.length > 0
+        && rows[rows.length - 1]!.kind !== "user"
+      ) {
+        nextPrefix = {
+          messageCount: currentMessageIndex,
+          rowCount: rows.length,
+          lastRunId: priorRunId,
+          runStateCount: prefixRunStates.length,
+        };
+      }
       turnId = id ?? rowId;
       turnRunId = id ?? null;
       runIndex = 0;
@@ -1180,13 +1303,16 @@ export function transcriptRows(
         turnStartedAt ??= stored.at;
         turnEndedAt = Math.max(turnEndedAt ?? stored.at, stored.at);
       }
-      const storedParts = orderedParts(stored);
+      const parts = stored.parts;
+      const steered = isSteerIntent(stored.intent);
+      const continuesSteer = steered && hasSteered;
+      if (steered) hasSteered = true;
       const cached = userLeafCache.get(stored);
       let leaf: UserMessageRow;
-      if (cached !== undefined && cached.parts === storedParts) {
+      if (cached !== undefined && cached.parts === parts && cached.leaf.continuesSteer === continuesSteer) {
         leaf = cached.leaf;
       } else {
-        leaf = userRow({
+        leaf = {
           kind: "user",
           id: stored.id,
           text: stored.text,
@@ -1195,8 +1321,11 @@ export function transcriptRows(
           at: stored.at,
           attachments: stored.attachments,
           intent: stored.intent,
-        });
-        userLeafCache.set(stored, { parts: storedParts, leaf });
+          groupedWithPrevious: false,
+          groupedWithNext: false,
+          continuesSteer,
+        };
+        userLeafCache.set(stored, { parts, leaf });
       }
       turnRows.push(leaf);
       return;
@@ -1300,9 +1429,14 @@ export function transcriptRows(
     }
   };
 
-  const liveIndex = live?.index ?? messages.length;
-  for (let index = 0; index <= messages.length; index++) {
-    if (live !== null && index === liveIndex) pushMessage(live, true);
+  for (let index = startIndex; index <= messages.length; index++) {
+    currentMessageIndex = index;
+    if (live !== null && index === liveIndex) {
+      pushingLive = true;
+      pushMessage(live, true);
+      pushingLive = false;
+      liveSeen = true;
+    }
     if (index < messages.length) pushMessage(messages[index]!);
   }
 
@@ -1337,23 +1471,20 @@ export function transcriptRows(
   }
   if (inFlight && openingPrompt) rows.push(working);
 
-  return rows.map((row, index) => {
-    if (row.kind !== "user") return row;
-    const previous = rows[index - 1];
-    const next = rows[index + 1];
-    const groupedWithPrevious = previous?.kind === "user";
-    /* Stored rows only look ahead to another stored row; pending rows look
-     * ahead through their own list. The last pending row does not join the
-     * local echo that follows it, matching the durable handover. */
-    const groupedWithNext = next?.kind === "user"
-      && (row.pending !== true ? next.pending !== true : next.pending === true && next.echo !== true);
-    if (!groupedWithPrevious && !groupedWithNext) return row;
-    return {
-      ...row,
-      groupedWithPrevious,
-      groupedWithNext,
+  groupUserRows(rows, groupedStart);
+
+  const boundary = nextPrefix as { messageCount: number; rowCount: number; lastRunId: string | null; runStateCount: number } | null;
+  if (boundary !== null) {
+    lastPrefix = {
+      messageCount: boundary.messageCount,
+      messages: messages.slice(0, boundary.messageCount),
+      rows: rows.slice(0, boundary.rowCount),
+      lastRunId: boundary.lastRunId,
+      hasRunContext: context !== null,
+      runStates: prefixRunStates.slice(0, boundary.runStateCount),
     };
-  });
+  }
+  return rows;
 }
 
 /** Expanding a turn restores everything its fold hides, in order. */

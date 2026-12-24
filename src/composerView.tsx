@@ -2,165 +2,40 @@
  * The composer: the draft, its images, the queue and the controls under it.
  */
 
-import { cleanup, Clipboard, computed, createAnimatedValue, createMotion, Easing, effect, Image, keymap, LayoutAnimation, linkedSignal, List, localeSettings, mount, Picker, signal, Scroll, Text, View, windowSize } from "nsh";
-import type { ImageAsset, JSX, ListRef, PressEvent, ScrollRef, ViewRef } from "nsh";
-import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
-import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
-import type { MenuItem } from "nsh/desktop";
-import { Bootstrap } from "nexo/native";
-import { DaemonCommands, DaemonFailure } from "./daemonCommands";
-import type { HarnessCredential } from "./daemonCommands";
-import { DEFAULT_PROJECT_ID } from "./protocol";
-import type { AgentKind, AskQuestion, Project, PromptImage } from "./protocol";
+import { computed, effect, Image, linkedSignal, signal, Scroll, Text, View, windowSize } from "nsh";
+import type { JSX, ViewRef } from "nsh";
+import { Input } from "nsh/base";
+import type { AskQuestion } from "./protocol";
 import { tokenRateLabel } from "./timeline";
 
-import { startupProblem } from "./startupProblem";
-import type { StartupProblem } from "./startupProblem";
-import {
-  LOCAL_ENVIRONMENT,
-  commandsForEnvironment,
-  environmentReady,
-  environmentSession,
-  environmentSessions,
-  retryEnvironment,
-  setEnvironmentHooks,
-  startAllEnvironments,
-  startEnvironment,
-  stopAllEnvironments,
-} from "./environments";
-import {
-  applyEvents,
-  applyThreadPage,
-  applyTranscriptPage,
-  clearProjection,
-  projectedMessagePaging,
-  projectedThreadPaging,
-  applySnapshot,
-  isSettled,
-  isThreadWorking,
-  lastActivityMs,
-  projectedQueue,
-  projectedQueueRevision,
-  projectedJobs,
-  projectedReportedOutput,
-  projectedUsage,
-  projectedMessages,
-  projectedSetup,
-  projectedShell,
-  projectedStreaming,
-  projectedThreadIds,
-} from "./daemonProjection";
-import { nextThreadAfterClose, selectProjectScope, sidebarThreads } from "./sidebar";
-import { sidebarThreadMenu } from "./sidebarThreadMenu";
-import { projectMark } from "./projectIdentity";
-import { scopedProjectId } from "./environmentIdentity";
-import { expandProjectScope, groupProjects, selectedProjectGroups } from "./projectGrouping";
-import { ProjectRepositories } from "./projectRepositories";
-import {
-  readStoredSidebarWidth,
-  resolveInitialSidebarWidth,
-  resolveSidebarMaximumWidth,
-  resolveSidebarMinimumWidth,
-  storeSidebarWidth,
-} from "./sidebarWidth";
-import type { SidebarThreadAction } from "./sidebarThreadMenu";
-import { SidebarThreadRename } from "./sidebarThreadRename";
-import { AddProjectDialog } from "./addProjectDialog";
-import { NewThreadDialog } from "./newThreadDialog";
+import { environmentSession, retryEnvironment } from "./environments";
+import { projectedReportedOutput, projectedUsage } from "./daemonProjection";
 import { agentMark } from "./agents";
 import { completedDraft, completionToken } from "./composerCompletion";
-import { cacheHitPercent, compactTokens, contextPercent, endStream, observeStream, pauseStream, streamedTokens, streamOutput, totalTokens } from "./composerStats";
+import { cacheHitPercent, compactTokens, contextPercent, endStream, observeStream, pauseStream, streamedTokensFor, streamOutput, totalTokens } from "./composerStats";
 import type { CompletionRow } from "./composerCompletion";
-import { SidebarProjectPanel } from "./sidebarProjectPanel";
-import { setLocale, t } from "nsh/i18n";
+import { t } from "nsh/i18n";
 import { android, ios, mobile, pointerHover } from "./platform";
-import { iosTheme, m3, restoreThemeAppearance, palette, withAlpha } from "./theme";
+import { iosTheme, m3, palette, withAlpha } from "./theme";
 import { EASE, EASE_NATIVE, MOTION, duration } from "./motion";
-import { appLanguage, restoreAppLanguage } from "./i18n";
-import { ModelEffort, ModelPicker, beginModelPicker, focusModel } from "./modelPicker";
+import { ModelEffort } from "./modelPicker";
 import {
   PermissionsMenuItems,
   PERMISSIONS_MENU_WIDTH,
   availableWorkModes,
   modeLabel,
-  noteWorkModes,
   permissionsMenu,
   workModeOption,
-  type PermissionMode,
 } from "./permissions";
-import { MarkdownBody, promptHasList } from "./markdownView";
-import {
-  beginSettings,
-  notePiDraft,
-  notePiProgram,
-  notePiRefusal,
-  notePiSaving,
-  beginPiRead,
-  piDraft,
-  piSaving,
-  settingsEnvironmentId,
-  SettingsDialog,
-} from "./settingsDialog";
-import {
-  clearThinkingLevels,
-  noteAvailableModels,
-  noteThinkingLevels,
-  setCatalogFetching,
-  thinkingLevelLabel,
-} from "./modelCatalog";
-import {
-  forgetModel,
-  forgetThinkingLevel,
-  preferredAgent,
-  preferredModel,
-  preferredThinkingLevel,
-  readStoredPreference,
-  rememberAgent,
-  rememberModel,
-  rememberThinkingLevel,
-} from "./sessionPreference";
-import { activeThreadId, hasRunInFlight, setActiveThread, sidebarRunStatus } from "./threads";
-import {
-  dismissThreadNotification,
-  quietThreadNotification,
-  startThreadNotifications,
-} from "./threadNotifications";
-import type {
-  ChatMessage,
-  EnvironmentId,
-  PendingRuntimeRequest,
-  PromptIntent,
-  ThreadShell,
-  ToolCallRow,
-} from "./threads";
-import {
-  MAX_PROMPT_CHARS,
-  promptHistoryEntries,
-  resolveComposerAction,
-  stepPromptHistory,
-} from "./composer";
-import {
-  addPastedImages,
-  MAX_DRAFT_IMAGES,
-  promptImages,
-  releaseImages,
-} from "./promptImages";
+import { thinkingLevelLabel } from "./modelCatalog";
+import { preferredAgent } from "./sessionPreference";
+import { activeThreadId } from "./threads";
+import type { PendingRuntimeRequest } from "./threads";
+import { resolveComposerAction } from "./composer";
 import type { ComposerImage } from "./promptImages";
 import type { ComposerFile } from "./promptFiles";
 import { FileCard } from "./fileCard";
 import {
-  editQueued,
-  followUpRows,
-  pendingSteerRows,
-  promoteQueued,
-  QUEUE_VISIBLE_ROWS,
-  requeueAfterEdit,
-  withoutQueued,
-  visibleQueueRows,
-} from "./composerQueue";
-import type { QueuedPrompt } from "./composerQueue";
-import {
-  branchNameFromPrompt,
   formatWorktreePathForDisplay,
   resolveCurrentWorkspaceLabel,
   resolveEffectiveEnvMode,
@@ -168,17 +43,13 @@ import {
   resolveLockedWorkspaceLabel,
   resolvePreviousWorktreeLabel,
   resolvePreviousWorktreeSeed,
-  setupBlocksSend,
   setupHeaderLabel,
   setupStageLabel,
 } from "./workspace";
-import type { EnvMode, SetupSnapshot, SetupStage } from "./workspace";
-import piMark from "../assets/pi-mark.svg";
-import nexoIcon from "../assets/nexo-icon.png";
+import type { SetupSnapshot, SetupStage } from "./workspace";
 import folderGit2Icon from "../assets/icons/folder-git-2.svg";
 import folderGitIcon from "../assets/icons/folder-git.svg";
 import folderIcon from "../assets/icons/folder.svg";
-import activityIcon from "../assets/icons/activity.svg";
 import arrowUpIcon from "../assets/icons/arrow-up.svg";
 import arrowLeftIcon from "../assets/icons/arrow-left.svg";
 import circleAlertIcon from "../assets/icons/circle-alert.svg";
@@ -186,44 +57,11 @@ import circleIcon from "../assets/icons/circle.svg";
 import databaseIcon from "../assets/icons/database.svg";
 import gaugeIcon from "../assets/icons/gauge.svg";
 import minusIcon from "../assets/icons/minus.svg";
-import arrowRightIcon from "../assets/icons/arrow-right.svg";
-import calendarClockIcon from "../assets/icons/calendar-clock.svg";
-import chartIcon from "../assets/icons/chart.svg";
-import chevronDownIcon from "../assets/icons/chevron-down.svg";
 import checkIcon from "../assets/icons/check.svg";
-import clockIcon from "../assets/icons/clock.svg";
-import composeIcon from "../assets/icons/compose.svg";
-import copyIcon from "../assets/icons/copy.svg";
 import cornerUpRightIcon from "../assets/icons/corner-up-right.svg";
-import filterIcon from "../assets/icons/filter.svg";
-import fileTextIcon from "../assets/icons/file-text.svg";
-import folderPlusIcon from "../assets/icons/folder-plus.svg";
-import gitBranchIcon from "../assets/icons/git-branch.svg";
 import listPlusIcon from "../assets/icons/list-plus.svg";
-import messageSquareIcon from "../assets/icons/message-square.svg";
 import paperclipIcon from "../assets/icons/paperclip.svg";
-import panelBottomIcon from "../assets/icons/panel-bottom.svg";
-import panelRightIcon from "../assets/icons/panel-right.svg";
-import pencilIcon from "../assets/icons/pencil.svg";
-import pinIcon from "../assets/icons/pin.svg";
-import pinOffIcon from "../assets/icons/pin-off.svg";
-import undoIcon from "../assets/icons/undo-2.svg";
-import redo2Icon from "../assets/icons/redo-2.svg";
-import dshThinkIcon from "../assets/icons/dsh-think.svg";
-import dshBrowseIcon from "../assets/icons/dsh-browse.svg";
-import dshSearchIcon from "../assets/icons/dsh-search.svg";
-import dshEditIcon from "../assets/icons/dsh-edit.svg";
-import dshApiIcon from "../assets/icons/dsh-api.svg";
-import dshSparkleIcon from "../assets/icons/dsh-sparkle.svg";
-import dshChevronIcon from "../assets/icons/dsh-chevron-down.svg";
 import refreshIcon from "../assets/icons/refresh.svg";
-import searchIcon from "../assets/icons/search.svg";
-import serverIcon from "../assets/icons/server.svg";
-import monitorIcon from "../assets/icons/monitor.svg";
-import settingsIcon from "../assets/icons/settings.svg";
-import sidebarIcon from "../assets/icons/sidebar.svg";
-import spinnerIcon from "../assets/icons/spinner.svg";
-import squareMenuIcon from "../assets/icons/square-menu.svg";
 import stopIcon from "../assets/icons/stop.svg";
 import xIcon from "../assets/icons/x.svg";
 
@@ -398,7 +236,6 @@ export function DraftFile(props: { file: () => ComposerFile }) {
   );
 }
 
-
 /** One row of the completion list. The word it completes is read back from the
  * draft when the row is pressed: the list only exists while that word is being
  * typed, and the draft is what says where it starts. */
@@ -483,7 +320,7 @@ function ComposerStats() {
       else endStream(threadId, Date.now());
       return;
     }
-    observeStream(threadId, live.runId, live.id, streamedTokens(live.parts), Date.now());
+    observeStream(threadId, live.runId, live.id, streamedTokensFor(live.id, live.parts), Date.now());
   });
   const estimatedRate = () => {
     const threadId = activeThreadId();
@@ -905,6 +742,7 @@ export function Composer(props: { autoFocus?: boolean }) {
     input?.focus();
   });
   const droppingFiles = signal(false);
+  const completionRows = computed(() => composerRows());
   const ready = () => connection() === "ready";
   const workModeAgent = () => currentShell()?.agent ?? preferredAgent(activeEnvironmentId());
   const inlineStats = () => !mobile || windowSize().width >= INLINE_STATS_MIN_WIDTH;
@@ -1000,7 +838,7 @@ export function Composer(props: { autoFocus?: boolean }) {
         when={
           !composerCompletionHidden() &&
           activeThreadId() !== null &&
-          (composerRows()?.length ?? 0) > 0
+          (completionRows()?.length ?? 0) > 0
         }
       >
         <View
@@ -1016,7 +854,7 @@ export function Composer(props: { autoFocus?: boolean }) {
           }}
         >
           <Scroll scrollsToTop={false} style={{ maxHeight: 220 }}>
-            <Each of={composerRows() ?? []} key={(row) => `${row.kind}:${row.id}`}>
+            <Each of={completionRows() ?? []} key={(row) => `${row.kind}:${row.id}`}>
               {(row) => <CompletionRowView row={row} />}
             </Each>
           </Scroll>
@@ -1523,7 +1361,6 @@ export function Composer(props: { autoFocus?: boolean }) {
   );
 }
 
-
 /**
  * T3 Code's workspace control: what the next turn runs in. A thread already in a
  * checkout is locked to it, so the row goes quiet text rather than a menu.
@@ -1641,7 +1478,6 @@ export function WorkspaceControl() {
     </PopupMenu>
   );
 }
-
 
 /**
  * A finished card is a record of what happened, not a fixture above the composer:
@@ -1972,7 +1808,6 @@ export function RuntimeDialogCard(props: { question: PendingRuntimeRequest }) {
   );
 }
 
-
 export function WorktreeSetupCard() {
   /* Read where used: the body runs once, and the snapshot changes per stage. */
   const row = () => setup() ?? EMPTY_SETUP;
@@ -2024,7 +1859,6 @@ export function WorktreeSetupCard() {
   );
 }
 
-
 export function SetupStageRow(props: { stage: () => SetupStage }) {
   const stage = () => props.stage();
   const glyph = () => {
@@ -2066,7 +1900,6 @@ export function SetupStageRow(props: { stage: () => SetupStage }) {
     </View>
   );
 }
-
 
 /** A footer control of T3 Code's composer: `ComposerControl`, sm and xs. */
 export function ComposerControl(props: {

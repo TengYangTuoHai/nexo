@@ -3,18 +3,15 @@
  * browse & register a folder on a connected machine.
  */
 
-import { Text, View, signal } from "nsh";
+import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { commandsForEnvironment } from "../../environments";
-import { activeThreadId } from "../../threads";
 import {
   environmentLabel,
   projectActionBusy,
   projectActionError,
-  registerSidebarProject,
   startNewThread,
 } from "../../appModel";
-import { mobileLiveSessions, mobileProjectGroups } from "../connected";
+import { createNewThreadBrowse, joinPath, parentOf } from "../shared/newThreadBrowse";
 import { projectMark } from "../../projectIdentity";
 import { m3 } from "../../theme";
 import { Icon } from "../../ui";
@@ -34,88 +31,23 @@ import {
 import folderIcon from "../../../assets/icons/folder.svg";
 import folderPlusIcon from "../../../assets/icons/folder-plus.svg";
 
-type Route = "projects" | "pick-env" | "browse";
-
 export function AndroidNewThreadSheet(props: { close: () => void; onDraftStarted: () => void }) {
-  const route = signal<Route>("projects");
-  const targetEnv = signal("");
-  const browsePath = signal("");
-  const entries = signal<string[]>([]);
-  const browseBusy = signal(false);
-  const browseError = signal("");
-
-  const liveEnvironments = () => mobileLiveSessions();
-  const groups = () => mobileProjectGroups();
-
-  const parentOf = (path: string): string | null => {
-    const trimmed = path.replace(/\/+$/, "");
-    if (trimmed === "" || trimmed === "/") return null;
-    const slash = trimmed.lastIndexOf("/");
-    if (slash <= 0) return "/";
-    return trimmed.slice(0, slash);
-  };
-
-  const joinPath = (dir: string, name: string): string => {
-    if (dir === "" || dir === "/") return `/${name}`;
-    return `${dir.replace(/\/+$/, "")}/${name}`;
-  };
-
-  const loadDirectory = async (envId: string, path = "") => {
-    const daemon = commandsForEnvironment(envId);
-    if (daemon === null) {
-      browseError.set(t("environment.isDisconnected"));
-      return;
-    }
-    browseBusy.set(true);
-    browseError.set("");
-    try {
-      const answer = await daemon.browseProjects(path);
-      browsePath.set(answer.path);
-      entries.set(answer.entries);
-    } catch (error: unknown) {
-      browseError.set(error instanceof Error ? error.message : String(error));
-    } finally {
-      browseBusy.set(false);
-    }
-  };
-
-  const beginAddProject = () => {
-    const live = liveEnvironments();
-    if (live.length === 0) return;
-    if (live.length === 1) {
-      targetEnv.set(live[0].id);
-      route.set("browse");
-      void loadDirectory(live[0].id);
-      return;
-    }
-    route.set("pick-env");
-  };
-
-  const registerCurrentPath = async () => {
-    const envId = targetEnv();
-    const path = browsePath().trim();
-    if (envId === "" || path === "") return;
-    await registerSidebarProject(envId, path);
-    if (projectActionError() === "") {
-      if (activeThreadId() === null) props.onDraftStarted();
-      else props.close();
-    }
-  };
-
-  const back = () => {
-    if (route() === "browse") {
-      if (liveEnvironments().length > 1) route.set("pick-env");
-      else route.set("projects");
-      return;
-    }
-    route.set("projects");
-  };
-
-  const title = () => {
-    if (route() === "pick-env") return t("dialogs.addProject.environments");
-    if (route() === "browse") return t("dialogs.addProject.title");
-    return t("sidebar.newThread");
-  };
+  const {
+    route,
+    targetEnv,
+    browsePath,
+    entries,
+    browseBusy,
+    browseError,
+    liveEnvironments,
+    groups,
+    loadDirectory,
+    selectEnvironment,
+    beginAddProject,
+    registerCurrentPath,
+    back,
+    title,
+  } = createNewThreadBrowse(props);
 
   return (
     <M3Sheet
@@ -136,11 +68,7 @@ export function AndroidNewThreadSheet(props: { close: () => void; onDraftStarted
                   {index() === 0 ? null : <M3Divider />}
                   <M3ChoiceItem
                     headline={session().label}
-                    onPress={() => {
-                      targetEnv.set(session().id);
-                      route.set("browse");
-                      void loadDirectory(session().id);
-                    }}
+                    onPress={() => selectEnvironment(session().id)}
                   />
                 </View>
               )}

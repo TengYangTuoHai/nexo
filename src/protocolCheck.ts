@@ -197,9 +197,13 @@ function record(value: unknown, path: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function fieldPath(path: string, key: string): string {
+  return `${path}.${key}`;
+}
+
 /** A key that must be there — `null` allowed, absence not. */
 function field(object: Record<string, unknown>, key: string, path: string): unknown {
-  if (!(key in object)) fail(`${path}.${key}`, "the key to be present");
+  if (!(key in object)) fail(fieldPath(path, key), "the key to be present");
   return object[key];
 }
 
@@ -209,7 +213,9 @@ function string(value: unknown, path: string): string {
 }
 
 function requiredString(object: Record<string, unknown>, key: string, path: string): string {
-  return string(field(object, key, path), `${path}.${key}`);
+  const value = field(object, key, path);
+  if (typeof value !== "string") fail(fieldPath(path, key), "a string");
+  return value;
 }
 
 /** A string whose key may be absent, which means the value the Rust side defaults
@@ -223,13 +229,15 @@ function defaultedString(
   if (!(key in object)) return fallback;
   const value = object[key];
   if (value === null) return fallback;
-  return string(value, `${path}.${key}`);
+  if (typeof value !== "string") fail(fieldPath(path, key), "a string");
+  return value;
 }
 
 function optionalString(object: Record<string, unknown>, key: string, path: string): string | null {
   const value = field(object, key, path);
   if (value === null) return null;
-  return string(value, `${path}.${key}`);
+  if (typeof value !== "string") fail(fieldPath(path, key), "a string");
+  return value;
 }
 
 /** A boolean whose key may be absent, which means the default the Rust side uses.
@@ -245,26 +253,26 @@ function optionalBoolean(
 ): boolean {
   if (!(key in object)) return fallback;
   const value = object[key];
-  if (typeof value !== "boolean") fail(`${path}.${key}`, "a boolean");
+  if (typeof value !== "boolean") fail(fieldPath(path, key), "a boolean");
   return value;
 }
 
 function boolean(object: Record<string, unknown>, key: string, path: string): boolean {
   const value = field(object, key, path);
-  if (typeof value !== "boolean") fail(`${path}.${key}`, "a boolean");
+  if (typeof value !== "boolean") fail(fieldPath(path, key), "a boolean");
   return value;
 }
 
 function number(object: Record<string, unknown>, key: string, path: string): number {
   const value = field(object, key, path);
-  if (typeof value !== "number" || !Number.isFinite(value)) fail(`${path}.${key}`, "a finite number");
+  if (typeof value !== "number" || !Number.isFinite(value)) fail(fieldPath(path, key), "a finite number");
   return value;
 }
 
 function optionalNumber(object: Record<string, unknown>, key: string, path: string): number | null {
   const value = field(object, key, path);
   if (value === null) return null;
-  if (typeof value !== "number" || !Number.isFinite(value)) fail(`${path}.${key}`, "a finite number");
+  if (typeof value !== "number" || !Number.isFinite(value)) fail(fieldPath(path, key), "a finite number");
   return value;
 }
 
@@ -286,27 +294,104 @@ export function sequence(value: unknown, path: string): number {
   return value;
 }
 
+function sequenceField(object: Record<string, unknown>, key: string, path: string): number {
+  const value = field(object, key, path);
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+    fail(fieldPath(path, key), "an integer JavaScript can hold exactly", "PROTOCOL_SEQ_OUT_OF_RANGE");
+  }
+  if (value < 0 || value > MAX_SAFE_SEQ) {
+    fail(fieldPath(path, key), `a sequence between 0 and ${MAX_SAFE_SEQ}`, "PROTOCOL_SEQ_OUT_OF_RANGE");
+  }
+  return value;
+}
+
 function optionalSequence(object: Record<string, unknown>, key: string, path: string): number | null {
   const value = field(object, key, path);
   if (value === null) return null;
-  return sequence(value, `${path}.${key}`);
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+    fail(fieldPath(path, key), "an integer JavaScript can hold exactly", "PROTOCOL_SEQ_OUT_OF_RANGE");
+  }
+  if (value < 0 || value > MAX_SAFE_SEQ) {
+    fail(fieldPath(path, key), `a sequence between 0 and ${MAX_SAFE_SEQ}`, "PROTOCOL_SEQ_OUT_OF_RANGE");
+  }
+  return value;
+}
+
+type EnumSpec<T extends string> = {
+  readonly set: ReadonlySet<string>;
+  readonly expected: string;
+  readonly _type?: T;
+};
+
+function makeEnum<T extends string>(allowed: readonly T[]): EnumSpec<T> {
+  return {
+    set: new Set<string>(allowed),
+    expected: allowed.join(", "),
+  };
 }
 
 function enumValue<T extends string>(
   value: unknown,
-  allowed: readonly T[],
+  spec: EnumSpec<T>,
   path: string,
 ): T {
   const text = string(value, path);
-  if (!allowed.includes(text as T)) {
-    fail(path, `one of ${allowed.join(", ")}, got ${JSON.stringify(text)}`, "PROTOCOL_UNKNOWN_KIND");
+  if (!spec.set.has(text)) {
+    fail(path, `one of ${spec.expected}, got ${JSON.stringify(text)}`, "PROTOCOL_UNKNOWN_KIND");
   }
   return text as T;
 }
 
+function enumField<T extends string>(
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+  spec: EnumSpec<T>,
+): T {
+  const value = field(object, key, path);
+  if (typeof value !== "string") fail(fieldPath(path, key), "a string");
+  if (!spec.set.has(value)) {
+    fail(fieldPath(path, key), `one of ${spec.expected}, got ${JSON.stringify(value)}`, "PROTOCOL_UNKNOWN_KIND");
+  }
+  return value as T;
+}
+
+function defaultedEnumField<T extends string>(
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+  fallback: string,
+  spec: EnumSpec<T>,
+): T {
+  const value = defaultedString(object, key, path, fallback);
+  if (!spec.set.has(value)) {
+    fail(fieldPath(path, key), `one of ${spec.expected}, got ${JSON.stringify(value)}`, "PROTOCOL_UNKNOWN_KIND");
+  }
+  return value as T;
+}
+
+function optionalEnumField<T extends string>(
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+  spec: EnumSpec<T>,
+): T | null {
+  const value = field(object, key, path);
+  if (value === null) return null;
+  if (typeof value !== "string") fail(fieldPath(path, key), "a string");
+  if (!spec.set.has(value)) {
+    fail(fieldPath(path, key), `one of ${spec.expected}, got ${JSON.stringify(value)}`, "PROTOCOL_UNKNOWN_KIND");
+  }
+  return value as T;
+}
+
 function list<T>(value: unknown, path: string, item: (value: unknown, path: string) => T): T[] {
   if (!Array.isArray(value)) fail(path, "an array");
-  return (value as unknown[]).map((entry, index) => item(entry, `${path}[${index}]`));
+  const out = new Array<T>(value.length);
+  for (let index = 0; index < value.length; index += 1) {
+    out[index] = item(value[index], `${path}[${index}]`);
+  }
+  return out;
 }
 
 function optionalList<T>(
@@ -316,13 +401,35 @@ function optionalList<T>(
   item: (value: unknown, path: string) => T,
 ): T[] {
   const value = field(object, key, path);
-  if (!Array.isArray(value)) fail(`${path}.${key}`, "an array");
-  return (value as unknown[]).map((entry, index) => item(entry, `${path}.${key}[${index}]`));
+  if (!Array.isArray(value)) fail(fieldPath(path, key), "an array");
+  const len = value.length;
+  if (len === 0) return [];
+  const base = fieldPath(path, key);
+  const out = new Array<T>(len);
+  for (let index = 0; index < len; index += 1) {
+    out[index] = item(value[index], `${base}[${index}]`);
+  }
+  return out;
+}
+
+function stringListField(
+  object: Record<string, unknown>,
+  key: string,
+  path: string,
+): string[] {
+  const value = field(object, key, path);
+  if (!Array.isArray(value)) fail(fieldPath(path, key), "an array");
+  for (let index = 0; index < value.length; index += 1) {
+    if (typeof value[index] !== "string") {
+      fail(`${path}.${key}[${index}]`, "a string");
+    }
+  }
+  return value as string[];
 }
 
 /* ------------------------------------------------------------------ enums ---- */
 
-const RUN_STATUSES = [
+const RUN_STATUSES = makeEnum([
   "preparing",
   "queued",
   "starting",
@@ -333,10 +440,10 @@ const RUN_STATUSES = [
   "failed",
   "cancelled",
   "rolledBack",
-] as const;
+] as const);
 
-const PROMPT_INTENTS = ["turnStart", "queuedTurn", "steer", "promotedQueuedToSteer"] as const;
-const THREAD_STATUSES = [
+const PROMPT_INTENTS = makeEnum(["turnStart", "queuedTurn", "steer", "promotedQueuedToSteer"] as const);
+const THREAD_STATUSES = makeEnum([
   "idle",
   "preparing",
   "queued",
@@ -348,31 +455,31 @@ const THREAD_STATUSES = [
   "failed",
   "cancelled",
   "rolledBack",
-] as const;
+] as const);
 
-const RUNTIME_STATES = ["absent", "starting", "running", "waiting", "stopping", "gone"] as const;
-const AGENT_KINDS = ["pi", "dsh", "codex", "claude", "omp", "ei", "agy"] as const;
-const JOB_STATUSES = ["running", "stopping", "completed", "killed", "failed"] as const;
-const TODO_STATUSES = ["pending", "in_progress", "completed"] as const;
-const DIALOG_KINDS = ["select", "confirm", "input", "editor", "ask"] as const;
-const ASK_KINDS = ["select", "text"] as const;
-const MESSAGE_ROLES = ["user", "assistant", "system"] as const;
-const CALL_STATES = ["running", "done", "failed"] as const;
-const SETUP_PHASES = ["running", "done", "failed"] as const;
-const SETUP_STAGE_STATUSES = [
+const RUNTIME_STATES = makeEnum(["absent", "starting", "running", "waiting", "stopping", "gone"] as const);
+const AGENT_KINDS = makeEnum(["pi", "dsh", "codex", "claude", "omp", "ei", "agy"] as const);
+const JOB_STATUSES = makeEnum(["running", "stopping", "completed", "killed", "failed"] as const);
+const TODO_STATUSES = makeEnum(["pending", "in_progress", "completed"] as const);
+const DIALOG_KINDS = makeEnum(["select", "confirm", "input", "editor", "ask"] as const);
+const ASK_KINDS = makeEnum(["select", "text"] as const);
+const MESSAGE_ROLES = makeEnum(["user", "assistant", "system"] as const);
+const CALL_STATES = makeEnum(["running", "done", "failed"] as const);
+const SETUP_PHASES = makeEnum(["running", "done", "failed"] as const);
+const SETUP_STAGE_STATUSES = makeEnum([
   "pending",
   "running",
   "done",
   "skipped",
   "warning",
   "failed",
-] as const;
-const RECEIPT_STATES = ["received", "dispatching", "unknown", "completed", "failed"] as const;
-const PATH_SOURCES = ["inherited", "loginShell"] as const;
-const RESYNC_REASONS = ["cursorTooOld", "gapTooWide", "replayTooLarge", "storeReplaced"] as const;
-const RETRIES = ["never", "sameCommand", "newCommand"] as const;
+] as const);
+const RECEIPT_STATES = makeEnum(["received", "dispatching", "unknown", "completed", "failed"] as const);
+const PATH_SOURCES = makeEnum(["inherited", "loginShell"] as const);
+const RESYNC_REASONS = makeEnum(["cursorTooOld", "gapTooWide", "replayTooLarge", "storeReplaced"] as const);
+const RETRIES = makeEnum(["never", "sameCommand", "newCommand"] as const);
 
-const ERROR_CODES = [
+const ERROR_CODES = makeEnum([
   "BAD_REQUEST",
   "UNKNOWN_METHOD",
   "PROTOCOL_VERSION_UNSUPPORTED",
@@ -389,7 +496,9 @@ const ERROR_CODES = [
   "STORE_MISMATCH",
   "UNSUPPORTED_CAPABILITY",
   "INTERNAL",
-] as const;
+] as const);
+
+const METHOD_ENUM = makeEnum(METHODS);
 
 /* --------------------------------------------------------------- entities ---- */
 
@@ -428,7 +537,7 @@ export function checkPiProgram(value: unknown, path = "value"): PiProgram {
     configured: optionalString(object, "configured", path),
     resolved: optionalString(object, "resolved", path),
     problem: optionalString(object, "problem", path),
-    pathSource: checkPathSource(field(object, "pathSource", path), `${path}.pathSource`),
+    pathSource: enumField(object, "pathSource", path, PATH_SOURCES),
   };
   if (program.resolved === null && program.problem === null) {
     fail(path, "a reason why there is no Pi program to start");
@@ -444,7 +553,7 @@ function checkRun(value: unknown, path: string): Run {
   return {
     id: requiredString(object, "id", path),
     threadId: requiredString(object, "threadId", path),
-    status: enumValue(field(object, "status", path), RUN_STATUSES, `${path}.status`),
+    status: enumField(object, "status", path, RUN_STATUSES),
     requestedAtMs: optionalNumber(object, "requestedAtMs", path),
     startedAtMs: optionalNumber(object, "startedAtMs", path),
     completedAtMs: optionalNumber(object, "completedAtMs", path),
@@ -456,7 +565,7 @@ function checkLatestMessage(value: unknown, path: string): LatestMessage {
   const object = record(value, path);
   return {
     id: requiredString(object, "id", path),
-    role: enumValue(field(object, "role", path), MESSAGE_ROLES, `${path}.role`),
+    role: enumField(object, "role", path, MESSAGE_ROLES),
     text: requiredString(object, "text", path),
     atMs: optionalNumber(object, "atMs", path),
   };
@@ -473,11 +582,7 @@ export function checkThreadShell(value: unknown, path = "value"): ThreadShell {
     title: requiredString(object, "title", path),
     /* Both fields arrived after the first protocol version, so an absent one is
      * the value that build behaved as: Pi, and no permission prompts. */
-    agent: enumValue(
-      defaultedString(object, "agent", path, "pi"),
-      AGENT_KINDS,
-      `${path}.agent`,
-    ),
+    agent: defaultedEnumField(object, "agent", path, "pi", AGENT_KINDS),
     /* The ids belong to the agent — a harness host names its own permission
      * presets — so any non-empty word is a mode. The catalog that says which are
      * real comes from the daemon, and the picker only offers those. */
@@ -488,7 +593,7 @@ export function checkThreadShell(value: unknown, path = "value"): ThreadShell {
     sessionId: optionalString(object, "sessionId", path),
     model: model === null ? null : checkModel(model, `${path}.model`),
     thinkingLevel: optionalString(object, "thinkingLevel", path),
-    status: enumValue(field(object, "status", path), THREAD_STATUSES, `${path}.status`) as ThreadStatus,
+    status: enumField(object, "status", path, THREAD_STATUSES) as ThreadStatus,
     run: run === null ? null : checkRun(run, `${path}.run`),
     latestMessage: latest === null ? null : checkLatestMessage(latest, `${path}.latestMessage`),
     messageCount: number(object, "messageCount", path),
@@ -499,7 +604,7 @@ export function checkThreadShell(value: unknown, path = "value"): ThreadShell {
     pinnedAtMs: optionalNumber(object, "pinnedAtMs", path),
     archivedAtMs: optionalNumber(object, "archivedAtMs", path),
     deletedAtMs: optionalNumber(object, "deletedAtMs", path),
-    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    throughSeq: sequenceField(object, "throughSeq", path),
   };
 }
 
@@ -509,12 +614,12 @@ export function checkRuntime(value: unknown, path = "value"): Runtime {
   return {
     id: requiredString(object, "id", path),
     threadId: requiredString(object, "threadId", path),
-    state: enumValue(field(object, "state", path), RUNTIME_STATES, `${path}.state`),
+    state: enumField(object, "state", path, RUNTIME_STATES),
     epoch: optionalString(object, "epoch", path),
     startedAtMs: optionalNumber(object, "startedAtMs", path),
     lastError: optionalString(object, "lastError", path),
     dialog: dialog === null ? null : checkDialog(dialog, `${path}.dialog`),
-    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    throughSeq: sequenceField(object, "throughSeq", path),
   };
 }
 
@@ -535,7 +640,7 @@ function checkAskQuestion(value: unknown, path: string): AskQuestion {
   const object = record(value, path);
   return {
     id: requiredString(object, "id", path),
-    kind: enumValue(field(object, "kind", path), ASK_KINDS, `${path}.kind`),
+    kind: enumField(object, "kind", path, ASK_KINDS),
     prompt: requiredString(object, "prompt", path),
     description: optionalString(object, "description", path),
     header: optionalString(object, "header", path),
@@ -552,12 +657,12 @@ export function checkDialog(value: unknown, path = "value"): Dialog {
   const object = record(value, path);
   return {
     id: requiredString(object, "id", path),
-    kind: enumValue(field(object, "kind", path), DIALOG_KINDS, `${path}.kind`),
+    kind: enumField(object, "kind", path, DIALOG_KINDS),
     title: optionalString(object, "title", path),
     message: optionalString(object, "message", path),
     placeholder: optionalString(object, "placeholder", path),
     prefill: optionalString(object, "prefill", path),
-    options: list(field(object, "options", path), `${path}.options`, string),
+    options: stringListField(object, "options", path),
     questions: list(field(object, "questions", path), `${path}.questions`, checkAskQuestion),
     timeoutMs: optionalNumber(object, "timeoutMs", path),
     askedAtMs: number(object, "askedAtMs", path),
@@ -628,22 +733,20 @@ export function checkMessageContent(value: unknown, path = "value"): MessageCont
 
 export function checkMessage(value: unknown, path = "value"): Message {
   const object = record(value, path);
-  const intent = field(object, "intent", path);
   return {
     id: requiredString(object, "id", path),
     threadId: requiredString(object, "threadId", path),
     runId: optionalString(object, "runId", path),
-    role: enumValue(field(object, "role", path), MESSAGE_ROLES, `${path}.role`),
+    role: enumField(object, "role", path, MESSAGE_ROLES),
     content: checkMessageContent(field(object, "content", path), `${path}.content`),
-    thinking: optionalList(object, "thinking", path, (entry, entryPath) => string(entry, entryPath)),
+    thinking: stringListField(object, "thinking", path),
     atMs: optionalNumber(object, "atMs", path),
-    intent:
-      intent === null ? null : enumValue(intent, PROMPT_INTENTS, `${path}.intent`),
+    intent: optionalEnumField(object, "intent", path, PROMPT_INTENTS),
     stopReason: optionalString(object, "stopReason", path),
     outputTokens: defaultedNumber(object, "outputTokens", path),
     durationMs: defaultedNumber(object, "durationMs", path),
     streaming: optionalBoolean(object, "streaming", path, false),
-    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    throughSeq: sequenceField(object, "throughSeq", path),
   };
 }
 
@@ -657,12 +760,12 @@ export function checkCall(value: unknown, path = "value"): Call {
     messageId: requiredString(object, "messageId", path),
     name: requiredString(object, "name", path),
     arguments: (argumentsValue === null ? null : record(argumentsValue, `${path}.arguments`)) as JsonValue | null,
-    state: enumValue(field(object, "state", path), CALL_STATES, `${path}.state`),
+    state: enumField(object, "state", path, CALL_STATES),
     output: output === null ? null : string(output, `${path}.output`),
     details: field(object, "details", path) as JsonValue | null,
     startedAtMs: optionalNumber(object, "startedAtMs", path),
     endedAtMs: optionalNumber(object, "endedAtMs", path),
-    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    throughSeq: sequenceField(object, "throughSeq", path),
   };
 }
 
@@ -696,12 +799,12 @@ export function checkJob(value: unknown, path = "value"): Job {
     threadId: requiredString(object, "threadId", path),
     label: requiredString(object, "label", path),
     kind: requiredString(object, "kind", path),
-    status: enumValue(field(object, "status", path), JOB_STATUSES, `${path}.status`) as Job["status"],
+    status: enumField(object, "status", path, JOB_STATUSES) as Job["status"],
     detail: optionalString(object, "detail", path),
     output: optionalString(object, "output", path),
     startedAtMs: number(object, "startedAtMs", path),
     completedAtMs: optionalNumber(object, "completedAtMs", path),
-    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    throughSeq: sequenceField(object, "throughSeq", path),
   };
 }
 
@@ -717,7 +820,7 @@ export function checkUsage(value: unknown, path = "value"): Usage {
     outputTokens: optionalNumber(object, "outputTokens", path),
     cacheReadTokens: optionalNumber(object, "cacheReadTokens", path),
     cacheWriteTokens: optionalNumber(object, "cacheWriteTokens", path),
-    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    throughSeq: sequenceField(object, "throughSeq", path),
   };
 }
 
@@ -727,7 +830,7 @@ export function checkQueue(value: unknown, path = "value"): Queue {
     threadId: requiredString(object, "threadId", path),
     steering: optionalList(object, "steering", path, checkQueuedPrompt),
     followUp: optionalList(object, "followUp", path, checkQueuedPrompt),
-    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    throughSeq: sequenceField(object, "throughSeq", path),
   };
 }
 
@@ -735,7 +838,7 @@ export function checkTodoItem(value: unknown, path = "value"): TodoItem {
   const object = record(value, path);
   return {
     content: requiredString(object, "content", path),
-    status: enumValue(field(object, "status", path), TODO_STATUSES, `${path}.status`) as TodoStatus,
+    status: enumField(object, "status", path, TODO_STATUSES) as TodoStatus,
   };
 }
 
@@ -745,7 +848,7 @@ export function checkTodoList(value: unknown, path = "value"): TodoList {
   return {
     threadId: requiredString(object, "threadId", path),
     items: optionalList(object, "items", path, checkTodoItem),
-    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    throughSeq: sequenceField(object, "throughSeq", path),
   };
 }
 
@@ -755,7 +858,7 @@ function checkSetupStage(value: unknown, path: string): SetupStage {
   const object = record(value, path);
   return {
     id: requiredString(object, "id", path),
-    status: enumValue(field(object, "status", path), SETUP_STAGE_STATUSES, `${path}.status`),
+    status: enumField(object, "status", path, SETUP_STAGE_STATUSES),
     detail: optionalString(object, "detail", path),
   };
 }
@@ -767,7 +870,7 @@ export function checkWorktreeSetup(value: unknown, path = "value"): WorktreeSetu
   return {
     threadId: requiredString(object, "threadId", path),
     sequence: number(object, "sequence", path),
-    phase: enumValue(field(object, "phase", path), SETUP_PHASES, `${path}.phase`),
+    phase: enumField(object, "phase", path, SETUP_PHASES),
     startedAtMs: number(object, "startedAtMs", path),
     endedAtMs: optionalNumber(object, "endedAtMs", path),
     branch: requiredString(object, "branch", path),
@@ -775,7 +878,7 @@ export function checkWorktreeSetup(value: unknown, path = "value"): WorktreeSetu
     worktreePath: optionalString(object, "worktreePath", path),
     stages: list(field(object, "stages", path), `${path}.stages`, checkSetupStage),
     error: optionalString(object, "error", path),
-    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    throughSeq: sequenceField(object, "throughSeq", path),
   };
 }
 
@@ -789,7 +892,7 @@ export function checkTranscriptPage(value: unknown, path = "value"): TranscriptP
     calls: optionalList(object, "calls", path, checkCall),
     ...(object.runs === undefined ? {} : { runs: optionalList(object, "runs", path, checkRun) }),
     nextCursor: optionalString(object, "nextCursor", path),
-    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    throughSeq: sequenceField(object, "throughSeq", path),
     truncated: boolean(object, "truncated", path),
     totalMessages: number(object, "totalMessages", path),
   };
@@ -825,7 +928,7 @@ export function checkThreadPage(value: unknown, path = "value"): ThreadPage {
   return {
     items: optionalList(object, "items", path, checkThreadShell),
     nextCursor: optionalString(object, "nextCursor", path),
-    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    throughSeq: sequenceField(object, "throughSeq", path),
     truncated: boolean(object, "truncated", path),
     total: number(object, "total", path),
   };
@@ -878,7 +981,7 @@ export function checkEventBody(value: unknown, path = "value"): EventBody {
 export function checkThreadEvent(value: unknown, path = "value"): ThreadEvent {
   const object = record(value, path);
   return {
-    seq: sequence(field(object, "seq", path), `${path}.seq`),
+    seq: sequenceField(object, "seq", path),
     epoch: optionalString(object, "epoch", path),
     epochSeq: optionalSequence(object, "epochSeq", path),
     threadId: requiredString(object, "threadId", path),
@@ -904,7 +1007,7 @@ function checkStoreInfo(value: unknown, path: string): StoreInfo {
     storeId: requiredString(object, "storeId", path),
     protocolVersion: number(object, "protocolVersion", path),
     daemonVersion: requiredString(object, "daemonVersion", path),
-    newestSeq: sequence(field(object, "newestSeq", path), `${path}.newestSeq`),
+    newestSeq: sequenceField(object, "newestSeq", path),
   };
 }
 
@@ -920,8 +1023,6 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
   const todos = "todos" in object && object["todos"] !== null
     ? checkTodoList(object["todos"], `${path}.todos`)
     : null;
-  /* Absent on a daemon that has never reported a job, which is an empty roster. */
-  const jobs = "jobs" in object ? object["jobs"] : [];
   const runtime = field(object, "runtime", path);
   /* Absent on a daemon that does not send the listed threads' runtimes yet; an
    * absent list is the same empty answer as a daemon that has none to send. */
@@ -931,7 +1032,7 @@ function checkSnapshot(value: unknown, path: string): Snapshot {
     subscriptionId: requiredString(object, "subscriptionId", path),
     scope: checkScope(field(object, "scope", path), `${path}.scope`),
     storeId: requiredString(object, "storeId", path),
-    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    throughSeq: sequenceField(object, "throughSeq", path),
     threads: checkThreadPage(field(object, "threads", path), `${path}.threads`),
     transcript: transcript === null ? null : checkTranscriptPage(transcript, `${path}.transcript`),
     queue: queue === null ? null : checkQueue(queue, `${path}.queue`),
@@ -949,8 +1050,8 @@ function checkReplay(value: unknown, path: string): Replay {
   return {
     storeId: requiredString(object, "storeId", path),
     subscriptionId: requiredString(object, "subscriptionId", path),
-    fromSeq: sequence(field(object, "fromSeq", path), `${path}.fromSeq`),
-    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    fromSeq: sequenceField(object, "fromSeq", path),
+    throughSeq: sequenceField(object, "throughSeq", path),
     events: optionalList(object, "events", path, checkThreadEvent),
     truncated: boolean(object, "truncated", path),
   };
@@ -960,7 +1061,7 @@ function checkSynchronized(value: unknown, path: string): Synchronized {
   const object = record(value, path);
   return {
     subscriptionId: requiredString(object, "subscriptionId", path),
-    throughSeq: sequence(field(object, "throughSeq", path), `${path}.throughSeq`),
+    throughSeq: sequenceField(object, "throughSeq", path),
     storeId: requiredString(object, "storeId", path),
   };
 }
@@ -969,13 +1070,9 @@ function checkResyncRequired(value: unknown, path: string): ResyncRequired {
   const object = record(value, path);
   return {
     subscriptionId: requiredString(object, "subscriptionId", path),
-    reason: enumValue(
-      field(object, "reason", path),
-      RESYNC_REASONS,
-      `${path}.reason`,
-    ) as ResyncReason,
-    oldestSeq: sequence(field(object, "oldestSeq", path), `${path}.oldestSeq`),
-    newestSeq: sequence(field(object, "newestSeq", path), `${path}.newestSeq`),
+    reason: enumField(object, "reason", path, RESYNC_REASONS) as ResyncReason,
+    oldestSeq: sequenceField(object, "oldestSeq", path),
+    newestSeq: sequenceField(object, "newestSeq", path),
     storeId: requiredString(object, "storeId", path),
   };
 }
@@ -985,9 +1082,9 @@ function checkResyncRequired(value: unknown, path: string): ResyncRequired {
 export function checkErrorBody(value: unknown, path = "value"): ProtocolErrorBody {
   const object = record(value, path);
   return {
-    code: enumValue(field(object, "code", path), ERROR_CODES, `${path}.code`) as ErrorCode,
+    code: enumField(object, "code", path, ERROR_CODES) as ErrorCode,
     message: requiredString(object, "message", path),
-    retry: enumValue(field(object, "retry", path), RETRIES, `${path}.retry`) as Retry,
+    retry: enumField(object, "retry", path, RETRIES) as Retry,
     details: field(object, "details", path) as JsonValue | null,
   };
 }
@@ -1009,18 +1106,12 @@ export function checkResponse(value: unknown, path = "value"): Response {
   };
 }
 
-function checkMethod(value: unknown, path: string): Method {
-  return enumValue(value, METHODS, path);
-}
-
 function checkHello(value: unknown, path: string): Hello {
   const object = record(value, path);
   return {
     protocolVersion: number(object, "protocolVersion", path),
     clientVersion: requiredString(object, "clientVersion", path),
-    capabilities: optionalList(object, "capabilities", path, (entry, entryPath) =>
-      string(entry, entryPath),
-    ),
+    capabilities: stringListField(object, "capabilities", path),
   };
 }
 
@@ -1029,9 +1120,7 @@ function checkWelcome(value: unknown, path: string): Welcome {
   return {
     protocolVersion: number(object, "protocolVersion", path),
     store: checkStoreInfo(field(object, "store", path), `${path}.store`),
-    capabilities: optionalList(object, "capabilities", path, (entry, entryPath) =>
-      string(entry, entryPath),
-    ),
+    capabilities: stringListField(object, "capabilities", path),
   };
 }
 
@@ -1123,7 +1212,7 @@ export function checkRequest(value: unknown, path = "request"): Request {
   return {
     requestId: requiredString(object, "requestId", path),
     commandId: requiredString(object, "commandId", path),
-    method: checkMethod(field(object, "method", path), `${path}.method`),
+    method: enumField(object, "method", path, METHOD_ENUM),
     payload: field(object, "payload", path) as JsonValue,
   };
 }
@@ -1144,8 +1233,8 @@ export function checkReceipt(value: unknown, path = "receipt"): CommandReceipt {
   return {
     commandId: requiredString(object, "commandId", path),
     threadId: optionalString(object, "threadId", path),
-    method: checkMethod(field(object, "method", path), `${path}.method`),
-    state: enumValue(field(object, "state", path), RECEIPT_STATES, `${path}.state`) as ReceiptState,
+    method: enumField(object, "method", path, METHOD_ENUM),
+    state: enumField(object, "state", path, RECEIPT_STATES) as ReceiptState,
     response: response === null ? null : checkResponse(response, `${path}.response`),
     createdAtMs: number(object, "createdAtMs", path),
     updatedAtMs: number(object, "updatedAtMs", path),
@@ -1167,7 +1256,7 @@ export function decodeServerFrame(text: string): ServerFrame {
 export function checkUpdate(value: unknown, path = "update"): Update {
   const object = record(value, path);
   const events = optionalList(object, "events", path, checkThreadEvent);
-  const throughSeq = sequence(field(object, "throughSeq", path), `${path}.throughSeq`);
+  const throughSeq = sequenceField(object, "throughSeq", path);
   if (events.some(event => event.seq > throughSeq)) fail(`${path}.events`, "events at or below throughSeq");
   return {
     subscriptionId: requiredString(object, "subscriptionId", path),

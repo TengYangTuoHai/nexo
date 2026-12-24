@@ -363,6 +363,38 @@ export function UserMessage(props: { row: () => UserMessageRow }) {
   );
 }
 
+function sameMinimapBasis(
+  previousRows: readonly TranscriptRow[],
+  nextRows: readonly TranscriptRow[],
+  previousItems: readonly MinimapItem[],
+): boolean {
+  if (previousItems.length === 0 && nextRows.length > 0) return false;
+  if (previousRows.length !== nextRows.length) return false;
+  let seenUserAfter = false;
+  for (let index = nextRows.length - 1; index >= 0; index -= 1) {
+    const prev = previousRows[index]!;
+    const next = nextRows[index]!;
+    if (prev !== next) {
+      if (prev.kind === "process" && next.kind === "process") continue;
+      if (prev.kind === "working" && next.kind === "working") continue;
+      if (
+        !seenUserAfter
+        && prev.kind === "assistant"
+        && next.kind === "assistant"
+        && prev.id === next.id
+        && (next.streaming === true || next.live === true)
+        && prev.text.trim() !== ""
+        && next.text.trim() !== ""
+      ) {
+        continue;
+      }
+      return false;
+    }
+    if (next.kind === "user") seenUserAfter = true;
+  }
+  return true;
+}
+
 export function Transcript(props: { compact?: boolean }) {
   let list: ListRef | null = null;
   let followingEnd = true;
@@ -374,7 +406,15 @@ export function Transcript(props: { compact?: boolean }) {
   });
   const viewportWidth = signal(0);
   const viewportHeight = signal(0);
-  const minimap = computed(() => minimapItems(rows()));
+  let prevMinimapRows: readonly TranscriptRow[] = NO_ROWS;
+  let prevMinimapItems: MinimapItem[] = [];
+  const minimap = computed(() => {
+    const current = rows();
+    if (sameMinimapBasis(prevMinimapRows, current, prevMinimapItems)) return prevMinimapItems;
+    prevMinimapRows = current;
+    prevMinimapItems = minimapItems(current);
+    return prevMinimapItems;
+  });
   const noteViewableItems = (info: {
     viewableItems: readonly { index: number; isViewable: boolean }[];
   }) => {
