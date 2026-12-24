@@ -2102,7 +2102,7 @@ mod tests {
             &accounts,
             &keys,
             &one.target(),
-            &r#"{"name":"one","host":"two.local","user":"ada","password":"x"}"#.to_owned(),
+            r#"{"name":"one","host":"two.local","user":"ada","password":"x"}"#,
         )
         .unwrap_err();
         assert!(refused.contains("already saved"), "{refused}");

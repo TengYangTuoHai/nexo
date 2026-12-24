@@ -484,6 +484,9 @@ struct State {
     /// Wrappers for the next transports this table starts, queued by tests to
     /// stand in for a real process that does not end when its parent does.
     test_transports: Vec<TransportWrapper>,
+    /// Set once `shutdown()` begins so in-flight or late callers cannot spawn
+    /// orphan agent processes after teardown starts.
+    stopping: bool,
 }
 
 /// What the table decided for a thread that was asked to be up.
@@ -527,6 +530,7 @@ impl RuntimeManager {
                 live: HashMap::new(),
                 starting: HashSet::new(),
                 test_transports: Vec::new(),
+                stopping: false,
             }),
             started: Condvar::new(),
         }
@@ -613,7 +617,15 @@ impl RuntimeManager {
             };
             let started = start_process(&ticket);
             let mut state = self.state.lock().expect("runtime table");
+            let mut late_stop = None;
             let outcome = match started {
+                Ok(runtime) if state.stopping => {
+                    state.abandon(&ticket);
+                    late_stop = Some(runtime);
+                    Err(RuntimeError::Startup(
+                        "the daemon is shutting down".to_owned(),
+                    ))
+                }
                 Ok(runtime) => Ok(StartOutcome::Started {
                     handle: state.publish(&ticket, runtime),
                 }),
@@ -624,6 +636,10 @@ impl RuntimeManager {
             };
             drop(state);
             self.started.notify_all();
+            if let Some(runtime) = late_stop {
+                runtime.transport.close();
+                runtime.transport.join_within(STOP_JOIN_WAIT);
+            }
             return outcome;
         }
     }
@@ -709,8 +725,10 @@ impl RuntimeManager {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
+        state.stopping = true;
         let runtimes: Vec<_> = state.live.drain().map(|(_, runtime)| runtime).collect();
         drop(state);
+        self.started.notify_all();
         for runtime in &runtimes {
             runtime.transport.close();
         }
@@ -743,6 +761,11 @@ impl State {
     /// start when the answer is that it starts one. Everything here is cheap;
     /// stopping the process a `Replace` names is the caller's, outside the lock.
     fn claim(&mut self, spec: &RuntimeSpec) -> Result<Claim, RuntimeError> {
+        if self.stopping {
+            return Err(RuntimeError::Startup(
+                "the daemon is shutting down".to_owned(),
+            ));
+        }
         if let Some(existing) = self.live.get(&spec.thread_id) {
             if existing.transport.is_alive() && existing.workspace == spec.workspace {
                 return Ok(Claim::Live(RuntimeHandle {

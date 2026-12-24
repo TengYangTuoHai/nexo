@@ -2354,7 +2354,7 @@ mod tests {
         let details = &ended[0]["result"]["details"];
         assert_eq!(details["language"], json!("typescript"));
         assert_eq!(details["subCalls"][0]["name"], json!("bash"));
-        assert!(state.subcalls.get("run-1").is_none(), "a settled program drops its list");
+        assert!(!state.subcalls.contains_key("run-1"), "a settled program drops its list");
     }
 
     #[test]

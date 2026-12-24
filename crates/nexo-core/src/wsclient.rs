@@ -95,6 +95,9 @@ pub struct WsClient {
     /// Bytes that arrived with the handshake response and belong to the first
     /// frame.
     pending: Mutex<Vec<u8>>,
+    /// In-progress fragmented message state preserved across interleaved control
+    /// frames (`Ping`/`Pong`) and idle read ticks between fragments.
+    fragment: Mutex<(Option<u8>, Vec<u8>)>,
     writer: Mutex<TcpStream>,
     /// Set past a frame this client refused, so a caller that ignores one error
     /// cannot read the middle of a message as a frame.
@@ -168,6 +171,7 @@ impl WsClient {
         Ok(WsClient {
             reader: Mutex::new(stream),
             pending: Mutex::new(pending),
+            fragment: Mutex::new((None, Vec::new())),
             writer: Mutex::new(writer),
             broken: Mutex::new(None),
         })
@@ -194,18 +198,23 @@ impl WsClient {
     /// Reads one message. Blocking, and bounded by the read timeout the caller
     /// set on the socket.
     pub fn read(&self) -> Result<Frame, WsError> {
-        let mut message: Vec<u8> = Vec::new();
-        let mut kind: Option<u8> = None;
         loop {
             let (fin, opcode, payload) = self.read_frame()?;
             match opcode {
+                // RFC 6455 §5.4 allows control frames to be injected in the middle
+                // of a fragmented message; `self.fragment` preserves the in-progress
+                // fragments while we surface Ping/Pong to the caller.
                 OP_PING => return Ok(Frame::Ping(payload)),
                 OP_PONG => return Ok(Frame::Pong),
                 OP_CLOSE => return Ok(Frame::Close),
                 OP_CONTINUATION | OP_TEXT | OP_BINARY => {
+                    let mut frag = self.fragment.lock().map_err(|_| {
+                        WsError::Io("the socket's fragment buffer was poisoned".to_owned())
+                    })?;
+                    let (ref mut kind, ref mut message) = *frag;
                     // A continuation without a first part, or a new message
                     // before the previous one finished, is not this protocol.
-                    match kind {
+                    match *kind {
                         None if opcode == OP_CONTINUATION => {
                             return Err(self.fail("a continuation arrived with no message open"));
                         }
@@ -222,9 +231,12 @@ impl WsClient {
                     if !fin {
                         continue;
                     }
-                    return Ok(match kind {
-                        Some(OP_BINARY) => Frame::Binary(message),
-                        _ => match String::from_utf8(message) {
+                    let completed_kind = kind.take();
+                    let completed = std::mem::take(message);
+                    drop(frag);
+                    return Ok(match completed_kind {
+                        Some(OP_BINARY) => Frame::Binary(completed),
+                        _ => match String::from_utf8(completed) {
                             Ok(text) => Frame::Text(text),
                             Err(_) => return Err(self.fail("a text message that is not UTF-8")),
                         },
@@ -277,18 +289,26 @@ impl WsClient {
     }
 
     fn read_frame(&self) -> Result<(bool, u8, Vec<u8>), WsError> {
-        let head = self.take(2)?;
+        if let Some(reason) = self.broken.lock().expect("broken lock").clone() {
+            return Err(WsError::Protocol(reason));
+        }
+        // Only the first 2-byte header before any byte of a frame arrives may
+        // report `WsError::Idle`. Once a header has been consumed, any timeout
+        // mid-frame must retry or mark the socket broken — returning `Idle`
+        // would leave the read cursor in the middle of a frame and desync the
+        // entire multiplexed stream on the next `read()`.
+        let head = self.take(2, true)?;
         let fin = head[0] & 0x80 != 0;
         let opcode = head[0] & 0x0f;
         let masked = head[1] & 0x80 != 0;
         let length = (head[1] & 0x7f) as usize;
         let length = match length {
             126 => {
-                let bytes = self.take(2)?;
+                let bytes = self.take(2, false)?;
                 u16::from_be_bytes([bytes[0], bytes[1]]) as usize
             }
             127 => {
-                let bytes = self.take(8)?;
+                let bytes = self.take(8, false)?;
                 let value = u64::from_be_bytes([
                     bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
                 ]);
@@ -299,8 +319,12 @@ impl WsClient {
         if length > MAX_MESSAGE_BYTES {
             return Err(self.fail("a frame over the bound"));
         }
-        let mask = if masked { Some(self.take(4)?) } else { None };
-        let mut payload = self.take(length)?;
+        let mask = if masked {
+            Some(self.take(4, false)?)
+        } else {
+            None
+        };
+        let mut payload = self.take(length, false)?;
         if let Some(mask) = mask {
             for (index, byte) in payload.iter_mut().enumerate() {
                 *byte ^= mask[index % 4];
@@ -312,9 +336,12 @@ impl WsClient {
     /// Reads exactly `count` bytes, from the handshake's leftovers first.
     ///
     /// A read that times out before anything of this frame arrived is reported as
-    /// [`WsError::Idle`]: the frame has not started, so the socket is still in a
-    /// known place and a long-lived reader can simply try again.
-    fn take(&self, count: usize) -> Result<Vec<u8>, WsError> {
+    /// [`WsError::Idle`] when `allow_idle` is true: the frame has not started, so
+    /// the socket is still in a known place and a long-lived reader can simply try
+    /// again. Once bytes of a frame have been consumed (`!allow_idle` or
+    /// `!out.is_empty()`), a read timeout retries briefly and then marks the
+    /// socket broken rather than returning `Idle` mid-frame.
+    fn take(&self, count: usize, allow_idle: bool) -> Result<Vec<u8>, WsError> {
         let mut reader = self.reader.lock().map_err(|_| {
             WsError::Io("the socket's read lock was poisoned".to_owned())
         })?;
@@ -326,19 +353,35 @@ impl WsClient {
             let taken = count.min(pending.len());
             out.extend(pending.drain(..taken));
         }
+        let mut mid_frame_timeouts = 0u8;
         while out.len() < count {
             let mut buffer = vec![0_u8; (count - out.len()).min(64 * 1024)];
             let read = match reader.read(&mut buffer) {
-                Ok(read) => read,
+                Ok(read) => {
+                    mid_frame_timeouts = 0;
+                    read
+                }
                 Err(error)
                     if matches!(
                         error.kind(),
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) && out.is_empty() =>
+                    ) =>
                 {
-                    return Err(WsError::Idle);
+                    if allow_idle && out.is_empty() {
+                        return Err(WsError::Idle);
+                    }
+                    mid_frame_timeouts += 1;
+                    if mid_frame_timeouts < 5 {
+                        continue;
+                    }
+                    return Err(self.fail("timed out mid-frame"));
                 }
-                Err(error) => return Err(WsError::Io(error.to_string())),
+                Err(error) => {
+                    if !allow_idle || !out.is_empty() {
+                        return Err(self.fail(&error.to_string()));
+                    }
+                    return Err(WsError::Io(error.to_string()));
+                }
             };
             if read == 0 {
                 return Err(self.fail("the peer closed the socket"));

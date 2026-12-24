@@ -196,7 +196,11 @@ impl AgySession {
             .take()
             .ok_or_else(|| "agy acp stderr was not piped".to_owned())?;
 
-        let epoch = format!("agy-{}-{generation}", std::process::id());
+        let started_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let epoch = format!("agy-{}-{started_at}-{generation}", child.id());
         let (records, record_rx) = record_stream(epoch.clone());
         let rpc = Arc::new(RpcClient {
             stdin: Mutex::new(stdin),

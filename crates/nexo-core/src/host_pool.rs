@@ -64,13 +64,23 @@ impl<H> PoolSlot<H> {
     /// Vacates the slot when its strongly retained host is no longer alive, so
     /// the next caller boots a replacement instead of receiving the corpse.
     pub(crate) fn vacate_if_dead(&self, is_alive: impl FnOnce(&H) -> bool) {
-        let mut state = self.state.lock().expect("host slot");
-        if let SlotState::RunningStrong(host) = &*state
-            && !is_alive(host)
+        let mut dead: Option<Arc<H>> = None;
         {
-            *state = SlotState::Vacant;
-            self.changed.notify_all();
+            let mut state = self.state.lock().expect("host slot");
+            if let SlotState::RunningStrong(host) = &*state
+                && !is_alive(host)
+            {
+                if let SlotState::RunningStrong(old) =
+                    std::mem::replace(&mut *state, SlotState::Vacant)
+                {
+                    dead = Some(old);
+                }
+                self.changed.notify_all();
+            }
         }
+        // Drop the replaced host outside `self.state` so its `Drop` impl can
+        // stop subprocesses or touch the slot without blocking or deadlocking.
+        drop(dead);
     }
 
     /// Marks the slot `Stopping` if `this` is still its weakly retained host.
@@ -143,6 +153,7 @@ impl<K, H> HostPool<K, H> {
         K: Eq + Hash,
     {
         let slot = self.slot(key);
+        let mut dead_host: Option<Arc<H>> = None;
         loop {
             let mut state = slot.state.lock().expect("host slot");
             match &*state {
@@ -150,7 +161,11 @@ impl<K, H> HostPool<K, H> {
                     return Ok(Arc::clone(host));
                 }
                 SlotState::RunningStrong(_) => {
-                    *state = SlotState::Starting;
+                    if let SlotState::RunningStrong(old) =
+                        std::mem::replace(&mut *state, SlotState::Starting)
+                    {
+                        dead_host = Some(old);
+                    }
                     break;
                 }
                 SlotState::RunningWeak(running) => match running.upgrade() {
@@ -161,8 +176,12 @@ impl<K, H> HostPool<K, H> {
                         drop(slot.changed.wait(state).expect("host slot"));
                         continue;
                     }
-                    Some(_) => {
+                    Some(dead) => {
                         *state = SlotState::Starting;
+                        // Keep `dead` alive until `state` unlocks: if this upgrade
+                        // became the last strong reference, its `Drop` calls
+                        // `slot.begin_stop()` which locks `slot.state`.
+                        dead_host = Some(dead);
                         break;
                     }
                 },
@@ -175,6 +194,7 @@ impl<K, H> HostPool<K, H> {
                 }
             }
         }
+        drop(dead_host);
 
         struct StartingGuard<'a, H> {
             slot: &'a PoolSlot<H>,
@@ -403,5 +423,62 @@ mod tests {
         drop(stop);
         let replacement = waiter.join().expect("waiter").expect("replacement");
         assert_eq!(replacement.id, 2);
+    }
+
+    #[test]
+    fn replacing_a_dead_weak_host_whose_drop_calls_begin_stop_does_not_deadlock() {
+        struct DropStopsHost {
+            id: usize,
+            alive: AtomicBool,
+            slot: Mutex<Option<Weak<PoolSlot<Self>>>>,
+        }
+
+        impl Drop for DropStopsHost {
+            fn drop(&mut self) {
+                if let Some(slot) = self.slot.get_mut().ok().and_then(|s| s.as_ref()?.upgrade()) {
+                    let _guard = slot.begin_stop(self as *const Self);
+                }
+            }
+        }
+
+        let pool = HostPool::<&str, DropStopsHost>::weak();
+        let first = pool
+            .acquire_with(
+                "k",
+                |h| h.alive.load(Ordering::SeqCst),
+                || {
+                    Ok(Arc::new(DropStopsHost {
+                        id: 1,
+                        alive: AtomicBool::new(true),
+                        slot: Mutex::new(None),
+                    }))
+                },
+                |h, slot| *h.slot.lock().expect("slot") = Some(slot),
+            )
+            .expect("first");
+        first.alive.store(false, Ordering::SeqCst);
+
+        // Hold a second reference across the dead check, then drop `first` inside
+        // `is_alive` so the temporary `Arc` upgraded inside `acquire_with` becomes
+        // the final strong reference to `first`.
+        let extra = Mutex::new(Some(first));
+        let second = pool
+            .acquire_with(
+                "k",
+                |h| {
+                    extra.lock().expect("extra").take();
+                    h.alive.load(Ordering::SeqCst)
+                },
+                || {
+                    Ok(Arc::new(DropStopsHost {
+                        id: 2,
+                        alive: AtomicBool::new(true),
+                        slot: Mutex::new(None),
+                    }))
+                },
+                |h, slot| *h.slot.lock().expect("slot") = Some(slot),
+            )
+            .expect("replacement");
+        assert_eq!(second.id, 2);
     }
 }

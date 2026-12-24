@@ -45,7 +45,7 @@ impl Store {
             drop(statement);
             // Fold freed WAL frames back into the main database file so `-wal`
             // does not grow unboundedly across long daemon uptimes.
-            let _ = connection.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))?;
+            connection.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))?;
             Ok(())
         })
     }

@@ -204,7 +204,13 @@ impl WorkspaceService {
         if branch.is_empty() {
             return Err("A new worktree needs a branch name.".to_owned());
         }
+        if branch.starts_with('-') || branch.chars().any(|c| c.is_control()) {
+            return Err("A worktree branch name cannot start with '-' or contain control characters.".to_owned());
+        }
         let base_ref = base_ref.trim().to_owned();
+        if base_ref.starts_with('-') || base_ref.chars().any(|c| c.is_control()) {
+            return Err("A worktree base ref cannot start with '-' or contain control characters.".to_owned());
+        }
         let common_dir = git_run(&root, &["rev-parse", "--git-common-dir"])
             .unwrap_or_else(|_| ".git".to_owned());
         let common_dir = if common_dir.starts_with('/') {
@@ -283,7 +289,7 @@ impl WorkspaceService {
                 // new checkout does not begin from a stale local branch.
                 let mut start_ref = base_ref.clone();
                 if should_fetch {
-                    match git_run_until(&root, &["fetch", "--quiet", "origin", &base_ref], git_deadline) {
+                    match git_run_until(&root, &["fetch", "--quiet", "--", "origin", &base_ref], git_deadline) {
                         Ok(_) => {
                             if let Ok(sha) = git_run_until(&root, &["rev-parse", "FETCH_HEAD"], git_deadline)
                                 && !sha.is_empty()
@@ -946,6 +952,49 @@ mod tests {
         )
         .expect("env alias runs");
         assert_eq!(prompt, "0");
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn create_worktree_refuses_option_like_base_ref_and_branch() {
+        let scratch = std::env::temp_dir().join(format!("nexo-git-inject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let repo = scratch.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let init = Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        assert!(init.success());
+
+        let service = WorkspaceService::with_worktrees_dir(scratch.join("worktrees"));
+        let err_base = service
+            .create_worktree(
+                repo.to_str().unwrap(),
+                "--upload-pack=touch /tmp/pwned",
+                "feature/ok",
+                true,
+                "thread-inject-1",
+                None,
+            )
+            .err()
+            .expect("leading dash in base_ref must be rejected");
+        assert!(err_base.contains("base ref"), "{err_base}");
+
+        let err_branch = service
+            .create_worktree(
+                repo.to_str().unwrap(),
+                "main",
+                "-evil-flag",
+                false,
+                "thread-inject-2",
+                None,
+            )
+            .err()
+            .expect("leading dash in branch must be rejected");
+        assert!(err_branch.contains("branch"), "{err_branch}");
+
         let _ = std::fs::remove_dir_all(&scratch);
     }
 }

@@ -467,18 +467,7 @@ impl Host {
             if let Some(sink) = sink {
                 sink(value.clone());
             }
-        } else if value["type"].as_str() == Some("baseline") {
-            let sinks: Vec<Sink> = self
-                .sessions
-                .lock()
-                .expect("sessions lock")
-                .values()
-                .cloned()
-                .collect();
-            for sink in sinks {
-                sink(value.clone());
-            }
-        } else if value["type"].as_str() == Some("cancel") {
+        } else if matches!(value["type"].as_str(), Some("baseline" | "cancel")) {
             let sinks: Vec<Sink> = self
                 .sessions
                 .lock()

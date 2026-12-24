@@ -155,6 +155,44 @@ impl DshSession {
         Ok(id)
     }
 
+    /// Releases every host-side stream and session registration owned by this
+    /// session. Returns `true` the first time it runs so `close()` emits
+    /// `process_exit` once while `Drop` cleans up a failed startup silently.
+    fn cleanup(&self) -> bool {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let previous = self.follow.lock().expect("follow lock").take();
+        if let Some(stream) = previous {
+            self.host.close_stream(&stream);
+        }
+        // The job roster is a stream of its own and the session owns it. Closing it
+        // is also what drops its sink, which is the one that opens a stream per
+        // running job and therefore holds the host: leaving it registered would keep
+        // a retired thread's host alive for as long as the daemon runs.
+        let roster = self.jobs_stream.lock().expect("jobs lock").take();
+        if let Some(stream) = roster {
+            self.host.close_stream(&stream);
+        }
+        let job_streams: Vec<String> = self
+            .job_follows
+            .lock()
+            .expect("follows lock")
+            .drain()
+            .map(|(_, stream_id)| stream_id)
+            .filter(|id| !id.is_empty())
+            .collect();
+        for stream in job_streams {
+            self.host.close_stream(&stream);
+        }
+        let session_id = self.state.lock().expect("session state").id.clone();
+        if !session_id.is_empty() {
+            self.host.detach_session(&session_id);
+        }
+        self.follow_tx.lock().expect("follow tx").take();
+        true
+    }
+
     fn stop_follow_worker(&self) {
         self.follow_tx.lock().expect("follow tx").take();
         if let Some(worker) = self.follow_worker.lock().expect("follow worker").take() {
@@ -725,9 +763,12 @@ impl DshSession {
     fn new_session(&self) -> Result<Value, String> {
         /* A new conversation in the same thread keeps the composition the thread
          * was made with; the host records it on the session it opens. */
-        let preset = self.state.lock().expect("session state").agent_preset.clone();
+        let (previous, preset) = {
+            let state = self.state.lock().expect("session state");
+            (state.id.clone(), state.agent_preset.clone())
+        };
         let id = self.create(preset.as_deref())?;
-        self.rebind(&id)?;
+        self.rebind(&previous, &id)?;
         Ok(json!({ "success": true, "data": { "sessionId": id } }))
     }
 
@@ -740,18 +781,20 @@ impl DshSession {
         }
         // Adopted by id, like a resume: the host composes an Agent for a stored
         // session when it is first used, so there is nothing to create.
-        self.state.lock().expect("session state").id = session_id.to_owned();
-        self.rebind(session_id)?;
+        let previous = {
+            let mut state = self.state.lock().expect("session state");
+            std::mem::replace(&mut state.id, session_id.to_owned())
+        };
+        self.rebind(&previous, session_id)?;
         Ok(json!({ "success": true, "data": self.state_value() }))
     }
 
     /// Points every registration at a session that replaced this one: the old
     /// follow stream and the old host routing are for a conversation that is no
     /// longer on screen.
-    fn rebind(&self, session_id: &str) -> Result<(), String> {
-        let previous = self.state.lock().expect("session state").id.clone();
-        if previous != session_id {
-            self.host.detach_session(&previous);
+    fn rebind(&self, previous: &str, session_id: &str) -> Result<(), String> {
+        if !previous.is_empty() && previous != session_id {
+            self.host.detach_session(previous);
         }
         self.host
             .attach_session(session_id, Arc::clone(&self.host_frames));
@@ -951,37 +994,9 @@ impl Transport for DshSession {
     }
 
     fn close(&self) {
-        if self.closed.swap(true, Ordering::SeqCst) {
+        if !self.cleanup() {
             return;
         }
-        let previous = self.follow.lock().expect("follow lock").take();
-        if let Some(stream) = previous {
-            self.host.close_stream(&stream);
-        }
-        // The job roster is a stream of its own and the session owns it. Closing it
-        // is also what drops its sink, which is the one that opens a stream per
-        // running job and therefore holds the host: leaving it registered would keep
-        // a retired thread's host alive for as long as the daemon runs.
-        let roster = self.jobs_stream.lock().expect("jobs lock").take();
-        if let Some(stream) = roster {
-            self.host.close_stream(&stream);
-        }
-        let job_streams: Vec<String> = self
-            .job_follows
-            .lock()
-            .expect("follows lock")
-            .drain()
-            .map(|(_, stream_id)| stream_id)
-            .filter(|id| !id.is_empty())
-            .collect();
-        for stream in job_streams {
-            self.host.close_stream(&stream);
-        }
-        let session_id = self.state.lock().expect("session state").id.clone();
-        if !session_id.is_empty() {
-            self.host.detach_session(&session_id);
-        }
-        self.follow_tx.lock().expect("follow tx").take();
         // The runtime row is told the process is gone. The host itself stays up:
         // it serves every other thread, and stopping it here would take them down
         // with this one.
@@ -1029,6 +1044,13 @@ impl Transport for DshSession {
     /// mode the host defines shows up without a build of this app knowing its name.
     fn work_modes(&self) -> Vec<nexo_proto::entities::WorkModeOption> {
         self.state.lock().expect("session state").presets.clone()
+    }
+}
+
+impl Drop for DshSession {
+    fn drop(&mut self) {
+        let _ = self.cleanup();
+        self.stop_follow_worker();
     }
 }
 

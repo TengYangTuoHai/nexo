@@ -1051,7 +1051,11 @@ fn mcp_tool_name(title: &str, raw_input: &Value) -> Option<String> {
     if let (Some(server), Some(tool)) = (server, tool) {
         return Some(format!("{server}:{tool}"));
     }
-    if title.len() > 9 && title[..9].eq_ignore_ascii_case("MCP Tool ") {
+    if title.len() > 9
+        && title
+            .get(..9)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("MCP Tool "))
+    {
         return Some(title.to_owned());
     }
     None
@@ -1226,19 +1230,19 @@ fn normalize_tool_args(
         map.insert("content".to_owned(), Value::String(content));
     }
 
-    if !map.contains_key("oldText") && !map.contains_key("old_string") {
-        if let Some(old) =
+    if !map.contains_key("oldText")
+        && !map.contains_key("old_string")
+        && let Some(old) =
             first_string_field(&map, &["Target", "TargetContent"]).map(str::to_owned)
-        {
-            map.insert("oldText".to_owned(), Value::String(old));
-        }
+    {
+        map.insert("oldText".to_owned(), Value::String(old));
     }
-    if !map.contains_key("newText") && !map.contains_key("new_string") {
-        if let Some(new) =
+    if !map.contains_key("newText")
+        && !map.contains_key("new_string")
+        && let Some(new) =
             first_string_field(&map, &["Replacement", "ReplacementContent"]).map(str::to_owned)
-        {
-            map.insert("newText".to_owned(), Value::String(new));
-        }
+    {
+        map.insert("newText".to_owned(), Value::String(new));
     }
     if !map.contains_key("edits")
         && let Some(edits) = map.get("Edits").and_then(Value::as_array)
@@ -2291,5 +2295,32 @@ mod tests {
 
         let cleared = session.clear_queue();
         assert_eq!(cleared, json!({ "type": "queue_update", "steering": [], "followUp": [] }));
+    }
+
+    #[test]
+    fn multibyte_tool_title_crossing_byte_nine_does_not_panic() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        // Byte index 9 falls inside the Chinese character '测' ("运行a测试": 3+3+1=7, '测' spans 7..10).
+        let title = "运行a测试";
+        assert!(!title.is_char_boundary(9));
+        let out = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-utf8",
+                    "title": title,
+                    "kind": "execute",
+                    "status": "in_progress",
+                    "rawInput": { "CommandLine": "npm test" }
+                }
+            }),
+        );
+        assert!(
+            out.records
+                .iter()
+                .any(|r| r["type"] == "tool_execution_start" && r["toolCallId"] == "tc-utf8")
+        );
     }
 }

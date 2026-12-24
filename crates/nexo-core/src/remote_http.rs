@@ -682,8 +682,9 @@ fn http_json(
     let _ = stream.set_write_timeout(Some(PROBE_TIMEOUT));
 
     let payload = body.unwrap_or("");
+    let host_header = format_host_header(host, port);
     let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nhost: {host}:{port}\r\nconnection: close\r\n"
+        "{method} {path} HTTP/1.1\r\nhost: {host_header}\r\nconnection: close\r\n"
     );
     if let Some(token) = bearer {
         req.push_str(&format!("authorization: Bearer {token}\r\n"));
@@ -701,10 +702,11 @@ fn http_json(
         .map_err(|error| format!("write {host}:{port}: {error}"))?;
     stream.flush().map_err(|error| format!("flush: {error}"))?;
 
+    const MAX_HTTP_RESPONSE_BYTES: usize = 32 * 1024;
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 1024];
     let mut expected_total: Option<usize> = None;
-    while buffer.len() < 32 * 1024 {
+    while buffer.len() < MAX_HTTP_RESPONSE_BYTES {
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(read) => {
@@ -717,7 +719,9 @@ fn http_json(
                         let (k, v) = line.split_once(':')?;
                         k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
                     }) {
-                        expected_total = Some(head_end + 4 + len);
+                        let total = checked_http_total(head_end, len, MAX_HTTP_RESPONSE_BYTES)
+                            .ok_or_else(|| "the host returned a response over the size limit".to_owned())?;
+                        expected_total = Some(total);
                     }
                 }
                 if let Some(total) = expected_total
@@ -753,6 +757,19 @@ fn http_json(
     Ok((status, json_body))
 }
 
+fn format_host_header(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn checked_http_total(head_end: usize, content_length: usize, max_bytes: usize) -> Option<usize> {
+    let total = head_end.checked_add(4)?.checked_add(content_length)?;
+    (total <= max_bytes).then_some(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,6 +778,20 @@ mod tests {
     fn http_targets_use_distinct_prefix() {
         assert!(is_http_target("http:abc123"));
         assert!(!is_http_target("user@192.168.1.2"));
+    }
+
+    #[test]
+    fn host_header_brackets_bare_ipv6_addresses() {
+        assert_eq!(format_host_header("192.168.1.5", 47821), "192.168.1.5:47821");
+        assert_eq!(format_host_header("fd00::1", 47821), "[fd00::1]:47821");
+        assert_eq!(format_host_header("[fd00::1]", 47821), "[fd00::1]:47821");
+    }
+
+    #[test]
+    fn checked_http_total_rejects_overflow_and_oversized_content_length() {
+        assert_eq!(checked_http_total(64, 128, 32 * 1024), Some(196));
+        assert_eq!(checked_http_total(64, usize::MAX, 32 * 1024), None);
+        assert_eq!(checked_http_total(64, 32 * 1024, 32 * 1024), None);
     }
 
     #[test]
