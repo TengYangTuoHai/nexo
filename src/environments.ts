@@ -337,6 +337,47 @@ export function environmentReady(id: EnvironmentId): boolean {
   return sessions()[id]?.status === "live";
 }
 
+/** Seeds or updates an environment session in UI probes without touching native storage. */
+export function noteEnvironmentSessionForTest(
+  id: EnvironmentId,
+  status: ConnectionState,
+  options: { label?: string; error?: string } = {},
+): void {
+  const label = options.label ?? sessions()[id]?.label ?? id;
+  if (id !== LOCAL_ENVIRONMENT && !saved().some((row) => row.target === id)) {
+    saved.set([
+      ...saved(),
+      {
+        target: id,
+        transport: id.startsWith("http:") ? "http" : "ssh",
+        forward: status === "live" ? "connected" : "idle",
+        endpoint: "",
+        name: label,
+        keyId: "",
+        via: "",
+        hasPassword: false,
+        hasInlineKey: false,
+        hostKey: "",
+      },
+    ]);
+  }
+  const existing = sessions()[id];
+  sessions.set({
+    ...sessions(),
+    [id]: {
+      id,
+      target: id === LOCAL_ENVIRONMENT ? null : id,
+      label,
+      status,
+      error: options.error ?? "",
+      workingDirectory: existing?.workingDirectory ?? "",
+      implicitProject: existing?.implicitProject ?? id === LOCAL_ENVIRONMENT,
+      stage: "",
+      commands: existing?.commands ?? null,
+    },
+  });
+}
+
 /** One saved machine, by its id, with the fields the editor needs. */
 export function remoteEnvironment(target: string): RemoteEnvironment | null {
   return saved().find((row) => row.target === target) ?? null;

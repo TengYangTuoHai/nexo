@@ -17,16 +17,14 @@ import type { ThreadShell } from "../../threads";
 import { activeThreadId, archiveActionAllowed, doneMarkVisible, isThreadWorking, lastActivityMs, sidebarRunStatus } from "../../threads";
 import { isSettled, projectedShell } from "../../daemonProjection";
 import { formatWorkingDuration, sidebarThreads } from "../../sidebar";
-import { environmentReady, environmentSession, environmentSessions, retryEnvironment } from "../../environments";
+import { environmentSessions, retryEnvironment } from "../../environments";
 import {
   activeShelfOpen,
-  allShells,
   archivedShelfOpen,
   canLoadMoreThreads,
   changeThreadState,
   confirmDeleteThread,
   environmentLabel,
-  expandedProjectScope,
   forkThread,
   loadMoreThreads,
   loadMoreThreadsNearEnd,
@@ -35,21 +33,26 @@ import {
   openThread,
   pendingThreadActions,
   pinnedShelfOpen,
-  projectGroupLabels,
-  projectGroups,
   projectName,
   projectScope,
-  projects,
   relativeTime,
   runThreadCommand,
   search,
-  selectedGroups,
   settle,
   settledShelfOpen,
   sidebarDraftProjectLabel,
-  sidebarDraftText,
   sidebarEnvironmentLabels,
 } from "../../appModel";
+import {
+  mobileConnectedProjects,
+  mobileConnectedShells,
+  mobileDraftText,
+  mobileExpandedProjectScope,
+  mobileHasLiveMachine,
+  mobileProjectGroupLabels,
+  mobileProjectGroups,
+  mobileSelectedGroups,
+} from "../connected";
 import { agentMark, agentName } from "../../agents";
 import { canForkConversation } from "../../agentKinds";
 import { m3, palette } from "../../theme";
@@ -239,12 +242,6 @@ function ThreadRow(props: {
   onPress: () => void;
 }) {
   const settled = () => isSettled(props.shell);
-  const offline = () => !environmentReady(props.shell.environmentId);
-  const envStatus = () => environmentSession(props.shell.environmentId)?.status ?? "down";
-  const offlineLabel = () =>
-    envStatus() === "reconnecting" || envStatus() === "connecting"
-      ? t("environment.reconnecting")
-      : t("environment.disconnected");
   const run = () => sidebarRunStatus(props.shell, now());
   const activityLabel = () => {
     const current = run();
@@ -278,7 +275,6 @@ function ThreadRow(props: {
             backgroundColor: props.selected ? m3.secondaryContainer : "transparent",
             justifyContent: "center",
             overflow: "hidden",
-            opacity: offline() ? 0.56 : 1,
           }}
         >
           <View style={{ width: "100%", gap: 4 }}>
@@ -323,7 +319,7 @@ function ThreadRow(props: {
               {props.shell.title}
             </Text>
 
-            {/* Line 3: remote host name (+ offline state) on left, activity time + agent mark on right */}
+            {/* Line 3: remote host name on left, activity time + agent mark on right */}
             <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flex: 1, minWidth: 0 }}>
                 <Icon src={serverIcon} size={12} tint={mutedColor()} style={{ flexShrink: 0 }} />
@@ -341,34 +337,6 @@ function ThreadRow(props: {
                 >
                   {environmentLabel(props.shell.environmentId)}
                 </Text>
-                <If when={offline()}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                    <View
-                      style={{
-                        width: 6,
-                        height: 6,
-                        borderRadius: 3,
-                        backgroundColor:
-                          envStatus() === "reconnecting" || envStatus() === "connecting"
-                            ? palette.warning
-                            : m3.error,
-                      }}
-                    />
-                    <Text
-                      style={{
-                        color:
-                          envStatus() === "reconnecting" || envStatus() === "connecting"
-                            ? palette.warning
-                            : m3.error,
-                        fontSize: 11,
-                        lineHeight: 15,
-                        numberOfLines: 1,
-                      }}
-                    >
-                      {offlineLabel()}
-                    </Text>
-                  </View>
-                </If>
               </View>
 
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
@@ -507,13 +475,13 @@ export function AndroidThreadsPane(props: {
    * shows every settled and archived thread without the 25-row truncation cap. */
   const view = computed(() =>
     sidebarThreads(
-      allShells(),
-      projects(),
-      expandedProjectScope(),
+      mobileConnectedShells(),
+      mobileConnectedProjects(),
+      mobileExpandedProjectScope(),
       search(),
       now(),
       sidebarEnvironmentLabels(),
-      projectGroupLabels(),
+      mobileProjectGroupLabels(),
       Infinity,
     ),
   );
@@ -522,7 +490,7 @@ export function AndroidThreadsPane(props: {
     const it = view();
     const items: ThreadListItem[] = [];
 
-    if (sidebarDraftText().length > 0) {
+    if (mobileDraftText().length > 0) {
       items.push({ kind: "draft", key: "draft" });
     }
 
@@ -640,11 +608,13 @@ export function AndroidThreadsPane(props: {
     }
   };
 
-  const empty = () => view().total === 0 && !loadingThreads() && sidebarDraftText().length === 0;
+  const empty = () => view().total === 0 && !loadingThreads() && mobileDraftText().length === 0;
   const noMachines = () => environmentSessions().length === 0;
+  const hasLive = () => mobileHasLiveMachine();
   const failedSessions = () => environmentSessions().filter((session) => session.status === "down");
   const connectingSessions = () =>
     environmentSessions().filter((session) => session.status === "connecting" || session.status === "reconnecting");
+  const connectingOnly = () => !hasLive() && connectingSessions().length > 0;
 
   const showConnectionProblem = async () => {
     const failed = failedSessions();
@@ -726,15 +696,15 @@ export function AndroidThreadsPane(props: {
                 <WorkingSpinner size={16} tint={m3.onSurfaceVariant} />
               </Button>
             </If>
-            {!noMachines() && projectGroups().length > 1 ? (
+            {!noMachines() && mobileProjectGroups().length > 1 ? (
               <M3IconButton
                 testID="mobile-project-filter"
                 label={t("sidebar.filter")}
                 icon={filterIcon}
                 size={20}
                 compact={props.tablet}
-                selected={projectScope().length > 0}
-                badge={projectScope().length > 0 ? projectScope().length : undefined}
+                selected={mobileSelectedGroups().length > 0}
+                badge={mobileSelectedGroups().length > 0 ? mobileSelectedGroups().length : undefined}
                 onPress={props.onFilterProjects}
               />
             ) : null}
@@ -779,11 +749,11 @@ export function AndroidThreadsPane(props: {
               placeholder={t("sidebar.search")}
             />
 
-            <If when={projectScope().length > 0}>
+            <If when={mobileSelectedGroups().length > 0}>
               <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
                 <M3FilterChip
                   testID="mobile-clear-scope"
-                  label={selectedGroups().map((group) => group.label).join(", ")}
+                  label={mobileSelectedGroups().map((group) => group.label).join(", ")}
                   selected={true}
                   icon={<Icon src={filterIcon} size={14} tint={m3.onSecondaryContainer} />}
                   trailing={<Icon src={xIcon} size={14} tint={m3.onSecondaryContainer} />}
@@ -794,14 +764,31 @@ export function AndroidThreadsPane(props: {
           </View>
 
           <If when={empty()}>
-            <M3EmptyState
-              icon={messageSquareIcon}
-              title={allShells().length === 0 ? t("mobile.noThreadsYet") : t("mobile.noMatchingThreads")}
-              body={allShells().length === 0 ? t("mobile.pressPlusHint") : t("mobile.clearSearchHint")}
-              actionTitle={searching() ? t("messageSearch.title") : undefined}
-              actionVariant="tonal"
-              onAction={searching() ? props.onSearchMessages : undefined}
-            />
+            <If when={!hasLive()}>
+              <M3EmptyState
+                testID="mobile-no-connected-machines"
+                icon={serverIcon}
+                title={
+                  connectingOnly()
+                    ? t("mobile.machinesSheet.statusConnecting")
+                    : t("mobile.machinesSheet.statusNotConnected")
+                }
+                body={connectingOnly() ? t("mobile.connectingBody") : t("mobile.disconnectedBody")}
+                actionTitle={t("mobile.manageMachines")}
+                actionVariant="tonal"
+                onAction={props.onMachines}
+              />
+            </If>
+            <If when={hasLive()}>
+              <M3EmptyState
+                icon={messageSquareIcon}
+                title={mobileConnectedShells().length === 0 ? t("mobile.noThreadsYet") : t("mobile.noMatchingThreads")}
+                body={mobileConnectedShells().length === 0 ? t("mobile.pressPlusHint") : t("mobile.clearSearchHint")}
+                actionTitle={searching() ? t("messageSearch.title") : undefined}
+                actionVariant="tonal"
+                onAction={searching() ? props.onSearchMessages : undefined}
+              />
+            </If>
           </If>
 
           <If when={!empty()}>
@@ -819,97 +806,101 @@ export function AndroidThreadsPane(props: {
                 gap: 2,
               }}
             >
-              {(entry) => {
-                const item = entry();
-                if (item.kind === "draft") {
-                  return (
-                    <View style={{ paddingBottom: 8 }}>
-                      <Button
-                        testID="mobile-draft-row"
-                        accessibilityLabel={t("mobile.draft")}
-                        onPress={props.onOpenDraft}
-                        android={{ ripple: m3Ripple(false) }}
-                        style={{
-                          minHeight: 62,
-                          paddingHorizontal: 14,
-                          paddingVertical: 10,
-                          borderRadius: 16,
-                          backgroundColor: m3.primaryContainer,
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 12,
-                          overflow: "hidden",
-                        }}
-                      >
-                        <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                            <Icon src={squarePenIcon} size={14} tint={m3.onPrimaryContainer} style={{ flexShrink: 0 }} />
-                            <ProjectMark name={sidebarDraftProjectLabel()} size={16} />
-                            <Text
-                              style={{
-                                flex: 1,
-                                minWidth: 0,
-                                color: m3.onPrimaryContainer,
-                                fontSize: 12,
-                                fontWeight: "500",
-                                opacity: 0.85,
-                                numberOfLines: 1,
-                              }}
-                            >
-                              {sidebarDraftProjectLabel()}
-                            </Text>
-                          </View>
-                          <Text
+              {(slot) => (
+                <Each of={[slot()]} key={(entry) => entry.key}>
+                  {(entry) => {
+                    const item = entry();
+                    if (item.kind === "draft") {
+                      return (
+                        <View style={{ paddingBottom: 8 }}>
+                          <Button
+                            testID="mobile-draft-row"
+                            accessibilityLabel={t("mobile.draft")}
+                            onPress={props.onOpenDraft}
+                            android={{ ripple: m3Ripple(false) }}
                             style={{
-                              color: m3.onPrimaryContainer,
-                              fontSize: 15,
-                              fontWeight: "600",
-                              numberOfLines: 1,
-                              textOverflow: "ellipsis",
+                              minHeight: 62,
+                              paddingHorizontal: 14,
+                              paddingVertical: 10,
+                              borderRadius: 16,
+                              backgroundColor: m3.primaryContainer,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 12,
+                              overflow: "hidden",
                             }}
                           >
-                            {sidebarDraftText()}
-                          </Text>
+                            <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                                <Icon src={squarePenIcon} size={14} tint={m3.onPrimaryContainer} style={{ flexShrink: 0 }} />
+                                <ProjectMark name={sidebarDraftProjectLabel()} size={16} />
+                                <Text
+                                  style={{
+                                    flex: 1,
+                                    minWidth: 0,
+                                    color: m3.onPrimaryContainer,
+                                    fontSize: 12,
+                                    fontWeight: "500",
+                                    opacity: 0.85,
+                                    numberOfLines: 1,
+                                  }}
+                                >
+                                  {sidebarDraftProjectLabel()}
+                                </Text>
+                              </View>
+                              <Text
+                                style={{
+                                  color: m3.onPrimaryContainer,
+                                  fontSize: 15,
+                                  fontWeight: "600",
+                                  numberOfLines: 1,
+                                  textOverflow: "ellipsis",
+                                }}
+                              >
+                                {mobileDraftText()}
+                              </Text>
+                            </View>
+                          </Button>
                         </View>
-                      </Button>
-                    </View>
-                  );
-                }
-                if (item.kind === "shelf") {
-                  const shelf = () => entry() as Extract<ThreadListItem, { kind: "shelf" }>;
-                  return (
-                    <ShelfHeaderRow
-                      testID={item.testID}
-                      title={shelf().title}
-                      count={shelf().count}
-                      collapsible={shelf().collapsible}
-                      expanded={shelf().expanded}
-                      onToggle={() => toggleShelf(shelf().shelf)}
-                    />
-                  );
-                }
-                if (item.kind === "loading") {
-                  return (
-                    <View style={{ paddingVertical: 16, alignItems: "center", justifyContent: "center" }}>
-                      <WorkingSpinner size={18} tint={m3.primary} />
-                    </View>
-                  );
-                }
-                const shell = () => (entry() as Extract<ThreadListItem, { kind: "thread" }>).shell;
-                return (
-                  <ThreadRow
-                    shell={shell()}
-                    selected={props.tablet === true && activeThreadId() === shell().id}
-                    onPress={() => openThread(shell().id, shell().environmentId)}
-                  />
-                );
-              }}
+                      );
+                    }
+                    if (item.kind === "shelf") {
+                      const shelf = () => entry() as Extract<ThreadListItem, { kind: "shelf" }>;
+                      return (
+                        <ShelfHeaderRow
+                          testID={shelf().testID}
+                          title={shelf().title}
+                          count={shelf().count}
+                          collapsible={shelf().collapsible}
+                          expanded={shelf().expanded}
+                          onToggle={() => toggleShelf(shelf().shelf)}
+                        />
+                      );
+                    }
+                    if (item.kind === "loading") {
+                      return (
+                        <View style={{ paddingVertical: 16, alignItems: "center", justifyContent: "center" }}>
+                          <WorkingSpinner size={18} tint={m3.primary} />
+                        </View>
+                      );
+                    }
+                    const shell = () => (entry() as Extract<ThreadListItem, { kind: "thread" }>).shell;
+                    return (
+                      <ThreadRow
+                        shell={shell()}
+                        selected={props.tablet === true && activeThreadId() === shell().id}
+                        onPress={() => openThread(shell().id, shell().environmentId)}
+                      />
+                    );
+                  }}
+                </Each>
+              )}
             </List>
           </If>
         </View>
       </If>
 
-      <If when={!noMachines()}>
+      <If when={hasLive()}>
         <View
           style={{
             position: "absolute",

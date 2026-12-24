@@ -5,16 +5,16 @@
 
 import { Text, View, signal } from "nsh";
 import { t } from "nsh/i18n";
-import { commandsForEnvironment, environmentSessions } from "../../environments";
+import { commandsForEnvironment } from "../../environments";
 import { activeThreadId } from "../../threads";
 import {
   environmentLabel,
   projectActionBusy,
   projectActionError,
-  projectGroups,
   registerSidebarProject,
   startNewThread,
 } from "../../appModel";
+import { mobileLiveSessions, mobileProjectGroups } from "../connected";
 import { projectMark } from "../../projectIdentity";
 import { m3 } from "../../theme";
 import { Icon } from "../../ui";
@@ -44,8 +44,8 @@ export function AndroidNewThreadSheet(props: { close: () => void; onDraftStarted
   const browseBusy = signal(false);
   const browseError = signal("");
 
-  const liveEnvironments = () => environmentSessions().filter((session) => session.status === "live");
-  const groups = () => projectGroups();
+  const liveEnvironments = () => mobileLiveSessions();
+  const groups = () => mobileProjectGroups();
 
   const parentOf = (path: string): string | null => {
     const trimmed = path.replace(/\/+$/, "");
@@ -226,10 +226,7 @@ export function AndroidNewThreadSheet(props: { close: () => void; onDraftStarted
               <Each of={groups()} key={(group) => group.id}>
                 {(group, index) => {
                   const mark = () => projectMark(group().label);
-                  const environment = () =>
-                    environmentSessions().find((session) => session.id === group().representative.environmentId);
-                  const ready = () => environment()?.status === "live";
-                  const showEnv = () => environmentSessions().length > 1;
+                  const showEnv = () => liveEnvironments().length > 1;
                   return (
                     <View>
                       {index() === 0 ? null : <M3Divider />}
@@ -241,7 +238,7 @@ export function AndroidNewThreadSheet(props: { close: () => void; onDraftStarted
                             ? `${environmentLabel(group().representative.environmentId)} · ${group().representative.path}`
                             : group().representative.path
                         }
-                        disabled={projectActionBusy() || !ready()}
+                        disabled={projectActionBusy()}
                         leading={
                           <View
                             style={{

@@ -9,16 +9,16 @@
 import { Text, View, signal } from "nsh";
 import { Button, Input } from "nsh/base";
 import { t } from "nsh/i18n";
-import { commandsForEnvironment, environmentSessions } from "../../environments";
+import { commandsForEnvironment } from "../../environments";
 import { activeThreadId } from "../../threads";
 import {
   environmentLabel,
   projectActionBusy,
   projectActionError,
-  projectGroups,
   registerSidebarProject,
   startNewThread,
 } from "../../appModel";
+import { mobileLiveSessions, mobileProjectGroups } from "../connected";
 import { Icon, ProjectMark } from "../../ui";
 import {
   IosBanner,
@@ -47,8 +47,8 @@ export function IosNewThreadSheet(props: { close: () => void; onDraftStarted: ()
   const browseBusy = signal(false);
   const browseError = signal("");
 
-  const liveEnvironments = () => environmentSessions().filter((session) => session.status === "live");
-  const groups = () => projectGroups();
+  const liveEnvironments = () => mobileLiveSessions();
+  const groups = () => mobileProjectGroups();
 
   const parentOf = (path: string): string | null => {
     const trimmed = path.replace(/\/+$/, "");
@@ -266,10 +266,7 @@ export function IosNewThreadSheet(props: { close: () => void; onDraftStarted: ()
               <IosSection>
                 <Each of={groups()} key={(group) => group.id}>
                   {(group, index) => {
-                    const environment = () =>
-                      environmentSessions().find((session) => session.id === group().representative.environmentId);
-                    const ready = () => environment()?.status === "live";
-                    const showEnv = () => environmentSessions().length > 1;
+                    const showEnv = () => liveEnvironments().length > 1;
                     return (
                       <View>
                         {index() === 0 ? null : <IosRule />}
@@ -281,7 +278,7 @@ export function IosNewThreadSheet(props: { close: () => void; onDraftStarted: ()
                               ? `${environmentLabel(group().representative.environmentId)} · ${group().representative.path}`
                               : group().representative.path
                           }
-                          disabled={projectActionBusy() || !ready()}
+                          disabled={projectActionBusy()}
                           leading={<ProjectMark name={group().label} size={24} />}
                           action={() => {
                             startNewThread(group().representative.id);

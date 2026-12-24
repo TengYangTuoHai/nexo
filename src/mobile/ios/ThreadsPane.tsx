@@ -18,16 +18,14 @@ import type { ThreadShell } from "../../threads";
 import { activeThreadId, archiveActionAllowed, doneMarkVisible, isThreadWorking, lastActivityMs, sidebarRunStatus } from "../../threads";
 import { isSettled, projectedShell } from "../../daemonProjection";
 import { formatWorkingDuration, sidebarThreads } from "../../sidebar";
-import { environmentReady, environmentSession, environmentSessions, retryEnvironment } from "../../environments";
+import { environmentSessions, retryEnvironment } from "../../environments";
 import {
   activeShelfOpen,
-  allShells,
   archivedShelfOpen,
   canLoadMoreThreads,
   changeThreadState,
   confirmDeleteThread,
   environmentLabel,
-  expandedProjectScope,
   forkThread,
   loadMoreThreads,
   loadMoreThreadsNearEnd,
@@ -36,21 +34,26 @@ import {
   openThread,
   pendingThreadActions,
   pinnedShelfOpen,
-  projectGroupLabels,
-  projectGroups,
   projectName,
   projectScope,
-  projects,
   relativeTime,
   runThreadCommand,
   search,
-  selectedGroups,
   settle,
   settledShelfOpen,
   sidebarDraftProjectLabel,
-  sidebarDraftText,
   sidebarEnvironmentLabels,
 } from "../../appModel";
+import {
+  mobileConnectedProjects,
+  mobileConnectedShells,
+  mobileDraftText,
+  mobileExpandedProjectScope,
+  mobileHasLiveMachine,
+  mobileProjectGroupLabels,
+  mobileProjectGroups,
+  mobileSelectedGroups,
+} from "../connected";
 import { agentMark, agentName } from "../../agents";
 import { canForkConversation } from "../../agentKinds";
 import { palette } from "../../theme";
@@ -230,13 +233,6 @@ function ThreadRow(props: {
   onPress: () => void;
 }) {
   const settled = () => isSettled(props.shell);
-  const envSession = () => environmentSession(props.shell.environmentId);
-  const offline = () => envSession() !== null && !environmentReady(props.shell.environmentId);
-  const envStatus = () => envSession()?.status ?? "down";
-  const offlineLabel = () =>
-    envStatus() === "reconnecting" || envStatus() === "connecting"
-      ? t("environment.reconnecting")
-      : t("environment.disconnected");
   const run = () => sidebarRunStatus(props.shell, now());
   const activityLabel = () => {
     const current = run();
@@ -272,7 +268,6 @@ function ThreadRow(props: {
             borderBottomRightRadius: props.last ? 12 : 0,
             justifyContent: "center",
             overflow: "hidden",
-            opacity: offline() ? 0.58 : 1,
           }}
         >
           <View style={{ width: "100%", gap: 4 }}>
@@ -313,7 +308,7 @@ function ThreadRow(props: {
               {props.shell.title}
             </Text>
 
-            {/* Line 3: always-shown remote host name (+ offline status) on left, activity time + colored agent mark on right */}
+            {/* Line 3: always-shown remote host name on left, activity time + colored agent mark on right */}
             <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flex: 1, minWidth: 0 }}>
                 <Icon src={serverIcon} size={12} tint={c().muted} style={{ flexShrink: 0 }} />
@@ -331,34 +326,6 @@ function ThreadRow(props: {
                 >
                   {environmentLabel(props.shell.environmentId)}
                 </Text>
-                <If when={offline()}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                    <View
-                      style={{
-                        width: 6,
-                        height: 6,
-                        borderRadius: 3,
-                        backgroundColor:
-                          envStatus() === "reconnecting" || envStatus() === "connecting"
-                            ? palette.warning
-                            : c().failed,
-                      }}
-                    />
-                    <Text
-                      style={{
-                        color:
-                          envStatus() === "reconnecting" || envStatus() === "connecting"
-                            ? palette.warning
-                            : c().failed,
-                        fontSize: 11,
-                        lineHeight: 15,
-                        numberOfLines: 1,
-                      }}
-                    >
-                      {offlineLabel()}
-                    </Text>
-                  </View>
-                </If>
               </View>
 
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
@@ -531,13 +498,15 @@ export function buildIosThreadsHeader(callbacks: {
   left: JSX.Element | undefined;
   right: JSX.Element;
 } {
-  const noMachines = environmentSessions().length === 0 && allShells().length === 0;
+  const noMachines = environmentSessions().length === 0;
+  const hasLive = mobileHasLiveMachine();
   const failedSessions = environmentSessions().filter((session) => session.status === "down");
   const connectingSessions = environmentSessions().filter(
     (session) => session.status === "connecting" || session.status === "reconnecting",
   );
-  const showFilter = !noMachines && projectGroups().length > 1;
-  const filterActive = projectScope().length > 0;
+  const showFilter = !noMachines && mobileProjectGroups().length > 1;
+  const filterCount = mobileSelectedGroups().length;
+  const filterActive = filterCount > 0;
   const hasFailed = !noMachines && failedSessions.length > 0;
   const hasConnecting = !noMachines && !hasFailed && connectingSessions.length > 0;
 
@@ -562,7 +531,7 @@ export function buildIosThreadsHeader(callbacks: {
    * rightmost), so visually left-to-right the bar shows:
    *   [Filter (when > 1 project)]  [Settings]  [New Thread] */
   const iosRightItems: HeaderItem[] = [];
-  if (!noMachines) {
+  if (hasLive) {
     iosRightItems.push({
       key: "new-thread",
       symbol: "square.and.pencil",
@@ -580,7 +549,7 @@ export function buildIosThreadsHeader(callbacks: {
     iosRightItems.push({
       key: "mobile-project-filter",
       symbol: filterActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle",
-      badge: filterActive ? `${projectScope().length}` : undefined,
+      badge: filterActive ? `${filterCount}` : undefined,
       label: t("sidebar.filter"),
       onPress: callbacks.onFilterProjects,
     });
@@ -617,7 +586,7 @@ export function buildIosThreadsHeader(callbacks: {
           label={t("sidebar.filter")}
           icon={filterIcon}
           tint={filterActive ? c().accent : c().muted}
-          badge={filterActive ? projectScope().length : undefined}
+          badge={filterActive ? filterCount : undefined}
           onPress={callbacks.onFilterProjects}
         />
       ) : null}
@@ -627,7 +596,7 @@ export function buildIosThreadsHeader(callbacks: {
         icon={settingsIcon}
         onPress={callbacks.onSettings}
       />
-      {!noMachines ? (
+      {hasLive ? (
         <IosHeaderButton
           testID="new-thread"
           label={t("sidebar.newThread")}
@@ -652,7 +621,11 @@ export function IosThreadsBody(props: {
   onMachines: () => void;
 }) {
   const insets = safeAreaInsets();
-  const noMachines = () => environmentSessions().length === 0 && allShells().length === 0;
+  const noMachines = () => environmentSessions().length === 0;
+  const hasLive = () => mobileHasLiveMachine();
+  const connectingOnly = () =>
+    !hasLive() &&
+    environmentSessions().some((session) => session.status === "connecting" || session.status === "reconnecting");
   const searching = () => search().trim() !== "";
   const pinnedExpanded = () => searching() || pinnedShelfOpen();
   const activeExpanded = () => searching() || activeShelfOpen();
@@ -661,18 +634,18 @@ export function IosThreadsBody(props: {
 
   const view = computed(() =>
     sidebarThreads(
-      allShells(),
-      projects(),
-      expandedProjectScope(),
+      mobileConnectedShells(),
+      mobileConnectedProjects(),
+      mobileExpandedProjectScope(),
       search(),
       now(),
       sidebarEnvironmentLabels(),
-      projectGroupLabels(),
+      mobileProjectGroupLabels(),
       Infinity,
     ),
   );
 
-  const empty = () => view().total === 0 && !loadingThreads() && sidebarDraftText().length === 0;
+  const empty = () => view().total === 0 && !loadingThreads() && mobileDraftText().length === 0;
 
   const listItems = computed<ThreadListItem[]>(() => {
     const it = view();
@@ -696,7 +669,7 @@ export function IosThreadsBody(props: {
       }
     };
 
-    if (sidebarDraftText().length > 0) {
+    if (mobileDraftText().length > 0) {
       items.push({ kind: "draft", key: "draft" });
     }
 
@@ -822,159 +795,180 @@ export function IosThreadsBody(props: {
             paddingBottom: Math.max(28, insets().bottom + 20),
           }}
         >
-          {(entry) => {
-            const item = entry();
-            if (item.kind === "search") {
-              return (
-                <View style={{ paddingTop: 4, paddingBottom: 8, gap: 8 }}>
-                  <IosSearchBar
-                    testID="thread-search"
-                    value={search()}
-                    onChange={(value) => search.set(value)}
-                    placeholder={t("sidebar.search")}
-                  />
-                  <If when={projectScope().length > 0}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          {(slot) => (
+            <Each of={[slot()]} key={(entry) => entry.key}>
+              {(entry) => {
+                const item = entry();
+                if (item.kind === "search") {
+                  return (
+                    <View style={{ paddingTop: 4, paddingBottom: 8, gap: 8 }}>
+                      <IosSearchBar
+                        testID="thread-search"
+                        value={search()}
+                        onChange={(value) => search.set(value)}
+                        placeholder={t("sidebar.search")}
+                      />
+                      <If when={mobileSelectedGroups().length > 0}>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                          <Button
+                            testID="mobile-clear-scope"
+                            accessibilityLabel={t("sidebar.showAllProjects")}
+                            onPress={() => {
+                              hapticSelection();
+                              projectScope.set([]);
+                            }}
+                            activeStyle={{ opacity: 0.55 }}
+                            style={{
+                              minHeight: 36,
+                              paddingHorizontal: 12,
+                              borderRadius: 999,
+                              backgroundColor: c().accentTint,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 6,
+                              maxWidth: "100%",
+                            }}
+                          >
+                            <Icon src={filterIcon} size={13} tint={c().accent} style={{ flexShrink: 0 }} />
+                            <Text
+                              style={{
+                                flexShrink: 1,
+                                minWidth: 0,
+                                color: c().accent,
+                                fontSize: 13,
+                                fontWeight: "600",
+                                numberOfLines: 1,
+                              }}
+                            >
+                              {mobileSelectedGroups().map((group) => group.label).join(", ")}
+                            </Text>
+                            <Icon src={xIcon} size={14} tint={c().accent} style={{ flexShrink: 0 }} />
+                          </Button>
+                        </View>
+                      </If>
+                    </View>
+                  );
+                }
+                if (item.kind === "empty") {
+                  return (
+                    <View style={{ paddingTop: 64 }}>
+                      <If when={!hasLive()}>
+                        <IosEmptyState
+                          testID="mobile-no-connected-machines"
+                          icon={serverIcon}
+                          title={
+                            connectingOnly()
+                              ? t("mobile.machinesSheet.statusConnecting")
+                              : t("mobile.machinesSheet.statusNotConnected")
+                          }
+                          body={connectingOnly() ? t("mobile.connectingBody") : t("mobile.disconnectedBody")}
+                          actionTitle={t("mobile.manageMachines")}
+                          actionPrimary={false}
+                          onAction={props.onMachines}
+                        />
+                      </If>
+                      <If when={hasLive()}>
+                        <IosEmptyState
+                          icon={messageSquareIcon}
+                          title={mobileConnectedShells().length === 0 ? t("mobile.noThreadsYet") : t("mobile.noMatchingThreads")}
+                          body={mobileConnectedShells().length === 0 ? t("mobile.pressPlusHint") : t("mobile.clearSearchHint")}
+                          actionTitle={searching() ? t("messageSearch.title") : undefined}
+                          actionPrimary={false}
+                          onAction={searching() ? props.onSearchMessages : undefined}
+                        />
+                      </If>
+                    </View>
+                  );
+                }
+                if (item.kind === "draft") {
+                  return (
+                    <View style={{ paddingTop: 6, paddingBottom: 4 }}>
                       <Button
-                        testID="mobile-clear-scope"
-                        accessibilityLabel={t("sidebar.showAllProjects")}
-                        onPress={() => {
-                          hapticSelection();
-                          projectScope.set([]);
-                        }}
-                        activeStyle={{ opacity: 0.55 }}
+                        testID="mobile-draft-row"
+                        accessibilityLabel={t("mobile.draft")}
+                        onPress={props.onOpenDraft}
+                        activeStyle={{ opacity: 0.6 }}
                         style={{
-                          minHeight: 36,
-                          paddingHorizontal: 12,
-                          borderRadius: 999,
+                          minHeight: 64,
+                          paddingHorizontal: 14,
+                          paddingVertical: 10,
+                          borderRadius: 12,
                           backgroundColor: c().accentTint,
                           flexDirection: "row",
                           alignItems: "center",
-                          gap: 6,
-                          maxWidth: "100%",
+                          gap: 10,
                         }}
                       >
-                        <Icon src={filterIcon} size={13} tint={c().accent} style={{ flexShrink: 0 }} />
-                        <Text
-                          style={{
-                            flexShrink: 1,
-                            minWidth: 0,
-                            color: c().accent,
-                            fontSize: 13,
-                            fontWeight: "600",
-                            numberOfLines: 1,
-                          }}
-                        >
-                          {selectedGroups().map((group) => group.label).join(", ")}
-                        </Text>
-                        <Icon src={xIcon} size={14} tint={c().accent} style={{ flexShrink: 0 }} />
+                        <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                            <Icon src={squarePenIcon} size={13} tint={c().accent} style={{ flexShrink: 0 }} />
+                            <ProjectMark name={sidebarDraftProjectLabel()} size={16} />
+                            <Text
+                              style={{
+                                flex: 1,
+                                minWidth: 0,
+                                color: c().accent,
+                                fontSize: 12,
+                                fontWeight: "600",
+                                numberOfLines: 1,
+                              }}
+                            >
+                              {`${t("mobile.draft")} · ${sidebarDraftProjectLabel()}`}
+                            </Text>
+                          </View>
+                          <Text
+                            style={{
+                              color: c().text,
+                              fontSize: 16,
+                              fontWeight: "500",
+                              numberOfLines: 1,
+                              textOverflow: "ellipsis",
+                            }}
+                          >
+                            {mobileDraftText()}
+                          </Text>
+                        </View>
+                        <Icon src={chevronRightIcon} size={14} tint={c().accent} />
                       </Button>
                     </View>
-                  </If>
-                </View>
-              );
-            }
-            if (item.kind === "empty") {
-              return (
-                <View style={{ paddingTop: 64 }}>
-                  <IosEmptyState
-                    icon={messageSquareIcon}
-                    title={allShells().length === 0 ? t("mobile.noThreadsYet") : t("mobile.noMatchingThreads")}
-                    body={allShells().length === 0 ? t("mobile.pressPlusHint") : t("mobile.clearSearchHint")}
-                    actionTitle={searching() ? t("messageSearch.title") : undefined}
-                    actionPrimary={false}
-                    onAction={searching() ? props.onSearchMessages : undefined}
-                  />
-                </View>
-              );
-            }
-            if (item.kind === "draft") {
-              return (
-                <View style={{ paddingTop: 6, paddingBottom: 4 }}>
-                  <Button
-                    testID="mobile-draft-row"
-                    accessibilityLabel={t("mobile.draft")}
-                    onPress={props.onOpenDraft}
-                    activeStyle={{ opacity: 0.6 }}
-                    style={{
-                      minHeight: 64,
-                      paddingHorizontal: 14,
-                      paddingVertical: 10,
-                      borderRadius: 12,
-                      backgroundColor: c().accentTint,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 10,
-                    }}
-                  >
-                    <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <Icon src={squarePenIcon} size={13} tint={c().accent} style={{ flexShrink: 0 }} />
-                        <ProjectMark name={sidebarDraftProjectLabel()} size={16} />
-                        <Text
-                          style={{
-                            flex: 1,
-                            minWidth: 0,
-                            color: c().accent,
-                            fontSize: 12,
-                            fontWeight: "600",
-                            numberOfLines: 1,
-                          }}
-                        >
-                          {`${t("mobile.draft")} · ${sidebarDraftProjectLabel()}`}
-                        </Text>
-                      </View>
-                      <Text
-                        style={{
-                          color: c().text,
-                          fontSize: 16,
-                          fontWeight: "500",
-                          numberOfLines: 1,
-                          textOverflow: "ellipsis",
-                        }}
-                      >
-                        {sidebarDraftText()}
-                      </Text>
+                  );
+                }
+                if (item.kind === "shelf") {
+                  const shelf = () => entry() as Extract<ThreadListItem, { kind: "shelf" }>;
+                  return (
+                    <ShelfHeaderRow
+                      testID={shelf().testID}
+                      title={shelf().title}
+                      count={shelf().count}
+                      collapsible={shelf().collapsible}
+                      expanded={shelf().expanded}
+                      onToggle={() => toggleShelf(shelf().shelf)}
+                    />
+                  );
+                }
+                if (item.kind === "loading") {
+                  return (
+                    <View style={{ paddingVertical: 16, alignItems: "center", justifyContent: "center" }}>
+                      <WorkingSpinner size={18} tint={c().accent} />
                     </View>
-                    <Icon src={chevronRightIcon} size={14} tint={c().accent} />
-                  </Button>
-                </View>
-              );
-            }
-            if (item.kind === "shelf") {
-              const shelf = () => entry() as Extract<ThreadListItem, { kind: "shelf" }>;
-              return (
-                <ShelfHeaderRow
-                  testID={shelf().testID}
-                  title={shelf().title}
-                  count={shelf().count}
-                  collapsible={shelf().collapsible}
-                  expanded={shelf().expanded}
-                  onToggle={() => toggleShelf(shelf().shelf)}
-                />
-              );
-            }
-            if (item.kind === "loading") {
-              return (
-                <View style={{ paddingVertical: 16, alignItems: "center", justifyContent: "center" }}>
-                  <WorkingSpinner size={18} tint={c().accent} />
-                </View>
-              );
-            }
-            const rowItem = () => entry() as Extract<ThreadListItem, { kind: "thread" }>;
-            return (
-              <ThreadRow
-                shell={rowItem().shell}
-                first={rowItem().first}
-                last={rowItem().last}
-                selected={props.highlightSelected === true && activeThreadId() === rowItem().shell.id}
-                onPress={() => {
-                  openThread(rowItem().shell.id, rowItem().shell.environmentId);
-                  props.onSelectThread?.(rowItem().shell.id, rowItem().shell.environmentId);
-                }}
-              />
-            );
-          }}
+                  );
+                }
+                const rowItem = () => entry() as Extract<ThreadListItem, { kind: "thread" }>;
+                return (
+                  <ThreadRow
+                    shell={rowItem().shell}
+                    first={rowItem().first}
+                    last={rowItem().last}
+                    selected={props.highlightSelected === true && activeThreadId() === rowItem().shell.id}
+                    onPress={() => {
+                      openThread(rowItem().shell.id, rowItem().shell.environmentId);
+                      props.onSelectThread?.(rowItem().shell.id, rowItem().shell.environmentId);
+                    }}
+                  />
+                );
+              }}
+            </Each>
+          )}
         </List>
       </If>
     </View>
@@ -992,12 +986,14 @@ export function IosThreadsSidebar(props: {
   onMachines: () => void;
 }) {
   const insets = safeAreaInsets();
-  const noMachines = () => environmentSessions().length === 0 && allShells().length === 0;
+  const noMachines = () => environmentSessions().length === 0;
+  const hasLive = () => mobileHasLiveMachine();
   const failedSessions = () => environmentSessions().filter((session) => session.status === "down");
   const connectingSessions = () =>
     environmentSessions().filter((session) => session.status === "connecting" || session.status === "reconnecting");
-  const showFilter = () => !noMachines() && projectGroups().length > 1;
-  const filterActive = () => projectScope().length > 0;
+  const showFilter = () => !noMachines() && mobileProjectGroups().length > 1;
+  const filterCount = () => mobileSelectedGroups().length;
+  const filterActive = () => filterCount() > 0;
   const hasFailed = () => !noMachines() && failedSessions().length > 0;
   const hasConnecting = () => !noMachines() && !hasFailed() && connectingSessions().length > 0;
 
@@ -1065,7 +1061,7 @@ export function IosThreadsSidebar(props: {
               label={t("sidebar.filter")}
               icon={filterIcon}
               tint={filterActive() ? c().accent : c().muted}
-              badge={filterActive() ? projectScope().length : undefined}
+              badge={filterActive() ? filterCount() : undefined}
               onPress={props.onFilterProjects}
             />
           </If>
@@ -1075,7 +1071,7 @@ export function IosThreadsSidebar(props: {
             icon={settingsIcon}
             onPress={props.onSettings}
           />
-          <If when={!noMachines()}>
+          <If when={hasLive()}>
             <IosHeaderButton
               testID="new-thread"
               label={t("sidebar.newThread")}

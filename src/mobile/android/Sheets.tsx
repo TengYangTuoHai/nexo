@@ -19,18 +19,16 @@ import {
   jobLogs,
   killBackgroundJob,
   now,
-  projectGroups,
   projectName,
   projectScope,
   runThreadCommand,
-  selectSidebarProject,
-  selectedGroups,
   sendJobInput,
   setJobInput,
   settle,
   threadLoading,
   toggleJobLog,
 } from "../../appModel";
+import { mobileProjectGroups, mobileSelectedGroups } from "../connected";
 import { thinkingLevelLabel } from "../../modelCatalog";
 import { m3, palette, withAlpha } from "../../theme";
 import { Icon, WorkingSpinner } from "../../ui";
@@ -57,7 +55,7 @@ function formatTokens(tokens: number): string {
 }
 
 export function AndroidProjectFilterSheet(props: { close: () => void }) {
-  const chosenIds = () => selectedGroups().map((group) => group.id);
+  const chosenIds = () => mobileSelectedGroups().map((group) => group.id);
   return (
     <M3Sheet
       testID="project-filter-sheet"
@@ -71,13 +69,13 @@ export function AndroidProjectFilterSheet(props: { close: () => void }) {
           <M3ChoiceItem
             testID="project-filter-all"
             headline={t("dialogs.projectPanel.all")}
-            selected={projectScope().length === 0}
+            selected={chosenIds().length === 0}
             onPress={() => {
               projectScope.set([]);
               props.close();
             }}
           />
-          <Each of={projectGroups()} key={(group) => group.id}>
+          <Each of={mobileProjectGroups()} key={(group) => group.id}>
             {(group) => (
               <View>
                 <M3Divider />
@@ -87,7 +85,7 @@ export function AndroidProjectFilterSheet(props: { close: () => void }) {
                   supportingText={environmentLabel(group().representative.environmentId)}
                   selected={chosenIds().includes(group().id)}
                   onPress={() => {
-                    selectSidebarProject(group().id, false);
+                    projectScope.set([group().representative.id]);
                     props.close();
                   }}
                 />

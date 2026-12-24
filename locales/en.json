@@ -809,6 +809,8 @@
     "manageMachines": "Manage machines",
     "connectMachineTitle": "Connect a machine",
     "connectMachineBody": "Nexo runs the work on your own machines. Connect directly over LAN or SSH — this phone does not run an agent itself.",
+    "connectingBody": "Threads appear once a machine connects.",
+    "disconnectedBody": "No machines are connected right now. Connect one to view its threads.",
     "addMachine": "Add a machine",
     "noThreadsYet": "No threads yet",
     "noMatchingThreads": "No threads match the search",

@@ -26,7 +26,8 @@ import { setLocale, t } from "nsh/i18n";
 import { activeThreadId, dismissWatchedDoneMark, setActiveThread } from "../../threads";
 import { projectedShell } from "../../daemonProjection";
 import { completionToken } from "../../composerCompletion";
-import { environmentSessions, stopAllEnvironments } from "../../environments";
+import { stopAllEnvironments } from "../../environments";
+import { mobileHasLiveMachine } from "../connected";
 import { appLanguage } from "../../i18n";
 import { AppNotifications } from "../../notifications";
 import { parsePairLink } from "../../pairLink";
@@ -342,7 +343,7 @@ export function IosShell() {
                 </If>
                 <If when={activeDetailId() === null}>
                   <IosEmptySplitPane
-                    hasMachines={environmentSessions().length > 0}
+                    hasMachines={mobileHasLiveMachine()}
                     sidebarCollapsed={sidebarCollapsed()}
                     onToggleSidebar={() => {
                       hapticSelection();

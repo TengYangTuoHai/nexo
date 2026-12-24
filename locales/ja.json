@@ -809,6 +809,8 @@
     "manageMachines": "マシンを管理",
     "connectMachineTitle": "マシンを接続",
     "connectMachineBody": "Nexo はあなた自身のマシン上で作業を実行します。LAN または SSH で接続してください。",
+    "connectingBody": "マシンに接続するとスレッドが表示されます。",
+    "disconnectedBody": "現在接続中のマシンがありません。接続するとスレッドが表示されます。",
     "addMachine": "マシンを追加",
     "noThreadsYet": "スレッドはまだありません",
     "noMatchingThreads": "一致するスレッドがありません",

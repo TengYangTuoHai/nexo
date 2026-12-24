@@ -10,6 +10,7 @@ import { View, effect, mount, signal, windowSize } from "nsh";
 import { NavStack, createNavStack } from "nsh/base";
 import { t } from "nsh/i18n";
 import { applySnapshot } from "../../src/daemonProjection";
+import { noteEnvironmentSessionForTest } from "../../src/environments";
 import type { Runtime, Snapshot } from "../../src/protocol";
 import { PROTOCOL_FIXTURES } from "../../src/protocolFixtures";
 import { activeThreadId, setActiveThread } from "../../src/threads";
@@ -52,6 +53,8 @@ const MODELS: CatalogModel[] = [
   { agent: "claude", provider: "anthropic", id: "claude-haiku-4-5", name: "Claude Haiku 4.5", levels: ["low", "medium"] },
   { agent: "codex", provider: "openai", id: "gpt-5.4", name: "GPT-5.4", levels: ["low", "medium", "high"] },
 ];
+
+noteEnvironmentSessionForTest(ENV_ID, "live", { label: ENV_ID });
 
 projects.set({
   [projectA.id]: projectA,

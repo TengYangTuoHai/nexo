@@ -809,6 +809,8 @@
     "manageMachines": "管理设备",
     "connectMachineTitle": "连接一台设备",
     "connectMachineBody": "Nexo 在你自己的设备上执行任务。通过局域网或 SSH 直连，手机本身不运行 Agent。",
+    "connectingBody": "设备连接成功后将显示会话。",
+    "disconnectedBody": "当前没有已连接的设备。连接设备后即可查看会话。",
     "addMachine": "添加设备",
     "noThreadsYet": "暂无会话",
     "noMatchingThreads": "没有匹配的会话",

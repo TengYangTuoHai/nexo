@@ -19,18 +19,16 @@ import {
   jobLogs,
   killBackgroundJob,
   now,
-  projectGroups,
   projectName,
   projectScope,
   runThreadCommand,
-  selectSidebarProject,
-  selectedGroups,
   sendJobInput,
   setJobInput,
   settle,
   threadLoading,
   toggleJobLog,
 } from "../../appModel";
+import { mobileProjectGroups, mobileSelectedGroups } from "../connected";
 import { thinkingLevelLabel } from "../../modelCatalog";
 import { palette } from "../../theme";
 import { WorkingSpinner } from "../../ui";
@@ -54,7 +52,7 @@ function formatTokens(tokens: number): string {
 }
 
 export function IosProjectFilterSheet(props: { close: () => void }) {
-  const chosenIds = () => selectedGroups().map((group) => group.id);
+  const chosenIds = () => mobileSelectedGroups().map((group) => group.id);
   return (
     <IosSheet
       testID="project-filter-sheet"
@@ -68,13 +66,13 @@ export function IosProjectFilterSheet(props: { close: () => void }) {
           <IosChoiceRow
             testID="project-filter-all"
             title={t("dialogs.projectPanel.all")}
-            selected={projectScope().length === 0}
+            selected={chosenIds().length === 0}
             onPress={() => {
               projectScope.set([]);
               props.close();
             }}
           />
-          <Each of={projectGroups()} key={(group) => group.id}>
+          <Each of={mobileProjectGroups()} key={(group) => group.id}>
             {(group) => (
               <View>
                 <IosRule />
@@ -84,7 +82,7 @@ export function IosProjectFilterSheet(props: { close: () => void }) {
                   detail={environmentLabel(group().representative.environmentId)}
                   selected={chosenIds().includes(group().id)}
                   onPress={() => {
-                    selectSidebarProject(group().id, false);
+                    projectScope.set([group().representative.id]);
                     props.close();
                   }}
                 />

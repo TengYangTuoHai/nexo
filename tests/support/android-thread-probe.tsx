@@ -5,6 +5,7 @@
 import { LayoutAnimation, mount, signal, View, windowSize } from "nsh";
 import { NavPage, NavStack, createNavStack } from "nsh/base";
 import { applySnapshot } from "../../src/daemonProjection";
+import { noteEnvironmentSessionForTest } from "../../src/environments";
 import type { Snapshot } from "../../src/protocol";
 import { PROTOCOL_FIXTURES } from "../../src/protocolFixtures";
 import { activeThreadId, setActiveThread } from "../../src/threads";
@@ -38,6 +39,8 @@ const MODELS: CatalogModel[] = [
   { agent: "claude", provider: "anthropic", id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", levels: ["low", "medium", "high"] },
   { agent: "claude", provider: "anthropic", id: "claude-haiku-4-5", name: "Claude Haiku 4.5", levels: ["low", "medium"] },
 ];
+
+noteEnvironmentSessionForTest(ENV_ID, "live", { label: "Studio Mac" });
 
 projects.set({ [project.id]: project });
 
