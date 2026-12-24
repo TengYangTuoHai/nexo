@@ -144,6 +144,20 @@ the app has no price source, and an invented estimate would be worse than no
 number. History begins with migration 20; the old meter has no timestamps to
 backfill honestly.
 
+History is not only what the live meter saw. `usage.list` also scans the
+agents' own transcript files on demand (T3 Code's shape): Pi, omp and ei
+JSONL under their agent directories, Claude Code's `~/.claude/projects`,
+Codex's `$CODEX_HOME/sessions` and `archived_sessions`, and DeepSeek
+Harness's zstd journals under `~/.dsh/sessions`. Each parser reads the
+per-response buckets the agent wrote, in the same uncached-input terms the
+live translators use, and the result is merged with the live table,
+de-duplicated on thread, buckets and a two-minute time window. Scanned
+records attribute to the Nexo thread owning the session, or to a synthetic
+project named after the session when Nexo never ran that turn — the spend
+happened either way. A `(size, mtime)` cache in the state directory keeps
+repeat scans cheap; files that have not grown are not re-parsed. Antigravity
+keeps no token buckets anywhere, so it has no history to scan.
+
 ## Verification
 
 Translation, framing and handshakes are covered by tests beside the code, so the

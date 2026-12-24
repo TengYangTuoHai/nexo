@@ -1,0 +1,409 @@
+//! Transcript parsers, one per agent family. Each turns one transcript file
+//! into per-response token records, mirroring what the agent's live translator
+//! reports while a turn runs, so a scanned history and a live history read the
+//! same numbers for the same turn.
+//!
+//! Pi, omp and ei share one shape: a `message` entry whose assistant message
+//! carries `usage: {input, output, cacheRead, cacheWrite}` and an ISO
+//! `timestamp` on the entry. Pi and omp report `input` already disjoint from
+//! the cache buckets; ei's messages carry an `api` word and, for the
+//! OpenAI-shaped APIs, an inclusive `input` that needs the cache read taken
+//! out — the same rule `ei::normalize_message_usage` applies live.
+//!
+//! Claude Code writes `assistant` entries with `message.usage` in Anthropic's
+//! words (`input_tokens`, `cache_read_input_tokens`,
+//! `cache_creation_input_tokens`, `output_tokens`), a `model` on the message
+//! and a `sessionId` on the entry.
+//!
+//! Codex writes `event_msg` / `token_count` entries whose `info.last_token_usage`
+//! is already one turn's delta (its `total_token_usage` is cumulative), with
+//! the model in the latest `turn_context` / `thread_settings_applied`.
+//!
+//! DeepSeek Harness writes `assistant/message` entries with a `time` in
+//! milliseconds and `usage: {inputTokens, outputTokens, cacheReadTokens?,
+//! cacheWriteTokens?}` — the input already disjoint from the cache buckets.
+
+use super::{RawRecord, count, parse_iso_ms, str_field};
+use nexo_proto::entities::AgentKind;
+use serde_json::Value;
+use std::path::Path;
+
+pub fn parse_transcript(agent: AgentKind, path: &Path, bytes: &[u8]) -> Vec<RawRecord> {
+    let decoded = decode(bytes);
+    let mut records = Vec::new();
+    let mut session_id: Option<String> = None;
+    let mut codex_model: Option<(Option<String>, Option<String>)> = None;
+    for line in decoded.split(|b| *b == b'\n') {
+        let Some(value) = super::parse_line(line) else {
+            continue;
+        };
+        match agent {
+            AgentKind::Pi | AgentKind::Omp | AgentKind::Ei => {
+                parse_pi_family(&mut records, path, &value, agent, &mut session_id)
+            }
+            AgentKind::Claude => parse_claude(&mut records, &value, &mut session_id),
+            AgentKind::Codex => parse_codex(&mut records, path, &value, &mut codex_model),
+            AgentKind::Dsh => parse_dsh(&mut records, &value, &mut session_id),
+            _ => {}
+        }
+    }
+    records
+}
+
+fn decode(bytes: &[u8]) -> Vec<u8> {
+    if bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        let mut decoder = zstd::stream::Decoder::new(bytes).ok();
+        let mut out = Vec::new();
+        if let Some(decoder) = &mut decoder {
+            use std::io::Read as _;
+            let _ = decoder.read_to_end(&mut out);
+        }
+        return out;
+    }
+    bytes.to_vec()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push(
+    records: &mut Vec<RawRecord>,
+    agent: AgentKind,
+    at_ms: i64,
+    session_key: String,
+    entry_id: String,
+    provider: Option<String>,
+    model: Option<String>,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
+) {
+    if input_tokens == 0
+        && output_tokens == 0
+        && cache_read_tokens == 0
+        && cache_write_tokens == 0
+    {
+        return;
+    }
+    records.push(RawRecord {
+        agent,
+        at_ms,
+        session_key,
+        entry_id,
+        provider,
+        model,
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+    });
+}
+
+fn parse_pi_family(
+    records: &mut Vec<RawRecord>,
+    path: &Path,
+    value: &Value,
+    agent: AgentKind,
+    session_id: &mut Option<String>,
+) {
+    if str_field(value, "type") == Some("session") {
+        if let Some(id) = str_field(value, "id") {
+            *session_id = Some(id.to_owned());
+        }
+        return;
+    }
+    if str_field(value, "type") != Some("message") {
+        return;
+    }
+    let Some(message) = value.get("message") else {
+        return;
+    };
+    if str_field(message, "role") != Some("assistant") {
+        return;
+    }
+    let Some(usage) = message.get("usage") else {
+        return;
+    };
+    let Some(timestamp) = str_field(value, "timestamp") else {
+        return;
+    };
+    let Some(at_ms) = parse_iso_ms(timestamp) else {
+        return;
+    };
+    let input = count(usage, "input").unwrap_or(0);
+    let output = count(usage, "output").unwrap_or(0);
+    let cache_read = count(usage, "cacheRead").unwrap_or(0);
+    let cache_write = count(usage, "cacheWrite").unwrap_or(0);
+    // ei's OpenAI-shaped APIs report an inclusive input; pi and omp are disjoint.
+    let input = if agent == AgentKind::Ei {
+        match str_field(message, "api") {
+            Some("anthropic-messages") => input,
+            Some("openai-completions") | Some("openai-responses") => input.saturating_sub(cache_read),
+            _ => {
+                if cache_write == 0 && cache_read <= input {
+                    input.saturating_sub(cache_read)
+                } else {
+                    input
+                }
+            }
+        }
+    } else {
+        input
+    };
+    let session_key = session_id
+        .clone()
+        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+    push(
+        records,
+        agent,
+        at_ms,
+        session_key,
+        str_field(value, "id").unwrap_or("").to_owned(),
+        str_field(message, "provider").map(str::to_owned),
+        str_field(message, "model").map(str::to_owned),
+        input,
+        output,
+        cache_read,
+        cache_write,
+    );
+}
+
+fn parse_claude(records: &mut Vec<RawRecord>, value: &Value, session_id: &mut Option<String>) {
+    if let Some(id) = str_field(value, "sessionId") {
+        *session_id = Some(id.to_owned());
+    }
+    if str_field(value, "type") != Some("assistant") {
+        return;
+    }
+    let Some(message) = value.get("message") else {
+        return;
+    };
+    if str_field(message, "role") != Some("assistant") {
+        return;
+    }
+    let Some(usage) = message.get("usage") else {
+        return;
+    };
+    let Some(timestamp) = str_field(value, "timestamp") else {
+        return;
+    };
+    let Some(at_ms) = parse_iso_ms(timestamp) else {
+        return;
+    };
+    let input = count(usage, "input_tokens").unwrap_or(0);
+    let cache_read = count(usage, "cache_read_input_tokens").unwrap_or(0);
+    let cache_write = count(usage, "cache_creation_input_tokens").unwrap_or(0);
+    let output = count(usage, "output_tokens").unwrap_or(0);
+    // The same rule the live translator applies: when the write bucket is empty
+    // and the read fits inside the input, the input was reported inclusive.
+    let input = if cache_write == 0 && cache_read <= input {
+        input.saturating_sub(cache_read)
+    } else {
+        input
+    };
+    let session_key = session_id
+        .clone()
+        .unwrap_or_else(|| str_field(value, "uuid").unwrap_or("").to_owned());
+    push(
+        records,
+        AgentKind::Claude,
+        at_ms,
+        session_key,
+        str_field(value, "uuid").unwrap_or("").to_owned(),
+        None,
+        str_field(message, "model").map(str::to_owned),
+        input,
+        output,
+        cache_read,
+        cache_write,
+    );
+}
+
+fn parse_codex(
+    records: &mut Vec<RawRecord>,
+    path: &Path,
+    value: &Value,
+    model: &mut Option<(Option<String>, Option<String>)>,
+) {
+    let Some(payload) = value.get("payload") else {
+        return;
+    };
+    match str_field(value, "type") {
+        Some("session_meta") => {
+            // The session id is carried in the file name and in the meta; the
+            // file path is the stable key either way.
+            let _ = payload;
+        }
+        Some("turn_context") => {
+            if let Some(m) = str_field(payload, "model") {
+                *model = Some((None, Some(m.to_owned())));
+            }
+        }
+        Some("event_msg") => {
+            if str_field(payload, "type") == Some("thread_settings_applied") {
+                if let Some(settings) = payload.get("thread_settings") {
+                    *model = Some((
+                        str_field(settings, "model_provider_id").map(str::to_owned),
+                        str_field(settings, "model").map(str::to_owned),
+                    ));
+                }
+                return;
+            }
+            if str_field(payload, "type") != Some("token_count") {
+                return;
+            }
+            let Some(info) = payload.get("info") else {
+                return;
+            };
+            if info.is_null() {
+                return;
+            }
+            let Some(last) = info.get("last_token_usage") else {
+                return;
+            };
+            let Some(timestamp) = str_field(value, "timestamp") else {
+                return;
+            };
+            let Some(at_ms) = parse_iso_ms(timestamp) else {
+                return;
+            };
+            let input = count(last, "input_tokens").unwrap_or(0);
+            let cached = count(last, "cached_input_tokens").unwrap_or(0);
+            let cache_write = count(last, "cache_write_input_tokens").unwrap_or(0);
+            let output = count(last, "output_tokens").unwrap_or(0);
+            let (provider, model_id) = model.clone().unwrap_or((None, None));
+            let entry_id = str_field(value, "ordinal")
+                .map(str::to_owned)
+                .unwrap_or_else(|| at_ms.to_string());
+            push(
+                records,
+                AgentKind::Codex,
+                at_ms,
+                path.to_string_lossy().into_owned(),
+                entry_id,
+                provider,
+                model_id,
+                input.saturating_sub(cached),
+                output,
+                cached,
+                cache_write,
+            );
+        }
+        _ => {}
+    }
+}
+
+fn parse_dsh(records: &mut Vec<RawRecord>, value: &Value, session_id: &mut Option<String>) {
+    if str_field(value, "type") == Some("session") {
+        if let Some(id) = str_field(value, "id") {
+            *session_id = Some(id.to_owned());
+        }
+        return;
+    }
+    if str_field(value, "type") != Some("assistant/message") {
+        return;
+    }
+    let Some(data) = value.get("data") else {
+        return;
+    };
+    // The journal stamps every entry with a top-level `time` in milliseconds.
+    let Some(at_ms) = value.get("time").and_then(Value::as_i64) else {
+        return;
+    };
+    let Some(usage) = data.get("usage") else {
+        return;
+    };
+    let (provider, model) = data
+        .get("message")
+        .and_then(|message| message.get("source"))
+        .map(|source| {
+            (
+                str_field(source, "provider").map(str::to_owned),
+                str_field(source, "model").map(str::to_owned),
+            )
+        })
+        .unwrap_or((None, None));
+    let session_key = session_id
+        .clone()
+        .unwrap_or_else(|| str_field(data, "seq").unwrap_or("").to_owned());
+    let entry_id = data
+        .get("message")
+        .and_then(|message| str_field(message, "id"))
+        .unwrap_or("")
+        .to_owned();
+    push(
+        records,
+        AgentKind::Dsh,
+        at_ms,
+        session_key,
+        entry_id,
+        provider,
+        model,
+        count(usage, "inputTokens").unwrap_or(0),
+        count(usage, "outputTokens").unwrap_or(0),
+        count(usage, "cacheReadTokens").unwrap_or(0),
+        count(usage, "cacheWriteTokens").unwrap_or(0),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pi_line() -> &'static str {
+        r#"{"type":"message","id":"m1","timestamp":"2026-12-22T14:46:02.946Z","message":{"role":"assistant","provider":"magpie","model":"muse-glimmer","api":"openai-completions","usage":{"input":12128,"output":128,"cacheRead":41,"cacheWrite":0}}}"#
+    }
+
+    #[test]
+    fn pi_family_records_disjoint_input() {
+        let records = parse_transcript(AgentKind::Pi, Path::new("/x.jsonl"), pi_line().as_bytes());
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].input_tokens, 12128);
+        assert_eq!(records[0].cache_read_tokens, 41);
+        assert_eq!(records[0].at_ms, 1_797_950_762_946);
+    }
+
+    #[test]
+    fn ei_inclusive_input_takes_cache_out() {
+        let records = parse_transcript(AgentKind::Ei, Path::new("/x.jsonl"), pi_line().as_bytes());
+        assert_eq!(records[0].input_tokens, 12128 - 41);
+    }
+
+    #[test]
+    fn claude_uncached_rule_matches_live() {
+        let line = r#"{"type":"assistant","uuid":"u1","sessionId":"s1","timestamp":"2026-12-22T14:46:02.946Z","message":{"role":"assistant","model":"claude-x","usage":{"input_tokens":18648,"cache_read_input_tokens":55,"cache_creation_input_tokens":0,"output_tokens":229}}}"#;
+        let records = parse_transcript(AgentKind::Claude, Path::new("/x.jsonl"), line.as_bytes());
+        assert_eq!(records[0].input_tokens, 18648 - 55);
+        assert_eq!(records[0].session_key, "s1");
+        assert_eq!(records[0].model.as_deref(), Some("claude-x"));
+    }
+
+    #[test]
+    fn codex_last_token_usage_is_one_delta() {
+        let lines = "\
+{\"type\":\"event_msg\",\"timestamp\":\"2026-12-20T11:02:04.835Z\",\"ordinal\":29,\"payload\":{\"type\":\"thread_settings_applied\",\"thread_settings\":{\"model\":\"deepseek-v4.1\",\"model_provider_id\":\"openai\"}}}\n\
+{\"type\":\"event_msg\",\"timestamp\":\"2026-12-20T11:02:04.836Z\",\"ordinal\":30,\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"input_tokens\":21045,\"cached_input_tokens\":19550,\"cache_write_input_tokens\":0,\"output_tokens\":656},\"total_token_usage\":{\"input_tokens\":21045,\"cached_input_tokens\":19550,\"cache_write_input_tokens\":0,\"output_tokens\":656}}}}\n";
+        let records = parse_transcript(AgentKind::Codex, Path::new("/r.jsonl"), lines.as_bytes());
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].input_tokens, 21045 - 19550);
+        assert_eq!(records[0].cache_read_tokens, 19550);
+        assert_eq!(records[0].model.as_deref(), Some("deepseek-v4.1"));
+    }
+
+    #[test]
+    fn dsh_zstd_journal_parses() {
+        let line = r#"{"type":"session","id":"session-1"}"#;
+        let usage = r#"{"type":"assistant/message","time":1794819293453,"data":{"turn":1,"step":1,"message":{"role":"assistant","id":"m-1","source":{"kind":"model","provider":"magpie","model":"deepseek-v4.1"}},"usage":{"inputTokens":8168,"outputTokens":30,"totalTokens":8198}}}"#;
+        let mut encoder = zstd::stream::Encoder::new(Vec::new(), 3).unwrap();
+        use std::io::Write as _;
+        encoder.write_all(line.as_bytes()).unwrap();
+        encoder.write_all(b"\n").unwrap();
+        encoder.write_all(usage.as_bytes()).unwrap();
+        encoder.write_all(b"\n").unwrap();
+        let bytes = encoder.finish().unwrap();
+        let records = parse_transcript(AgentKind::Dsh, Path::new("/s.jsonl.zstd"), &bytes);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].input_tokens, 8168);
+        assert_eq!(records[0].session_key, "session-1");
+        assert_eq!(records[0].at_ms, 1_794_819_293_453);
+    }
+}

@@ -24,6 +24,7 @@ mod project_browser;
 mod project_repository;
 mod project_scripts;
 mod terminal;
+pub mod usage_scan;
 mod workspace_delivery;
 
 use nexo_core::bridge::{REQUEST_TIMEOUT, Record};
@@ -104,6 +105,10 @@ pub struct Service {
     script_runner: nexo_core::project_scripts::ScriptRunner,
     git_delivery: nexo_core::workspace_delivery::GitDelivery,
     terminals: Mutex<terminal::Terminals>,
+    /// The home transcript scans resolve agent directories from. Defaults to
+    /// the daemon's own home; tests point it at a scratch directory so a
+    /// usage read never touches the machine's real transcripts.
+    usage_home: Option<PathBuf>,
     clock: Clock,
     /// How long a command waits for Pi before the outcome is called unknown.
     request_timeout: Duration,
@@ -149,6 +154,7 @@ impl Service {
             script_runner: nexo_core::project_scripts::ScriptRunner::default(),
             git_delivery: nexo_core::workspace_delivery::GitDelivery::default(),
             terminals: Mutex::new(terminals),
+            usage_home: None,
             clock,
             request_timeout: REQUEST_TIMEOUT,
         }
@@ -166,6 +172,13 @@ impl Service {
     #[must_use]
     pub fn with_request_timeout(mut self, timeout: Duration) -> Service {
         self.request_timeout = timeout;
+        self
+    }
+
+    /// Points transcript scans at an explicit home directory, for tests.
+    #[must_use]
+    pub fn with_usage_home(mut self, home: PathBuf) -> Service {
+        self.usage_home = Some(home);
         self
     }
 

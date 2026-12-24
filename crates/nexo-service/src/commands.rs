@@ -1836,7 +1836,38 @@ impl Service {
                 };
                 let since_ms = bound("sinceMs")?;
                 let until_ms = bound("untilMs")?;
-                let records = self.store.usage_records(since_ms, until_ms)?;
+                let mut records = self.store.usage_records(since_ms, until_ms)?;
+                // History the live meter never saw: scan the agents' own
+                // transcript files and merge, de-duplicated against the live
+                // rows so a turn both paths know is counted once. A scan
+                // failure must not hide the live history, so it degrades to
+                // the live rows alone.
+                if let Ok(scanned) = self.scanned_usage(since_ms, until_ms) {
+                    // The live row is stamped with the daemon's clock and the
+                    // scanned one with the agent's message time, so they are
+                    // never equal. A scanned record already in the live table
+                    // is the same turn when its thread and token buckets match
+                    // and its times are within two minutes of each other.
+                    let live = records.clone();
+                    let is_live = |record: &nexo_proto::entities::UsageRecord| {
+                        live.iter().any(|row| {
+                            row.thread_id == record.thread_id
+                                && row.agent == record.agent
+                                && row.input_tokens == record.input_tokens
+                                && row.output_tokens == record.output_tokens
+                                && row.cache_read_tokens == record.cache_read_tokens
+                                && row.cache_write_tokens == record.cache_write_tokens
+                                && (row.at_ms - record.at_ms).abs() <= 120_000
+                        })
+                    };
+                    for record in scanned {
+                        if is_live(&record) {
+                            continue;
+                        }
+                        records.push(record);
+                    }
+                    records.sort_by_key(|record| record.at_ms);
+                }
                 Ok(json!({ "records": records }))
             }
             Method::EnvironmentInfo => {
@@ -1860,6 +1891,117 @@ impl Service {
     }
 
     /* -------------------------------------------------------------- shared ---- */
+
+    /// Historical usage read from the agents' own transcript files.
+    ///
+    /// Each scanned record is attributed to the Nexo thread that owns the
+    /// session (by `session_file` for pi/omp/ei, by `session_id` for
+    /// claude/codex/dsh); a session with no Nexo thread still counts, under
+    /// the project the transcript's working directory names, because the
+    /// person spent those tokens whether or not Nexo ran the turn.
+    fn scanned_usage(
+        &self,
+        since_ms: Option<i64>,
+        until_ms: Option<i64>,
+    ) -> Result<Vec<nexo_proto::entities::UsageRecord>, ServiceError> {
+        use nexo_proto::entities::{AgentKind, UsageRecord};
+        let threads = self.store.threads()?;
+        let projects = self.store.projects()?;
+        let project_by_id: std::collections::HashMap<&str, &str> = projects
+            .iter()
+            .map(|project| (project.id.as_str(), project.label.as_str()))
+            .collect();
+        let by_session_file: std::collections::HashMap<&str, &nexo_proto::entities::ThreadShell> =
+            threads
+                .iter()
+                .filter_map(|thread| thread.session_file.as_deref().map(|file| (file, thread)))
+                .collect();
+        let by_session_id: std::collections::HashMap<&str, &nexo_proto::entities::ThreadShell> =
+            threads
+                .iter()
+                .filter_map(|thread| thread.session_id.as_deref().map(|id| (id, thread)))
+                .collect();
+        let mut out = Vec::new();
+        let sources = match &self.usage_home {
+            Some(home) => crate::usage_scan::sources_for(home, false),
+            None => crate::usage_scan::sources(),
+        };
+        for raw in crate::usage_scan::scan_usage_with(&self.state_dir, sources, since_ms, until_ms) {
+            let owner = match raw.agent {
+                AgentKind::Pi | AgentKind::Omp | AgentKind::Ei => {
+                    // The session key is the session id when the transcript
+                    // names one; the file path is the fallback, which is
+                    // exactly what `session_file` holds. The session id
+                    // also appears in the file name (the uuid after the
+                    // timestamp), which is the last resort when a thread
+                    // recorded neither column.
+                    by_session_id
+                        .get(raw.session_key.as_str())
+                        .copied()
+                        .filter(|thread| thread.agent == raw.agent)
+                        .or_else(|| {
+                            by_session_file
+                                .get(raw.session_key.as_str())
+                                .copied()
+                                .filter(|thread| thread.agent == raw.agent)
+                        })
+                        .or_else(|| {
+                            threads.iter().find(|thread| {
+                                thread.agent == raw.agent
+                                    && thread
+                                        .session_file
+                                        .as_deref()
+                                        .and_then(|file| std::path::Path::new(file).file_stem())
+                                        .and_then(|stem| stem.to_str())
+                                        .map(|stem| {
+                                            stem.rsplit_once('_')
+                                                .map(|(_, uuid)| uuid)
+                                                .unwrap_or(stem)
+                                                == raw.session_key
+                                        })
+                                        .unwrap_or(false)
+                            })
+                        })
+                }
+                AgentKind::Claude | AgentKind::Codex | AgentKind::Dsh => by_session_id
+                    .get(raw.session_key.as_str())
+                    .copied()
+                    .filter(|thread| thread.agent == raw.agent),
+                _ => None,
+            };
+            let (thread_id, project_id, project_label) = match owner {
+                Some(thread) => (
+                    thread.id.clone(),
+                    thread.project_id.clone(),
+                    project_by_id
+                        .get(thread.project_id.as_str())
+                        .copied()
+                        .unwrap_or(thread.project_id.as_str())
+                        .to_owned(),
+                ),
+                None => {
+                    // Unowned: name the project after the session so the
+                    // panel still groups it, rather than dropping it.
+                    let project_id = format!("{}:{}", raw.agent.as_str(), raw.session_key);
+                    (raw.session_key.clone(), project_id.clone(), project_id)
+                }
+            };
+            out.push(UsageRecord {
+                at_ms: raw.at_ms,
+                thread_id,
+                project_id,
+                project_label,
+                agent: raw.agent,
+                model_provider: raw.provider,
+                model_id: raw.model,
+                input_tokens: raw.input_tokens,
+                output_tokens: raw.output_tokens,
+                cache_read_tokens: raw.cache_read_tokens,
+                cache_write_tokens: raw.cache_write_tokens,
+            });
+        }
+        Ok(out)
+    }
 
     /// The paths a thread's checkout holds, for a composer's `@` list.
     fn query_workspace_files(&self, request: &Request) -> Result<Value, ServiceError> {

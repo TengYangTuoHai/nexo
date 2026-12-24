@@ -105,6 +105,40 @@ fn usage_list_answers_recorded_history_and_refuses_a_bad_bound() {
 }
 
 #[test]
+fn usage_list_scans_agent_transcripts_for_history_the_live_meter_missed() {
+    let mut harness = Harness::new("usage-scan");
+    // A pi transcript the live meter never saw: a fresh daemon has no
+    // `usage_records` for it, but the agent's own session file holds the turn.
+    let session_dir = harness
+        .scratch
+        .path()
+        .join("usage-home")
+        .join(".pi")
+        .join("agent")
+        .join("sessions")
+        .join("--ws--");
+    std::fs::create_dir_all(&session_dir).expect("session dir");
+    std::fs::write(
+        session_dir.join("2026-12-22T14-46-02-946Z_01a2a088-b0c5-7091-af96-57cc34d677b5.jsonl"),
+        concat!(
+            "{\"type\":\"session\",\"id\":\"01a2a088-b0c5-7091-af96-57cc34d677b5\"}\n",
+            "{\"type\":\"message\",\"id\":\"m1\",\"timestamp\":\"2026-12-22T14:46:02.946Z\",\"message\":{\"role\":\"assistant\",\"provider\":\"magpie\",\"model\":\"muse-glimmer\",\"api\":\"openai-completions\",\"usage\":{\"input\":12128,\"output\":128,\"cacheRead\":41,\"cacheWrite\":0}}}\n",
+        ),
+    )
+    .expect("write transcript");
+    let answer = harness.request("cmd-usage-scan", Method::UsageList, json!({}));
+    assert!(answer.ok, "{answer:?}");
+    let records = answer.data.expect("data")["records"].as_array().cloned().expect("records");
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0]["agent"], json!("pi"));
+    assert_eq!(records[0]["inputTokens"], json!(12128));
+    assert_eq!(records[0]["outputTokens"], json!(128));
+    assert_eq!(records[0]["cacheReadTokens"], json!(41));
+    assert_eq!(records[0]["modelId"], json!("muse-glimmer"));
+    assert_eq!(records[0]["modelProvider"], json!("magpie"));
+}
+
+#[test]
 fn the_fold_commits_one_draft_for_a_burst_and_flushes_before_final() {
     let harness = Harness::new("stream-batch");
     let id = dormant_thread(&harness);
@@ -371,7 +405,8 @@ impl Harness {
         let clock = Arc::new(AtomicI64::new(START));
         let ticking = Arc::clone(&clock);
         let mut service = Service::new(Arc::clone(&store), manager)
-            .with_clock(Arc::new(move || ticking.fetch_add(1, Ordering::SeqCst)));
+            .with_clock(Arc::new(move || ticking.fetch_add(1, Ordering::SeqCst)))
+            .with_usage_home(scratch.path().join("usage-home"));
         if let Some(timeout) = request_timeout {
             service = service.with_request_timeout(timeout);
         }
