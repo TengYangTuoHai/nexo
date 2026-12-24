@@ -55,9 +55,9 @@ export function ProjectScriptsPanel(props: { threadId: string | null; close?: ()
             <Each of={state.draft()?.rows ?? []} key={(row) => row.id}>
               {(row) => (
                 <View style={{ gap: 8, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: palette.border }}>
-                  <Input testID={`script-name-${row().id}`} value={row().name} placeholder={t("scripts.name")} accessibilityLabel={t("scripts.name")}
+                  <Input testID={`script-name-${row().id}`} value={row().name} placeholder={t("scripts.name")} accessibilityLabel={t("scripts.name")} autoCorrect={false}
                     style={fieldStyle()} onChange={(event) => state.update({ ...row(), name: event.value })} />
-                  <Input testID={`script-command-${row().id}`} value={row().command} placeholder={t("scripts.command")} accessibilityLabel={t("scripts.command")}
+                  <Input testID={`script-command-${row().id}`} value={row().command} placeholder={t("scripts.command")} accessibilityLabel={t("scripts.command")} autoCorrect={false}
                     style={fieldStyle()} onChange={(event) => state.update({ ...row(), command: event.value })} />
                   <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
                     <Action label={state.draft()?.setupId === row().id ? t("scripts.clearSetup") : t("scripts.setSetup")} disabled={state.busy() !== null} press={() => state.toggleSetup(row().id)} />

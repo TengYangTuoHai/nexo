@@ -63,7 +63,7 @@ fi
 
 ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 if [[ -z "$ANDROID_HOME" || ! -d "$ANDROID_HOME" ]]; then
-  echo "Android SDK not found: set ANDROID_HOME (platform 35, build-tools and an NDK)" >&2
+  echo "Android SDK not found: set ANDROID_HOME (platform 36, build-tools and an NDK)" >&2
   exit 1
 fi
 if [[ -z "${JAVA_HOME:-}" || ! -x "$JAVA_HOME/bin/java" ]]; then
@@ -109,7 +109,7 @@ print("\t".join([manifest["id"], manifest["name"], manifest["version"], str(mani
 PY
 )
 IFS=$'\t' read -r APP_ID APP_NAME APP_VERSION APP_BUILD <<< "$META"
-APK_NAME="${APP}-android-${ABI}.apk"
+APK_NAME="${APP}-${APP_VERSION}-android.apk"
 
 # nsh's intermediate output and this release are built in a directory of their
 # own, so a failed package leaves the last APK in OUT untouched.

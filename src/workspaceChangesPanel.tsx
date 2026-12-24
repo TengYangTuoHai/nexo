@@ -1,17 +1,20 @@
 import { computed, List, Text, View, signal } from "nsh";
-import { Icon } from "./ui";
+import { Icon, IconButton } from "./ui";
 import { t } from "nsh/i18n";
 import type { WorkspaceChange, WorkspaceChangePatch } from "./daemonCommands";
 import { android } from "./platform";
 import { m3, palette } from "./theme";
-import { DiffView } from "nsh/base";
-import { IconButton } from "./ui";
+import { DiffView, Input } from "nsh/base";
+import type { DiffSide, DiffViewRef } from "nsh/base";
 import { GitDeliveryPanel } from "./gitDeliveryPanel";
 import { createWorkspaceChanges, workspaceChangeKey } from "./workspaceChanges";
 import type { WorkspaceRead } from "./workspaceChanges";
 import arrowLeft from "../assets/icons/arrow-left.svg";
+import arrowUp from "../assets/icons/arrow-up.svg";
+import chevronDown from "../assets/icons/chevron-down.svg";
 import fileIcon from "../assets/icons/file-text.svg";
 import refreshIcon from "../assets/icons/refresh.svg";
+import searchIcon from "../assets/icons/search.svg";
 import closeIcon from "../assets/icons/x.svg";
 import branchIcon from "../assets/icons/git-branch.svg";
 
@@ -161,7 +164,89 @@ function Notice(props: { text: string; id?: string; error?: boolean }) {
   );
 }
 
+type PatchMatch = { side: DiffSide; line: number; path: string };
+
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+
+/** Finds lines in a unified diff patch matching `query` (case-insensitive) as
+ * 0-based file line coordinates suitable for `DiffView.revealLine`. */
+export function findPatchMatches(patch: string, query: string): PatchMatch[] {
+  const needle = query.trim().toLowerCase();
+  if (needle === "") return [];
+  const matches: PatchMatch[] = [];
+  let currentPath = "";
+  let oldLine = 0;
+  let newLine = 0;
+  let inHunk = false;
+  for (const raw of patch.split("\n")) {
+    if (raw.startsWith("diff --git ")) {
+      inHunk = false;
+      currentPath = "";
+      continue;
+    }
+    if (!inHunk && raw.startsWith("--- ")) {
+      const target = raw.slice(4).trim();
+      if (target !== "/dev/null" && !currentPath) {
+        currentPath = target.startsWith("a/") ? target.slice(2) : target;
+      }
+      continue;
+    }
+    if (!inHunk && raw.startsWith("+++ ")) {
+      const target = raw.slice(4).trim();
+      if (target !== "/dev/null") {
+        currentPath = target.startsWith("b/") ? target.slice(2) : target;
+      }
+      continue;
+    }
+    const header = HUNK_HEADER_RE.exec(raw);
+    if (header !== null) {
+      oldLine = Number(header[1]);
+      newLine = Number(header[2]);
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk) continue;
+    if (raw.startsWith("+")) {
+      if (currentPath && raw.slice(1).toLowerCase().includes(needle)) {
+        matches.push({ side: "new", line: newLine - 1, path: currentPath });
+      }
+      newLine++;
+    } else if (raw.startsWith("-")) {
+      if (currentPath && raw.slice(1).toLowerCase().includes(needle)) {
+        matches.push({ side: "old", line: oldLine - 1, path: currentPath });
+      }
+      oldLine++;
+    } else if (raw.startsWith(" ")) {
+      if (currentPath && raw.slice(1).toLowerCase().includes(needle)) {
+        matches.push({ side: "new", line: newLine - 1, path: currentPath });
+      }
+      oldLine++;
+      newLine++;
+    }
+  }
+  return matches;
+}
+
 export function PatchView(props: { result: WorkspaceRead<WorkspaceChangePatch> }) {
+  const query = signal("");
+  const matchIndex = signal(0);
+  let diffRef: DiffViewRef | null = null;
+  const patchText = () => props.result.status === "ready" ? props.result.data.text : "";
+  const matches = computed(() => findPatchMatches(patchText(), query()));
+  const hasQuery = () => query().trim() !== "";
+  const jumpTo = (index: number) => {
+    const list = matches();
+    if (list.length === 0) return;
+    const wrapped = ((index % list.length) + list.length) % list.length;
+    matchIndex.set(wrapped);
+    const target = list[wrapped]!;
+    diffRef?.revealLine(target.side, target.line, { path: target.path, vertical: "center" });
+  };
+  const updateQuery = (value: string) => {
+    query.set(value);
+    matchIndex.set(0);
+    if (value.trim() !== "") jumpTo(0);
+  };
   return (
     <View style={{ flex: 1, minHeight: 0 }}>
       <If when={props.result.status === "loading"}>
@@ -177,9 +262,58 @@ export function PatchView(props: { result: WorkspaceRead<WorkspaceChangePatch> }
         <Notice text={t("changes.noPatch")} />
       </If>
       <If when={props.result.status === "ready" && props.result.data.text !== ""}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            paddingHorizontal: 12,
+            paddingVertical: 6,
+            borderBottomWidth: 1,
+            borderBottomColor: android ? m3.outlineVariant : palette.border,
+            backgroundColor: android ? m3.surface : palette.card,
+          }}
+        >
+          <Icon src={searchIcon} size={14} tint={palette.mutedForeground} />
+          <Input
+            testID="diff-search-input"
+            accessibilityLabel={t("changes.searchPlaceholder")}
+            placeholder={t("changes.searchPlaceholder")}
+            value={query()}
+            autoCorrect={false}
+            submitBehavior="submit"
+            onChange={(event) => updateQuery(event.value)}
+            onSubmit={() => jumpTo(matchIndex() + 1)}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: 28,
+              fontSize: 12,
+              color: android ? m3.onSurface : palette.foreground,
+              backgroundColor: "transparent",
+              padding: 0,
+              borderWidth: 0,
+            }}
+          />
+          <If when={hasQuery()}>
+            <Text testID="diff-search-count" style={{ fontSize: 11, color: palette.mutedForeground, fontVariant: ["tabular-nums"] }}>
+              {matches().length === 0
+                ? t("changes.searchNoMatches")
+                : t("changes.searchCount", { current: matchIndex() + 1, total: matches().length })}
+            </Text>
+          </If>
+          <If when={hasQuery() && matches().length > 0}>
+            <IconButton src={arrowUp} label={t("changes.searchPrev")} testID="diff-search-prev" onPress={() => jumpTo(matchIndex() - 1)} />
+            <IconButton src={chevronDown} label={t("changes.searchNext")} testID="diff-search-next" onPress={() => jumpTo(matchIndex() + 1)} />
+          </If>
+          <If when={query() !== ""}>
+            <IconButton src={closeIcon} label={t("changes.searchClear")} testID="diff-search-clear" onPress={() => updateQuery("")} />
+          </If>
+        </View>
         <DiffView
+          ref={(node) => { diffRef = node; }}
           testID="workspace-change-patch"
-          patch={props.result.status === "ready" ? props.result.data.text : ""}
+          patch={patchText()}
           layout="unified"
           indicators="bars"
           inline="word"

@@ -30,7 +30,7 @@ Each agent uses its own authentication and configuration; Nexo does not store pr
 
 ## Requirements
 
-- NSH CLI `>=0.10`
+- NSH CLI `>=0.11`
 - Rust toolchain (edition 2024)
 - At least one supported agent CLI installed and authenticated (for example, Pi requires Node.js `>=22.19`)
 

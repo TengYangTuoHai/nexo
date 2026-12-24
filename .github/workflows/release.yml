@@ -11,7 +11,7 @@ on:
 # The packer's version: the Linux install inside the container's image and the
 # macOS runner's own nsh both read it, and two pins drift.
 env:
-  NSH_VERSION: v0.10.1
+  NSH_VERSION: v0.11.0
 
 # One commit's assets are published in one order; two runs would race for the same
 # tags. This is what `dist/releases/release.lock` is for on a single machine.
@@ -212,7 +212,7 @@ jobs:
           fi
           : "${ANDROID_HOME:?the runner needs ANDROID_HOME pointing at the Android SDK}"
           : "${JAVA_HOME:?the runner needs JAVA_HOME pointing at a JDK 17+}"
-          test -d "$ANDROID_HOME/platforms/android-35" || { echo "the runner needs Android SDK platform 35 under $ANDROID_HOME" >&2; exit 1; }
+          test -d "$ANDROID_HOME/platforms/android-36" || { echo "the runner needs Android SDK platform 36 under $ANDROID_HOME" >&2; exit 1; }
           test -d "$ANDROID_HOME/ndk" || { echo "the runner needs an Android NDK under $ANDROID_HOME/ndk" >&2; exit 1; }
           test -x "$JAVA_HOME/bin/java" || { echo "the runner needs a JDK at $JAVA_HOME" >&2; exit 1; }
       - name: Write the Android signing key
@@ -240,7 +240,7 @@ jobs:
         with:
           name: android-arm64-v8a
           path: |
-            dist/Nexo-android-*.apk*
+            dist/Nexo-*-android.apk*
           if-no-files-found: error
           compression-level: 0
 

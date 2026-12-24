@@ -20,7 +20,7 @@ on:
 # macOS runner's own nsh both read it, and two pins drift — 1.0.9 shipped a
 # preview channel that needed a second commit to publish at all.
 env:
-  NSH_VERSION: v0.10.1
+  NSH_VERSION: v0.11.0
 
 # One commit's preview at a time. A second run must not replace the channel's
 # manifest with an older commit's, and a cancelled run leaves the channel holding
@@ -320,7 +320,7 @@ jobs:
           fi
           : "${ANDROID_HOME:?the runner needs ANDROID_HOME pointing at the Android SDK}"
           : "${JAVA_HOME:?the runner needs JAVA_HOME pointing at a JDK 17+}"
-          test -d "$ANDROID_HOME/platforms/android-35" || { echo "the runner needs Android SDK platform 35 under $ANDROID_HOME" >&2; exit 1; }
+          test -d "$ANDROID_HOME/platforms/android-36" || { echo "the runner needs Android SDK platform 36 under $ANDROID_HOME" >&2; exit 1; }
           test -d "$ANDROID_HOME/ndk" || { echo "the runner needs an Android NDK under $ANDROID_HOME/ndk" >&2; exit 1; }
           test -x "$JAVA_HOME/bin/java" || { echo "the runner needs a JDK at $JAVA_HOME" >&2; exit 1; }
       - name: Write the Android signing key
@@ -350,7 +350,7 @@ jobs:
         with:
           name: android-arm64-v8a
           path: |
-            dist/Nexo-android-*.apk*
+            dist/Nexo-*-android.apk*
           if-no-files-found: error
           compression-level: 0
       - uses: actions/upload-artifact@v4

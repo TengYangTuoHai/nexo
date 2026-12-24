@@ -65,7 +65,13 @@
     "listTruncated": "仅显示部分改动。",
     "loadingPatch": "正在加载差异…",
     "patchTruncated": "仅能预览此文件的部分差异。",
-    "noPatch": "此文件没有改动，刷新后可更新列表。"
+    "noPatch": "此文件没有改动，刷新后可更新列表。",
+    "searchPlaceholder": "在差异中查找…",
+    "searchPrev": "上一处匹配",
+    "searchNext": "下一处匹配",
+    "searchClear": "清除差异搜索",
+    "searchCount": "%{current} / %{total}",
+    "searchNoMatches": "无匹配"
   },
   "common": {
     "cancel": "取消",
@@ -625,6 +631,8 @@
       "sources": "来源 · %{environment}",
       "localFolder": "本地文件夹",
       "browseFolder": "浏览磁盘上的文件夹",
+      "chooseFolder": "使用系统对话框选择",
+      "chooseFolderDescription": "打开系统原生文件夹选择器",
       "environmentDisconnected": "环境未连接",
       "noMatchingSources": "没有匹配的来源。",
       "browseTitle": "浏览%{environment}上的文件夹。",

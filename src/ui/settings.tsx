@@ -357,6 +357,7 @@ export function SettingsField(props: {
         value={props.value}
         placeholder={props.placeholder}
         disabled={props.disabled}
+        autoCorrect={false}
         style={{
           flex: 1,
           minWidth: 0,

@@ -270,6 +270,7 @@ function BackgroundJobRow(props: { job: () => Job }) {
               <Input
                 testID={`background-job-input-${props.job().id}`}
                 value={jobInputs()[props.job().id] ?? ""}
+                autoCorrect={false}
                 onChange={(event) => setJobInput(props.job().id, event.value)}
                 onSubmit={() => {
                   sendJobInput(props.job().id, jobInputs()[props.job().id] ?? "");

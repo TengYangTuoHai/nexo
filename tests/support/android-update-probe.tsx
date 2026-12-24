@@ -1,8 +1,9 @@
-/** Probe for the Android update flow on a headless host: the framework's
- * `checkForUpdate` is stood in so a manifest answer needs no network, while the
- * APK download, staging and installer call run through the real native class. */
+/** Probe for the Android update flow on a headless host: `nsh/updater` is stood
+ * in so the state transitions (`downloading` -> `ready` / `permission` /
+ * `available` / `failed` and the one-shot foreground resume retry) run without
+ * a real APK or system installer. */
 import { mount, Text, View } from "nsh";
-import { checkForUpdates, updateState } from "../../src/updater";
+import { checkForUpdates, resumeAndroidUpdate, updateState } from "../../src/updater";
 
 function Probe() {
   return (
@@ -10,6 +11,7 @@ function Probe() {
       <Text testID="android-update-phase">{updateState().phase}</Text>
       <Text testID="android-update-status">{`${updateState().phase}|${updateState().message ?? ""}|${updateState().received}|${updateState().total ?? ""}`}</Text>
       <Text testID="android-update-check" onPress={() => void checkForUpdates()}>check</Text>
+      <Text testID="android-update-resume" onPress={() => resumeAndroidUpdate()}>resume</Text>
     </View>
   );
 }

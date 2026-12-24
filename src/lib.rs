@@ -31,7 +31,6 @@ fn configure_mobile_state() {}
 fn native(registry: &mut Registry) {
     registry.class::<Bootstrap>();
     registry.class::<RemoteEnvironments>();
-    registry.class::<AndroidUpdater>();
     registry.register::<terminal_screen::TerminalScreen>();
 }
 
@@ -438,80 +437,6 @@ fn error_payload(code: &str, message: &str) -> serde_json::Value {
 }
 
 
-/// The Android app's own APK update: staging the downloaded APK and handing it
-/// to Android's package installer. On the other platforms every method reports
-/// that APK installation is unavailable; the desktop updater replaces its own
-/// bundle through `nsh/updater` instead.
-#[cfg(not(target_arch = "wasm32"))]
-#[class]
-pub struct AndroidUpdater;
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Default for AndroidUpdater {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[class]
-impl AndroidUpdater {
-    /// Creates an updater handle.
-    pub fn new() -> Self {
-        configure_mobile_state();
-        Self
-    }
-
-    /// Starts staging the APK for `version` in the app's private data directory,
-    /// discarding an older staged or partial APK. Returns `{ ok, path }` or
-    /// `{ ok: false, code, message }`.
-    pub fn begin_download(&mut self, version: String) -> String {
-        configure_mobile_state();
-        json_of(nexo_core::android_update::begin_download(&version))
-    }
-
-    /// Appends one chunk of the APK and returns `{ ok, received }`.
-    pub fn append_download(&mut self, chunk: Vec<u8>) -> String {
-        configure_mobile_state();
-        json_of(nexo_core::android_update::append_download(&chunk))
-    }
-
-    /// Finishes the download, checks that it begins like an APK/ZIP archive
-    /// and publishes the `.apk` file. Returns `{ ok, path, size }`.
-    pub fn finish_download(&mut self) -> String {
-        configure_mobile_state();
-        json_of(nexo_core::android_update::finish_download())
-    }
-
-    /// Stops the download in progress and deletes the partial file.
-    pub fn cancel_download(&mut self) -> String {
-        configure_mobile_state();
-        json_of(nexo_core::android_update::cancel_download())
-    }
-
-    /// Whether Android will let Nexo hand an APK to the system installer:
-    /// `{ ok: true, granted }`.
-    pub fn install_permission(&mut self) -> String {
-        configure_mobile_state();
-        json_of(nexo_core::android_update::install_permission())
-    }
-
-    /// Opens the system's "install unknown apps" settings page for Nexo.
-    pub fn open_install_settings(&mut self) -> String {
-        configure_mobile_state();
-        json_of(nexo_core::android_update::open_install_settings())
-    }
-
-    /// Hands the staged APK at `path` to Android's package installer. Returns
-    /// `{ ok: true }` when the system installer opened, or
-    /// `{ ok: false, code: "INSTALL_PERMISSION_REQUIRED", message }` when the
-    /// unknown-sources permission is still missing.
-    pub fn install_apk(&mut self, path: String) -> String {
-        configure_mobile_state();
-        json_of(nexo_core::android_update::install_apk(&path))
-    }
-}
-
 /* --------------------------------------------------- which transport? ---- */
 
 /* A desktop window starts a daemon here and reaches other machines with `ssh`.
@@ -795,46 +720,6 @@ fn environment_disconnect_all() {
 #[cfg(target_arch = "wasm32")]
 #[class]
 pub struct Bootstrap;
-
-#[cfg(target_arch = "wasm32")]
-#[class]
-pub struct AndroidUpdater;
-
-#[cfg(target_arch = "wasm32")]
-#[class]
-impl AndroidUpdater {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub fn begin_download(&mut self, _version: String) -> String {
-        "{\"ok\":false,\"code\":\"UNSUPPORTED\",\"message\":\"Android updates need the Android app.\"}".to_owned()
-    }
-
-    pub fn append_download(&mut self, _chunk: Vec<u8>) -> String {
-        self.begin_download(String::new())
-    }
-
-    pub fn finish_download(&mut self) -> String {
-        self.begin_download(String::new())
-    }
-
-    pub fn cancel_download(&mut self) -> String {
-        self.begin_download(String::new())
-    }
-
-    pub fn install_permission(&mut self) -> String {
-        self.begin_download(String::new())
-    }
-
-    pub fn open_install_settings(&mut self) -> String {
-        self.begin_download(String::new())
-    }
-
-    pub fn install_apk(&mut self, _path: String) -> String {
-        self.begin_download(String::new())
-    }
-}
 
 #[cfg(target_arch = "wasm32")]
 #[class]

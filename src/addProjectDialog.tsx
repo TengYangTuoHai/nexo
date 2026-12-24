@@ -1,6 +1,7 @@
 /** Project selection is window-local; directory listings come from the chosen daemon. */
 import { computed, effect, keymap, Scroll, signal, Text, View, windowSize } from "nsh";
 import { Dialog, Input } from "nsh/base";
+import { FileDialog, isAvailable as desktopAvailable } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { palette, withAlpha } from "./theme";
 import folderPlusIcon from "../assets/icons/folder-plus.svg";
@@ -37,6 +38,17 @@ export function AddProjectDialog(props: {
     return available().filter((entry) => `${entry.label} ${entry.id} ${entry.id === LOCAL_ENVIRONMENT ? t("environment.thisDevice") : ""}`.toLowerCase().includes(search));
   });
   const sourceMatches = () => `${t("dialogs.addProject.localFolder")} ${t("dialogs.addProject.browseFolder")}`.toLowerCase().includes(query().trim().toLowerCase());
+  const nativePickerAvailable = () => desktopAvailable && props.environment() === LOCAL_ENVIRONMENT;
+  const nativeSourceMatches = () => nativePickerAvailable()
+    && `${t("dialogs.addProject.chooseFolder")} ${t("dialogs.addProject.chooseFolderDescription")}`.toLowerCase().includes(query().trim().toLowerCase());
+  const sourceItems = computed(() => {
+    const items: ("browse" | "native")[] = [];
+    if (sourceMatches()) items.push("browse");
+    if (nativeSourceMatches()) items.push("native");
+    return items;
+  });
+  const picking = signal(false);
+  const pickError = signal("");
   const listing = signal<Listing | null>(null);
   const loading = signal(false);
   const browseError = signal("");
@@ -96,12 +108,29 @@ export function AddProjectDialog(props: {
     stage.set("source");
   };
   const back = () => {
-    if (props.busy()) return;
+    if (props.busy() || picking()) return;
     highlighted.set(0);
     query.set("");
+    pickError.set("");
     if (stage() === "browse") stage.set("source");
     else if (stage() === "source" && beganWithEnvironment) stage.set("environment");
     else props.onClose();
+  };
+  const chooseNativeFolder = async () => {
+    if (props.busy() || picking() || !(chosen()?.ready ?? false)) return;
+    picking.set(true);
+    pickError.set("");
+    try {
+      const folder = await FileDialog.openFolder({
+        title: t("dialogs.addProject.chooseFolder"),
+        buttonLabel: t("dialogs.addProject.submit"),
+      });
+      if (folder !== null) props.onAdd(folder);
+    } catch (error: unknown) {
+      pickError.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      picking.set(false);
+    }
   };
   const navigate = (directory: string) => {
     path.set(directory === "/" ? "/" : `${directory}/`);
@@ -128,12 +157,21 @@ export function AddProjectDialog(props: {
   effect(() => {
     if (composing()) return;
     const step = stage();
-    const count = step === "environment" ? matchingEnvironments().length : step === "source" ? (sourceMatches() ? 1 : 0) : rows().length;
+    const count = step === "environment" ? matchingEnvironments().length : step === "source" ? sourceItems().length : rows().length;
     return keymap.bind({
       up: () => highlighted.set(Math.max(0, highlighted() - 1)),
       down: () => highlighted.set(Math.min(Math.max(0, count - 1), highlighted() + 1)),
       ...(step === "environment" ? { enter: () => { const item = matchingEnvironments()[highlighted()]; if (item) chooseEnvironment(item.id); } } : {}),
-      ...(step === "source" ? { enter: () => { if (sourceMatches() && chosen()?.ready && !props.busy()) { query.set(""); stage.set("browse"); } } } : {}),
+      ...(step === "source" ? { enter: () => {
+        const item = sourceItems()[highlighted()];
+        if (!item || !(chosen()?.ready ?? false) || props.busy() || picking()) return;
+        if (item === "native") {
+          void chooseNativeFolder();
+        } else {
+          query.set("");
+          stage.set("browse");
+        }
+      } } : {}),
     }, { when: "always" });
   });
   return (
@@ -152,7 +190,7 @@ export function AddProjectDialog(props: {
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10, borderBottomWidth: 1, borderBottomColor: palette.border, paddingBottom: 10 }}>
             <Icon src={folderPlusIcon} size={17} tint={palette.iconMuted} />
             <Input testID="add-project-search" accessibilityLabel={stage() === "environment" ? t("dialogs.addProject.searchEnvironments") : t("dialogs.addProject.searchSources")}
-              autoFocus value={query()} placeholder={t("dialogs.addProject.searchPlaceholder")} onChange={(event) => { query.set(event.value); highlighted.set(0); }}
+              autoFocus autoCorrect={false} value={query()} placeholder={t("dialogs.addProject.searchPlaceholder")} onChange={(event) => { query.set(event.value); highlighted.set(0); }}
               onCompositionChange={(event) => composing.set(event.composing)}
               style={{ height: 34, flex: 1, color: palette.foreground, fontSize: 15, backgroundColor: "transparent" }} />
           </View>
@@ -180,9 +218,10 @@ export function AddProjectDialog(props: {
         <If when={stage() === "source"}>
           <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{t("dialogs.addProject.sources", { environment: chosen()?.label ?? props.environment() })}</Text>
           <If when={sourceMatches()}>
-          <View testID="add-project-local-folder" accessibilityLabel={t("dialogs.addProject.localFolder")} disabled={!(chosen()?.ready ?? false)}
-            onPress={chosen()?.ready ? () => { query.set(""); stage.set("browse"); } : undefined} hoverStyle={{ backgroundColor: palette.accent }}
-            style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 10, paddingVertical: 10, borderRadius: 8, backgroundColor: palette.accent, opacity: chosen()?.ready ? 1 : 0.45 }}>
+          <View testID="add-project-local-folder" accessibilityLabel={t("dialogs.addProject.localFolder")} disabled={!(chosen()?.ready ?? false) || picking()}
+            onMouseEnter={() => highlighted.set(0)}
+            onPress={chosen()?.ready && !picking() ? () => { query.set(""); stage.set("browse"); } : undefined} hoverStyle={{ backgroundColor: palette.accent }}
+            style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 10, paddingVertical: 10, borderRadius: 8, backgroundColor: highlighted() === 0 ? palette.accent : "transparent", opacity: chosen()?.ready && !picking() ? 1 : 0.45 }}>
             <Icon src={folderPlusIcon} size={16} tint={palette.iconMuted} />
             <View style={{ flex: 1, gap: 3 }}>
               <Text style={{ color: palette.foreground, fontSize: 14 }}>{t("dialogs.addProject.localFolder")}</Text>
@@ -190,11 +229,23 @@ export function AddProjectDialog(props: {
             </View>
           </View>
           </If>
-          <If when={!sourceMatches()}><Text style={{ color: palette.mutedForeground, fontSize: 13 }}>{t("dialogs.addProject.noMatchingSources")}</Text></If>
+          <If when={nativeSourceMatches()}>
+          <View testID="add-project-native-folder" accessibilityLabel={t("dialogs.addProject.chooseFolder")} disabled={!(chosen()?.ready ?? false) || picking()}
+            onMouseEnter={() => highlighted.set(sourceItems().indexOf("native"))}
+            onPress={chosen()?.ready && !picking() ? () => { void chooseNativeFolder(); } : undefined} hoverStyle={{ backgroundColor: palette.accent }}
+            style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 10, paddingVertical: 10, borderRadius: 8, backgroundColor: highlighted() === sourceItems().indexOf("native") ? palette.accent : "transparent", opacity: chosen()?.ready && !picking() ? 1 : 0.45 }}>
+            <Icon src={folderIcon} size={16} tint={palette.iconMuted} />
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={{ color: palette.foreground, fontSize: 14 }}>{t("dialogs.addProject.chooseFolder")}</Text>
+              <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{chosen()?.ready ? t("dialogs.addProject.chooseFolderDescription") : t("dialogs.addProject.environmentDisconnected")}</Text>
+            </View>
+          </View>
+          </If>
+          <If when={sourceItems().length === 0}><Text style={{ color: palette.mutedForeground, fontSize: 13 }}>{t("dialogs.addProject.noMatchingSources")}</Text></If>
         </If>
         <If when={stage() === "browse"}>
         <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>{t("dialogs.addProject.browseTitle", { environment: chosen()?.label ?? (props.environment() === LOCAL_ENVIRONMENT ? t("environment.thisMac") : props.environment()) })}</Text>
-        <Input testID="add-project-path" accessibilityLabel={t("dialogs.addProject.pathPlaceholder")} autoFocus value={path()}
+        <Input testID="add-project-path" accessibilityLabel={t("dialogs.addProject.pathPlaceholder")} autoFocus autoCorrect={false} value={path()}
           placeholder={t("dialogs.addProject.pathPlaceholder")} disabled={props.busy() || !(chosen()?.ready ?? false)}
           onChange={(event) => changePath(event.value)} onCompositionChange={(event) => composing.set(event.composing)}
           onSubmit={() => { const row = rows()[highlighted()]; if (row && !composing()) enter(row); }} submitBehavior="submit"
@@ -229,7 +280,7 @@ export function AddProjectDialog(props: {
       </Scroll>
       </If>
       <View style={{ borderTopWidth: 1, borderTopColor: palette.border, padding: 16, gap: 10 }}>
-        <If when={props.error() !== ""}><Text testID="add-project-error" style={{ color: palette.errorForeground, fontSize: 12 }}>{props.error()}</Text></If>
+        <If when={props.error() !== "" || pickError() !== ""}><Text testID="add-project-error" style={{ color: palette.errorForeground, fontSize: 12 }}>{pickError() || props.error()}</Text></If>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <Text style={{ flex: 1, color: palette.mutedForeground, fontSize: 11 }}>{stage() === "browse" ? `${t("common.navigate")}   ${t("common.openFolder")}` : `${t("common.navigate")}   ${t("common.select")}`}</Text>
           <DialogButton testID="add-project-cancel" label={t("common.cancel")} enabled={!props.busy()} onPress={props.onClose} />

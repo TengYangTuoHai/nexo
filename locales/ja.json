@@ -65,7 +65,13 @@
     "listTruncated": "変更一覧の一部を表示しています。",
     "loadingPatch": "差分を読み込み中…",
     "patchTruncated": "差分の一部のみプレビューできます。",
-    "noPatch": "このファイルに変更はありません。一覧を更新してください。"
+    "noPatch": "このファイルに変更はありません。一覧を更新してください。",
+    "searchPlaceholder": "差分を検索…",
+    "searchPrev": "前の一致",
+    "searchNext": "次の一致",
+    "searchClear": "差分検索をクリア",
+    "searchCount": "%{current} / %{total}",
+    "searchNoMatches": "一致なし"
   },
   "common": {
     "cancel": "キャンセル",
@@ -625,6 +631,8 @@
       "sources": "取得元 · %{environment}",
       "localFolder": "ローカルフォルダ",
       "browseFolder": "ディスク上のフォルダを参照",
+      "chooseFolder": "システムダイアログで選択",
+      "chooseFolderDescription": "OS のフォルダ選択を開く",
       "environmentDisconnected": "環境が未接続です",
       "noMatchingSources": "一致する取得元がありません。",
       "browseTitle": "%{environment}のフォルダを参照します。",

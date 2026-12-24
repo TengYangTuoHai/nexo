@@ -994,6 +994,7 @@ function Sidebar(props: { openMessageSearch: () => void }) {
           value={search()}
           onChange={(event) => search.set(event.value)}
           placeholder={t("sidebar.search")}
+          autoCorrect={false}
           style={{ flex: 1, height: 34, color: palette.foreground, fontSize: 15, backgroundColor: "transparent", padding: 0, borderWidth: 0 }}
         />
         <If when={search().length > 0}>

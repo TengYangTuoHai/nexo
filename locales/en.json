@@ -65,7 +65,13 @@
     "listTruncated": "Only part of the change list is shown.",
     "loadingPatch": "Loading diff…",
     "patchTruncated": "Only part of this diff can be previewed.",
-    "noPatch": "No changes in this file. Refresh to update the list."
+    "noPatch": "No changes in this file. Refresh to update the list.",
+    "searchPlaceholder": "Find in diff…",
+    "searchPrev": "Previous match",
+    "searchNext": "Next match",
+    "searchClear": "Clear diff search",
+    "searchCount": "%{current} / %{total}",
+    "searchNoMatches": "No matches"
   },
   "common": {
     "cancel": "Cancel",
@@ -625,6 +631,8 @@
       "sources": "Sources · %{environment}",
       "localFolder": "Local folder",
       "browseFolder": "Browse a folder on disk",
+      "chooseFolder": "Choose with system dialog",
+      "chooseFolderDescription": "Open the native folder picker",
       "environmentDisconnected": "Environment disconnected",
       "noMatchingSources": "No matching sources.",
       "browseTitle": "Browse folders on %{environment}.",

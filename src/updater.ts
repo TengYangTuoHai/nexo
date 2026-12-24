@@ -19,7 +19,6 @@
  */
 
 import { signal, untracked } from "nsh";
-import { AndroidUpdater } from "nexo/native";
 import { checkForUpdate, downloadUpdate, installAndRestart, installOnQuit, shellInfo } from "nsh/updater";
 import { STABLE_CHANNEL, readStoredChannel, rememberChannel, updateChannel } from "./updateChannel";
 import { android } from "./platform";
@@ -78,10 +77,11 @@ let busy = false;
 let recheckRequested = false;
 /** The startup check is once per launch, however often the app re-renders. */
 let started = false;
-/** The Android updater's handle; only Android stages an APK. */
-const androidNative = android ? new AndroidUpdater() : null;
-/** The APK the last check downloaded and staged, on Android. */
-let stagedApk: string | null = null;
+/** Whether returning to the foreground should retry `installAndRestart()` once
+ * after Android opened the "install unknown apps" settings page. Cleared as
+ * soon as that resume attempt runs, so declining the permission and pressing
+ * Back does not immediately bounce back into system settings. */
+let retryAndroidAfterSettings = false;
 /** The download in flight, so the page can stop it. `nsh/updater` answers an abort
  * with an `AbortError` and deletes the partial file, so the next check starts the
  * transfer over rather than resuming a half-file the user asked to discard. */
@@ -95,135 +95,51 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-type NativeResult = {
-  ok?: boolean;
-  code?: string;
-  message?: string;
-  path?: string;
-  received?: number;
-  size?: number;
-};
-
-function nativeResult(raw: string): NativeResult {
-  try {
-    return JSON.parse(raw) as NativeResult;
-  } catch {
-    return { ok: false, code: "BAD_NATIVE_REPLY", message: raw || "the Android updater answered nothing" };
+function isPermissionRequired(error: unknown): boolean {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    if ((error as { code?: unknown }).code === "ERR_NSH_UPDATE_PERMISSION_REQUIRED") return true;
   }
+  // Fake module bridges and some host error paths drop custom properties on
+  // thrown Error objects and keep the code only in the message text.
+  return messageOf(error).includes("ERR_NSH_UPDATE_PERMISSION_REQUIRED");
 }
 
-function nativeFailure(result: NativeResult): Error {
-  const error = new Error(result.message ?? "the Android updater failed") as Error & { code?: string };
-  if (result.code !== undefined) error.code = result.code;
-  return error;
-}
-
-/** Downloads the update's APK into the app's private directory, streaming each
- * chunk to the native side so a tens-of-megabytes file never sits in the VM's
- * memory whole. The signed manifest has already named the URL; Android checks
- * the APK's signer when the installer runs. */
-async function downloadAndroidApk(
-  version: string,
-  url: string,
-  signal: AbortSignal,
-  onProgress: (received: number, total: number | null) => void,
-): Promise<string> {
-  const native = androidNative;
-  if (native === null) throw new Error("Android updates are unavailable on this platform");
-  const begin = nativeResult(native.beginDownload(version));
-  if (!begin.ok) throw nativeFailure(begin);
-  const append = (chunk: Uint8Array): number => {
-    const written = nativeResult(native.appendDownload(chunk));
-    if (!written.ok) throw nativeFailure(written);
-    return written.received ?? 0;
-  };
+/** Hands the verified APK downloaded by `nsh/updater` to Android's installer.
+ * When the unknown-sources permission is missing, `nsh/updater` opens the
+ * system settings page and rejects with `ERR_NSH_UPDATE_PERMISSION_REQUIRED`;
+ * returning to the app retries once without re-opening settings in a loop. */
+async function attemptAndroidInstall(allowResumeRetry: boolean): Promise<void> {
   try {
-    const response = await fetch(url, { signal });
-    if (!response.ok) throw new Error(`HTTP ${response.status} while downloading the update`);
-    const header = response.headers.get("content-length");
-    const declared = header === null ? Number.NaN : Number(header);
-    const total = Number.isFinite(declared) && declared > 0 ? declared : null;
-    onProgress(0, total);
-    let received = 0;
-    if (response.body !== null) {
-      const reader = response.body.getReader();
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value !== undefined && value.byteLength > 0) {
-            received = append(value);
-            onProgress(received, total);
-          }
-        }
-      } catch (error) {
-        try {
-          await reader.cancel();
-        } catch {
-          /* The stream is already winding down; the staging cleanup below is what matters. */
-        }
-        throw error;
-      }
-    } else {
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      received = append(bytes);
-      onProgress(received, total);
-    }
-    const finished = nativeResult(native.finishDownload());
-    if (!finished.ok || finished.path === undefined) {
-      throw nativeFailure(finished.ok ? { ok: false, message: "the Android updater staged no APK" } : finished);
-    }
-    return finished.path;
-  } catch (error) {
-    native.cancelDownload();
-    throw error;
-  }
-}
-
-/** Hands the staged APK to Android's installer. When the unknown-sources
- * permission is still missing, `openSettings` takes the person to the system
- * page; returning to the app resumes the install without reopening it. */
-async function attemptAndroidInstall(openSettings: boolean): Promise<void> {
-  const native = androidNative;
-  if (native === null || stagedApk === null) return;
-  const result = nativeResult(native.installApk(stagedApk));
-  if (result.ok) {
+    await installAndRestart();
+    retryAndroidAfterSettings = false;
     note({ phase: "ready", message: null });
-    return;
-  }
-  if (result.code === "INSTALL_PERMISSION_REQUIRED") {
-    note({ phase: "permission", message: null });
-    if (openSettings) {
-      const opened = nativeResult(native.openInstallSettings());
-      if (!opened.ok) note({ phase: "permission", message: opened.message ?? null });
+  } catch (error: unknown) {
+    if (isPermissionRequired(error)) {
+      retryAndroidAfterSettings = allowResumeRetry;
+      note({ phase: "permission", message: null });
+      return;
     }
-    return;
+    retryAndroidAfterSettings = false;
+    note({ phase: "failed", message: messageOf(error) });
   }
-  note({ phase: "failed", message: result.message ?? "could not open the installer" });
-}
-
-/** Opens Android's "install unknown apps" page for Nexo. */
-export function openAndroidInstallSettings(): void {
-  if (!android || androidNative === null) return;
-  const result = nativeResult(androidNative.openInstallSettings());
-  if (!result.ok) note({ phase: "failed", message: result.message ?? "could not open the settings page" });
 }
 
 /**
- * Called when the app comes back to the foreground: if it was waiting for the
- * unknown-sources permission and the person granted it, open the installer.
+ * Called when the app comes back to the foreground: if it just sent the person
+ * to Android's unknown-sources settings page, try handing the already-verified
+ * APK to the installer once.
  *
  * The caller is an effect watching the app's lifecycle, so the phase is read
  * untracked: this function writes the same state, and a resume that finds the
  * permission still missing writes "permission" again. An effect that read what
  * it writes would run itself again, and the runtime ends that as a potential
- * infinite loop — the failure a finished download showed instead of asking for
- * the permission.
+ * infinite loop.
  */
 export function resumeAndroidUpdate(): void {
-  if (!android) return;
+  if (!android || !retryAndroidAfterSettings) return;
   const phase = untracked(() => state().phase);
   if (phase !== "permission") return;
+  retryAndroidAfterSettings = false;
   void attemptAndroidInstall(false);
 }
 
@@ -258,23 +174,6 @@ export async function checkForUpdates(): Promise<void> {
       note({ phase: "current", version: null, url: null });
       return;
     }
-    if (android && !found.canInstall) {
-      /* Android cannot replace its own bundle, so the app stages the APK the
-       * signed manifest names and hands it to the system installer. */
-      started = new AbortController();
-      download = started;
-      stagedApk = null;
-      note({ phase: "downloading", version: found.version, url: found.url, received: 0, total: null });
-      stagedApk = await downloadAndroidApk(
-        found.version,
-        found.url,
-        started.signal,
-        (received, total) => note({ received, total }),
-      );
-      note({ phase: "ready", version: found.version, url: found.url, received: 0, total: null, message: null });
-      await attemptAndroidInstall(true);
-      return;
-    }
     if (!found.canInstall) {
       note({ phase: "available", version: found.version, url: found.url });
       return;
@@ -284,6 +183,7 @@ export async function checkForUpdates(): Promise<void> {
      * and an ask that found nothing would be silently ignored. */
     started = new AbortController();
     download = started;
+    retryAndroidAfterSettings = false;
     note({ phase: "downloading", version: found.version, url: found.url, received: 0, total: null });
     await downloadUpdate(
       ({ received, total }) => {
@@ -291,6 +191,13 @@ export async function checkForUpdates(): Promise<void> {
       },
       { signal: started.signal },
     );
+    if (android) {
+      // Android cannot swap itself on quit: hand the verified APK to the system
+      // installer now.
+      note({ phase: "ready", version: found.version, url: found.url, received: 0, total: null, message: null });
+      await attemptAndroidInstall(true);
+      return;
+    }
     // Staged now, swapped in when this process exits: a download that took a
     // minute must not ask the user to sit through it again.
     await installOnQuit();
@@ -320,7 +227,6 @@ export async function checkForUpdates(): Promise<void> {
 export function cancelUpdateDownload(): void {
   if (state().phase !== "downloading") return;
   download?.abort();
-  if (android) androidNative?.cancelDownload();
 }
 
 /** The channel this install follows, for the page's switch. */
@@ -362,11 +268,7 @@ export function beginUpdateCheck(): void {
  */
 export async function installUpdateNow(): Promise<void> {
   if (android) {
-    if (state().phase === "permission") {
-      openAndroidInstallSettings();
-      return;
-    }
-    if (state().phase !== "ready") return;
+    if (state().phase !== "ready" && state().phase !== "permission") return;
     await attemptAndroidInstall(true);
     return;
   }

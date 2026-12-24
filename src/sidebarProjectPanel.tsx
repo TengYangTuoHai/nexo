@@ -97,6 +97,7 @@ export function SidebarProjectPanel(props: {
           testID="sidebar-project-query"
           accessibilityLabel={t("dialogs.projectPanel.search")}
           autoFocus
+          autoCorrect={false}
           value={query()}
           onChange={(event) => { query.set(event.value); highlighted.set(0); }}
           onCompositionChange={(event) => composing.set(event.composing)}

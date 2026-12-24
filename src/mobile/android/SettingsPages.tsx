@@ -16,7 +16,6 @@ import {
   checkForUpdates,
   currentChannel,
   installUpdateNow,
-  openAndroidInstallSettings,
   setChannel,
   updateState,
 } from "../../updater";
@@ -193,7 +192,7 @@ export function AndroidSettingsPage(props: {
                   testID="mobile-settings-update-permission"
                   title={t("settings.update.permissionAction")}
                   compact
-                  onPress={() => openAndroidInstallSettings()}
+                  onPress={() => void installUpdateNow()}
                 />
               </If>
               <If when={updateState().phase === "downloading"}>

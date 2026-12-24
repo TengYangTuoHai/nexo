@@ -588,6 +588,7 @@ function SearchRow() {
         value={query()}
         placeholder={t("model.search")}
         autoFocus
+        autoCorrect={false}
         onChange={(e) => {
           query.set(e.value);
           highlighted.set(0);
