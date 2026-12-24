@@ -4,7 +4,7 @@
  * arithmetic in usageStats.ts.
  */
 
-import { computed, Scroll, signal, Text, View, windowSize } from "nsh";
+import { cleanup, computed, Scroll, signal, Text, View, windowSize } from "nsh";
 import { t } from "nsh/i18n";
 import { mobile } from "./platform";
 import { palette, withAlpha } from "./theme";
@@ -169,6 +169,15 @@ export function UsageDialog() {
     return noHistory() ? t("usageStats.emptyBody") : t("usageStats.emptyPeriodBody");
   };
 
+  let openRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearOpenRefreshTimer = () => {
+    if (openRefreshTimer !== null) {
+      clearTimeout(openRefreshTimer);
+      openRefreshTimer = null;
+    }
+  };
+  cleanup(clearOpenRefreshTimer);
+
   return (
     <Dialog
       testID="usage-dialog"
@@ -178,12 +187,17 @@ export function UsageDialog() {
       onOpen={() => {
         // The dialog reports opening from the render cycle; start the read on
         // the next task so its state writes are not part of that graph run.
-        setTimeout(() => {
+        clearOpenRefreshTimer();
+        openRefreshTimer = setTimeout(() => {
+          openRefreshTimer = null;
           if (usageOpen() && !busy()) void refresh();
         }, 0);
       }}
       onOpenChange={(event) => {
-        if (!event.open) closeUsage();
+        if (!event.open) {
+          clearOpenRefreshTimer();
+          closeUsage();
+        }
       }}
       backdropTestID="usage-backdrop"
       backdropStyle={{ backgroundColor: palette.scrim }}

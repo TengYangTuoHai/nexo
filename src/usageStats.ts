@@ -237,7 +237,7 @@ export function aggregateUsage(
     const tokens = record.inputTokens + record.outputTokens + record.cacheReadTokens + record.cacheWriteTokens;
     if (!(tokens > 0) || !Number.isFinite(record.atMs)) continue;
 
-    if (record.atMs >= heatStartMs) {
+    if (record.atMs >= heatStartMs && record.atMs < rangeEndMs) {
       const key = localDayKey(record.atMs);
       heatMap.set(key, (heatMap.get(key) ?? 0) + tokens);
       heatTotal += tokens;
@@ -449,6 +449,7 @@ export function niceScale(peak: number, count = 4): { max: number; ticks: number
 /** Indices of at most maxTicks points spread from first to last, always including both ends. */
 export function pickTickIndices(length: number, maxTicks = 5): number[] {
   if (length <= 0) return [];
+  if (maxTicks <= 1) return [0];
   if (length <= maxTicks) return Array.from({ length }, (_, index) => index);
   const picked = new Set<number>();
   for (let step = 0; step < maxTicks; step += 1) {

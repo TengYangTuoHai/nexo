@@ -180,7 +180,18 @@ test("degenerate reports and axis helpers stay finite", () => {
   expect(niceScale(1, 4).max).toBeGreaterThanOrEqual(1);
   expect(pickTickIndices(90, 5)).toEqual([0, 22, 45, 67, 89]);
   expect(pickTickIndices(7, 7)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+  expect(pickTickIndices(5, 1)).toEqual([0]);
+  expect(pickTickIndices(5, 0)).toEqual([0]);
   expect(pickTickIndices(0)).toEqual([]);
+
+  // Future-timestamped records outside the calendar window do not inflate heatmap totals.
+  const withFuture = aggregateUsage(
+    [{ ...records[0]!, atMs: at(today, 25) }],
+    "7d",
+    now,
+  );
+  expect(withFuture.heatmap.total).toBe(0);
+  expect(withFuture.heatmap.cells.reduce((sum, cell) => sum + cell.tokens, 0)).toBe(0);
 
   expect(formatShare(0.3913)).toBe("39%");
   expect(formatShare(0.099)).toBe("9.9%");
