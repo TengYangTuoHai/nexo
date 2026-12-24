@@ -173,6 +173,21 @@ impl Context {
         self.close_sessions_where(|_| true)
     }
 
+    /// Closes every live WebSocket session (both loopback and LAN) during daemon shutdown.
+    pub fn close_all_sessions(&self) -> usize {
+        let live = self
+            .live
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut closed = 0;
+        for session in live.values() {
+            session.closing.store(true, Ordering::Relaxed);
+            let _ = session.socket.shutdown(Shutdown::Both);
+            closed += 1;
+        }
+        closed
+    }
+
     /// Takes one of the daemon's session slots, releasing it when the returned
     /// guard drops. Each session is two threads plus one per subscription, so
     /// the ceiling is what keeps a runaway client from growing the process until
@@ -281,11 +296,23 @@ impl Subscription {
 /// Runs one connection to completion. `client` is the paired LAN client that
 /// opened it, or `None` for a loopback connection.
 pub fn run(socket: TcpStream, context: Arc<Context>, client: Option<String>) {
+    run_checked(socket, context, client, |_| true);
+}
+
+/// Runs one connection to completion, verifying `is_client_active` *after* the
+/// session is registered with `Context` so a concurrent LAN revocation cannot
+/// slip between ticket redemption and registration.
+pub fn run_checked(
+    socket: TcpStream,
+    context: Arc<Context>,
+    client: Option<String>,
+    is_client_active: impl FnOnce(&str) -> bool,
+) {
     let control = match socket.try_clone() {
         Ok(control) => control,
         Err(_) => return,
     };
-    let ws = match Ws::new(socket) {
+    let mut ws = match Ws::new(socket) {
         Ok(ws) => ws,
         Err(_) => return,
     };
@@ -294,14 +321,25 @@ pub fn run(socket: TcpStream, context: Arc<Context>, client: Option<String>) {
             "at the connection ceiling of {}",
             context.max_sessions
         ));
-        let mut writer = ws.writer;
-        let _ = writer.send_close(CLOSE_GOING_AWAY, "this daemon is at its connection ceiling");
+        let _ = ws
+            .writer
+            .send_close(CLOSE_GOING_AWAY, "this daemon is at its connection ceiling");
         return;
     };
     let (outbound, queue) = sync_channel(MAX_PENDING_UPDATES * 2);
     let closing = Arc::new(AtomicBool::new(false));
     let reader_done = Arc::new(AtomicBool::new(false));
+    let owner_check = client.clone();
     let _live = context.register_session(client, Arc::clone(&closing), control);
+    if let Some(client_id) = owner_check.as_deref()
+        && !is_client_active(client_id)
+    {
+        let _ = ws
+            .writer
+            .send_close(CLOSE_POLICY, "LAN client access revoked");
+        let _ = ws.writer.shutdown_read();
+        return;
+    }
     // Why the connection is ending, so the socket gets a close frame carrying
     // that reason instead of a reset. A client that sees a reset cannot tell a
     // refused handshake from a network fault.
@@ -310,9 +348,10 @@ pub fn run(socket: TcpStream, context: Arc<Context>, client: Option<String>) {
     let writer_closing = Arc::clone(&closing);
     let writer_done = Arc::clone(&reader_done);
     let writer_code = Arc::clone(&close_code);
+    let mut ws_writer = ws.writer;
     let writer = thread::spawn(move || {
         let outcome = write_loop(
-            ws.writer,
+            &mut ws_writer,
             queue,
             &writer_closing,
             &writer_done,
@@ -320,9 +359,11 @@ pub fn run(socket: TcpStream, context: Arc<Context>, client: Option<String>) {
             KEEPALIVE,
         );
         if outcome.is_err() {
-            // A failed write means the socket is unusable. The reader is parked
-            // in `read`, so nothing else will wake it.
+            // A failed write means the socket is unusable. Shut down the shared
+            // socket immediately so the reader parked in `read` wakes up instead
+            // of hanging until the keepalive timeout expires.
             writer_closing.store(true, Ordering::Relaxed);
+            let _ = ws_writer.shutdown_read();
         }
         outcome
     });
@@ -713,7 +754,7 @@ fn spawn_forwarder(
 /* ----------------------------------------------------------------- writer ---- */
 
 fn write_loop(
-    mut writer: WsWriter,
+    writer: &mut WsWriter,
     queue: Receiver<Outbound>,
     closing: &AtomicBool,
     reader_done: &AtomicBool,
@@ -1030,13 +1071,13 @@ mod tests {
         let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut client = WebSocket::from_raw_socket(peer, Role::Client, None);
-        let writer = Ws::new(listener.accept().unwrap().0).unwrap().writer;
+        let mut writer = Ws::new(listener.accept().unwrap().0).unwrap().writer;
         let (sender, queue) = sync_channel(8);
         let keepalive = Duration::from_millis(100);
         thread::scope(|scope| {
             scope.spawn(|| {
                 write_loop(
-                    writer,
+                    &mut writer,
                     queue,
                     &AtomicBool::new(false),
                     &AtomicBool::new(false),
@@ -1329,8 +1370,9 @@ mod tests {
         drop(sender);
 
         let handle = thread::spawn(move || {
+            let mut writer = writer;
             write_loop(
-                writer,
+                &mut writer,
                 queue,
                 &AtomicBool::new(false),
                 &AtomicBool::new(false),

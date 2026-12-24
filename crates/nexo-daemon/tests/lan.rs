@@ -124,7 +124,7 @@ fn ws_connect(addr: SocketAddr, ticket: &str) -> LanSocket {
         },
     })
     .unwrap();
-    socket.send(Message::Text(hello.into())).unwrap();
+    socket.send(Message::Text(hello)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         assert!(Instant::now() < deadline, "no welcome came back");

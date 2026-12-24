@@ -221,14 +221,17 @@ impl Service {
     }
 
     /// Resolves a `storedFiles` path to the file it names, refusing anything
-    /// that is not a real file inside this daemon's attachments directory.
+    /// that is not a real file inside this daemon's attachments directory (and
+    /// never a tool-call screenshot inside an `images/` subdirectory).
     ///
-    /// A lexical `starts_with` is not enough: `<attachments>/../../.ssh/id_rsa`
-    /// begins with the root as a string and still names a file outside it. The
-    /// path is therefore canonicalized — which also resolves symlinks — and the
-    /// resolved file is compared with the canonical root. A path that does not
-    /// exist is refused too: a promotion names a file this daemon already wrote.
-    fn stored_file_path(&self, raw: &str) -> Result<PathBuf, ServiceError> {
+    /// When `scoped_thread` is `Some(thread_id)`, the file must additionally
+    /// belong to that thread's own attachments directory, preventing one thread
+    /// from referencing another thread's stored attachments.
+    pub(crate) fn stored_file_path(
+        &self,
+        scoped_thread: Option<&str>,
+        raw: &str,
+    ) -> Result<PathBuf, ServiceError> {
         let candidate = Path::new(raw);
         let outside = || {
             ServiceError::BadRequest(
@@ -238,10 +241,23 @@ impl Service {
         if !candidate.is_absolute() || !candidate.is_file() {
             return Err(outside());
         }
-        let root = nexo_store::blobs::attachments_root(&self.state_dir);
+        let root = match scoped_thread {
+            Some(thread_id) => nexo_store::blobs::thread_directory(&self.state_dir, thread_id),
+            None => nexo_store::blobs::attachments_root(&self.state_dir),
+        };
         let canonical_root = fs::canonicalize(&root).map_err(|_| outside())?;
         let canonical = fs::canonicalize(candidate).map_err(|_| outside())?;
         if !canonical.starts_with(&canonical_root) {
+            return Err(outside());
+        }
+        // Call screenshots live under `<attachments>/<thread>/images/` and are
+        // never valid user `storedFiles`.
+        let rel = canonical.strip_prefix(&canonical_root).map_err(|_| outside())?;
+        let in_images = match scoped_thread {
+            Some(_) => rel.components().next().is_some_and(|c| c.as_os_str() == "images"),
+            None => rel.components().nth(1).is_some_and(|c| c.as_os_str() == "images"),
+        };
+        if in_images {
             return Err(outside());
         }
         Ok(canonical)
@@ -249,25 +265,34 @@ impl Service {
 
     pub(crate) fn remove_stored_files(&self, files: &[StoredFile]) {
         for file in files {
-            if let Ok(path) = self.stored_file_path(&file.path) {
+            if let Ok(path) = self.stored_file_path(None, &file.path) {
                 let _ = fs::remove_file(path);
             }
         }
     }
 
+    /// Validates pre-existing `stored` files and writes any newly uploaded `raw`
+    /// files, returning `(all_files, newly_saved_files)` so a failed admission
+    /// can roll back only what this request created without deleting pre-existing
+    /// attachments.
     pub(crate) fn check_stored_files(
         &self,
         thread_id: &str,
+        scope_to_thread: bool,
         mut stored: Vec<StoredFile>,
         raw: Vec<PromptFile>,
-    ) -> Result<Vec<StoredFile>, ServiceError> {
+    ) -> Result<(Vec<StoredFile>, Vec<StoredFile>), ServiceError> {
+        let scope = scope_to_thread.then_some(thread_id);
         for file in &stored {
-            self.stored_file_path(&file.path)?;
+            self.stored_file_path(scope, &file.path)?;
         }
-        if !raw.is_empty() {
-            stored.extend(self.save_prompt_files(thread_id, raw)?);
-        }
-        Ok(stored)
+        let newly_saved = if !raw.is_empty() {
+            self.save_prompt_files(thread_id, raw)?
+        } else {
+            Vec::new()
+        };
+        stored.extend(newly_saved.iter().cloned());
+        Ok((stored, newly_saved))
     }
 }
 

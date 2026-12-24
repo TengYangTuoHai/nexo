@@ -174,14 +174,9 @@ impl Service {
             } else {
                 item.prompt_text.clone()
             };
-            if let Err(error) =
-                self.ask_live_pi(thread_id, json!({ "type": kind, "message": &prompt_text }))
-            {
-                return Err(self.rewrite_failed(thread_id, resent, Some(item.text.clone()), error));
-            }
-            // Each accepted prompt has an echo coming, marked with the queue it went
-            // into — which is what lets the transcript mark a row "Steer" once the
-            // prompt is delivered.
+            // Register the expected echo *before* sending so an echo that lands
+            // on the fold thread during the RPC round trip still receives its
+            // queue intent and attached file cards.
             self.projector_lock().expect_prompt_attached(
                 thread_id,
                 &prompt_text,
@@ -190,6 +185,21 @@ impl Service {
                 &item.files,
                 item.intent,
             );
+            let answer = match self
+                .ask_live_pi(thread_id, json!({ "type": kind, "message": &prompt_text }))
+            {
+                Ok(answer) => answer,
+                Err(error) => {
+                    self.forget_echo(thread_id, &prompt_text);
+                    return Err(self.rewrite_failed(
+                        thread_id,
+                        resent,
+                        Some(item.text.clone()),
+                        error,
+                    ));
+                }
+            };
+            self.forget_handled_echo(thread_id, &answer, &prompt_text);
             resent += 1;
         }
 
@@ -211,8 +221,18 @@ impl Service {
         let thread_id = thread_of(&request.payload)?;
         let steering = queue_inputs(&request.payload, "steering")?;
         let follow_up = queue_inputs(&request.payload, "followUp")?;
-        if self.store.thread(&thread_id)?.is_none() {
+        if self
+            .store
+            .thread(&thread_id)?
+            .filter(|shell| !shell.is_deleted())
+            .is_none()
+        {
             return Err(ServiceError::NotFound(format!("no thread {thread_id}")));
+        }
+        for item in steering.iter().chain(follow_up.iter()) {
+            for file in &item.files {
+                self.stored_file_path(Some(&thread_id), &file.path)?;
+            }
         }
 
         // A thread that has never had a queue has no row, which is an empty queue

@@ -213,7 +213,8 @@ impl Service {
             Some(plan) => plan.id.clone(),
             None => thread_of(&request.payload)?,
         };
-        let stored = self.check_stored_files(&thread_id, stored_files, files)?;
+        let (stored, newly_saved) =
+            self.check_stored_files(&thread_id, existing.is_some(), stored_files, files)?;
         let agent_text = prompt_text_with_files(&text, &stored);
         let at_ms = self.now();
         let mut accepted = SubmissionAccepted {
@@ -280,7 +281,7 @@ impl Service {
             Ok(events)
         });
         if let Err(error) = admission {
-            self.remove_stored_files(&stored);
+            self.remove_stored_files(&newly_saved);
             return Err(error);
         }
         progress(ServiceProgress::Accepted(accepted.clone()));

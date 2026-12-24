@@ -106,7 +106,7 @@ fn usage_list_answers_recorded_history_and_refuses_a_bad_bound() {
 
 #[test]
 fn usage_list_scans_agent_transcripts_for_history_the_live_meter_missed() {
-    let mut harness = Harness::new("usage-scan");
+    let harness = Harness::new("usage-scan");
     // A pi transcript the live meter never saw: a fresh daemon has no
     // `usage_records` for it, but the agent's own session file holds the turn.
     let session_dir = harness

@@ -98,6 +98,35 @@ struct LanInner {
     pairing: Option<PairingCode>,
     running: Option<RunningLan>,
     last_error: Option<String>,
+    shutting_down: bool,
+}
+
+const MAX_PENDING_HTTP_CONNECTIONS: usize = 64;
+
+struct PendingConnectionGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for PendingConnectionGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn try_acquire_pending(counter: &Arc<std::sync::atomic::AtomicUsize>) -> Option<PendingConnectionGuard> {
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        if current >= MAX_PENDING_HTTP_CONNECTIONS {
+            return None;
+        }
+        match counter.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::SeqCst,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return Some(PendingConnectionGuard(Arc::clone(counter))),
+            Err(actual) => current = actual,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -216,6 +245,7 @@ impl Lan {
                 pairing: None,
                 running: None,
                 last_error: None,
+                shutting_down: false,
             }),
         });
 
@@ -420,9 +450,12 @@ impl Lan {
     }
 
     /// Checks a bearer token against paired clients ONLY (never the master token)
-    /// and returns the client's id when it matches.
+    /// and returns the client's id when LAN access is enabled and the token matches.
     pub fn authenticate_client(&self, provided_token: &str) -> Option<String> {
         let mut inner = self.inner.lock().expect("lan lock");
+        if !inner.config.enabled || inner.shutting_down {
+            return None;
+        }
         let now = instance::now_ms();
         for client in &mut inner.config.clients {
             if httpd::token_matches(provided_token, &client.token) {
@@ -431,6 +464,35 @@ impl Lan {
             }
         }
         None
+    }
+
+    /// Atomically verifies that LAN access is enabled and `provided_token` belongs
+    /// to a live paired client, then mints a single-use WebSocket ticket while still
+    /// holding `Lan::inner` so a concurrent `revoke_client` or `set_enabled(false)`
+    /// cannot race ticket issuance.
+    pub fn issue_ticket(&self, provided_token: &str) -> Option<String> {
+        let mut inner = self.inner.lock().expect("lan lock");
+        if !inner.config.enabled || inner.shutting_down {
+            return None;
+        }
+        let now = instance::now_ms();
+        for client in &mut inner.config.clients {
+            if httpd::token_matches(provided_token, &client.token) {
+                client.last_seen_at_ms = now;
+                return Some(self.tickets.issue_for(&client.id));
+            }
+        }
+        None
+    }
+
+    /// Whether LAN access is still enabled and `client_id` is still paired.
+    /// Re-checked after a WebSocket session registers with `Context` to close the
+    /// TOCTOU window between ticket redemption and session registration.
+    pub fn is_client_active(&self, client_id: &str) -> bool {
+        let inner = self.inner.lock().expect("lan lock");
+        inner.config.enabled
+            && !inner.shutting_down
+            && inner.config.clients.iter().any(|client| client.id == client_id)
     }
 
     pub fn allow_auth_request(&self, ip: IpAddr) -> bool {
@@ -451,16 +513,22 @@ impl Lan {
     }
 
     pub fn shutdown(&self) {
-        let running = self.inner.lock().expect("lan lock").running.take();
+        let running = {
+            let mut inner = self.inner.lock().expect("lan lock");
+            inner.shutting_down = true;
+            inner.running.take()
+        };
         if let Some(running) = running {
             running.stop();
         }
+        self.tickets.revoke_lan();
+        self.context.close_lan_sessions();
     }
 
     fn start_listener(self: &Arc<Self>) -> Result<(), String> {
         {
             let inner = self.inner.lock().expect("lan lock");
-            if inner.running.is_some() {
+            if inner.running.is_some() || !inner.config.enabled || inner.shutting_down {
                 return Ok(());
             }
         }
@@ -485,6 +553,9 @@ impl Lan {
         // whenever it is free.
         {
             let mut inner = self.inner.lock().expect("lan lock");
+            if !inner.config.enabled || inner.shutting_down {
+                return Ok(());
+            }
             if inner.config.port != bound_port {
                 inner.config.port = bound_port;
                 if let Err(error) = write_config(&self.state_dir, &inner.config) {
@@ -517,14 +588,23 @@ impl Lan {
             Arc::clone(&stopping),
         );
 
-        let previous = self.inner.lock().expect("lan lock").running.replace(RunningLan {
+        let started = RunningLan {
             bound_port,
             stopping,
             accept,
             mdns,
-        });
-        if let Some(previous) = previous {
-            previous.stop();
+        };
+        let to_stop = {
+            let mut inner = self.inner.lock().expect("lan lock");
+            if !inner.config.enabled || inner.shutting_down {
+                Some(started)
+            } else {
+                inner.running.replace(started)
+            }
+        };
+        if let Some(running) = to_stop {
+            running.stop();
+            return Ok(());
         }
         crate::serve::log(&format!("LAN listener started on 0.0.0.0:{bound_port}"));
         Ok(())
@@ -538,6 +618,7 @@ fn spawn_lan_accept_loop(
     tickets: Arc<Tickets>,
     stopping: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
+    let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     thread::spawn(move || {
         loop {
             if stopping.load(Ordering::SeqCst) {
@@ -560,10 +641,15 @@ fn spawn_lan_accept_loop(
                         let _ = stream.shutdown(std::net::Shutdown::Both);
                         continue;
                     }
+                    let Some(permit) = try_acquire_pending(&pending) else {
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        continue;
+                    };
                     let lan = Arc::clone(&lan);
                     let context = Arc::clone(&context);
                     let tickets = Arc::clone(&tickets);
-                    thread::spawn(move || {
+                    if let Err(error) = thread::Builder::new().spawn(move || {
+                        let _permit = permit;
                         let mut stream = stream;
                         let (head, body) = match httpd::read_request(&mut stream) {
                             Ok(Some(req)) => req,
@@ -576,11 +662,17 @@ fn spawn_lan_accept_loop(
                         match httpd::handle_lan(stream, &head, &body, &lan, &tickets) {
                             Ok(Outcome::Answered) => {}
                             Ok(Outcome::Upgraded { stream: socket, owner }) => {
-                                session::run(socket, context, owner)
+                                drop(_permit);
+                                let check_lan = Arc::clone(&lan);
+                                session::run_checked(socket, context, owner, move |client_id| {
+                                    check_lan.is_client_active(client_id)
+                                });
                             }
                             Err(error) => crate::serve::log(&format!("LAN connection: {error}")),
                         }
-                    });
+                    }) {
+                        crate::serve::log(&format!("LAN worker spawn failed: {error}"));
+                    }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {

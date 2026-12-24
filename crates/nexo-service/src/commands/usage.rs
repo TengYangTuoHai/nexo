@@ -32,7 +32,8 @@ impl Service {
             // never equal. A scanned record already in the live table
             // is the same turn when its thread and token buckets match
             // and its times are within two minutes of each other.
-            let mut live_by_key: HashMap<(&str, &str, u64, u64, u64, u64), Vec<i64>> =
+            type UsageDedupeKey<'a> = (&'a str, &'a str, u64, u64, u64, u64);
+            let mut live_by_key: HashMap<UsageDedupeKey<'_>, Vec<i64>> =
                 HashMap::with_capacity(records.len());
             for row in &records {
                 live_by_key

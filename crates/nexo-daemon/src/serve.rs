@@ -114,6 +114,7 @@ pub struct Daemon {
     pub service: Arc<Service>,
     pub hub: Arc<Hub>,
     pub lan: Arc<Lan>,
+    context: Arc<Context>,
     stopping: Arc<AtomicBool>,
     accept: JoinHandle<()>,
     /// Held so the lock outlives `start`; the guard thread watches it.
@@ -148,6 +149,7 @@ impl Daemon {
         // no wake-up connection is needed, and on Windows a connect to the closed
         // port would stall before failing.
         let _ = self.accept.join();
+        self.context.close_all_sessions();
         self.service.shutdown();
         instance::clear_descriptor(&self.state_dir, &self.instance_id);
         self.stop_listener.close();
@@ -298,7 +300,7 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
 
     let accept = spawn_accept_loop(
         listener,
-        context,
+        Arc::clone(&context),
         tickets,
         token,
         Arc::clone(&readiness),
@@ -313,6 +315,7 @@ pub fn start(config: Config) -> Result<Daemon, StartError> {
         service,
         hub,
         lan,
+        context,
         stopping: Arc::clone(&stopping),
         accept,
         _lock: Arc::clone(&lock),
@@ -453,6 +456,8 @@ fn spawn_accept_loop(
     lan: Arc<Lan>,
     stopping: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
+    const MAX_PENDING_HTTP_CONNECTIONS: usize = 64;
+    let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     thread::spawn(move || {
         // Poll a non-blocking listener so shutdown does not need a wake-up
         // connection (which Windows can drop before `accept` runs). Accepted
@@ -472,12 +477,39 @@ fn spawn_accept_loop(
                         let _ = stream.shutdown(std::net::Shutdown::Both);
                         break;
                     }
+                    let mut current = pending.load(Ordering::Relaxed);
+                    let acquired = loop {
+                        if current >= MAX_PENDING_HTTP_CONNECTIONS {
+                            break false;
+                        }
+                        match pending.compare_exchange_weak(
+                            current,
+                            current + 1,
+                            Ordering::SeqCst,
+                            Ordering::Relaxed,
+                        ) {
+                            Ok(_) => break true,
+                            Err(actual) => current = actual,
+                        }
+                    };
+                    if !acquired {
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        continue;
+                    }
+                    let pending_counter = Arc::clone(&pending);
                     let context = Arc::clone(&context);
                     let tickets = Arc::clone(&tickets);
                     let token = token.clone();
                     let readiness = Arc::clone(&readiness);
                     let lan = Arc::clone(&lan);
-                    thread::spawn(move || {
+                    if let Err(error) = thread::Builder::new().spawn(move || {
+                        struct PendingDrop(Arc<std::sync::atomic::AtomicUsize>);
+                        impl Drop for PendingDrop {
+                            fn drop(&mut self) {
+                                self.0.fetch_sub(1, Ordering::SeqCst);
+                            }
+                        }
+                        let permit = PendingDrop(pending_counter);
                         let mut stream = stream;
                         let (head, body) = match httpd::read_request(&mut stream) {
                             Ok(Some(req)) => req,
@@ -490,11 +522,15 @@ fn spawn_accept_loop(
                         match httpd::handle_loopback(stream, &head, &body, &token, &tickets, &readiness, Some(&lan)) {
                             Ok(Outcome::Answered) => {}
                             Ok(Outcome::Upgraded { stream: socket, owner }) => {
+                                drop(permit);
                                 session::run(socket, context, owner)
                             }
                             Err(error) => log(&format!("connection: {error}")),
                         }
-                    });
+                    }) {
+                        pending.fetch_sub(1, Ordering::SeqCst);
+                        log(&format!("worker spawn failed: {error}"));
+                    }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {

@@ -55,10 +55,23 @@ impl Service {
             Some(&request.command_id),
             None,
             |projector| {
-                projector
-                    .open(&fork_id, &shell.project_id, &title, shell.agent, at_ms)
-                    .map(|body| vec![body])
-                    .ok_or_else(|| ServiceError::BadRequest("a thread needs a title".to_owned()))
+                let mut events = Vec::new();
+                events.push(
+                    projector
+                        .open(&fork_id, &shell.project_id, &title, shell.agent, at_ms)
+                        .ok_or_else(|| ServiceError::BadRequest("a thread needs a title".to_owned()))?,
+                );
+                if shell.branch.is_some() || shell.worktree_path.is_some() {
+                    events.extend(projector.set_workspace(
+                        &fork_id,
+                        shell.branch.clone(),
+                        shell.worktree_path.clone(),
+                        at_ms,
+                    ));
+                }
+                events.extend(projector.set_work_mode(&fork_id, &shell.work_mode, at_ms));
+                events.extend(projector.set_resume_cursor(&fork_id, &forked, at_ms));
+                Ok(events)
             },
         )?;
         self.open_runtime(

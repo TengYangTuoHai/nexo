@@ -403,8 +403,7 @@ pub fn handle_lan(
         _ => {}
     }
 
-    let Some(client_id) = bearer_token(head).and_then(|provided| lan.authenticate_client(provided))
-    else {
+    let Some(provided) = bearer_token(head) else {
         respond_json(
             &mut stream,
             "401 Unauthorized",
@@ -415,11 +414,26 @@ pub fn handle_lan(
 
     match (head.method.as_str(), head.path.as_str()) {
         ("GET", READINESS_PATH) => {
+            if lan.authenticate_client(provided).is_none() {
+                respond_json(
+                    &mut stream,
+                    "401 Unauthorized",
+                    &json!({ "ok": false, "code": "UNAUTHORIZED" }),
+                )?;
+                return Ok(Outcome::Answered);
+            }
             respond_json(&mut stream, "200 OK", lan.readiness())?;
             Ok(Outcome::Answered)
         }
         ("POST", TICKET_PATH) => {
-            let ticket = tickets.issue_for(&client_id);
+            let Some(ticket) = lan.issue_ticket(provided) else {
+                respond_json(
+                    &mut stream,
+                    "401 Unauthorized",
+                    &json!({ "ok": false, "code": "UNAUTHORIZED" }),
+                )?;
+                return Ok(Outcome::Answered);
+            };
             respond_json(
                 &mut stream,
                 "200 OK",
@@ -433,6 +447,14 @@ pub fn handle_lan(
             Ok(Outcome::Answered)
         }
         _ => {
+            if lan.authenticate_client(provided).is_none() {
+                respond_json(
+                    &mut stream,
+                    "401 Unauthorized",
+                    &json!({ "ok": false, "code": "UNAUTHORIZED" }),
+                )?;
+                return Ok(Outcome::Answered);
+            }
             respond_json(
                 &mut stream,
                 "404 Not Found",

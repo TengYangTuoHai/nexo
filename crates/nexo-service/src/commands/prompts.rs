@@ -210,7 +210,7 @@ impl Service {
         files: &[PromptFile],
         command_id: &str,
     ) -> Result<Value, ServiceError> {
-        if !self.run_in_flight(thread_id) {
+        let submit_via_admission = || -> Result<Value, ServiceError> {
             // Legacy entry points share the same admission and failure rules.
             // Only threads.submit asks its transport to publish progress frames.
             let request = Request {
@@ -224,46 +224,50 @@ impl Service {
                 },
             };
             let answer = self.submit_prompt(&request, &mut |_| {})?;
-            return Ok(
-                json!({"success": true, "data": {"disposition": answer.get("disposition")}}),
-            );
+            Ok(json!({"success": true, "data": {"disposition": answer.get("disposition")}}))
+        };
+        if !self.run_in_flight(thread_id) {
+            return submit_via_admission();
         }
         let handle = self.runtime(thread_id)?;
         let stored = self.save_prompt_files(thread_id, files.to_vec())?;
         let agent_text = prompt_text_with_files(text, &stored);
         let mut run_id = None;
+        let mut run_closed_before_lock = false;
         let at_ms = self.now();
         self.mutate(thread_id, at_ms, Some(command_id), None, |projector| {
             let open = projector
                 .thread(thread_id)
                 .and_then(|state| state.shell.run.as_ref())
                 .is_some_and(|run| run.is_open());
-            let events = if open {
-                projector.record_prompt_attached(
-                    thread_id,
-                    text,
-                    &agent_text,
-                    images,
-                    &stored,
-                    Some(PromptIntent::TurnStart),
-                    at_ms,
-                )
-            } else {
-                projector.prepare_prompt_attached(
-                    thread_id,
-                    text,
-                    &agent_text,
-                    images,
-                    &stored,
-                    at_ms,
-                )
-            };
+            if !open {
+                // The in-flight turn finished between `run_in_flight()` and
+                // acquiring the projector lock. Never call `prepare_prompt_attached`
+                // here (which sets `RunStatus::Preparing` and clears `runtime.epoch`)
+                // because `send_turn_prompt` does not drive `bind_submission_runtime`
+                // / `start_submission` / `fail_submission`.
+                run_closed_before_lock = true;
+                return Ok(Vec::new());
+            }
+            let events = projector.record_prompt_attached(
+                thread_id,
+                text,
+                &agent_text,
+                images,
+                &stored,
+                Some(PromptIntent::TurnStart),
+                at_ms,
+            );
             run_id = projector
                 .thread(thread_id)
                 .and_then(|state| state.shell.run.as_ref())
                 .map(|run| run.id.clone());
             Ok(events)
         })?;
+        if run_closed_before_lock {
+            self.remove_stored_files(&stored);
+            return submit_via_admission();
+        }
 
         let mut record = prompt_record("prompt", &agent_text, images);
         if let Some(run_id) = run_id {

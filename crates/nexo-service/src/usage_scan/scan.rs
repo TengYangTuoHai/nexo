@@ -39,8 +39,13 @@ struct Cache {
     files: HashMap<String, CachedFile>,
 }
 
-fn cache_for(state_dir: &Path) -> Arc<Mutex<Option<Cache>>> {
-    static CACHES: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<Option<Cache>>>>>> = OnceLock::new();
+const MAX_WALK_DEPTH: usize = 32;
+
+type CacheSlot = Arc<Mutex<Option<Cache>>>;
+type CacheMap = HashMap<PathBuf, CacheSlot>;
+
+fn cache_for(state_dir: &Path) -> CacheSlot {
+    static CACHES: OnceLock<Mutex<CacheMap>> = OnceLock::new();
     let map = CACHES.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     guard
@@ -153,17 +158,28 @@ fn walk(dir: &Path, source: &Source) -> Vec<(PathBuf, u64, i64)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return out;
     };
-    let mut stack: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
-    while let Some(path) = stack.pop() {
-        let Ok(meta) = fs::metadata(&path) else {
+    let mut stack: Vec<(PathBuf, usize)> = entries
+        .filter_map(Result::ok)
+        .map(|e| (e.path(), 0))
+        .collect();
+    while let Some((path, depth)) = stack.pop() {
+        // Use symlink_metadata so a directory symlink cycle cannot send `walk`
+        // into an infinite loop while holding the global scan cache lock.
+        let Ok(link_meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if meta.is_dir() {
-            if let Ok(children) = fs::read_dir(&path) {
-                stack.extend(children.filter_map(Result::ok).map(|e| e.path()));
+        if link_meta.file_type().is_symlink() {
+            continue;
+        }
+        if link_meta.is_dir() {
+            if depth >= MAX_WALK_DEPTH {
+                continue;
             }
-        } else if source.matches(&path) {
-            let Some(mtime) = meta
+            if let Ok(children) = fs::read_dir(&path) {
+                stack.extend(children.filter_map(Result::ok).map(|e| (e.path(), depth + 1)));
+            }
+        } else if link_meta.is_file() && source.matches(&path) {
+            let Some(mtime) = link_meta
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -171,7 +187,7 @@ fn walk(dir: &Path, source: &Source) -> Vec<(PathBuf, u64, i64)> {
             else {
                 continue;
             };
-            out.push((path, meta.len(), mtime));
+            out.push((path, link_meta.len(), mtime));
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -200,10 +216,8 @@ fn save_cache(state_dir: &Path, cache: &Cache) {
     if let Ok(bytes) = serde_json::to_vec(&disk) {
         let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = state_dir.join(format!("{CACHE_FILE}.{}.{seq}.tmp", std::process::id()));
-        if fs::write(&tmp, bytes).is_ok() {
-            if fs::rename(&tmp, path).is_err() {
-                let _ = fs::remove_file(&tmp);
-            }
+        if fs::write(&tmp, bytes).is_ok() && fs::rename(&tmp, path).is_err() {
+            let _ = fs::remove_file(&tmp);
         }
     }
 }
@@ -217,7 +231,6 @@ fn prune(cache: &mut Cache, cutoff_ms: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write as _;
 
     #[test]
     fn scan_reads_pi_family_and_caches() {
@@ -242,6 +255,29 @@ mod tests {
         let again = scan_usage(&state_dir, Some(0), None);
         assert_eq!(again.len(), 1);
         assert!(state_dir.join(CACHE_FILE).exists());
+        let _ = fs::remove_dir_all(&scratch);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn walk_skips_symlink_cycles_without_looping() {
+        let scratch =
+            std::env::temp_dir().join(format!("nexo-usage-symlink-cycle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let root = scratch.join("sessions");
+        let child = root.join("nested");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(child.join("a.jsonl"), "{}\n").unwrap();
+        std::os::unix::fs::symlink(&root, child.join("loop")).unwrap();
+        let source = Source {
+            agent: AgentKind::Pi,
+            dir: root.clone(),
+            file_name: None,
+            suffix: Some(".jsonl".to_owned()),
+        };
+        let found = walk(&root, &source);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, child.join("a.jsonl"));
         let _ = fs::remove_dir_all(&scratch);
     }
 }

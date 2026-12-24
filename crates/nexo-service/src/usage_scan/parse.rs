@@ -78,7 +78,9 @@ fn parse_lines<R: BufRead>(agent: AgentKind, path: &Path, mut reader: R) -> Vec<
                 parse_pi_family(&mut records, path, &value, agent, &mut session_id)
             }
             AgentKind::Claude => parse_claude(&mut records, &value, &mut session_id),
-            AgentKind::Codex => parse_codex(&mut records, path, &value, &mut codex_model),
+            AgentKind::Codex => {
+                parse_codex(&mut records, path, &value, &mut session_id, &mut codex_model)
+            }
             AgentKind::Dsh => parse_dsh(&mut records, &value, &mut session_id),
             _ => {}
         }
@@ -95,7 +97,8 @@ fn line_may_match(agent: AgentKind, line: &[u8]) -> bool {
         }
         AgentKind::Claude => contains_bytes(line, b"\"usage\""),
         AgentKind::Codex => {
-            contains_bytes(line, b"\"token_count\"")
+            contains_bytes(line, b"\"session_meta\"")
+                || contains_bytes(line, b"\"token_count\"")
                 || contains_bytes(line, b"\"turn_context\"")
                 || contains_bytes(line, b"\"thread_settings_applied\"")
         }
@@ -315,6 +318,7 @@ fn parse_codex(
     records: &mut Vec<RawRecord>,
     path: &Path,
     value: &Value,
+    session_id: &mut Option<String>,
     model: &mut Option<(Option<String>, Option<String>)>,
 ) {
     let Some(payload) = value.get("payload") else {
@@ -322,9 +326,9 @@ fn parse_codex(
     };
     match str_field(value, "type") {
         Some("session_meta") => {
-            // The session id is carried in the file name and in the meta; the
-            // file path is the stable key either way.
-            let _ = payload;
+            if let Some(id) = str_field(payload, "id") {
+                *session_id = Some(id.to_owned());
+            }
         }
         Some("turn_context") => {
             if let Some(m) = str_field(payload, "model") {
@@ -364,14 +368,22 @@ fn parse_codex(
             let cache_write = count(last, "cache_write_input_tokens").unwrap_or(0);
             let output = count(last, "output_tokens").unwrap_or(0);
             let (provider, model_id) = model.clone().unwrap_or((None, None));
-            let entry_id = str_field(value, "ordinal")
-                .map(str::to_owned)
+            let entry_id = value
+                .get("ordinal")
+                .and_then(|v| {
+                    v.as_u64()
+                        .map(|n| n.to_string())
+                        .or_else(|| v.as_str().map(str::to_owned))
+                })
                 .unwrap_or_else(|| at_ms.to_string());
+            let session_key = session_id
+                .clone()
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
             push(
                 records,
                 AgentKind::Codex,
                 at_ms,
-                path.to_string_lossy().into_owned(),
+                session_key,
                 entry_id,
                 provider,
                 model_id,
@@ -473,10 +485,13 @@ mod tests {
     #[test]
     fn codex_last_token_usage_is_one_delta() {
         let lines = "\
+{\"type\":\"session_meta\",\"timestamp\":\"2026-12-20T11:02:00.000Z\",\"payload\":{\"id\":\"codex-session-uuid-1\"}}\n\
 {\"type\":\"event_msg\",\"timestamp\":\"2026-12-20T11:02:04.835Z\",\"ordinal\":29,\"payload\":{\"type\":\"thread_settings_applied\",\"thread_settings\":{\"model\":\"deepseek-v4.1\",\"model_provider_id\":\"openai\"}}}\n\
 {\"type\":\"event_msg\",\"timestamp\":\"2026-12-20T11:02:04.836Z\",\"ordinal\":30,\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"input_tokens\":21045,\"cached_input_tokens\":19550,\"cache_write_input_tokens\":0,\"output_tokens\":656},\"total_token_usage\":{\"input_tokens\":21045,\"cached_input_tokens\":19550,\"cache_write_input_tokens\":0,\"output_tokens\":656}}}}\n";
         let records = parse_transcript(AgentKind::Codex, Path::new("/r.jsonl"), lines.as_bytes());
         assert_eq!(records.len(), 1);
+        assert_eq!(records[0].session_key, "codex-session-uuid-1");
+        assert_eq!(records[0].entry_id, "30");
         assert_eq!(records[0].input_tokens, 21045 - 19550);
         assert_eq!(records[0].cache_read_tokens, 19550);
         assert_eq!(records[0].model.as_deref(), Some("deepseek-v4.1"));

@@ -175,7 +175,7 @@ pub fn sources_for(home: &Path, use_env: bool) -> Vec<Source> {
 /// within a slack of the window's start, because a file written just before
 /// local midnight still holds usage on the first day of the window.
 pub fn file_in_window(mtime_ms: i64, since_ms: i64) -> bool {
-    mtime_ms >= since_ms - 36 * 60 * 60 * 1_000
+    mtime_ms >= since_ms.saturating_sub(36 * 60 * 60 * 1_000)
 }
 
 /// A scanned record, before the service maps it onto a `UsageRecord` with the

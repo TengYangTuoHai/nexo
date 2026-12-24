@@ -765,7 +765,7 @@ fn the_screenshots_a_tool_read_stay_out_of_the_frames_that_list_them() {
      * ended, and the client asked again forever). The bytes belong beside the
      * thread; the frames name them and a window asks for one when it draws it. */
     let mut image = png_header(600, 400);
-    image.extend(std::iter::repeat(b'x').take(2_500_000));
+    image.extend(std::iter::repeat_n(b'x', 2_500_000));
     let encoded = base64::engine::general_purpose::STANDARD.encode(&image);
     for index in 1..=4usize {
         harness

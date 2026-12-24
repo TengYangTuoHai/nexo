@@ -1191,6 +1191,70 @@ os.execv(sys.argv[3], [sys.argv[3], *sys.argv[4:]])
     );
 }
 
+#[test]
+fn failed_submission_preserves_preexisting_stored_files_and_scopes_existing_threads() {
+    let harness = Harness::new("submit-stored-preserve");
+    // Create a thread and put a stored attachment in another thread's directory.
+    let other_dir = harness.scratch.path().join("attachments").join("other-thread");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let other_file = other_dir.join("keep.txt");
+    std::fs::write(&other_file, "do not delete").unwrap();
+
+    // A submission naming a missing existing thread must reject another thread's
+    // stored file AND leave it untouched on disk.
+    let missing_existing = request(
+        "cross-thread",
+        Method::ThreadsSubmit,
+        json!({
+            "threadId": "missing-thread",
+            "text": "Read it",
+            "storedFiles": [{
+                "name": "keep.txt",
+                "mimeType": "text/plain",
+                "size": 13,
+                "path": other_file.to_string_lossy(),
+            }],
+        }),
+    );
+    let response = harness.execute(&missing_existing, |_| {});
+    assert!(!response.ok);
+    assert_eq!(response.error.expect("error").code, ErrorCode::BadRequest);
+    assert_eq!(
+        std::fs::read_to_string(&other_file).unwrap(),
+        "do not delete",
+        "cross-thread stored file must be rejected without deleting it"
+    );
+
+    // Even when a stored file belongs to the named thread, a failed admission
+    // (missing thread row) must NOT delete pre-existing storedFiles.
+    let own_dir = harness.scratch.path().join("attachments").join("ghost-thread");
+    std::fs::create_dir_all(&own_dir).unwrap();
+    let own_file = own_dir.join("mine.txt");
+    std::fs::write(&own_file, "still mine").unwrap();
+    let failed_admission = request(
+        "failed-admission",
+        Method::ThreadsSubmit,
+        json!({
+            "threadId": "ghost-thread",
+            "text": "Read it",
+            "storedFiles": [{
+                "name": "mine.txt",
+                "mimeType": "text/plain",
+                "size": 10,
+                "path": own_file.to_string_lossy(),
+            }],
+        }),
+    );
+    let response = harness.execute(&failed_admission, |_| {});
+    assert!(!response.ok);
+    assert_eq!(response.error.expect("error").code, ErrorCode::NotFound);
+    assert_eq!(
+        std::fs::read_to_string(&own_file).unwrap(),
+        "still mine",
+        "failed admission must not delete pre-existing storedFiles"
+    );
+}
+
 fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
