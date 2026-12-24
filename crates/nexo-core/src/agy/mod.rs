@@ -167,15 +167,7 @@ impl AgySession {
     /// Spawns `agy acp --stdio`, runs `initialize`, opens or resumes the session,
     /// and starts streaming records.
     pub fn start(config: &AgyConfig, generation: u64) -> Result<(AgySession, Receiver<Record>), String> {
-        let mut command = Command::new(&config.program);
-        command
-            .arg("acp")
-            .arg("--stdio")
-            .current_dir(&config.cwd)
-            .env("PATH", &config.path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let mut command = spawn_command(config);
         // A new process group, so stopping the session takes the tool calls
         // `agy` started with it rather than only the process we spawned.
         #[cfg(unix)]
@@ -704,19 +696,35 @@ impl Drop for AgySession {
     }
 }
 
-/// Probes the models Antigravity currently offers by opening and immediately
-/// closing a temporary ACP session (no prompt is sent and no credentials are
-/// extracted).
-pub fn models(config: &AgyConfig) -> Result<Vec<Value>, String> {
+/// Builds the `agy acp --stdio` command both spawn sites share.
+///
+/// `SSH_CLIENT` and `SSH_CONNECTION` are dropped before `agy` starts. When
+/// either is set, `agy` treats itself as an SSH session and switches its
+/// credential store to the file-based one, never reading the macOS keychain
+/// where the interactive CLI's sign-in lives — so every session comes back
+/// `Authentication required` even though `agy` in a local terminal says it
+/// is signed in. The daemon inherits those variables whenever it is started
+/// from an SSH session, and the child would otherwise inherit them too.
+fn spawn_command(config: &AgyConfig) -> Command {
     let mut command = Command::new(&config.program);
     command
         .arg("acp")
         .arg("--stdio")
         .current_dir(&config.cwd)
         .env("PATH", &config.path)
+        .env_remove("SSH_CLIENT")
+        .env_remove("SSH_CONNECTION")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    command
+}
+
+/// Probes the models Antigravity currently offers by opening and immediately
+/// closing a temporary ACP session (no prompt is sent and no credentials are
+/// extracted).
+pub fn models(config: &AgyConfig) -> Result<Vec<Value>, String> {
+    let mut command = spawn_command(config);
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command

@@ -2,6 +2,7 @@
 """Minimal scripted ACP server standing in for `agy acp --stdio` during tests."""
 
 import json
+import os
 import sys
 
 
@@ -120,6 +121,16 @@ def main() -> None:
                 },
             })
         elif method in ("session/new", "session/resume"):
+            # The real `agy` treats SSH_CLIENT/SSH_CONNECTION as an SSH session
+            # and refuses with the same error it gives an unsigned-in client.
+            # Fail the same way so a leak of those variables is visible here.
+            if os.environ.get("SSH_CLIENT") or os.environ.get("SSH_CONNECTION"):
+                send({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32000, "message": "Authentication required"},
+                })
+                continue
             session_id = params.get("sessionId") or session_id
             send({"jsonrpc": "2.0", "id": req_id, "result": session_payload(session_id, mode_id)})
             send({

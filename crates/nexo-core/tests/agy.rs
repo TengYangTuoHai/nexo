@@ -43,6 +43,28 @@ fn until(records: &Receiver<Record>, done: impl Fn(&Value) -> bool) -> Vec<Value
 }
 
 #[test]
+fn ssh_client_and_connection_do_not_leak_into_agy() {
+    // `agy` reads SSH_CLIENT/SSH_CONNECTION as "I am an SSH session" and
+    // switches its credential store to the file-based one, never reading the
+    // keychain where the interactive CLI's sign-in lives. A daemon started
+    // from an SSH session inherits both, so the child must not. The fake
+    // refuses `session/new` the way the real `agy` does when they leak.
+    unsafe {
+        std::env::set_var("SSH_CLIENT", "127.0.0.1 40000 22");
+        std::env::set_var("SSH_CONNECTION", "127.0.0.1 40000 127.0.0.1 22");
+    }
+    let scratch = Scratch::new("agy-ssh-env");
+    let models = agy::models(&fake(&scratch, None)).expect("catalog probe");
+    assert_eq!(models.len(), 2);
+    let (session, _records) = AgySession::start(&fake(&scratch, None), 1).expect("start");
+    session.join();
+    unsafe {
+        std::env::remove_var("SSH_CLIENT");
+        std::env::remove_var("SSH_CONNECTION");
+    }
+}
+
+#[test]
 fn probes_models_with_exact_effort_levels() {
     let scratch = Scratch::new("agy-models");
     let models = agy::models(&fake(&scratch, None)).expect("models");
