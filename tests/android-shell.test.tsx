@@ -31,7 +31,29 @@ test("Android Material 3 phone shell navigates Settings -> Machines -> Add SSH m
   await app.press("id:open-settings");
   await app.waitFor("id:mobile-settings-page", { timeout: 15000 });
   expect(app.shows("id:mobile-settings-machines")).toBe(true);
+  expect(app.shows("id:mobile-settings-theme")).toBe(true);
+  expect(app.shows("id:mobile-settings-text-scale")).toBe(true);
+  expect(app.shows("id:mobile-settings-language")).toBe(true);
   await maybeShot(app, "shots/android-m3-settings.png");
+
+  // Exercise the M3 Select bottom sheet for Theme and Language.
+  await app.press("id:mobile-settings-theme-trigger");
+  await app.waitFor("role:option[Dark]", { timeout: 10000 });
+  await app.press("role:option[Dark]");
+  await app.waitUntil(() => app.storage()["theme_appearance"] === "dark", { timeout: 10000 });
+  await app.press("id:mobile-settings-theme-trigger");
+  await app.waitFor("role:option[System]", { timeout: 10000 });
+  await app.press("role:option[System]");
+  await app.waitUntil(() => app.storage()["theme_appearance"] === "system", { timeout: 10000 });
+
+  await app.press("id:mobile-settings-language-trigger");
+  await app.waitFor("role:option[简体中文]", { timeout: 10000 });
+  await app.press("role:option[简体中文]");
+  await app.waitUntil(() => app.storage()["language"] === "zh", { timeout: 10000 });
+  await app.press("id:mobile-settings-language-trigger");
+  await app.waitFor("role:option[跟随系统]", { timeout: 10000 });
+  await app.press("role:option[跟随系统]");
+  await app.waitUntil(() => app.storage()["language"] === "system", { timeout: 10000 });
 
   await app.press("id:mobile-settings-machines");
   await app.waitFor("id:machines-page", { timeout: 15000 });

@@ -10,12 +10,14 @@
 
 import { Keyboard, Scroll, Text, View, safeAreaInsets, signal } from "nsh";
 import type { ImageAsset, JSX, SheetDetent, TextStyle, ViewStyle } from "nsh";
-import { Button, Input, NavPage, Sheet as BottomSheet } from "nsh/base";
+import { Button, Input, NavPage, Select as BaseSelect, Sheet as BottomSheet } from "nsh/base";
+import type { SelectEntry, SelectItem } from "nsh/base";
 import { t } from "nsh/i18n";
 import { m3, palette, withAlpha } from "../../theme";
 import { Icon } from "../../ui";
 import arrowLeftIcon from "../../../assets/icons/arrow-left.svg";
 import checkIcon from "../../../assets/icons/check.svg";
+import chevronDownIcon from "../../../assets/icons/chevron-down.svg";
 import searchIcon from "../../../assets/icons/search.svg";
 import xIcon from "../../../assets/icons/x.svg";
 
@@ -576,6 +578,142 @@ export function M3ChoiceItem(props: {
         props.selected ? (
           <Icon src={checkIcon} size={20} tint={m3.primary} />
         ) : undefined
+      }
+    />
+  );
+}
+
+/** Material 3 list row backed by native `Select` (`presentation="auto"` opens a bottom sheet on Android). */
+export function M3SelectRow(props: {
+  testID?: string;
+  headline: string;
+  supportingText?: string;
+  items: ReadonlyArray<SelectItem>;
+  value: string | null;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+}) {
+  const insets = safeAreaInsets();
+
+  const selectedTitle = (): string | null => {
+    const value = props.value;
+    if (value === null) return null;
+    const found = props.items.find((item) => item.value === value);
+    return found ? found.title : null;
+  };
+
+  return (
+    <BaseSelect
+      testID={props.testID}
+      accessibilityLabel={props.headline}
+      presentation="auto"
+      items={[...props.items]}
+      value={props.value}
+      disabled={props.disabled}
+      style={{ width: "100%" }}
+      onChange={(event) => {
+        if (event.value !== null) props.onChange(event.value);
+      }}
+      backdropStyle={{ backgroundColor: palette.scrim }}
+      popupStyle={{
+        backgroundColor: m3.surfaceContainerLow,
+        borderTopLeftRadius: 28,
+        borderTopRightRadius: 28,
+        paddingTop: 14,
+        paddingHorizontal: 12,
+        paddingBottom: Math.max(24, insets().bottom + 12),
+        maxHeight: "70%",
+      }}
+      listStyle={{ gap: 4 }}
+      itemClass="group flex-row items-center rounded-2xl px-4 min-h-14 selected:bg-m3-secondary-container disabled:opacity-40"
+      renderItem={(entry: SelectEntry) => (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 12, flex: 1, minWidth: 0 }}>
+          <Text
+            class="group-selected:font-semibold"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              fontSize: 16,
+              lineHeight: 22,
+              color: m3.onSurface,
+              numberOfLines: 1,
+            }}
+          >
+            {entry.title}
+          </Text>
+          <View
+            class="opacity-0 group-selected:opacity-100"
+            style={{ flexShrink: 0, width: 22, alignItems: "flex-end" }}
+          >
+            <Icon src={checkIcon} size={20} tint={m3.primary} />
+          </View>
+        </View>
+      )}
+      trigger={
+        <View
+          testID={props.testID ? `${props.testID}-trigger` : undefined}
+          android={{ ripple: m3Ripple(false) }}
+          disabledStyle={{ opacity: 0.38 }}
+          style={{
+            minHeight: props.supportingText ? 64 : 56,
+            paddingHorizontal: 16,
+            paddingVertical: 10,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 12,
+            width: "100%",
+            overflow: "hidden",
+          }}
+        >
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <Text
+              style={{
+                color: m3.onSurface,
+                fontSize: 16,
+                lineHeight: 22,
+                numberOfLines: 1,
+                textOverflow: "ellipsis",
+              }}
+            >
+              {props.headline}
+            </Text>
+            {props.supportingText ? (
+              <Text
+                style={{
+                  color: m3.onSurfaceVariant,
+                  fontSize: 13,
+                  lineHeight: 18,
+                  numberOfLines: 2,
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {props.supportingText}
+              </Text>
+            ) : null}
+          </View>
+          <View
+            style={{
+              flexShrink: 0,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <Text
+              style={{
+                color: m3.onSurfaceVariant,
+                fontSize: 14,
+                fontWeight: "500",
+                maxWidth: 140,
+                numberOfLines: 1,
+                textAlign: "right",
+              }}
+            >
+              {selectedTitle() ?? ""}
+            </Text>
+            <Icon src={chevronDownIcon} size={18} tint={m3.onSurfaceVariant} style={{ flexShrink: 0 }} />
+          </View>
+        </View>
       }
     />
   );

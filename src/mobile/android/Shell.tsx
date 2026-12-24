@@ -53,7 +53,7 @@ import {
 import { attachMobileShellLifecycle } from "../shared/shellLifecycle";
 import { AndroidThreadsPane } from "./ThreadsPane";
 import { ANDROID_DRAFT_ROUTE, AndroidTabletEmptyDetail, AndroidThreadPane } from "./ThreadPane";
-import { AndroidLanguagePage, AndroidSettingsPage } from "./SettingsPages";
+import { AndroidSettingsPage } from "./SettingsPages";
 import { UsageDialog, openUsage, usageOpen } from "../../usageDialog";
 import {
   AndroidHttpMachinePage,
@@ -311,14 +311,9 @@ export function AndroidShell() {
             beginMachines();
             push("machines");
           }}
-          onOpenLanguage={() => push("settings:language")}
           onOpenUsage={() => openUsage()}
         />
       );
-    }
-
-    if (route === "settings:language") {
-      return <AndroidLanguagePage onBack={pop} />;
     }
 
     if (route === "machines") {

@@ -513,6 +513,7 @@
     "environments": "Environments",
     "about": "About",
     "close": "Close settings",
+    "interfaceSection": "Appearance & language",
     "language": {
       "section": "Language",
       "row": "Language",
@@ -541,6 +542,8 @@
     },
     "pi": {
       "section": "Pi program",
+      "environment": "Environment",
+      "environmentDescription": "Choose which machine's Pi path to view or edit.",
       "program": "Pi program",
       "programDescription": "The Pi Nexo starts for a new thread. Leave it empty to use the `pi` on the PATH the daemon has.",
       "unavailable": "Reconnect from Environments to change this setting.",
@@ -565,7 +568,10 @@
       "orTarget": "Or an ssh target",
       "targetDescription": "user@host, or an alias that is not in the list above. The machine needs nexo-daemon on its PATH (or in ~/.nexo/bin), and a key ssh can use without asking for a password.",
       "targetPlaceholder": "user@host",
-      "also": "also %{aliases}"
+      "also": "also %{aliases}",
+      "selectSshPlaceholder": "Choose a host from ~/.ssh/config…",
+      "searchSshPlaceholder": "Filter SSH hosts…",
+      "noMatchingHosts": "No matching hosts"
     },
     "lan": {
       "section": "LAN access",
@@ -605,6 +611,7 @@
       "ready": "%{version} installs when you quit Nexo.",
       "failed": "Update failed: %{message}",
       "channelRow": "Preview releases",
+      "channelTitle": "Update channel",
       "channelDescription": "Follow the preview feed instead of the release feed. A preview is built from every push to main and installs the same way; switching back returns to releases on the next check.",
       "androidDescription": "A newer release is checked and downloaded automatically; Android asks you to confirm installing it.",
       "installApk": "Install Update",

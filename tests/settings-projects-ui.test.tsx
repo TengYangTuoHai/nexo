@@ -19,7 +19,7 @@ test("the projects page lists the window's projects and removes one", async () =
   await app.waitFor("id:composer-input");
 
   await app.press("id:sidebar-settings");
-  await app.waitFor("id:settings-dialog");
+  await app.waitFor("id:settings-window");
   await app.press("id:settings-nav-projects");
   await app.wait(400);
   expect(app.shows("id:settings-projects")).toBe(true);

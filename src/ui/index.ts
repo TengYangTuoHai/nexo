@@ -13,6 +13,8 @@ export { WorkingSpinner } from "./spinner";
 export { SectionHeader } from "./section-header";
 export { Menu, MenuItem, MenuSeparator } from "./menu";
 export { Input, Field } from "./input";
+export { Select } from "./select";
+export type { SelectItem, SelectProps } from "./select";
 export { Popover } from "./popover";
 export { Tooltip, tip } from "./tooltip";
 export { Dialog, DialogAction } from "./dialog";

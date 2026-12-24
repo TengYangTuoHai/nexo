@@ -1,7 +1,7 @@
 import { cleanup, computed, effect, Image, keymap, lifecycle, localeSettings, mount, signal, Scroll, Text, View, windowSize } from "nsh";
 import type { ImageAsset, JSX, ScrollEvent } from "nsh";
 import { Dialog, HoverCard, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
-import { currentWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
+import { currentWindow, focusedWindow, isAvailable, Menu, titleBar } from "nsh/desktop";
 
 import { startupProblem } from "./src/startupProblem";
 import { beginUpdateCheck } from "./src/updater";
@@ -62,8 +62,8 @@ import {
   notePiRefusal,
   beginPiRead,
   settingsEnvironmentId,
-  SettingsDialog,
-} from "./src/settingsDialog";
+  SettingsWindow,
+} from "./src/settingsWindow";
 import { UsageDialog, closeUsage, openUsage, usageOpen } from "./src/usageDialog";
 import { thinkingLevelLabel } from "./src/modelCatalog";
 import { preferredAgent, preferredModel } from "./src/sessionPreference";
@@ -299,6 +299,7 @@ function DesktopShell() {
    * the bar asked of it from an effect — the window exists by then, and the request
    * is one the platform may answer with its own height (`barHeight()` reads back). */
   const win = isAvailable ? currentWindow() : null;
+  win?.on("close", () => settingsOpen.set(false));
   effect(() => {
     win?.set({ titleBar: { style: "hidden", height: BAR_HEIGHT } });
   });
@@ -310,9 +311,7 @@ function DesktopShell() {
       { newThread: t("sidebar.newThread"), settings: t("settings.title") },
       {
         newThread: () => newThreadFromSidebar(),
-        openSettings: () => {
-          if (!settingsOpen()) openSettings();
-        },
+        openSettings: () => openSettings(),
       },
     ));
     return () => Menu.setDockMenu(null);
@@ -424,7 +423,6 @@ function DesktopShell() {
     terminalShortcuts() !== null
     || sidebarPanel() !== null
     || renaming() !== null
-    || settingsOpen()
     || usageOpen()
     || modelMenuOpen()
     || permissionsMenu() !== null
@@ -432,6 +430,7 @@ function DesktopShell() {
     || messageSearchOpen();
 
   const unbindKeys: Array<() => void> = [
+    keymap.bind("mod+,", () => openSettings(), { when: "always" }),
     keymap.bind("mod+b", toggleSidebar),
     keymap.bind("mod+j", toggleTerminal, { when: "always" }),
     keymap.bind("mod+alt+b", toggleTerminal, { when: "always" }),
@@ -501,6 +500,10 @@ function DesktopShell() {
   /* Esc: a rename in the header is what Esc leaves first; then a queued prompt
    * being edited; then Pi's RPC docs: clear the queue, abort, give the text back. */
   function escapeComposer() {
+    if (isAvailable && focusedWindow()?.id === "settings") {
+      settingsOpen.set(false);
+      return;
+    }
     if (composerCompletionHidden() === false && composerRows() !== null) {
       // Leaving the list is what Esc means while it is open; the draft stays, so
       // the user can keep typing the word they were writing.
@@ -526,10 +529,6 @@ function DesktopShell() {
     }
     if (usageOpen()) {
       closeUsage();
-      return;
-    }
-    if (settingsOpen()) {
-      settingsOpen.set(false);
       return;
     }
     if (editingQueueRow() !== null) {
@@ -759,7 +758,7 @@ function DesktopShell() {
         />
       </If>
       <If when={settingsOpen()}>
-        <SettingsDialog
+        <SettingsWindow
           startupProblem={() => startupFailure()}
           onCopyDetails={copyStartupDetails}
           onSave={savePiProgram}

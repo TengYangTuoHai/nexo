@@ -31,7 +31,7 @@ import { IosEmptySplitPane, IosThreadPage, IosThreadSplitPane } from "../../src/
 import { IosModelPickerSheet } from "../../src/mobile/ios/ModelPickerSheet";
 import { IosProjectFilterSheet, IosThreadDetailsSheet } from "../../src/mobile/ios/Sheets";
 import { IosWorkspaceChangesPage } from "../../src/mobile/ios/WorkspacePages";
-import { IosLanguagePage, IosSettingsPage } from "../../src/mobile/ios/SettingsPages";
+import { IosSettingsPage } from "../../src/mobile/ios/SettingsPages";
 import { IosMachineFormPage, IosMachinesPage, beginIosMachineEdit, beginIosMachines } from "../../src/mobile/ios/MachinesPages";
 import { IosPage, c, hapticSelection } from "../../src/mobile/ios/ui";
 
@@ -452,13 +452,9 @@ function Probe() {
                   beginIosMachines();
                   stack.push("machines");
                 }}
-                onOpenLanguage={() => stack.push("settings:language")}
                 onOpenUsage={() => {}}
               />
             );
-          }
-          if (route === "settings:language") {
-            return <IosLanguagePage onBack={() => stack.pop()} />;
           }
           if (route === "machines") {
             return (

@@ -513,6 +513,7 @@
     "environments": "环境",
     "about": "关于",
     "close": "关闭设置",
+    "interfaceSection": "外观与语言",
     "language": {
       "section": "语言",
       "row": "语言",
@@ -541,6 +542,8 @@
     },
     "pi": {
       "section": "Pi 程序",
+      "environment": "环境",
+      "environmentDescription": "选择要查看或修改哪台机器上的 Pi 路径。",
       "program": "Pi 程序",
       "programDescription": "新线程启动的 Pi。留空则使用守护进程 PATH 上的 `pi`。",
       "unavailable": "请到「环境」重新连接后再修改此设置。",
@@ -565,7 +568,10 @@
       "orTarget": "或直接输入 ssh 目标",
       "targetDescription": "user@host，或不在上方列表中的别名。该机器的 PATH（或 ~/.nexo/bin）中需要有 nexo-daemon，并有一把无需密码的 ssh 密钥。",
       "targetPlaceholder": "user@host",
-      "also": "又名 %{aliases}"
+      "also": "又名 %{aliases}",
+      "selectSshPlaceholder": "选择 ~/.ssh/config 中的主机…",
+      "searchSshPlaceholder": "搜索 SSH 主机…",
+      "noMatchingHosts": "没有匹配的主机"
     },
     "lan": {
       "section": "局域网接入",
@@ -605,6 +611,7 @@
       "ready": "%{version} 将在退出 Nexo 时安装。",
       "failed": "更新失败：%{message}",
       "channelRow": "预览版",
+      "channelTitle": "更新渠道",
       "channelDescription": "改为跟随预览版源而不是正式版源。预览版由每次推送到 main 构建，安装方式相同；关闭后会从下一次检查起回到正式版。",
       "androidDescription": "自动检查并下载新版本，随后由 Android 系统确认安装。",
       "installApk": "安装更新",

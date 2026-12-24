@@ -37,11 +37,11 @@ async function expectLanguage(app: App, words: typeof WORDS.en, shot: string) {
   expect(app.shows(`label:${words.settings}`)).toBe(true);
   await app.screenshot(`shots/${shot}-window.png`);
   await app.press("id:sidebar-settings");
-  await app.waitFor("id:settings-dialog");
+  await app.waitFor("id:settings-window");
   await app.wait(300);
   expect(app.shows(`text:${words.general}`)).toBe(true);
   expect(app.shows(`text:${words.language}`)).toBe(true);
-  await app.screenshot(`shots/${shot}-settings.png`);
+  await app.window("settings").screenshot(`shots/${shot}-settings.png`);
 }
 
 test("the system's language is the app's, per locale", async () => {
@@ -63,38 +63,39 @@ test("a language the app has no text for reads English", async () => {
 test("a pick in settings switches the window at once and is kept", async () => {
   const app = await launch(["fr-FR"]);
   await app.press("id:sidebar-settings");
-  await app.waitFor("id:settings-dialog");
+  await app.waitFor("id:settings-window");
   await app.wait(300);
   /* The page's own words are English until the pick, which is what the system
    * asked for. */
   expect(app.shows(`text:${WORDS.en.settings}`)).toBe(true);
 
-  await app.press("id:settings-language-zh");
+  await app.press("id:settings-language-select-trigger");
+  await app.wait(200);
+  await app.press("简体中文");
   await app.wait(300);
-  /* The picked segment carries the card's background; the others are bare. */
-  expect(app.viewStyle("id:settings-language-zh")?.backgroundColor).toBeTruthy();
-  expect(app.viewStyle("id:settings-language-system")?.backgroundColor).toBeFalsy();
   expect(app.shows(`text:${WORDS.zh.general}`)).toBe(true);
-  await app.screenshot("shots/i18n-4-settings-chinese.png");
-
-  await app.press("id:settings-language-ja");
-  await app.wait(300);
-  expect(app.viewStyle("id:settings-language-ja")?.backgroundColor).toBeTruthy();
-  expect(app.viewStyle("id:settings-language-zh")?.backgroundColor).toBeFalsy();
-  expect(app.shows(`text:${WORDS.ja.general}`)).toBe(true);
-  /* A language names itself in its own language, whichever the UI shows. */
   expect(app.shows("text:简体中文")).toBe(true);
-  expect(app.shows("text:English")).toBe(true);
-  await app.screenshot("shots/i18n-5-settings-japanese.png");
+  await app.window("settings").screenshot("shots/i18n-4-settings-chinese.png");
+
+  await app.press("id:settings-language-select-trigger");
+  await app.wait(200);
+  await app.press("日本語");
+  await app.wait(300);
+  expect(app.shows(`text:${WORDS.ja.general}`)).toBe(true);
+  expect(app.shows("text:日本語")).toBe(true);
+  await app.window("settings").screenshot("shots/i18n-5-settings-japanese.png");
   await app.wait(200);
   expect(app.storage()["language"]).toBe("ja");
 
-  /* Following the system again hands the window back to it, which here is a
-   * language the app has no text for: English. */
-  await app.press("id:settings-language-system");
+  /* Opening the dropdown again: a language names itself in its own language,
+   * whichever the UI shows. Following the system hands the window back to it,
+   * which here is a language the app has no text for: English. */
+  await app.press("id:settings-language-select-trigger");
+  await app.wait(200);
+  expect(app.shows("text:简体中文")).toBe(true);
+  expect(app.shows("text:English")).toBe(true);
+  await app.press("システムに従う");
   await app.wait(300);
-  expect(app.viewStyle("id:settings-language-system")?.backgroundColor).toBeTruthy();
-  expect(app.viewStyle("id:settings-language-ja")?.backgroundColor).toBeFalsy();
   expect(app.shows(`text:${WORDS.en.general}`)).toBe(true);
   expect(app.storage()["language"]).toBe("system");
   app.dispose();

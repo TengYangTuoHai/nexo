@@ -30,11 +30,11 @@ test("the About page says a development build does not check for updates", async
       await app.wait(1000);
     }
   }
-  await app.waitFor("id:settings-dialog", { timeout: 30_000 });
+  await app.waitFor("id:settings-window", { timeout: 30_000 });
   await app.press("id:settings-nav-about");
   await app.waitFor("id:settings-update-state", { timeout: 30_000 });
   expect(app.shows("text:Development builds do not check for updates.")).toBe(true);
   /* A development build offers no check, because a check could do nothing. */
   expect(app.shows("id:settings-update-check")).toBe(false);
-  await app.screenshot("shots/settings-update.png");
+  await app.window("settings").screenshot("shots/settings-update.png");
 }, 180_000);

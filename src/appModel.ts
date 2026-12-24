@@ -684,7 +684,6 @@ export async function refreshProjects(environmentId: EnvironmentId): Promise<voi
 export function openSidebarPanel(mode: SidebarPicker): void {
   if (projectActionBusy()) return;
   closeModelPicker();
-  settingsOpen.set(false);
   sidebarPanel.set(null);
   projectActionError.set("");
   if (mode === "add") addProjectEnvironment.set(activeEnvironmentId());
@@ -1504,7 +1503,7 @@ export function openPermissionSelector(): void {
     closePermissionsMenu();
     return;
   }
-  if (sidebarPanel() !== null || settingsOpen()) return;
+  if (sidebarPanel() !== null) return;
   refreshWorkModes(true);
   if (modelMenuOpen()) {
     permissionsMenu.set("picker");

@@ -17,16 +17,16 @@ async function launch() {
   return app;
 }
 
-/** The dialog, opened from the sidebar's settings control. */
+/** The settings window, opened from the sidebar's settings control. */
 async function launchSettings() {
   const app = await launch();
   await app.press("id:sidebar-settings");
-  await app.waitFor("id:settings-dialog");
+  await app.waitFor("id:settings-window");
   await app.wait(300);
   return app;
 }
 
-/** The dialog, opened and already on the Agents page. */
+/** The settings window, opened and already on the Agents page. */
 async function launchAgents() {
   const app = await launchSettings();
   await app.press("id:settings-nav-agents");
@@ -34,51 +34,84 @@ async function launchAgents() {
   return app;
 }
 
-test("the dialog opens on General with T3 Code's rail and cards", async () => {
+test("the settings window opens on General with sidebar navigation and dropdown controls", async () => {
   const app = await launchSettings();
 
+  expect(app.windowIds()).toContain("settings");
+  expect(app.window("settings").state()).not.toBeNull();
   expect(app.accessibility("id:sidebar-settings")?.expanded).toBe(true);
   expect(app.shows("id:settings-nav-general")).toBe(true);
-  expect(app.shows("id:settings-nav-agents")).toBe(true);
   expect(app.shows("id:settings-nav-environments")).toBe(true);
+  expect(app.shows("id:settings-nav-projects")).toBe(true);
+  expect(app.shows("id:settings-nav-agents")).toBe(true);
   expect(app.shows("id:settings-nav-about")).toBe(true);
-  expect(app.shows("id:settings-language")).toBe(true);
+  expect(app.shows("id:settings-interface")).toBe(true);
+  expect(app.shows("id:settings-theme-select")).toBe(true);
+  expect(app.shows("id:settings-text-scale-select")).toBe(true);
+  expect(app.shows("id:settings-language-select")).toBe(true);
   expect(app.shows("id:pi-program-input")).toBe(false);
 
-  // The Agents page carries the one setting Nexo has: the Pi program.
-  await app.press("id:settings-nav-agents");
+  // Switch explicitly to Light so light-mode screenshots stay deterministic regardless
+  // of the host machine's current macOS appearance.
+  await app.press("id:settings-theme-select-trigger");
   await app.wait(200);
-  expect(app.shows("id:pi-program-input")).toBe(true);
-  await app.screenshot("shots/settings-1-dialog.png");
+  await app.press("Light");
+  await app.wait(300);
+  await app.window("settings").screenshot("shots/settings-win-general-light.png");
 
-  // The rail switches sections in place; the dialog stays open.
+  // Theme dropdown in light mode, then switch to dark mode and back to light for section shots.
+  await app.press("id:settings-theme-select-trigger");
+  await app.wait(200);
+  await app.window("settings").screenshot("shots/settings-win-dropdown-light.png");
+  await app.press("Dark");
+  await app.wait(300);
+  await app.window("settings").screenshot("shots/settings-win-general-dark.png");
+  await app.press("id:settings-theme-select-trigger");
+  await app.wait(200);
+  await app.press("Light");
+  await app.wait(250);
+
+  // The sidebar switches sections in place; the settings window stays open.
   await app.press("id:settings-nav-environments");
   await app.wait(200);
   expect(app.shows("id:settings-environments")).toBe(true);
   expect(app.shows("id:settings-connection")).toBe(true);
   expect(app.shows("id:pi-program-input")).toBe(false);
-  await app.screenshot("shots/settings-2-environments.png");
+  await app.window("settings").screenshot("shots/settings-win-environments-light.png");
+
+  await app.press("id:settings-nav-projects");
+  await app.wait(200);
+  expect(app.shows("id:settings-projects")).toBe(true);
+  await app.window("settings").screenshot("shots/settings-win-projects-light.png");
+
+  // The Agents page carries the one setting Nexo has: the Pi program.
+  await app.press("id:settings-nav-agents");
+  await app.wait(200);
+  expect(app.shows("id:pi-program-input")).toBe(true);
+  await app.window("settings").screenshot("shots/settings-win-agents-light.png");
 
   await app.press("id:settings-nav-about");
   await app.wait(200);
   expect(app.shows("id:settings-about")).toBe(true);
   expect(app.texts()).toContain("Version");
-  await app.screenshot("shots/settings-3-about.png");
+  await app.window("settings").screenshot("shots/settings-win-about-light.png");
 
-  // Escape leaves the dialog, the way it leaves a menu.
-  await app.keyboard.press("escape");
+  // The native window close button leaves the settings window.
+  await app.window("settings").pressClose();
   await app.wait(200);
-  expect(app.shows("id:settings-dialog")).toBe(false);
+  expect(app.window("settings").state()).toBeNull();
+  expect(app.shows("id:settings-window")).toBe(false);
   expect(app.accessibility("id:sidebar-settings")?.expanded).toBe(false);
 
-  // A new open starts at General again; the close control leaves it too.
+  // A new open starts at General again; Escape leaves it too.
   await app.press("id:sidebar-settings");
-  await app.waitFor("id:settings-dialog");
+  await app.waitFor("id:settings-window");
   await app.wait(200);
-  expect(app.shows("id:settings-language")).toBe(true);
-  await app.press("id:settings-close");
+  expect(app.shows("id:settings-interface")).toBe(true);
+  await app.keyboard.press("escape");
   await app.wait(200);
-  expect(app.shows("id:settings-dialog")).toBe(false);
+  expect(app.window("settings").state()).toBeNull();
+  expect(app.shows("id:settings-window")).toBe(false);
 });
 
 test("a path the daemon refuses is reported and not remembered", async () => {
@@ -95,10 +128,10 @@ test("a path the daemon refuses is reported and not remembered", async () => {
   const aimed = `${before}/definitely/not/a/pi`;
   await app.press("id:settings-save");
   await app.wait(600);
-  expect(app.shows("id:settings-dialog")).toBe(true);
+  expect(app.shows("id:settings-window")).toBe(true);
   expect(app.shows("id:settings-error")).toBe(true);
   expect(app.texts()).toContain(`there is no executable file at ${aimed}`);
-  await app.screenshot("shots/settings-4-refused.png");
+  await app.window("settings").screenshot("shots/settings-4-refused.png");
 
   // And the setting is untouched: the dialog's answer is still the daemon's, so a
   // refused write cannot leave a window pointing at a program that does not exist.
@@ -135,14 +168,14 @@ test("a path the daemon accepts becomes what it says it starts", async () => {
 
     // The setting took.
     expect(app.value("id:pi-program-input")).toBe("/bin/ls");
-    await app.screenshot("shots/settings-5-set.png");
+    await app.window("settings").screenshot("shots/settings-5-set.png");
 
     // Clearing it returns the dialog to the PATH search, which is the same as never
     // having set anything.
     await app.press("id:settings-clear");
     await app.wait(600);
     expect(app.value("id:pi-program-input")).toBe("");
-    await app.screenshot("shots/settings-6-cleared.png");
+    await app.window("settings").screenshot("shots/settings-6-cleared.png");
   } finally {
     // Put the daemon back the way it was: clear means the PATH search, and a
     // named program is typed and saved.
@@ -171,7 +204,7 @@ test("the Environments page saves an ssh environment without connecting to it", 
   expect(app.texts()).toContain("This Mac");
   expect(app.shows("id:settings-add-environment")).toBe(true);
   expect(app.shows("id:settings-connection")).toBe(true);
-  await app.screenshot("shots/settings-7-environments.png");
+  await app.window("settings").screenshot("shots/settings-7-environments.png");
 
   // A target is saved to the native environment list and connected in the
   // background; a typo in an unreachable host is still an entry to remove.
@@ -179,7 +212,7 @@ test("the Environments page saves an ssh environment without connecting to it", 
   await app.press("id:settings-add-environment-confirm");
   await app.wait(300);
   expect(app.shows("id:settings-remove-environment-example@device")).toBe(true);
-  await app.screenshot("shots/settings-8-environment-added.png");
+  await app.window("settings").screenshot("shots/settings-8-environment-added.png");
 
   await app.press("id:settings-remove-environment-example@device");
   await app.wait(300);

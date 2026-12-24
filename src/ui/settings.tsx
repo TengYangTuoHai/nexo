@@ -1,93 +1,88 @@
-/** The settings dialog's own pieces: the buttons, rows, sections and the pickers
- * it draws. Kept in the ui layer with the app's other styled controls, because
- * they are the settings family's measure and rhythm. */
+/** The settings window's own pieces: buttons, rows, sections, switches, fields
+ * and sidebar nav items. Kept in the ui layer with the app's other styled
+ * controls, because they are the settings family's measure and rhythm. */
 
 import { Text, View } from "nsh";
 import { Icon } from "./icon";
-import type { ImageAsset, JSX } from "nsh";
-import { Input } from "nsh/base";
+import type { ImageAsset, JSX, StyleProp, ViewStyle } from "nsh";
+import { Input, Switch } from "nsh/base";
 import { palette, withAlpha } from "../theme";
 import { EASE, MOTION, SCALE, duration } from "../motion";
+import { Button } from "./button";
+import { focusRing } from "./focus";
 
-/** The dialog's accent action: the one button that does the work, pressing down
- * on press, not on release. */
+/** A compact desktop settings button over the shared `Button` primitive. */
 export function SettingsButton(props: {
   testID: string;
   label: string;
   primary?: boolean;
+  danger?: boolean;
   enabled: boolean;
   onPress: () => void;
 }) {
-  const primary = props.primary ?? false;
   return (
-    <View
+    <Button
       testID={props.testID}
-      onPress={props.enabled ? props.onPress : undefined}
+      label={props.label}
+      size="sm"
+      variant={props.primary === true ? "primary" : props.danger === true ? "danger" : "outline"}
       disabled={!props.enabled}
-      accessibilityLabel={props.label}
-      activeStyle={{ transform: `scale(${SCALE.press})`, opacity: 0.92 }}
-      hoverStyle={
-        props.enabled
-          ? {
-              backgroundColor: primary ? withAlpha(palette.primary, 0.9) : palette.accent,
-              transform: "scale(1.02)",
-            }
-          : undefined
-      }
-      style={{
-        height: 34,
-        paddingHorizontal: 14,
-        borderRadius: 11,
-        alignItems: "center",
-        justifyContent: "center",
-        borderWidth: 1,
-        borderColor: primary ? palette.primary : palette.border,
-        backgroundColor: primary ? palette.primary : "transparent",
-        boxShadow: primary ? [{ x: 0, y: 3, blur: 8, color: withAlpha(palette.primary, 0.32) }] : undefined,
-        opacity: props.enabled ? 1 : 0.45,
-        transitionProperty: "opacity, transform, background-color",
-        transitionDuration: duration(MOTION.instant),
-        transitionTimingFunction: EASE.settle,
-        cursor: props.enabled ? "pointer" : "default",
-      }}
-    >
-      <Text
-        style={{
-          color: primary ? palette.primaryForeground : palette.foreground,
-          fontSize: 13,
-          fontWeight: primary ? "600" : "500",
-          letterSpacing: -0.1,
-        }}
-      >
-        {props.label}
-      </Text>
-    </View>
+      onPress={props.onPress}
+    />
   );
 }
 
-/** The dialog's labelled group of rows: a heading over one rounded card. */
-export function SettingsSection(props: { testID?: string; title: string; children: JSX.Element }) {
+/** A compact desktop switch over `nsh/base`'s `Switch`. */
+export function SettingsSwitch(props: {
+  testID?: string;
+  accessibilityLabel?: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}) {
   return (
-    <View testID={props.testID} style={{ gap: 10 }}>
-      <Text
-        style={{
-          color: palette.foreground,
-          fontSize: 14,
-          fontWeight: "700",
-          letterSpacing: -0.25,
-          paddingHorizontal: 4,
-        }}
-      >
-        {props.title}
-      </Text>
+    <Switch
+      testID={props.testID}
+      accessibilityLabel={props.accessibilityLabel}
+      checked={props.checked}
+      disabled={props.disabled}
+      focusVisibleStyle={focusRing()}
+      disabledStyle={{ opacity: 0.45 }}
+      trackClass="flex h-5 w-9 items-center rounded-full p-0.5 bg-input checked:bg-primary transition-colors"
+      trackStyle={{ cursor: props.disabled === true ? "default" : "pointer" }}
+      thumbClass="h-4 w-4 rounded-full transition-transform checked:translate-x-4"
+      thumbStyle={{
+        backgroundColor: palette.switchThumb,
+        boxShadow: [{ x: 0, y: 1, blur: 2, color: palette.switchThumbShadow }],
+      }}
+      onChange={(event) => props.onChange(event.checked)}
+    />
+  );
+}
+
+/** A labelled group of rows: a quiet heading over one flat rounded card. */
+export function SettingsSection(props: { testID?: string; title?: string; children: JSX.Element }) {
+  return (
+    <View testID={props.testID} style={{ gap: 6 }}>
+      <If when={props.title !== undefined && props.title !== ""}>
+        <Text
+          style={{
+            color: palette.mutedForeground,
+            fontSize: 12,
+            fontWeight: "600",
+            paddingLeft: 4,
+          }}
+        >
+          {props.title ?? ""}
+        </Text>
+      </If>
       <View
         style={{
-          borderRadius: 16,
+          borderRadius: 10,
           borderWidth: 1,
           borderColor: palette.border,
           backgroundColor: palette.card,
           overflow: "hidden",
-          boxShadow: [{ x: 0, y: 1, blur: 2, color: withAlpha(palette.shadow, 0.45) }],
         }}
       >
         {props.children}
@@ -96,30 +91,9 @@ export function SettingsSection(props: { testID?: string; title: string; childre
   );
 }
 
-/** The hero card: the heaviest surface in the dialog, for a brand
- *  or a single large asset. Same card radius, but with more presence. */
-export function SettingsHero(props: { testID?: string; children: JSX.Element }) {
-  return (
-    <View
-      testID={props.testID}
-      style={{
-        borderRadius: 16,
-        borderWidth: 1,
-        borderColor: palette.border,
-        backgroundColor: palette.card,
-        overflow: "hidden",
-        boxShadow: [
-          { x: 0, y: 12, blur: 28, spread: -12, color: withAlpha(palette.shadow, 0.5) },
-        ],
-      }}
-    >
-      {props.children}
-    </View>
-  );
-}
 
-/** One row: an icon on the left, a name and what it does beside it, a control on
- * the right. The `first` row carries no separator above it. */
+/** One compact macOS-style row: optional leading icon, title and description on
+ * the left, a control on the right. The `first` row carries no top separator. */
 export function SettingsRow(props: {
   first?: boolean;
   icon?: JSX.Element;
@@ -131,21 +105,22 @@ export function SettingsRow(props: {
   return (
     <View
       style={{
-        paddingHorizontal: 20,
-        paddingVertical: 15,
-        gap: 10,
+        paddingHorizontal: 14,
+        paddingVertical: 11,
+        minHeight: 44,
+        gap: 8,
         borderTopWidth: props.first === true ? 0 : 1,
         borderTopColor: palette.border,
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
         {props.icon}
-        <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-          <Text style={{ color: palette.foreground, fontSize: 13.5, fontWeight: "600", letterSpacing: -0.15 }}>
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <Text style={{ color: palette.foreground, fontSize: 13, fontWeight: "500" }}>
             {props.title}
           </Text>
           <If when={props.description !== undefined}>
-            <Text style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17 }}>
+            <Text style={{ color: palette.mutedForeground, fontSize: 11.5, lineHeight: 16 }}>
               {props.description ?? ""}
             </Text>
           </If>
@@ -162,17 +137,17 @@ export function SettingsRow(props: {
 }
 
 /** A row's read-only answer, right-aligned so a long path wraps instead of pushing
- * the row's name off the sheet. */
+ * the row's name off the card. */
 export function SettingsValue(props: { testID?: string; value: string; muted?: boolean }) {
   return (
     <Text
       testID={props.testID}
       style={{
         color: props.muted === true ? palette.mutedForeground : palette.foreground,
-        fontSize: 12,
+        fontSize: 12.5,
         lineHeight: 17,
         textAlign: "right",
-        maxWidth: 380,
+        maxWidth: 320,
       }}
     >
       {props.value}
@@ -271,86 +246,56 @@ export function SegmentedControl(props: {
   );
 }
 
-/** The accent that distinguishes a row: a small squircle with a glyph. The picked
- * one (rail) goes solid, the rest carry a tinted glyph. */
-export function IconTile(props: { icon: ImageAsset; color: string; size?: number; glyph?: number; active?: boolean; testID?: string }) {
-  const size = props.size ?? 24;
-  const active = props.active === true;
-  return (
-    <View
-      testID={props.testID}
-      style={{
-        width: size,
-        height: size,
-        flexShrink: 0,
-        borderRadius: Math.max(6, Math.round(size * 0.32)),
-        alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: active ? props.color : withAlpha(props.color, 0.18),
-        borderWidth: active ? 0 : 1,
-        borderColor: withAlpha(props.color, 0.28),
-      }}
-    >
-      <Icon
-        src={props.icon}
-        size={props.glyph ?? Math.round(size * 0.5)}
-        tint={active ? palette.onData : props.color}
-      />
-    </View>
-  );
-}
 
-/** A status: a dot and a word, the test id on the word so a screen reader and a
- * test read the same fact. */
+/** A compact status indicator: a flat dot and a word, with the test id on the word. */
 export function StatusPill(props: { testID: string; label: string; color: string; dot: string }) {
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
       <View
         style={{
           width: 7,
           height: 7,
           borderRadius: 4,
           backgroundColor: props.dot,
-          boxShadow: [{ x: 0, y: 0, blur: 6, color: withAlpha(props.dot, 0.6) }],
         }}
       />
-      <Text testID={props.testID} style={{ color: props.color, fontSize: 12, fontWeight: "500", letterSpacing: -0.1 }}>
+      <Text testID={props.testID} style={{ color: props.color, fontSize: 12, fontWeight: "500" }}>
         {props.label}
       </Text>
     </View>
   );
 }
 
-/** A text field with its own measure and focus: the border, the focus ring and
- * the disabled state live here, not at each call site. */
+/** A compact desktop text field with border, focus ring and disabled state. */
 export function SettingsField(props: {
   testID: string;
   value: string;
   placeholder?: string;
   monospace?: boolean;
   disabled?: boolean;
+  style?: StyleProp<ViewStyle>;
   onChange: (value: string) => void;
 }) {
   return (
     <View
-      focusWithinStyle={{
-        borderColor: palette.ring,
-        boxShadow: [{ x: 0, y: 0, blur: 0, spread: 2, color: withAlpha(palette.ring, 0.22) }],
-      }}
-      style={{
-        height: 38,
-        flexDirection: "row",
-        alignItems: "center",
-        paddingHorizontal: 12,
-        borderRadius: 10,
-        borderWidth: 1,
-        borderColor: palette.border,
-        backgroundColor: palette.muted,
-        opacity: props.disabled === true ? 0.5 : 1,
-        transitionProperty: "border-color, box-shadow",
-        transitionDuration: duration(MOTION.instant),
-        transitionTimingFunction: EASE.out,
-      }}
+      focusWithinStyle={focusRing()}
+      style={[
+        {
+          height: 28,
+          flexDirection: "row",
+          alignItems: "center",
+          paddingHorizontal: 10,
+          borderRadius: 7,
+          borderWidth: 1,
+          borderColor: palette.border,
+          backgroundColor: palette.muted,
+          opacity: props.disabled === true ? 0.5 : 1,
+          transitionProperty: "border-color, box-shadow",
+          transitionDuration: duration(MOTION.instant),
+          transitionTimingFunction: EASE.out,
+        },
+        props.style,
+      ]}
     >
       <Input
         testID={props.testID}
@@ -362,7 +307,7 @@ export function SettingsField(props: {
           flex: 1,
           minWidth: 0,
           color: palette.foreground,
-          fontSize: 13,
+          fontSize: 12.5,
           fontFamily: props.monospace === true ? "monospace" : undefined,
           placeholderColor: palette.placeholder,
         }}
@@ -372,12 +317,11 @@ export function SettingsField(props: {
   );
 }
 
-/** One entry of the dialog's left rail: a solid or tinted tile and a word. */
-export function RailEntry(props: {
+/** A macOS-style sidebar navigation item for the Settings window. */
+export function SettingsNavItem(props: {
   testID: string;
   label: string;
   icon: ImageAsset;
-  hue: string;
   selected: boolean;
   onPress: () => void;
 }) {
@@ -387,29 +331,36 @@ export function RailEntry(props: {
       role="tab"
       accessibilityState={{ selected: props.selected }}
       onPress={props.onPress}
-      hoverStyle={{ backgroundColor: props.selected ? withAlpha(palette.foreground, 0.14) : withAlpha(palette.foreground, 0.05), transform: "translateX(2px)" }}
-      activeStyle={{ opacity: 0.85, transform: `scale(${SCALE.press})` }}
+      hoverStyle={{
+        backgroundColor: props.selected ? palette.sidebarRowActive : palette.sidebarRowHover,
+      }}
+      activeStyle={{ opacity: 0.9, transform: `scale(${SCALE.press})` }}
+      focusVisibleStyle={focusRing()}
       style={{
-        height: 38,
+        height: 32,
         flexDirection: "row",
         alignItems: "center",
-        gap: 11,
+        gap: 9,
         paddingHorizontal: 10,
-        borderRadius: 11,
-        backgroundColor: props.selected ? withAlpha(palette.foreground, 0.11) : "transparent",
-        transitionProperty: "background-color, transform",
+        borderRadius: 7,
+        backgroundColor: props.selected ? palette.sidebarRowActive : "transparent",
+        transitionProperty: "background-color, transform, opacity",
         transitionDuration: duration(MOTION.instant),
         transitionTimingFunction: EASE.settle,
         cursor: "pointer",
       }}
     >
-      <IconTile icon={props.icon} color={props.hue} size={22} glyph={12} active={props.selected} />
+      <Icon
+        src={props.icon}
+        size={15}
+        tint={props.selected ? palette.foreground : palette.iconMuted}
+        style={{ flexShrink: 0 }}
+      />
       <Text
         style={{
           color: props.selected ? palette.foreground : palette.mutedForeground,
-          fontSize: 13.5,
-          fontWeight: props.selected ? "600" : "400",
-          letterSpacing: -0.1,
+          fontSize: 13,
+          fontWeight: props.selected ? "500" : "400",
           flex: 1,
           minWidth: 0,
           numberOfLines: 1,
@@ -420,3 +371,4 @@ export function RailEntry(props: {
     </View>
   );
 }
+

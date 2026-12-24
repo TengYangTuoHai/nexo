@@ -34,37 +34,33 @@ test("the appearance pick switches the window at once and is kept", async () => 
   await app.screenshot("shots/theme-1-light.png");
   expect(app.spanStyle(MUTED_LINE).color).toBe(LIGHT_MUTED);
 
-  /* T3 Code keeps its sections on the dialog's rail; Appearance is one of them. */
+  /* Theme and Text size live on the General section of the Settings window. */
   await app.press("id:sidebar-settings");
+  await app.waitFor("id:settings-window");
   await app.wait(300);
-  await app.press("id:settings-nav-appearance");
-  await app.wait(300);
-  expect(app.shows("id:settings-appearance-system")).toBe(true);
-  /* The picked segment is the one lifted onto the card: its background is the
-   * card's, the others are transparent. */
-  expect(app.viewStyle("id:settings-appearance-system")?.backgroundColor).toBeTruthy();
-  expect(app.viewStyle("id:settings-appearance-light")?.backgroundColor).toBeFalsy();
-  await app.screenshot("shots/theme-2-settings-light.png");
+  expect(app.shows("id:settings-theme-select")).toBe(true);
+  expect(app.shows("id:settings-text-scale-select")).toBe(true);
+  await app.window("settings").screenshot("shots/theme-2-settings-light.png");
 
-  await app.press("id:settings-appearance-dark");
+  await app.press("id:settings-theme-select-trigger");
+  await app.wait(200);
+  await app.press("Dark");
   await app.wait(400);
-  expect(app.viewStyle("id:settings-appearance-dark")?.backgroundColor).toBeTruthy();
-  expect(app.viewStyle("id:settings-appearance-system")?.backgroundColor).toBeFalsy();
-  /* The whole window follows the pick, not only the dialog: the line behind it is
-   * drawn in the dark theme's muted colour now. */
+  /* The whole window follows the pick, not only the settings window: the line
+   * behind it is drawn in the dark theme's muted colour now. */
   expect(app.spanStyle(MUTED_LINE).color).toBe(DARK_MUTED);
-  await app.screenshot("shots/theme-3-settings-dark.png");
+  await app.window("settings").screenshot("shots/theme-3-settings-dark.png");
   await app.wait(200);
   expect(app.storage()["theme_appearance"]).toBe("dark");
 
   /* Following the system again gives the light appearance back, since that is what
    * this run's system shows. */
-  await app.press("id:settings-appearance-system");
+  await app.press("id:settings-theme-select-trigger");
+  await app.wait(200);
+  await app.press("System");
   await app.wait(400);
-  expect(app.viewStyle("id:settings-appearance-system")?.backgroundColor).toBeTruthy();
-  expect(app.viewStyle("id:settings-appearance-dark")?.backgroundColor).toBeFalsy();
   expect(app.spanStyle(MUTED_LINE).color).toBe(LIGHT_MUTED);
-  await app.screenshot("shots/theme-4-settings-system.png");
+  await app.window("settings").screenshot("shots/theme-4-settings-system.png");
   await app.wait(200);
   expect(app.storage()["theme_appearance"]).toBe("system");
 
@@ -83,18 +79,16 @@ test("the text size pick scales the window at once and is kept", async () => {
   expect(base).toBeGreaterThan(0);
 
   await app.press("id:sidebar-settings");
+  await app.waitFor("id:settings-window");
   await app.wait(300);
-  await app.press("id:settings-nav-appearance");
-  await app.wait(300);
-  expect(app.shows("id:settings-text-scale-system")).toBe(true);
-  expect(app.viewStyle("id:settings-text-scale-system")?.backgroundColor).toBeTruthy();
+  expect(app.shows("id:settings-text-scale-select")).toBe(true);
 
-  await app.press("id:settings-text-scale-large");
+  await app.press("id:settings-text-scale-select-trigger");
+  await app.wait(200);
+  await app.press("Large");
   await app.wait(400);
-  expect(app.viewStyle("id:settings-text-scale-large")?.backgroundColor).toBeTruthy();
-  expect(app.viewStyle("id:settings-text-scale-system")?.backgroundColor).toBeFalsy();
   expect(app.spanStyle(MUTED_LINE).fontSize).toBeGreaterThan(base);
-  await app.screenshot("shots/theme-5-text-large.png");
+  await app.window("settings").screenshot("shots/theme-5-text-large.png");
   await app.wait(200);
   expect(app.storage()["text_scale"]).toBe("large");
   app.dispose();

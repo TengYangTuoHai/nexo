@@ -10,7 +10,8 @@
 
 import { Keyboard, Scroll, Text, View, keyboardFrame, safeAreaInsets } from "nsh";
 import type { HeaderItem, ImageAsset, JSX, SheetDetent, TextStyle, ViewStyle } from "nsh";
-import { Button, Dialog, Input, NavPage } from "nsh/base";
+import { Button, Dialog, Input, NavPage, Select as BaseSelect } from "nsh/base";
+import type { SelectEntry, SelectItem } from "nsh/base";
 import { t } from "nsh/i18n";
 import { Haptics } from "nsh/mobile";
 import type { HapticImpact, HapticNotification } from "nsh/mobile";
@@ -18,6 +19,7 @@ import { ios } from "../../platform";
 import { iosTheme, palette } from "../../theme";
 import { Icon } from "../../ui";
 import checkIcon from "../../../assets/icons/check.svg";
+import chevronDownIcon from "../../../assets/icons/chevron-down.svg";
 import chevronRightIcon from "../../../assets/icons/chevron-right.svg";
 import searchIcon from "../../../assets/icons/search.svg";
 import xIcon from "../../../assets/icons/x.svg";
@@ -452,6 +454,107 @@ export function IosLinkRow(props: {
         ) : null}
       </IosRow>
     </Button>
+  );
+}
+
+/** Authentic UIKit inset-grouped selector row backed by `nsh/base`'s `Select`
+ * (`presentation="auto"` renders as a native bottom sheet on iOS phones and tablets). */
+export function IosSelectRow(props: {
+  testID?: string;
+  title: string;
+  items: ReadonlyArray<SelectItem>;
+  value: string | null;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+}) {
+  const insets = safeAreaInsets();
+
+  const selectedTitle = (): string => {
+    const current = props.value;
+    if (current === null) return "";
+    return props.items.find((item) => item.value === current)?.title ?? "";
+  };
+
+  return (
+    <BaseSelect
+      testID={props.testID}
+      accessibilityLabel={props.title}
+      items={[...props.items]}
+      value={props.value}
+      disabled={props.disabled}
+      presentation="auto"
+      style={{ width: "100%" }}
+      onChange={(event) => {
+        if (event.value === null) return;
+        if (event.value !== props.value) {
+          hapticSelection();
+        }
+        props.onChange(event.value);
+      }}
+      backdropStyle={{ backgroundColor: palette.scrim }}
+      popupStyle={{
+        backgroundColor: c().elevated,
+        borderTopLeftRadius: 20,
+        borderTopRightRadius: 20,
+        paddingTop: 12,
+        paddingHorizontal: 16,
+        paddingBottom: Math.max(24, insets().bottom + 12),
+        maxHeight: "70%",
+      }}
+      listStyle={{ gap: 2 }}
+      itemClass="group flex-row items-center rounded-xl px-4 min-h-12 active:opacity-70 disabled:opacity-40"
+      renderItem={(entry: SelectEntry) => (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 12, flex: 1, minWidth: 0 }}>
+          <Text
+            style={{
+              flex: 1,
+              minWidth: 0,
+              fontFamily: "system-ui",
+              fontSize: 17,
+              color: c().text,
+              numberOfLines: 1,
+            }}
+          >
+            {entry.title}
+          </Text>
+          <View
+            class="opacity-0 group-selected:opacity-100"
+            style={{ flexShrink: 0, width: 20, alignItems: "flex-end" }}
+          >
+            <Icon src={checkIcon} size={16} tint={c().accent} />
+          </View>
+        </View>
+      )}
+      trigger={
+        <View
+          testID={props.testID ? `${props.testID}-trigger` : undefined}
+          activeStyle={{ backgroundColor: c().fill }}
+          disabledStyle={{ opacity: 0.4 }}
+          style={{
+            width: "100%",
+            minHeight: 48,
+            paddingHorizontal: 16,
+            paddingVertical: 8,
+            justifyContent: "center",
+          }}
+        >
+          <IosRow style={{ gap: 8 }}>
+            <IosLabel size={17} lines={1} style={{ flex: 1, minWidth: 0 }}>
+              {props.title}
+            </IosLabel>
+            <IosLabel
+              size={16}
+              tone="muted"
+              lines={1}
+              style={{ flexShrink: 1, maxWidth: 160, textAlign: "right" }}
+            >
+              {selectedTitle()}
+            </IosLabel>
+            <Icon src={chevronDownIcon} size={14} tint={c().dim} style={{ flexShrink: 0 }} />
+          </IosRow>
+        </View>
+      }
+    />
   );
 }
 

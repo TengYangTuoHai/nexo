@@ -32,19 +32,19 @@ async function openAbout() {
       await app.wait(1000);
     }
   }
-  await app.waitFor("id:settings-dialog", { timeout: 30_000 });
+  await app.waitFor("id:settings-window", { timeout: 30_000 });
   await app.press("id:settings-nav-about");
-  await app.waitFor("id:settings-update-preview", { timeout: 30_000 });
+  await app.waitFor("id:settings-update-channel-select", { timeout: 30_000 });
   return app;
 }
 
-test("the About page offers the preview channel, off, and explains it", async () => {
+test("the About page offers the update channel, set to Release, and disables it in dev builds", async () => {
   const app = await openAbout();
-  expect(app.shows("text:Preview releases")).toBe(true);
+  expect(app.shows("text:Update channel")).toBe(true);
   /* Nothing stored, so the install follows releases. */
-  expect(app.accessibility("id:settings-update-preview")?.checked).toBe("false");
+  expect(app.shows("text:Release")).toBe(true);
   /* A development build cannot replace itself, so the choice would decide
-   * nothing: the switch says that instead of pretending to work. */
-  expect(app.accessibility("id:settings-update-preview")?.disabled).toBe(true);
-  await app.screenshot("shots/settings-update-channel.png");
+   * nothing: the dropdown says that instead of pretending to work. */
+  expect(app.accessibility("id:settings-update-channel-select")?.disabled).toBe(true);
+  await app.window("settings").screenshot("shots/settings-update-channel.png");
 }, 180_000);

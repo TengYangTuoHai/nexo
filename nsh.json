@@ -287,7 +287,8 @@
     "application": true,
     "notifications": true,
     "openUrl": true,
-    "statusBar": true
+    "statusBar": true,
+    "windows": true
   },
   "dependencies": {
     "nsh-scanner": "^0.2.0"

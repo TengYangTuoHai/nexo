@@ -1,11 +1,12 @@
 /**
- * Settings dialog visibility and daemon Pi program read/save state.
+ * Settings window visibility and daemon Pi program read/save state.
  *
  * Pure leaf over `daemonCommands`, `environments`, `permissions`, and
- * `settingsDialog`.
+ * `settingsWindow`.
  */
 
 import { signal } from "nsh";
+import { isAvailable, Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { DaemonFailure } from "../daemonCommands";
 import { commandsForEnvironment, environmentReady } from "../environments";
@@ -17,25 +18,26 @@ import {
   piDraft,
   piSaving,
   settingsEnvironmentId,
-} from "../settingsDialog";
+} from "../settingsWindow";
 
-/** Whether the settings dialog is open. What the dialog *shows* lives with it
- * (`src/settingsDialog.tsx`): a dialog's content is its own reactive root, so a
- * value handed to it as a prop would be the one it opened with. */
+/** Whether the settings window is open. What the window *shows* lives with it
+ * (`src/settingsWindow.tsx`): a separate window's content is its own reactive root,
+ * so a value handed to it as a prop would be the one it opened with. */
 export const settingsOpen = signal(false);
 
-/** Opens the dialog from the sidebar's control, or closes it again.
+/** Opens the settings window from the sidebar's control or menu, or focuses it
+ * if it is already open.
  *
  * The read happens on open rather than at startup: the answer is a couple of `stat`
  * calls the daemon makes, not something worth doing before the transcript is on
  * screen, and a panel that opened with a stale path would show a program the daemon
  * had stopped using. */
 export function openSettings() {
+  closePermissionsMenu();
   if (settingsOpen()) {
-    settingsOpen.set(false);
+    if (isAvailable) Window.get("settings")?.focus();
     return;
   }
-  closePermissionsMenu();
   settingsOpen.set(true);
 }
 

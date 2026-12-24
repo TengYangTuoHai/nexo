@@ -49,7 +49,7 @@ import {
 import { attachMobileShellLifecycle } from "../shared/shellLifecycle";
 import { IosThreadsBody, IosThreadsSidebar, buildIosThreadsHeader } from "./ThreadsPane";
 import { IOS_DRAFT_ROUTE, IosEmptySplitPane, IosThreadPage, IosThreadSplitPane } from "./ThreadPane";
-import { IosLanguagePage, IosSettingsPage } from "./SettingsPages";
+import { IosSettingsPage } from "./SettingsPages";
 import { UsageDialog, openUsage, usageOpen } from "../../usageDialog";
 import {
   IosHttpMachinePage,
@@ -281,14 +281,9 @@ export function IosShell() {
             beginMachines();
             pushRoute("machines");
           }}
-          onOpenLanguage={() => pushRoute("settings:language")}
           onOpenUsage={() => openUsage()}
         />
       );
-    }
-
-    if (route === "settings:language") {
-      return <IosLanguagePage onBack={popRoute} />;
     }
 
     if (route === "machines") {

@@ -36,12 +36,13 @@ may only read a role.
 Two kinds of color are deliberately **not** palette roles, and live as named values in
 the file that owns them:
 
-- **Identity hues** — a settings section's shelf, local machine versus remote, an agent's
-  brand mark, a project's hashed color. They say *which thing*, not *what state*, and stay
-  identical in both appearances. In `nsh.json` a future theme could restyle a section by
-  accident, which is why `src/settingsDialog.tsx` and `src/projectIdentity.ts` name them
-  instead. A role would also be wrong: `warning` and `success` describe how a thing is
-  going, and two settings sections are not going well or badly.
+- **Identity hues** — local machine versus remote, an agent's brand mark, a project's
+  hashed color. They say *which thing*, not *what state*, and stay identical in both
+  appearances. Settings navigation uses monochrome icons from the theme rather than
+  per-section hues, so `src/projectIdentity.ts` and the agent marks own these values.
+  In `nsh.json` a future theme could restyle an entity by accident; a role would also be
+  wrong because `warning` and `success` describe how a thing is going, not which thing
+  it is.
 - **A channel, not a state** — the development and release badge colors. They say which
   package landed, so they are theme roles (a dark theme may want a brighter one) while
   `success`/`warning` would have implied the build is good or bad.
@@ -135,7 +136,7 @@ line. Where a screen's change has no motion, that is written with its reason.
 | A picture is enlarged (the lightbox) | NSH's `Dialog` fade; none of ours beyond it, and the picture arrives already at its frame — the size its box learned opens the fit, so there is no resize under the reader | same |
 | Closing the lightbox | a press off the picture is the system's close (the backdrop's), the fade out; no motion of ours | same |
 | Details panel opens or closes | `LayoutAnimation` for that commit, `base`, ease-in-out both ways | `duration()` gives 0; the panel jumps |
-| A dialog opens (settings, add project, palette) | none of ours today — NSH's `Dialog` owns the sheet | same |
+| A dialog opens (add project, palette) | none of ours today — NSH's `Dialog` owns the sheet | same |
 | A diff line | color and a rule at its edge, set at once; no motion, a dense data cell read at a glance | same |
 
 ### Sidebar
@@ -228,19 +229,18 @@ panel errors stay where the control that caused them is.
 | The pointer or a finger holds the stack | the layers expand by NSH's stack motion and their timeouts pause | the layers open at once; timeouts still pause |
 | A toast leaves by timeout, Escape, its close button or a swipe | it fades and narrows to 95% in place, `fast`, ease-out; a swipe follows the finger until release | it is gone at once |
 
-### Settings dialog
+### Settings window
 
 | Change | Motion | Reduced motion |
 | --- | --- | --- |
-| The rail's selected section, and its hover | wash and a small shift inward, `instant`, a soft settle | instant |
-| A segmented control's chosen segment (appearance, mode) | the lifted card surface changes with color, `instant`, a soft settle; no sliding indicator, the segments are three wide choices read at a glance | instant |
-| A switch | NSH's `Switch`: track color and the knob's transform | same |
-| A button's press | it shrinks by the app's button scale and dims slightly, `instant`, a soft settle; a release returns it | instant |
-| A segmented control's press | the same shrink, so a segment answers like a button | instant |
-| A rail entry's press | the same shrink; the entry stays a control, not a nav link | instant |
-| A hover lifts a primary button out of the row | the button grows past its size and its fill deepens, `instant`, a soft settle; its neighbors do not move | instant |
-| A text field takes focus | border and ring color, `instant`, ease-out | instant |
-| The dialog's close button | hover wash and ring, and a press by the app's icon scale, `instant` | instant |
+| Window open / close | native OS window animation | system setting |
+| Sidebar nav hover and selection | background and text color, `instant`, ease-out (no horizontal shift) | instant |
+| Select trigger hover and press | background and border color `instant`, ease-out; press scales by `SCALE.press`, `instant`, soft settle | instant |
+| Select popup open and close | opacity fade, `0.97` scale and 3pt slide from trigger, `instant`, ease-out | instant, appears and leaves at rest |
+| Select option highlight | background color, `instant`, ease-out | instant |
+| Switch toggle | NSH `Switch` track color and knob transform | instant |
+| Button hover and press | wash color `instant`; press scales by `SCALE.press`, `instant`, soft settle (hover does not grow the button) | instant |
+| Text field focus | border and focus ring, `instant`, ease-out | instant |
 
 ### The phone & tablet
 
@@ -265,7 +265,8 @@ the device's own navigation already carries the motion.
 | Back inside a multi-page contextual modal sheet (model picker, new thread) | the body swaps back to the previous page in place, with no transition | same |
 | Expand or collapse Settled / Archived shelves on the thread list | rows arrive or leave with the layout commit; no per-row wave | same |
 | Long-press a thread row for its context menu | iOS: native `UIContextMenuInteraction`; Android: native popup menu with template icons | system reduced motion |
-| Press a list row, chip, top-bar action or button | iOS: opacity dim on press (plus restrained `Haptics.selection()` on segment / filter changes); Android: native Material ripple (`android.ripple`) | system reduced motion |
+| Press a list row, chip, top-bar action or button | iOS: opacity dim on press (plus restrained `Haptics.selection()` on segment, picker, or filter changes); Android: native Material ripple (`android.ripple`) | system reduced motion |
+| Open or close a Settings picker (theme, text size, language, Android update channel) | NSH `Select` bottom sheet slides from the bottom edge while the scrim fades; choosing an option dismisses the sheet and updates the trailing value in place | appears and leaves at rest; no slide or fade |
 | Android Settings update state, download progress or install button changes | none: the status text and action button swap in place | same |
 
 #### Machines & LAN pairing
@@ -363,9 +364,9 @@ dark:
   plus its reduced-motion line with `reducedMotion` set.
 - **Both appearances and both targets that ship** — desktop and the phone.
 
-What is not yet true, stated plainly: the settings dialog, the add-project dialog and the
-palette open without an entrance of ours (NSH's `Dialog` gives the sheet, and no popup
-grows from its trigger), the sidebar's selection switches rather than slides, and the
-transcript has no list entrance wave. Each is a gap against the guides' motion patterns,
-not a decision against them; the inventory above says which is which, so the next pass
-has a list to close.
+What is not yet true, stated plainly: the add-project dialog and the palette open
+without an entrance of ours (NSH's `Dialog` gives the sheet, and no popup grows from
+its trigger), the sidebar's selection switches rather than slides, and the transcript
+has no list entrance wave. Each is a gap against the guides' motion patterns, not a
+decision against them; the inventory above says which is which, so the next pass has a
+list to close.

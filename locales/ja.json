@@ -513,6 +513,7 @@
     "environments": "環境",
     "about": "このアプリについて",
     "close": "設定を閉じる",
+    "interfaceSection": "外観と言語",
     "language": {
       "section": "言語",
       "row": "言語",
@@ -541,6 +542,8 @@
     },
     "pi": {
       "section": "Pi プログラム",
+      "environment": "環境",
+      "environmentDescription": "Pi のパスを表示・編集するマシンを選びます。",
       "program": "Pi プログラム",
       "programDescription": "新しいスレッドで起動する Pi。空欄ならデーモンの PATH 上の `pi` を使います。",
       "unavailable": "この設定を変更するには「環境」から再接続してください。",
@@ -565,7 +568,10 @@
       "orTarget": "または ssh ターゲットを入力",
       "targetDescription": "user@host、または上の一覧にないエイリアス。そのマシンの PATH（または ~/.nexo/bin）に nexo-daemon があり、パスワードを尋ねられない ssh 鍵が必要です。",
       "targetPlaceholder": "user@host",
-      "also": "別名 %{aliases}"
+      "also": "別名 %{aliases}",
+      "selectSshPlaceholder": "~/.ssh/config からホストを選択…",
+      "searchSshPlaceholder": "SSH ホストを絞り込み…",
+      "noMatchingHosts": "一致するホストがありません"
     },
     "lan": {
       "section": "LAN アクセス",
@@ -605,6 +611,7 @@
       "ready": "%{version} は Nexo の終了時にインストールされます。",
       "failed": "アップデートに失敗しました: %{message}",
       "channelRow": "プレビュー版",
+      "channelTitle": "アップデートチャンネル",
       "channelDescription": "リリース版の代わりにプレビュー版のフィードを追います。プレビューは main へのプッシュごとにビルドされ、同じ手順でインストールされます。戻すと次の確認からリリース版になります。",
       "androidDescription": "新しいリリースは自動的に確認・ダウンロードされ、インストールは Android の確認画面で行います。",
       "installApk": "アップデートをインストール",
