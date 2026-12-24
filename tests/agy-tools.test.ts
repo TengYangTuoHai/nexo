@@ -30,15 +30,29 @@ test("Antigravity's tools land in the rows the transcript draws", () => {
   expect(read.variant).toBe("read");
   expect(read.path).toBe("/repo/a.ts");
 
-  const bash = callRow(call({ name: "run_command", args: { CommandLine: "cargo test" } }));
+  const bash = callRow(call({ name: "run_command", args: { CommandLine: "cargo test", toolSummary: "Run unit tests" } }));
   expect(bash.variant).toBe("bash");
   expect(bash.command).toBe("cargo test");
+  expect(bash.label).toBe("Run unit tests");
 
   const search = callRow(call({ name: "search_web", args: { Query: "nexo acp" } }));
   expect(search.variant).toBe("search");
   expect(search.pattern).toBe("nexo acp");
 
-  const edit = callRow(call({ name: "edit_file", args: { TargetFile: "/repo/b.ts" } }));
+  const edit = callRow(call({ name: "edit_file", args: { TargetFile: "/repo/b.ts", Target: "old", Replacement: "new" } }));
   expect(edit.variant).toBe("edit");
   expect(edit.path).toBe("/repo/b.ts");
+  expect(edit.diff?.removed).toBe(1);
+  expect(edit.diff?.added).toBe(1);
+
+  const multiEdit = callRow(call({
+    name: "edit_file",
+    args: { Path: "/repo/c.ts", Edits: [{ Target: "a", Replacement: "b" }, { Target: "c", Replacement: "d\ne" }] },
+  }));
+  expect(multiEdit.diff?.removed).toBe(2);
+  expect(multiEdit.diff?.added).toBe(3);
+
+  const write = callRow(call({ name: "write_file", args: { Path: "/repo/d.ts", Content: "line1\nline2\n" } }));
+  expect(write.variant).toBe("write");
+  expect(write.diff?.added).toBe(2);
 });

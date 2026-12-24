@@ -1103,7 +1103,8 @@ fn normalize_tool_args(
     }
 
     if !map.contains_key("content")
-        && let Some(content) = first_string_field(&map, &["CodeContent"]).map(str::to_owned)
+        && let Some(content) =
+            first_string_field(&map, &["CodeContent", "Content"]).map(str::to_owned)
     {
         map.insert("content".to_owned(), Value::String(content));
     }
@@ -1696,6 +1697,25 @@ mod tests {
         assert_eq!(edit_call.records[0]["args"]["path"], "/repo/src/lib.rs");
         assert_eq!(edit_call.records[0]["args"]["oldText"], "old");
         assert_eq!(edit_call.records[0]["args"]["newText"], "new");
+
+        let write_call = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-write",
+                    "title": "write_file",
+                    "kind": "edit",
+                    "rawInput": {
+                        "Path": "/repo/src/new.rs",
+                        "Content": "fn main() {}\n"
+                    }
+                }
+            }),
+        );
+        assert_eq!(write_call.records[0]["args"]["path"], "/repo/src/new.rs");
+        assert_eq!(write_call.records[0]["args"]["content"], "fn main() {}\n");
 
         let bash_call = notification(
             &mut session,

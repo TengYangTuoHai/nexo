@@ -367,7 +367,7 @@ function callLabel(name: string, variant: ToolVariant, args: Record<string, unkn
     return description === "" ? name : firstLine(description);
   }
   if (variant === "bash") {
-    const description = arg(args, "description");
+    const description = arg(args, "description") || arg(args, "toolSummary");
     if (description !== "") return firstLine(description);
     if (command !== "") return firstLine(command);
     return name;
@@ -414,15 +414,15 @@ function contentLines(text: string): string[] {
 }
 
 function diffEditPair(edit: Record<string, unknown>): DiffLine[] {
-  const before = edit.oldText ?? edit.old_string;
-  const after = edit.newText ?? edit.new_string;
+  const before = edit.oldText ?? edit.old_string ?? edit.Target ?? edit.TargetContent;
+  const after = edit.newText ?? edit.new_string ?? edit.Replacement ?? edit.ReplacementContent;
   if (typeof before !== "string" && typeof after !== "string") return [];
   return diffPair(typeof before === "string" ? before : "", typeof after === "string" ? after : "");
 }
 
 function editDiff(args: Record<string, unknown> | null): CallDiff | undefined {
   if (args === null) return undefined;
-  const edits = args.edits;
+  const edits = args.edits ?? args.Edits;
   const pairs = Array.isArray(edits)
     ? edits.flatMap((edit) => typeof edit === "object" && edit !== null ? diffEditPair(edit) : [])
     : [];
@@ -431,7 +431,7 @@ function editDiff(args: Record<string, unknown> | null): CallDiff | undefined {
 }
 
 function writeDiff(args: Record<string, unknown> | null): CallDiff | undefined {
-  const content = args?.content;
+  const content = args?.content ?? args?.Content ?? args?.CodeContent;
   if (typeof content !== "string" || content === "") return undefined;
   return summarizeDiff(contentLines(content).map((text) => ({ kind: "add" as const, text })));
 }
