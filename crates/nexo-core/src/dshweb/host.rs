@@ -64,22 +64,21 @@ const GUARDIAN_NAME: &str = "nexo-dsh-guardian";
 #[cfg(unix)]
 const GUARDIAN_SCRIPT: &str = r#"
 parent=$$
-child=
 watcher=
 cleanup() {
   trap - EXIT HUP INT TERM
-  if [ -n "$watcher" ]; then kill -TERM "$watcher" 2>/dev/null || true; fi
-  if [ -n "$child" ]; then
-    kill -TERM "$child" 2>/dev/null || true
-    wait "$child" 2>/dev/null || true
+  if [ -n "$watcher" ]; then
+    kill -TERM "$watcher" 2>/dev/null || true
+    wait "$watcher" 2>/dev/null || true
   fi
   exit 0
 }
 trap cleanup EXIT HUP INT TERM
-"$@" </dev/null &
-child=$!
 (
-  while kill -0 "$child" 2>/dev/null; do sleep 1; done
+  "$@" </dev/null &
+  sub=$!
+  trap 'kill -TERM "$sub" 2>/dev/null || true; wait "$sub" 2>/dev/null || true; exit 0' HUP INT TERM
+  wait "$sub" 2>/dev/null || true
   kill -TERM "$parent" 2>/dev/null || true
 ) &
 watcher=$!
