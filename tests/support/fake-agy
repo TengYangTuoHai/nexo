@@ -223,6 +223,64 @@ def main() -> None:
                     },
                 })
                 send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+            elif "read image" in text:
+                image_path = os.path.join(os.getcwd(), "sample.png")
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": "tc-read-image-1",
+                            "name": "read_file",
+                            "kind": "read",
+                            "title": "File sample.png",
+                            "status": "in_progress",
+                            "locations": [{"path": image_path}],
+                            "rawInput": {"Path": image_path},
+                        },
+                    },
+                })
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": "tc-read-image-1",
+                            "name": "read_file",
+                            "kind": "read",
+                            "title": "File sample.png",
+                            "status": "completed",
+                            "locations": [{"path": image_path}],
+                            "rawInput": {"Path": image_path},
+                            "rawOutput": "Showing binary file of type image/png (MediaResolution=high)",
+                            "content": [
+                                {
+                                    "type": "content",
+                                    "content": {
+                                        "type": "text",
+                                        "text": "Showing binary file of type image/png (MediaResolution=high)",
+                                    },
+                                }
+                            ],
+                        },
+                    },
+                })
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": session_id,
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": "Looked at sample.png."},
+                        },
+                    },
+                })
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
             else:
                 send({
                     "jsonrpc": "2.0",

@@ -213,3 +213,40 @@ fn answers_permission_requests_and_resumes_sessions() {
 
     session.join();
 }
+
+#[test]
+fn attaches_local_image_bytes_for_read_file_image_calls() {
+    let scratch = Scratch::new("agy-read-image");
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    png.extend_from_slice(&13u32.to_be_bytes());
+    png.extend_from_slice(b"IHDR");
+    png.extend_from_slice(&4u32.to_be_bytes());
+    png.extend_from_slice(&3u32.to_be_bytes());
+    std::fs::write(scratch.path().join("sample.png"), &png).expect("write sample png");
+
+    let (session, records) = AgySession::start(&fake(&scratch, None), 4).expect("start");
+    let prompt_ans = session
+        .request(
+            json!({ "type": "prompt", "message": "please read image" }),
+            Duration::from_secs(5),
+        )
+        .expect("prompt");
+    assert_eq!(prompt_ans["success"], json!(true));
+
+    let seen = until(&records, |r| r["type"] == json!("agent_settled"));
+    let tool_end = seen
+        .iter()
+        .find(|r| r["type"] == json!("tool_execution_end") && r["toolCallId"] == json!("tc-read-image-1"))
+        .expect("read_file tool_execution_end");
+    let images = tool_end["result"]["details"]["images"]
+        .as_array()
+        .expect("details.images attached");
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0]["mimeType"], json!("image/png"));
+    assert_eq!(
+        images[0]["data"],
+        json!(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png))
+    );
+
+    session.join();
+}

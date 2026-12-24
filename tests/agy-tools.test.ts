@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { callRow, toolVariant } from "../src/timeline";
+import { callRow, toolVariant, transcriptRows } from "../src/timeline";
 
 function call(overrides: Partial<Parameters<typeof callRow>[0]> = {}) {
   return {
@@ -55,4 +55,41 @@ test("Antigravity's tools land in the rows the transcript draws", () => {
   const write = callRow(call({ name: "write_file", args: { Path: "/repo/d.ts", Content: "line1\nline2\n" } }));
   expect(write.variant).toBe("write");
   expect(write.diff?.added).toBe(2);
+});
+
+test("Antigravity's read_file image lifts onto the process chain below it", () => {
+  const imageCall = call({
+    id: "tc-read-img",
+    name: "read",
+    args: { path: "/repo/assets/icon.png", Path: "/repo/assets/icon.png" },
+    output: "Showing binary file of type image/png (MediaResolution=high)",
+    details: { images: [{ data: "AAEC", mimeType: "image/png" }] },
+  });
+  const row = callRow(imageCall);
+  expect(row.variant).toBe("read");
+  expect(row.images).toEqual([{ kind: "data", src: "data:image/png;base64,AAEC" }]);
+
+  const rows = transcriptRows(
+    [
+      { id: "u1", role: "user", text: "Look at icon.png", at: 1_000 },
+      {
+        id: "a1",
+        role: "assistant",
+        text: "It is an icon.",
+        at: 2_000,
+        parts: [
+          { kind: "thinking", text: "Reading the image" },
+          { kind: "call", call: imageCall },
+          { kind: "text", text: "It is an icon." },
+        ],
+      },
+    ],
+    null,
+    false,
+  );
+  const process = rows.find((item) => item.kind === "process");
+  expect(process?.kind).toBe("process");
+  if (process?.kind === "process") {
+    expect(process.images).toEqual([{ kind: "data", src: "data:image/png;base64,AAEC" }]);
+  }
 });

@@ -20,26 +20,32 @@ use crate::bridge::{BridgeError, MAX_RECORD_BYTES, Record, SlashCommand};
 use crate::process;
 use crate::records::{RecordSink, record_stream};
 use crate::runtime::Transport;
+use base64::Engine as _;
+use nexo_proto::MAX_FRAME_BYTES;
 use nexo_proto::entities::{WorkMode, WorkModeOption};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::fs;
+use std::io::{BufReader, Read, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
-use std::io::{BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use translate::{RequestId, Session};
+use translate::{LocalImageRead, RequestId, Session};
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(90);
 const SETTINGS_TIMEOUT: Duration = Duration::from_secs(30);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const STDERR_TAIL_BYTES: usize = 4096;
+/// Same single-frame byte ceiling the daemon's image endpoints enforce, so a
+/// tool-read image attached here always fits in one `threads.image` answer.
+const MAX_TOOL_IMAGE_BYTES: u64 = (MAX_FRAME_BYTES as u64 - 16 * 1024) / 4 * 3;
 
 /// How to spawn `agy acp --stdio`.
 #[derive(Debug, Clone)]
@@ -209,6 +215,7 @@ impl AgySession {
             Arc::clone(&state),
             Arc::clone(&records),
             Arc::clone(&closed),
+            config.cwd.clone(),
         );
 
         let init_result = rpc.request(
@@ -762,6 +769,7 @@ pub fn models(config: &AgyConfig) -> Result<Vec<Value>, String> {
         Arc::clone(&state),
         records,
         Arc::clone(&closed),
+        config.cwd.clone(),
     );
 
     let result = (|| {
@@ -896,6 +904,7 @@ fn spawn_stdout_reader<R: Read + Send + 'static>(
     state: Arc<Mutex<Session>>,
     records: RecordSink,
     closed: Arc<AtomicBool>,
+    cwd: PathBuf,
 ) -> JoinHandle<()> {
     std::thread::Builder::new()
         .name("nexo-agy-stdout".to_owned())
@@ -939,10 +948,17 @@ fn spawn_stdout_reader<R: Read + Send + 'static>(
                     }
                     (Some(method), None) => {
                         let params = value.get("params").cloned().unwrap_or(Value::Null);
-                        let translated = {
+                        let mut translated = {
                             let mut session = state.lock().expect("agy state");
                             translate::notification(&mut session, method, &params)
                         };
+                        if !translated.image_reads.is_empty() {
+                            hydrate_local_image_reads(
+                                &cwd,
+                                &translated.image_reads,
+                                &mut translated.records,
+                            );
+                        }
                         for record in translated.records {
                             records(record);
                         }
@@ -985,6 +1001,129 @@ fn spawn_stdout_reader<R: Read + Send + 'static>(
             }
         })
         .expect("spawn agy stdout reader")
+}
+
+/// Loads local image bytes for completed `agy` read tool calls (whose ACP
+/// `tool_call_update` only reports a text summary like
+/// `Showing binary file of type image/png` instead of inlining pixels) and
+/// attaches them to `result.details.images`. A read that fails leaves the tool
+/// result text intact without holding back the stream.
+fn hydrate_local_image_reads(cwd: &Path, reads: &[LocalImageRead], records: &mut [Value]) {
+    for read in reads {
+        let Some(image) = read_local_image(cwd, &read.path) else {
+            continue;
+        };
+        if let Some(record) = records.iter_mut().find(|record| {
+            record.get("type").and_then(Value::as_str) == Some("tool_execution_end")
+                && record.get("toolCallId").and_then(Value::as_str) == Some(read.tool_call_id.as_str())
+        }) {
+            translate::attach_result_images(record, vec![image]);
+        }
+    }
+}
+
+fn read_local_image(cwd: &Path, raw_path: &str) -> Option<Value> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    let cleaned = trimmed.strip_prefix("file://").filter(|rest| rest.starts_with('/')).unwrap_or(trimmed);
+    let named = Path::new(cleaned);
+    let candidate = if named.is_absolute() {
+        named.to_path_buf()
+    } else {
+        cwd.join(named)
+    };
+    let info = fs::metadata(&candidate).ok()?;
+    if !info.is_file() || info.len() == 0 || info.len() > MAX_TOOL_IMAGE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&candidate)
+        .ok()?
+        .take(MAX_TOOL_IMAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_TOOL_IMAGE_BYTES {
+        return None;
+    }
+    let mime_type = detect_image_mime(&bytes)?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Some(json!({
+        "data": encoded,
+        "mimeType": mime_type,
+    }))
+}
+
+/// Identifies the four raster formats the daemon store and image endpoints
+/// serve (matching `nexo-store/src/blobs.rs`), verifying each format's header
+/// so non-image files with an image extension are never attached.
+fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if is_png(bytes) {
+        return Some("image/png");
+    }
+    if is_gif(bytes) {
+        return Some("image/gif");
+    }
+    if is_jpeg(bytes) {
+        return Some("image/jpeg");
+    }
+    if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    None
+}
+
+fn is_png(bytes: &[u8]) -> bool {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if bytes.len() < 24 || bytes[..8] != SIGNATURE || &bytes[12..16] != b"IHDR" {
+        return false;
+    }
+    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    width > 0 && height > 0
+}
+
+fn is_gif(bytes: &[u8]) -> bool {
+    if bytes.len() < 10 || (&bytes[..6] != b"GIF87a" && &bytes[..6] != b"GIF89a") {
+        return false;
+    }
+    let width = u16::from_le_bytes([bytes[6], bytes[7]]);
+    let height = u16::from_le_bytes([bytes[8], bytes[9]]);
+    width > 0 && height > 0
+}
+
+fn is_jpeg(bytes: &[u8]) -> bool {
+    if bytes.len() < 4 || bytes[..2] != [0xFF, 0xD8] {
+        return false;
+    }
+    let mut at = 2;
+    while at + 9 <= bytes.len() {
+        if bytes[at] != 0xFF {
+            at += 1;
+            continue;
+        }
+        let marker = bytes[at + 1];
+        if marker == 0xD8 || (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            at += 2;
+            continue;
+        }
+        if marker == 0xDA || marker == 0xD9 {
+            return false;
+        }
+        let length = u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]) as usize;
+        if length < 2 {
+            return false;
+        }
+        let is_frame = matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC);
+        if is_frame {
+            let height = u16::from_be_bytes([bytes[at + 5], bytes[at + 6]]);
+            let width = u16::from_be_bytes([bytes[at + 7], bytes[at + 8]]);
+            return width > 0 && height > 0;
+        }
+        at += 2 + length;
+    }
+    false
 }
 
 fn spawn_stderr_reader<R: Read + Send + 'static>(stderr: R, rpc: Arc<RpcClient>) -> JoinHandle<()> {
@@ -1037,5 +1176,75 @@ mod tests {
             process::read_bounded_line(&mut reader, 8).expect("eof"),
             process::BoundedLine::Eof
         );
+    }
+
+    fn sample_png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn hydrates_local_image_reads_and_ignores_non_images() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let png_bytes = sample_png(32, 16);
+        let rel_path = dir.path().join("shot.png");
+        fs::write(&rel_path, &png_bytes).expect("write png");
+
+        let fake_png = dir.path().join("not-really.png");
+        fs::write(&fake_png, b"plain text pretending to be png").expect("write text");
+
+        let mut records = vec![
+            json!({
+                "type": "tool_execution_end",
+                "toolCallId": "tc-1",
+                "isError": false,
+                "result": { "content": [{ "type": "text", "text": "Showing binary file of type image/png" }] }
+            }),
+            json!({
+                "type": "tool_execution_end",
+                "toolCallId": "tc-2",
+                "isError": false,
+                "result": { "content": [{ "type": "text", "text": "plain" }] }
+            }),
+        ];
+        hydrate_local_image_reads(
+            dir.path(),
+            &[
+                LocalImageRead {
+                    tool_call_id: "tc-1".to_owned(),
+                    path: "shot.png".to_owned(),
+                },
+                LocalImageRead {
+                    tool_call_id: "tc-2".to_owned(),
+                    path: fake_png.to_string_lossy().into_owned(),
+                },
+            ],
+            &mut records,
+        );
+        assert_eq!(
+            records[0]["result"]["details"]["images"],
+            json!([{
+                "data": base64::engine::general_purpose::STANDARD.encode(&png_bytes),
+                "mimeType": "image/png",
+            }])
+        );
+        assert!(records[1]["result"].get("details").is_none());
+    }
+
+    #[test]
+    fn detects_supported_raster_headers() {
+        assert_eq!(detect_image_mime(&sample_png(10, 20)), Some("image/png"));
+        assert_eq!(detect_image_mime(b"GIF89a\x10\x00\x20\x00"), Some("image/gif"));
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00,
+            0x20, 0x00, 0x40, 0x03,
+        ];
+        assert_eq!(detect_image_mime(&jpeg), Some("image/jpeg"));
+        assert_eq!(detect_image_mime(b"RIFF\x20\x00\x00\x00WEBPxxxx"), Some("image/webp"));
+        assert_eq!(detect_image_mime(b"not an image"), None);
     }
 }

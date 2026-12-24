@@ -111,19 +111,33 @@ impl StepBlock {
 
 #[derive(Debug, Default)]
 struct ToolState {
+    name: String,
+    raw_name: String,
     title: String,
     kind: String,
     args: Value,
     location: Option<(String, Option<u64>)>,
     output: String,
+    images: Vec<Value>,
     started: bool,
     finished: bool,
+}
+
+/// A completed read tool call whose result named an image on disk without
+/// inlining its pixels, so the transport can load the bytes into `details.images`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalImageRead {
+    pub tool_call_id: String,
+    pub path: String,
 }
 
 /// Records and pending-permission side effects produced by one ACP frame.
 #[derive(Debug, Default)]
 pub struct Translated {
     pub records: Vec<Value>,
+    /// Completed read tool calls whose images live on disk rather than inline
+    /// in the ACP frame.
+    pub image_reads: Vec<LocalImageRead>,
     /// Permission requests that should be answered with `cancelled` because the
     /// turn or session ended before the person answered.
     pub abandoned: Vec<PendingPermission>,
@@ -530,10 +544,10 @@ pub fn notification(state: &mut Session, method: &str, params: &Value) -> Transl
         }
         "tool_call" => {
             state.flush_blocks(&mut out.records);
-            handle_tool_update(state, update, &mut out.records);
+            handle_tool_update(state, update, &mut out);
         }
         "tool_call_update" => {
-            handle_tool_update(state, update, &mut out.records);
+            handle_tool_update(state, update, &mut out);
         }
         "available_commands_update" => {
             state.commands = parse_commands(update);
@@ -854,7 +868,7 @@ pub fn format_set_model_error(message: &str, catalog_empty: bool) -> String {
     }
 }
 
-fn handle_tool_update(state: &mut Session, update: &Value, records: &mut Vec<Value>) {
+fn handle_tool_update(state: &mut Session, update: &Value, out: &mut Translated) {
     let Some(id) = update
         .get("toolCallId")
         .and_then(Value::as_str)
@@ -863,6 +877,13 @@ fn handle_tool_update(state: &mut Session, update: &Value, records: &mut Vec<Val
         return;
     };
     let tool = state.tools.entry(id.to_owned()).or_default();
+    if let Some(raw_name) = update
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+    {
+        tool.raw_name = raw_name.to_owned();
+    }
     if let Some(title) = update
         .get("title")
         .and_then(Value::as_str)
@@ -877,9 +898,15 @@ fn handle_tool_update(state: &mut Session, update: &Value, records: &mut Vec<Val
     {
         tool.kind = kind.to_owned();
     }
-    if let Some(raw_input) = update.get("rawInput")
-        && !raw_input.is_null()
-    {
+    let input = update
+        .get("rawInput")
+        .filter(|value| !value.is_null() && !value.as_object().is_some_and(serde_json::Map::is_empty))
+        .or_else(|| {
+            update
+                .get("args")
+                .filter(|value| !value.is_null() && !value.as_object().is_some_and(serde_json::Map::is_empty))
+        });
+    if let Some(raw_input) = input {
         tool.args = raw_input.clone();
     }
     if tool.location.is_none() {
@@ -887,16 +914,24 @@ fn handle_tool_update(state: &mut Session, update: &Value, records: &mut Vec<Val
     }
     if !tool.started {
         tool.started = true;
-        let name = canonical_tool_name(&tool.title, &tool.kind, &tool.args);
+        let name = canonical_tool_name(&tool.raw_name, &tool.title, &tool.kind, &tool.args);
         let args = normalize_tool_args(&name, &tool.title, &tool.args, tool.location.as_ref());
-        records.push(json!({
+        tool.name = name.clone();
+        out.records.push(json!({
             "type": "tool_execution_start",
             "toolCallId": id,
             "toolName": name,
             "args": args,
         }));
     }
-    if let Some(output) = tool_output_text(update)
+    let inline_images = tool_output_images(update);
+    let had_inline_images = !inline_images.is_empty();
+    for image in inline_images {
+        if !tool.images.contains(&image) {
+            tool.images.push(image);
+        }
+    }
+    if let Some(output) = tool_output_text(update, had_inline_images)
         && !output.is_empty()
     {
         push_bounded(&mut tool.output, &output, TOOL_OUTPUT_CHARS);
@@ -904,15 +939,47 @@ fn handle_tool_update(state: &mut Session, update: &Value, records: &mut Vec<Val
     let status = update.get("status").and_then(Value::as_str).unwrap_or("");
     if matches!(status, "completed" | "failed") && !tool.finished {
         tool.finished = true;
-        records.push(json!({
+        let mut result = json!({
+            "content": [{ "type": "text", "text": tool.output }],
+        });
+        if !tool.images.is_empty() {
+            result["details"] = json!({ "images": tool.images });
+        }
+        out.records.push(json!({
             "type": "tool_execution_end",
             "toolCallId": id,
             "isError": status == "failed",
-            "result": {
-                "content": [{ "type": "text", "text": tool.output }],
-            },
+            "result": result,
         }));
+        if status == "completed"
+            && tool.images.is_empty()
+            && let Some(path) = local_image_read_path(tool)
+        {
+            out.image_reads.push(LocalImageRead {
+                tool_call_id: id.to_owned(),
+                path,
+            });
+        }
     }
+}
+
+/// Puts images read for a tool result into `result.details.images`, matching the
+/// shape other agents report so the store extracts them beside the thread and
+/// the transcript draws them below the process chain.
+pub fn attach_result_images(record: &mut Value, images: Vec<Value>) {
+    if images.is_empty() {
+        return;
+    }
+    let Some(result) = record.get_mut("result").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let details = result
+        .entry("details")
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    if !details.is_object() {
+        *details = Value::Object(serde_json::Map::new());
+    }
+    details["images"] = Value::Array(images);
 }
 
 fn first_location(update: &Value) -> Option<(String, Option<u64>)> {
@@ -992,22 +1059,16 @@ fn is_raw_tool_label(title: &str) -> bool {
     )
 }
 
-fn canonical_tool_name(title: &str, kind: &str, raw_input: &Value) -> String {
-    let trimmed_title = title.trim();
-    if let Some(mcp) = mcp_tool_name(trimmed_title, raw_input) {
-        return mcp;
-    }
-    match trimmed_title.to_ascii_lowercase().as_str() {
-        "read_image" => return "read_image".to_owned(),
-        "read" | "read_file" | "view_file" | "view_file_outline" | "view_code_item" => {
-            return "read".to_owned();
-        }
-        "webfetch" | "web_fetch" | "read_url_content" | "fetch" => return "webfetch".to_owned(),
-        "websearch" | "search_web" => return "websearch".to_owned(),
-        "grep" | "grep_search" => return "grep".to_owned(),
-        "find" | "find_by_name" | "glob" => return "find".to_owned(),
-        "ls" | "list_dir" => return "ls".to_owned(),
-        "write" | "write_file" | "write_to_file" | "create_file" => return "write".to_owned(),
+fn map_known_tool_name(label: &str) -> Option<&'static str> {
+    match label.to_ascii_lowercase().as_str() {
+        "read_image" => Some("read_image"),
+        "read" | "read_file" | "view_file" | "view_file_outline" | "view_code_item" => Some("read"),
+        "webfetch" | "web_fetch" | "read_url_content" | "fetch" => Some("webfetch"),
+        "websearch" | "search_web" => Some("websearch"),
+        "grep" | "grep_search" => Some("grep"),
+        "find" | "find_by_name" | "glob" => Some("find"),
+        "ls" | "list_dir" => Some("ls"),
+        "write" | "write_file" | "write_to_file" | "create_file" => Some("write"),
         "edit"
         | "edit_file"
         | "replace_file_content"
@@ -1015,11 +1076,22 @@ fn canonical_tool_name(title: &str, kind: &str, raw_input: &Value) -> String {
         | "multiedit"
         | "notebookedit"
         | "delete_file"
-        | "move_file" => return "edit".to_owned(),
-        "bash" | "run_command" | "command_status" | "send_command_input" => {
-            return "bash".to_owned();
-        }
-        _ => {}
+        | "move_file" => Some("edit"),
+        "bash" | "run_command" | "command_status" | "send_command_input" => Some("bash"),
+        _ => None,
+    }
+}
+
+fn canonical_tool_name(raw_name: &str, title: &str, kind: &str, raw_input: &Value) -> String {
+    let trimmed_title = title.trim();
+    if let Some(mcp) = mcp_tool_name(trimmed_title, raw_input) {
+        return mcp;
+    }
+    if let Some(mapped) = map_known_tool_name(raw_name.trim()) {
+        return mapped.to_owned();
+    }
+    if let Some(mapped) = map_known_tool_name(trimmed_title) {
+        return mapped.to_owned();
     }
     match kind.trim().to_ascii_lowercase().as_str() {
         "read" => "read".to_owned(),
@@ -1028,6 +1100,7 @@ fn canonical_tool_name(title: &str, kind: &str, raw_input: &Value) -> String {
         "write" => "write".to_owned(),
         "edit" | "delete" | "move" => "edit".to_owned(),
         "execute" => "bash".to_owned(),
+        _ if !raw_name.trim().is_empty() => raw_name.trim().to_owned(),
         _ if !trimmed_title.is_empty() => trimmed_title.to_owned(),
         _ if !kind.trim().is_empty() => kind.trim().to_owned(),
         _ => "tool".to_owned(),
@@ -1175,7 +1248,123 @@ fn chunk_text(content: &Value) -> String {
     String::new()
 }
 
-fn tool_output_text(update: &Value) -> Option<String> {
+fn image_block(block: &Value) -> Option<Value> {
+    let kind = block.get("type").and_then(Value::as_str)?;
+    match kind {
+        "image" => {
+            let data = block
+                .get("data")
+                .or_else(|| {
+                    let source = block.get("source")?;
+                    if source.get("type").and_then(Value::as_str) == Some("base64") {
+                        source.get("data")
+                    } else {
+                        None
+                    }
+                })
+                .and_then(Value::as_str)
+                .filter(|raw| !raw.is_empty())?;
+            let mime = block
+                .get("mimeType")
+                .or_else(|| block.get("mediaType"))
+                .or_else(|| block.get("media_type"))
+                .or_else(|| block.get("source").and_then(|src| src.get("media_type")))
+                .and_then(Value::as_str)
+                .filter(|mime| mime.starts_with("image/"))?;
+            Some(json!({ "data": data, "mimeType": mime }))
+        }
+        "resource" => {
+            let resource = block.get("resource")?;
+            let data = resource
+                .get("blob")
+                .and_then(Value::as_str)
+                .filter(|raw| !raw.is_empty())?;
+            let mime = resource
+                .get("mimeType")
+                .or_else(|| resource.get("mediaType"))
+                .and_then(Value::as_str)
+                .filter(|mime| mime.starts_with("image/"))?;
+            Some(json!({ "data": data, "mimeType": mime }))
+        }
+        _ => None,
+    }
+}
+
+fn tool_output_images(update: &Value) -> Vec<Value> {
+    let Some(items) = update.get("content").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut images = Vec::new();
+    for item in items {
+        let block = if item.get("type").and_then(Value::as_str) == Some("content") {
+            item.get("content").unwrap_or(item)
+        } else {
+            item
+        };
+        if let Some(image) = image_block(block) {
+            images.push(image);
+        }
+    }
+    images
+}
+
+fn tool_file_path(tool: &ToolState) -> Option<String> {
+    if let Some(map) = tool.args.as_object()
+        && let Some(path) = first_string_field(
+            map,
+            &[
+                "path",
+                "file_path",
+                "Path",
+                "AbsolutePath",
+                "FilePath",
+                "TargetFile",
+            ],
+        )
+    {
+        return Some(path.to_owned());
+    }
+    tool.location.as_ref().map(|(path, _)| path.clone())
+}
+
+fn has_image_extension(path: &str) -> bool {
+    let Some(ext) = std::path::Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+    else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp"
+    )
+}
+
+fn output_describes_image(output: &str) -> bool {
+    output.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed.len() > "showing binary file of type image/".len()
+            && trimmed
+                .get(.."showing binary file of type image/".len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("showing binary file of type image/"))
+    })
+}
+
+fn local_image_read_path(tool: &ToolState) -> Option<String> {
+    let is_read = matches!(tool.name.as_str(), "read" | "read_image")
+        || tool.kind.eq_ignore_ascii_case("read");
+    if !is_read {
+        return None;
+    }
+    let path = tool_file_path(tool)?;
+    if tool.name == "read_image" || output_describes_image(&tool.output) || has_image_extension(&path) {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn tool_output_text(update: &Value, has_inline_images: bool) -> Option<String> {
     if let Some(items) = update.get("content").and_then(Value::as_array) {
         let mut chunks = Vec::new();
         for item in items {
@@ -1200,10 +1389,12 @@ fn tool_output_text(update: &Value) -> Option<String> {
     if let Some(raw) = update.get("rawOutput")
         && !raw.is_null()
     {
-        return raw
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| serde_json::to_string(raw).ok());
+        if let Some(text) = raw.as_str() {
+            return Some(text.to_owned());
+        }
+        if !has_inline_images {
+            return serde_json::to_string(raw).ok();
+        }
     }
     None
 }
@@ -1780,5 +1971,189 @@ mod tests {
         assert_eq!(buf, "a你m");
         push_bounded(&mut buf, "ignored", 5);
         assert_eq!(buf, "a你m");
+    }
+
+    #[test]
+    fn extracts_inline_acp_tool_images_into_details() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        let _ = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-img-inline",
+                    "name": "read_image",
+                    "kind": "read",
+                    "status": "in_progress",
+                    "rawInput": { "Path": "/repo/shot.png" }
+                }
+            }),
+        );
+        let _ = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-img-inline",
+                    "status": "in_progress",
+                    "content": [
+                        { "type": "content", "content": { "type": "image", "data": "AAEC", "mimeType": "image/png" } }
+                    ]
+                }
+            }),
+        );
+        let end = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-img-inline",
+                    "status": "completed",
+                    "content": [
+                        { "type": "content", "content": { "type": "text", "text": "Read screenshot" } },
+                        { "type": "content", "content": { "type": "image", "data": "AAEC", "mimeType": "image/png" } },
+                        { "type": "content", "content": { "type": "resource", "resource": { "uri": "file:///repo/second.webp", "mimeType": "image/webp", "blob": "AQID" } } }
+                    ]
+                }
+            }),
+        );
+        assert!(end.image_reads.is_empty(), "inline images do not trigger disk hydration");
+        assert_eq!(end.records[0]["type"], "tool_execution_end");
+        assert_eq!(
+            end.records[0]["result"]["details"]["images"],
+            json!([
+                { "data": "AAEC", "mimeType": "image/png" },
+                { "data": "AQID", "mimeType": "image/webp" },
+            ])
+        );
+        assert_eq!(
+            end.records[0]["result"]["content"][0]["text"],
+            json!("Read screenshot")
+        );
+    }
+
+    #[test]
+    fn schedules_local_image_read_for_agy_read_file_binary_image_summary() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        let start = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-read-png",
+                    "name": "read_file",
+                    "kind": "read",
+                    "title": "File assets/icon.png",
+                    "status": "in_progress",
+                    "locations": [{ "path": "/repo/assets/icon.png" }],
+                    "rawInput": { "Path": "/repo/assets/icon.png" }
+                }
+            }),
+        );
+        assert_eq!(start.records[0]["toolName"], "read");
+        assert!(start.image_reads.is_empty());
+
+        let end = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-read-png",
+                    "name": "read_file",
+                    "kind": "read",
+                    "title": "File assets/icon.png",
+                    "status": "completed",
+                    "locations": [{ "path": "/repo/assets/icon.png" }],
+                    "rawInput": { "Path": "/repo/assets/icon.png" },
+                    "rawOutput": "Showing binary file of type image/png (MediaResolution=high)",
+                    "content": [{ "type": "content", "content": { "type": "text", "text": "Showing binary file of type image/png (MediaResolution=high)" } }]
+                }
+            }),
+        );
+        assert_eq!(
+            end.image_reads,
+            vec![LocalImageRead {
+                tool_call_id: "tc-read-png".to_owned(),
+                path: "/repo/assets/icon.png".to_owned(),
+            }]
+        );
+
+        let mut record = end.records[0].clone();
+        attach_result_images(&mut record, vec![json!({ "data": "AAEC", "mimeType": "image/png" })]);
+        assert_eq!(
+            record["result"]["details"]["images"],
+            json!([{ "data": "AAEC", "mimeType": "image/png" }])
+        );
+        assert_eq!(
+            record["result"]["content"][0]["text"],
+            json!("Showing binary file of type image/png (MediaResolution=high)")
+        );
+    }
+
+    #[test]
+    fn schedules_extensionless_image_read_and_skips_code_and_failed_reads() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+
+        let extless = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-extless",
+                    "name": "read_file",
+                    "kind": "read",
+                    "status": "completed",
+                    "rawInput": { "Path": "/tmp/captured-frame" },
+                    "content": [{ "type": "content", "content": { "type": "text", "text": "Showing binary file of type image/webp (MediaResolution=medium)" } }]
+                }
+            }),
+        );
+        assert_eq!(
+            extless.image_reads,
+            vec![LocalImageRead {
+                tool_call_id: "tc-extless".to_owned(),
+                path: "/tmp/captured-frame".to_owned(),
+            }]
+        );
+
+        let source_code = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-code",
+                    "name": "read_file",
+                    "kind": "read",
+                    "status": "completed",
+                    "rawInput": { "Path": "/repo/blobs.rs" },
+                    "content": [{ "type": "content", "content": { "type": "text", "text": "const MIME: &str = \"image/png\";" } }]
+                }
+            }),
+        );
+        assert!(source_code.image_reads.is_empty());
+
+        let failed = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-failed",
+                    "name": "read_file",
+                    "kind": "read",
+                    "status": "failed",
+                    "rawInput": { "Path": "/repo/missing.png" },
+                    "content": [{ "type": "content", "content": { "type": "text", "text": "No such file" } }]
+                }
+            }),
+        );
+        assert!(failed.image_reads.is_empty());
     }
 }
