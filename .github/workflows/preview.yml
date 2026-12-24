@@ -50,15 +50,15 @@ jobs:
       - run: python3 scripts/lint-architecture.py
   package:
     needs: check
-    # The runners mirror `release.yml`. Linux x86_64 builds inside an Ubuntu
-    # 24.04 container on the WSL machine, labelled `nexo-linux`. Linux arm64
-    # builds inside the same container on GitHub's native arm runner; emulating
-    # it on the x86_64 WSL host took far longer than the native build. macOS
-    # builds on the repository's own Mac, labelled `nexo-mac` — the Intel runner
-    # took 69 minutes for a build this machine does in 7, and the x86_64 bundle
-    # is a cross-build here, run under Rosetta by `test-release-macos.py`. What
-    # each machine has is what the build gets (no image, no reset), so it is
-    # checked below rather than assumed. One runner process runs one job at a
+    # The runners mirror `release.yml`. Both Linux architectures build inside an
+    # Ubuntu 24.04 container on GitHub-hosted runners (`ubuntu-24.04` and
+    # `ubuntu-24.04-arm`): the WSL soft-router machine dropped TLS handshakes
+    # during checkout too often for reliable previews. macOS builds on the
+    # repository's own Mac, labelled `nexo-mac` — the Intel runner took 69
+    # minutes for a build this machine does in 7, and the x86_64 bundle is a
+    # cross-build here, run under Rosetta by `test-release-macos.py`. What each
+    # self-hosted machine has is what the build gets (no image, no reset), so it
+    # is checked below rather than assumed. One runner process runs one job at a
     # time, so the two macOS jobs take turns. A push while a machine is offline
     # queues its jobs; the publish job waits for them.
     runs-on: ${{ matrix.runner }}
@@ -67,10 +67,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: nexo-linux
+          - runner: ubuntu-24.04
             platform: linux-x86_64
             arch: x86_64
-            cargo_jobs: 20
+            cargo_jobs: 4
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
             arch: arm64
@@ -101,29 +101,6 @@ jobs:
             cat "$RUNNER_TEMP/version.txt" >&2
             exit 1
           }
-      # The x86_64 Linux build runs on the WSL machine labelled `nexo-linux`;
-      # nsh lives in the container image, so the host only needs Docker and the
-      # tools `package-linux-container.sh` uses. The machine is checked, not
-      # configured: Docker Desktop runs the engine on Windows, reachable as
-      # `docker` through its WSL integration or a shim in `~/.local/bin` that
-      # execs `docker.exe`. The GitHub-hosted arm64 runner needs no check.
-      - name: Check the Linux build machine
-        if: matrix.runner == 'nexo-linux'
-        run: |
-          set -euo pipefail
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.local/bin:$PATH"
-          for tool in docker git rsync shasum; do
-            if ! command -v "$tool" >/dev/null; then
-              echo "the runner needs $tool on PATH" >&2
-              exit 1
-            fi
-          done
-          engine=$(docker info --format '{{.OSType}}/{{.Architecture}}')
-          if [[ "$engine" != "linux/x86_64" && "$engine" != "linux/amd64" ]]; then
-            echo "the runner needs a linux/x86_64 Docker engine, found $engine" >&2
-            exit 1
-          fi
       # The macOS runner is a machine, not an image, so what it has is what the
       # build gets: checked, not installed. nsh is the machine's own and is not
       # reinstalled per job — its installer links into `~/.local/bin`, which

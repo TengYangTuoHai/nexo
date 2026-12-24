@@ -26,18 +26,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux x86_64 builds inside an Ubuntu 24.04 container on the WSL
-          # machine, labelled `nexo-linux`. Linux arm64 builds inside the same
-          # container on GitHub's native arm runner; emulating it on the x86_64
-          # WSL host took far longer than the native build. macOS builds on the
-          # repository's own Mac, labelled `nexo-mac`, where x86_64 is a
-          # cross-build that `test-release-macos.py` runs under Rosetta. One
-          # runner process runs one job at a time, so the two macOS jobs take
-          # turns.
-          - runner: nexo-linux
+          # Both Linux architectures build inside an Ubuntu 24.04 container on
+          # GitHub-hosted runners (`ubuntu-24.04` and `ubuntu-24.04-arm`): the
+          # WSL soft-router machine dropped TLS handshakes during checkout too
+          # often for reliable releases. macOS builds on the repository's own
+          # Mac, labelled `nexo-mac`, where x86_64 is a cross-build that
+          # `test-release-macos.py` runs under Rosetta. One runner process runs
+          # one job at a time, so the two macOS jobs take turns.
+          - runner: ubuntu-24.04
             platform: linux-x86_64
             arch: x86_64
-            cargo_jobs: 20
+            cargo_jobs: 4
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
             arch: arm64
@@ -58,29 +57,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # The x86_64 Linux build runs on the WSL machine labelled `nexo-linux`;
-      # nsh lives in the container image, so the host only needs Docker and the
-      # tools `package-linux-container.sh` uses. The machine is checked, not
-      # configured: Docker Desktop runs the engine on Windows, reachable as
-      # `docker` through its WSL integration or a shim in `~/.local/bin` that
-      # execs `docker.exe`. The GitHub-hosted arm64 runner needs no check.
-      - name: Check the Linux build machine
-        if: matrix.runner == 'nexo-linux'
-        run: |
-          set -euo pipefail
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.local/bin:$PATH"
-          for tool in docker git rsync shasum; do
-            if ! command -v "$tool" >/dev/null; then
-              echo "the runner needs $tool on PATH" >&2
-              exit 1
-            fi
-          done
-          engine=$(docker info --format '{{.OSType}}/{{.Architecture}}')
-          if [[ "$engine" != "linux/x86_64" && "$engine" != "linux/amd64" ]]; then
-            echo "the runner needs a linux/x86_64 Docker engine, found $engine" >&2
-            exit 1
-          fi
       # The macOS runner is a machine, not an image: checked, not installed. nsh
       # is the machine's own — its installer links into `~/.local/bin`, which
       # belongs to the person at the keyboard — and cargo, rustup and nsh are in
