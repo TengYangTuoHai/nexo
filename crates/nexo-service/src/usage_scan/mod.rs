@@ -57,7 +57,19 @@ impl Source {
 /// The transcript directories for every scannable agent, resolved from the
 /// daemon's own environment the same way the agents look them up themselves.
 /// A directory that does not exist is simply skipped by the scan.
+///
+/// Setting `NEXO_USAGE_SCAN_HOME` pins the scan root to that directory without
+/// reading per-agent env overrides (`PI_CODING_AGENT_DIR`, `CODEX_HOME`, etc.),
+/// so isolated test runs never read the developer's real transcript history.
 pub fn sources() -> Vec<Source> {
+    let override_home = std::env::var("NEXO_USAGE_SCAN_HOME").ok();
+    sources_with_override(override_home.as_deref())
+}
+
+fn sources_with_override(override_home: Option<&str>) -> Vec<Source> {
+    if let Some(trimmed) = override_home.map(str::trim).filter(|value| !value.is_empty()) {
+        return sources_for(Path::new(trimmed), false);
+    }
     nexo_core::platform::home_dir()
         .map(|home| sources_for(&home, true))
         .unwrap_or_default()
@@ -309,5 +321,13 @@ mod tests {
         assert!(file_in_window(since, since));
         assert!(file_in_window(since - 36 * 60 * 60 * 1_000, since));
         assert!(!file_in_window(since - 36 * 60 * 60 * 1_000 - 1, since));
+    }
+
+    #[test]
+    fn override_home_pins_every_source_under_the_override_directory() {
+        let root = Path::new("/tmp/nexo-isolated-usage-home");
+        let list = sources_with_override(Some(" /tmp/nexo-isolated-usage-home "));
+        assert!(!list.is_empty());
+        assert!(list.iter().all(|source| source.dir.starts_with(root)));
     }
 }

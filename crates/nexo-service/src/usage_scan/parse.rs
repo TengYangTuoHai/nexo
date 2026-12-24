@@ -26,15 +26,51 @@
 use super::{RawRecord, count, parse_iso_ms, str_field};
 use nexo_proto::entities::AgentKind;
 use serde_json::Value;
+use std::io::{BufRead, BufReader, Cursor, Read};
 use std::path::Path;
 
 pub fn parse_transcript(agent: AgentKind, path: &Path, bytes: &[u8]) -> Vec<RawRecord> {
-    let decoded = decode(bytes);
+    parse_transcript_reader(agent, path, Cursor::new(bytes))
+}
+
+/// Stream-parse a transcript from any `Read` (file or slice), transparently
+/// decompressing zstd streams without buffering the entire file in memory.
+pub fn parse_transcript_reader<R: Read>(agent: AgentKind, path: &Path, reader: R) -> Vec<RawRecord> {
+    let mut buf = BufReader::new(reader);
+    let is_zstd = buf
+        .fill_buf()
+        .map(|head| head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]))
+        .unwrap_or(false);
+    if is_zstd {
+        let Ok(decoder) = zstd::stream::Decoder::new(buf) else {
+            return Vec::new();
+        };
+        parse_lines(agent, path, BufReader::new(decoder))
+    } else {
+        parse_lines(agent, path, buf)
+    }
+}
+
+fn parse_lines<R: BufRead>(agent: AgentKind, path: &Path, mut reader: R) -> Vec<RawRecord> {
     let mut records = Vec::new();
     let mut session_id: Option<String> = None;
     let mut codex_model: Option<(Option<String>, Option<String>)> = None;
-    for line in decoded.split(|b| *b == b'\n') {
-        let Some(value) = super::parse_line(line) else {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if !line_may_match(agent, &line) {
+            if agent == AgentKind::Claude {
+                if let Some(id) = extract_json_str(&line, b"\"sessionId\"") {
+                    session_id = Some(id);
+                }
+            }
+            continue;
+        }
+        let Some(value) = super::parse_line(&line) else {
             continue;
         };
         match agent {
@@ -50,17 +86,74 @@ pub fn parse_transcript(agent: AgentKind, path: &Path, bytes: &[u8]) -> Vec<RawR
     records
 }
 
-fn decode(bytes: &[u8]) -> Vec<u8> {
-    if bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
-        let mut decoder = zstd::stream::Decoder::new(bytes).ok();
-        let mut out = Vec::new();
-        if let Some(decoder) = &mut decoder {
-            use std::io::Read as _;
-            let _ = decoder.read_to_end(&mut out);
+/// Fast byte pre-filter so large user-prompt / tool-output JSONL lines are
+/// skipped without building a `serde_json::Value` AST.
+fn line_may_match(agent: AgentKind, line: &[u8]) -> bool {
+    match agent {
+        AgentKind::Pi | AgentKind::Omp | AgentKind::Ei => {
+            contains_bytes(line, b"\"usage\"") || contains_bytes(line, b"\"session\"")
         }
-        return out;
+        AgentKind::Claude => contains_bytes(line, b"\"usage\""),
+        AgentKind::Codex => {
+            contains_bytes(line, b"\"token_count\"")
+                || contains_bytes(line, b"\"turn_context\"")
+                || contains_bytes(line, b"\"thread_settings_applied\"")
+        }
+        AgentKind::Dsh => {
+            contains_bytes(line, b"\"assistant/message\"") || contains_bytes(line, b"\"session\"")
+        }
+        _ => false,
     }
-    bytes.to_vec()
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let (&first, rest) = needle.split_first()?;
+    let mut offset = 0;
+    while offset + needle.len() <= haystack.len() {
+        let pos = haystack[offset..haystack.len() - rest.len()]
+            .iter()
+            .position(|&b| b == first)?;
+        let start = offset + pos;
+        if &haystack[start + 1..start + needle.len()] == rest {
+            return Some(start);
+        }
+        offset = start + 1;
+    }
+    None
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    find_bytes(haystack, needle).is_some()
+}
+
+/// Lightweight extraction of a top-level simple string field (e.g. Claude's
+/// `sessionId`) without parsing the entire JSON line.
+fn extract_json_str(line: &[u8], quoted_key: &[u8]) -> Option<String> {
+    let pos = find_bytes(line, quoted_key)?;
+    let mut idx = pos + quoted_key.len();
+    while idx < line.len() && matches!(line[idx], b' ' | b'\t' | b'\r' | b'\n') {
+        idx += 1;
+    }
+    if line.get(idx) != Some(&b':') {
+        return None;
+    }
+    idx += 1;
+    while idx < line.len() && matches!(line[idx], b' ' | b'\t' | b'\r' | b'\n') {
+        idx += 1;
+    }
+    if line.get(idx) != Some(&b'"') {
+        return None;
+    }
+    idx += 1;
+    let start = idx;
+    while idx < line.len() {
+        match line[idx] {
+            b'\\' => return None, // Escaped string; skip rare case cleanly.
+            b'"' => return std::str::from_utf8(&line[start..idx]).ok().map(str::to_owned),
+            _ => idx += 1,
+        }
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]

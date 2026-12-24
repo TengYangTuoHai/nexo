@@ -5,17 +5,20 @@
 //! which a full re-read of a changed file keeps honest at the cost of one
 //! extra parse per still-open session.
 
-use super::{RawRecord, Source, file_in_window, parse_transcript, sources};
+use super::{RawRecord, Source, file_in_window, parse::parse_transcript_reader, sources};
 use nexo_proto::entities::AgentKind;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const CACHE_FILE: &str = "usage-scan-cache.json";
 const CACHE_RETENTION_DAYS: i64 = 92;
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CachedFile {
@@ -27,8 +30,23 @@ struct CachedFile {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct Cache {
+struct DiskCache {
     files: Vec<CachedFile>,
+}
+
+#[derive(Debug, Default)]
+struct Cache {
+    files: HashMap<String, CachedFile>,
+}
+
+fn cache_for(state_dir: &Path) -> Arc<Mutex<Option<Cache>>> {
+    static CACHES: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<Option<Cache>>>>>> = OnceLock::new();
+    let map = CACHES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .entry(state_dir.to_path_buf())
+        .or_insert_with(|| Arc::new(Mutex::new(None)))
+        .clone()
 }
 
 fn now_ms() -> i64 {
@@ -36,15 +54,6 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
-}
-
-fn mtime_ms(path: &Path) -> Option<i64> {
-    let meta = fs::metadata(path).ok()?;
-    let modified = meta.modified().ok()?;
-    modified
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_millis() as i64)
 }
 
 /// Scan every agent's transcript directories for records at or after `since_ms`
@@ -67,7 +76,12 @@ pub fn scan_usage_with(
 ) -> Vec<RawRecord> {
     let since = since_ms.unwrap_or(0);
     let until = until_ms.unwrap_or(i64::MAX);
-    let mut cache = load_cache(state_dir);
+    let cache_slot = cache_for(state_dir);
+    let mut cache_guard = cache_slot
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cache = cache_guard.get_or_insert_with(|| load_cache(state_dir));
+    let mut dirty = false;
     let mut out: Vec<RawRecord> = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
 
@@ -75,44 +89,30 @@ pub fn scan_usage_with(
         if !source.dir.is_dir() {
             continue;
         }
-        for file in walk(&source.dir, &source) {
-            let Some(mtime) = mtime_ms(&file) else {
-                continue;
-            };
+        for (file, size, mtime) in walk(&source.dir, &source) {
             if !file_in_window(mtime, since) {
                 continue;
             }
-            let size = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
             let key = file.to_string_lossy().into_owned();
-            let cached = cache.files.iter().position(|entry| entry.path == key);
-            let hit = cached.and_then(|index| {
-                let entry = &cache.files[index];
-                (entry.size == size && entry.mtime_ms == mtime && entry.agent == source.agent)
-                    .then_some(index)
+            let hit = cache.files.get(&key).is_some_and(|entry| {
+                entry.size == size && entry.mtime_ms == mtime && entry.agent == source.agent
             });
-            let records = match hit {
-                Some(index) => cache.files[index].records.clone(),
-                None => {
-                    let records = read_file(source.agent, &file);
-                    if let Some(index) = cached {
-                        cache.files[index] = CachedFile {
-                            path: key.clone(),
-                            agent: source.agent,
-                            size,
-                            mtime_ms: mtime,
-                            records: records.clone(),
-                        };
-                    } else {
-                        cache.files.push(CachedFile {
-                            path: key.clone(),
-                            agent: source.agent,
-                            size,
-                            mtime_ms: mtime,
-                            records: records.clone(),
-                        });
-                    }
-                    records
-                }
+            let records = if hit {
+                cache.files[&key].records.as_slice()
+            } else {
+                let parsed = read_file(source.agent, &file);
+                cache.files.insert(
+                    key.clone(),
+                    CachedFile {
+                        path: key.clone(),
+                        agent: source.agent,
+                        size,
+                        mtime_ms: mtime,
+                        records: parsed,
+                    },
+                );
+                dirty = true;
+                cache.files[&key].records.as_slice()
             };
             for record in records {
                 if record.at_ms < since || record.at_ms > until {
@@ -126,29 +126,29 @@ pub fn scan_usage_with(
                     continue;
                 }
                 seen.insert(dedupe, 1);
-                out.push(record);
+                out.push(record.clone());
             }
         }
     }
 
-    prune(&mut cache, now_ms() - CACHE_RETENTION_DAYS * 24 * 60 * 60 * 1_000);
-    save_cache(state_dir, &cache);
+    if prune(cache, now_ms() - CACHE_RETENTION_DAYS * 24 * 60 * 60 * 1_000) {
+        dirty = true;
+    }
+    if dirty {
+        save_cache(state_dir, cache);
+    }
     out.sort_by_key(|record| record.at_ms);
     out
 }
 
 fn read_file(agent: AgentKind, path: &Path) -> Vec<RawRecord> {
-    let Ok(mut file) = fs::File::open(path) else {
+    let Ok(file) = fs::File::open(path) else {
         return Vec::new();
     };
-    let mut bytes = Vec::new();
-    if file.read_to_end(&mut bytes).is_err() {
-        return Vec::new();
-    }
-    parse_transcript(agent, path, &bytes)
+    parse_transcript_reader(agent, path, file)
 }
 
-fn walk(dir: &Path, source: &Source) -> Vec<PathBuf> {
+fn walk(dir: &Path, source: &Source) -> Vec<(PathBuf, u64, i64)> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
         return out;
@@ -163,10 +163,18 @@ fn walk(dir: &Path, source: &Source) -> Vec<PathBuf> {
                 stack.extend(children.filter_map(Result::ok).map(|e| e.path()));
             }
         } else if source.matches(&path) {
-            out.push(path);
+            let Some(mtime) = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+            else {
+                continue;
+            };
+            out.push((path, meta.len(), mtime));
         }
     }
-    out.sort();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
     out
 }
 
@@ -175,21 +183,35 @@ fn load_cache(state_dir: &Path) -> Cache {
     let Ok(bytes) = fs::read(&path) else {
         return Cache::default();
     };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    let disk: DiskCache = serde_json::from_slice(&bytes).unwrap_or_default();
+    let files = disk
+        .files
+        .into_iter()
+        .map(|entry| (entry.path.clone(), entry))
+        .collect();
+    Cache { files }
 }
 
 fn save_cache(state_dir: &Path, cache: &Cache) {
     let path = state_dir.join(CACHE_FILE);
-    if let Ok(bytes) = serde_json::to_vec(cache) {
-        let tmp = state_dir.join(format!("{CACHE_FILE}.tmp"));
+    let disk = DiskCache {
+        files: cache.files.values().cloned().collect(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&disk) {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = state_dir.join(format!("{CACHE_FILE}.{}.{seq}.tmp", std::process::id()));
         if fs::write(&tmp, bytes).is_ok() {
-            let _ = fs::rename(tmp, path);
+            if fs::rename(&tmp, path).is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
         }
     }
 }
 
-fn prune(cache: &mut Cache, cutoff_ms: i64) {
-    cache.files.retain(|entry| entry.mtime_ms >= cutoff_ms);
+fn prune(cache: &mut Cache, cutoff_ms: i64) -> bool {
+    let before = cache.files.len();
+    cache.files.retain(|_, entry| entry.mtime_ms >= cutoff_ms);
+    cache.files.len() != before
 }
 
 #[cfg(test)]

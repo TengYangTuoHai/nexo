@@ -74,6 +74,7 @@ impl Session {
 
 pub(crate) struct Terminals {
     sessions: Vec<Session>,
+    opening: HashSet<Uuid>,
     directory: PathBuf,
     stopping: bool,
     restored: bool,
@@ -83,6 +84,7 @@ impl Terminals {
     pub(crate) fn new(state_dir: &Path) -> Self {
         Self {
             sessions: Vec::new(),
+            opening: HashSet::new(),
             directory: state_dir.join("terminals"),
             stopping: false,
             restored: false,
@@ -150,13 +152,13 @@ impl Terminals {
         Ok(())
     }
 
-    fn remove(
+    fn take_removed(
         &mut self,
         keep: impl Fn(&SessionInfo) -> bool,
         thread_deleted: bool,
-    ) -> Result<(), ServiceError> {
+    ) -> (Vec<(PathBuf, Process)>, Result<(), ServiceError>) {
         if self.sessions.iter().all(|session| keep(&session.info)) {
-            return Ok(());
+            return (Vec::new(), Ok(()));
         }
         let saved = self.save(
             self.sessions
@@ -165,24 +167,22 @@ impl Terminals {
                 .filter(|info| keep(info)),
         );
         if saved.is_err() && !thread_deleted {
-            return saved;
+            return (Vec::new(), saved);
         }
         let mut removed = Vec::new();
+        let directory = self.directory.clone();
         self.sessions.retain(|session| {
             if keep(&session.info) {
                 return true;
             }
             session.close();
-            removed.push((session.info.id, session.process.clone()));
+            removed.push((
+                directory.join(format!("{}.log", session.info.id)),
+                session.process.clone(),
+            ));
             false
         });
-        for (id, process) in removed {
-            if let Process::Live(pty) = process {
-                pty.join();
-            }
-            remove_journal(&self.journal(id));
-        }
-        saved
+        (removed, saved)
     }
 }
 
@@ -239,10 +239,7 @@ impl Service {
             }
             Method::TerminalClose => {
                 let id = terminal_id(&target)?;
-                self.terminals
-                    .lock()
-                    .unwrap()
-                    .remove(|info| info.thread_id != thread_id || info.id != id, false)?;
+                self.remove_terminals(|info| info.thread_id != thread_id || info.id != id, false)?;
                 Ok(json!({}))
             }
             method => {
@@ -296,115 +293,186 @@ impl Service {
         }
     }
 
+    fn remove_terminals(
+        &self,
+        keep: impl Fn(&SessionInfo) -> bool,
+        thread_deleted: bool,
+    ) -> Result<(), ServiceError> {
+        let (removed, saved) = self
+            .terminals
+            .lock()
+            .unwrap()
+            .take_removed(keep, thread_deleted);
+        finish_removed(removed);
+        saved
+    }
+
     fn open_terminal(&self, thread_id: &str, id: Uuid, open: Open) -> Result<Value, ServiceError> {
-        let mut terminals = self.terminals.lock().unwrap();
-        if terminals.stopping {
-            return Err(terminal_error("the daemon is stopping"));
-        }
         let shell = self
             .store
             .thread(thread_id)?
             .filter(|shell| !shell.is_deleted())
             .ok_or_else(|| ServiceError::NotFound(format!("no thread {thread_id}")))?;
-        let sessions: Vec<_> = terminals
-            .sessions
-            .iter()
-            .filter(|session| session.info.thread_id == thread_id)
-            .collect();
-        if let Some(existing) = sessions.iter().find(|session| session.info.id == id) {
-            return Ok(existing.summary());
-        }
-        if terminals
-            .sessions
-            .iter()
-            .any(|session| session.info.id == id)
-        {
-            return Err(ServiceError::BadRequest(
-                "terminal identifier is already in use".into(),
-            ));
-        }
-        if sessions.len() >= MAX_PER_THREAD || terminals.sessions.len() >= MAX_TERMINALS {
-            return Err(terminal_error("too many open terminals"));
-        }
-        let axis = open.axis.unwrap_or(Axis::Horizontal);
-        let tab_id = match open.tab_id {
-            Some(tab) => {
-                let tab = parse_id(&tab)?;
-                let count = sessions
-                    .iter()
-                    .filter(|session| session.info.tab_id == tab)
-                    .count();
-                if count == 0 {
-                    return Err(ServiceError::NotFound("the terminal tab is closed".into()));
-                }
-                if count >= MAX_PER_TAB {
-                    return Err(terminal_error("this tab already has four terminal panes"));
-                }
-                tab
-            }
-            None => id,
-        };
-        let number = (1..)
-            .find(|number| {
-                !sessions
-                    .iter()
-                    .any(|session| session.info.number == *number)
-            })
-            .unwrap();
         let cwd = self.workspace_for(&shell)?;
-        let info = SessionInfo {
-            id,
-            thread_id: thread_id.to_owned(),
-            tab_id,
-            axis,
-            number,
-            cwd: cwd.to_string_lossy().into_owned(),
+        let axis = open.axis.unwrap_or(Axis::Horizontal);
+        let requested_tab = open.tab_id.as_deref().map(parse_id).transpose()?;
+
+        let (directory, path, tab_id) = {
+            let mut terminals = self.terminals.lock().unwrap();
+            if terminals.stopping {
+                return Err(terminal_error("the daemon is stopping"));
+            }
+            let sessions: Vec<_> = terminals
+                .sessions
+                .iter()
+                .filter(|session| session.info.thread_id == thread_id)
+                .collect();
+            if let Some(existing) = sessions.iter().find(|session| session.info.id == id) {
+                return Ok(existing.summary());
+            }
+            if terminals
+                .sessions
+                .iter()
+                .any(|session| session.info.id == id)
+                || terminals.opening.contains(&id)
+            {
+                return Err(ServiceError::BadRequest(
+                    "terminal identifier is already in use".into(),
+                ));
+            }
+            if sessions.len() + terminals.opening.len() >= MAX_PER_THREAD
+                || terminals.sessions.len() + terminals.opening.len() >= MAX_TERMINALS
+            {
+                return Err(terminal_error("too many open terminals"));
+            }
+            let tab_id = match requested_tab {
+                Some(tab) => {
+                    let count = sessions
+                        .iter()
+                        .filter(|session| session.info.tab_id == tab)
+                        .count();
+                    if count == 0 {
+                        return Err(ServiceError::NotFound("the terminal tab is closed".into()));
+                    }
+                    if count >= MAX_PER_TAB {
+                        return Err(terminal_error("this tab already has four terminal panes"));
+                    }
+                    tab
+                }
+                None => id,
+            };
+            terminals.opening.insert(id);
+            (terminals.directory.clone(), terminals.journal(id), tab_id)
         };
-        nexo_core::platform::create_private_dir_all(&terminals.directory)
-            .map_err(|error| terminal_error(error.to_string()))?;
-        let path = terminals.journal(id);
-        let pty = Pty::spawn(&cwd, &path).map_err(|error| {
-            remove_journal(&path);
-            terminal_error(error)
-        })?;
-        let same_tab = |info: &SessionInfo| info.thread_id == thread_id && info.tab_id == tab_id;
-        let mut index: Vec<_> = terminals
-            .sessions
-            .iter()
-            .map(|session| session.info.clone())
-            .collect();
-        for existing in index.iter_mut().filter(|info| same_tab(info)) {
-            existing.axis = axis;
-        }
-        index.push(info.clone());
-        if let Err(error) = terminals.save(index.iter()) {
-            drop(pty);
-            remove_journal(&path);
-            return Err(error);
-        }
-        for session in terminals
-            .sessions
-            .iter_mut()
-            .filter(|session| same_tab(&session.info))
-        {
-            session.info.axis = axis;
-        }
-        let session = Session {
-            info,
-            process: Process::Live(Arc::new(pty)),
+
+        let spawned = nexo_core::platform::create_private_dir_all(&directory)
+            .map_err(|error| terminal_error(error.to_string()))
+            .and_then(|()| {
+                Pty::spawn(&cwd, &path).map_err(|error| {
+                    remove_journal(&path);
+                    terminal_error(error)
+                })
+            });
+        let pty = match spawned {
+            Ok(pty) => Arc::new(pty),
+            Err(error) => {
+                self.terminals.lock().unwrap().opening.remove(&id);
+                return Err(error);
+            }
         };
-        let summary = session.summary();
-        terminals.sessions.push(session);
-        Ok(summary)
+
+        let commit = {
+            let mut terminals = self.terminals.lock().unwrap();
+            terminals.opening.remove(&id);
+            if terminals.stopping {
+                Err(terminal_error("the daemon is stopping"))
+            } else {
+                let sessions: Vec<_> = terminals
+                    .sessions
+                    .iter()
+                    .filter(|session| session.info.thread_id == thread_id)
+                    .collect();
+                if sessions.len() >= MAX_PER_THREAD || terminals.sessions.len() >= MAX_TERMINALS {
+                    Err(terminal_error("too many open terminals"))
+                } else if requested_tab.is_some()
+                    && {
+                        let count = sessions
+                            .iter()
+                            .filter(|session| session.info.tab_id == tab_id)
+                            .count();
+                        count == 0 || count >= MAX_PER_TAB
+                    }
+                {
+                    let count = sessions
+                        .iter()
+                        .filter(|session| session.info.tab_id == tab_id)
+                        .count();
+                    if count == 0 {
+                        Err(ServiceError::NotFound("the terminal tab is closed".into()))
+                    } else {
+                        Err(terminal_error("this tab already has four terminal panes"))
+                    }
+                } else {
+                    let number = (1..)
+                        .find(|number| {
+                            !sessions
+                                .iter()
+                                .any(|session| session.info.number == *number)
+                        })
+                        .unwrap();
+                    let info = SessionInfo {
+                        id,
+                        thread_id: thread_id.to_owned(),
+                        tab_id,
+                        axis,
+                        number,
+                        cwd: cwd.to_string_lossy().into_owned(),
+                    };
+                    let same_tab =
+                        |info: &SessionInfo| info.thread_id == thread_id && info.tab_id == tab_id;
+                    let mut index: Vec<_> = terminals
+                        .sessions
+                        .iter()
+                        .map(|session| session.info.clone())
+                        .collect();
+                    for existing in index.iter_mut().filter(|info| same_tab(info)) {
+                        existing.axis = axis;
+                    }
+                    index.push(info.clone());
+                    if let Err(error) = terminals.save(index.iter()) {
+                        Err(error)
+                    } else {
+                        for session in terminals
+                            .sessions
+                            .iter_mut()
+                            .filter(|session| same_tab(&session.info))
+                        {
+                            session.info.axis = axis;
+                        }
+                        let session = Session {
+                            info,
+                            process: Process::Live(Arc::clone(&pty)),
+                        };
+                        let summary = session.summary();
+                        terminals.sessions.push(session);
+                        Ok(summary)
+                    }
+                }
+            }
+        };
+        match commit {
+            Ok(summary) => Ok(summary),
+            Err(error) => {
+                pty.close();
+                pty.join();
+                remove_journal(&path);
+                Err(error)
+            }
+        }
     }
 
     pub(crate) fn close_thread_terminals(&self, thread_id: &str) {
-        if let Err(error) = self
-            .terminals
-            .lock()
-            .unwrap()
-            .remove(|info| info.thread_id != thread_id, true)
-        {
+        if let Err(error) = self.remove_terminals(|info| info.thread_id != thread_id, true) {
             eprintln!("could not delete terminal records: {error}");
         }
     }
@@ -416,6 +484,15 @@ impl Service {
             std::mem::take(&mut terminals.sessions)
         };
         stop(removed);
+    }
+}
+
+fn finish_removed(removed: Vec<(PathBuf, Process)>) {
+    for (path, process) in removed {
+        if let Process::Live(pty) = process {
+            pty.join();
+        }
+        remove_journal(&path);
     }
 }
 

@@ -84,7 +84,7 @@ impl Service {
                 Duration::ZERO
             };
         let setup = self
-            .workspace_lock()
+            .workspace
             .create_worktree(
                 repo,
                 base_ref,

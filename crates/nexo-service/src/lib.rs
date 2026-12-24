@@ -100,7 +100,7 @@ pub struct Service {
     /// The threads with an agent process, and the lock that orders their starts.
     /// The manager owns that lock itself, so a start it performs never holds it.
     runtimes: RuntimeManager,
-    workspace: Mutex<nexo_core::workspace::WorkspaceService>,
+    workspace: nexo_core::workspace::WorkspaceService,
     workspace_changes: nexo_core::workspace_changes::WorkspaceChanges,
     script_runner: nexo_core::project_scripts::ScriptRunner,
     git_delivery: nexo_core::workspace_delivery::GitDelivery,
@@ -149,7 +149,7 @@ impl Service {
             store,
             projector: Mutex::new(Projector::new()),
             runtimes,
-            workspace: Mutex::new(workspace),
+            workspace,
             workspace_changes: nexo_core::workspace_changes::WorkspaceChanges::default(),
             script_runner: nexo_core::project_scripts::ScriptRunner::default(),
             git_delivery: nexo_core::workspace_delivery::GitDelivery::default(),
@@ -213,12 +213,12 @@ impl Service {
     /// that has never heard of the thread, and every record would be dropped as
     /// belonging to an unknown thread.
     pub fn hydrate(&self) -> Result<usize, ServiceError> {
-        let shells = self.store.threads()?;
+        let rows = self.store.hydrate_threads()?;
+        let mut shells = Vec::with_capacity(rows.len());
         let mut projector = self.projector.lock().expect("projector lock");
-        for shell in &shells {
-            let counters = self.store.thread_counters(&shell.id)?;
-            let usage = self.store.usage(&shell.id)?;
+        for (shell, counters, usage) in rows {
             projector.hydrate(shell.clone(), counters, usage);
+            shells.push(shell);
         }
         drop(projector);
         self.terminals.lock().unwrap().restore(&shells);
@@ -637,11 +637,5 @@ impl Service {
 
     pub(crate) fn projector_lock(&self) -> std::sync::MutexGuard<'_, Projector> {
         self.projector.lock().expect("projector lock")
-    }
-
-    pub(crate) fn workspace_lock(
-        &self,
-    ) -> std::sync::MutexGuard<'_, nexo_core::workspace::WorkspaceService> {
-        self.workspace.lock().expect("workspace lock")
     }
 }
