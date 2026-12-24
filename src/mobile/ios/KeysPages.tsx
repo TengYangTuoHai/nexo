@@ -6,7 +6,7 @@
  * Save action in the navigation bar on the Add Key form.
  */
 
-import { Clipboard, Picker, View, signal } from "nsh";
+import { cleanup, Clipboard, Picker, View, signal } from "nsh";
 import type { HeaderItem } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { t } from "nsh/i18n";
@@ -40,6 +40,14 @@ import {
 const selected = signal<string | null>(null);
 const nameDraft = signal("");
 const copied = signal(false);
+let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearCopiedTimer(): void {
+  if (copiedTimer !== null) {
+    clearTimeout(copiedTimer);
+    copiedTimer = null;
+  }
+}
 
 const source = signal<"paste" | "file">("paste");
 const keyName = signal("");
@@ -54,6 +62,7 @@ export function openIosKeyDetail(id: string): void {
   const key = sshKey(id);
   selected.set(id);
   nameDraft.set(key?.name ?? "");
+  clearCopiedTimer();
   copied.set(false);
   clearKeysError();
 }
@@ -143,14 +152,22 @@ export function IosKeyDetailPage(props: { onRemoved: () => void }) {
     if (id !== null) renameKey(id, nameDraft());
   };
 
+  cleanup(() => {
+    clearCopiedTimer();
+  });
+
   const copy = () => {
     const publicKey = key()?.publicKey ?? "";
     if (publicKey === "") return;
     void Clipboard.writeText(publicKey).then((result) => {
       if (result === "failed") return;
       hapticNotification("success");
+      clearCopiedTimer();
       copied.set(true);
-      setTimeout(() => copied.set(false), 1800);
+      copiedTimer = setTimeout(() => {
+        copiedTimer = null;
+        copied.set(false);
+      }, 1800);
     });
   };
 
