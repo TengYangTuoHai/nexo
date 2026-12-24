@@ -94,6 +94,7 @@ const ICONS: Record<string, ImageAsset> = {
   dontAsk: lockIcon,
   auto: penLineIcon,
   bypassPermissions: shieldOffIcon,
+  bypass: shieldOffIcon,
 };
 
 /** The glyph for one mode id. Most ids have one mark whichever agent names

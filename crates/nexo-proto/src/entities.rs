@@ -141,6 +141,8 @@ pub const OMP_APPROVAL_WRITE: &str = "write";
 /// What a Google Antigravity ACP thread starts on: ask before edits and commands,
 /// following the user's own Antigravity permission settings.
 pub const AGY_DEFAULT: &str = "default";
+/// Google Antigravity's auto-approve mode, backed by `agy acp --dangerously-skip-permissions`.
+pub const AGY_BYPASS: &str = "bypass";
 
 /// What a freshly created thread of this agent runs with: T3 Code's default for an
 /// agent that cannot ask, the host's own default preset for one that can, and
@@ -338,9 +340,22 @@ impl WorkModeOption {
         ]
     }
 
+    /// The bypass option appended to every Antigravity mode catalog, matching
+    /// `agy acp --dangerously-skip-permissions`.
+    #[must_use]
+    pub fn agy_bypass() -> WorkModeOption {
+        WorkModeOption {
+            id: AGY_BYPASS.to_owned(),
+            name: "Bypass".to_owned(),
+            description: Some(
+                "Auto-approve edits and commands without asking.".to_owned(),
+            ),
+        }
+    }
+
     /// The modes a Google Antigravity ACP session offers before a live process
-    /// answers with its own `modes.availableModes`. No bypass mode is offered:
-    /// Antigravity starts on `default` and obeys the user's own permission rules.
+    /// answers with its own `modes.availableModes`, plus `bypass` which starts
+    /// `agy acp` with `--dangerously-skip-permissions`.
     #[must_use]
     pub fn agy_catalog() -> Vec<WorkModeOption> {
         vec![
@@ -368,6 +383,7 @@ impl WorkModeOption {
                 name: "Plan".to_owned(),
                 description: Some("Plan carefully before executing a task.".to_owned()),
             },
+            Self::agy_bypass(),
         ]
     }
 }

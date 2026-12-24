@@ -87,18 +87,19 @@ impl Service {
         }
     }
 
-    /// Ends an omp runtime so the mode being written is the mode its next process
-    /// starts with.
+    /// Ends an agent runtime whose approval/bypass flag is read only at process
+    /// start, so the mode being written is the mode its next process starts with.
     ///
-    /// omp reads `tools.approvalMode` when its process starts and has no record
-    /// that changes it, so the process cannot be told before the row is written.
-    /// Retiring it while it is doing nothing is a decision the fold already knows
-    /// how to read — the same one the capacity reclaim makes — and the thread
-    /// resumes its session on its next command. A thread with work in flight is
-    /// refused instead: killing a turn to change a mode would lose words the person
-    /// can still see.
+    /// omp reads `tools.approvalMode` when its process starts, and Antigravity
+    /// reads `--dangerously-skip-permissions` when `agy acp` starts. Neither can
+    /// toggle that launch flag on a running process. Retiring it while it is doing
+    /// nothing is a decision the fold already knows how to read — the same one the
+    /// capacity reclaim makes — and the thread resumes its session on its next
+    /// command. A thread with work in flight is refused instead: killing a turn to
+    /// change a mode would lose words the person can still see.
     pub(super) fn retire_for_approval_mode(
         &self,
+        agent: AgentKind,
         thread_id: &str,
         mode: &str,
     ) -> Result<(), ServiceError> {
@@ -106,9 +107,16 @@ impl Service {
             return Ok(());
         }
         if self.has_work_in_flight(thread_id) {
+            let reason = match agent {
+                AgentKind::Omp => "omp reads its approval mode when its process starts",
+                AgentKind::Agy => {
+                    "Antigravity reads its bypass permission flag when its process starts"
+                }
+                _ => "this agent reads its approval mode when its process starts",
+            };
             return Err(ServiceError::BadRequest(format!(
-                "omp reads its approval mode when its process starts, and this thread is in \
-                 the middle of a turn; wait for it to settle, then choose {mode}"
+                "{reason}, and this thread is in the middle of a turn; wait for it to settle, \
+                 then choose {mode}"
             )));
         }
         self.close_runtime(thread_id);

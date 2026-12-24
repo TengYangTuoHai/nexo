@@ -90,8 +90,13 @@ def read_response(expected_id):
 
 
 def main() -> None:
-    if sys.argv[1:] != ["acp", "--stdio"]:
-        sys.stderr.write(f"unexpected args: {sys.argv[1:]}\n")
+    args = sys.argv[1:]
+    if args == ["acp", "--stdio"]:
+        skip_permissions = False
+    elif args == ["acp", "--stdio", "--dangerously-skip-permissions"]:
+        skip_permissions = True
+    else:
+        sys.stderr.write(f"unexpected args: {args}\n")
         sys.exit(2)
 
     session_id = "fake-agy-session"
@@ -191,6 +196,20 @@ def main() -> None:
                 subprocess.Popen(["sleep", "30"])
                 send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
             if "ask permission" in text:
+                if skip_permissions:
+                    send({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": session_id,
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "permission:auto-approved"},
+                            },
+                        },
+                    })
+                    send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+                    continue
                 perm_id = 9001
                 send({
                     "jsonrpc": "2.0",

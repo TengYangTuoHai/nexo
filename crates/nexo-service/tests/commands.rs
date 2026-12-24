@@ -751,6 +751,59 @@ fn a_draft_can_read_its_agents_work_modes_without_a_thread() {
 }
 
 #[test]
+fn agy_catalog_offers_bypass_and_accepts_switching_to_it() {
+    let harness = Harness::new("agy-workmode-bypass");
+    let answer = harness.request(
+        "cmd-agy-workmodes",
+        Method::PiAvailableWorkModes,
+        json!({ "agent": "agy" }),
+    );
+    assert!(answer.ok, "{answer:?}");
+    let modes = answer.data.as_ref().expect("data")["data"]["modes"]
+        .as_array()
+        .expect("modes");
+    assert!(
+        modes
+            .iter()
+            .any(|row| row["id"] == json!("bypass") && row["name"] == json!("Bypass")),
+        "expected Bypass mode in agy catalog: {modes:?}"
+    );
+
+    let created = harness.request(
+        "cmd-create-agy",
+        Method::ThreadsCreate,
+        json!({ "title": "Agy", "agent": "agy" }),
+    );
+    assert!(created.ok, "{created:?}");
+    let thread_id = created.data.as_ref().expect("data")["threadId"]
+        .as_str()
+        .expect("threadId")
+        .to_owned();
+
+    let to_bypass = harness.request(
+        "cmd-agy-bypass",
+        Method::ThreadsSetWorkMode,
+        json!({ "threadId": thread_id, "workMode": "bypass" }),
+    );
+    assert!(to_bypass.ok, "{to_bypass:?}");
+    assert_eq!(
+        harness.store.thread(&thread_id).unwrap().unwrap().work_mode,
+        "bypass"
+    );
+
+    let to_default = harness.request(
+        "cmd-agy-default",
+        Method::ThreadsSetWorkMode,
+        json!({ "threadId": thread_id, "workMode": "default" }),
+    );
+    assert!(to_default.ok, "{to_default:?}");
+    assert_eq!(
+        harness.store.thread(&thread_id).unwrap().unwrap().work_mode,
+        "default"
+    );
+}
+
+#[test]
 fn accepting_edits_alone_is_refused_for_a_harness_thread_and_allowed_for_pi() {
     let harness = Harness::new("workmode-edits");
     let harness_thread = harness.request(

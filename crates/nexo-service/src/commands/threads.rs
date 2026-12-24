@@ -5,7 +5,7 @@ use super::parse::{page_request, pi_text, str_field, thread_of};
 use crate::Service;
 use crate::error::ServiceError;
 use nexo_proto::DEFAULT_PROJECT_ID;
-use nexo_proto::entities::{AgentKind, work_mode_for_agent};
+use nexo_proto::entities::{AGY_BYPASS, AgentKind, work_mode_for_agent};
 use nexo_proto::envelope::Request;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -144,11 +144,19 @@ impl Service {
         // An agent that cannot ask has nothing to be told. Pi ignores the value, so
         // the runtime is only written to when there is a live process that acts on it.
         // omp reads its approval mode when its process starts and has no record that
-        // changes it, so its process is retired instead.
+        // changes it, so its process is retired instead; Antigravity's `bypass` mode
+        // (`--dangerously-skip-permissions`) is likewise a launch flag, so entering or
+        // leaving `bypass` retires the idle process while non-bypass modes still switch
+        // live over ACP `session/set_mode`.
         match shell.agent {
             AgentKind::Pi => {}
-            AgentKind::Omp => self.retire_for_approval_mode(&thread_id, &mode)?,
+            AgentKind::Omp => self.retire_for_approval_mode(shell.agent, &thread_id, &mode)?,
             AgentKind::Ei => {}
+            AgentKind::Agy if shell.work_mode == AGY_BYPASS || mode == AGY_BYPASS => {
+                if shell.work_mode != mode {
+                    self.retire_for_approval_mode(shell.agent, &thread_id, &mode)?;
+                }
+            }
             AgentKind::Dsh | AgentKind::Codex | AgentKind::Claude | AgentKind::Agy => {
                 if let Some(handle) = self.live_runtime(&thread_id) {
                     let answer = self.ask_handle(

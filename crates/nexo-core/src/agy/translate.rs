@@ -8,7 +8,7 @@
 
 use crate::bridge::SlashCommand;
 use crate::dialogs::{ALLOW_LABEL, DENY_LABEL};
-use nexo_proto::entities::{AGY_DEFAULT, WorkModeOption};
+use nexo_proto::entities::{AGY_BYPASS, AGY_DEFAULT, WorkModeOption};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -77,6 +77,13 @@ pub struct PermissionOption {
 pub struct PendingPermission {
     pub rpc_id: RequestId,
     pub options: Vec<PermissionOption>,
+}
+
+/// Which of the two queues a prompt waits in while a turn is running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueKind {
+    Steering,
+    FollowUp,
 }
 
 /// One queued user prompt waiting for the active turn to finish.
@@ -154,6 +161,10 @@ pub struct Session {
     pub model: Option<ModelRow>,
     pub effort: Option<String>,
     pub work_mode: String,
+    /// Whether this process was launched with `--dangerously-skip-permissions`.
+    /// That flag lives for the entire subprocess, so ACP's `default` mode reports
+    /// must not overwrite `work_mode` while it is active.
+    pub bypass: bool,
     pub catalog: Vec<ModelRow>,
     pub work_modes: Vec<WorkModeOption>,
     pub commands: Vec<SlashCommand>,
@@ -161,7 +172,11 @@ pub struct Session {
     pub turn_active: bool,
     pub aborted: bool,
     pub closed: bool,
-    pub queue: VecDeque<QueuedPrompt>,
+    /// Prompts waiting while a turn is running. Steering and follow-up are kept
+    /// apart because the UI draws a pending steer in the transcript and a
+    /// follow-up in the queue card; steering runs first when the turn settles.
+    pub queued_steering: VecDeque<QueuedPrompt>,
+    pub queued_follow_up: VecDeque<QueuedPrompt>,
     next_queue: u64,
     /// Open assistant thinking/text blocks for the current step.
     blocks: Vec<StepBlock>,
@@ -183,11 +198,13 @@ impl Session {
         } else {
             work_mode
         };
+        let bypass = mode == AGY_BYPASS;
         Session {
             session_id: String::new(),
             model: None,
             effort: None,
             work_mode: mode,
+            bypass,
             catalog: Vec::new(),
             work_modes: WorkModeOption::agy_catalog(),
             commands: Vec::new(),
@@ -195,7 +212,8 @@ impl Session {
             turn_active: false,
             aborted: false,
             closed: false,
-            queue: VecDeque::new(),
+            queued_steering: VecDeque::new(),
+            queued_follow_up: VecDeque::new(),
             next_queue: 0,
             blocks: Vec::new(),
             tools: HashMap::new(),
@@ -216,9 +234,10 @@ impl Session {
         if let Some(modes) = result.get("modes") {
             let parsed_modes = parse_modes(modes);
             if !parsed_modes.is_empty() {
-                self.work_modes = parsed_modes;
+                self.work_modes = with_bypass_mode(parsed_modes);
             }
-            if let Some(current) = modes.get("currentModeId").and_then(Value::as_str)
+            if !self.bypass
+                && let Some(current) = modes.get("currentModeId").and_then(Value::as_str)
                 && !current.trim().is_empty()
             {
                 self.work_mode = current.to_owned();
@@ -255,12 +274,14 @@ impl Session {
                         }
                     }
                     "mode" => {
-                        if let Some(mode_id) = current {
+                        if !self.bypass
+                            && let Some(mode_id) = current
+                        {
                             self.work_mode = mode_id.to_owned();
                         }
                         let mode_rows = parse_option_list(option.get("options"));
                         if !mode_rows.is_empty() {
-                            self.work_modes = mode_rows;
+                            self.work_modes = with_bypass_mode(mode_rows);
                         }
                     }
                     _ => {}
@@ -364,35 +385,57 @@ impl Session {
         })
     }
 
-    pub fn enqueue(&mut self, text: &str, images: &[Value]) -> Value {
+    /// Whether a prompt sent now must wait in the queue rather than start immediately.
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        self.turn_active
+            || !self.queued_steering.is_empty()
+            || !self.queued_follow_up.is_empty()
+    }
+
+    pub fn enqueue(&mut self, kind: QueueKind, text: &str, images: &[Value]) -> Value {
         self.next_queue += 1;
-        self.queue.push_back(QueuedPrompt {
+        let prompt = QueuedPrompt {
             id: format!("agy-q{}", self.next_queue),
             text: text.to_owned(),
             images: images.to_vec(),
-        });
+        };
+        match kind {
+            QueueKind::Steering => self.queued_steering.push_back(prompt),
+            QueueKind::FollowUp => self.queued_follow_up.push_back(prompt),
+        }
         self.queue_record()
     }
 
     pub fn pop_next(&mut self) -> Option<(QueuedPrompt, Value)> {
-        let prompt = self.queue.pop_front()?;
+        let prompt = self
+            .queued_steering
+            .pop_front()
+            .or_else(|| self.queued_follow_up.pop_front())?;
+        self.turn_active = true;
         let record = self.queue_record();
         Some((prompt, record))
     }
 
     pub fn clear_queue(&mut self) -> Value {
-        self.queue.clear();
+        self.queued_steering.clear();
+        self.queued_follow_up.clear();
         self.queue_record()
     }
 
     #[must_use]
     pub fn queue_record(&self) -> Value {
-        let items: Vec<Value> = self
-            .queue
-            .iter()
-            .map(|item| json!({ "id": item.id, "text": item.text }))
-            .collect();
-        json!({ "type": "queue_update", "items": items })
+        let items = |queue: &VecDeque<QueuedPrompt>| -> Vec<Value> {
+            queue
+                .iter()
+                .map(|item| json!({ "id": item.id, "text": item.text }))
+                .collect()
+        };
+        json!({
+            "type": "queue_update",
+            "steering": items(&self.queued_steering),
+            "followUp": items(&self.queued_follow_up),
+        })
     }
 
     pub fn take_permission(&mut self, dialog_id: &str) -> Option<PendingPermission> {
@@ -553,10 +596,11 @@ pub fn notification(state: &mut Session, method: &str, params: &Value) -> Transl
             state.commands = parse_commands(update);
         }
         "current_mode_update" => {
-            if let Some(mode_id) = update
-                .get("currentModeId")
-                .and_then(Value::as_str)
-                .filter(|id| !id.trim().is_empty())
+            if !state.bypass
+                && let Some(mode_id) = update
+                    .get("currentModeId")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
             {
                 state.work_mode = mode_id.to_owned();
                 out.records
@@ -1399,6 +1443,13 @@ fn tool_output_text(update: &Value, has_inline_images: bool) -> Option<String> {
     None
 }
 
+fn with_bypass_mode(mut modes: Vec<WorkModeOption>) -> Vec<WorkModeOption> {
+    if !modes.iter().any(|mode| mode.id == AGY_BYPASS) {
+        modes.push(WorkModeOption::agy_bypass());
+    }
+    modes
+}
+
 fn parse_modes(modes: &Value) -> Vec<WorkModeOption> {
     modes
         .get("availableModes")
@@ -1631,7 +1682,8 @@ mod tests {
 
         assert_eq!(session.session_id, "e00217c1-feaa-4898-a87e-2795ff8e5ba4");
         assert_eq!(session.work_mode, "default");
-        assert_eq!(session.work_modes.len(), 4);
+        assert_eq!(session.work_modes.len(), 5);
+        assert!(session.work_modes.iter().any(|mode| mode.id == AGY_BYPASS && mode.name == "Bypass"));
         assert_eq!(session.model.as_ref().unwrap().id, "gemini-4-neon");
         assert_eq!(session.effort.as_deref(), Some("high"));
 
@@ -1639,6 +1691,61 @@ mod tests {
         assert_eq!(neon.efforts, vec!["low", "high", "xhigh"]);
         let orchestrator = session.catalog_row("gemini-pro-orchestrator-neon").unwrap();
         assert!(orchestrator.efforts.is_empty());
+    }
+
+    #[test]
+    fn bypass_mode_survives_acp_mode_and_config_updates() {
+        let mut session = Session::new(AGY_BYPASS.to_owned());
+        assert!(session.bypass);
+        session.adopt_session(&sample_session_response());
+        assert_eq!(session.work_mode, AGY_BYPASS);
+        assert!(session.work_modes.iter().any(|mode| mode.id == AGY_BYPASS));
+
+        let current_update = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "sessionId": "e00217c1-feaa-4898-a87e-2795ff8e5ba4",
+                "update": {
+                    "sessionUpdate": "current_mode_update",
+                    "currentModeId": "default"
+                }
+            }),
+        );
+        assert_eq!(session.work_mode, AGY_BYPASS);
+        assert!(current_update.records.is_empty());
+
+        let config_update = notification(
+            &mut session,
+            "session/update",
+            &json!({
+                "sessionId": "e00217c1-feaa-4898-a87e-2795ff8e5ba4",
+                "update": {
+                    "sessionUpdate": "config_option_update",
+                    "configOptions": [
+                        {
+                            "id": "mode",
+                            "name": "Mode",
+                            "category": "mode",
+                            "type": "select",
+                            "currentValue": "default",
+                            "options": [
+                                { "value": "default", "name": "Default" },
+                                { "value": "auto", "name": "Auto" }
+                            ]
+                        }
+                    ]
+                }
+            }),
+        );
+        assert_eq!(session.work_mode, AGY_BYPASS);
+        assert!(session.work_modes.iter().any(|mode| mode.id == AGY_BYPASS));
+        assert!(
+            !config_update
+                .records
+                .iter()
+                .any(|record| record["type"] == json!("work_mode_update"))
+        );
     }
 
     #[test]
@@ -2155,5 +2262,34 @@ mod tests {
             }),
         );
         assert!(failed.image_reads.is_empty());
+    }
+
+    #[test]
+    fn queue_updates_report_steering_and_follow_up_and_drain_steering_first() {
+        let mut session = Session::new(AGY_DEFAULT.to_owned());
+        let first = session.enqueue(QueueKind::FollowUp, "later", &[]);
+        assert_eq!(first["type"], json!("queue_update"));
+        assert_eq!(first["steering"], json!([]));
+        assert_eq!(first["followUp"], json!([{ "id": "agy-q1", "text": "later" }]));
+        assert!(first.get("items").is_none());
+
+        let second = session.enqueue(QueueKind::Steering, "urgent", &[]);
+        assert_eq!(second["steering"], json!([{ "id": "agy-q2", "text": "urgent" }]));
+        assert_eq!(second["followUp"], json!([{ "id": "agy-q1", "text": "later" }]));
+        assert!(session.is_busy());
+
+        let (popped_first, after_first) = session.pop_next().expect("steering pops first");
+        assert_eq!(popped_first.text, "urgent");
+        assert!(session.turn_active);
+        assert_eq!(after_first["steering"], json!([]));
+        assert_eq!(after_first["followUp"], json!([{ "id": "agy-q1", "text": "later" }]));
+
+        let (popped_second, after_second) = session.pop_next().expect("follow-up pops second");
+        assert_eq!(popped_second.text, "later");
+        assert_eq!(after_second["steering"], json!([]));
+        assert_eq!(after_second["followUp"], json!([]));
+
+        let cleared = session.clear_queue();
+        assert_eq!(cleared, json!({ "type": "queue_update", "steering": [], "followUp": [] }));
     }
 }

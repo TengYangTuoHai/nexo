@@ -250,3 +250,168 @@ fn attaches_local_image_bytes_for_read_file_image_calls() {
 
     session.join();
 }
+
+#[test]
+fn bypass_mode_launches_with_skip_permissions_and_keeps_bypass_state() {
+    let scratch = Scratch::new("agy-bypass");
+    let mut cfg = fake(&scratch, None);
+    cfg.work_mode = "bypass".to_owned();
+    let (session, records) = AgySession::start(&cfg, 5).expect("start bypass");
+
+    let modes = session.work_modes();
+    assert!(modes.iter().any(|m| m.id == "bypass" && m.name == "Bypass"));
+
+    // Changing model/effort sends `configOptions` whose `mode` still says `default`;
+    // the session must stay on `bypass` because `--dangerously-skip-permissions` is active.
+    let effort_ans = session
+        .request(
+            json!({ "type": "set_thinking_level", "level": "low" }),
+            Duration::from_secs(5),
+        )
+        .expect("set_thinking_level");
+    assert_eq!(effort_ans["success"], json!(true));
+
+    // Toggling off bypass on a live session is refused (the service retires the process instead).
+    let live_toggle = session
+        .request(
+            json!({ "type": "set_work_mode", "mode": "default" }),
+            Duration::from_secs(5),
+        )
+        .expect("set_work_mode");
+    assert_eq!(live_toggle["success"], json!(false));
+
+    // In bypass mode `fake-agy` received `--dangerously-skip-permissions`, so asking for
+    // permission auto-approves without emitting `extension_ui_request`.
+    let prompt_ans = session
+        .request(
+            json!({ "type": "prompt", "message": "ask permission please" }),
+            Duration::from_secs(5),
+        )
+        .expect("prompt");
+    assert_eq!(prompt_ans["success"], json!(true));
+
+    let settled = until(&records, |r| r["type"] == json!("agent_settled"));
+    assert!(!settled.iter().any(|r| r["type"] == json!("extension_ui_request")));
+    assert!(settled.iter().any(|r| {
+        r["type"] == json!("message_update")
+            && r["assistantMessageEvent"]["delta"] == json!("permission:auto-approved")
+    }));
+
+    let modes_after = session
+        .request(json!({ "type": "available_work_modes" }), Duration::from_secs(5))
+        .expect("available_work_modes");
+    assert!(
+        modes_after["data"]["modes"]
+            .as_array()
+            .expect("modes")
+            .iter()
+            .any(|m| m["id"] == json!("bypass"))
+    );
+
+    session.join();
+}
+
+#[test]
+fn queued_follow_up_and_steer_emit_queue_updates_while_turn_is_running() {
+    let scratch = Scratch::new("agy-queue-live");
+    let (session, records) = AgySession::start(&fake(&scratch, None), 6).expect("start");
+
+    // Start a turn that blocks waiting on a permission answer so follow-up / steer
+    // requests arrive while the turn is genuinely in flight.
+    let prompt_ans = session
+        .request(
+            json!({ "type": "prompt", "message": "ask permission please" }),
+            Duration::from_secs(5),
+        )
+        .expect("prompt");
+    assert_eq!(prompt_ans["success"], json!(true));
+
+    let asked = until(&records, |r| r["type"] == json!("extension_ui_request"));
+    let dialog_id = asked
+        .iter()
+        .find(|r| r["type"] == json!("extension_ui_request"))
+        .expect("dialog request")["id"]
+        .as_str()
+        .expect("dialog id")
+        .to_owned();
+
+    let follow_ans = session
+        .request(
+            json!({ "type": "follow_up", "message": "after this turn" }),
+            Duration::from_secs(5),
+        )
+        .expect("follow_up");
+    assert_eq!(follow_ans["success"], json!(true));
+    assert_eq!(follow_ans["data"]["disposition"], json!("queued"));
+
+    let steer_ans = session
+        .request(
+            json!({ "type": "steer", "message": "steer first" }),
+            Duration::from_secs(5),
+        )
+        .expect("steer");
+    assert_eq!(steer_ans["success"], json!(true));
+    assert_eq!(steer_ans["data"]["disposition"], json!("queued"));
+
+    // Both queued prompts must be visible via `queue_update` with `steering` and
+    // `followUp` BEFORE the running turn finishes.
+    let queued_seen = until(&records, |r| {
+        r["type"] == json!("queue_update")
+            && r["steering"]
+                .as_array()
+                .is_some_and(|items| items.len() == 1)
+            && r["followUp"]
+                .as_array()
+                .is_some_and(|items| items.len() == 1)
+    });
+    let latest_queue = queued_seen
+        .iter()
+        .rev()
+        .find(|r| r["type"] == json!("queue_update"))
+        .expect("queue_update");
+    assert_eq!(latest_queue["steering"][0]["text"], json!("steer first"));
+    assert_eq!(latest_queue["followUp"][0]["text"], json!("after this turn"));
+
+    // Now let the first turn settle; steering drains first, then follow-up.
+    let answer = session
+        .request(
+            json!({
+                "type": "extension_ui_response",
+                "id": dialog_id,
+                "value": "Allow once",
+                "cancelled": false,
+            }),
+            Duration::from_secs(5),
+        )
+        .expect("answer permission");
+    assert_eq!(answer["success"], json!(true));
+
+    let mut settled_turns = 0usize;
+    let mut user_texts = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut saw_empty_queue = false;
+    while Instant::now() < deadline && settled_turns < 3 {
+        if let Ok(record) = records.recv_timeout(Duration::from_millis(500)) {
+            let v = record.value;
+            if v["type"] == json!("queue_update")
+                && v["steering"] == json!([])
+                && v["followUp"] == json!([])
+            {
+                saw_empty_queue = true;
+            }
+            if v["type"] == json!("message_end") && v["message"]["role"] == json!("user")
+                && let Some(text) = v["message"]["content"][0]["text"].as_str()
+            {
+                user_texts.push(text.to_owned());
+            }
+            if v["type"] == json!("agent_settled") {
+                settled_turns += 1;
+            }
+        }
+    }
+    assert_eq!(settled_turns, 3, "all three turns should settle");
+    assert_eq!(user_texts, vec!["steer first", "after this turn"]);
+    assert!(saw_empty_queue, "queue_update should drain to empty");
+
+    session.join();
+}

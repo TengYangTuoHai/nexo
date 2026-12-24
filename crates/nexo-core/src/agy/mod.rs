@@ -6,10 +6,11 @@
 //!
 //! * **No credential extraction or proxying.** It relies on the user's own
 //!   `agy login` / `agy acp --login` state and never reads `~/.gemini` tokens.
-//! * **No override or bypass flags.** It passes only `acp --stdio` (never
-//!   `--dangerously-skip-permissions`, `--override_user_agent_name` or custom
-//!   endpoints). Permission requests are surfaced as `extension_ui_request`
-//!   dialogs so the person decides.
+//! * **No override flags or custom endpoints.** It passes `acp --stdio` (plus
+//!   `--dangerously-skip-permissions` only when the thread explicitly chooses
+//!   `bypass`; never `--override_user_agent_name` or custom endpoints). Any
+//!   permission request `agy` emits is surfaced as an `extension_ui_request`
+//!   dialog so the person decides.
 //! * **One queue worker per session.** `session/prompt` blocks until the turn
 //!   settles, so running it on a dedicated worker keeps the stdout reader free
 //!   to stream `session/update` notifications and answer permission requests.
@@ -22,7 +23,7 @@ use crate::records::{RecordSink, record_stream};
 use crate::runtime::Transport;
 use base64::Engine as _;
 use nexo_proto::MAX_FRAME_BYTES;
-use nexo_proto::entities::{WorkMode, WorkModeOption};
+use nexo_proto::entities::{AGY_BYPASS, WorkMode, WorkModeOption};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
@@ -36,7 +37,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use translate::{LocalImageRead, RequestId, Session};
+use translate::{LocalImageRead, QueueKind, RequestId, Session};
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(90);
@@ -281,7 +282,10 @@ impl AgySession {
             (session.session_id.clone(), requested, session.work_mode.clone())
         };
 
-        if !requested_mode.is_empty() && requested_mode != current_mode {
+        if !requested_mode.is_empty()
+            && requested_mode != AGY_BYPASS
+            && requested_mode != current_mode
+        {
             let _ = rpc.request(
                 "session/set_mode",
                 json!({
@@ -331,7 +335,10 @@ impl AgySession {
     fn command(&self, record: &Value, _timeout: Duration) -> Result<Value, BridgeError> {
         let command = record.get("type").and_then(Value::as_str).unwrap_or("");
         let answer = match command {
-            "prompt" | "follow_up" | "steer" => self.submit_prompt(record),
+            "prompt" | "follow_up" => self.submit_prompt(record, QueueKind::FollowUp),
+            // Antigravity ACP's `session/prompt` has no mid-turn injection; a steer
+            // waits in the steering queue and runs before follow-ups when the turn ends.
+            "steer" => self.submit_prompt(record, QueueKind::Steering),
             "abort" => self.abort(),
             "get_state" => Ok(json!({
                 "success": true,
@@ -422,7 +429,7 @@ impl AgySession {
             .collect()
     }
 
-    fn submit_prompt(&self, record: &Value) -> Result<Value, BridgeError> {
+    fn submit_prompt(&self, record: &Value, kind: QueueKind) -> Result<Value, BridgeError> {
         let text = record
             .get("message")
             .and_then(Value::as_str)
@@ -438,8 +445,8 @@ impl AgySession {
         }
         let queued = {
             let mut state = self.state.lock().expect("agy state");
-            if state.turn_active {
-                Some(state.enqueue(&text, &images))
+            if state.is_busy() {
+                Some(state.enqueue(kind, &text, &images))
             } else {
                 state.turn_active = true;
                 None
@@ -565,7 +572,20 @@ impl AgySession {
         if mode.trim().is_empty() {
             return Ok(json!({ "success": false, "error": "that is not a work mode" }));
         }
-        let session_id = self.state.lock().expect("agy state").session_id.clone();
+        let (session_id, bypass) = {
+            let state = self.state.lock().expect("agy state");
+            (state.session_id.clone(), state.bypass)
+        };
+        let wants_bypass = mode == AGY_BYPASS;
+        if wants_bypass && bypass {
+            return Ok(json!({ "success": true }));
+        }
+        if wants_bypass != bypass {
+            return Ok(json!({
+                "success": false,
+                "error": "switching Antigravity bypass mode requires restarting the session",
+            }));
+        }
         match self.rpc.request(
             "session/set_mode",
             json!({
@@ -714,9 +734,11 @@ impl Drop for AgySession {
 /// from an SSH session, and the child would otherwise inherit them too.
 fn spawn_command(config: &AgyConfig) -> Command {
     let mut command = Command::new(&config.program);
+    command.arg("acp").arg("--stdio");
+    if config.work_mode == AGY_BYPASS {
+        command.arg("--dangerously-skip-permissions");
+    }
     command
-        .arg("acp")
-        .arg("--stdio")
         .current_dir(&config.cwd)
         .env("PATH", &config.path)
         .env_remove("SSH_CLIENT")
