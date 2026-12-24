@@ -186,10 +186,11 @@ jobs:
 
   package-windows:
     needs: check
-    # Mirrors `release.yml`'s Windows job, plus the preview version this commit
-    # builds under. The version is computed here exactly as on the other
-    # runners; the publish job compares every platform's preview-version file.
-    runs-on: nexo-windows
+    # Mirrors `release.yml`'s Windows job on a GitHub-hosted runner (the
+    # self-hosted Windows/WSL soft-router machine dropped TLS handshakes too
+    # often for reliable previews), plus the preview version this commit builds
+    # under. The publish job compares every platform's preview-version file.
+    runs-on: windows-latest
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -212,24 +213,18 @@ jobs:
             Write-Error 'No release tag found: this repository cannot derive a preview version'
             exit 1
           }
-      - name: Check the Windows build machine
+      - name: Install nsh
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $cargo = Get-Command cargo -ErrorAction SilentlyContinue
-          if (-not $cargo) {
-            Write-Error 'the runner needs cargo on PATH; install Rust from https://rustup.rs'
-            exit 1
-          }
-          $nsh = Get-Command nsh -ErrorAction SilentlyContinue
-          if (-not $nsh) {
-            Write-Error 'the runner needs nsh on PATH: irm https://nsh.dev/install.ps1 | iex'
-            exit 1
-          }
+          irm https://nsh.dev/install.ps1 | iex
+          $nshBin = Join-Path $env:LOCALAPPDATA 'nsh\bin'
+          $nshBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "$nshBin;$env:PATH"
           $installed = (& nsh --version | Select-Object -First 1)
           $expected = 'nsh ' + $env:NSH_VERSION.TrimStart('v') + ' '
           if (-not $installed.StartsWith($expected)) {
-            Write-Error "the runner needs nsh $env:NSH_VERSION, found: $installed"
+            Write-Error "expected nsh $env:NSH_VERSION, found: $installed"
             exit 1
           }
           & rustc --version

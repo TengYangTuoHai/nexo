@@ -112,33 +112,27 @@ jobs:
   package-windows:
     permissions:
       contents: read
-    # The Windows machine is checked, not configured, like the macOS one: Rust
-    # with edition-2024 support, nsh at the workflow's pinned version, and
-    # Python 3.11+ behind the `py` launcher for `scripts/preview-version.py`.
-    runs-on: nexo-windows
+    # Runs on a GitHub-hosted Windows runner (the self-hosted Windows/WSL
+    # soft-router machine dropped TLS handshakes too often for reliable
+    # releases), installing the workflow's pinned `nsh` version.
+    runs-on: windows-latest
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check the Windows build machine
+      - name: Install nsh
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $cargo = Get-Command cargo -ErrorAction SilentlyContinue
-          if (-not $cargo) {
-            Write-Error 'the runner needs cargo on PATH; install Rust from https://rustup.rs'
-            exit 1
-          }
-          $nsh = Get-Command nsh -ErrorAction SilentlyContinue
-          if (-not $nsh) {
-            Write-Error 'the runner needs nsh on PATH: irm https://nsh.dev/install.ps1 | iex'
-            exit 1
-          }
+          irm https://nsh.dev/install.ps1 | iex
+          $nshBin = Join-Path $env:LOCALAPPDATA 'nsh\bin'
+          $nshBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = "$nshBin;$env:PATH"
           $installed = (& nsh --version | Select-Object -First 1)
           $expected = 'nsh ' + $env:NSH_VERSION.TrimStart('v') + ' '
           if (-not $installed.StartsWith($expected)) {
-            Write-Error "the runner needs nsh $env:NSH_VERSION, found: $installed"
+            Write-Error "expected nsh $env:NSH_VERSION, found: $installed"
             exit 1
           }
           & py -3 -c 'import tomllib' 2>$null
