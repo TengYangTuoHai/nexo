@@ -7,6 +7,7 @@ import {
   dismissWatchedDoneMark,
   doneMarkVisible,
   hasDefaultThreadTitle,
+  hasRunInFlight,
   isDone,
   isSettled,
   isThreadWorking,
@@ -64,6 +65,18 @@ function shell(overrides: Partial<ThreadShell> = {}): ThreadShell {
 
 const T0 = Date.parse("2023-11-14T22:13:20.000Z");
 const SECOND = 1_000;
+
+test("only a started turn is in flight to steer into", () => {
+  /* The first prompt passes through preparing, starting and queued before the
+   * agent's agent_start; a second prompt in that window is a new turn, so the
+   * composer must not offer steer until the turn is actually running. */
+  expect(hasRunInFlight(shell({ activityRunStatus: "preparing" }))).toBe(false);
+  expect(hasRunInFlight(shell({ activityRunStatus: "starting" }))).toBe(false);
+  expect(hasRunInFlight(shell({ activityRunStatus: "queued" }))).toBe(false);
+  expect(hasRunInFlight(shell({ activityRunStatus: "running" }))).toBe(true);
+  expect(hasRunInFlight(shell({ activityRunStatus: "waiting" }))).toBe(true);
+  expect(hasRunInFlight(shell())).toBe(false);
+});
 
 test("working is derived from the run, and survives the exit grace", () => {
   const running = shell({ activityRunStatus: "running" });

@@ -25,11 +25,11 @@ export function resolveDispatchMode(input: { running: boolean; alternateModifier
 export type ComposerAction =
   | { phase: "send"; mode: DispatchMode }
   | { phase: "stop" }
-  | { phase: "submitting"; preparation: "preparing" | "starting" | null };
+  | { phase: "submitting"; preparation: "preparing" | "starting" | "queued" | null };
 
 export function resolveComposerAction(input: {
   locked: boolean;
-  preparation: "preparing" | "starting" | null;
+  preparation: "preparing" | "starting" | "queued" | null;
   running: boolean;
   hasDraft: boolean;
   alternateModifier: boolean;

@@ -624,12 +624,12 @@ export const submissionTransportPending = computed(() => {
 });
 export const submissionPreparation = computed(() => {
   const status = currentShell()?.activityRunStatus;
-  return status === "preparing" || status === "starting" ? status : null;
+  return status === "preparing" || status === "starting" || status === "queued" ? status : null;
 });
 export const submissionLocked = computed(() => submissionTransportPending() || submissionPreparation() !== null);
 export function threadSubmissionPreparing(id: string): boolean {
   const status = projectedShell(id)?.activityRunStatus;
-  return status === "preparing" || status === "starting"
+  return status === "preparing" || status === "starting" || status === "queued"
     || (activeThreadId() === id && submissionTransportPending());
 }
 /** The last image a paste refused, and why. Cleared by the next paste or removal. */

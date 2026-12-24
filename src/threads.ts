@@ -285,11 +285,15 @@ export function liveBackgroundJobs(jobs: readonly Job[]): Job[] {
 /** Whether a turn is in flight right now, without the exit grace `isThreadWorking`
  * keeps for the shelves.
  *
- * Only a running turn has a step to steer into: Pi holds a `steer` until the run it
- * was aimed at reaches its next step, so a prompt offered as one after the run ended
- * would sit in Pi's queue with nothing to deliver it. */
+ * Only a turn the agent has actually started has a step to steer into: Pi holds a
+ * `steer` until the run it was aimed at reaches its next step, so a prompt offered
+ * as one after the run ended would sit in Pi's queue with nothing to deliver it.
+ * `preparing` and `starting` are still the daemon admitting the first prompt, and
+ * `queued` is the transport's acknowledgement landing before the agent's
+ * `agent_start` — none of those has a running turn yet, so a second prompt in
+ * that window is a new turn, not a steer into the first. */
 export function hasRunInFlight(shell: ThreadShell): boolean {
-  return shell.activityRunStatus !== null;
+  return shell.activityRunStatus === "running" || shell.activityRunStatus === "waiting";
 }
 
 /** What a row says about the run it has in flight: T3 Code's `topStatus`, the state
