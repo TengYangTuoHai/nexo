@@ -1159,6 +1159,9 @@ export function Composer(props: { autoFocus?: boolean }) {
           </View>
         </If>
         <View
+          onPress={() => {
+            if (compactComposer()) input?.focus();
+          }}
           style={
             compactComposer()
               ? {
@@ -1251,10 +1254,11 @@ export function Composer(props: { autoFocus?: boolean }) {
             autoFocus={props.autoFocus ?? true}
             style={{
               width: "100%",
-              /* Android centers the glyphs in the field, so there the field is the
-               * whole pill and the text sits on its centre; iOS draws a field from
-               * its top, so there it is one line, centered by the row around it. */
-              minHeight: compactComposer() ? (android ? COMPACT_HEIGHT : COMPACT_LINE_HEIGHT) : ios ? 36 : MIN_EDITOR_HEIGHT,
+              /* Keep the compact field at one line's own height so the 48dp row's
+               * `justifyContent: "center"` centres the glyphs on both platforms,
+               * instead of relying on Android's multiline `EditText` applying
+               * `textAlignVertical: "center"` inside a full-pill box. */
+              minHeight: compactComposer() ? (android ? 0 : COMPACT_LINE_HEIGHT) : ios ? 36 : MIN_EDITOR_HEIGHT,
               maxHeight: compactComposer() ? (android ? COMPACT_HEIGHT : COMPACT_LINE_HEIGHT) : MAX_EDITOR_HEIGHT,
               paddingTop: compactComposer() ? 0 : ios ? 2 : 4,
               paddingBottom: compactComposer() ? 0 : ios ? 2 : 4,
@@ -1266,8 +1270,8 @@ export function Composer(props: { autoFocus?: boolean }) {
               caretColor: ios ? iosTheme.accent : palette.primary,
               fontSize: ios ? 16 : 14,
               /* Android puts extra lineHeight leading below the glyphs, so leaving
-               * it unset in the compact pill lets Gravity.CENTER_VERTICAL center
-               * the text on the font's own metrics instead of riding high. */
+               * it unset in the compact pill lets the row centre the text on the
+               * font's own metrics instead of riding high. */
               lineHeight: compactComposer() && android ? undefined : ios ? 22 : EDITOR_LINE_HEIGHT,
               backgroundColor: "transparent",
               borderWidth: 0,
