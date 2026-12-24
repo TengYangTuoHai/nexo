@@ -414,16 +414,47 @@ impl Bridge {
     }
 
     /// Waits for the reader threads to finish, so a retired runtime leaves no
-    /// thread behind holding its pipes.
+    /// thread behind holding its pipes. The wait is bounded: a reader blocked
+    /// on a pipe a child of the agent still holds must not hold a retirement
+    /// forever. `join_within` carries the bound; this is the one callers that
+    /// wait for the process itself use.
     pub fn join(&self) {
+        self.join_within(std::time::Duration::from_secs(60));
+    }
+
+    /// Waits for the reader threads to finish, but no longer than `timeout`.
+    /// A reader blocked on a pipe a child of the agent still holds must not
+    /// make a retirement wait for the child, which can outlive its parent by
+    /// an arbitrary amount. A reader still running when the wait runs out is
+    /// left behind; it ends when the pipe closes.
+    pub fn join_within(&self, timeout: std::time::Duration) {
+        let deadline = std::time::Instant::now() + timeout;
         let readers = {
             let mut guard = self.inner.readers.lock().expect("readers lock");
             std::mem::take(&mut *guard)
         };
         for reader in readers {
-            let _ = reader.join();
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            if !wait_for_thread(reader, remaining) {
+                break;
+            }
         }
     }
+}
+
+/// Waits for a thread to finish, but no longer than `timeout`. A thread still
+/// running at the deadline is detached, not taken back: its handle is dropped
+/// inside the helper, so the thread finishes on its own. `true` when it ended.
+fn wait_for_thread(handle: std::thread::JoinHandle<()>, timeout: Duration) -> bool {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = handle.join();
+        let _ = done.send(());
+    });
+    finished.recv_timeout(timeout).is_ok()
 }
 
 impl std::fmt::Debug for Bridge {

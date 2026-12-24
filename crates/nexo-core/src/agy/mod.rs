@@ -22,6 +22,8 @@ use crate::runtime::Transport;
 use nexo_proto::entities::{WorkMode, WorkModeOption};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -172,9 +174,14 @@ impl AgySession {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // A new process group, so stopping the session takes the tool calls
+        // `agy` started with it rather than only the process we spawned.
+        #[cfg(unix)]
+        command.process_group(0);
         let mut child = command
             .spawn()
             .map_err(|err| format!("failed to start `{}`: {err}", config.program.display()))?;
+        crate::process::track_child(&child);
         let stdin = child
             .stdin
             .take()
@@ -671,15 +678,27 @@ impl Transport for AgySession {
     }
 
     fn join(&self) {
+        self.join_within(Duration::from_secs(60));
+    }
+
+    fn join_within(&self, timeout: Duration) {
         self.close();
-        if let Some(handle) = self.worker.lock().expect("agy worker").take() {
-            let _ = handle.join();
-        }
-        if let Some(handle) = self.reader.lock().expect("agy reader").take() {
-            let _ = handle.join();
-        }
-        if let Some(handle) = self.stderr_reader.lock().expect("agy stderr").take() {
-            let _ = handle.join();
+        // A reader blocked on a pipe a child of `agy` still holds does not end
+        // when `agy` exits, and a turn worker blocked on `session/prompt` does
+        // not end when the worker is told to stop. Neither may hold a
+        // retirement past `timeout`: the handles are dropped, not taken back,
+        // so the threads finish on their own once the pipe closes.
+        let deadline = std::time::Instant::now() + timeout;
+        for slot in [
+            self.worker.lock().expect("agy worker").take(),
+            self.reader.lock().expect("agy reader").take(),
+            self.stderr_reader.lock().expect("agy stderr").take(),
+        ] {
+            let Some(handle) = slot else { continue };
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() || !wait_for_thread(handle, remaining) {
+                break;
+            }
         }
     }
 }
@@ -703,9 +722,12 @@ pub fn models(config: &AgyConfig) -> Result<Vec<Value>, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    command.process_group(0);
     let mut child = command
         .spawn()
         .map_err(|err| format!("failed to start `{}`: {err}", config.program.display()))?;
+    crate::process::track_child(&child);
     let stdin = child
         .stdin
         .take()
@@ -980,9 +1002,23 @@ fn spawn_stderr_reader<R: Read + Send + 'static>(stderr: R, rpc: Arc<RpcClient>)
         .expect("spawn agy stderr reader")
 }
 
+/// Waits for a thread to finish, but no longer than `timeout`. A thread still
+/// running at the deadline is detached, not taken back: its handle is dropped
+/// inside the helper, so the thread finishes on its own. `true` when it ended.
+fn wait_for_thread(handle: JoinHandle<()>, timeout: Duration) -> bool {
+    let (done, finished) = channel();
+    std::thread::spawn(move || {
+        let _ = handle.join();
+        let _ = done.send(());
+    });
+    finished.recv_timeout(timeout).is_ok()
+}
+
 fn terminate_child(rpc: &RpcClient, child: &mut Child, closed: &AtomicBool) {
     closed.store(true, Ordering::SeqCst);
     rpc.fail_all("Antigravity ACP server closed");
-    let _ = child.kill();
-    let _ = child.wait();
+    // The whole process group, not only `agy`: a tool call it started holds
+    // the pipes the readers wait on, and killing only the parent would leave
+    // them blocked until the child on its own decides to end.
+    crate::process::stop(child);
 }

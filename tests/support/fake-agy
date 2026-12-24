@@ -172,6 +172,13 @@ def main() -> None:
             send({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": updated}})
         elif method == "session/prompt":
             text = prompt_text(params)
+            if "spawn grandchild" in text:
+                # A tool call's child that inherits the stdio pipes and keeps
+                # them open after this process is killed: the shape of a
+                # reader that never sees EOF on its own.
+                import subprocess
+                subprocess.Popen(["sleep", "30"])
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
             if "ask permission" in text:
                 perm_id = 9001
                 send({

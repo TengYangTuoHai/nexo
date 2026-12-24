@@ -120,6 +120,30 @@ fn streams_turn_and_updates_settings_over_acp() {
 }
 
 #[test]
+fn join_returns_while_a_grandchild_holds_the_pipes() {
+    // A tool call's child inherits the stdio pipes and keeps them open after
+    // `agy` is killed, so a reader waiting for EOF never ends on its own. The
+    // session's own teardown takes the whole process group, and `join` is
+    // bounded regardless: a retirement must not wait for the grandchild.
+    let scratch = Scratch::new("agy-grandchild");
+    let (session, records) = AgySession::start(&fake(&scratch, None), 3).expect("start");
+    let _ = session
+        .request(
+            json!({ "type": "prompt", "message": "spawn grandchild" }),
+            Duration::from_secs(5),
+        )
+        .expect("prompt");
+    let _ = until(&records, |r| r["type"] == json!("agent_settled"));
+    let started = Instant::now();
+    session.join();
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "join waited on a grandchild holding the pipes: {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
 fn answers_permission_requests_and_resumes_sessions() {
     let scratch = Scratch::new("agy-perm");
     let (session, records) =

@@ -179,12 +179,14 @@ test("a command that may start an agent gets the daemon's own bound", async () =
   await new DaemonCommands(catalog).catalog("dsh", "/repo");
   expect(catalog.only().options.timeoutMs).toBeGreaterThan(120_000);
 
-  /* What only asks a process that is already running keeps the socket's bound: the
-   * daemon never starts anything for it. */
+  /* Work modes are answered from the daemon's own state, but through the
+   * runtime table, and a retirement of some other thread can hold that table
+   * for a while — so this takes the slow bound too, or the picker reports a
+   * timeout over a daemon that is still right. */
   const modes = new FakeTransport();
   modes.replies({ threadId: "t-1", data: { modes: [] } });
   await new DaemonCommands(modes).availableWorkModes("t-1");
-  expect(modes.only().options.timeoutMs).toBeUndefined();
+  expect(modes.only().options.timeoutMs).toBeGreaterThan(120_000);
 
   const draftModes = new FakeTransport();
   draftModes.replies({ data: { modes: [] } });

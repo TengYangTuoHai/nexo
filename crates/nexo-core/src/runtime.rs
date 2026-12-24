@@ -24,6 +24,10 @@
 //!   without its process, do not queue behind somebody else's boot; a second caller
 //!   wanting the same thread waits for that one start rather than opening a second
 //!   process over one conversation.
+//! * **A stop does not hold the table either.** Stopping a process can wait on a
+//!   child that still holds its pipes, so a retirement removes the runtime under
+//!   the lock and stops it after. The table must not be held for a process that
+//!   is dying at its own pace.
 
 use crate::bridge::{Bridge, BridgeConfig, BridgeError, Record, REQUEST_TIMEOUT};
 use crate::codex::CodexSession;
@@ -52,6 +56,13 @@ const START_WAIT: Duration = Duration::from_secs(180);
 /// How often a waiting caller looks again. The signal is what normally wakes it;
 /// the tick is the floor under a starter that never signals.
 const START_TICK: Duration = Duration::from_millis(200);
+
+/// How long a retirement waits for a dying process's reader threads before
+/// leaving them to finish on their own. The stop itself is bounded by the
+/// process teardown, and the readers end when the pipes close; a child of the
+/// agent holding a pipe open can keep them waiting arbitrarily long, and the
+/// table must not wait with them.
+const STOP_JOIN_WAIT: Duration = Duration::from_secs(5);
 
 /// Why a runtime could not be used. Each case is a different thing for the user to
 /// fix, which is why they are not collapsed into one string.
@@ -199,6 +210,23 @@ pub trait Transport: Send + Sync {
     }
     fn close(&self);
     fn join(&self);
+    /// Like [`Self::join`], but waits at most `timeout` for the reader threads
+    /// to end. A reader blocked on a pipe a child of the agent still holds
+    /// must not make a retirement wait for the child, which can outlive its
+    /// parent by an arbitrary amount. The default polls `join` until the
+    /// budget runs out, so a transport whose `join` itself blocks on a pipe
+    /// must override this with a bounded wait of its own.
+    fn join_within(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            self.join();
+            if self.is_alive() {
+                std::thread::sleep(Duration::from_millis(5));
+            } else {
+                break;
+            }
+        }
+    }
 }
 
 impl Transport for Bridge {
@@ -228,6 +256,10 @@ impl Transport for Bridge {
 
     fn join(&self) {
         Bridge::join(self)
+    }
+
+    fn join_within(&self, timeout: Duration) {
+        Bridge::join_within(self, timeout)
     }
 
     fn commands(&self) -> Vec<crate::bridge::SlashCommand> {
@@ -401,6 +433,16 @@ impl RuntimeHandle {
         self.inner.transport.close();
         self.inner.transport.join();
     }
+
+    /// Stops this runtime's process, waiting at most `timeout` for its reader
+    /// threads to end. A runtime whose process still holds its pipes when the
+    /// wait runs out is left to finish on its own: the table has already
+    /// forgotten it, and a stop that waits for a pipe is how a retirement ends
+    /// up holding the table for everybody else.
+    pub fn stop_within(&self, timeout: Duration) {
+        self.inner.transport.close();
+        self.inner.transport.join_within(timeout);
+    }
 }
 
 impl std::fmt::Debug for RuntimeHandle {
@@ -439,6 +481,9 @@ struct State {
     live: HashMap<ThreadId, Arc<Runtime>>,
     /// The threads a caller is starting right now.
     starting: HashSet<ThreadId>,
+    /// Wrappers for the next transports this table starts, queued by tests to
+    /// stand in for a real process that does not end when its parent does.
+    test_transports: Vec<TransportWrapper>,
 }
 
 /// What the table decided for a thread that was asked to be up.
@@ -450,7 +495,16 @@ enum Claim {
     Start(StartTicket),
     /// Somebody else is starting this thread.
     Starting,
+    /// The table held a dead or moved process for this thread, now removed
+    /// and reserved against in `starting`. The caller stops it with the table
+    /// unlocked, releases the reservation and asks again; a second caller
+    /// sees `Starting` rather than racing a rival start beside the dying one.
+    Replace { handle: RuntimeHandle },
 }
+
+/// A test's stand-in for a real process: wraps the transport a start produced
+/// before the table publishes it.
+type TransportWrapper = Box<dyn Fn(Arc<dyn Transport>) -> Arc<dyn Transport> + Send>;
 
 /// One reserved start: what the caller was told to run, and the generation the
 /// process it starts will be known by.
@@ -458,6 +512,8 @@ struct StartTicket {
     spec: RuntimeSpec,
     launch: AgentLaunch,
     generation: u64,
+    /// A test's stand-in for a real process, applied when the start is published.
+    wrap_transport: Option<TransportWrapper>,
 }
 
 impl RuntimeManager {
@@ -470,9 +526,21 @@ impl RuntimeManager {
                 next_generation: 1,
                 live: HashMap::new(),
                 starting: HashSet::new(),
+                test_transports: Vec::new(),
             }),
             started: Condvar::new(),
         }
+    }
+
+    /// Queues a wrapper for the next transport this manager starts. Tests use it
+    /// to make a process that does not end when its parent does, without a real
+    /// agent that behaves that way on cue. Production code never queues one.
+    pub fn wrap_next_transport(&self, wrap: TransportWrapper) {
+        self.state
+            .lock()
+            .expect("runtime table")
+            .test_transports
+            .push(wrap);
     }
 
     /// The environment currently used for spawns.
@@ -513,6 +581,16 @@ impl RuntimeManager {
             let claim = self.state.lock().expect("runtime table").claim(spec)?;
             let ticket = match claim {
                 Claim::Live(handle) => return Ok(StartOutcome::Reused { handle }),
+                Claim::Replace { handle } => {
+                    handle.stop_within(STOP_JOIN_WAIT);
+                    self.state
+                        .lock()
+                        .expect("runtime table")
+                        .starting
+                        .remove(&spec.thread_id);
+                    self.started.notify_all();
+                    continue;
+                }
                 Claim::Start(ticket) => ticket,
                 Claim::Starting => {
                     // The tick is the floor under a starter that never reports; the
@@ -588,22 +666,37 @@ impl RuntimeManager {
 
     /// Stops a thread's runtime and forgets it.
     ///
-    /// The stop happens under the table's lock, unlike a start: it takes as long as
-    /// a process takes to die, and a replacement started beside a dying process
-    /// would be two agents over one conversation.
+    /// Forgetting happens under the table's lock, so a replacement started
+    /// beside a dying process cannot be mistaken for the runtime that is
+    /// going. The stop itself runs with the table unlocked, like a start:
+    /// killing a process takes as long as it takes to die, and a reader of
+    /// another thread's state must not queue behind that.
     pub fn retire(&self, thread_id: &str) -> Option<RuntimeHandle> {
-        self.state.lock().expect("runtime table").retire(thread_id)
+        let handle = {
+            let mut state = self.state.lock().expect("runtime table");
+            state.remove(thread_id)?
+        };
+        handle.stop_within(STOP_JOIN_WAIT);
+        Some(handle)
     }
 
     /// Retires a runtime only if it is still the current one for that thread.
     /// A process that exits late, after being replaced, must not take the
-    /// replacement down with it, so the check and the retirement are one step under
-    /// the lock.
+    /// replacement down with it, so the check and the removal are one step
+    /// under the lock; the stop runs unlocked, as in [`Self::retire`].
     pub fn retire_if_generation(&self, thread_id: &str, generation: u64) -> bool {
-        let mut state = self.state.lock().expect("runtime table");
-        match state.live.get(thread_id) {
-            Some(runtime) if runtime.generation == generation => state.retire(thread_id).is_some(),
-            _ => false,
+        let handle = {
+            let mut state = self.state.lock().expect("runtime table");
+            match state.live.get(thread_id) {
+                Some(runtime) if runtime.generation == generation => state.remove(thread_id),
+                _ => None,
+            }
+        };
+        if let Some(handle) = handle {
+            handle.stop_within(STOP_JOIN_WAIT);
+            true
+        } else {
+            false
         }
     }
 
@@ -637,8 +730,8 @@ impl State {
     }
 
     /// Decides what a caller asking for this thread has to do, and reserves the
-    /// start when the answer is that it starts one. Everything here is cheap; the
-    /// expensive part is the caller's, outside the lock.
+    /// start when the answer is that it starts one. Everything here is cheap;
+    /// stopping the process a `Replace` names is the caller's, outside the lock.
     fn claim(&mut self, spec: &RuntimeSpec) -> Result<Claim, RuntimeError> {
         if let Some(existing) = self.live.get(&spec.thread_id) {
             if existing.transport.is_alive() && existing.workspace == spec.workspace {
@@ -649,9 +742,16 @@ impl State {
             // Either the process died, or the thread moved to another checkout.
             // Reusing a process rooted in the old one would run the thread's next
             // prompt in a directory it no longer belongs to, so it goes first.
+            // The stop waits for the old process, so the caller stops it once the
+            // lock is free; the reservation keeps a second caller from starting
+            // beside the dying one in the meantime.
             if let Some(retired) = self.live.remove(&spec.thread_id) {
-                retired.transport.close();
-                retired.transport.join();
+                self.starting.insert(spec.thread_id.clone());
+                return Ok(Claim::Replace {
+                    handle: RuntimeHandle {
+                        inner: Arc::clone(&retired),
+                    },
+                });
             }
         }
 
@@ -677,10 +777,12 @@ impl State {
         let generation = self.next_generation;
         self.next_generation += 1;
         self.starting.insert(spec.thread_id.clone());
+        let wrap_transport = self.test_transports.pop();
         Ok(Claim::Start(StartTicket {
             spec: spec.clone(),
             launch,
             generation,
+            wrap_transport,
         }))
     }
 
@@ -699,15 +801,12 @@ impl State {
         self.starting.remove(&ticket.spec.thread_id);
     }
 
-    /// Stops and forgets a runtime. The caller holds the lock, which is what makes
-    /// a retirement of a named generation one step rather than a check and a race.
-    fn retire(&mut self, thread_id: &str) -> Option<RuntimeHandle> {
-        self.live.remove(thread_id).map(|runtime| {
-            let handle = RuntimeHandle {
-                inner: Arc::clone(&runtime),
-            };
-            handle.stop();
-            handle
+    /// Forgets a runtime. The caller holds the lock, which is what makes a
+    /// retirement of a named generation one step rather than a check and a race;
+    /// the stop runs unlocked, by the caller, once the removal is done.
+    fn remove(&mut self, thread_id: &str) -> Option<RuntimeHandle> {
+        self.live.remove(thread_id).map(|runtime| RuntimeHandle {
+            inner: Arc::clone(&runtime),
         })
     }
 }
@@ -863,6 +962,10 @@ fn start_process(ticket: &StartTicket) -> Result<Arc<Runtime>, RuntimeError> {
             }
         };
     let (transport, records, session_file) = started?;
+    let transport = match &ticket.wrap_transport {
+        Some(wrap) => wrap(transport),
+        None => transport,
+    };
 
     Ok(Arc::new(Runtime {
         thread_id: spec.thread_id.clone(),

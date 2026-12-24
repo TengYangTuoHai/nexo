@@ -2,8 +2,11 @@
 //! retired without disturbing its replacement.
 
 use nexo_core::testkit::{Scratch, asked_in, fake_pi, session_file_in, wait_until};
+use nexo_core::bridge::BridgeError;
 use nexo_core::env::{Environment, EnvironmentConfig};
-use nexo_core::runtime::{InitialSessionOptions, RuntimeError, RuntimeManager, RuntimeSpec, StartOutcome};
+use nexo_core::runtime::{
+    InitialSessionOptions, RuntimeError, RuntimeManager, RuntimeSpec, StartOutcome, Transport,
+};
 use nexo_proto::entities::{AgentKind, PI_FULL_ACCESS};
 use serde_json::json;
 use std::path::PathBuf;
@@ -528,6 +531,105 @@ fn a_thread_that_moves_checkout_gets_a_process_in_the_new_one() {
         vec!["get_state".to_owned()],
         "the old checkout was asked again"
     );
+}
+
+/// A transport whose `join` never returns: the shape of a process whose child
+/// still holds its pipes after the parent has been killed. `close` still ends
+/// the process, so a bounded join must be able to return on its own.
+struct PipeHoldingTransport {
+    inner: Arc<dyn Transport>,
+}
+
+impl Transport for PipeHoldingTransport {
+    fn epoch(&self) -> &str {
+        self.inner.epoch()
+    }
+    fn is_alive(&self) -> bool {
+        self.inner.is_alive()
+    }
+    fn stderr_tail(&self) -> String {
+        self.inner.stderr_tail()
+    }
+    fn request(
+        &self,
+        record: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, BridgeError> {
+        self.inner.request(record, timeout)
+    }
+    fn close(&self) {
+        self.inner.close();
+    }
+    fn write(&self, record: serde_json::Value) -> Result<(), BridgeError> {
+        self.inner.write(record)
+    }
+    fn join(&self) {
+        // Never returns: a pipe held open by a child outlives its parent.
+        loop {
+            std::thread::park();
+        }
+    }
+    fn join_within(&self, timeout: Duration) {
+        // The bounded wait is the whole point: give up once the budget runs out
+        // rather than waiting for the child.
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if !self.inner.is_alive() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn a_retirement_whose_process_holds_its_pipes_does_not_hold_the_table() {
+    // Retiring a runtime used to stop it under the table lock, and a `join`
+    // waiting on a pipe a child still holds made every other thread's read
+    // queue behind it — the shape of a 30 s `pi.availableWorkModes` timeout.
+    // The removal is now under the lock and the stop after it, and the stop
+    // itself is bounded.
+    let scratch = Scratch::new("pipe-hold");
+    let runtimes = Arc::new(manager(&scratch, 4));
+    runtimes.wrap_next_transport(Box::new(
+        |inner| Arc::new(PipeHoldingTransport { inner }),
+    ));
+    let held = match runtimes.ensure(&spec(&scratch, "held")).expect("start") {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("the first ask starts"),
+    };
+    let _held_records = runtimes.take_records("held").expect("the stream");
+    let other = match runtimes.ensure(&spec(&scratch, "other")).expect("other") {
+        StartOutcome::Started { handle, .. } => handle,
+        StartOutcome::Reused { .. } => panic!("the first ask starts"),
+    };
+    let _other_records = runtimes.take_records("other").expect("the stream");
+
+    let retiring = {
+        let runtimes = Arc::clone(&runtimes);
+        std::thread::spawn(move || runtimes.retire("held"))
+    };
+    // The stop is in flight and blocked on the held pipe; the table must still
+    // answer for the other thread.
+    std::thread::sleep(Duration::from_millis(150));
+    let at = Instant::now();
+    assert!(runtimes.handle("other").is_some());
+    assert_eq!(runtimes.running(), 1);
+    assert!(
+        at.elapsed() < Duration::from_millis(250),
+        "a read waited for a retirement: {:?}",
+        at.elapsed()
+    );
+    // The retirement itself is bounded too: it ends when the wait runs out,
+    // not when the pipe is released. `join` is never reached — `join_within`
+    // gives up first — so the test ends without waiting for the child.
+    let started = Instant::now();
+    let released = retiring.join().expect("retirement finished");
+    assert!(started.elapsed() < Duration::from_secs(10), "the retirement waited on the pipe");
+    assert!(released.is_some());
+    assert!(!held.is_alive());
+    assert!(other.is_alive());
+    runtimes.retire("other");
 }
 
 #[test]

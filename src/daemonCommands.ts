@@ -473,9 +473,12 @@ export class DaemonCommands {
   }
 
   /** The work modes this thread's agent offers, and the one the thread runs. The
-   * ids belong to the agent: a harness host names its own permission presets. */
+   * ids belong to the agent: a harness host names its own permission presets.
+   * The daemon answers from its own state, but it answers through the runtime
+   * table, and a retirement of some other thread can hold that table for a
+   * while — so this takes the slow bound like the other catalog reads. */
   availableWorkModes(threadId: string | null, agent?: AgentKind): Promise<CatalogAnswer> {
-    return this.call(
+    return this.agentCall(
       "pi.availableWorkModes",
       threadId === null ? { agent: agent ?? "pi" } : { threadId },
       readCatalog,
