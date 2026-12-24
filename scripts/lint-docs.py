@@ -25,7 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # the code wins where they disagree.
 # `DESIGN.md` is here because it names the modules that own the palette and the motion:
 # a rule pointing at a file that moved is a rule nobody follows.
-DOCS = ["AGENTS.md", "README.md", "docs/agents.md", "DESIGN.md"]
+DOCS = ["AGENTS.md", "README.md", "README.zh-CN.md", "docs/agents.md", "DESIGN.md"]
 
 CODE_PATH = re.compile(r"`((?:crates|src|tests|scripts|assets|locales)/[A-Za-z0-9_./@-]+)`")
 LOCALE_FILES = ["locales/en.json", "locales/zh.json", "locales/ja.json"]

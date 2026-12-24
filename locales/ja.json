@@ -77,7 +77,6 @@
     "add": "追加",
     "added": "追加済み",
     "adding": "追加中…",
-    "creatingThread": "スレッドを作成中…",
     "remove": "削除",
     "copy": "コピー",
     "copyDetails": "詳細をコピー",
@@ -99,7 +98,6 @@
   "environment": {
     "thisMac": "このMac",
     "thisDevice": "このデバイス",
-    "thisComputer": "このコンピュータ",
     "connected": "接続済み",
     "connecting": "接続中",
     "reconnecting": "再接続中…",
@@ -466,7 +464,6 @@
     "submitting": "送信中…",
     "preparing": "準備中…",
     "starting": "エージェントを起動中…",
-    "attachImages": "画像を添付",
     "attachFiles": "ファイルを添付",
     "removeFile": "ファイルを削除",
     "tooManyImages": "画像は最大 %{count} 枚まで添付できます。",
@@ -731,9 +728,6 @@
     "separator": "、"
   },
   "time": {
-    "yesterdayAt": "昨日 %{time}",
-    "dayAt": "%{day} %{time}",
-    "tooltip": "%{date} %{time}",
     "hours": "%{count}時間",
     "minutes": "%{count}分",
     "seconds": "%{count}秒"
@@ -749,7 +743,6 @@
   },
   "errors": {
     "snapshotRequested": "デーモンがスナップショットの再送を求めました（%{reason}）。",
-    "pastedImages": "貼り付けた画像を読み取れませんでした: %{error}",
     "pastedAttachments": "貼り付けた添付ファイルを読み取れませんでした: %{error}",
     "methodFailed": "%{method} を完了できませんでした: %{detail}",
     "couldNotAdd": "%{target}を追加できませんでした。",
@@ -805,7 +798,6 @@
     "save": "保存",
     "pair": "ペアリング",
     "machines": "マシン",
-    "machinesCount": "マシン (%{count})",
     "manageMachines": "マシンを管理",
     "connectMachineTitle": "マシンを接続",
     "connectMachineBody": "Nexo はあなた自身のマシン上で作業を実行します。LAN または SSH で接続してください。",
@@ -814,8 +806,6 @@
     "noMatchingThreads": "一致するスレッドがありません",
     "pressPlusHint": "右上の新規作成ボタンからプロジェクトでスレッドを開始できます。",
     "clearSearchHint": "検索をクリアして残りを表示します。",
-    "olderSettledFooter": "さらに %{count} 件の古い完了スレッドがマシンにあります。",
-    "olderArchivedFooter": "さらに %{count} 件の古いアーカイブ済みスレッドがマシンにあります。",
     "draft": "下書き",
     "noProjectsYet": "プロジェクトはまだありません",
     "noProjectsBody": "プロジェクトはマシン上のフォルダです。ここから、またはデスクトップアプリから追加できます。",
@@ -826,7 +816,6 @@
     "selectThreadTitle": "スレッドを選択",
     "selectThreadBody": "左のリストからスレッドを選ぶか、新しく作成してください。",
     "toggleThreadList": "スレッド一覧の表示切替",
-    "filterProjects": "プロジェクト",
     "keys": {
       "title": "SSH 鍵",
       "addKey": "鍵を追加",

@@ -55,7 +55,7 @@ Recovered from session `edc4812b` which audited but wrote no code. Scope (user-a
 - [x] focused tests: projection multi-question ask + details capture; store details roundtrip; ei command decode. All pass.
 
 ## Validation
-- [x] `make lint` — 6 architecture + 4 docs rules hold.
+- [x] `make lint` — 8 architecture + 5 docs rules hold.
 - [x] `cargo run -p nexo-proto --bin nexo-protocol-types -- --check` — generated files current.
 - [x] `nsh check` — TS + Rust type check passes.
 - [x] focused Rust tests (projection ×2, store ×1, ei ×1) all pass.

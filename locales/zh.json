@@ -77,7 +77,6 @@
     "add": "添加",
     "added": "已添加",
     "adding": "正在添加…",
-    "creatingThread": "正在创建线程…",
     "remove": "移除",
     "copy": "复制",
     "copyDetails": "复制详情",
@@ -99,7 +98,6 @@
   "environment": {
     "thisMac": "这台 Mac",
     "thisDevice": "此设备",
-    "thisComputer": "这台电脑",
     "connected": "已连接",
     "connecting": "连接中",
     "reconnecting": "正在重连…",
@@ -466,7 +464,6 @@
     "submitting": "正在提交…",
     "preparing": "正在准备…",
     "starting": "正在启动 Agent…",
-    "attachImages": "附加图片",
     "attachFiles": "附加文件",
     "removeFile": "移除文件",
     "tooManyImages": "最多可以附加 %{count} 张图片。",
@@ -731,9 +728,6 @@
     "separator": "、"
   },
   "time": {
-    "yesterdayAt": "昨天 %{time}",
-    "dayAt": "%{day} %{time}",
-    "tooltip": "%{date} %{time}",
     "hours": "%{count}小时",
     "minutes": "%{count}分",
     "seconds": "%{count}秒"
@@ -749,7 +743,6 @@
   },
   "errors": {
     "snapshotRequested": "守护进程要求重新发送快照（%{reason}）。",
-    "pastedImages": "无法读取粘贴的图片：%{error}",
     "pastedAttachments": "无法读取粘贴的附件：%{error}",
     "methodFailed": "%{method} 未能完成：%{detail}",
     "couldNotAdd": "无法添加%{target}。",
@@ -805,7 +798,6 @@
     "save": "保存",
     "pair": "配对",
     "machines": "设备",
-    "machinesCount": "设备（%{count}）",
     "manageMachines": "管理设备",
     "connectMachineTitle": "连接一台设备",
     "connectMachineBody": "Nexo 在你自己的设备上执行任务。通过局域网或 SSH 直连，手机本身不运行 Agent。",
@@ -814,8 +806,6 @@
     "noMatchingThreads": "没有匹配的会话",
     "pressPlusHint": "点击右上角新建图标在项目中开始会话。",
     "clearSearchHint": "清除搜索以查看其余会话。",
-    "olderSettledFooter": "还有 %{count} 条更早的已完成会话保存在设备上。",
-    "olderArchivedFooter": "还有 %{count} 条更早的已归档会话保存在设备上。",
     "draft": "草稿",
     "noProjectsYet": "暂无项目",
     "noProjectsBody": "项目是你设备上的一个文件夹。可在此处或桌面端添加项目，添加后会显示在列表中。",
@@ -826,7 +816,6 @@
     "selectThreadTitle": "选择一个会话",
     "selectThreadBody": "从左侧列表中选择会话，或新建一个会话。",
     "toggleThreadList": "展开或收起会话列表",
-    "filterProjects": "项目",
     "keys": {
       "title": "SSH 密钥",
       "addKey": "添加密钥",

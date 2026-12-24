@@ -77,7 +77,6 @@
     "add": "Add",
     "added": "Added",
     "adding": "Adding…",
-    "creatingThread": "Creating thread…",
     "remove": "Remove",
     "copy": "Copy",
     "copyDetails": "Copy details",
@@ -99,7 +98,6 @@
   "environment": {
     "thisMac": "This Mac",
     "thisDevice": "This device",
-    "thisComputer": "this computer",
     "connected": "Connected",
     "connecting": "Connecting",
     "reconnecting": "Reconnecting…",
@@ -466,7 +464,6 @@
     "submitting": "Submitting…",
     "preparing": "Preparing…",
     "starting": "Starting agent…",
-    "attachImages": "Attach images",
     "attachFiles": "Attach files",
     "removeFile": "Remove file",
     "tooManyImages": "You can attach up to %{count} images.",
@@ -731,9 +728,6 @@
     "separator": ", "
   },
   "time": {
-    "yesterdayAt": "yesterday at %{time}",
-    "dayAt": "%{day} %{time}",
-    "tooltip": "%{time}, %{date}",
     "hours": "%{count}h",
     "minutes": "%{count}m",
     "seconds": "%{count}s"
@@ -749,7 +743,6 @@
   },
   "errors": {
     "snapshotRequested": "The daemon asked for a fresh snapshot (%{reason}).",
-    "pastedImages": "The pasted images could not be read: %{error}",
     "pastedAttachments": "The pasted attachments could not be read: %{error}",
     "methodFailed": "%{method} could not be carried out: %{detail}",
     "couldNotAdd": "Could not add %{target}.",
@@ -805,7 +798,6 @@
     "save": "Save",
     "pair": "Pair",
     "machines": "Machines",
-    "machinesCount": "Machines (%{count})",
     "manageMachines": "Manage machines",
     "connectMachineTitle": "Connect a machine",
     "connectMachineBody": "Nexo runs the work on your own machines. Connect directly over LAN or SSH — this phone does not run an agent itself.",
@@ -814,8 +806,6 @@
     "noMatchingThreads": "No threads match the search",
     "pressPlusHint": "Press + to start one on a project.",
     "clearSearchHint": "Clear the search to see the rest.",
-    "olderSettledFooter": "%{count} older settled threads live on the machine.",
-    "olderArchivedFooter": "%{count} older archived threads live on the machine.",
     "draft": "Draft",
     "noProjectsYet": "No projects yet",
     "noProjectsBody": "A project is a folder on one of your machines. Add one here or from the desktop app, and it shows up in this list.",
@@ -826,7 +816,6 @@
     "selectThreadTitle": "Select a thread",
     "selectThreadBody": "Choose a thread from the list or start a new one.",
     "toggleThreadList": "Toggle thread list",
-    "filterProjects": "Projects",
     "keys": {
       "title": "SSH keys",
       "addKey": "Add a key",
