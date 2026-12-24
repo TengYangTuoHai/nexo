@@ -23,6 +23,7 @@ use mdns_sd::{ServiceDaemon, ServiceInfo};
 use nexo_core::platform;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
 #[cfg(unix)]
 use std::ffi::CStr;
 use std::fs;
@@ -31,12 +32,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const LAN_CONFIG_FILE: &str = "lan.json";
 pub const SERVICE_TYPE: &str = "_nexo._tcp.local.";
 pub const PAIR_CODE_TTL_MS: i64 = 5 * 60 * 1000;
 pub const MAX_PAIR_ATTEMPTS: u32 = 5;
+pub const MAX_PAIRED_CLIENTS: usize = 64;
+const AUTH_RATE_WINDOW: Duration = Duration::from_secs(60);
+const AUTH_RATE_LIMIT: usize = 20;
+const MAX_RATE_LIMIT_IPS: usize = 1024;
 const ACCEPT_POLL: Duration = Duration::from_millis(25);
 /// A public scanner can open connections in a loop; one log line is enough to
 /// explain the refusal without letting it grow the log without bound.
@@ -98,7 +103,59 @@ struct LanInner {
 #[derive(Debug)]
 pub enum PairError {
     BadCode(String),
+    Capacity(String),
     Io(String),
+}
+
+struct AuthRateLimiter {
+    window: Duration,
+    limit: usize,
+    max_ips: usize,
+    hits: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+}
+
+impl AuthRateLimiter {
+    fn new(window: Duration, limit: usize, max_ips: usize) -> Self {
+        Self {
+            window,
+            limit,
+            max_ips,
+            hits: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn allow(&self, ip: IpAddr) -> bool {
+        self.allow_at(ip, Instant::now())
+    }
+
+    fn allow_at(&self, ip: IpAddr, now: Instant) -> bool {
+        let mut hits = self.hits.lock().expect("auth rate limiter lock");
+        let cutoff = now.checked_sub(self.window);
+        if !hits.contains_key(&ip) && hits.len() >= self.max_ips {
+            hits.retain(|_, times| {
+                if let Some(cutoff) = cutoff {
+                    while times.front().is_some_and(|&t| t <= cutoff) {
+                        times.pop_front();
+                    }
+                }
+                !times.is_empty()
+            });
+            if hits.len() >= self.max_ips {
+                return false;
+            }
+        }
+        let times = hits.entry(ip).or_default();
+        if let Some(cutoff) = cutoff {
+            while times.front().is_some_and(|&t| t <= cutoff) {
+                times.pop_front();
+            }
+        }
+        if times.len() >= self.limit {
+            return false;
+        }
+        times.push_back(now);
+        true
+    }
 }
 
 /// Manages the optional LAN listener, mDNS advertisement, pairing codes and
@@ -112,6 +169,7 @@ pub struct Lan {
     readiness: Arc<Value>,
     context: Arc<Context>,
     tickets: Arc<Tickets>,
+    auth_limiter: AuthRateLimiter,
     inner: Mutex<LanInner>,
 }
 
@@ -148,6 +206,11 @@ impl Lan {
             readiness,
             context,
             tickets,
+            auth_limiter: AuthRateLimiter::new(
+                AUTH_RATE_WINDOW,
+                AUTH_RATE_LIMIT,
+                MAX_RATE_LIMIT_IPS,
+            ),
             inner: Mutex::new(LanInner {
                 config,
                 pairing: None,
@@ -327,6 +390,12 @@ impl Lan {
             )));
         }
 
+        if inner.config.clients.len() >= MAX_PAIRED_CLIENTS {
+            return Err(PairError::Capacity(format!(
+                "maximum of {MAX_PAIRED_CLIENTS} paired clients reached; revoke one first"
+            )));
+        }
+
         // Single-use: consume the code immediately before issuing a token.
         inner.pairing = None;
         let client = PairedClient {
@@ -362,6 +431,10 @@ impl Lan {
             }
         }
         None
+    }
+
+    pub fn allow_auth_request(&self, ip: IpAddr) -> bool {
+        self.auth_limiter.allow(ip)
     }
 
     pub fn readiness(&self) -> &Value {
@@ -618,10 +691,16 @@ fn sanitize_host_label(raw: &str) -> String {
 }
 
 fn random_six_digits() -> String {
+    const RANGE: u32 = 1_000_000;
+    const LIMIT: u32 = u32::MAX - (u32::MAX % RANGE);
     let mut bytes = [0u8; 4];
-    platform::random_bytes(&mut bytes).expect("system randomness is unavailable");
-    let value = u32::from_be_bytes(bytes) % 1_000_000;
-    format!("{value:06}")
+    loop {
+        platform::random_bytes(&mut bytes).expect("system randomness is unavailable");
+        let value = u32::from_be_bytes(bytes);
+        if value < LIMIT {
+            return format!("{:06}", value % RANGE);
+        }
+    }
 }
 
 fn read_config(state_dir: &Path) -> LanConfig {
@@ -848,5 +927,26 @@ mod tests {
             let ip: Ipv4Addr = text.parse().expect(text);
             assert!(!reachable_lan_address(ip), "{text}");
         }
+    }
+
+    #[test]
+    fn auth_rate_limiter_enforces_window_and_ip_cap() {
+        let limiter = AuthRateLimiter::new(Duration::from_secs(60), 2, 2);
+        let ip1: IpAddr = "192.168.1.10".parse().expect("ip");
+        let ip2: IpAddr = "192.168.1.11".parse().expect("ip");
+        let ip3: IpAddr = "192.168.1.12".parse().expect("ip");
+        let t0 = Instant::now();
+
+        assert!(limiter.allow_at(ip1, t0));
+        assert!(limiter.allow_at(ip1, t0 + Duration::from_secs(1)));
+        assert!(!limiter.allow_at(ip1, t0 + Duration::from_secs(2)));
+
+        // Map cap rejects a third distinct active IP until existing entries expire.
+        assert!(limiter.allow_at(ip2, t0 + Duration::from_secs(2)));
+        assert!(!limiter.allow_at(ip3, t0 + Duration::from_secs(3)));
+
+        // After the window passes, old entries prune cleanly.
+        let t_later = t0 + Duration::from_secs(61);
+        assert!(limiter.allow_at(ip3, t_later));
     }
 }

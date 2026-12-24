@@ -38,10 +38,12 @@ pub const CLOSE_POLICY: u16 = 1008;
 pub const CLOSE_TOO_BIG: u16 = 1009;
 pub const CLOSE_INTERNAL: u16 = 1011;
 
-/// One decoded message. Ping and pong are answered by the reader itself, so a
-/// session never sees them.
+/// One decoded message. Pong frames are ignored by the reader; pings are
+/// returned so the session can answer them from the writer thread instead of
+/// writing to the socket concurrently with outbound frames.
 pub enum Message {
     Text(String),
+    Ping(Vec<u8>),
     Close { code: u16, reason: String },
 }
 
@@ -112,9 +114,7 @@ impl WsReader {
                     return Ok(Some(Message::Close { code, reason }));
                 }
                 OP_PING => {
-                    // Answered here so a keepalive never waits behind whatever
-                    // the session is busy with.
-                    self.pong(&payload)?;
+                    return Ok(Some(Message::Ping(payload)));
                 }
                 OP_PONG => {}
                 other => {
@@ -122,22 +122,6 @@ impl WsReader {
                 }
             }
         }
-    }
-
-    /// Replies to a ping on the read half's descriptor. A write failure here is
-    /// not fatal — the writer thread will report it properly.
-    fn pong(&self, payload: &[u8]) -> std::io::Result<()> {
-        let mut frame = FrameHeader {
-            fin: true,
-            opcode: OP_PONG,
-            length: payload.len(),
-            mask: None,
-        }
-        .encode()?;
-        frame.extend_from_slice(payload);
-        let mut stream = self.stream.try_clone()?;
-        stream.write_all(&frame)?;
-        stream.flush()
     }
 
     /// Assembles fragments into one message. Returns `None` while a fragmented
@@ -199,7 +183,7 @@ impl WsReader {
         if !masked {
             return Err(protocol_error("client frames must be masked"));
         }
-        if !fin && matches!(opcode, OP_CLOSE | OP_PING | OP_PONG) {
+        if !fin && opcode >= 0x08 {
             return Err(protocol_error("a control frame must not be fragmented"));
         }
 
@@ -223,6 +207,11 @@ impl WsReader {
                     .map_err(|_| protocol_error("frame length does not fit this machine"))?
             }
         };
+        if opcode >= 0x08 && length > 125 {
+            return Err(protocol_error(
+                "a control frame payload must be 125 bytes or less",
+            ));
+        }
         if length > MAX_FRAME_BYTES {
             return Err(protocol_error(format!(
                 "a {length} byte frame is over the {} byte bound",
@@ -304,19 +293,21 @@ impl WsWriter {
         self.write_frame(OP_PING, payload)
     }
 
+    /// A pong sent by the writer thread so it never interleaves with outbound
+    /// text frames.
+    pub fn send_pong(&mut self, payload: &[u8]) -> std::io::Result<()> {
+        self.write_frame(OP_PONG, payload)
+    }
+
     pub fn write_frame(&mut self, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
+        if opcode >= 0x08 && payload.len() > 125 {
+            return Err(protocol_error("refusing to write an over-long control frame"));
+        }
         if payload.len() > MAX_FRAME_BYTES {
             return Err(protocol_error("refusing to write an over-long frame"));
         }
-        let mut frame = FrameHeader {
-            fin: true,
-            opcode,
-            length: payload.len(),
-            mask: None,
-        }
-        .encode()?;
-        frame.extend_from_slice(payload);
-        self.stream.write_all(&frame)?;
+        let (header, header_len) = encode_server_header(opcode, payload.len());
+        write_all_vectored(&mut self.stream, &header[..header_len], payload)?;
         self.stream.flush()
     }
 
@@ -334,33 +325,59 @@ struct Header {
     mask: Option<[u8; 4]>,
 }
 
-struct FrameHeader {
-    fin: bool,
-    opcode: u8,
-    length: usize,
-    mask: Option<[u8; 4]>,
+fn encode_server_header(opcode: u8, length: usize) -> ([u8; 10], usize) {
+    let mut out = [0u8; 10];
+    out[0] = 0x80 | opcode;
+    if length <= 125 {
+        out[1] = length as u8;
+        (out, 2)
+    } else if length <= u16::MAX as usize {
+        out[1] = 126;
+        out[2..4].copy_from_slice(&(length as u16).to_be_bytes());
+        (out, 4)
+    } else {
+        out[1] = 127;
+        out[2..10].copy_from_slice(&(length as u64).to_be_bytes());
+        (out, 10)
+    }
 }
 
-impl FrameHeader {
-    fn encode(&self) -> std::io::Result<Vec<u8>> {
-        let mut out = vec![
-            if self.fin { 0x80 } else { 0 } | self.opcode,
-            if self.mask.is_some() { 0x80 } else { 0 },
-        ];
-        if self.length <= 125 {
-            out[1] |= self.length as u8;
-        } else if self.length <= u16::MAX as usize {
-            out[1] |= 126;
-            out.extend_from_slice(&(self.length as u16).to_be_bytes());
+fn write_all_vectored(
+    stream: &mut TcpStream,
+    mut header: &[u8],
+    mut payload: &[u8],
+) -> std::io::Result<()> {
+    while !header.is_empty() || !payload.is_empty() {
+        let written = if !header.is_empty() && !payload.is_empty() {
+            stream.write_vectored(&[
+                std::io::IoSlice::new(header),
+                std::io::IoSlice::new(payload),
+            ])
+        } else if !header.is_empty() {
+            stream.write(header)
         } else {
-            out[1] |= 127;
-            out.extend_from_slice(&(self.length as u64).to_be_bytes());
+            stream.write(payload)
+        };
+        match written {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "failed to write whole frame",
+                ));
+            }
+            Ok(n) => {
+                if n < header.len() {
+                    header = &header[n..];
+                } else {
+                    payload = &payload[n - header.len()..];
+                    header = &[];
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
         }
-        if let Some(mask) = self.mask {
-            out.extend_from_slice(&mask);
-        }
-        Ok(out)
     }
+    Ok(())
 }
 
 fn decode_text(payload: &[u8]) -> std::io::Result<String> {
@@ -396,7 +413,42 @@ pub fn handshake_response(key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::accept_key;
+    use super::*;
+    use std::net::TcpListener;
+
+    fn pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        client
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .expect("timeout");
+        server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        (client, server)
+    }
+
+    fn write_masked_frame(stream: &mut TcpStream, fin: bool, opcode: u8, payload: &[u8]) {
+        let mask = [0x12u8, 0x34, 0x56, 0x78];
+        let mut frame = Vec::with_capacity(payload.len() + 14);
+        frame.push(if fin { 0x80 } else { 0 } | opcode);
+        if payload.len() <= 125 {
+            frame.push(0x80 | payload.len() as u8);
+        } else if payload.len() <= u16::MAX as usize {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        } else {
+            frame.push(0x80 | 127);
+            frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+        }
+        frame.extend_from_slice(&mask);
+        for (i, b) in payload.iter().enumerate() {
+            frame.push(b ^ mask[i % 4]);
+        }
+        stream.write_all(&frame).expect("write masked frame");
+        stream.flush().expect("flush");
+    }
 
     #[test]
     fn a_close_without_a_status_finishes_normally() {
@@ -409,5 +461,77 @@ mod tests {
             accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
             "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
         );
+    }
+
+    #[test]
+    fn control_frame_over_125_bytes_is_rejected() {
+        let (mut client, server) = pair();
+        let mut ws = Ws::new(server).expect("ws");
+        write_masked_frame(&mut client, true, OP_PING, &[0u8; 126]);
+        let err = match ws.reader.read() {
+            Err(err) => err,
+            Ok(_) => panic!("expected error for 126-byte ping"),
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn fragmented_control_frame_is_rejected() {
+        let (mut client, server) = pair();
+        let mut ws = Ws::new(server).expect("ws");
+        write_masked_frame(&mut client, false, OP_PING, b"hi");
+        let err = match ws.reader.read() {
+            Err(err) => err,
+            Ok(_) => panic!("expected error for fragmented ping"),
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn ping_is_returned_instead_of_written_on_reader() {
+        let (mut client, server) = pair();
+        let mut ws = Ws::new(server).expect("ws");
+        write_masked_frame(&mut client, true, OP_PING, b"hello");
+        match ws.reader.read().expect("read ping") {
+            Some(Message::Ping(payload)) => assert_eq!(payload, b"hello"),
+            _ => panic!("expected Message::Ping"),
+        }
+        // Reader must not have written a pong directly to the socket.
+        let mut buf = [0u8; 16];
+        let read = client.read(&mut buf);
+        assert!(
+            matches!(read, Err(ref e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)),
+            "reader wrote directly to socket: {read:?}"
+        );
+        // Writer thread sends the pong properly.
+        ws.writer.send_pong(b"hello").expect("send pong");
+        let n = client.read(&mut buf).expect("read pong");
+        assert_eq!(&buf[..n], &[0x80 | OP_PONG, 5, b'h', b'e', b'l', b'l', b'o']);
+    }
+
+    #[test]
+    fn vectored_write_handles_extended_lengths() {
+        let (mut client, server) = pair();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        let mut ws = Ws::new(server).expect("ws");
+        let text = "x".repeat(70_000);
+        let text_clone = text.clone();
+        let writer = std::thread::spawn(move || {
+            ws.writer.send_text(&text_clone).expect("send text");
+        });
+        let mut frame = Vec::new();
+        let expected_len = 10 + text.len();
+        frame.resize(expected_len, 0);
+        client.read_exact(&mut frame).expect("read exact frame");
+        writer.join().expect("writer join");
+        assert_eq!(frame[0], 0x80 | OP_TEXT);
+        assert_eq!(frame[1], 127);
+        assert_eq!(
+            u64::from_be_bytes(frame[2..10].try_into().expect("len")),
+            text.len() as u64
+        );
+        assert_eq!(&frame[10..], text.as_bytes());
     }
 }

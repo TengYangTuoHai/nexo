@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const READINESS_PATH: &str = "/.well-known/nexo/environment";
 pub const INFO_PATH: &str = "/.well-known/nexo/info";
@@ -33,6 +33,8 @@ pub const SOCKET_PATH: &str = "/ws";
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 /// A control/pairing JSON body is tiny.
 const MAX_BODY_BYTES: usize = 16 * 1024;
+/// Total wall-clock deadline to read one HTTP request head and body.
+const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct Head {
     pub method: String,
@@ -57,21 +59,29 @@ pub fn read_head(stream: &mut TcpStream) -> std::io::Result<Option<Head>> {
     read_request(stream).map(|opt| opt.map(|(head, _)| head))
 }
 
-/// Reads request headers and (when `Content-Length` is set) a bounded body.
+/// Reads request headers and (when `Content-Length` is set) a bounded body
+/// within a single wall-clock deadline.
 pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<(Head, Vec<u8>)>> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    read_request_with_timeout(stream, HTTP_READ_TIMEOUT)
+}
+
+fn read_request_with_timeout(
+    stream: &mut TcpStream,
+    timeout: Duration,
+) -> std::io::Result<Option<(Head, Vec<u8>)>> {
+    let deadline = Instant::now() + timeout;
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 1024];
     let head_end = loop {
-        match stream.read(&mut chunk) {
-            Ok(0) => {
+        match read_chunk_before(stream, &mut chunk, deadline)? {
+            0 => {
                 return Ok(if buffer.is_empty() {
                     None
                 } else {
                     Some((parse_head(&buffer)?, Vec::new()))
                 });
             }
-            Ok(read) => {
+            read => {
                 buffer.extend_from_slice(&chunk[..read]);
                 if let Some(pos) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
                     break pos;
@@ -83,8 +93,6 @@ pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<(Head, Vec
                     ));
                 }
             }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
         }
     };
     let head = parse_head(&buffer[..head_end + 4])?;
@@ -98,15 +106,34 @@ pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<(Head, Vec
         return Err(invalid("request body over the bound"));
     }
     while body.len() < content_length {
-        match stream.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(read) => body.extend_from_slice(&chunk[..read]),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
+        match read_chunk_before(stream, &mut chunk, deadline)? {
+            0 => break,
+            read => body.extend_from_slice(&chunk[..read]),
         }
     }
     body.truncate(content_length);
     Ok(Some((head, body)))
+}
+
+fn read_chunk_before(
+    stream: &mut TcpStream,
+    chunk: &mut [u8],
+    deadline: Instant,
+) -> std::io::Result<usize> {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "request read deadline exceeded",
+            ));
+        }
+        stream.set_read_timeout(Some(remaining))?;
+        match stream.read(chunk) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            other => return other,
+        }
+    }
 }
 
 fn parse_head(buffer: &[u8]) -> std::io::Result<Head> {
@@ -222,7 +249,7 @@ pub fn handle_loopback(
     // The upgrade is checked first: it authenticates with a ticket, and a client
     // that has one should not be asked for a header it cannot send.
     if head.path == SOCKET_PATH {
-        return upgrade(stream, head, tickets);
+        return upgrade(stream, head, tickets, false);
     }
 
     if !authorized(head, token) {
@@ -325,7 +352,20 @@ pub fn handle_lan(
     tickets: &Tickets,
 ) -> std::io::Result<Outcome> {
     if head.path == SOCKET_PATH {
-        return upgrade(stream, head, tickets);
+        return upgrade(stream, head, tickets, true);
+    }
+
+    if head.method == "POST"
+        && matches!(head.path.as_str(), PAIR_PATH | TICKET_PATH)
+        && let Ok(peer) = stream.peer_addr()
+        && !lan.allow_auth_request(peer.ip())
+    {
+        respond_json(
+            &mut stream,
+            "429 Too Many Requests",
+            &json!({ "ok": false, "code": "RATE_LIMITED", "message": "too many requests; retry shortly" }),
+        )?;
+        return Ok(Outcome::Answered);
     }
 
     match (head.method.as_str(), head.path.as_str()) {
@@ -346,6 +386,11 @@ pub fn handle_lan(
                     &mut stream,
                     "401 Unauthorized",
                     &json!({ "ok": false, "code": "BAD_PAIRING_CODE", "message": message }),
+                )?,
+                Err(PairError::Capacity(message)) => respond_json(
+                    &mut stream,
+                    "409 Conflict",
+                    &json!({ "ok": false, "code": "TOO_MANY_CLIENTS", "message": message }),
                 )?,
                 Err(PairError::Io(message)) => respond_json(
                     &mut stream,
@@ -404,7 +449,12 @@ fn bearer_token(head: &Head) -> Option<&str> {
     scheme.eq_ignore_ascii_case("bearer").then_some(provided)
 }
 
-fn upgrade(mut stream: TcpStream, head: &Head, tickets: &Tickets) -> std::io::Result<Outcome> {
+fn upgrade(
+    mut stream: TcpStream,
+    head: &Head,
+    tickets: &Tickets,
+    require_lan_owner: bool,
+) -> std::io::Result<Outcome> {
     let wants_upgrade = head
         .headers
         .get("upgrade")
@@ -430,6 +480,16 @@ fn upgrade(mut stream: TcpStream, head: &Head, tickets: &Tickets) -> std::io::Re
         )?;
         return Ok(Outcome::Answered);
     };
+    // A loopback ticket carries no LAN client owner and must never open a
+    // session through the LAN listener.
+    if require_lan_owner && owner.is_none() {
+        respond_json(
+            &mut stream,
+            "401 Unauthorized",
+            &json!({ "ok": false, "code": "UNAUTHORIZED", "message": "ticket is not valid" }),
+        )?;
+        return Ok(Outcome::Answered);
+    }
 
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     stream.write_all(ws::handshake_response(key.as_deref().unwrap_or_default()).as_bytes())?;
@@ -491,5 +551,69 @@ mod tests {
             }
         }
         assert!(over, "the reader must stop at the bound");
+    }
+
+    #[test]
+    fn lan_upgrade_rejects_a_loopback_ticket() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let mut client =
+            TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        let (server, _) = listener.accept().expect("accept");
+
+        let tickets = Tickets::new(Duration::from_secs(30));
+        let loopback_ticket = tickets.issue();
+        let head = parse_head(
+            format!(
+                "GET /ws?ticket={loopback_ticket} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .expect("head");
+
+        let outcome = upgrade(server, &head, &tickets, true).expect("upgrade");
+        assert!(matches!(outcome, Outcome::Answered));
+        let mut response = String::new();
+        client.read_to_string(&mut response).expect("read response");
+        assert!(
+            response.starts_with("HTTP/1.1 401 Unauthorized"),
+            "{response}"
+        );
+    }
+
+    #[test]
+    fn slow_trickle_request_hits_total_deadline() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let mut client =
+            TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let (mut server, _) = listener.accept().expect("accept");
+
+        let sender = std::thread::spawn(move || {
+            for _ in 0..8 {
+                if client.write_all(b"a").is_err() {
+                    break;
+                }
+                let _ = client.flush();
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        });
+
+        let err = read_request_with_timeout(&mut server, Duration::from_millis(180))
+            .err()
+            .expect("must time out against slow trickle");
+        assert!(
+            matches!(
+                err.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ),
+            "unexpected error: {err:?}"
+        );
+        let _ = sender.join();
     }
 }

@@ -19,8 +19,8 @@ use crate::ws::{
     CLOSE_GOING_AWAY, CLOSE_NORMAL, CLOSE_POLICY, CLOSE_PROTOCOL_ERROR, Message, Ws, WsReader,
     WsWriter,
 };
-use nexo_proto::envelope::{ClientFrame, ServerFrame, Welcome};
-use nexo_proto::error::Error;
+use nexo_proto::envelope::{ClientFrame, Response, ServerFrame, Welcome};
+use nexo_proto::error::{Error, ErrorCode, Retry};
 #[cfg(test)]
 use nexo_proto::seq::Seq;
 use nexo_proto::subscribe::{ResyncReason, Subscribe, Synchronized};
@@ -49,6 +49,10 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const FORWARD_POLL: Duration = Duration::from_millis(100);
 /// Subscriptions one connection may hold at once.
 const MAX_SUBSCRIPTIONS_PER_CONNECTION: usize = 8;
+/// Concurrent WebSocket request workers one connection may run at once.
+const MAX_IN_FLIGHT_REQUESTS_PER_CONN: usize = 32;
+/// Concurrent WebSocket request workers the daemon may run across all connections.
+const MAX_IN_FLIGHT_REQUESTS: usize = 128;
 
 /// One live connection, registered while it runs so a paired LAN client's
 /// sessions can be closed when the client is revoked or LAN is turned off.
@@ -85,6 +89,7 @@ pub struct Context {
     pub daemon_version: String,
     pub capabilities: Vec<String>,
     sessions: Arc<AtomicUsize>,
+    in_flight_requests: Arc<AtomicUsize>,
     max_sessions: usize,
     live: Mutex<HashMap<u64, LiveSession>>,
     next_live: AtomicU64,
@@ -107,6 +112,7 @@ impl Context {
             daemon_version,
             capabilities,
             sessions: Arc::new(AtomicUsize::new(0)),
+            in_flight_requests: Arc::new(AtomicUsize::new(0)),
             max_sessions,
             live: Mutex::new(HashMap::new()),
             next_live: AtomicU64::new(0),
@@ -189,19 +195,73 @@ impl Drop for Slot {
     }
 }
 
+fn try_acquire_slot(counter: &Arc<AtomicUsize>, limit: usize) -> Option<Slot> {
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        if current >= limit {
+            return None;
+        }
+        match counter.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::SeqCst,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return Some(Slot(Arc::clone(counter))),
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+struct RequestPermit {
+    _conn: Slot,
+    _global: Slot,
+}
+
+fn acquire_request_permit(
+    conn_counter: &Arc<AtomicUsize>,
+    global_counter: &Arc<AtomicUsize>,
+) -> Option<RequestPermit> {
+    let conn = try_acquire_slot(conn_counter, MAX_IN_FLIGHT_REQUESTS_PER_CONN)?;
+    let global = try_acquire_slot(global_counter, MAX_IN_FLIGHT_REQUESTS)?;
+    Some(RequestPermit {
+        _conn: conn,
+        _global: global,
+    })
+}
+
 /// The protocol versions this daemon will talk.
 #[must_use]
 pub fn served_versions() -> Vec<u32> {
     (MIN_SUPPORTED_PROTOCOL..=PROTOCOL_VERSION).collect()
 }
 
-/// One frame on its way out, tagged with the subscription it belongs to.
+/// One item on its way out to the writer thread.
 ///
-/// The tag is not decoration: coalescing keeps the newest state per entity, and
-/// two subscriptions watching the same thread must not merge into one frame.
+/// The subscription tag is not decoration: coalescing keeps the newest state
+/// per entity, and two subscriptions watching the same thread must not merge
+/// into one frame.
+enum OutboundPayload {
+    Frame(ServerFrame),
+    Pong(Vec<u8>),
+    Close,
+}
+
 struct Outbound {
     subscription_id: Option<String>,
-    frame: ServerFrame,
+    payload: OutboundPayload,
+}
+
+/// An outbound item serialized at most once before it reaches the socket.
+enum Prepared {
+    Text(String),
+    Pong(Vec<u8>),
+    Close,
+}
+
+enum CarryItem {
+    Raw(Outbound),
+    Prepared(Prepared),
 }
 
 /// A live subscription: its hub handle, the flags its forwarder watches, and the
@@ -240,6 +300,7 @@ pub fn run(socket: TcpStream, context: Arc<Context>, client: Option<String>) {
     };
     let (outbound, queue) = sync_channel(MAX_PENDING_UPDATES * 2);
     let closing = Arc::new(AtomicBool::new(false));
+    let reader_done = Arc::new(AtomicBool::new(false));
     let _live = context.register_session(client, Arc::clone(&closing), control);
     // Why the connection is ending, so the socket gets a close frame carrying
     // that reason instead of a reset. A client that sees a reset cannot tell a
@@ -247,9 +308,17 @@ pub fn run(socket: TcpStream, context: Arc<Context>, client: Option<String>) {
     let close_code = Arc::new(AtomicU16::new(CLOSE_NORMAL));
 
     let writer_closing = Arc::clone(&closing);
+    let writer_done = Arc::clone(&reader_done);
     let writer_code = Arc::clone(&close_code);
     let writer = thread::spawn(move || {
-        let outcome = write_loop(ws.writer, queue, &writer_closing, &writer_code, KEEPALIVE);
+        let outcome = write_loop(
+            ws.writer,
+            queue,
+            &writer_closing,
+            &writer_done,
+            &writer_code,
+            KEEPALIVE,
+        );
         if outcome.is_err() {
             // A failed write means the socket is unusable. The reader is parked
             // in `read`, so nothing else will wake it.
@@ -262,9 +331,19 @@ pub fn run(socket: TcpStream, context: Arc<Context>, client: Option<String>) {
     for subscription in subscriptions.into_values() {
         subscription.close();
     }
-    // Dropping the last sender is what tells the writer the conversation is
-    // over; it writes the close frame and finishes. Setting `closing` first would
-    // let it exit at the top of its loop without ever sending that frame.
+    // Enqueue an explicit close signal so the writer sends the close frame and
+    // exits promptly even if detached request workers still hold cloned senders.
+    // If the queue is already full, raise `reader_done` so the writer does not
+    // wait for it to drain behind those workers.
+    if outbound
+        .try_send(Outbound {
+            subscription_id: None,
+            payload: OutboundPayload::Close,
+        })
+        .is_err()
+    {
+        reader_done.store(true, Ordering::Release);
+    }
     drop(outbound);
     let _ = writer.join();
     closing.store(true, Ordering::Relaxed);
@@ -280,6 +359,7 @@ fn reader_loop(
     close_code: &AtomicU16,
 ) -> HashMap<String, Subscription> {
     let mut subscriptions: HashMap<String, Subscription> = HashMap::new();
+    let in_flight = Arc::new(AtomicUsize::new(0));
 
     if !handshake(&context, &mut reader, outbound, close_code) {
         return subscriptions;
@@ -291,6 +371,12 @@ fn reader_loop(
     while !closing.load(Ordering::Relaxed) {
         let text = match reader.read() {
             Ok(Some(Message::Text(text))) => text,
+            Ok(Some(Message::Ping(payload))) => {
+                if send_pong(outbound, payload).is_err() {
+                    break;
+                }
+                continue;
+            }
             Ok(Some(Message::Close { code, reason })) => {
                 log(&format!("client closed {code} {reason}"));
                 break;
@@ -325,9 +411,25 @@ fn reader_loop(
                 break;
             }
             ClientFrame::Request { request } => {
+                let Some(permit) = acquire_request_permit(&in_flight, &context.in_flight_requests)
+                else {
+                    let response = Response::failed(
+                        &request.command_id,
+                        Error::new(
+                            ErrorCode::Capacity,
+                            "too many in-flight requests; retry shortly",
+                            Retry::SameCommand,
+                        ),
+                    );
+                    if send(outbound, None, ServerFrame::Response { response }).is_err() {
+                        break;
+                    }
+                    continue;
+                };
                 let context = Arc::clone(&context);
                 let outbound = outbound.clone();
                 thread::spawn(move || {
+                    let _permit = permit;
                     // Pi can take tens of seconds. Running here, off the reader,
                     // is what keeps this client's keepalive and next click moving.
                     let response = context.service.execute_with_progress(&request, |progress| {
@@ -402,13 +504,26 @@ fn handshake(
     outbound: &SyncSender<Outbound>,
     close_code: &AtomicU16,
 ) -> bool {
-    let _ = reader.set_read_timeout(Some(HELLO_TIMEOUT));
-    let first = match reader.read() {
-        Ok(Some(Message::Text(text))) => text,
-        Ok(Some(Message::Close { .. })) | Ok(None) => return false,
-        Err(error) => {
-            log(&format!("handshake read: {error}"));
+    let deadline = Instant::now() + HELLO_TIMEOUT;
+    let first = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            log("handshake timed out");
             return false;
+        }
+        let _ = reader.set_read_timeout(Some(remaining));
+        match reader.read() {
+            Ok(Some(Message::Text(text))) => break text,
+            Ok(Some(Message::Ping(payload))) => {
+                if send_pong(outbound, payload).is_err() {
+                    return false;
+                }
+            }
+            Ok(Some(Message::Close { .. })) | Ok(None) => return false,
+            Err(error) => {
+                log(&format!("handshake read: {error}"));
+                return false;
+            }
         }
     };
     let hello = match serde_json::from_str::<ClientFrame>(&first) {
@@ -554,9 +669,9 @@ fn spawn_forwarder(
                 // the socket is gone, the send fails and this thread ends.
                 let _ = outbound.send(Outbound {
                     subscription_id: Some(id.clone()),
-                    frame: ServerFrame::ResyncRequired {
+                    payload: OutboundPayload::Frame(ServerFrame::ResyncRequired {
                         resync_required: hub.resync_required(&id, ResyncReason::GapTooWide),
-                    },
+                    }),
                 });
                 break;
             }
@@ -580,7 +695,7 @@ fn spawn_forwarder(
             }
             match outbound.try_send(Outbound {
                 subscription_id: Some(id.clone()),
-                frame,
+                payload: OutboundPayload::Frame(frame),
             }) {
                 Ok(()) => {}
                 Err(TrySendError::Full(_)) => {
@@ -601,27 +716,35 @@ fn write_loop(
     mut writer: WsWriter,
     queue: Receiver<Outbound>,
     closing: &AtomicBool,
+    reader_done: &AtomicBool,
     close_code: &AtomicU16,
     keepalive: Duration,
 ) -> std::io::Result<()> {
     let _ = writer.set_write_timeout(Some(WRITE_TIMEOUT));
-    // Frames taken past the live-stream budget, written next round. Keeping them
+    // Items taken past the live-stream budget, written next round. Keeping them
     // here rather than in the queue means a chatty subscription cannot make one
     // write pass hold an unbounded batch.
-    let mut carry: VecDeque<Outbound> = VecDeque::new();
+    let mut carry: VecDeque<CarryItem> = VecDeque::new();
     let mut next_ping = Instant::now() + keepalive;
 
     while !closing.load(Ordering::Relaxed) {
+        if reader_done.load(Ordering::Acquire) {
+            let _ = writer.send_close(close_code.load(Ordering::Relaxed), "connection closed");
+            break;
+        }
         let remaining = next_ping.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             writer.send_ping(b"nexo")?;
             next_ping = Instant::now() + keepalive;
             continue;
         }
-        let first = match carry.pop_front() {
-            Some(first) => first,
+        let batch = match carry.pop_front() {
+            Some(item) => vec![match item {
+                CarryItem::Raw(out) => prepare(out)?,
+                CarryItem::Prepared(prepared) => prepared,
+            }],
             None => match queue.recv_timeout(remaining) {
-                Ok(first) => first,
+                Ok(first) => take_batch(first, &queue, &mut carry)?,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => {
                     // The conversation is over. Say so on the wire: a reset
@@ -632,52 +755,79 @@ fn write_loop(
                 }
             },
         };
-        for out in take_batch(first, &queue, &mut carry) {
-            let text = serde_json::to_string(&out.frame)
-                .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, error.to_string()))?;
-            if text.len() > MAX_FRAME_BYTES {
-                log(&format!("a {} byte frame is over the bound", text.len()));
-                return Err(std::io::Error::new(
-                    ErrorKind::InvalidData,
-                    "frame over the protocol bound",
-                ));
+        for item in batch {
+            match item {
+                Prepared::Text(text) => {
+                    if text.len() > MAX_FRAME_BYTES {
+                        log(&format!("a {} byte frame is over the bound", text.len()));
+                        return Err(std::io::Error::new(
+                            ErrorKind::InvalidData,
+                            "frame over the protocol bound",
+                        ));
+                    }
+                    writer.send_text(&text)?;
+                }
+                Prepared::Pong(payload) => {
+                    writer.send_pong(&payload)?;
+                }
+                Prepared::Close => {
+                    let _ =
+                        writer.send_close(close_code.load(Ordering::Relaxed), "connection closed");
+                    return Ok(());
+                }
             }
-            writer.send_text(&text)?;
         }
     }
     Ok(())
 }
 
-/// One write pass: coalesce, then cut the batch at the live-stream budget.
+/// One write pass: coalesce, then serialize each frame once and cut the batch
+/// at the live-stream budget.
 fn take_batch(
     first: Outbound,
     queue: &Receiver<Outbound>,
-    carry: &mut VecDeque<Outbound>,
-) -> Vec<Outbound> {
+    carry: &mut VecDeque<CarryItem>,
+) -> std::io::Result<Vec<Prepared>> {
     let (max_items, max_bytes) = live_budget();
     let mut batch = coalesce(first, queue);
-    if batch.len() > max_items {
-        carry.extend(batch.split_off(max_items));
-    }
+    let overflow = if batch.len() > max_items {
+        batch.split_off(max_items)
+    } else {
+        Vec::new()
+    };
+    let mut prepared = Vec::with_capacity(batch.len());
     let mut bytes = 0usize;
-    let mut split = batch.len();
-    for (index, out) in batch.iter().enumerate() {
-        bytes += serialized_size(out);
-        if index > 0 && bytes > max_bytes {
-            split = index;
-            break;
+    let mut spilling = false;
+    for (index, out) in batch.into_iter().enumerate() {
+        let item = prepare(out)?;
+        if let Prepared::Text(ref text) = item {
+            bytes += text.len();
+        }
+        if !spilling && index > 0 && bytes > max_bytes {
+            spilling = true;
+        }
+        if spilling {
+            carry.push_back(CarryItem::Prepared(item));
+        } else {
+            prepared.push(item);
         }
     }
-    if split < batch.len() {
-        carry.extend(batch.split_off(split));
+    for out in overflow {
+        carry.push_back(CarryItem::Raw(out));
     }
-    batch
+    Ok(prepared)
 }
 
-fn serialized_size(out: &Outbound) -> usize {
-    serde_json::to_string(&out.frame)
-        .map(|text| text.len())
-        .unwrap_or(0)
+fn prepare(out: Outbound) -> std::io::Result<Prepared> {
+    match out.payload {
+        OutboundPayload::Frame(frame) => {
+            let text = serde_json::to_string(&frame)
+                .map_err(|error| std::io::Error::new(ErrorKind::InvalidData, error.to_string()))?;
+            Ok(Prepared::Text(text))
+        }
+        OutboundPayload::Pong(payload) => Ok(Prepared::Pong(payload)),
+        OutboundPayload::Close => Ok(Prepared::Close),
+    }
 }
 
 /// Takes what is waiting, keeping only the newest state of each entity.
@@ -729,10 +879,13 @@ fn coalesce(first: Outbound, queue: &Receiver<Outbound>) -> Vec<Outbound> {
         if !coalescible(&out) {
             seen.clear();
         }
-        let key = out
-            .subscription_id
-            .as_ref()
-            .and_then(|subscription_id| coalesce_key(subscription_id, &out.frame));
+        let key = match &out.payload {
+            OutboundPayload::Frame(frame) => out
+                .subscription_id
+                .as_ref()
+                .and_then(|subscription_id| coalesce_key(subscription_id, frame)),
+            OutboundPayload::Pong(_) | OutboundPayload::Close => None,
+        };
         if let Some(key) = key
             && !seen.insert(key)
         {
@@ -752,7 +905,10 @@ fn coalesce(first: Outbound, queue: &Receiver<Outbound>) -> Vec<Outbound> {
 /// cost on every send, rename and settle. The event says where it came from, so the
 /// rule needs no second signal to agree with: `command_id` is the action's.
 fn coalescible(out: &Outbound) -> bool {
-    let ServerFrame::Update { update } = &out.frame else {
+    let OutboundPayload::Frame(frame) = &out.payload else {
+        return false;
+    };
+    let ServerFrame::Update { update } = frame else {
         return false;
     };
     if update.events.iter().any(|event| event.command_id.is_some()) {
@@ -760,7 +916,7 @@ fn coalescible(out: &Outbound) -> bool {
     }
     out.subscription_id
         .as_ref()
-        .is_some_and(|subscription_id| coalesce_key(subscription_id, &out.frame).is_some())
+        .is_some_and(|subscription_id| coalesce_key(subscription_id, frame).is_some())
 }
 
 /* ---------------------------------------------------------------- plumbing ---- */
@@ -773,7 +929,16 @@ fn send(
     outbound
         .send(Outbound {
             subscription_id,
-            frame,
+            payload: OutboundPayload::Frame(frame),
+        })
+        .map_err(|_| ())
+}
+
+fn send_pong(outbound: &SyncSender<Outbound>, payload: Vec<u8>) -> Result<(), ()> {
+    outbound
+        .send(Outbound {
+            subscription_id: None,
+            payload: OutboundPayload::Pong(payload),
         })
         .map_err(|_| ())
 }
@@ -852,7 +1017,7 @@ mod tests {
     fn outbound(subscription: &str, frame: ServerFrame) -> Outbound {
         Outbound {
             subscription_id: Some(subscription.to_owned()),
-            frame,
+            payload: OutboundPayload::Frame(frame),
         }
     }
 
@@ -871,8 +1036,14 @@ mod tests {
         thread::scope(|scope| {
             scope.spawn(|| {
                 write_loop(
-                    writer, queue, &AtomicBool::new(false), &AtomicU16::new(CLOSE_NORMAL), keepalive,
-                ).unwrap();
+                    writer,
+                    queue,
+                    &AtomicBool::new(false),
+                    &AtomicBool::new(false),
+                    &AtomicU16::new(CLOSE_NORMAL),
+                    keepalive,
+                )
+                .unwrap();
             });
             scope.spawn(move || {
                 for seq in 1..=50 {
@@ -897,13 +1068,13 @@ mod tests {
         });
     }
 
-    fn title_of(frame: &ServerFrame) -> String {
-        match frame {
-            ServerFrame::Update { update } => match &update.events[0].body {
+    fn title_of(out: &Outbound) -> String {
+        match &out.payload {
+            OutboundPayload::Frame(ServerFrame::Update { update }) => match &update.events[0].body {
                 EventBody::ThreadUpsert { thread } => thread.title.clone(),
                 other => panic!("unexpected body {other:?}"),
             },
-            other => panic!("unexpected frame {other:?}"),
+            _ => panic!("unexpected outbound payload"),
         }
     }
 
@@ -919,7 +1090,7 @@ mod tests {
 
         let batch = coalesce(receiver.recv().expect("first"), &receiver);
         assert_eq!(batch.len(), 1, "three writes to one row, one frame out");
-        assert_eq!(title_of(&batch[0].frame), "three");
+        assert_eq!(title_of(&batch[0]), "three");
     }
 
     #[test]
@@ -972,9 +1143,9 @@ mod tests {
         drop(sender);
         let batch = coalesce(receiver.recv().unwrap(), &receiver);
         assert_eq!(batch.len(), 3, "no entity may move across an atomic update");
-        assert_eq!(title_of(&batch[0].frame), "before");
-        assert_eq!(title_of(&batch[1].frame), "inside");
-        assert_eq!(title_of(&batch[2].frame), "after");
+        assert_eq!(title_of(&batch[0]), "before");
+        assert_eq!(title_of(&batch[1]), "inside");
+        assert_eq!(title_of(&batch[2]), "after");
     }
 
     #[test]
@@ -986,9 +1157,9 @@ mod tests {
         sender
             .send(Outbound {
                 subscription_id: None,
-                frame: ServerFrame::Response {
+                payload: OutboundPayload::Frame(ServerFrame::Response {
                     response: nexo_proto::envelope::Response::ok("c-1", serde_json::json!({})),
-                },
+                }),
             })
             .expect("queue");
         // A second frame is waiting behind it, so a window that was entered would
@@ -1099,7 +1270,7 @@ mod tests {
             1,
             "the late frame for the same row joined the batch"
         );
-        assert_eq!(title_of(&batch[0].frame), "two", "the newest state is kept");
+        assert_eq!(title_of(&batch[0]), "two", "the newest state is kept");
     }
 
     #[test]
@@ -1119,7 +1290,7 @@ mod tests {
 
         let mut carry = VecDeque::new();
         let first = receiver.recv().expect("first");
-        let batch = take_batch(first, &receiver, &mut carry);
+        let batch = take_batch(first, &receiver, &mut carry).expect("batch");
         assert!(
             !batch.is_empty() && batch.len() <= max_items,
             "one write pass stays inside the budget"
@@ -1129,5 +1300,75 @@ mod tests {
             max_items * 2 - batch.len(),
             "the rest is still owed, not dropped"
         );
+    }
+
+    #[test]
+    fn write_loop_exits_on_close_even_while_a_sender_remains_alive() {
+        use std::net::TcpListener;
+        use tungstenite::{Message, WebSocket, protocol::Role};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut client = WebSocket::from_raw_socket(peer, Role::Client, None);
+        let writer = Ws::new(listener.accept().unwrap().0).unwrap().writer;
+        let (sender, queue) = sync_channel(8);
+        let _leaked_worker_sender = sender.clone();
+        sender
+            .send(Outbound {
+                subscription_id: None,
+                payload: OutboundPayload::Pong(b"ok".to_vec()),
+            })
+            .unwrap();
+        sender
+            .send(Outbound {
+                subscription_id: None,
+                payload: OutboundPayload::Close,
+            })
+            .unwrap();
+        drop(sender);
+
+        let handle = thread::spawn(move || {
+            write_loop(
+                writer,
+                queue,
+                &AtomicBool::new(false),
+                &AtomicBool::new(false),
+                &AtomicU16::new(CLOSE_GOING_AWAY),
+                Duration::from_secs(30),
+            )
+            .unwrap();
+        });
+
+        match client.read().unwrap() {
+            Message::Pong(payload) => assert_eq!(payload.as_slice(), b"ok"),
+            other => panic!("expected pong before close, got {other:?}"),
+        }
+        match client.read().unwrap() {
+            Message::Close(Some(frame)) => {
+                assert_eq!(u16::from(frame.code), CLOSE_GOING_AWAY);
+            }
+            other => panic!("expected close frame, got {other:?}"),
+        }
+        handle.join().expect("writer must exit promptly");
+    }
+
+    #[test]
+    fn request_permits_enforce_per_connection_and_global_caps() {
+        let conn = Arc::new(AtomicUsize::new(0));
+        let global = Arc::new(AtomicUsize::new(0));
+        let mut permits = Vec::new();
+        for _ in 0..MAX_IN_FLIGHT_REQUESTS_PER_CONN {
+            permits.push(acquire_request_permit(&conn, &global).expect("permit"));
+        }
+        assert!(acquire_request_permit(&conn, &global).is_none());
+        permits.pop();
+        assert!(acquire_request_permit(&conn, &global).is_some());
+
+        // When the global cap is full, a failed acquire must not leak a conn slot.
+        let other_conn = Arc::new(AtomicUsize::new(0));
+        global.store(MAX_IN_FLIGHT_REQUESTS, Ordering::SeqCst);
+        assert!(acquire_request_permit(&other_conn, &global).is_none());
+        assert_eq!(other_conn.load(Ordering::SeqCst), 0);
     }
 }
