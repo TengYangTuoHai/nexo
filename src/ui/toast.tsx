@@ -17,12 +17,12 @@ import { android, mobile } from "../platform";
 import { EASE, MOTION, SCALE, duration } from "../motion";
 import { m3, palette, withAlpha } from "../theme";
 import {
-  dismissToast,
   stopToastClock,
   toastContents,
   toastEntries,
   toastExpanded,
   toastMotion,
+  userDismissToast,
 } from "../toasts";
 import type { ToastAction, ToastContent, ToastKind } from "../toasts";
 import circleAlertIcon from "../../assets/icons/circle-alert.svg";
@@ -119,7 +119,7 @@ function ToastClose(props: { id: string }) {
     <BaseButton
       accessibilityLabel={t("common.close")}
       testID="toast-close"
-      onPress={() => dismissToast(props.id)}
+      onPress={() => userDismissToast(props.id)}
       hoverStyle={{ backgroundColor: android ? withAlpha(m3.onSurface, 0.08) : palette.accent }}
       activeStyle={{ opacity: 0.9, transform: `scale(${SCALE.icon})` }}
       focusVisibleStyle={focusRing()}
@@ -156,7 +156,7 @@ export function ToastItem(props: { entry: () => ToastEntry }) {
       transitionStatus={props.entry().status}
       role={kind() === "error" ? "alert" : "status"}
       accessibilityLabel={label()}
-      onDismissRequest={() => dismissToast(props.entry().id)}
+      onDismissRequest={() => userDismissToast(props.entry().id)}
       swipeDirection={mobile ? "down" : "right"}
       swipingClass="transition-none"
       class="w-full transition-all"
@@ -209,7 +209,7 @@ export function ToastItem(props: { entry: () => ToastEntry }) {
 
 function dismissNewest(): void {
   const newest = toastEntries().filter((entry) => entry.status !== "ending").at(-1);
-  if (newest !== undefined) dismissToast(newest.id);
+  if (newest !== undefined) userDismissToast(newest.id);
 }
 
 /** Placed once at the root of each shell. The overlay is outside the window's

@@ -31,6 +31,7 @@ import {
   composerThinkingLevel,
   currentShell,
   modelMenuOpen,
+  openDraftThread,
   pickAgentPreset,
   pickModel,
   pickThinkingLevel,
@@ -208,7 +209,10 @@ export function IosShell() {
           <View style={{ flex: 1, minHeight: 0, backgroundColor: c().groupedSurface }}>
             <If when={!wide()}>
               <IosThreadsBody
-                onOpenDraft={() => draftOpen.set(true)}
+                onOpenDraft={() => {
+                  openDraftThread();
+                  draftOpen.set(true);
+                }}
                 onSearchMessages={() => pushRoute("search")}
                 onMachines={openMachinesDirect}
               />
@@ -222,7 +226,10 @@ export function IosShell() {
                 <If when={!sidebarCollapsed()}>
                   <IosThreadsSidebar
                     onNewThread={() => sheet.set("new")}
-                    onOpenDraft={() => draftOpen.set(true)}
+                    onOpenDraft={() => {
+                      openDraftThread();
+                      draftOpen.set(true);
+                    }}
                     onSearchMessages={() => pushRoute("search")}
                     onFilterProjects={() => sheet.set("filter")}
                     onSettings={() => pushRoute("settings")}

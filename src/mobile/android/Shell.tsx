@@ -31,6 +31,7 @@ import {
   composerThinkingLevel,
   currentShell,
   modelMenuOpen,
+  openDraftThread,
   pickAgentPreset,
   pickModel,
   pickThinkingLevel,
@@ -231,7 +232,10 @@ export function AndroidShell() {
                   tablet
                   onCollapseSidebar={toggleSidebar}
                   onNewThread={() => sheet.set("new")}
-                  onOpenDraft={() => draftOpen.set(true)}
+                  onOpenDraft={() => {
+                    openDraftThread();
+                    draftOpen.set(true);
+                  }}
                   onSearchMessages={() => push("search")}
                   onFilterProjects={() => sheet.set("filter")}
                   onSettings={() => push("settings")}
@@ -267,7 +271,10 @@ export function AndroidShell() {
         <If when={!isTablet()}>
           <AndroidThreadsPane
             onNewThread={() => sheet.set("new")}
-            onOpenDraft={() => draftOpen.set(true)}
+            onOpenDraft={() => {
+              openDraftThread();
+              draftOpen.set(true);
+            }}
             onSearchMessages={() => push("search")}
             onFilterProjects={() => sheet.set("filter")}
             onSettings={() => push("settings")}

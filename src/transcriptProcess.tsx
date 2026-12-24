@@ -671,7 +671,13 @@ function CallImage(props: { image: () => ToolImage; index: number; compact: bool
       failed={failure() !== null}
       onRetry={() => {
         const cacheKey = key();
-        if (cacheKey !== null) retryCallImage(cacheKey);
+        const current = image();
+        const thread = threadId();
+        if (cacheKey === null || current.kind !== "ref" || thread === null) return;
+        retryCallImage(cacheKey);
+        if (connection() !== "disconnected") {
+          ensureCallImage(cacheKey, environment(), thread, current.ref);
+        }
       }}
     />
   );

@@ -4,6 +4,7 @@
 import { Scroll, Text, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import { t } from "nsh/i18n";
+import { canForkConversation } from "../../agentKinds";
 import type { Job } from "../../protocol";
 import { compactTokens } from "../../composerStats";
 import { isSettled, projectedShell, projectedUsage } from "../../daemonProjection";
@@ -416,15 +417,19 @@ export function IosThreadDetailsSheet(props: {
                 changeThreadState(current.id, current.archivedAt !== null ? "unarchive" : "archive");
               }}
             />
-            <IosRule />
-            <IosChoiceRow
-              testID="mobile-thread-fork"
-              title={t("threadMenu.fork")}
-              onPress={() => {
-                props.close();
-                forkThread(shell()!.id);
-              }}
-            />
+            {canForkConversation(shell()!.agent) ? (
+              <View>
+                <IosRule />
+                <IosChoiceRow
+                  testID="mobile-thread-fork"
+                  title={t("threadMenu.fork")}
+                  onPress={() => {
+                    props.close();
+                    forkThread(shell()!.id);
+                  }}
+                />
+              </View>
+            ) : null}
             <IosRule />
             <IosChoiceRow
               testID="mobile-thread-delete"

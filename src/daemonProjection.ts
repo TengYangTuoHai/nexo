@@ -1041,6 +1041,7 @@ function applyEventInternal(
         ...shell,
         status: statusFromProtocol(body.run.status),
         activityRunStatus: active ? (statusFromProtocol(body.run.status) as ThreadShell["activityRunStatus"]) : null,
+        activityRunStartedAt: iso(body.run.startedAtMs),
         latestRunId: body.run.id,
         latestRunRequestedAt: iso(body.run.requestedAtMs),
         latestRunStartedAt: iso(body.run.startedAtMs),

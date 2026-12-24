@@ -17,6 +17,8 @@ import type { ImageAsset } from "nsh";
 import { Application, currentWindow, isAvailable, Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import {
+  Dialog,
+  DialogAction,
   Icon,
   Select,
   SettingsButton,
@@ -234,6 +236,9 @@ export type SettingsWindowProps = {
   projectsBusy: () => string | null;
   projectDeleteError: () => string;
   onRemoveProject: (id: string) => void;
+  deletingProject: () => { id: string; label: string; path: string } | null;
+  onCancelRemoveProject: () => void;
+  onConfirmRemoveProject: (id: string) => void;
 };
 
 export function SettingsWindow(props: SettingsWindowProps) {
@@ -265,6 +270,9 @@ export function SettingsWindow(props: SettingsWindowProps) {
         projectsBusy={props.projectsBusy}
         projectDeleteError={props.projectDeleteError}
         onRemoveProject={props.onRemoveProject}
+        deletingProject={props.deletingProject}
+        onCancelRemoveProject={props.onCancelRemoveProject}
+        onConfirmRemoveProject={props.onConfirmRemoveProject}
       />
     </Window>
   );
@@ -395,7 +403,7 @@ function SettingsWindowBody(props: SettingsWindowProps) {
             {`v${build.version ?? "?"}`}
           </Text>
           <Text style={{ color: palette.sidebarMutedForeground, fontSize: 10, fontFamily: "monospace" }}>
-            {build.development ? "dev" : "release"}
+            {build.development ? t("settings.development") : t("settings.release")}
           </Text>
         </View>
       </View>
@@ -973,7 +981,7 @@ function SettingsWindowBody(props: SettingsWindowProps) {
                       testID="settings-update-channel-select"
                       accessibilityLabel={t("settings.update.channelTitle")}
                       value={currentChannel()}
-                      disabled={!updateCanCheck()}
+                      disabled={updateState().phase === "unavailable"}
                       items={[
                         { value: "stable", title: t("settings.update.channelStable") },
                         { value: "preview", title: t("settings.update.channelPreview") },
@@ -1017,6 +1025,52 @@ function SettingsWindowBody(props: SettingsWindowProps) {
           </If>
         </Scroll>
       </View>
+      <If when={props.deletingProject() !== null}>
+        <Dialog
+          testID="delete-project-dialog"
+          animation="none"
+          backdropTestID="delete-project-backdrop"
+          backdropStyle={{ backgroundColor: palette.scrim }}
+          onOpenChange={(event) => { if (!event.open) props.onCancelRemoveProject(); }}
+          style={{
+            position: "absolute",
+            top: 110,
+            alignSelf: "center",
+            width: 430,
+            maxWidth: "92%",
+            borderRadius: 16,
+            borderWidth: 1,
+            borderColor: palette.border,
+            backgroundColor: palette.popover,
+            padding: 18,
+            gap: 9,
+          }}
+        >
+          <Text testID="delete-project-title" style={{ color: palette.foreground, fontSize: 15, lineHeight: 21 }}>
+            {t("dialogs.deleteProject.title", { title: props.deletingProject()?.label ?? "" })}
+          </Text>
+          <Text testID="delete-project-detail" style={{ color: palette.mutedForeground, fontSize: 13, lineHeight: 19 }}>
+            {t("dialogs.deleteProject.body")}
+          </Text>
+          <Text testID="delete-project-path" style={{ color: palette.secondaryLabel, fontSize: 12, lineHeight: 18 }}>
+            {props.deletingProject()?.path ?? ""}
+          </Text>
+          <View class="flex-row items-center justify-end" style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6, paddingTop: 6 }}>
+            <DialogAction testID="delete-project-cancel" label={t("common.cancel")} disabled={() => false} onPress={props.onCancelRemoveProject} />
+            <DialogAction
+              testID="delete-project-delete"
+              label={t("common.remove")}
+              primary
+              destructive
+              disabled={() => false}
+              onPress={() => {
+                const target = props.deletingProject();
+                if (target !== null) props.onConfirmRemoveProject(target.id);
+              }}
+            />
+          </View>
+        </Dialog>
+      </If>
     </View>
   );
 }

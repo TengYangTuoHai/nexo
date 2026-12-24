@@ -4,6 +4,7 @@
 import { Scroll, Text, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import { t } from "nsh/i18n";
+import { canForkConversation } from "../../agentKinds";
 import type { Job } from "../../protocol";
 import { compactTokens } from "../../composerStats";
 import { isSettled, projectedShell, projectedUsage } from "../../daemonProjection";
@@ -407,15 +408,19 @@ export function AndroidThreadDetailsSheet(props: {
                 changeThreadState(current.id, current.archivedAt !== null ? "unarchive" : "archive");
               }}
             />
-            <M3Divider />
-            <M3ListItem
-              testID="mobile-thread-fork"
-              headline={t("threadMenu.fork")}
-              onPress={() => {
-                props.close();
-                forkThread(shell()!.id);
-              }}
-            />
+            {canForkConversation(shell()!.agent) ? (
+              <View>
+                <M3Divider />
+                <M3ListItem
+                  testID="mobile-thread-fork"
+                  headline={t("threadMenu.fork")}
+                  onPress={() => {
+                    props.close();
+                    forkThread(shell()!.id);
+                  }}
+                />
+              </View>
+            ) : null}
             <M3Divider />
             <M3ListItem
               testID="mobile-thread-delete"

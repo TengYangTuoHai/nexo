@@ -44,9 +44,11 @@
     },
     "infoPlistStrings": {
       "zh-Hans": {
+        "NSLocalNetworkUsageDescription": "Nexo 用于发现并连接局域网内的 Nexo 主机。",
         "NSCameraUsageDescription": "Nexo 扫描主机显示的配对二维码。"
       },
       "ja": {
+        "NSLocalNetworkUsageDescription": "Nexo はローカルネットワーク上の Nexo ホストを検出して接続します。",
         "NSCameraUsageDescription": "Nexo はホストが表示するペアリング QR コードをスキャンします。"
       }
     }

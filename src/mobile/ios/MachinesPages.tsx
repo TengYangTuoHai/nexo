@@ -425,7 +425,7 @@ export function IosHttpMachinePage(props: { onRemoved: () => void }) {
           {session() !== null ? (
             <View>
               <IosRule />
-              <IosInfoRow title={t("settings.about")} value={statusOf(session()!)} />
+              <IosInfoRow title={t("header.status")} value={statusOf(session()!)} />
             </View>
           ) : null}
         </IosSection>

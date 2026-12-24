@@ -33,6 +33,8 @@ export type ToastContent = {
   timeout?: number | null;
   /** Accessibility/test identity when the manager's id is not the one a reader expects. */
   testID?: string;
+  /** Called when the person explicitly dismisses the toast (close button, swipe, or Escape). */
+  onDismiss?: () => void;
 };
 
 /** How many toasts the stack shows at once; older ones wait behind them. */
@@ -119,4 +121,11 @@ export function dismissToast(id?: string): void {
   else manager.dismiss(id);
   sync();
   if (!manager.isEmpty()) startToastClock();
+}
+
+/** Dismisses one toast in response to user input (close, swipe, Escape) and notifies its owner. */
+export function userDismissToast(id: string): void {
+  const onDismiss = toastContents()[id]?.onDismiss;
+  dismissToast(id);
+  onDismiss?.();
 }

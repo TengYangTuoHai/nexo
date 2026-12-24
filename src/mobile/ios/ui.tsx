@@ -240,7 +240,7 @@ export function IosForm(props: { children?: JSX.Element; backgroundColor?: strin
           style={{
             paddingHorizontal: 16,
             paddingTop: 14,
-            paddingBottom: Math.max(40, insets().bottom + 24) + keyboardFrame().height * 0,
+            paddingBottom: Math.max(40, insets().bottom + 24) + keyboardFrame().height,
             gap: 22,
             maxWidth: 640,
             width: "100%",

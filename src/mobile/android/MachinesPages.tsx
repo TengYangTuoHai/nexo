@@ -419,7 +419,7 @@ export function AndroidHttpMachinePage(props: { onBack: () => void; onRemoved: (
           {session() !== null ? (
             <View>
               <M3Divider />
-              <M3InfoRow label={t("settings.about")} value={statusOf(session()!)} />
+              <M3InfoRow label={t("header.status")} value={statusOf(session()!)} />
             </View>
           ) : null}
         </M3Section>

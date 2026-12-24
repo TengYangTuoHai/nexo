@@ -7,9 +7,11 @@
  * session is not `live`, showing them only once the connection is truly up.
  */
 
-import { computed } from "nsh";
+import { computed, signal } from "nsh";
 import { environmentReady, environmentSessions } from "../environments";
+import { DRAFT_KEY, composerDrafts, draft } from "../model/composerDrafts";
 import { expandProjectScope, groupProjects, selectedProjectGroups } from "../projectGrouping";
+import { activeThreadId } from "../threads";
 import {
   allShells,
   draftEnvironment,
@@ -18,9 +20,11 @@ import {
   projectRepositories,
   projectScope,
   projects,
-  sidebarDraftText,
   type ScopedProject,
 } from "../appModel";
+
+/** Whether the mobile shell is currently presenting the new-thread draft screen. */
+export const mobileDraftOpen = signal(false);
 
 /** Saved remote sessions whose WebSocket handshake has completed and is live. */
 export const mobileLiveSessions = computed(() =>
@@ -68,9 +72,15 @@ export const mobileExpandedProjectScope = computed(() =>
   expandProjectScope(mobileProjectGroups(), projectScope()),
 );
 
-/** Preview of the in-progress draft only while its target host is live. */
+/** Preview of the in-progress draft when not actively viewing the draft screen,
+ * and only while its target host is live. */
 export const mobileDraftText = computed(() => {
-  const text = sidebarDraftText();
+  if (mobileDraftOpen()) return "";
+  const raw =
+    activeThreadId() === null
+      ? (draft() !== "" ? draft() : (composerDrafts().get(DRAFT_KEY)?.text ?? ""))
+      : (composerDrafts().get(DRAFT_KEY)?.text ?? "");
+  const text = raw.trim().replace(/\s+/g, " ");
   if (text === "") return "";
   const envId = projectEnvironment(projectId()) ?? draftEnvironment();
   return envId !== "" && environmentReady(envId) ? text : "";

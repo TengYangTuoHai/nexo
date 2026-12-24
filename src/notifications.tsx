@@ -34,7 +34,19 @@ export function AppNotifications() {
     connection = message;
     untracked(() => {
       if (message === "") dismissToast(CONNECTION);
-      else showToast({ id: CONNECTION, kind: "error", message, timeout: null, testID: CONNECTION });
+      else {
+        showToast({
+          id: CONNECTION,
+          kind: "error",
+          message,
+          timeout: null,
+          testID: CONNECTION,
+          onDismiss: () => {
+            connection = "";
+            connectionError.set("");
+          },
+        });
+      }
     });
   });
 

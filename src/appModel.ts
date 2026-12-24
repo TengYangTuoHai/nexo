@@ -93,7 +93,6 @@ import {
   failWorkModesRead,
   noteWorkModes,
   permissionsMenu,
-  workModeCatalogAgent,
   type PermissionMode,
 } from "./permissions";
 import {
@@ -1446,7 +1445,6 @@ export function refreshWorkModes(force = false): void {
   const shell = currentShell();
   const environment = shell?.environmentId ?? draftEnvironment();
   const agent = shell?.agent ?? preferredAgent(environment);
-  if (id === null && workModeCatalogAgent() === agent && availableWorkModes().length > 0) return;
   const daemon = id === null ? commandsForEnvironment(environment) : commandsForThread(id);
   if (daemon === null) return;
   const key = id === null
@@ -2670,16 +2668,34 @@ export function beginQueueEdit(row: QueuedPrompt) {
   }
 }
 
-/** Cancel the edit: the text goes back into the queue it came from. */
+/** Cancel the edit: the text goes back into the queue it came from.
+ *
+ * Wait for the daemon to accept the rewritten queue before clearing the composer,
+ * matching `beginQueueEdit`, so a conflict or dropped socket never loses the
+ * text being edited. */
 export function cancelQueueEdit() {
   const row = editingQueueRow();
   if (row === null) return;
   const text = draft().trim();
-  if (!rewriteQueue(requeueAfterEdit(queue(), row, text === "" ? row.text : text))) return;
-  editingQueueRow.set(null);
-  changeComposerDraft("");
-  dropDraftImages(draftImages());
-  dropDraftFiles(draftFiles());
+  rewriteQueue(requeueAfterEdit(queue(), row, text === "" ? row.text : text), (owner) => {
+    if (!composerStillOwns(owner.threadId, owner.view)) {
+      updateStoredComposerDraft(owner.key, (record) => {
+        releaseImages(record.images);
+        record.images = [];
+        record.files = [];
+        record.text = "";
+        record.imageError = null;
+        record.fileError = null;
+        record.historyIndex = null;
+        record.editingQueueRow = null;
+      });
+      return;
+    }
+    editingQueueRow.set(null);
+    changeComposerDraft("");
+    dropDraftImages(draftImages());
+    dropDraftFiles(draftFiles());
+  });
 }
 
 /** T3 Code's "Send now": pull the row out of the queue and deliver it into the
@@ -2741,7 +2757,13 @@ export function forgetEnvironmentState(environmentId: EnvironmentId): void {
   projectRepositories.clear(environmentId);
   if (projectEnvironment(projectId()) === null) projectId.set(null);
   if (draftEnvironment() === environmentId && environmentSession(environmentId) === null) {
-    draftEnvironment.set(LOCAL_ENVIRONMENT);
+    if (localDaemon) {
+      draftEnvironment.set(LOCAL_ENVIRONMENT);
+    } else {
+      const remaining = environmentSessions();
+      const fallback = remaining.find((session) => session.status === "live")?.id ?? remaining[0]?.id ?? "";
+      draftEnvironment.set(fallback);
+    }
   }
   const thread = activeThreadId();
   if (thread !== null && projectedShell(thread) === null) {

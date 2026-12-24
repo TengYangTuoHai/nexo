@@ -11,16 +11,18 @@ import {
 } from "nsh";
 import type { Signal } from "nsh";
 import { setLocale } from "nsh/i18n";
-import { activeThreadId, dismissWatchedDoneMark, setActiveThread } from "../../threads";
+import { activeThreadId, dismissWatchedDoneMark } from "../../threads";
 import { projectedShell } from "../../daemonProjection";
 import { completionToken } from "../../composerCompletion";
 import { stopAllEnvironments } from "../../environments";
 import { appLanguage } from "../../i18n";
+import { DRAFT_KEY, saveComposerDraft } from "../../model/composerDrafts";
 import { parsePairLink } from "../../pairLink";
 import {
   closeModelPicker,
   composerCompletionHidden,
   composerCompletionKey,
+  dismissThread,
   draft,
   modelMenuOpen,
   noteCompletionWord,
@@ -31,6 +33,7 @@ import {
   startClockTicker,
   startEnvironments,
 } from "../../appModel";
+import { mobileDraftOpen } from "../connected";
 import { beginMachines, beginPairLink } from "./machinesModel";
 
 export function attachMobileShellLifecycle(options: {
@@ -61,6 +64,10 @@ export function attachMobileShellLifecycle(options: {
     localeSettings();
     const chosen = appLanguage();
     setLocale(chosen === "system" ? null : chosen);
+  });
+
+  effect(() => {
+    mobileDraftOpen.set(options.draftOpen());
   });
 
   effect(() => {
@@ -123,8 +130,12 @@ export function attachMobileShellLifecycle(options: {
   });
 
   const leaveConversation = () => {
-    if (options.draftOpen()) options.draftOpen.set(false);
-    if (activeThreadId() !== null) setActiveThread(null);
+    if (options.draftOpen()) {
+      saveComposerDraft(DRAFT_KEY);
+      options.draftOpen.set(false);
+    }
+    const id = activeThreadId();
+    if (id !== null) dismissThread(id);
     closeModelPicker();
     options.closeSheet();
   };
