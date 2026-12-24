@@ -487,12 +487,11 @@ fn environment_list() -> serde_json::Value {
 }
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
-fn environment_list() -> serde_json::Value {
-    let mut rows: Vec<serde_json::Value> = Vec::new();
-    let ssh = nexo_core::remote_ssh::list_environments();
+fn merge_http_environments(mut ssh: serde_json::Value) -> serde_json::Value {
     if ssh.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
         return ssh;
     }
+    let mut rows: Vec<serde_json::Value> = Vec::new();
     if let Some(items) = ssh.get("environments").and_then(serde_json::Value::as_array) {
         for item in items {
             let mut row = item.clone();
@@ -507,7 +506,15 @@ fn environment_list() -> serde_json::Value {
         Ok(http_rows) => rows.extend(http_rows),
         Err(message) => return error_payload("ENVIRONMENTS_UNREADABLE", &message),
     }
-    serde_json::json!({ "ok": true, "environments": rows })
+    if let Some(obj) = ssh.as_object_mut() {
+        obj.insert("environments".to_owned(), serde_json::Value::Array(rows));
+    }
+    ssh
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn environment_list() -> serde_json::Value {
+    merge_http_environments(nexo_core::remote_ssh::list_environments())
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -536,7 +543,7 @@ fn environment_save_account(_previous: &str, _account: &str) -> serde_json::Valu
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_save_account(previous: &str, account: &str) -> serde_json::Value {
-    nexo_core::remote_ssh::save_and_list(previous, account)
+    merge_http_environments(nexo_core::remote_ssh::save_and_list(previous, account))
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -549,7 +556,7 @@ fn environment_forget_host_key(_target: &str) -> serde_json::Value {
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
 fn environment_forget_host_key(target: &str) -> serde_json::Value {
-    nexo_core::remote_ssh::forget_host_key_and_list(target)
+    merge_http_environments(nexo_core::remote_ssh::forget_host_key_and_list(target))
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]

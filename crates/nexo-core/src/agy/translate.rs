@@ -1363,15 +1363,16 @@ fn permission_message(tool_call: &Value) -> String {
         .to_owned()
 }
 
-fn push_bounded(buf: &mut String, extra: &str, max_chars: usize) {
-    let remaining = max_chars.saturating_sub(buf.chars().count());
-    if remaining == 0 {
+fn push_bounded(buf: &mut String, extra: &str, max_bytes: usize) {
+    let remaining = max_bytes.saturating_sub(buf.len());
+    if remaining == 0 || extra.is_empty() {
         return;
     }
-    if extra.chars().count() <= remaining {
+    if extra.len() <= remaining {
         buf.push_str(extra);
     } else {
-        buf.extend(extra.chars().take(remaining));
+        let end = extra.floor_char_boundary(remaining);
+        buf.push_str(&extra[..end]);
     }
 }
 
@@ -1768,5 +1769,16 @@ mod tests {
             }),
         );
         assert_eq!(mcp_call.records[0]["toolName"], "colors:lookup_color");
+    }
+
+    #[test]
+    fn push_bounded_keeps_head_on_utf8_boundaries() {
+        let mut buf = String::new();
+        push_bounded(&mut buf, "a你好b", 5); // "a" (1) + "你" (3) = 4 <= 5; "好" would exceed 5
+        assert_eq!(buf, "a你");
+        push_bounded(&mut buf, "more", 5); // remaining = 1 byte
+        assert_eq!(buf, "a你m");
+        push_bounded(&mut buf, "ignored", 5);
+        assert_eq!(buf, "a你m");
     }
 }

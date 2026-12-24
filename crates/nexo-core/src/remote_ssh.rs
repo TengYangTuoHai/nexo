@@ -31,7 +31,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 /// The saved environments, under the local state directory. The same file name a
@@ -683,11 +684,45 @@ fn sessions() -> &'static Mutex<BTreeMap<String, Session>> {
     SESSIONS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-/// Serializes whole ensure passes so two opens cannot start two connections for the
-/// same environment.
-fn ensure_lock() -> &'static Mutex<()> {
-    static ENSURE: OnceLock<Mutex<()>> = OnceLock::new();
-    ENSURE.get_or_init(|| Mutex::new(()))
+/// Default timeout for remote shell commands run over SSH.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// Timeout for uploading and installing the remote daemon binary.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(240);
+/// Size of each chunk streamed over SSH stdin.
+const STDIN_CHUNK_BYTES: usize = 32 * 1024;
+
+/// Each target serializes its own connection attempts and carries a generation
+/// counter so `disconnect(target)` cancels an in-flight `ensure` before it can
+/// insert a stale session. Weak entries are pruned in batches so forgotten
+/// targets cannot leave an unbounded lock registry behind.
+#[derive(Default)]
+struct TargetControl {
+    ensure: Mutex<()>,
+    generation: AtomicU64,
+}
+
+fn controls() -> &'static Mutex<BTreeMap<String, Weak<TargetControl>>> {
+    static CONTROLS: OnceLock<Mutex<BTreeMap<String, Weak<TargetControl>>>> = OnceLock::new();
+    CONTROLS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn target_control_in(
+    all: &mut BTreeMap<String, Weak<TargetControl>>,
+    target: &str,
+) -> Arc<TargetControl> {
+    if let Some(control) = all.get(target).and_then(Weak::upgrade) {
+        return control;
+    }
+    if all.len() >= 64 && all.len().is_multiple_of(64) {
+        all.retain(|_, control| control.strong_count() > 0);
+    }
+    let control = Arc::new(TargetControl::default());
+    all.insert(target.to_owned(), Arc::downgrade(&control));
+    control
+}
+
+fn target_control(target: &str) -> Arc<TargetControl> {
+    target_control_in(&mut lock(controls()), target)
 }
 
 /// The runtime the SSH client runs on. The GUI's own code calls into it from a
@@ -746,12 +781,14 @@ fn ensure_at(
     release_version: &str,
     progress: &dyn Fn(remote::PrepareStage),
 ) -> Result<SocketAddr, String> {
-    let _serial = lock(ensure_lock());
+    let control = target_control(target);
+    let _serial = lock(&control.ensure);
+    let generation = control.generation.load(Ordering::SeqCst);
     if let Some(local) = live_session(target) {
         return Ok(local);
     }
     progress(remote::PrepareStage::Connecting);
-    rebuild(accounts, target, release_version, progress)
+    rebuild(accounts, target, release_version, progress, &control, generation)
 }
 
 fn live_session(target: &str) -> Option<SocketAddr> {
@@ -776,8 +813,10 @@ fn rebuild(
     target: &str,
     release_version: &str,
     progress: &dyn Fn(remote::PrepareStage),
+    control: &TargetControl,
+    generation: u64,
 ) -> Result<SocketAddr, String> {
-    close_session(target);
+    remove_session(target);
     let path = accounts;
     let saved = read_accounts(path)?;
     let chain = resolve_chain(target, &saved)?;
@@ -794,6 +833,10 @@ fn rebuild(
         .collect::<Result<_, String>>()?;
     remote::remote_log(&format!("connect {target}"));
     let (handles, pins) = runtime().block_on(connect_chain(&hops))?;
+    if control.generation.load(Ordering::SeqCst) != generation {
+        disconnect_all_of(&handles);
+        return Err(format!("connection to {target} was cancelled"));
+    }
     let handle = handles[0].clone();
     let outcome = runtime().block_on(prepare(&handle, target, release_version, progress));
     let (descriptor, token, instance) = match outcome {
@@ -803,7 +846,8 @@ fn rebuild(
             return Err(message);
         }
     };
-    let remote_endpoint = remote::remote_endpoint(&descriptor)?;
+    let remote_endpoint = remote::remote_endpoint(&descriptor)
+        .inspect_err(|_| disconnect_all_of(&handles))?;
     let working_directory = descriptor
         .get("workingDirectory")
         .and_then(Value::as_str)
@@ -813,6 +857,10 @@ fn rebuild(
     // can demand the same one. A jump host is a saved machine too, and its row
     // learns its key the same way.
     pin_host_keys(path, &pins);
+    if control.generation.load(Ordering::SeqCst) != generation {
+        disconnect_all_of(&handles);
+        return Err(format!("connection to {target} was cancelled"));
+    }
     progress(remote::PrepareStage::Forwarding);
     let (local, forward) = runtime()
         .block_on(start_forward(handle.clone(), remote_endpoint.port()))
@@ -820,15 +868,19 @@ fn rebuild(
     let token_for_probe = token.clone();
     let deadline = Instant::now() + FORWARD_TIMEOUT;
     loop {
+        if control.generation.load(Ordering::SeqCst) != generation {
+            forward.abort();
+            disconnect_all_of(&handles);
+            return Err(format!("connection to {target} was cancelled"));
+        }
         if let Some(answer) = remote::probe(local, &token_for_probe)
             && answer.get("daemonInstanceId").and_then(Value::as_str) == Some(instance.as_str())
         {
             break;
         }
         if Instant::now() > deadline {
-            if let Some(session) = lock(sessions()).remove(target) {
-                session.close();
-            }
+            forward.abort();
+            remove_session(target);
             disconnect_all_of(&handles);
             return Err(format!(
                 "the forward to {target} did not answer within {} ms",
@@ -836,6 +888,11 @@ fn rebuild(
             ));
         }
         std::thread::sleep(Duration::from_millis(80));
+    }
+    if control.generation.load(Ordering::SeqCst) != generation {
+        forward.abort();
+        disconnect_all_of(&handles);
+        return Err(format!("connection to {target} was cancelled"));
     }
     lock(sessions()).insert(
         target.to_owned(),
@@ -933,6 +990,13 @@ pub fn disconnect(target: &str) {
 
 /// Closes every connection, for the app's cleanup.
 pub fn disconnect_all() {
+    let live_controls: Vec<Arc<TargetControl>> = lock(controls())
+        .values()
+        .filter_map(Weak::upgrade)
+        .collect();
+    for control in live_controls {
+        control.generation.fetch_add(1, Ordering::SeqCst);
+    }
     let drained: Vec<Session> = std::mem::take(&mut *lock(sessions()))
         .into_values()
         .collect();
@@ -941,10 +1005,17 @@ pub fn disconnect_all() {
     }
 }
 
-fn close_session(target: &str) {
+fn remove_session(target: &str) {
     if let Some(session) = lock(sessions()).remove(target) {
         session.close();
     }
+}
+
+fn close_session(target: &str) {
+    target_control(target)
+        .generation
+        .fetch_add(1, Ordering::SeqCst);
+    remove_session(target);
 }
 
 /* ------------------------------------------------------------- ssh calls ---- */
@@ -1310,6 +1381,11 @@ async fn answer_from(handle: &Handle<Client>, target: &str, version: &str, scrip
     }
 }
 
+enum StdinSource {
+    Bytes(Vec<u8>),
+    File(PathBuf),
+}
+
 /// Sends the downloaded daemon and runs the installer with it on stdin.
 async fn install_daemon(
     handle: &Handle<Client>,
@@ -1322,18 +1398,29 @@ async fn install_daemon(
         remote::shell_quote(version),
         remote::shell_quote(&daemon.sha256)
     );
-    let bytes = std::fs::read(&daemon.binary)
-        .map_err(|error| format!("REMOTE_INSTALL: could not read the downloaded daemon: {error}"))?;
-    run_command(handle, &command, Some(bytes), true)
-        .await
-        .map(|_| ())
-        .map_err(|error| format!("REMOTE_INSTALL: {error}"))
+    run_command(
+        handle,
+        &command,
+        Some(StdinSource::File(daemon.binary.clone())),
+        true,
+        INSTALL_TIMEOUT,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|error| format!("REMOTE_INSTALL: {error}"))
 }
 
 /// Runs a script with `sh -s` and returns its stdout. The script arrives on stdin,
 /// so no quoting layer stands between this side and the remote shell.
 async fn run_script(handle: &Handle<Client>, script: &str) -> Result<String, String> {
-    run_command(handle, "sh -s", Some(script.as_bytes().to_vec()), false).await
+    run_command(
+        handle,
+        "sh -s",
+        Some(StdinSource::Bytes(script.as_bytes().to_vec())),
+        false,
+        COMMAND_TIMEOUT,
+    )
+    .await
 }
 
 /// Runs one command on the remote host, optionally streaming `stdin` into it, and
@@ -1343,58 +1430,84 @@ async fn run_script(handle: &Handle<Client>, script: &str) -> Result<String, Str
 async fn run_command(
     handle: &Handle<Client>,
     command: &str,
-    stdin: Option<Vec<u8>>,
+    stdin: Option<StdinSource>,
     quiet_stdout: bool,
+    timeout: Duration,
 ) -> Result<String, String> {
-    let mut channel = handle
-        .channel_open_session()
-        .await
-        .map_err(|error| format!("could not open a channel: {error}"))?;
-    channel
-        .exec(true, command)
-        .await
-        .map_err(|error| format!("could not run the remote command: {error}"))?;
-    if let Some(bytes) = stdin {
-        for chunk in bytes.chunks(32 * 1024) {
-            channel
-                .data(chunk)
-                .await
-                .map_err(|error| format!("could not send to the remote command: {error}"))?;
-        }
-        channel
-            .eof()
+    tokio::time::timeout(timeout, async move {
+        let mut channel = handle
+            .channel_open_session()
             .await
-            .map_err(|error| format!("could not close the remote command's stdin: {error}"))?;
-    }
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let mut status = None;
-    while let Some(message) = channel.wait().await {
-        match message {
-            ChannelMsg::Data { data } => {
-                if !quiet_stdout && stdout.len() < OUTPUT_LIMIT {
-                    stdout.extend_from_slice(&data);
+            .map_err(|error| format!("could not open a channel: {error}"))?;
+        channel
+            .exec(true, command)
+            .await
+            .map_err(|error| format!("could not run the remote command: {error}"))?;
+        if let Some(source) = stdin {
+            match source {
+                StdinSource::Bytes(bytes) => {
+                    for chunk in bytes.chunks(STDIN_CHUNK_BYTES) {
+                        channel.data(chunk).await.map_err(|error| {
+                            format!("could not send to the remote command: {error}")
+                        })?;
+                    }
+                }
+                StdinSource::File(path) => {
+                    use std::io::Read;
+                    let mut file = std::fs::File::open(&path).map_err(|error| {
+                        format!("could not read the downloaded daemon: {error}")
+                    })?;
+                    let mut buffer = vec![0u8; STDIN_CHUNK_BYTES];
+                    loop {
+                        let read = tokio::task::block_in_place(|| file.read(&mut buffer)).map_err(
+                            |error| format!("could not read the downloaded daemon: {error}"),
+                        )?;
+                        if read == 0 {
+                            break;
+                        }
+                        channel.data(&buffer[..read]).await.map_err(|error| {
+                            format!("could not send to the remote command: {error}")
+                        })?;
+                    }
                 }
             }
-            ChannelMsg::ExtendedData { data, ext: 1 } => {
-                if stderr.len() < OUTPUT_LIMIT {
-                    stderr.extend_from_slice(&data);
-                }
-            }
-            ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
-            ChannelMsg::Close => break,
-            _ => {}
+            channel
+                .eof()
+                .await
+                .map_err(|error| format!("could not close the remote command's stdin: {error}"))?;
         }
-    }
-    if status.is_some_and(|status| status != 0) {
-        let stderr = String::from_utf8_lossy(&stderr);
-        let detail = stderr.lines().rev().find(|line| !line.trim().is_empty());
-        return Err(match detail {
-            Some(detail) => detail.trim().to_owned(),
-            None => format!("the remote command exited with {}", status.unwrap_or_default()),
-        });
-    }
-    Ok(String::from_utf8_lossy(&stdout).into_owned())
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut status = None;
+        while let Some(message) = channel.wait().await {
+            match message {
+                ChannelMsg::Data { data } => {
+                    if !quiet_stdout && stdout.len() < OUTPUT_LIMIT {
+                        stdout.extend_from_slice(&data);
+                    }
+                }
+                ChannelMsg::ExtendedData { data, ext: 1 } => {
+                    if stderr.len() < OUTPUT_LIMIT {
+                        stderr.extend_from_slice(&data);
+                    }
+                }
+                ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        if status.is_some_and(|status| status != 0) {
+            let stderr = String::from_utf8_lossy(&stderr);
+            let detail = stderr.lines().rev().find(|line| !line.trim().is_empty());
+            return Err(match detail {
+                Some(detail) => detail.trim().to_owned(),
+                None => format!("the remote command exited with {}", status.unwrap_or_default()),
+            });
+        }
+        Ok(String::from_utf8_lossy(&stdout).into_owned())
+    })
+    .await
+    .map_err(|_| format!("the remote command timed out after {}s", timeout.as_secs()))?
 }
 
 /// Binds a loopback listener whose connections become `direct-tcpip` channels to

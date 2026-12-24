@@ -137,6 +137,10 @@ impl Transport for OmpSession {
     fn join(&self) {
         self.bridge.join();
     }
+
+    fn join_within(&self, timeout: Duration) {
+        self.bridge.join_within(timeout);
+    }
 }
 
 /// The line omp is started with.

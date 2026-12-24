@@ -54,16 +54,26 @@ pub struct HttpAccount {
     pub added_at_ms: u64,
 }
 
+type ActiveRelays = Arc<Mutex<BTreeMap<u64, (TcpStream, Option<TcpStream>)>>>;
+
 struct ProxySession {
     local: SocketAddr,
     token: String,
     working_directory: String,
     stopping: Arc<AtomicBool>,
+    relays: ActiveRelays,
 }
 
 impl ProxySession {
     fn close(self) {
         self.stopping.store(true, Ordering::SeqCst);
+        let active = std::mem::take(&mut *lock(&self.relays));
+        for (_, (client, upstream)) in active {
+            let _ = client.shutdown(std::net::Shutdown::Both);
+            if let Some(upstream) = upstream {
+                let _ = upstream.shutdown(std::net::Shutdown::Both);
+            }
+        }
     }
 }
 
@@ -434,7 +444,13 @@ pub fn ensure(target: &str) -> Result<SocketAddr, String> {
         .set_nonblocking(true)
         .map_err(|error| format!("could not configure local proxy: {error}"))?;
     let stopping = Arc::new(AtomicBool::new(false));
-    spawn_proxy(listener, remote_addr, Arc::clone(&stopping));
+    let relays: ActiveRelays = Arc::new(Mutex::new(BTreeMap::new()));
+    spawn_proxy(
+        listener,
+        remote_addr,
+        Arc::clone(&stopping),
+        Arc::clone(&relays),
+    );
 
     let previous = lock(sessions()).insert(
         target.to_owned(),
@@ -443,6 +459,7 @@ pub fn ensure(target: &str) -> Result<SocketAddr, String> {
             token: account.token,
             working_directory,
             stopping,
+            relays,
         },
     );
     if let Some(previous) = previous {
@@ -458,7 +475,39 @@ pub fn working_directory(target: &str) -> Option<String> {
         .filter(|d| !d.is_empty())
 }
 
+fn post_ticket(local: SocketAddr, token: &str) -> Result<(u16, Value), String> {
+    http_json(
+        "127.0.0.1",
+        local.port(),
+        "POST",
+        TICKET_PATH,
+        Some(token),
+        Some(""),
+    )
+}
+
+fn ticket_payload(local: SocketAddr, answer: &Value) -> Value {
+    json!({
+        "ok": true,
+        "endpoint": local.to_string(),
+        "ticket": answer.get("ticket"),
+        "expiresInSeconds": answer.get("expiresInSeconds"),
+    })
+}
+
 pub fn ticket(target: &str) -> Result<Value, String> {
+    let existing = lock(sessions())
+        .get(target)
+        .map(|s| (s.local, s.token.clone()));
+    if let Some((local, token)) = existing {
+        if let Ok((200, answer)) = post_ticket(local, &token)
+            && answer.get("ok").and_then(Value::as_bool) == Some(true)
+        {
+            return Ok(ticket_payload(local, &answer));
+        }
+        disconnect(target);
+    }
+
     let local = ensure(target)?;
     let token = {
         let open = lock(sessions());
@@ -466,14 +515,7 @@ pub fn ticket(target: &str) -> Result<Value, String> {
             .map(|s| s.token.clone())
             .ok_or_else(|| format!("no proxy open to {target}"))?
     };
-    let (status, answer) = http_json(
-        "127.0.0.1",
-        local.port(),
-        "POST",
-        TICKET_PATH,
-        Some(&token),
-        Some(""),
-    )?;
+    let (status, answer) = post_ticket(local, &token)?;
     if status == 401 {
         disconnect(target);
         return Err("AUTH_REFUSED: pairing was revoked on the host; pair again".to_owned());
@@ -482,12 +524,7 @@ pub fn ticket(target: &str) -> Result<Value, String> {
         disconnect(target);
         return Err(format!("the host refused a WebSocket ticket (HTTP {status})"));
     }
-    Ok(json!({
-        "ok": true,
-        "endpoint": local.to_string(),
-        "ticket": answer.get("ticket"),
-        "expiresInSeconds": answer.get("expiresInSeconds"),
-    }))
+    Ok(ticket_payload(local, &answer))
 }
 
 pub fn disconnect(target: &str) {
@@ -529,8 +566,14 @@ fn resolve_remote(host: &str, port: u16) -> Result<SocketAddr, String> {
         .ok_or_else(|| format!("{host}:{port} resolved to no address"))
 }
 
-fn spawn_proxy(listener: TcpListener, remote: SocketAddr, stopping: Arc<AtomicBool>) {
+fn spawn_proxy(
+    listener: TcpListener,
+    remote: SocketAddr,
+    stopping: Arc<AtomicBool>,
+    relays: ActiveRelays,
+) {
     std::thread::spawn(move || {
+        let mut next_id = 1u64;
         while !stopping.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((client, _)) => {
@@ -538,7 +581,11 @@ fn spawn_proxy(listener: TcpListener, remote: SocketAddr, stopping: Arc<AtomicBo
                     if stopping.load(Ordering::SeqCst) {
                         break;
                     }
-                    std::thread::spawn(move || relay(client, remote));
+                    let id = next_id;
+                    next_id = next_id.wrapping_add(1);
+                    let stopping = Arc::clone(&stopping);
+                    let relays = Arc::clone(&relays);
+                    std::thread::spawn(move || relay(client, remote, id, stopping, relays));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -550,11 +597,58 @@ fn spawn_proxy(listener: TcpListener, remote: SocketAddr, stopping: Arc<AtomicBo
     });
 }
 
-fn relay(client: TcpStream, remote: SocketAddr) {
+struct RelayGuard {
+    relays: ActiveRelays,
+    id: u64,
+}
+
+impl Drop for RelayGuard {
+    fn drop(&mut self) {
+        lock(&self.relays).remove(&self.id);
+    }
+}
+
+fn relay(
+    client: TcpStream,
+    remote: SocketAddr,
+    id: u64,
+    stopping: Arc<AtomicBool>,
+    relays: ActiveRelays,
+) {
+    let Ok(client_handle) = client.try_clone() else {
+        let _ = client.shutdown(std::net::Shutdown::Both);
+        return;
+    };
+    {
+        let mut active = lock(&relays);
+        if stopping.load(Ordering::SeqCst) {
+            drop(active);
+            let _ = client.shutdown(std::net::Shutdown::Both);
+            return;
+        }
+        active.insert(id, (client_handle, None));
+    }
+    let _guard = RelayGuard {
+        relays: Arc::clone(&relays),
+        id,
+    };
+
     let Ok(upstream) = TcpStream::connect_timeout(&remote, PROBE_TIMEOUT) else {
         let _ = client.shutdown(std::net::Shutdown::Both);
         return;
     };
+    if let Ok(upstream_handle) = upstream.try_clone() {
+        let mut active = lock(&relays);
+        if stopping.load(Ordering::SeqCst) {
+            drop(active);
+            let _ = client.shutdown(std::net::Shutdown::Both);
+            let _ = upstream.shutdown(std::net::Shutdown::Both);
+            return;
+        }
+        if let Some(slot) = active.get_mut(&id) {
+            slot.1 = Some(upstream_handle);
+        }
+    }
     let _ = client.set_nodelay(true);
     let _ = upstream.set_nodelay(true);
 
@@ -667,5 +761,50 @@ mod tests {
     fn http_targets_use_distinct_prefix() {
         assert!(is_http_target("http:abc123"));
         assert!(!is_http_target("user@192.168.1.2"));
+    }
+
+    #[test]
+    fn closing_proxy_shuts_down_active_relay_sockets() {
+        let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = upstream.accept().unwrap();
+            let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = [0u8; 16];
+            // Should see EOF promptly once ProxySession::close shuts down upstream.
+            sock.read(&mut buf)
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let local = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let relays: ActiveRelays = Arc::new(Mutex::new(BTreeMap::new()));
+        spawn_proxy(listener, upstream_addr, Arc::clone(&stopping), Arc::clone(&relays));
+
+        let mut client = TcpStream::connect(local).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        // Wait until relay registers both client and upstream sockets.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if lock(&relays).values().any(|(_, u)| u.is_some()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(lock(&relays).values().any(|(_, u)| u.is_some()));
+
+        let session = ProxySession {
+            local,
+            token: String::new(),
+            working_directory: String::new(),
+            stopping,
+            relays,
+        };
+        session.close();
+
+        let mut buf = [0u8; 16];
+        assert_eq!(client.read(&mut buf).unwrap(), 0);
+        assert_eq!(server.join().unwrap().unwrap(), 0);
     }
 }

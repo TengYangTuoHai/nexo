@@ -45,7 +45,7 @@ use crate::runtime::Transport;
 use nexo_proto::entities::WorkModeOption;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -466,7 +466,7 @@ struct Inner {
     child: Mutex<Option<Child>>,
     closed: Mutex<Option<String>>,
     stopped: AtomicBool,
-    stderr_tail: Mutex<Vec<u8>>,
+    stderr_tail: Arc<Mutex<Vec<u8>>>,
     sink: SyncSender<Record>,
     next_seq: AtomicU64,
     next_request: AtomicU64,
@@ -721,7 +721,7 @@ impl ClaudeSession {
             child: Mutex::new(Some(child)),
             closed: Mutex::new(None),
             stopped: AtomicBool::new(false),
-            stderr_tail: Mutex::new(Vec::new()),
+            stderr_tail: Arc::new(Mutex::new(Vec::new())),
             sink,
             next_seq: AtomicU64::new(0),
             next_request: AtomicU64::new(1),
@@ -744,8 +744,8 @@ impl ClaudeSession {
         let stderr_reader = match std::thread::Builder::new()
             .name(format!("nexo-claude-stderr-{generation}"))
             .spawn({
-                let inner = Arc::clone(&inner);
-                move || drain_stderr(inner, stderr)
+                let tail = Arc::clone(&inner.stderr_tail);
+                move || process::drain_stderr(stderr, tail, STDERR_TAIL_BYTES)
             }) {
             Ok(reader) => reader,
             Err(error) => {
@@ -1250,18 +1250,6 @@ impl ClaudeSession {
         Ok((answer, mirrored))
     }
 
-    fn emit_response(&self, command: &str, answer: &Value, id: Option<&Value>) {
-        let mut record = answer.clone();
-        if let Value::Object(ref mut object) = record {
-            object.insert("type".to_owned(), json!("response"));
-            object.insert("command".to_owned(), json!(command));
-            if let Some(id) = id {
-                object.insert("id".to_owned(), id.clone());
-            }
-        }
-        self.inner.emit(record);
-    }
-
     fn closed_reason(&self) -> Option<String> {
         self.inner.closed.lock().expect("closed lock").clone()
     }
@@ -1289,7 +1277,12 @@ impl Transport for ClaudeSession {
             .to_owned();
         let (answer, mirrored) = self.command(&record, timeout)?;
         if mirrored {
-            self.emit_response(&command, &answer, record.get("id"));
+            crate::records::emit_response(
+                |record| self.inner.emit(record),
+                &command,
+                &answer,
+                record.get("id"),
+            );
         }
         Ok(answer)
     }
@@ -1358,6 +1351,17 @@ impl Transport for ClaudeSession {
         }
     }
 
+    fn join_within(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        let readers = std::mem::take(&mut *self.inner.readers.lock().expect("readers lock"));
+        for reader in readers {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || !process::join_within(reader, remaining) {
+                break;
+            }
+        }
+    }
+
     fn work_modes(&self) -> Vec<WorkModeOption> {
         WorkModeOption::claude_catalog()
     }
@@ -1378,8 +1382,8 @@ impl Transport for ClaudeSession {
 fn read_stdout(inner: Arc<Inner>, stdout: impl Read) {
     let mut reader = BufReader::new(stdout);
     loop {
-        match read_bounded_line(&mut reader, MAX_RECORD_BYTES) {
-            Ok(Some(line)) => {
+        match process::read_bounded_line(&mut reader, MAX_RECORD_BYTES) {
+            Ok(process::BoundedLine::Line(line)) => {
                 let line = line.trim_ascii();
                 if line.is_empty() {
                     continue;
@@ -1393,7 +1397,10 @@ fn read_stdout(inner: Arc<Inner>, stdout: impl Read) {
                 };
                 handle_frame(&inner, frame);
             }
-            Ok(None) => break,
+            Ok(process::BoundedLine::Oversize(_)) => {
+                eprintln!("nexo-claude: skipped a frame larger than {MAX_RECORD_BYTES} bytes");
+            }
+            Ok(process::BoundedLine::Eof) => break,
             Err(error) => {
                 eprintln!("nexo-claude: the output stream could not be read: {error}");
                 break;
@@ -1823,52 +1830,6 @@ fn read_output_tail(path: &std::path::Path) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Reads one line without letting a runaway or corrupted stream allocate without
-/// bound. `Ok(None)` is the end of the stream.
-fn read_bounded_line(reader: &mut impl BufRead, limit: usize) -> io::Result<Option<Vec<u8>>> {
-    let mut line = Vec::new();
-    loop {
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            return Ok((!line.is_empty()).then_some(line));
-        }
-        if let Some(at) = available.iter().position(|byte| *byte == b'\n') {
-            line.extend_from_slice(&available[..at]);
-            reader.consume(at + 1);
-            if line.len() > limit {
-                return Err(io::Error::other(
-                    "a frame was larger than the daemon accepts",
-                ));
-            }
-            return Ok(Some(line));
-        }
-        line.extend_from_slice(available);
-        let read = available.len();
-        reader.consume(read);
-        if line.len() > limit {
-            return Err(io::Error::other(
-                "a frame was larger than the daemon accepts",
-            ));
-        }
-    }
-}
-
-/// Keeps the tail of the CLI's stderr for a diagnostic.
-fn drain_stderr(inner: Arc<Inner>, mut stderr: impl Read) {
-    let mut buffer = [0u8; 4096];
-    while let Ok(read) = stderr.read(&mut buffer) {
-        if read == 0 {
-            return;
-        }
-        let mut tail = inner.stderr_tail.lock().expect("stderr lock");
-        tail.extend_from_slice(&buffer[..read]);
-        let excess = tail.len().saturating_sub(STDERR_TAIL_BYTES);
-        if excess > 0 {
-            tail.drain(0..excess);
-        }
-    }
-}
-
 /* ------------------------------------------------------------------ helpers ---- */
 
 /// The success payload of a control answer, or the agent's words for why it
@@ -1944,20 +1905,46 @@ mod tests {
     fn a_line_is_bounded_and_keeps_its_content() {
         let mut reader = std::io::Cursor::new(b"{\"a\":1}\n{\"b\":2}\n".to_vec());
         assert_eq!(
-            read_bounded_line(&mut reader, 1024).expect("line"),
-            Some(b"{\"a\":1}".to_vec())
+            process::read_bounded_line(&mut reader, 1024).expect("line"),
+            process::BoundedLine::Line(b"{\"a\":1}".to_vec())
         );
         assert_eq!(
-            read_bounded_line(&mut reader, 1024).expect("line"),
-            Some(b"{\"b\":2}".to_vec())
+            process::read_bounded_line(&mut reader, 1024).expect("line"),
+            process::BoundedLine::Line(b"{\"b\":2}".to_vec())
         );
-        assert_eq!(read_bounded_line(&mut reader, 1024).expect("end"), None);
+        assert_eq!(
+            process::read_bounded_line(&mut reader, 1024).expect("end"),
+            process::BoundedLine::Eof
+        );
     }
 
     #[test]
-    fn a_frame_past_the_limit_is_refused_rather_than_allocated() {
-        let mut reader = std::io::Cursor::new(vec![b'x'; 32]);
-        assert!(read_bounded_line(&mut reader, 8).is_err());
+    fn a_frame_past_the_limit_is_skipped_without_ending_the_stream() {
+        let mut input = vec![b'x'; 32];
+        input.extend_from_slice(b"\n{\"a\":1}\n");
+        let mut reader = std::io::Cursor::new(input);
+        assert_eq!(
+            process::read_bounded_line(&mut reader, 8).expect("oversize"),
+            process::BoundedLine::Oversize(32)
+        );
+        assert_eq!(
+            process::read_bounded_line(&mut reader, 8).expect("next line"),
+            process::BoundedLine::Line(b"{\"a\":1}".to_vec())
+        );
+        assert_eq!(
+            process::read_bounded_line(&mut reader, 8).expect("end"),
+            process::BoundedLine::Eof
+        );
+
+        let mut eof_only = std::io::Cursor::new(vec![b'y'; 32]);
+        assert_eq!(
+            process::read_bounded_line(&mut eof_only, 8).expect("oversize"),
+            process::BoundedLine::Oversize(32)
+        );
+        assert_eq!(
+            process::read_bounded_line(&mut eof_only, 8).expect("eof"),
+            process::BoundedLine::Eof
+        );
     }
 
     #[test]

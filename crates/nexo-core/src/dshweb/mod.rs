@@ -63,13 +63,17 @@ pub struct DshSession {
     /// The `session/follow` stream this session is reading, so a reopened
     /// session stops the old generation.
     follow: Mutex<Option<String>>,
+    /// Per-session ordered queue for `session/follow` records so blocking image
+    /// fetches run off the shared mux reader thread.
+    follow_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<Value>>>>,
+    follow_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// The `job/list` roster stream, closed with the session.
     jobs_stream: Mutex<Option<String>>,
-    /// The job ids whose output stream this session already opened. A stream closes
-    /// by itself when the host settles the job, but reopening one every roster frame
-    /// would spray streams.
-    job_follows: Arc<Mutex<std::collections::HashSet<String>>>,
-    closed: AtomicBool,
+    /// The job ids whose output stream this session opened, mapped to their
+    /// stream id so they can be closed when a job leaves the roster or the
+    /// session closes.
+    job_follows: Arc<Mutex<std::collections::HashMap<String, String>>>,
+    closed: Arc<AtomicBool>,
 }
 
 impl DshSession {
@@ -99,9 +103,11 @@ impl DshSession {
             host_frames: Arc::clone(&host_frames),
             cwd: cwd.to_path_buf(),
             follow: Mutex::new(None),
+            follow_tx: Arc::new(Mutex::new(None)),
+            follow_worker: Mutex::new(None),
             jobs_stream: Mutex::new(None),
-            job_follows: Arc::new(Mutex::new(std::collections::HashSet::new())),
-            closed: AtomicBool::new(false),
+            job_follows: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            closed: Arc::new(AtomicBool::new(false)),
         };
 
         /* A stored conversation is adopted by id, not created: the host composes an
@@ -149,6 +155,13 @@ impl DshSession {
         Ok(id)
     }
 
+    fn stop_follow_worker(&self) {
+        self.follow_tx.lock().expect("follow tx").take();
+        if let Some(worker) = self.follow_worker.lock().expect("follow worker").take() {
+            crate::process::join_within(worker, Duration::from_secs(5));
+        }
+    }
+
     /// Reads this session's journal, with the process-local assistant stream the
     /// token deltas travel on.
     fn follow(&self) -> Result<(), String> {
@@ -156,19 +169,35 @@ impl DshSession {
         if let Some(previous) = self.follow.lock().expect("follow lock").take() {
             self.host.close_stream(&previous);
         }
+        self.stop_follow_worker();
         /* Harness names a tool result's image by a durable attachment reference;
          * the transcript draws data URIs, so read each image's bytes through
-         * the host before the result reaches the fold. */
+         * the host on a per-session worker before the result reaches the fold,
+         * keeping strict ordering without stalling the shared mux reader. */
         let records = Arc::clone(&self.records);
         let host = Arc::clone(&self.host);
         let session = session_id.clone();
-        let sink: Sink = Arc::new(move |mut record: Value| {
-            let images = result_images(&host, &session, &record);
-            attach_result_images(&mut record, images);
-            records(record);
+        let (tx, rx) = std::sync::mpsc::channel::<Value>();
+        let worker = std::thread::Builder::new()
+            .name("nexo-dsh-follow".to_owned())
+            .spawn(move || {
+                while let Ok(mut record) = rx.recv() {
+                    let images = result_images(&host, &session, &record);
+                    attach_result_images(&mut record, images);
+                    records(record);
+                }
+            })
+            .map_err(|error| format!("could not start session follow worker: {error}"))?;
+        *self.follow_tx.lock().expect("follow tx") = Some(tx);
+        *self.follow_worker.lock().expect("follow worker") = Some(worker);
+        let sink_tx = Arc::clone(&self.follow_tx);
+        let sink: Sink = Arc::new(move |record: Value| {
+            if let Some(tx) = sink_tx.lock().expect("follow tx").as_ref() {
+                let _ = tx.send(record);
+            }
         });
         let state = Arc::clone(&self.state);
-        let stream = self.host.open_stream(
+        let stream = match self.host.open_stream(
             "session/follow",
             json!({
                 "request": {
@@ -179,7 +208,13 @@ impl DshSession {
                 },
             }),
             Arc::new(move |frame| translate::route(&state, &sink, frame)),
-        )?;
+        ) {
+            Ok(stream) => stream,
+            Err(error) => {
+                self.stop_follow_worker();
+                return Err(error);
+            }
+        };
         *self.follow.lock().expect("follow lock") = Some(stream);
 
         // The job roster is a stream of its own: the registry is fenced by session
@@ -192,6 +227,7 @@ impl DshSession {
         let state = Arc::clone(&self.state);
         let host = Arc::clone(&self.host);
         let follows = Arc::clone(&self.job_follows);
+        let closed = Arc::clone(&self.closed);
         let roster = self.host.open_stream(
             "job/list",
             json!({ "request": { "sessionId": session_id } }),
@@ -204,19 +240,35 @@ impl DshSession {
                     .lock()
                     .expect("session state")
                     .adopt_jobs(frame.get("jobs").unwrap_or(&Value::Null));
-                // A running job has bytes to read; its stream closes by itself once
-                // the host settles it, so each id is opened once.
+                // Close follow streams for jobs that disappeared from the roster.
+                for record in &records {
+                    if record.get("type").and_then(Value::as_str) == Some("job_remove")
+                        && let Some(job_id) = record.get("id").and_then(Value::as_str)
+                    {
+                        let stream_id = follows.lock().expect("follows lock").remove(job_id);
+                        if let Some(stream_id) = stream_id.filter(|id| !id.is_empty()) {
+                            host.close_stream(&stream_id);
+                        }
+                    }
+                }
+                // A running job has bytes to read; its stream is tracked so it can
+                // be closed when the job leaves the roster or this session closes.
                 let open = state.lock().expect("session state").open_job_ids();
                 for job_id in open {
-                    let mut follows = follows.lock().expect("follows lock");
-                    if !follows.insert(job_id.clone()) {
-                        continue;
+                    if closed.load(Ordering::SeqCst) {
+                        break;
                     }
-                    drop(follows);
+                    {
+                        let mut follows = follows.lock().expect("follows lock");
+                        if follows.contains_key(&job_id) {
+                            continue;
+                        }
+                        follows.insert(job_id.clone(), String::new());
+                    }
                     let sink = Arc::clone(&sink);
                     let state = Arc::clone(&state);
                     let id = job_id.clone();
-                    let _ = host.open_stream(
+                    let opened = host.open_stream(
                         "job/follow",
                         json!({
                             "request": { "sessionId": session_id, "jobId": job_id },
@@ -229,6 +281,32 @@ impl DshSession {
                             }
                         }),
                     );
+                    match opened {
+                        Ok(stream_id) => {
+                            let close_now = if closed.load(Ordering::SeqCst) {
+                                follows.lock().expect("follows lock").remove(&job_id);
+                                true
+                            } else {
+                                let mut follows = follows.lock().expect("follows lock");
+                                match follows.get_mut(&job_id) {
+                                    Some(slot) if slot.is_empty() => {
+                                        *slot = stream_id.clone();
+                                        false
+                                    }
+                                    _ => true,
+                                }
+                            };
+                            if close_now {
+                                host.close_stream(&stream_id);
+                            }
+                        }
+                        Err(_) => {
+                            let mut follows = follows.lock().expect("follows lock");
+                            if follows.get(&job_id).is_some_and(String::is_empty) {
+                                follows.remove(&job_id);
+                            }
+                        }
+                    }
                 }
                 for record in records {
                     sink(record);
@@ -437,19 +515,14 @@ impl DshSession {
             command,
             "prompt" | "steer" | "follow_up" | "abort" | "get_state" | "set_model"
         ) {
-            self.emit_response(command, &answer, record.get("id"));
+            crate::records::emit_response(
+                |record| self.emit(record),
+                command,
+                &answer,
+                record.get("id"),
+            );
         }
         Ok(answer)
-    }
-
-    fn emit_response(&self, command: &str, answer: &Value, id: Option<&Value>) {
-        let mut record = answer.clone();
-        if let Value::Object(ref mut object) = record {
-            object.insert("type".to_owned(), json!("response"));
-            object.insert("command".to_owned(), json!(command));
-            if let Some(id) = id { object.insert("id".to_owned(), id.clone()); }
-        }
-        self.emit(record);
     }
 
     fn state_value_answer(&self) -> Value {
@@ -893,10 +966,22 @@ impl Transport for DshSession {
         if let Some(stream) = roster {
             self.host.close_stream(&stream);
         }
+        let job_streams: Vec<String> = self
+            .job_follows
+            .lock()
+            .expect("follows lock")
+            .drain()
+            .map(|(_, stream_id)| stream_id)
+            .filter(|id| !id.is_empty())
+            .collect();
+        for stream in job_streams {
+            self.host.close_stream(&stream);
+        }
         let session_id = self.state.lock().expect("session state").id.clone();
         if !session_id.is_empty() {
             self.host.detach_session(&session_id);
         }
+        self.follow_tx.lock().expect("follow tx").take();
         // The runtime row is told the process is gone. The host itself stays up:
         // it serves every other thread, and stopping it here would take them down
         // with this one.
@@ -908,7 +993,17 @@ impl Transport for DshSession {
         }));
     }
 
-    fn join(&self) {}
+    fn join(&self) {
+        if let Some(worker) = self.follow_worker.lock().expect("follow worker").take() {
+            let _ = worker.join();
+        }
+    }
+
+    fn join_within(&self, timeout: Duration) {
+        if let Some(worker) = self.follow_worker.lock().expect("follow worker").take() {
+            crate::process::join_within(worker, timeout);
+        }
+    }
 
     /// The host's slash commands, in the order its catalog lists them.
     fn commands(&self) -> Vec<crate::bridge::SlashCommand> {

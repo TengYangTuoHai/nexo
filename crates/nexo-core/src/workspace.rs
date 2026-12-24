@@ -21,6 +21,7 @@ use nexo_proto::seq::Seq;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use std::thread;
@@ -84,7 +85,7 @@ impl SetupWaiter {
 pub struct WorkspaceService {
     events: EventQueue,
     publisher: SetupPublisher,
-    sequence: u64,
+    sequence: AtomicU64,
     worktrees_dir: PathBuf,
 }
 
@@ -100,7 +101,7 @@ impl WorkspaceService {
         Self {
             events: events::new_queue(),
             publisher: silent_publisher(),
-            sequence: 0,
+            sequence: AtomicU64::new(0),
             worktrees_dir: PathBuf::from(worktrees_directory()),
         }
     }
@@ -111,7 +112,7 @@ impl WorkspaceService {
         Self {
             events: events::new_queue(),
             publisher: silent_publisher(),
-            sequence: 0,
+            sequence: AtomicU64::new(0),
             worktrees_dir: worktrees_dir.as_ref().to_path_buf(),
         }
     }
@@ -127,7 +128,7 @@ impl WorkspaceService {
 
     /// Describes the workspace of `directory`: repository root, current branch,
     /// remote, and the checkouts already registered for it.
-    pub fn probe(&mut self, directory: &str) -> Value {
+    pub fn probe(&self, directory: &str) -> Value {
         let directory = directory.trim().to_owned();
         let directory = if directory.is_empty() {
             std::env::current_dir()
@@ -163,7 +164,7 @@ impl WorkspaceService {
     }
 
     /// Local branch names, for the base-branch picker.
-    pub fn branches(&mut self, directory: &str) -> Vec<String> {
+    pub fn branches(&self, directory: &str) -> Vec<String> {
         let Some(root) = repo_root(directory.trim()).or_else(|| {
             std::env::current_dir()
                 .ok()
@@ -186,7 +187,7 @@ impl WorkspaceService {
     /// handle carries only the terminal result, so waiting for a checkout cannot
     /// swallow the progress other subscribers are reading.
     pub fn create_worktree(
-        &mut self,
+        &self,
         repo_dir: &str,
         base_ref: &str,
         branch: &str,
@@ -218,8 +219,7 @@ impl WorkspaceService {
         let should_fetch = start_from_origin
             && git_run(&root, &["remote", "get-url", "origin"]).is_ok();
 
-        self.sequence += 1;
-        let sequence = self.sequence;
+        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
         let started_at = now_ms() as i64;
         let (sender, outcome) = mpsc::channel();
         let publish = SetupPublisher::clone(&self.publisher);
@@ -370,7 +370,7 @@ impl WorkspaceService {
     /// Asked of the checkout rather than read out of [`Self::probe`], whose rows
     /// shorten a branch to its last segment for a menu: a thread's row has to hold
     /// the name Git itself would use, and a detached checkout has no name to hold.
-    pub fn worktree_branch(&mut self, path: &str) -> Option<String> {
+    pub fn worktree_branch(&self, path: &str) -> Option<String> {
         git_run(path.trim(), &["rev-parse", "--abbrev-ref", "HEAD"])
             .ok()
             .filter(|name| name != "HEAD")
@@ -379,7 +379,7 @@ impl WorkspaceService {
 
     /// Removes one managed checkout. The caller decides when a worktree is
     /// orphaned, as T3 Code does: only the last thread on a path may delete it.
-    pub fn remove_worktree(&mut self, repo_dir: &str, path: &str) -> Result<(), String> {
+    pub fn remove_worktree(&self, repo_dir: &str, path: &str) -> Result<(), String> {
         let Some(root) = repo_root(repo_dir.trim()) else {
             return Err("That workspace is not a Git repository.".to_owned());
         };
@@ -838,7 +838,7 @@ mod tests {
 
     #[test]
     fn a_worktree_needs_a_repository_and_a_branch() {
-        let mut service = WorkspaceService::new();
+        let service = WorkspaceService::new();
         let missing = std::env::temp_dir().join(format!("nexo-not-a-repo-{}", std::process::id()));
         assert_eq!(
             service
@@ -851,7 +851,7 @@ mod tests {
             "refusing must not have started a setup either"
         );
 
-        let mut service = WorkspaceService::new();
+        let service = WorkspaceService::new();
         let error = service
             .create_worktree(".", "main", "  ", false, "t", None)
             .err()
@@ -861,7 +861,7 @@ mod tests {
 
     #[test]
     fn the_repository_itself_is_never_a_worktree_to_remove() {
-        let mut service = WorkspaceService::new();
+        let service = WorkspaceService::new();
         assert_eq!(
             service.remove_worktree(".", "").err(),
             Some("That thread has no managed worktree to remove.".to_owned())
@@ -899,7 +899,7 @@ mod tests {
 
         let published: Arc<Mutex<Vec<WorktreeSetup>>> = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&published);
-        let mut service = WorkspaceService::with_worktrees_dir(scratch.join("worktrees"))
+        let service = WorkspaceService::with_worktrees_dir(scratch.join("worktrees"))
             .with_publisher(Arc::new(move |setup| sink.lock().unwrap().push(setup)));
         let waiter = service
             .create_worktree(repo.to_str().unwrap(), "main", "feature/broken", false, "thread-9", None)

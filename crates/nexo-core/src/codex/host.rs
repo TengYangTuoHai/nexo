@@ -26,15 +26,16 @@
 
 use super::jsonrpc::{RpcFailure, RequestId, ServerMessage, classify, thread_of};
 use crate::bridge::MAX_RECORD_BYTES;
+use crate::host_pool::{HostPool, PoolSlot};
 use crate::process;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
@@ -101,7 +102,7 @@ pub struct Host {
     closed: Mutex<Option<String>>,
     /// The pool slot this host is the resident process of. It lets the pool learn
     /// that the host stopped and serialise the next start behind that teardown.
-    slot: OnceLock<Weak<HostSlot>>,
+    slot: OnceLock<Weak<PoolSlot<Host>>>,
 }
 
 impl Host {
@@ -170,7 +171,7 @@ impl Host {
             .name(format!("nexo-codex-stderr-{boot_id}"))
             .spawn({
                 let tail = Arc::clone(&stderr_tail);
-                move || drain_stderr(stderr, tail)
+                move || process::drain_stderr(stderr, tail, STDERR_TAIL_BYTES)
             })
             .map_err(|error| format!("Codex's error reader could not start: {error}"))?;
         host.readers
@@ -323,15 +324,15 @@ impl Host {
     /// host serves every other thread.
     pub fn shutdown(&self, reason: &str) {
         self.close(reason);
-        let mut child = self.child.lock().expect("child");
-        if let Some(child) = child.as_mut() {
-            process::stop(child);
-        }
         let stdin = self.stdin.lock().expect("stdin").take();
         drop(stdin);
+        let child = self.child.lock().expect("child").take();
+        if let Some(mut child) = child {
+            process::stop(&mut child);
+        }
         let readers = std::mem::take(&mut *self.readers.lock().expect("readers"));
         for reader in readers {
-            let _ = reader.join();
+            let _ = process::join_within(reader, Duration::from_secs(5));
         }
     }
 
@@ -372,7 +373,7 @@ impl Host {
         // The pool learns about this through the weak slot, not through a lock:
         // the next acquire replaces a closed host.
         if let Some(slot) = self.slot.get().and_then(Weak::upgrade) {
-            slot.host_gone();
+            slot.vacate_if_dead(|host| host.closed_reason().is_none());
         }
     }
 
@@ -442,88 +443,43 @@ impl Drop for Host {
         // No joins here: this may run on the host's own reader thread, and a
         // thread cannot join itself. Closing stdin and the process is enough for
         // the readers to see their end and leave.
-        let mut child = self.child.lock().expect("child");
-        if let Some(child) = child.as_mut() {
-            process::stop(child);
-        }
         let _ = self.stdin.lock().expect("stdin").take();
+        let child = self.child.lock().expect("child").take();
+        if let Some(mut child) = child {
+            process::stop(&mut child);
+        }
     }
 }
 
 /// Reads the host's output, one bounded line at a time.
-fn read_stdout(host: Weak<Host>, mut stdout: std::process::ChildStdout) {
-    let mut buffer = [0_u8; 8 * 1024];
-    let mut line: Vec<u8> = Vec::new();
-    let mut oversize = false;
-
+fn read_stdout(host: Weak<Host>, stdout: std::process::ChildStdout) {
+    let mut reader = BufReader::new(stdout);
     loop {
-        let read = match stdout.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(read) => read,
+        let line = match process::read_bounded_line(&mut reader, MAX_RECORD_BYTES) {
+            Ok(process::BoundedLine::Line(line)) => line,
+            Ok(process::BoundedLine::Oversize(_)) => continue,
+            Ok(process::BoundedLine::Eof) | Err(_) => break,
         };
-        let mut consumed = 0usize;
-        while consumed < read {
-            let chunk = &buffer[consumed..read];
-            let newline = chunk.iter().position(|byte| *byte == b'\n');
-            let end = newline.unwrap_or(chunk.len());
-            consumed += end + usize::from(newline.is_some());
-
-            // Once a line crosses the limit, its tail must never be parsed as a
-            // record of its own.
-            if oversize {
-                if newline.is_some() {
-                    oversize = false;
+        let text = String::from_utf8_lossy(&line);
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let Some(strong) = host.upgrade() else {
+            return;
+        };
+        match serde_json::from_str::<Value>(text) {
+            Ok(value) => {
+                if let Some(message) = classify(&value) {
+                    strong.route(message);
                 }
-                continue;
             }
-            line.extend_from_slice(&chunk[..end]);
-            if line.len() > MAX_RECORD_BYTES {
-                line.clear();
-                // A line that ended in this chunk needs no discard phase; one that
-                // did not must not have its tail parsed as a record of its own.
-                oversize = newline.is_none();
-                continue;
-            }
-            if newline.is_none() {
-                continue;
-            }
-            let text = String::from_utf8_lossy(&line).trim().to_owned();
-            line.clear();
-            if text.is_empty() {
-                continue;
-            }
-            let Some(strong) = host.upgrade() else {
-                return;
-            };
-            match serde_json::from_str::<Value>(&text) {
-                Ok(value) => {
-                    if let Some(message) = classify(&value) {
-                        strong.route(message);
-                    }
-                }
-                Err(error) => eprintln!("nexo-codex: the host wrote a line that is not JSON: {error}"),
-            }
+            Err(error) => eprintln!("nexo-codex: the host wrote a line that is not JSON: {error}"),
         }
     }
 
     if let Some(strong) = host.upgrade() {
         strong.close("the Codex host closed its output");
-    }
-}
-
-/// Keeps a capped tail of what the host wrote to stderr.
-fn drain_stderr(mut stderr: std::process::ChildStderr, tail: Arc<Mutex<Vec<u8>>>) {
-    let mut buffer = [0_u8; 8 * 1024];
-    while let Ok(read) = stderr.read(&mut buffer) {
-        if read == 0 {
-            break;
-        }
-        let mut tail = tail.lock().expect("stderr tail");
-        tail.extend_from_slice(&buffer[..read]);
-        if tail.len() > STDERR_TAIL_BYTES {
-            let excess = tail.len() - STDERR_TAIL_BYTES;
-            tail.drain(0..excess);
-        }
     }
 }
 
@@ -572,53 +528,10 @@ fn model_rows(provider: &str, catalog: &Value) -> Vec<Value> {
 
 /* -------------------------------------------------------------------- pool ---- */
 
-/// How one host's starts are ordered. A `Starting` slot is a promise somebody else
-/// is performing: a second caller waits instead of booting a rival.
-enum PoolState {
-    Vacant,
-    Starting,
-    /// A host is serving, and the slot owns it: it stops when the daemon shuts it
-    /// down, not when one thread lets go.
-    Running(Arc<Host>),
-}
-
-struct HostSlot {
-    state: Mutex<PoolState>,
-    /// Signalled on every transition, so a waiter re-reads the state it covers.
-    changed: Condvar,
-}
-
-impl HostSlot {
-    fn new() -> HostSlot {
-        HostSlot {
-            state: Mutex::new(PoolState::Vacant),
-            changed: Condvar::new(),
-        }
-    }
-
-    /// Vacates the slot when the host it handed out stopped, so the next caller
-    /// boots a replacement instead of receiving the corpse.
-    fn host_gone(&self) {
-        let mut state = self.state.lock().expect("host slot");
-        if let PoolState::Running(host) = &*state
-            && host.closed_reason().is_some()
-        {
-            *state = PoolState::Vacant;
-            self.changed.notify_all();
-        }
-    }
-}
-
-impl Default for HostSlot {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// The slots this daemon has for the programs it runs.
-fn pool() -> &'static Mutex<HashMap<PathBuf, Arc<HostSlot>>> {
-    static POOL: OnceLock<Mutex<HashMap<PathBuf, Arc<HostSlot>>>> = OnceLock::new();
-    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+fn pool() -> &'static HostPool<PathBuf, Host> {
+    static POOL: OnceLock<HostPool<PathBuf, Host>> = OnceLock::new();
+    POOL.get_or_init(HostPool::strong)
 }
 
 /// The host for this program, booted if there is none and joined if there is.
@@ -634,48 +547,14 @@ fn acquire_with(
     config: &HostConfig,
     start: impl FnOnce(&HostConfig) -> Result<Arc<Host>, String>,
 ) -> Result<Arc<Host>, String> {
-    let slot = {
-        let mut pool = pool().lock().expect("host pool");
-        Arc::clone(pool.entry(config.program.clone()).or_default())
-    };
-
-    loop {
-        let mut state = slot.state.lock().expect("host slot");
-        match &*state {
-            PoolState::Running(host) if host.closed_reason().is_none() => {
-                return Ok(Arc::clone(host));
-            }
-            PoolState::Running(_) => {
-                *state = PoolState::Starting;
-                break;
-            }
-            PoolState::Vacant => {
-                *state = PoolState::Starting;
-                break;
-            }
-            PoolState::Starting => {
-                drop(slot.changed.wait(state).expect("host slot"));
-            }
-        }
-    }
-
-    let started = start(config);
-    let mut state = slot.state.lock().expect("host slot");
-    match started {
-        Ok(host) => {
-            let _ = host.slot.set(Arc::downgrade(&slot));
-            *state = PoolState::Running(Arc::clone(&host));
-            slot.changed.notify_all();
-            Ok(host)
-        }
-        // A boot that failed is nobody's host: the next caller tries again rather
-        // than inheriting this one's refusal.
-        Err(problem) => {
-            *state = PoolState::Vacant;
-            slot.changed.notify_all();
-            Err(problem)
-        }
-    }
+    pool().acquire_with(
+        config.program.clone(),
+        |host| host.closed_reason().is_none(),
+        || start(config),
+        |host, slot| {
+            let _ = host.slot.set(slot);
+        },
+    )
 }
 
 /// Stops every host this daemon owns.
@@ -684,25 +563,8 @@ fn acquire_with(
 /// it. Tests and a graceful shutdown use this; a daemon that exits without calling
 /// it still closes the host's stdin, which is what the host exits on.
 pub fn shutdown_all() {
-    let slots: Vec<Arc<HostSlot>> = {
-        let pool = pool().lock().expect("host pool");
-        pool.values().cloned().collect()
-    };
-    for slot in slots {
-        let host = {
-            let mut state = slot.state.lock().expect("host slot");
-            match std::mem::replace(&mut *state, PoolState::Vacant) {
-                PoolState::Running(host) => Some(host),
-                other => {
-                    *state = other;
-                    None
-                }
-            }
-        };
-        if let Some(host) = host {
-            host.shutdown("the daemon shut its Codex host down");
-        }
-        slot.changed.notify_all();
+    for host in pool().drain_all() {
+        host.shutdown("the daemon shut its Codex host down");
     }
 }
 
@@ -743,5 +605,23 @@ mod tests {
         );
         assert_eq!(rows[0]["name"], json!("GPT"));
         assert_eq!(rows[0]["levels"], json!(["low", "high"]));
+    }
+
+    #[test]
+    fn a_panicking_boot_releases_the_slot_for_the_next_caller() {
+        let config = HostConfig {
+            program: PathBuf::from(format!(
+                "/nonexistent/nexo-codex-panic-{}",
+                std::process::id()
+            )),
+            path: String::new(),
+        };
+        let panicked = std::panic::catch_unwind(|| {
+            acquire_with(&config, |_| panic!("boom during boot"))
+        });
+        assert!(panicked.is_err());
+
+        let retried = acquire_with(&config, |_| Err("second boot ran".to_owned()));
+        assert_eq!(retried.err().as_deref(), Some("second boot ran"));
     }
 }

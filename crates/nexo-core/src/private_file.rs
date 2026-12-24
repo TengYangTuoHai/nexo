@@ -10,6 +10,9 @@ use crate::platform;
 use serde_json::Value;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Publishes `payload` at `path` as a private file in a private directory.
 ///
@@ -23,7 +26,8 @@ pub fn write_json(path: &Path, payload: &Value) -> Result<(), String> {
         platform::restrict_dir(directory)
             .map_err(|error| format!("could not protect {}: {error}", directory.display()))?;
     }
-    let temp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
     let result = (|| {
         let mut options = std::fs::OpenOptions::new();
         options.create(true).write(true).truncate(true);

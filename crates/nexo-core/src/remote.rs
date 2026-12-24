@@ -205,29 +205,7 @@ pub fn write_environments(path: &Path, environments: &[Environment]) -> Result<(
             .map(|environment| json!({ "target": environment.target, "addedAtMs": environment.added_at_ms }))
             .collect::<Vec<_>>(),
     });
-    if let Some(directory) = path.parent() {
-        fs::create_dir_all(directory)
-            .map_err(|error| format!("could not create {}: {error}", directory.display()))?;
-        platform::restrict_dir(directory)
-            .map_err(|error| format!("could not protect {}: {error}", directory.display()))?;
-    }
-    let temp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-    let result = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.create(true).write(true).truncate(true);
-        platform::private_mode(&mut options, 0o600);
-        let mut file = options
-            .open(&temp)
-            .map_err(|error| format!("could not write {}: {error}", temp.display()))?;
-        file.write_all(payload.to_string().as_bytes())
-            .map_err(|error| format!("could not write {}: {error}", temp.display()))?;
-        fs::rename(&temp, path)
-            .map_err(|error| format!("could not publish {}: {error}", path.display()))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
+    crate::private_file::write_json(path, &payload)
 }
 
 /// A target is handed to ssh as one argument, so whitespace and a leading `-`
@@ -708,11 +686,15 @@ fn ssh_with_input(target: &str, command: &str, mut input: Box<dyn Read + Send>, 
     let stdout = child.stdout.take().ok_or("ssh has no stdout")?;
     let stderr = child.stderr.take().ok_or("ssh has no stderr")?;
     // Drain both streams while waiting, so a remote banner or error cannot fill a
-    // pipe and block SSH. Stop reading after the bound; SSH then sees a closed pipe.
-    let read_output = |stream: Box<dyn Read + Send>| {
+    // pipe and block SSH. Past the bound, discard the rest to avoid SIGPIPE.
+    let read_output = |mut stream: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            stream.take(SSH_OUTPUT_LIMIT).read_to_end(&mut bytes).map(|_| bytes)
+            stream.by_ref().take(SSH_OUTPUT_LIMIT).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 == SSH_OUTPUT_LIMIT {
+                std::io::copy(&mut stream, &mut std::io::sink())?;
+            }
+            Ok::<Vec<u8>, std::io::Error>(bytes)
         })
     };
     let out = read_output(Box::new(stdout));

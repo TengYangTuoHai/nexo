@@ -530,7 +530,16 @@ impl Process {
                 break 1;
             }
             if fds[1].revents & libc::POLLIN != 0 {
-                let _ = notifications.read(&mut [0; 256]);
+                let mut scratch = [0; 256];
+                loop {
+                    match notifications.read(&mut scratch) {
+                        Ok(0) => break,
+                        Ok(_) => continue,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(_) => break,
+                    }
+                }
             }
             if fds[0].revents & libc::POLLOUT != 0
                 && fds[0].revents & (libc::POLLHUP | libc::POLLERR) == 0

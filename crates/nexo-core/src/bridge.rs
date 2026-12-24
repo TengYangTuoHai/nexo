@@ -1,10 +1,8 @@
 //! One Pi RPC process, read and written by the daemon.
 //!
-//! This is the bridge the daemon owns — as distinct from [`crate::pi`], which is
-//! the bridge the GUI window owns and kills when the window goes. The difference
-//! is not cosmetic: this one has to survive the client that started it, so it
+//! This is the bridge the daemon owns. It survives the client that started it,
 //! correlates requests by id instead of leaving a window to remember which
-//! response it was waiting for, and it cleans up its own process tree.
+//! response it was waiting for, and cleans up its own process tree.
 //!
 //! Four properties the tests pin down:
 //!
@@ -23,9 +21,10 @@
 //! * **Closing takes the process tree with it** and resolves every waiting caller,
 //!   so no thread is left holding a request that can never be answered.
 
+use crate::process::{BoundedLine, drain_stderr, read_bounded_line};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -165,7 +164,7 @@ struct Inner {
     /// a runtime the daemon retired from one that died: the first is a decision,
     /// the second is a failure, and only the second interrupts a run.
     stopped: std::sync::atomic::AtomicBool,
-    stderr_tail: Mutex<Vec<u8>>,
+    stderr_tail: Arc<Mutex<Vec<u8>>>,
     readers: Mutex<Vec<std::thread::JoinHandle<()>>>,
     /// The slash commands Pi last pushed. Pi says them once its process is up, so
     /// this is the only place they are kept.
@@ -246,7 +245,7 @@ impl Bridge {
                 sink,
                 closed: Mutex::new(None),
                 stopped: std::sync::atomic::AtomicBool::new(false),
-                stderr_tail: Mutex::new(Vec::new()),
+                stderr_tail: Arc::new(Mutex::new(Vec::new())),
                 readers: Mutex::new(Vec::new()),
                 commands: Mutex::new(Vec::new()),
                 translate: config.translate,
@@ -265,8 +264,8 @@ impl Bridge {
         let stderr_reader = std::thread::Builder::new()
             .name(format!("nexo-pi-stderr-{generation}"))
             .spawn({
-                let inner = Arc::clone(&bridge.inner);
-                move || drain_stderr(inner, stderr)
+                let tail = Arc::clone(&bridge.inner.stderr_tail);
+                move || drain_stderr(stderr, tail, STDERR_TAIL_BYTES)
             })
             .map_err(|error| BridgeError::Spawn(error.to_string()))?;
         bridge
@@ -507,64 +506,37 @@ impl Inner {
 /// Reads the agent's output one record at a time, assembling each line from
 /// chunks so an over-long record is noticed while it arrives rather than after it
 /// has been buffered.
-fn read_stdout(inner: Arc<Inner>, mut stdout: std::process::ChildStdout, epoch: String) {
-    let mut buffer = [0_u8; 8 * 1024];
-    let mut line: Vec<u8> = Vec::new();
-    let mut oversize = false;
-
+fn read_stdout(inner: Arc<Inner>, stdout: std::process::ChildStdout, epoch: String) {
+    let mut reader = BufReader::new(stdout);
     loop {
-        let read = match stdout.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(read) => read,
-        };
-        let mut consumed = 0usize;
-        while consumed < read {
-            let chunk = &buffer[consumed..read];
-            let newline = chunk.iter().position(|byte| *byte == b'\n');
-            let end = match newline {
-                Some(position) => position,
-                None => chunk.len(),
-            };
-            consumed += end + if newline.is_some() { 1 } else { 0 };
-
-            // Once a record crosses the limit, discard every remaining byte up to
-            // its newline. Its tail must never be parsed as an independent record.
-            if oversize {
-                if newline.is_some() {
-                    oversize = false;
-                }
-                continue;
-            }
-            line.extend_from_slice(&chunk[..end]);
-            if line.len() > MAX_RECORD_BYTES {
-                skip_oversize(&mut line, &inner, &epoch, &mut oversize);
-                // The record ended in this same chunk: the next one starts fresh.
-                if newline.is_some() {
-                    oversize = false;
-                }
-                continue;
-            }
-            if newline.is_none() {
-                continue;
-            }
-            let text = String::from_utf8_lossy(&line).into_owned();
-            line.clear();
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let value = match serde_json::from_str::<Value>(trimmed) {
-                Ok(value) => value,
-                // A record that is not JSON is reported, not fatal: one bad line
-                // must not end a thread's transcript.
-                Err(error) => serde_json::json!({
+        let line = match read_bounded_line(&mut reader, MAX_RECORD_BYTES) {
+            Ok(BoundedLine::Line(line)) => line,
+            Ok(BoundedLine::Oversize(_)) => {
+                let record = serde_json::json!({
                     "type": "bridge_error",
-                    "error": format!("the agent wrote a record that is not JSON: {error}"),
-                    "line": trimmed.chars().take(200).collect::<String>(),
-                }),
-            };
-            ingest(&inner, &epoch, value);
+                    "error": format!("the agent wrote a record larger than {MAX_RECORD_BYTES} bytes; it was skipped"),
+                });
+                deliver(&inner, stamp(&inner, &epoch, record));
+                continue;
+            }
+            Ok(BoundedLine::Eof) | Err(_) => break,
+        };
+        let text = String::from_utf8_lossy(&line);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
         }
+        let value = match serde_json::from_str::<Value>(trimmed) {
+            Ok(value) => value,
+            // A record that is not JSON is reported, not fatal: one bad line
+            // must not end a thread's transcript.
+            Err(error) => serde_json::json!({
+                "type": "bridge_error",
+                "error": format!("the agent wrote a record that is not JSON: {error}"),
+                "line": trimmed.chars().take(200).collect::<String>(),
+            }),
+        };
+        ingest(&inner, &epoch, value);
     }
 
     // The output closed. Report the exit, then wake everyone still waiting.
@@ -637,16 +609,6 @@ fn stamp(inner: &Inner, epoch: &str, value: Value) -> Record {
     }
 }
 
-fn skip_oversize(line: &mut Vec<u8>, inner: &Arc<Inner>, epoch: &str, oversize: &mut bool) {
-    *oversize = true;
-    line.clear();
-    let record = serde_json::json!({
-        "type": "bridge_error",
-        "error": format!("the agent wrote a record larger than {MAX_RECORD_BYTES} bytes; it was skipped"),
-    });
-    deliver(inner, stamp(inner, epoch, record));
-}
-
 /// Hands one record to the ingest side, or declares the runtime failing when that
 /// side cannot keep up. Silently dropping a record is the one thing not allowed:
 /// the transcript would look complete and not be.
@@ -714,22 +676,6 @@ impl Inner {
             .expect("closed lock")
             .clone()
             .unwrap_or_else(|| fallback.to_owned())
-    }
-}
-
-/// Keeps the last [`STDERR_TAIL_BYTES`] of the agent's stderr.
-fn drain_stderr(inner: Arc<Inner>, mut stderr: std::process::ChildStderr) {
-    let mut buffer = [0_u8; 8 * 1024];
-    while let Ok(read) = stderr.read(&mut buffer) {
-        if read == 0 {
-            break;
-        }
-        let mut tail = inner.stderr_tail.lock().expect("stderr lock");
-        tail.extend_from_slice(&buffer[..read]);
-        if tail.len() > STDERR_TAIL_BYTES {
-            let excess = tail.len() - STDERR_TAIL_BYTES;
-            tail.drain(0..excess);
-        }
     }
 }
 

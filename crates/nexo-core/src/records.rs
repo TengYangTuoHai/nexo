@@ -172,6 +172,25 @@ pub fn record_stream(epoch: String) -> (RecordSink, Receiver<Record>) {
     (stream.sink(), receiver)
 }
 
+/// Stamps a command's answer with `type: "response"`, `command`, and optional
+/// `id`, then hands it to `emit`.
+pub(crate) fn emit_response(
+    emit: impl FnOnce(Value),
+    command: &str,
+    answer: &Value,
+    id: Option<&Value>,
+) {
+    let mut record = answer.clone();
+    if let Value::Object(ref mut object) = record {
+        object.insert("type".to_owned(), json!("response"));
+        object.insert("command".to_owned(), json!(command));
+        if let Some(id) = id {
+            object.insert("id".to_owned(), id.clone());
+        }
+    }
+    emit(record);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

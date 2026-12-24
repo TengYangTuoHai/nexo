@@ -13,10 +13,11 @@
 //! full grace — an agent that ignores its input, as the fake one in the tests does, is
 //! otherwise a two-second stop every time.
 
-use std::io::{self, Read};
+use std::io::{self, BufRead, Read};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long a child gets after `SIGTERM` before it is killed.
@@ -78,6 +79,7 @@ pub(crate) fn capture_with_input(
             result => {
                 signal(&mut child, Signal::Kill);
                 let _ = child.wait();
+                crate::platform::release_child(child.id());
                 return Err(result.err().unwrap_or_else(timeout));
             }
         }
@@ -115,6 +117,108 @@ fn read_bounded(mut stream: impl Read, limit: usize, drain: bool) -> io::Result<
         io::copy(&mut stream, &mut io::sink())?;
     }
     Ok((bytes, truncated))
+}
+
+/// One result from [`read_bounded_line`].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BoundedLine {
+    /// A line whose byte length (excluding the terminating `\n`) fit within `limit`.
+    Line(Vec<u8>),
+    /// A line longer than `limit` bytes; its bytes through `\n` (or EOF) were
+    /// discarded without allocating past `limit`. Carries its byte length
+    /// excluding the terminating `\n`.
+    Oversize(usize),
+    /// The reader reached EOF with no remaining bytes.
+    Eof,
+}
+
+/// Reads one `\n`-delimited line without allocating past `limit` bytes.
+///
+/// A line longer than `limit` is discarded through its newline (or EOF) and
+/// reported as [`BoundedLine::Oversize`] so callers can stay alive for later lines.
+pub(crate) fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    limit: usize,
+) -> io::Result<BoundedLine> {
+    let mut line = Vec::new();
+    let mut oversize: Option<usize> = None;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(match oversize {
+                Some(len) => BoundedLine::Oversize(len),
+                None if line.is_empty() => BoundedLine::Eof,
+                None => BoundedLine::Line(line),
+            });
+        }
+        if let Some(at) = available.iter().position(|byte| *byte == b'\n') {
+            match oversize {
+                Some(len) => {
+                    reader.consume(at + 1);
+                    return Ok(BoundedLine::Oversize(len.saturating_add(at)));
+                }
+                None if at > limit.saturating_sub(line.len()) => {
+                    let total = line.len().saturating_add(at);
+                    reader.consume(at + 1);
+                    return Ok(BoundedLine::Oversize(total));
+                }
+                None => {
+                    line.extend_from_slice(&available[..at]);
+                    reader.consume(at + 1);
+                    return Ok(BoundedLine::Line(line));
+                }
+            }
+        }
+        let read = available.len();
+        match oversize {
+            Some(ref mut len) => {
+                *len = len.saturating_add(read);
+                reader.consume(read);
+            }
+            None if read > limit.saturating_sub(line.len()) => {
+                oversize = Some(line.len().saturating_add(read));
+                line = Vec::new();
+                reader.consume(read);
+            }
+            None => {
+                line.extend_from_slice(available);
+                reader.consume(read);
+            }
+        }
+    }
+}
+
+/// Keeps the last `limit` bytes written to `stderr` for diagnostics.
+pub(crate) fn drain_stderr(mut stderr: impl Read, tail: Arc<Mutex<Vec<u8>>>, limit: usize) {
+    let mut buffer = [0_u8; 8 * 1024];
+    while let Ok(read) = stderr.read(&mut buffer) {
+        if read == 0 {
+            break;
+        }
+        let mut tail = tail.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        tail.extend_from_slice(&buffer[..read]);
+        let excess = tail.len().saturating_sub(limit);
+        if excess > 0 {
+            tail.drain(0..excess);
+        }
+    }
+}
+
+/// Waits for `handle` to finish, returning `false` if `timeout` elapses first.
+///
+/// Polls `is_finished()` rather than spawning a helper thread blocked on
+/// `join()`, so a wedged reader does not leave an extra waiter thread behind.
+pub fn join_within(handle: std::thread::JoinHandle<()>, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while !handle.is_finished() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
+    let _ = handle.join();
+    true
 }
 
 /// Stops the child and reaps it.
@@ -181,4 +285,63 @@ fn signal(child: &mut Child, _signal: Signal) {
     // Windows has no SIGTERM/SIGKILL channel to a detached tree: terminate the
     // Job Object the child was attached to, which takes its descendants with it.
     crate::platform::terminate_tree(child);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn bounded_line_reads_normal_and_trailing_lines() {
+        let mut reader = Cursor::new(b"{\"a\":1}\n{\"b\":2}".to_vec());
+        assert_eq!(
+            read_bounded_line(&mut reader, 1024).expect("first"),
+            BoundedLine::Line(b"{\"a\":1}".to_vec())
+        );
+        assert_eq!(
+            read_bounded_line(&mut reader, 1024).expect("second"),
+            BoundedLine::Line(b"{\"b\":2}".to_vec())
+        );
+        assert_eq!(
+            read_bounded_line(&mut reader, 1024).expect("eof"),
+            BoundedLine::Eof
+        );
+    }
+
+    #[test]
+    fn bounded_line_reports_oversize_and_keeps_following_lines() {
+        let mut input = vec![b'x'; 32];
+        input.extend_from_slice(b"\n{\"ok\":1}\n");
+        let mut reader = std::io::BufReader::with_capacity(5, Cursor::new(input));
+        assert_eq!(
+            read_bounded_line(&mut reader, 8).expect("oversize"),
+            BoundedLine::Oversize(32)
+        );
+        assert_eq!(
+            read_bounded_line(&mut reader, 8).expect("next"),
+            BoundedLine::Line(b"{\"ok\":1}".to_vec())
+        );
+        assert_eq!(
+            read_bounded_line(&mut reader, 8).expect("eof"),
+            BoundedLine::Eof
+        );
+
+        let mut eof_only = std::io::BufReader::with_capacity(5, Cursor::new(vec![b'y'; 19]));
+        assert_eq!(
+            read_bounded_line(&mut eof_only, 8).expect("oversize eof"),
+            BoundedLine::Oversize(19)
+        );
+        assert_eq!(
+            read_bounded_line(&mut eof_only, 8).expect("eof"),
+            BoundedLine::Eof
+        );
+    }
+
+    #[test]
+    fn drain_stderr_keeps_only_the_trailing_limit() {
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        drain_stderr(Cursor::new(b"0123456789abcdef".to_vec()), Arc::clone(&tail), 6);
+        assert_eq!(&*tail.lock().expect("tail"), b"abcdef");
+    }
 }

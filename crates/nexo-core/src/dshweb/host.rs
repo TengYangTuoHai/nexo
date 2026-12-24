@@ -22,15 +22,17 @@
 //! instead, and signals the host when the pipe ends — including when the operating
 //! system closes it because this daemon died without running any cleanup.
 
+use crate::host_pool::{HostPool, PoolSlot};
 use crate::http::{Http, HttpError};
+use crate::process;
 use crate::wsclient::{Frame, WsClient, WsError};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -130,7 +132,7 @@ pub struct Host {
     /// what lets the pool learn that the host stopped and serialise the next start
     /// behind that teardown instead of racing a dying process over the harness's
     /// own session store. A host booted outside the pool has none.
-    slot: OnceLock<Weak<PoolSlot>>,
+    slot: OnceLock<Weak<PoolSlot<Host>>>,
 }
 
 impl Host {
@@ -147,13 +149,42 @@ impl Host {
         std::fs::create_dir_all(&temp_dir)
             .map_err(|error| format!("could not create a working directory: {error}"))?;
 
+        struct BootGuard {
+            temp_dir: Option<PathBuf>,
+            child: Option<Child>,
+            stdin: Option<ChildStdin>,
+        }
+        impl BootGuard {
+            fn cleanup_now(&mut self) {
+                // The guardian stops the host when this end of its pipe closes; the
+                // stop is the fallback for a guardian that never read it.
+                drop(self.stdin.take());
+                if let Some(mut child) = self.child.take() {
+                    crate::process::stop(&mut child);
+                }
+                if let Some(dir) = self.temp_dir.take() {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
+        impl Drop for BootGuard {
+            fn drop(&mut self) {
+                self.cleanup_now();
+            }
+        }
+        let mut guard = BootGuard {
+            temp_dir: Some(temp_dir),
+            child: None,
+            stdin: None,
+        };
+
         let mut command = command_for(&config.program);
         command
             .args(["web", "--host", "127.0.0.1", "--port", "0", "--no-open"])
             // Harness scopes its own session catalog to the process's directory.
             // A scratch directory keeps it from scanning whatever project the
             // user launched the daemon from; each session names its own cwd.
-            .current_dir(&temp_dir)
+            .current_dir(guard.temp_dir.as_deref().expect("boot temp dir"))
             .env("PATH", &config.path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -161,41 +192,50 @@ impl Host {
         #[cfg(unix)]
         command.process_group(0);
 
-        let mut child = command
+        let child = command
             .spawn()
             .map_err(|error| format!("the harness could not be started: {error}"))?;
         crate::process::track_child(&child);
+        guard.child = Some(child);
+        let child_id = guard.child.as_ref().expect("boot child").id();
         // The pid alone repeats across reboots and process-id wraparound; the boot
         // time is what makes two hosts ever namesakes of nothing.
         let boot_id = format!(
-            "{}-{}",
-            child.id(),
+            "{child_id}-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis()
         );
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take().ok_or("the harness's output was not piped")?;
-        let stderr = child.stderr.take().ok_or("the harness's errors were not piped")?;
+        guard.stdin = guard.child.as_mut().expect("boot child").stdin.take();
+        let stdout = guard
+            .child
+            .as_mut()
+            .expect("boot child")
+            .stdout
+            .take()
+            .ok_or("the harness's output was not piped")?;
+        let stderr = guard
+            .child
+            .as_mut()
+            .expect("boot child")
+            .stderr
+            .take()
+            .ok_or("the harness's errors were not piped")?;
 
         let stderr_tail = Arc::new(Mutex::new(Vec::new()));
         {
             let tail = Arc::clone(&stderr_tail);
             std::thread::Builder::new()
                 .name("nexo-dsh-stderr".to_owned())
-                .spawn(move || drain_stderr(stderr, tail))
+                .spawn(move || process::drain_stderr(stderr, tail, STDERR_TAIL_BYTES))
                 .map_err(|error| format!("could not read the harness's errors: {error}"))?;
         }
 
-        let ready = match read_ready(&mut child, stdout) {
+        let ready = match read_ready(guard.child.as_mut().expect("boot child"), stdout) {
             Ok(ready) => ready,
             Err(error) => {
-                // The guardian stops the host when this end of its pipe closes; the
-                // stop is the fallback for a guardian that never read it.
-                drop(stdin);
-                crate::process::stop(&mut child);
-                let _ = std::fs::remove_dir_all(&temp_dir);
+                guard.cleanup_now();
                 let tail = String::from_utf8_lossy(&stderr_tail.lock().expect("stderr").clone()).into_owned();
                 return Err(match tail.trim() {
                     "" => error,
@@ -225,10 +265,14 @@ impl Host {
         )
         .map_err(|error: WsError| format!("the stream socket refused this client: {error}"))?;
 
+        let child = guard.child.take();
+        let stdin = guard.stdin.take();
+        // From here on, `Host::drop` owns `child`, `stdin`, and `temp_dir`.
+        let temp_dir = guard.temp_dir.take().expect("boot temp dir");
         let host = Arc::new(Host {
             http,
             socket: Arc::new(socket),
-            child: Mutex::new(Some(child)),
+            child: Mutex::new(child),
             stdin: Mutex::new(stdin),
             stderr_tail,
             temp_dir,
@@ -477,25 +521,8 @@ impl Drop for Host {
     fn drop(&mut self) {
         let this: *const Host = self;
         let slot = self.slot.get().and_then(Weak::upgrade);
-        let resident = match &slot {
-            Some(slot) => {
-                let mut state = slot.state.lock().expect("host slot");
-                let resident = matches!(
-                    &*state,
-                    PoolState::Running(running) if std::ptr::eq(running.as_ptr(), this)
-                );
-                if resident {
-                    *state = PoolState::Stopping;
-                }
-                resident
-            }
-            None => false,
-        };
+        let _stopping = slot.as_ref().and_then(|slot| slot.begin_stop(this));
         self.shutdown();
-        if let (true, Some(slot)) = (resident, slot) {
-            *slot.state.lock().expect("host slot") = PoolState::Vacant;
-            slot.changed.notify_all();
-        }
     }
 }
 
@@ -534,46 +561,11 @@ fn command_for(program: &std::path::Path) -> Command {
 
 /* -------------------------------------------------------------------- pool ---- */
 
-/// How one host's starts and stops are ordered.
-///
-/// A `Starting` or `Stopping` slot is a promise somebody else is performing: a
-/// second caller waits for it instead of booting a rival, which is what keeps one
-/// picker open from starting two hosts. The state is deliberately held across a
-/// start and a stop rather than inferred from liveness, because the harness's own
-/// session store is written by the process, not by the socket this client sees.
-enum PoolState {
-    /// Nothing is running and nothing is starting.
-    Vacant,
-    /// A caller is booting the host right now; everybody else waits.
-    Starting,
-    /// A host is serving. Weak, because the host stops itself when the last lease
-    /// lets go.
-    Running(Weak<Host>),
-    /// The last lease has let go and the process is being stopped. A start waits,
-    /// or the replacement would write the store beside the host it is replacing.
-    Stopping,
-}
-
-struct PoolSlot {
-    state: Mutex<PoolState>,
-    /// Signalled on every transition, so a waiter re-reads the state it covers.
-    changed: Condvar,
-}
-
-impl Default for PoolSlot {
-    fn default() -> Self {
-        Self {
-            state: Mutex::new(PoolState::Vacant),
-            changed: Condvar::new(),
-        }
-    }
-}
-
 /// The slots this daemon has for the programs it runs. A slot outlives the host it
 /// describes: it holds the Weak, and the ordering of the starts and stops around it.
-fn pool() -> &'static Mutex<HashMap<PathBuf, Arc<PoolSlot>>> {
-    static POOL: OnceLock<Mutex<HashMap<PathBuf, Arc<PoolSlot>>>> = OnceLock::new();
-    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+fn pool() -> &'static HostPool<PathBuf, Host> {
+    static POOL: OnceLock<HostPool<PathBuf, Host>> = OnceLock::new();
+    POOL.get_or_init(HostPool::weak)
 }
 
 /// The host for this program, booted if there is none and joined if there is.
@@ -589,57 +581,14 @@ fn acquire_with(
     config: &HostConfig,
     start: impl FnOnce(&HostConfig) -> Result<Arc<Host>, String>,
 ) -> Result<Arc<Host>, String> {
-    let slot = {
-        let mut pool = pool().lock().expect("host pool");
-        Arc::clone(pool.entry(config.program.clone()).or_default())
-    };
-
-    loop {
-        let mut state = slot.state.lock().expect("host slot");
-        match &*state {
-            PoolState::Running(running) => match running.upgrade() {
-                // A host somebody still holds, and that is still talking, is the answer.
-                Some(host) if host.closed_reason().is_none() => return Ok(host),
-                // Its last lease is letting go right now, so its stop is about to
-                // vacate the slot: a start here would run beside that teardown.
-                None => {
-                    drop(slot.changed.wait(state).expect("host slot"));
-                    continue;
-                }
-                // A host that lost its socket is not one to hand out; this caller
-                // replaces it, and the host it replaces stops where it stands.
-                Some(_) => {
-                    *state = PoolState::Starting;
-                    break;
-                }
-            },
-            PoolState::Vacant => {
-                *state = PoolState::Starting;
-                break;
-            }
-            PoolState::Starting | PoolState::Stopping => {
-                drop(slot.changed.wait(state).expect("host slot"));
-            }
-        }
-    }
-
-    let started = start(config);
-    let mut state = slot.state.lock().expect("host slot");
-    match started {
-        Ok(host) => {
-            let _ = host.slot.set(Arc::downgrade(&slot));
-            *state = PoolState::Running(Arc::downgrade(&host));
-            slot.changed.notify_all();
-            Ok(host)
-        }
-        // A boot that failed is nobody's host: the next caller tries again rather
-        // than inheriting this one's refusal.
-        Err(problem) => {
-            *state = PoolState::Vacant;
-            slot.changed.notify_all();
-            Err(problem)
-        }
-    }
+    pool().acquire_with(
+        config.program.clone(),
+        |host| host.closed_reason().is_none(),
+        || start(config),
+        |host, slot| {
+            let _ = host.slot.set(slot);
+        },
+    )
 }
 
 /* ------------------------------------------------------------------ reading ---- */
@@ -772,21 +721,6 @@ fn read_socket(host: Weak<Host>) {
     }
 }
 
-fn drain_stderr(mut stderr: std::process::ChildStderr, tail: Arc<Mutex<Vec<u8>>>) {
-    let mut buffer = [0_u8; 8 * 1024];
-    while let Ok(read) = stderr.read(&mut buffer) {
-        if read == 0 {
-            break;
-        }
-        let mut tail = tail.lock().expect("stderr lock");
-        tail.extend_from_slice(&buffer[..read]);
-        if tail.len() > STDERR_TAIL_BYTES {
-            let excess = tail.len() - STDERR_TAIL_BYTES;
-            tail.drain(0..excess);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -897,5 +831,20 @@ mod tests {
             2,
             "a refused boot left the slot claimed"
         );
+    }
+
+    #[test]
+    fn a_panicking_boot_releases_the_slot_for_the_next_caller() {
+        let config = slot_config(&format!(
+            "/nonexistent/nexo-dsh-panic-{}",
+            std::process::id()
+        ));
+        let panicked = std::panic::catch_unwind(|| {
+            acquire_with(&config, |_| panic!("boom during boot"))
+        });
+        assert!(panicked.is_err());
+
+        let retried = acquire_with(&config, |_| Err("second boot ran".to_owned()));
+        assert_eq!(retried.err().as_deref(), Some("second boot ran"));
     }
 }

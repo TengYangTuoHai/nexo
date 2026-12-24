@@ -216,6 +216,10 @@ impl Transport for EiSession {
     fn join(&self) {
         self.bridge.join();
     }
+
+    fn join_within(&self, timeout: Duration) {
+        self.bridge.join_within(timeout);
+    }
 }
 
 fn remember_job_output(state: &State, data: &Value) {

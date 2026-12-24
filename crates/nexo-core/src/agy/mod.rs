@@ -16,7 +16,8 @@
 
 mod translate;
 
-use crate::bridge::{BridgeError, Record, SlashCommand};
+use crate::bridge::{BridgeError, MAX_RECORD_BYTES, Record, SlashCommand};
+use crate::process;
 use crate::records::{RecordSink, record_stream};
 use crate::runtime::Transport;
 use nexo_proto::entities::{WorkMode, WorkModeOption};
@@ -24,7 +25,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -65,7 +66,7 @@ struct RpcClient {
     stdin: Mutex<ChildStdin>,
     pending: Mutex<PendingMap>,
     next_id: AtomicI64,
-    stderr_tail: Mutex<String>,
+    stderr_tail: Arc<Mutex<Vec<u8>>>,
     closed: AtomicBool,
 }
 
@@ -143,7 +144,8 @@ impl RpcClient {
     }
 
     fn stderr_tail(&self) -> String {
-        self.stderr_tail.lock().expect("agy stderr").clone()
+        let tail = self.stderr_tail.lock().expect("agy stderr");
+        String::from_utf8_lossy(&tail).into_owned()
     }
 }
 
@@ -201,7 +203,7 @@ impl AgySession {
             stdin: Mutex::new(stdin),
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(1),
-            stderr_tail: Mutex::new(String::new()),
+            stderr_tail: Arc::new(Mutex::new(Vec::new())),
             closed: AtomicBool::new(false),
         });
         let state = Arc::new(Mutex::new(Session::new(config.work_mode.clone())));
@@ -327,18 +329,6 @@ impl AgySession {
         self.emit(record);
     }
 
-    fn emit_response(&self, command: &str, answer: &Value, id: Option<&Value>) {
-        let mut record = answer.clone();
-        if let Value::Object(ref mut object) = record {
-            object.insert("type".to_owned(), json!("response"));
-            object.insert("command".to_owned(), json!(command));
-            if let Some(id) = id {
-                object.insert("id".to_owned(), id.clone());
-            }
-        }
-        self.emit(record);
-    }
-
     fn command(&self, record: &Value, _timeout: Duration) -> Result<Value, BridgeError> {
         let command = record.get("type").and_then(Value::as_str).unwrap_or("");
         let answer = match command {
@@ -408,7 +398,12 @@ impl AgySession {
             command,
             "prompt" | "steer" | "follow_up" | "abort" | "get_state" | "set_model"
         ) {
-            self.emit_response(command, &answer, record.get("id"));
+            crate::records::emit_response(
+                |record| self.emit(record),
+                command,
+                &answer,
+                record.get("id"),
+            );
         }
         Ok(answer)
     }
@@ -745,7 +740,7 @@ pub fn models(config: &AgyConfig) -> Result<Vec<Value>, String> {
         stdin: Mutex::new(stdin),
         pending: Mutex::new(HashMap::new()),
         next_id: AtomicI64::new(1),
-        stderr_tail: Mutex::new(String::new()),
+        stderr_tail: Arc::new(Mutex::new(Vec::new())),
         closed: AtomicBool::new(false),
     });
     let closed = Arc::new(AtomicBool::new(false));
@@ -897,13 +892,21 @@ fn spawn_stdout_reader<R: Read + Send + 'static>(
     std::thread::Builder::new()
         .name("nexo-agy-stdout".to_owned())
         .spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines() {
-                let Ok(line) = line else { break };
-                if line.trim().is_empty() {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let line = match process::read_bounded_line(&mut reader, MAX_RECORD_BYTES) {
+                    Ok(process::BoundedLine::Line(line)) => line,
+                    Ok(process::BoundedLine::Oversize(_)) => {
+                        eprintln!("nexo-agy: skipped a frame larger than {MAX_RECORD_BYTES} bytes");
+                        continue;
+                    }
+                    Ok(process::BoundedLine::Eof) | Err(_) => break,
+                };
+                let trimmed = line.trim_ascii();
+                if trimmed.is_empty() {
                     continue;
                 }
-                let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                let Ok(value) = serde_json::from_slice::<Value>(trimmed) else {
                     continue;
                 };
                 let method = value.get("method").and_then(Value::as_str);
@@ -977,28 +980,10 @@ fn spawn_stdout_reader<R: Read + Send + 'static>(
 }
 
 fn spawn_stderr_reader<R: Read + Send + 'static>(stderr: R, rpc: Arc<RpcClient>) -> JoinHandle<()> {
+    let tail = Arc::clone(&rpc.stderr_tail);
     std::thread::Builder::new()
         .name("nexo-agy-stderr".to_owned())
-        .spawn(move || {
-            let mut reader = stderr;
-            let mut buf = [0u8; 2048];
-            while let Ok(read) = reader.read(&mut buf) {
-                if read == 0 {
-                    break;
-                }
-                let text = String::from_utf8_lossy(&buf[..read]);
-                let mut tail = rpc.stderr_tail.lock().expect("agy stderr");
-                tail.push_str(&text);
-                if tail.len() > STDERR_TAIL_BYTES {
-                    let drop_bytes = tail.len() - STDERR_TAIL_BYTES;
-                    let mut start = drop_bytes;
-                    while start < tail.len() && !tail.is_char_boundary(start) {
-                        start += 1;
-                    }
-                    tail.drain(..start);
-                }
-            }
-        })
+        .spawn(move || process::drain_stderr(stderr, tail, STDERR_TAIL_BYTES))
         .expect("spawn agy stderr reader")
 }
 
@@ -1021,4 +1006,28 @@ fn terminate_child(rpc: &RpcClient, child: &mut Child, closed: &AtomicBool) {
     // the pipes the readers wait on, and killing only the parent would leave
     // them blocked until the child on its own decides to end.
     crate::process::stop(child);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_line_skips_oversize_frames_and_keeps_following_ones() {
+        let mut input = vec![b'a'; 32];
+        input.extend_from_slice(b"\n{\"a\":1}\n");
+        let mut reader = std::io::Cursor::new(input);
+        assert_eq!(
+            process::read_bounded_line(&mut reader, 8).expect("oversize"),
+            process::BoundedLine::Oversize(32)
+        );
+        assert_eq!(
+            process::read_bounded_line(&mut reader, 8).expect("next line"),
+            process::BoundedLine::Line(b"{\"a\":1}".to_vec())
+        );
+        assert_eq!(
+            process::read_bounded_line(&mut reader, 8).expect("eof"),
+            process::BoundedLine::Eof
+        );
+    }
 }

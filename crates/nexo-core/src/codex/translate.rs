@@ -1237,10 +1237,20 @@ fn file_changes_text(changes: &Value) -> String {
 }
 
 fn push_bounded(buffer: &mut String, text: &str, limit: usize) {
+    if limit == 0 {
+        buffer.clear();
+        return;
+    }
+    if text.len() >= limit {
+        let start = text.ceil_char_boundary(text.len() - limit);
+        buffer.clear();
+        buffer.push_str(&text[start..]);
+        return;
+    }
     buffer.push_str(text);
-    let count = buffer.chars().count();
-    if count > limit {
-        *buffer = buffer.chars().skip(count - limit).collect();
+    if buffer.len() > limit {
+        let start = buffer.ceil_char_boundary(buffer.len() - limit);
+        buffer.drain(..start);
     }
 }
 
@@ -1888,5 +1898,22 @@ mod tests {
         );
         assert_eq!(cleared.records[0]["type"], json!("todos_update"));
         assert_eq!(cleared.records[0]["todos"], json!([]));
+    }
+
+    #[test]
+    fn push_bounded_keeps_tail_on_utf8_boundaries() {
+        let mut buf = String::new();
+        push_bounded(&mut buf, "abc", 6);
+        push_bounded(&mut buf, "你好", 6); // 3 + 6 = 9 bytes -> keep last <= 6 bytes ("你好")
+        assert_eq!(buf, "你好");
+        assert!(buf.len() <= 6);
+
+        push_bounded(&mut buf, "ab你好cd", 5); // "a"(1)+"b"(1)+"你"(3)+"好"(3)+"cd"(2)=10 -> index 5 is '好' -> "好cd" (5 bytes)
+        assert_eq!(buf, "好cd");
+        assert!(buf.len() <= 5);
+
+        push_bounded(&mut buf, "ab你好cd", 4); // index 6 is inside '好' -> ceil_char_boundary(6) = 8 -> "cd" (2 bytes)
+        assert_eq!(buf, "cd");
+        assert!(buf.len() <= 4);
     }
 }

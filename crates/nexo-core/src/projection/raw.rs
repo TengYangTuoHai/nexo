@@ -160,11 +160,15 @@ pub fn response_timing(message: Option<&Value>) -> (Option<u64>, Option<u64>) {
 /// ever read one at a time, and Pi hands the whole thing back when the thread is
 /// read again, so a row holds the beginning rather than the bulk.
 pub fn clip(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_owned();
+    match text.char_indices().nth(max_chars) {
+        None => text.to_owned(),
+        Some((byte_idx, _)) => {
+            let mut out = String::with_capacity(byte_idx + 4);
+            out.push_str(&text[..byte_idx]);
+            out.push_str("\n…");
+            out
+        }
     }
-    let kept: String = text.chars().take(max_chars).collect();
-    format!("{kept}\n…")
 }
 
 /// A title from a first prompt: one line, short enough to fit a row.

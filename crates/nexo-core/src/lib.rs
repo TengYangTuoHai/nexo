@@ -60,9 +60,9 @@ pub mod events;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod omp;
+pub(crate) mod host_pool;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod pi;
+pub mod omp;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod records;
 #[cfg(not(target_arch = "wasm32"))]

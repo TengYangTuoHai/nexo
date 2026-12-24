@@ -601,6 +601,9 @@ impl RuntimeManager {
                         ));
                     }
                     let state = self.state.lock().expect("runtime table");
+                    if !state.starting.contains(&spec.thread_id) {
+                        continue;
+                    }
                     let _ = self
                         .started
                         .wait_timeout(state, START_TICK)
@@ -708,9 +711,16 @@ impl RuntimeManager {
         };
         let runtimes: Vec<_> = state.live.drain().map(|(_, runtime)| runtime).collect();
         drop(state);
-        for runtime in runtimes {
+        for runtime in &runtimes {
             runtime.transport.close();
-            runtime.transport.join();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for runtime in runtimes {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            runtime.transport.join_within(remaining);
         }
     }
 }

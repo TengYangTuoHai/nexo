@@ -266,18 +266,6 @@ impl CodexSession {
         (self.records)(record);
     }
 
-    fn emit_response(&self, command: &str, answer: &Value, id: Option<&Value>) {
-        let mut record = answer.clone();
-        if let Value::Object(ref mut object) = record {
-            object.insert("type".to_owned(), json!("response"));
-            object.insert("command".to_owned(), json!(command));
-            if let Some(id) = id {
-                object.insert("id".to_owned(), id.clone());
-            }
-        }
-        self.emit(record);
-    }
-
     fn command(&self, record: &Value, timeout: Duration) -> Result<Value, BridgeError> {
         let command = record.get("type").and_then(Value::as_str).unwrap_or("");
         let answer = match command {
@@ -352,7 +340,12 @@ impl CodexSession {
             command,
             "prompt" | "steer" | "follow_up" | "abort" | "get_state" | "set_model"
         ) {
-            self.emit_response(command, &answer, record.get("id"));
+            crate::records::emit_response(
+                |record| self.emit(record),
+                command,
+                &answer,
+                record.get("id"),
+            );
         }
         Ok(answer)
     }

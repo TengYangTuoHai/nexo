@@ -141,13 +141,36 @@ fn header(file: &mut File, start: u64, size: Size) -> io::Result<()> {
 }
 
 fn record(file: &mut File, size: Size, text: &str) -> io::Result<usize> {
-    let mut bytes = Vec::with_capacity(8 + text.len());
-    bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
-    bytes.extend_from_slice(&size.cols.to_le_bytes());
-    bytes.extend_from_slice(&size.rows.to_le_bytes());
-    bytes.extend_from_slice(text.as_bytes());
-    file.write_all(&bytes)?;
-    Ok(bytes.len())
+    let mut frame = [0u8; 8];
+    frame[..4].copy_from_slice(&(text.len() as u32).to_le_bytes());
+    frame[4..6].copy_from_slice(&size.cols.to_le_bytes());
+    frame[6..].copy_from_slice(&size.rows.to_le_bytes());
+    let payload = text.as_bytes();
+    let total = frame.len() + payload.len();
+    let mut written = 0;
+    while written < total {
+        let n = if written < frame.len() {
+            let slices = [
+                io::IoSlice::new(&frame[written..]),
+                io::IoSlice::new(payload),
+            ];
+            file.write_vectored(&slices)
+        } else {
+            file.write(&payload[written - frame.len()..])
+        };
+        match n {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write whole terminal frame",
+                ));
+            }
+            Ok(count) => written += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(total)
 }
 
 fn load(path: &Path) -> io::Result<History> {

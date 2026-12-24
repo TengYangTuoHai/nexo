@@ -428,6 +428,9 @@ fn live_daemon(state: &Path) -> Option<Value> {
     stream
         .set_read_timeout(Some(Duration::from_millis(800)))
         .ok()?;
+    stream
+        .set_write_timeout(Some(Duration::from_millis(800)))
+        .ok()?;
     let request = format!(
         "GET {READINESS_PATH} HTTP/1.1\r\nhost: {endpoint}\r\nauthorization: Bearer {token}\r\nconnection: close\r\n\r\n"
     );
@@ -486,6 +489,9 @@ pub(crate) fn request_for_json(
     stream
         .set_read_timeout(Some(Duration::from_millis(2_000)))
         .map_err(|error| format!("read timeout: {error}"))?;
+    stream
+        .set_write_timeout(Some(Duration::from_millis(2_000)))
+        .map_err(|error| format!("write timeout: {error}"))?;
     let payload = body.unwrap_or("");
     let mut request = format!(
         "{method} {path} HTTP/1.1\r\nhost: {endpoint}\r\nauthorization: Bearer {token}\r\nconnection: close\r\n"
@@ -732,13 +738,22 @@ fn lock_exclusive(path: &Path) -> Option<std::fs::File> {
     platform::lock_file_exclusive(&file).ok()?.then_some(file)
 }
 
+const MAX_BOOTSTRAP_LOG_BYTES: u64 = 2 * 1024 * 1024;
+
 /// Every bootstrap call leaves one line, so a hot reload or a reopened window
 /// leaves evidence of which instance it found.
 pub(crate) fn log(state: &Path, line: &str) {
+    let path = state.join("bootstrap.log");
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > MAX_BOOTSTRAP_LOG_BYTES) {
+        let old = state.join("bootstrap.log.old");
+        #[cfg(windows)]
+        let _ = std::fs::remove_file(&old);
+        let _ = std::fs::rename(&path, &old);
+    }
     let mut options = OpenOptions::new();
     options.create(true).append(true);
     platform::private_mode(&mut options, 0o600);
-    if let Ok(mut file) = options.open(state.join("bootstrap.log")) {
+    if let Ok(mut file) = options.open(&path) {
         let _ = writeln!(file, "{} pid={} {line}", now_ms(), std::process::id());
     }
 }
@@ -960,6 +975,25 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn bootstrap_log_rotates_past_size_limit() {
+        let scratch = scratch_dir("log-rotate");
+        let log_path = scratch.join("bootstrap.log");
+        let old_path = scratch.join("bootstrap.log.old");
+        let oversized = vec![b'x'; MAX_BOOTSTRAP_LOG_BYTES as usize + 1];
+        std::fs::write(&log_path, &oversized).unwrap();
+
+        log(&scratch, "rotated");
+
+        assert!(old_path.is_file());
+        assert_eq!(std::fs::metadata(&old_path).unwrap().len(), oversized.len() as u64);
+        let current = std::fs::read_to_string(&log_path).unwrap();
+        assert!(current.contains("rotated"));
+        assert!(current.len() < 1024);
 
         let _ = std::fs::remove_dir_all(&scratch);
     }
